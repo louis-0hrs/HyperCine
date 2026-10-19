@@ -95,5 +95,67 @@
   "full_sdk_free_external_decode_rerun": false,
   "external_decode_limitation": "FFmpeg and ffprobe unavailable",
   "scoped_reference_review": "PINNED_GOP2_1080_4K_REFERENCE_GATE_ACCEPTED",
-  "scope_condition": "Reviewed #196 head includes representation checks; integrate #196 before accepting #190 verifier"
+  "scope_condition": "Reviewed #196 head includes representation checks; integrate #196 before accepting #190 verifier",
+  "review_identity": "PINNED_REFERENCE_REVIEW_ACCEPTED_AT_4a9f3f116f1d9202c63b997a971dc5b7199d0e7c",
+  "reconciliation": {
+    "date": "2026-10-20",
+    "original_review_head": "4a9f3f116f1d9202c63b997a971dc5b7199d0e7c",
+    "length_binding_fix": "9c37423eb459fb61ddde198e955577e8cfb53d32",
+    "integrated_196_head": "2badf5aa95d03fe4dab50fd417d5591d430b761a",
+    "merged_source_tree": "397cbe7af2ac7e3b544b264ad73d206c2530fcd1",
+    "reviewed_source_tree_identical": true,
+    "disposition": "PINNED_REFERENCE_REVIEW_RECONCILED_AT_2badf5a_LENGTH_BINDING_ONLY",
+    "platform": "Windows x64 CPU-only VM (EPYC 7601 guest), MSVC 19.44.35229, Python 3.12.10, CMake 3.31.12, Release",
+    "private_corpus_reverified": false,
+    "private_corpus_status": "UNREACHABLE_FROM_RECONCILIATION_HOST",
+    "private_bytes_claim": "Unchanged 4a9f3f1 owner readback only; no rehash, copy or export at the integrated head",
+    "public_declaration_binding": [
+      {
+        "geometry": "1920x1080",
+        "original_stage_declarations": 57,
+        "comparison_declarations": 90,
+        "mismatched": 0
+      },
+      {
+        "geometry": "3840x2160",
+        "original_stage_declarations": 57,
+        "comparison_declarations": 90,
+        "mismatched": 0
+      }
+    ],
+    "optimized_python_methods": {
+      "stage_contract": 17,
+      "reference_integrity": 20,
+      "ci_inventory": 8
+    },
+    "sdk_free_ctest": {
+      "passed": 34,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 451.6,
+      "required_external_decode": true,
+      "ffmpeg_version": "9.0.2"
+    },
+    "exact_parent_length_rejections": {
+      "methods": 2,
+      "expected_failures": 4,
+      "errors": 0
+    },
+    "validator_sources": {
+      "gop2_reference_inventory.py": {
+        "byte_length": 23926,
+        "sha256": "a05c8c451f1a0d9552469ba0af26c37507ddffadb6acfdb31c3f7a18ac823fec"
+      },
+      "gop2_stage_contract.py": {
+        "byte_length": 20520,
+        "sha256": "9a3040958809c9b48d00902c65e1341fd912d589f98f7be68d5e682a2d0f377c"
+      },
+      "prepare_gop2_stage_sdk.py": {
+        "byte_length": 5862,
+        "sha256": "c72edd48048d4d62b1ea41373eb758f4a20caee027bfd4b8b9b086ce20d9946a"
+      }
+    },
+    "verifier_integration": "PR_196_AT_2badf5a_INCLUDES_REVIEWED_PR_199",
+    "scope_condition": "Length-binding checks validated against published declarations and synthetic rejections; private-byte verify remains an owner action before extending the 4a9f3f1 acceptance"
+  }
 }
