@@ -1,0 +1,80 @@
+{
+  "issue": 187,
+  "related_issues": [38],
+  "pr": 187,
+  "title": "Independent fail-closed review and supplementary Windows CUDA sm_52 execution",
+  "outcome": "NO_BLOCKING_DEFECT; 3/3 selected CTest PASS; 18/18 fail-closed negative cases PASS; Linux A2 gate remains open",
+  "license": "MIT OR Apache-2.0",
+  "seed": "0x1337BEEF",
+  "source": {
+    "branch": "integration/issue16-pr52-failclosed-20261018",
+    "branch_head": "f6c04f2dea65ed412994a8a873b459291baae57e",
+    "code_sha_under_test": "7ed4a82ed97598454c2680bd264dedf259e6e7dc",
+    "parent_sha": "66dc0b9c984b7c2fa58e6ad4dde692d61add0b40",
+    "base": "decode-phase3b2a",
+    "upstream_modified": false,
+    "worktree_status_porcelain": "empty",
+    "upstream_diff": "empty"
+  },
+  "review": {
+    "method": "read-only independent source and test review of the fail-closed submission delta",
+    "blocking_findings": 0,
+    "verified": [
+      "exact submission error returned and stored",
+      "first error preserved with CAS; reset on slot acquisition",
+      "no reviewed failure path publishes a ticket",
+      "Poll/Wait reject a stored submission error before trusting ev_ready",
+      "null failpoint is an exact pass-through; inert-hook BGRA hash parity"
+    ],
+    "non_blocking_observations": [
+      "DagFrameErrorCopy failpoint has no negative case (gated by Phase2FAGpuIndexBatch)",
+      "injection on a published ticket leaves work in flight and ReleaseOutput does not synchronize a Failed slot",
+      "last_submit_error is implementation-global and not per-slot under concurrent queue calls",
+      "pure submission failures print an empty indexing-failure reason",
+      "PollDecode Complete fast-path does not re-check CudaFailurePending while WaitForDecode does"
+    ]
+  },
+  "host": {
+    "os": "Windows 11 Pro x86_64",
+    "gpu": "NVIDIA Tesla M4",
+    "gpu_memory_mib": 3840,
+    "gpu_arch": "sm_52",
+    "driver_version": "582.78",
+    "cuda_toolkit": "12.8.93",
+    "msvc": "19.44.35207",
+    "generator": "Ninja",
+    "build_type": "Release",
+    "benchmarks_enabled": false,
+    "gpu_idle_before_after": "10 MiB used, 0 % utilization, no compute processes"
+  },
+  "execution": {
+    "ctest": {
+      "selected": ["test_decode_phase3b2a_failclosed", "test_decode_phase3b2a_temporal", "test_decode_phase3b2a_reconstruction"],
+      "tests": 3,
+      "passed": 3,
+      "failed": 0,
+      "skipped": 0,
+      "seconds": 13.23,
+      "exit": 0
+    },
+    "failclosed": {
+      "exit": 0,
+      "negative_cases": 18,
+      "inert_hook_parity": "pass",
+      "slot_recovery": "pass",
+      "skip": false,
+      "determinism_runs": 3,
+      "output_sha256": "e386af5323628fb06319411d34f77dc87154c1a21ff89b3915946681eee58395",
+      "executable_sha256_prefix": "5ebc4d523cab476f"
+    }
+  },
+  "not_run": [
+    "Linux A2 native CTest at 7ed4a82",
+    "12 tool x target Compute Sanitizer matrix at 7ed4a82",
+    "host-ASan at this SHA (reported separately by the Windows implementation owner)",
+    "external real GOP-2 1080p/4K golden parity (#189)",
+    "benchmark or throughput measurement"
+  ],
+  "qualification_boundary": "supplementary Windows CUDA sm_52 evidence only; not Linux A2, not a substitute for native Linux qualification, no merge or release",
+  "evidence_document": "docs/validation/issue187_failclosed_independent_review_20261019.md"
+}
