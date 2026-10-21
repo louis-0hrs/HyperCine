@@ -51,8 +51,10 @@ Clean-build prerequisites at this head:
   set "INCLUDE=%CUDA_PATH%\include;%INCLUDE%"
   ```
 
-  This is a build-wiring gap in the CUDA library target, not probe logic, and is
-  not changed by this documentation child.
+  This was a build-wiring gap in the CUDA library target, not probe logic.
+  Protected `main` `b51e5e58b6c53b19e92827a93c9ea40a7d6bed0f` includes #218,
+  which wires the toolkit include directories into that target; the 2026-10-21
+  sync below builds cleanly with no `INCLUDE` workaround.
 
 Build the public Phase 2C library and the bounded probe:
 
@@ -132,10 +134,13 @@ the 8K identity gates pass at both 4 and 3 occupied slots. That separates a
 device-capacity/configuration boundary from a wavelet, entropy-math or ISA
 defect.
 
-The public API returns a generic boolean from `QueueGpuEntropyFrame`; it does not
-expose the internal CUDA allocation status. The exact failing allocation is
-therefore **not claimed**. The measured 98% device occupancy and the 2-stream
-pass are the basis for the resource-bound classification.
+At the tested commit the public API returned a generic boolean from
+`QueueGpuEntropyFrame` and did not expose the internal CUDA allocation status,
+so the exact failing allocation was not claimed there. The 2026-10-21 sync
+below exercises the later capacity classification, which does report the
+failing workspace request and the CUDA status. The measured 98% device
+occupancy and the 2-stream pass remain the basis for the resource-bound
+classification.
 
 ## Full CTest observation
 
@@ -177,10 +182,11 @@ first encoded frame at ~98% measured device occupancy. This classification:
   identity gates passing.
 
 A capacity preflight that emits `UNSUPPORTED_RESOURCE_BOUND` with measured
-free/total/required bytes and a public API status is the recommended follow-up;
-it is not implemented by this documentation child. `test_phase2c` remains
-non-passing on this device class because its 8K 3-slot/4-stream pipeline is
-unconditional and its reference-decoder PSNR gates are nondeterministic.
+free/total/required bytes and a public API status was the recommended
+follow-up. The synced head below includes that classification; `test_phase2c`
+remains non-passing on this device class because its 8K 3-slot/4-stream
+pipeline is unconditional and its reference-decoder PSNR gates are
+nondeterministic.
 
 ## Conclusions
 
@@ -197,6 +203,42 @@ unconditional and its reference-decoder PSNR gates are nondeterministic.
 4. **Release gate:** unchanged. This does not resolve the reference-decoder
    nondeterminism and does not authorize a full 8K product claim.
 
+## 2026-10-21 sync with main #218
+
+Merge head `45354b3` (PR #194 head `407f6d9ee4c51a5bec6617c0a3ea61c65f1a69c6`
+plus protected `main` `b51e5e58b6c53b19e92827a93c9ea40a7d6bed0f`). The merge
+had no conflicts. Same device, driver, toolkit and compiler as above; MSVC
+reported 19.44.35207 for this build.
+
+- **Clean build:** a fresh Ninja configuration built every target with
+  `HYPERCINE_ENABLE_CUDA=ON` and `CMAKE_CUDA_ARCHITECTURES=52` without the
+  `INCLUDE` workaround. #218 resolves the mixed-language include gap.
+- **Narrow 8K boundary:** `pipeline 7680 4320 3 2 2 device` passed with
+  `bitstream_match=1`, `decode_ok=1`, PSNR 44.582261 dB, 3.25 fps,
+  `vram_used=3,874,750,464` B (98.0%). The 3-slot/4-stream configuration,
+  `pipeline 7680 4320 3 3 4 device`, failed closed with
+  `UNSUPPORTED_RESOURCE_BOUND: GPU entropy stream 2 entropy workspace
+  allocation failed: requested 33,178,624 B; free 24,838,144 B of
+  3,953,131,520 B; CUDA cudaErrorMemoryAllocation (out of memory)`, zero
+  encoded frames, exit 1. The capacity diagnostic is now emitted by the
+  classification added through #216/#217; it remains a strict failure, not a
+  skip.
+- **Allocation injection:** `test_entropy_capacity` passed, covering the
+  entropy word bound across 17 codebooks, worst-case CPU patterns, GPU
+  overflow classification and fail-closed capacity diagnosis.
+- **Full native CTest:** **24/26 passed, 2 failed**, 415.51 s.
+  `test_phase2c` failed at the 1080p slot=4 reference PSNR gate
+  (12.890731 dB) after the 1080p/4K/8K identity gates passed; it therefore did
+  not reach the 8K pipeline in suite order. `test_phase2d` failed at the same
+  1080p `Frame1Initial(FSratelimiter=4)` upstream comparison recorded above.
+  Both are the known frozen-reference-decoder nondeterminism. This branch does
+  not carry the #206/#208 fail-closed quarantine, so those pixel gates remain
+  fatal here; no failure was relabelled or retried to green.
+
+These are bounded execution observations, not a pixel-oracle qualification or
+a full-suite pass. No capacity, threshold, kernel or `upstream/` change was
+made by the sync.
+
 ## Limits
 
 - Not a full CTest pass and not a sanitizer run.
@@ -204,8 +246,9 @@ unconditional and its reference-decoder PSNR gates are nondeterministic.
 - No 8K performance claim beyond the measured configurations.
 - Pipeline `PASS` includes a nondeterministic reference-decoder PSNR gate; only
   encoder/bitstream identity is qualified, never the decoded pixels.
-- The documented clean build requires CUDA 12.8.x and the `INCLUDE` workaround
-  above; CUDA 13.x cannot build `sm_52`.
+- At the tested commit the clean build required CUDA 12.8.x and the `INCLUDE`
+  workaround above; the synced head needs no workaround. CUDA 13.x cannot build
+  `sm_52`.
 - The original GoPro decoder remains nondeterministic under the conditions in
   #120/#160; decoded-pixel equality here is bounded evidence, not a global
   determinism guarantee.
