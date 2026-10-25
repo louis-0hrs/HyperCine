@@ -5,8 +5,17 @@ Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE. -->
 
 Issue [#147](https://github.com/louis-0hrs/HyperCine/issues/147), scheduler
 contract [#195](https://github.com/louis-0hrs/HyperCine/issues/195). Base head
-`471da206e02c9373b9a30cd2cc2d77af87c7b93c`. No source, build or test file was
-modified; this report only records measurements.
+`95c0cf845258bea6e67b63adc971da57c4a3265b`, protected `main` at the time of the
+run. No source, build or test file was modified; this report only records
+measurements.
+
+The scheduler sources, both graph test executables and the graph-only CMake
+registration are byte-identical between this base and the earlier
+`471da206e02c9373b9a30cd2cc2d77af87c7b93c` audit: a `git diff` over
+`src/core/decode_task_graph.{h,cpp}`, `tests/test_decode_task_graph.cpp`,
+`tests/test_scheduler_contract_195.cpp`, `tests/decode_task_graph/CMakeLists.txt`
+and the graph block of the root `CMakeLists.txt` is empty. The regular-suite
+count is larger only because unrelated merged test-only work added coverage.
 
 `docs/DECODE_TASK_GRAPH_147.md` lists "Corrected-head native Windows/Linux" as
 PENDING and notes that its Windows ASan result refers to the original four-test
@@ -27,16 +36,19 @@ native Windows.
 
 | Gate | Configuration | Result |
 | --- | --- | --- |
-| Graph-only Release | `HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON`, tests ON | **8/8 PASS**, zero skips, 1.29 s |
-| Graph-only MSVC AddressSanitizer | same plus `/fsanitize=address /Zi`, `ASAN_OPTIONS=halt_on_error=1` | **8/8 PASS**, zero skips, 3.95 s, no diagnostics |
-| Regular SDK/CPU Release | `HYPERCINE_BUILD_UPSTREAM=ON`, benchmarks OFF, CUDA OFF | **22/22 PASS**, zero skips, 114.71 s |
-| Repeated execution, 16 workers | `test_decode_task_graph 16` and `test_scheduler_contract_195 16`, 200 pairs | **400/400 exit 0**, 0 failures |
+| Graph-only Release | `HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON`, tests ON | **8/8 PASS**, zero skips, 1.57 s |
+| Graph-only MSVC AddressSanitizer | same plus `/fsanitize=address /Zi`, `ASAN_OPTIONS=halt_on_error=1` | **8/8 PASS**, zero skips, 3.93 s, no diagnostics |
+| Regular SDK/CPU Release | `HYPERCINE_BUILD_UPSTREAM=ON`, benchmarks OFF, CUDA OFF | **25/25 PASS**, zero skips, 190.96 s |
+| Repeated execution, 16 workers | `test_decode_task_graph 16` and `test_scheduler_contract_195 16`, 200 pairs | **400/400 exit 0**, 0 failures, 134 s |
 
 The eight registered tests are `decode_task_graph_workers_{1,2,4,16}` and
 `scheduler_contract_195_workers_{1,2,4,16}`; the worker count is a real
 argument in each case. The regular run additionally executed the existing
-SDK/oracle gates unchanged, including `test_filmscan3_windows_decoder`,
-`test_yuy2_stability` and the 107 s `gop2_reference_inventory_integrity`.
+SDK/oracle gates unchanged, including `test_filmscan3_windows_decoder`
+(0.35 s), `test_yuy2_stability` (1.52 s), `gop2_original_stage_contract`
+(0.78 s), the 173.80 s `gop2_reference_inventory_integrity`, both
+`ffmpeg_oracle_qualification` tests and the `reference-oracle` label (5 tests,
+10.38 s total).
 
 The ASan executable was confirmed instrumented, not merely linked with an
 ignored flag: `ASAN_OPTIONS=verbosity=1` prints the shadow-memory layout and
