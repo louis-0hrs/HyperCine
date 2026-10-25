@@ -142,3 +142,37 @@ arm's divergent/modal counts, process count, exit code, output digest and
 early-reader flag, and each control's executed/outcome/deadline fields, so a run
 record cannot satisfy the contract while leaving either arm or any control
 unreported; a control that was not executed must appear as `SKIPPED`.
+
+## Run-record validation
+
+Requiring the fields is not the same as checking a record against them. The
+contract tool now accepts the measured record itself:
+
+```sh
+python tools/rca159_witness_contract.py --run-record <path>
+```
+
+It resolves every dotted field registered in
+`rca159_band0_guard_preregistration_2026-10-25.json`, then enforces the
+semantics the field notes and verdict rules imply:
+
+- schema `hypercine.rca159_band0_run_record/1` and issue `234`;
+- per arm, `divergent + modal == processes`, an integer exit code, a
+  lowercase SHA-256 output digest and a strict boolean early-reader flag;
+- per control, `executed`/`outcome`/`deadline_violated` consistency: an
+  unexecuted control must be `SKIPPED`, an executed one may not be, and a
+  control that overran its deadline cannot pass;
+- `run.deadline_violations` may not understate the control overruns recorded;
+- the verdict must be one of the four pre-registered values.
+
+`CURE_CONFIRMED` is refused unless arm A reproduced the corruption **and**
+recorded `early_reader_observed: true`, arm B recorded no divergence, no early
+read and the full modal result, all four controls executed and passed, and no
+deadline was violated. That is exactly the rule the 2026-10-25 run failed: both
+arms recorded `early_reader_observed: false`, which is why the owner downgraded
+the earlier verdict to `INCONCLUSIVE_TIMING`. The same record filed as
+`CURE_CONFIRMED` now exits 1.
+
+No run record is committed here — it belongs to the private copy and is not
+part of this evidence. Invoking the tool without `--run-record` keeps the
+previous evidence-and-protocol behaviour.

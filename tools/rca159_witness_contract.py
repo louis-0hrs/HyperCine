@@ -8,6 +8,11 @@ The published statistics are recomputed from the recorded contingency tables
 rather than trusted, a withdrawn hypothesis must still be contradicted by its
 own observations, and any host path in either record is refused. A contract
 failure exits 1; it never reports a pass for an incomplete record.
+
+With ``--run-record`` the same executable also checks a measured A/B record
+against the runner fields and verdict rules registered before the run, so a
+record cannot be filed as a cure while omitting an arm, a control, or the
+observation the mechanism depends on.
 """
 import argparse
 import json
@@ -18,6 +23,7 @@ import sys
 
 EVIDENCE_SCHEMA = 'hypercine.rca159_band0_witness/1'
 PROTOCOL_SCHEMA = 'hypercine.rca159_band0_guard_preregistration/1'
+RUN_RECORD_SCHEMA = 'hypercine.rca159_band0_run_record/1'
 WITNESS_BANDS = '0x0E'
 SOURCE_LOCI = (
     'upstream/Codec/image.h:227-231',
@@ -317,16 +323,149 @@ def validate_protocol(document, evidence):
     return dict(controls=len(controls), runner_fields=len(fields))
 
 
+def resolve_field(document, dotted):
+    node = document
+    for part in dotted.split('.'):
+        require(isinstance(node, dict) and part in node,
+                'required runner field %r is missing' % dotted)
+        node = node[part]
+    return node
+
+
+def boolean(value, message):
+    require(type(value) is bool, message)
+    return value
+
+
+def validate_run_record(document, protocol):
+    """Check a measured A/B record against the preregistered runner contract.
+
+    The record is the private result of the registered run, not a claim that
+    the guard is correct: verdict consistency is enforced, so a record cannot
+    be filed as a cure when its own arms or controls do not support it.
+    """
+    require(document.get('schema') == RUN_RECORD_SCHEMA, 'unknown run-record schema')
+    require(integer(document.get('issue'), 'run record must name its issue') == 234,
+            'run record must serve #234')
+
+    fields = protocol.get('runner_required_fields', [])
+    require(fields, 'the protocol registers no runner fields to validate against')
+    for dotted in fields:
+        resolve_field(document, dotted)
+
+    run = document['run']
+    host = run['host']
+    require(isinstance(host.get('cpu_model'), str) and host['cpu_model'].strip(),
+            'run record must name the measured cpu model')
+    require(integer(host.get('logical_cpus'), 'logical cpu count must be an integer') > 0,
+            'logical cpu count must be positive')
+    boolean(host.get('smt_enabled'), 'smt flag must be a boolean')
+    require(isinstance(host.get('affinity'), str) and host['affinity'].strip(),
+            'run record must name the affinity used')
+    require(integer(host.get('worker_count'), 'worker count must be an integer') > 0,
+            'worker count must be positive')
+    ratio = host.get('worker_to_cpu_ratio')
+    require((isinstance(ratio, str) and ratio.strip())
+            or (type(ratio) in (int, float) and ratio > 0),
+            'worker-to-cpu ratio must be a non-empty string or a positive number')
+
+    for name in ('packet_sha256', 'source_sha256'):
+        require(HEX64.match(run['packet'].get(name) or ''),
+                'packet %s must be a lowercase sha256' % name)
+    require(isinstance(run['patch'].get('revision'), str) and run['patch']['revision'].strip(),
+            'run record must name the patch revision')
+    require(HEX64.match(run['patch'].get('source_sha256') or ''),
+            'patch source_sha256 must be a lowercase sha256')
+    for name in ('uninstrumented_by_arm', 'traced_by_arm'):
+        measurement = run['measurement'].get(name)
+        require(isinstance(measurement, dict) and set(measurement) == {'A', 'B'},
+                '%s must map exactly arms A and B' % name)
+
+    arms = run['arms']
+    require(isinstance(arms, dict) and set(arms) == {'A', 'B'},
+            'run record must carry exactly arms A and B')
+    for arm_id in ('A', 'B'):
+        arm = arms[arm_id]
+        require(isinstance(arm, dict), 'arm %s must be an object' % arm_id)
+        divergent = integer(arm.get('divergent'), 'arm %s divergent count must be an integer' % arm_id)
+        modal = integer(arm.get('modal'), 'arm %s modal count must be an integer' % arm_id)
+        processes = integer(arm.get('processes'), 'arm %s process count must be an integer' % arm_id)
+        require(divergent >= 0 and modal >= 0, 'arm %s counts cannot be negative' % arm_id)
+        require(processes > 0, 'arm %s must record a positive process count' % arm_id)
+        require(divergent + modal == processes,
+                'arm %s: divergent + modal must equal the process count' % arm_id)
+        integer(arm.get('exit_code'), 'arm %s exit code must be an integer' % arm_id)
+        require(HEX64.match(arm.get('output_sha256') or ''),
+                'arm %s output digest must be a lowercase sha256' % arm_id)
+        boolean(arm.get('early_reader_observed'),
+                'arm %s early-reader flag must be a boolean' % arm_id)
+
+    controls = run['controls']
+    require(isinstance(controls, dict) and set(controls) == set(CONTROL_IDS),
+            'run record must carry exactly controls %r' % (CONTROL_IDS,))
+    permitted_outcomes = protocol.get('control_outcomes', [])
+    for control_id in CONTROL_IDS:
+        control = controls[control_id]
+        require(isinstance(control, dict), 'control %s must be an object' % control_id)
+        executed = boolean(control.get('executed'), 'control %s executed flag must be a boolean' % control_id)
+        outcome = control.get('outcome')
+        require(outcome in permitted_outcomes,
+                'control %s outcome %r is not in %r' % (control_id, outcome, permitted_outcomes))
+        deadline_violated = boolean(control.get('deadline_violated'),
+                                    'control %s deadline flag must be a boolean' % control_id)
+        if executed:
+            require(outcome != 'SKIPPED',
+                    'control %s was executed and cannot be reported as SKIPPED' % control_id)
+        else:
+            require(outcome == 'SKIPPED',
+                    'control %s was not executed and must be reported as SKIPPED' % control_id)
+        require(not (deadline_violated and outcome == 'PASS'),
+                'control %s exceeded its deadline and cannot pass' % control_id)
+
+    violations = integer(run.get('deadline_violations'), 'deadline violation count must be an integer')
+    require(violations >= 0, 'deadline violation count cannot be negative')
+    observed = sum(1 for control in controls.values() if control['deadline_violated'])
+    require(violations >= observed,
+            'run.deadline_violations understates the %d control overruns it records' % observed)
+
+    verdict = run.get('verdict')
+    require(verdict in protocol.get('permitted_verdicts', ()),
+            'verdict %r is not permitted by the pre-registration' % (verdict,))
+    if verdict == 'CURE_CONFIRMED':
+        require(arms['A']['divergent'] > 0,
+                'CURE_CONFIRMED requires the unguarded arm to reproduce the corruption')
+        require(arms['A']['early_reader_observed'] is True,
+                'CURE_CONFIRMED requires the band-0 early read to be observed in the '
+                'unguarded arm; without it the mechanism is not attributed')
+        require(arms['B']['divergent'] == 0,
+                'CURE_CONFIRMED requires the guarded arm to produce no divergent output')
+        require(arms['B']['early_reader_observed'] is False,
+                'CURE_CONFIRMED requires the guarded arm to observe no band-0 early read')
+        require(arms['B']['modal'] == arms['B']['processes'],
+                'CURE_CONFIRMED requires the guarded arm to preserve the modal result')
+        require(violations == 0, 'CURE_CONFIRMED cannot carry a deadline violation')
+        for control_id in CONTROL_IDS:
+            require(controls[control_id]['executed'] is True
+                    and controls[control_id]['outcome'] == 'PASS',
+                    'CURE_CONFIRMED requires control %s to be executed and pass, found %r'
+                    % (control_id, controls[control_id]['outcome']))
+
+    check_sanitized(document, 'run record')
+    return dict(record_fields=len(fields), record_verdict=verdict)
+
+
 def load(path):
     with open(path, encoding='utf-8') as handle:
         return json.load(handle)
 
 
-def validate(evidence_path=EVIDENCE, protocol_path=PROTOCOL):
+def validate(evidence_path=EVIDENCE, protocol_path=PROTOCOL, run_record_path=None):
     evidence = load(evidence_path)
     protocol = load(protocol_path)
     result = validate_evidence(evidence)
     result.update(validate_protocol(protocol, evidence))
+    if run_record_path is not None:
+        result.update(validate_run_record(load(run_record_path), protocol))
     return result
 
 
@@ -334,9 +473,11 @@ def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--evidence', type=Path, default=EVIDENCE)
     parser.add_argument('--protocol', type=Path, default=PROTOCOL)
+    parser.add_argument('--run-record', type=Path, default=None,
+                        help='measured run record to check against the pre-registration')
     args = parser.parse_args(argv)
     try:
-        result = validate(args.evidence, args.protocol)
+        result = validate(args.evidence, args.protocol, args.run_record)
     except (OSError, ContractError, KeyError, TypeError) as error:
         print('RCA-159 witness contract invalid: %s' % error, file=sys.stderr)
         return 1
