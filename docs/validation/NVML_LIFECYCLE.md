@@ -106,3 +106,39 @@ standalone-only telemetry tests, leaked by the early include) while the strict
 standalone lane registered **171**. After this change the SDK lane registers
 **89** with no telemetry test, the standalone lane **172** (the added optimized
 Python mode), and quality-state-only **45** with no telemetry test.
+
+## Incomplete enumeration is not proof of absence (2026-11-28, item 2)
+
+The 2026-11-28 executable follow-up to review `6094150339` item 2 showed that
+`ResolveBoundDevice()` treated an unreadable device as if it were not there: a
+failed or null handle, or a failed UUID query, removed that index from the
+candidate set, and the surviving single match was then bound as if uniqueness had
+been proved. Two devices carrying the active identity, with the duplicate at the
+index the provider could not answer for, resolved to a false unique match.
+
+Enumeration now aborts instead of shrinking. Any visible index whose handle or
+UUID cannot be read, whose UUID text is empty, or whose UUID text fills the whole
+96-byte buffer without a terminator makes the mapping unprovable: the resolver
+returns `nullptr` and the sampler reports `available = false` with zero samples.
+The full-buffer case is a second, separate defect: `std::string(uuid)` read past
+the end of a provider string that was not NUL-terminated.
+
+Proof with ASan on the unmodified sampler (Linux x86_64, GCC 14.2.0, `-O1 -g`,
+`-fsanitize=address`): a provider that fills the buffer without a terminator
+produces `stack-buffer-overflow READ of size 97` in `strlen` from `std::string(uuid)`
+inside `ResolveBoundDevice()`. With the guard, the same probe exits 0 and the
+sampler reports unavailable. Five injected fault classes on the *non-active*
+device — handle error, null handle with success, UUID error, empty UUID,
+unterminated UUID — all bound the surviving look-alike before the change (5/5
+accepted, matching the review table's four rows plus the memory defect) and none
+binds after it. The same five faults on the *active* device already failed closed
+and still do, so the injected matrix is 10 cases: 5 behaviour changes and 5
+unchanged controls. A fully readable two-device host still binds index 1 in both
+states.
+
+Numbers at this head, Linux x86_64, GCC 14.2.0, CMake 3.31.6, Ninja 1.13:
+`ctest -R '^phase3a_telemetry'` in the Release standalone tree is 3/3 PASS
+(0.36 s), and the same test compiled with
+`-fsanitize=address,undefined -fno-sanitize-recover=all` exits 0. Native NVIDIA
+execution stays **NOT_RUN**; the synthetic provider remains the only boundary
+exercised here.

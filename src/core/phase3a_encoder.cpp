@@ -297,8 +297,18 @@ private:
         for (unsigned int i = 0; i < count; ++i) {
             void* handle = nullptr;
             char uuid[96] = {};
-            if (fn_get_dev_(i, &handle) != 0 || handle == nullptr) continue;
-            if (fn_uuid_(handle, uuid, sizeof(uuid)) != 0) continue;
+            // An enumerated device that cannot be identified is not proof of
+            // absence. Skipping it would hide a possible duplicate of the
+            // active identity and bind the surviving look-alike as if the
+            // match had been unique, so an unreadable index aborts the whole
+            // enumeration instead of shrinking the candidate set.
+            if (fn_get_dev_(i, &handle) != 0 || handle == nullptr) return nullptr;
+            if (fn_uuid_(handle, uuid, sizeof(uuid)) != 0) return nullptr;
+            // The provider writes a NUL-terminated string into the buffer that
+            // was zero-initialised above; a non-empty last byte means the text
+            // was truncated and must not be compared (nor read past its end).
+            if (uuid[sizeof(uuid) - 1] != '\0') return nullptr;
+            if (uuid[0] == '\0') return nullptr;
             handles[i] = handle;
             detail::NvmlDeviceCandidate candidate;
             candidate.index = i;

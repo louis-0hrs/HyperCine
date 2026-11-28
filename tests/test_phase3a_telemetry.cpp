@@ -33,12 +33,18 @@ static const char* provider_uuids[2] = {"GPU-11111111-1111-1111-1111-11111111111
 static const char* active_identity = "GPU-22222222-2222-2222-2222-222222222222";
 static unsigned last_sampled_index = 99;
 static int uuid_status = 0, count_status = 0;
+// Per-index fault injection for the enumeration itself: an index whose handle or
+// UUID cannot be read, whose UUID is empty, or whose UUID text was truncated.
+static int device_failure_index = -1, device_null_index = -1;
+static int uuid_failure_index = -1, uuid_empty_index = -1, uuid_unterminated_index = -1;
 static void* handle_for(unsigned index) { return reinterpret_cast<void*>(0x100 + index); }
 static int init() { ++init_calls; return init_status; }
 static int shutdown_nvml() { ++shutdown_calls; return 0; }
 static int get_device(unsigned index, void** dev) {
     if (device_status) return device_status;
     if (index >= static_cast<unsigned>(provider_device_count)) return 3;
+    if (static_cast<int>(index) == device_failure_index) return 3;
+    if (static_cast<int>(index) == device_null_index) { *dev = nullptr; return 0; }
     *dev = handle_for(index); return 0;
 }
 static int get_count(unsigned* count) {
@@ -50,6 +56,9 @@ static int get_uuid(void* dev, char* buffer, unsigned length) {
     if (!dev || !buffer || length == 0) return 3;
     for (int i = 0; i < provider_device_count; ++i) {
         if (dev != handle_for(static_cast<unsigned>(i))) continue;
+        if (i == uuid_failure_index) return 3;
+        if (i == uuid_empty_index) { buffer[0] = '\0'; return 0; }
+        if (i == uuid_unterminated_index) { std::memset(buffer, 'G', length); return 0; }
         std::snprintf(buffer, length, "%s", provider_uuids[i]);
         return 0;
     }
@@ -308,6 +317,51 @@ int main() {
             empty_host.Start();
             Check(!empty_host.Stop().nvml_available, "no visible device fails closed");
             provider_device_count = 2;
+        }
+
+        // Item 2: an enumerated device that cannot be identified is not proof of
+        // absence. Dropping it could hide a duplicate of the active identity and
+        // bind the surviving look-alike, so an incomplete enumeration must fail
+        // closed even when exactly one *readable* device matches.
+        {
+            const auto expect_unprovable = [](const char* message) {
+                const unsigned previous_sample = last_sampled_index;
+                NvmlRuntimeSampler unprovable(active_identity);
+                unprovable.Start();
+                const auto telemetry = unprovable.Stop();
+                Check(!telemetry.nvml_available && telemetry.sample_count == 0, message);
+                Check(last_sampled_index == previous_sample, "no sample from an unproved enumeration");
+            };
+            // Control: a completely readable host still binds the matching index.
+            last_sampled_index = 99;
+            NvmlRuntimeSampler readable(active_identity);
+            readable.Start();
+            const auto readable_telemetry = readable.Stop();
+            Check(readable_telemetry.nvml_available && last_sampled_index == 1,
+                  "complete enumeration still binds the matching device");
+            for (const int index : {0, 1}) {
+                device_failure_index = index;
+                expect_unprovable("unreadable handle of any visible device fails closed");
+                device_failure_index = -1;
+                device_null_index = index;
+                expect_unprovable("null handle with success fails closed");
+                device_null_index = -1;
+                uuid_failure_index = index;
+                expect_unprovable("unreadable UUID of any visible device fails closed");
+                uuid_failure_index = -1;
+                uuid_empty_index = index;
+                expect_unprovable("empty UUID with success fails closed");
+                uuid_empty_index = -1;
+                uuid_unterminated_index = index;
+                expect_unprovable("truncated UUID text fails closed instead of being compared");
+                uuid_unterminated_index = -1;
+            }
+            // Every injected fault is cleared again: the same host binds again.
+            last_sampled_index = 99;
+            NvmlRuntimeSampler recovered(active_identity);
+            recovered.Start();
+            Check(recovered.Stop().nvml_available && last_sampled_index == 1,
+                  "clearing the provider faults restores the binding");
         }
 
         NvmlRuntimeSampler sampler(active_identity);
