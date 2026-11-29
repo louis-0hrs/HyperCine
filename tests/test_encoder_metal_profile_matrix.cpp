@@ -317,7 +317,7 @@ void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const 
         // Change from high-entropy packets to a deterministic flat field. The
         // already-entered overrate state must remain selected during decay and
         // eventually leave; compare each real Metal frame against scalar.
-        bool held = false, left = false;
+        bool decayed = false, left = false;
         int previous_over = metal.state().fs_overbitrate;
         for (unsigned step = 0; step < 32; ++step) {
             std::fill(input.begin(), input.end(), 0);
@@ -331,14 +331,14 @@ void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const 
                     tail_after.waits - tail_before.waits == 1, "tail frame did not execute Metal work");
             CompareFrame(tail_cpu, tail_metal, frames + step, carried, quality);
             const int current_over = tail_metal.state.fs_overbitrate;
-            held = held || (current_over > 0 && current_over < previous_over);
+            decayed = decayed || (current_over > 0 && current_over < previous_over);
             previous_over = current_over;
             carried = tail_cpu.sample.size();
             if (current_over == 0) { left = true; break; }
         }
-        Require(held && left, "real Metal overbitrate state failed to hold and leave");
-        std::cout << "HYSTERESIS profile=" << EncodingQualityName(quality)
-                  << " entered=1 held=1 left=1 cpu_metal_equal=1\n";
+        Require(decayed && left, "real Metal overbitrate state failed to decay and leave");
+        std::cout << "COUNTER_TRANSITION profile=" << EncodingQualityName(quality)
+                  << " entered=1 decayed=1 left=1 cpu_metal_equal=1\n";
     }
     cpu.Reset(); metal.Reset();
     Require(SameState(metal.state(), FilmScan3State{}), "Reset did not clear complete Metal state");
