@@ -4,20 +4,86 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Test actual autonomous CPU FilmScan3 samples; no manifest tables enter encoder."""
 import argparse
-import array
 import math
 import struct
 import hashlib
 import json
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
 import tempfile
 import reference_sample as sample
 import validate_windows_reference as gate
 from validate_standalone import avi
-from validation_support import parse_geometry, portable_command
+from validation_support import parse_geometry, portable_command, p10_samples, require, integer, hex_digest
+
+
+class GeometryNotValidated(ValueError):
+    """The requested geometry has no frame in the selected manifest."""
+
+
+def load_trace(text):
+    """Reject ambiguous JSON and require the encoder's exact trace envelope."""
+    def unique_pairs(pairs):
+        result = {}
+        for key, value in pairs:
+            if key in result:
+                raise ValueError('duplicate trace key')
+            result[key] = value
+        return result
+
+    def reject_constant(value):
+        raise ValueError('nonstandard trace constant')
+
+    try:
+        result = json.loads(text, object_pairs_hook=unique_pairs, parse_constant=reject_constant)
+        require(type(result) is dict and set(result) == {'profile', 'frames'} and
+                result['profile'] == 'filmscan3' and type(result['frames']) is list,
+                'invalid trace envelope')
+    except (ValueError, TypeError, RecursionError):
+        raise ValueError('invalid encoder trace JSON') from None
+    return result['frames']
+
+
+def validate_trace(trace, expected):
+    require(type(trace) is list and type(expected) is list and bool(expected),
+            'empty or invalid encoder trace inventory')
+    keys = {'frame_index', 'fs_rate_limiter', 'previous_sample_bytes',
+            'fs_overbitrate', 'sample_bytes', 'quant', 'scale', 'coefficient_hash', 'coefficient_fnv64'}
+    for row in trace:
+        require(type(row) is dict and set(row) == keys, 'invalid encoder trace fields')
+        for key in ('frame_index', 'fs_rate_limiter', 'previous_sample_bytes', 'fs_overbitrate'):
+            integer(row[key])
+        require(row['fs_overbitrate'] == 0, 'FilmScan3 overbitrate state must be zero')
+        integer(row['sample_bytes'], 1)
+        require(row['coefficient_hash'] == 'full', 'full coefficient hashes required')
+        for key in ('quant', 'scale'):
+            require(type(row[key]) is list and len(row[key]) == 36, 'invalid trace table')
+            for value in row[key]:
+                integer(value, 1, 32768)
+        require(type(row['coefficient_fnv64']) is list and len(row['coefficient_fnv64']) == 30,
+                'invalid trace coefficient inventory')
+        for value in row['coefficient_fnv64']:
+            hex_digest(value, 16)
+    require(len(trace) == len(expected), 'missing encoder trace frames')
+    for frame, actual in zip(expected, trace):
+        for key in ('frame_index', 'fs_rate_limiter', 'previous_sample_bytes', 'quant', 'scale'):
+            require(actual[key] == frame[key], 'encoder state/table mismatch')
+        require(actual['coefficient_fnv64'] == [b['sdk_coeff_fnv64'] for b in frame['bands']],
+                'production coefficient mismatch')
+
+
+def run_quiet(arguments):
+    subprocess.run(arguments, check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+
+def cmake_version():
+    lines = subprocess.check_output(['cmake', '--version'], text=True,
+                                    stderr=subprocess.DEVNULL).splitlines()
+    first = lines[0] if lines else ''
+    return first if re.fullmatch(r'cmake version [0-9]+(?:\.[0-9]+){1,3}', first) else 'NOT_RECORDED'
 
 
 def compare_run(probe, encoder, manifest, corpus, directory, ffmpeg=None, inject=False, cpu_encoder=None, geometry=(1920, 1080)):
@@ -33,7 +99,7 @@ def compare_run(probe, encoder, manifest, corpus, directory, ffmpeg=None, inject
         if (frame['width'], frame['height']) != geometry:
             continue
         path = input_directory/('input_%04d.bgra' % frame['frame_index'])
-        gate.checked_input(probe, frame, path)
+        gate.checked_input(probe, frame, path, quiet=True)
         expected.append(frame); inputs.append(str(path))
         if inject:
             source = corpus/'frames'/run_name/('frame_%04d' % frame['frame_index'])/'sdk.cfhd'
@@ -47,8 +113,7 @@ def compare_run(probe, encoder, manifest, corpus, directory, ffmpeg=None, inject
         # A requested geometry with no matching manifest frames is an UNCHECKED
         # corpus, never a pass. Reporting success here would claim 4K coverage
         # that was never exercised.
-        raise ValueError('no manifest frames match the requested geometry %dx%d; '
-                         'this geometry is NOT validated' % geometry)
+        raise GeometryNotValidated('requested geometry is NOT validated')
     arguments = [str(encoder)]
     if geometry != (1920, 1080):
         arguments += ['--geometry', '%dx%d' % geometry]
@@ -59,25 +124,21 @@ def compare_run(probe, encoder, manifest, corpus, directory, ffmpeg=None, inject
         arguments += ['--metadata-binary', str(path)]
     cpu_options = arguments[1:]
     output = directory/'samples';arguments += [str(output)] + inputs
-    subprocess.run(arguments, check=True)
-    trace = json.loads((output/'trace.json').read_text())['frames']
+    run_quiet(arguments)
+    trace = load_trace((output/'trace.json').read_text(encoding='utf-8'))
+    validate_trace(trace, expected)
     cpu_output = directory/'cpu-samples'
     if cpu_encoder:
         # Identical input paths and explicit metadata; compare raw full packets,
         # independently from SDK-normalized hashes and the mandatory stage audit.
-        subprocess.run([str(cpu_encoder)] + cpu_options + [str(cpu_output)] + inputs, check=True)
-        if json.loads((cpu_output/'trace.json').read_text())['frames'] != trace:
+        run_quiet([str(cpu_encoder)] + cpu_options + [str(cpu_output)] + inputs)
+        cpu_trace = load_trace((cpu_output/'trace.json').read_text(encoding='utf-8'))
+        validate_trace(cpu_trace, expected)
+        if cpu_trace != trace:
             raise ValueError('same-input comparison encoder state/tables/30 bands differ')
-    if len(trace) != len(expected):
-        raise ValueError('missing encoder trace frames')
     results = []
     for frame, actual in zip(expected, trace):
         index = frame['frame_index']
-        for key in ['frame_index', 'fs_rate_limiter', 'previous_sample_bytes', 'quant', 'scale']:
-            if actual[key] != frame[key]:
-                raise ValueError('frame %d autonomous state/table mismatch: %s; actual=%s expected=%s' % (index, key, actual[key], frame[key]))
-        if actual['coefficient_fnv64'] != [b['sdk_coeff_fnv64'] for b in frame['bands']]:
-            raise ValueError('frame %d production coefficient mismatch' % index)
         raw = (output/('frame_%04d.cfhd' % index)).read_bytes()
         if cpu_encoder:
             cpu_raw = (cpu_output/('frame_%04d.cfhd' % index)).read_bytes()
@@ -122,21 +183,19 @@ def compare_run(probe, encoder, manifest, corpus, directory, ffmpeg=None, inject
             # checked a 4K frame against a 1080p size.
             packet = output/('frame_%04d.avi' % index);packet.write_bytes(avi(raw, geometry[0], geometry[1]))
             decoded = output/('frame_%04d.yuv' % index)
-            subprocess.run([str(ffmpeg), '-v', 'error', '-xerror', '-y', '-i', str(packet), '-frames:v', '1', '-pix_fmt', 'yuv422p10le', '-f', 'rawvideo', str(decoded)], check=True)
+            run_quiet([str(ffmpeg), '-v', 'error', '-xerror', '-y', '-i', str(packet), '-frames:v', '1', '-pix_fmt', 'yuv422p10le', '-f', 'rawvideo', str(decoded)])
             expected_bytes = geometry[0] * geometry[1] * 4
-            if decoded.stat().st_size != expected_bytes:
-                raise ValueError('FFmpeg output storage mismatch: %d bytes for %dx%d, expected %d'
-                                 % (decoded.stat().st_size, geometry[0], geometry[1], expected_bytes))
-            actual_pixels=array.array('H', decoded.read_bytes());reference_pixels=array.array('H', (output/('frame_%04d.reference.yuv' % index)).read_bytes())
-            if sys.byteorder != 'little':
-                actual_pixels.byteswap();reference_pixels.byteswap()
-            if len(actual_pixels) != len(reference_pixels):
-                raise ValueError('reference plane length mismatch')
+            with decoded.open('rb') as stream:
+                decoded_bytes = stream.read(expected_bytes + 1)
+            with (output/('frame_%04d.reference.yuv' % index)).open('rb') as stream:
+                reference_bytes = stream.read(expected_bytes + 1)
+            actual_pixels = p10_samples(decoded_bytes, *geometry)
+            reference_pixels = p10_samples(reference_bytes, *geometry)
             square=sum((int(a)-int(b))**2 for a,b in zip(actual_pixels, reference_pixels))
             psnr=10*math.log10(1023.0**2*len(actual_pixels)/square) if square else None
             if psnr is not None and psnr <= 35:
                 raise ValueError('FS3 decoded p10 PSNR does not exceed 35 dB: '+str(psnr))
-            row['external_ffmpeg'] = 'PASS';row['decoded_sha256'] = gate.sha(decoded.read_bytes())
+            row['external_ffmpeg'] = 'PASS';row['decoded_sha256'] = gate.sha(decoded_bytes)
             row['yuv_p10_psnr_db'] = psnr
 
         results.append(row)
@@ -186,8 +245,12 @@ def main():
     result.update({'copyright': 'Copyright (c) 2026 HyperCine Contributors.', 'license': 'MIT OR Apache-2.0',
                    'manifest': name, 'inventory': inventory, 'machine': platform.platform(), 'architecture': platform.machine(),
                    'encoder_sha256': gate.sha(args.encoder.read_bytes()),
+                   'probe_sha256': gate.sha(args.probe.read_bytes()),
+                   'ffmpeg_sha256': gate.sha(args.ffmpeg.read_bytes()) if args.ffmpeg else 'NOT_USED',
+                   'tool_identity_scope': 'post-run file hashes; executable snapshots are not bound',
+                   'same_input_cpu_encoder_sha256': 'NOT_USED',
                    'compiler': gate.compiler_info(),
-                   'cmake': subprocess.check_output(['cmake', '--version'], text=True).splitlines()[0],
+                   'cmake': cmake_version(),
                    'sources': [{'path': name, 'sha256': gate.sha((gate.ROOT/name).read_bytes())}for name in
                                ['include/hypercine/filmscan3.h','src/cpu/filmscan3_frontend.cpp','src/core/filmscan3_encoder.cpp',
                                 'src/cpu/wavelet_cpu.cpp','src/cpu/standalone_frontend.cpp','src/core/standalone_encoder.cpp',
@@ -214,5 +277,7 @@ def main():
 if __name__ == '__main__':
     try:
         main()
-    except (ValueError, KeyError, OSError, subprocess.CalledProcessError) as error:
-        print('FAIL:', error);raise SystemExit(1)
+    except GeometryNotValidated:
+        print('FAIL: requested geometry is NOT validated', file=sys.stderr);raise SystemExit(1)
+    except (ValueError, KeyError, OSError, subprocess.CalledProcessError):
+        print('FAIL: FilmScan3 validation failed', file=sys.stderr);raise SystemExit(1)
