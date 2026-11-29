@@ -112,13 +112,28 @@ class FilmScan3ReportProvenance(unittest.TestCase):
                 portable_command(VALIDATOR.name, arguments)
 
     def test_real_failing_child_and_missing_paths_are_private(self):
-        # Real child with private arguments and output; only input generation is
-        # stubbed so the production main and failure handling are exercised.
-        self.encoder.write_text('#!/bin/sh\nprintf "%s\\n" "$@"\nprintf "%s\\n" "$@" >&2\nexit 7\n')
-        self.encoder.chmod(0o755)
-        harness = ('import runpy,sys; import validate_windows_reference as gate; '
-                   'gate.checked_input=lambda *a,**k: None; '
-                   'sys.argv=sys.argv[1:]; runpy.run_path(sys.argv[0],run_name="__main__")')
+        # Redirect only the fake encoder invocation to a real Python child.
+        # Its marker proves the process started, including on Windows where a
+        # shebang script cannot be executed as a native program.
+        child = self.root / 'encoder-child.py'
+        marker = self.root / 'encoder-child-ran'
+        child.write_text('import os, pathlib, sys\n'
+                         'pathlib.Path(os.environ["HC_TEST_MARKER"]).write_text("executed")\n'
+                         'print("SYNTHETIC_PRIVATE_VALUE", *sys.argv)\n'
+                         'print("SYNTHETIC_PRIVATE_VALUE", *sys.argv, file=sys.stderr)\n'
+                         'sys.exit(7)\n', encoding='utf-8')
+        harness = '''import os, runpy, subprocess, sys
+import validate_windows_reference as gate
+gate.checked_input = lambda *a, **k: None
+original = subprocess.run
+def run(command, **kwargs):
+    if os.environ['HC_TEST_KIND'] == 'failing-child' and command[0] == os.environ['HC_TEST_TARGET']:
+        command = [sys.executable, os.environ['HC_TEST_CHILD'], *command]
+    return original(command, **kwargs)
+subprocess.run = run
+sys.argv = sys.argv[1:]
+runpy.run_path(sys.argv[0], run_name='__main__')
+'''
         python = [sys.executable, '-B', *(['-O'] if sys.flags.optimize else [])]
         for kind in ('failing-child', 'missing-child', 'output-path'):
             with self.subTest(kind=kind):
@@ -126,29 +141,58 @@ class FilmScan3ReportProvenance(unittest.TestCase):
                     self.encoder.unlink()
                 if kind == 'output-path':
                     self.output.write_text('not a directory')
-                run = subprocess.run([*python, '-c', harness, str(VALIDATOR), *self.arguments],
+                env = dict(os.environ, HC_TEST_KIND=kind, HC_TEST_TARGET=str(self.encoder),
+                           HC_TEST_CHILD=str(child), HC_TEST_MARKER=str(marker))
+                run = subprocess.run([*python, '-c', harness, str(VALIDATOR), *self.arguments], env=env,
                                      cwd=str(VALIDATOR.parent), text=True, capture_output=True, timeout=30)
-                self.assertNotEqual(run.returncode, 0)
+                self.assertEqual(run.returncode, 1)
+                self.assertIn('FAIL: FilmScan3 validation failed', run.stderr)
                 self.assertNotIn(SENTINEL, run.stderr + run.stdout)
                 self.assertNotIn('Traceback', run.stderr + run.stdout)
                 self.assertNotIn('PASS', run.stderr + run.stdout)
                 self.assertFalse(self.report.exists())
+                self.assertEqual(marker.exists(), kind == 'failing-child')
+                if marker.exists():
+                    self.assertEqual(marker.read_text(encoding='utf-8'), 'executed')
+                    marker.unlink()
                 if self.output.is_dir():
                     import shutil
                     shutil.rmtree(self.output)
 
-    def test_failing_cmake_does_not_disclose_child_stderr(self):
-        cmake = self.root / 'cmake'
-        cmake.write_text('#!/bin/sh\necho SYNTHETIC_PRIVATE_VALUE >&2\nexit 7\n')
-        cmake.chmod(0o755)
-        harness = ('import sys,validate_filmscan3 as v; '
-                   'v.compare_run=lambda *a,**k: {"frames":[],"status":"PASS"}; '
-                   'sys.argv=sys.argv[1:]; v.main()')
+    def run_cmake_child(self, exit_code):
+        child = self.root / 'cmake-child.py'
+        marker = self.root / 'cmake-child-ran'
+        child.write_text('import os, pathlib, sys\n'
+                         'pathlib.Path(os.environ["HC_TEST_MARKER"]).write_text("executed")\n'
+                         'print("cmake version 3.31.5 SYNTHETIC_PRIVATE_VALUE")\n'
+                         'print("SYNTHETIC_PRIVATE_VALUE", file=sys.stderr)\n'
+                         'sys.exit(int(os.environ["HC_TEST_EXIT"]))\n', encoding='utf-8')
+        harness = '''import os, subprocess, sys
+import validate_filmscan3 as v
+v.compare_run = lambda *a, **k: {'frames': [], 'status': 'PASS'}
+original = subprocess.check_output
+def check_output(command, **kwargs):
+    if command == ['cmake', '--version']:
+        command = [sys.executable, os.environ['HC_TEST_CHILD']]
+    return original(command, **kwargs)
+subprocess.check_output = check_output
+sys.argv = sys.argv[1:]
+try:
+    v.main()
+except subprocess.CalledProcessError:
+    sys.exit(1)
+'''
         python = [sys.executable, '-B', *(['-O'] if sys.flags.optimize else [])]
-        env = dict(os.environ, PATH=str(self.root))
+        env = dict(os.environ, HC_TEST_CHILD=str(child), HC_TEST_MARKER=str(marker), HC_TEST_EXIT=str(exit_code))
         run = subprocess.run([*python, '-c', harness, str(VALIDATOR), *self.arguments],
                              cwd=str(VALIDATOR.parent), env=env, text=True, capture_output=True, timeout=30)
-        self.assertNotEqual(run.returncode, 0)
+        self.assertTrue(marker.exists(), 'synthetic CMake child did not execute')
+        self.assertEqual(marker.read_text(encoding='utf-8'), 'executed')
+        return run
+
+    def test_failing_cmake_does_not_disclose_child_stderr(self):
+        run = self.run_cmake_child(7)
+        self.assertEqual(run.returncode, 1)
         self.assertNotIn(SENTINEL, run.stderr + run.stdout)
         self.assertNotIn('PASS', run.stderr + run.stdout)
         self.assertFalse(self.report.exists())
@@ -160,16 +204,7 @@ class FilmScan3ReportProvenance(unittest.TestCase):
             with self.subTest(output=output), patch.object(filmscan3.subprocess, 'check_output', return_value=output):
                 self.assertEqual(filmscan3.cmake_version(), expected)
 
-        cmake = self.root / 'cmake'
-        cmake.write_text('#!/bin/sh\necho "cmake version 3.31.5 SYNTHETIC_PRIVATE_VALUE"\n')
-        cmake.chmod(0o755)
-        harness = ('import sys,validate_filmscan3 as v; '
-                   'v.compare_run=lambda *a,**k: {"frames":[],"status":"PASS"}; '
-                   'sys.argv=sys.argv[1:]; v.main()')
-        python = [sys.executable, '-B', *(['-O'] if sys.flags.optimize else [])]
-        run = subprocess.run([*python, '-c', harness, str(VALIDATOR), *self.arguments],
-                             cwd=str(VALIDATOR.parent), env=dict(os.environ, PATH=str(self.root)),
-                             text=True, capture_output=True, timeout=30)
+        run = self.run_cmake_child(0)
         self.assertEqual(run.returncode, 0)
         report = self.report.read_text(encoding='utf-8')
         self.assertNotIn(SENTINEL, report + run.stderr + run.stdout)
