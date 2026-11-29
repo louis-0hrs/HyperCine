@@ -181,7 +181,7 @@ The Khronos validation layer *is* available on the recorded host as a user-level
 manifest, and it is now exercised rather than merely mentioned:
 
 ```sh
-VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation ./test_vulkan_filmscan3   # 133 cases
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation ./test_vulkan_filmscan3   # 132 cases
 VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation ./test_vulkan_resource_faults
 ```
 
