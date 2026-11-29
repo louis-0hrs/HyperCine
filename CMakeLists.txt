@@ -470,7 +470,12 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_custom_target(hypercine_vulkan_shaders DEPENDS
             "${VULKAN_GEN_DIR}/vulkan_shaders_generated.h")
         add_dependencies(hypercine_standalone hypercine_vulkan_shaders)
-        target_sources(hypercine_standalone PRIVATE src/vulkan/vulkan_frontend.cpp)
+        # #419: the admission/geometry guards live in their own Vulkan-free TU so
+        # that every rejection rule is unit- and mutation-testable without a
+        # driver. vulkan_frontend.cpp calls them before it allocates anything.
+        target_sources(hypercine_standalone PRIVATE
+            src/vulkan/vulkan_frontend.cpp
+            src/vulkan/vulkan_admission.cpp)
         target_include_directories(hypercine_standalone PRIVATE
             "${VULKAN_GEN_DIR}" ${Vulkan_INCLUDE_DIRS})
         target_compile_definitions(hypercine_standalone PRIVATE
@@ -781,6 +786,27 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_filmscan3_cpu_parity PROPERTIES
                 LABELS "vulkan;gpu-required"
                 SKIP_RETURN_CODE 77)
+
+            # #419: the admission rules and the per-buffer memory-type selector
+            # are plain functions, so this gate runs on every host -- including
+            # one with no Vulkan loader at all. No SKIP_RETURN_CODE on purpose.
+            add_executable(test_vulkan_admission tests/test_vulkan_admission.cpp)
+            target_sources(test_vulkan_admission PRIVATE src/vulkan/vulkan_admission.cpp)
+            target_include_directories(test_vulkan_admission PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
+            target_link_libraries(test_vulkan_admission PRIVATE hypercine_standalone)
+            add_test(NAME vulkan_admission_controls COMMAND test_vulkan_admission)
+            set_tests_properties(vulkan_admission_controls PROPERTIES
+                LABELS "vulkan;negative-control" TIMEOUT 120)
+
+            # #419: fault-injected resource lifetime. Needs a real device because
+            # it asserts on balanced create/destroy counts either side of a real
+            # driver call, so it skips (77) where none exists.
+            add_executable(test_vulkan_resource_faults tests/test_vulkan_resource_faults.cpp)
+            target_link_libraries(test_vulkan_resource_faults PRIVATE hypercine_standalone)
+            add_test(NAME vulkan_resource_faults COMMAND test_vulkan_resource_faults)
+            set_tests_properties(vulkan_resource_faults PROPERTIES
+                LABELS "vulkan;negative-control"
+                SKIP_RETURN_CODE 77 TIMEOUT 600)
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
