@@ -14,6 +14,7 @@
 // linked here; that axis is not a PASS either. Not a SMPTE/VC-5 claim.
 #include "../src/core/encoder_backend_selection.h"
 
+#include <algorithm>
 #include <array>
 #include <cstdint>
 #include <iomanip>
@@ -102,15 +103,15 @@ unsigned HeaderQualityStamp(const std::vector<std::uint8_t>& sample) {
     throw std::runtime_error("emitted packet carries no quality stamp");
 }
 
-EncoderSessionConfig MakeConfig(EncodingQuality quality, SessionBackend backend) {
+EncoderSessionConfig MakeConfig(EncodingQuality quality, SessionBackend backend, int width = kWidth, int height = kHeight) {
     EncoderSessionConfig config;
     config.quality = quality;
     config.backend = backend;
-    config.width = kWidth;
-    config.height = kHeight;
-    config.input_stride_bytes = static_cast<std::uint64_t>(kWidth) * 4u + 64u;
-    config.input_bytes = config.input_stride_bytes * static_cast<std::uint64_t>(kHeight);
-    config.max_sample_bytes = 8u * static_cast<std::uint64_t>(kWidth) * static_cast<std::uint64_t>(kHeight) + 16384u;
+    config.width = width;
+    config.height = height;
+    config.input_stride_bytes = static_cast<std::uint64_t>(width) * 4u + 64u;
+    config.input_bytes = config.input_stride_bytes * static_cast<std::uint64_t>(height);
+    config.max_sample_bytes = 8u * static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) + 16384u;
     config.diagnostic = DiagnosticMode::CoefficientFnv64;
     return config;
 }
@@ -164,6 +165,11 @@ void CompareFrame(const FilmScan3Frame& cpu, const FilmScan3Frame& metal, unsign
                 name + " coefficient hash " + std::to_string(slot));
 }
 
+bool SameState(const FilmScan3State& a, const FilmScan3State& b) {
+    return a.frame_index == b.frame_index && a.fs_rate_limiter == b.fs_rate_limiter &&
+           a.previous_sample_bytes == b.previous_sample_bytes && a.fs_overbitrate == b.fs_overbitrate;
+}
+
 struct ProfileRecord {
     EncodingQuality quality = EncodingQuality::Low;
     std::array<unsigned, 36> quant{};
@@ -177,9 +183,10 @@ struct ProfileRecord {
     unsigned wavelet_dispatches = 0;
 };
 
-void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const EncoderDevice& metal_device, ProfileRecord& record) {
-    const auto cpu_config = MakeConfig(quality, SessionBackend::CpuScalar);
-    const auto metal_config = MakeConfig(quality, SessionBackend::Metal);
+void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const EncoderDevice& metal_device, ProfileRecord& record,
+                int width = kWidth, int height = kHeight, unsigned frames = kFrames) {
+    const auto cpu_config = MakeConfig(quality, SessionBackend::CpuScalar, width, height);
+    const auto metal_config = MakeConfig(quality, SessionBackend::Metal, width, height);
     EncoderSession cpu(cpu_config, EncoderDevice{});
     // Test-only qualification: the canonical production refusal stays binding.
     const auto capability = CheckEncoderCapability(metal_config, metal_device);
@@ -189,7 +196,7 @@ void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const 
             (!capability.allocation_permitted &&
              capability.primary == CapabilityReason::ProfileNotQualifiedForBackend),
             "Metal measurement lost the typed production refusal");
-    const FilmScan3Geometry geometry{kWidth, kHeight, 0};
+    const FilmScan3Geometry geometry{width, height, 0};
     const auto metal_frontend = MetalFrontend(geometry);
     Require(metal_frontend && metal_frontend->Backend() == FrontendBackend::Metal,
             "measurement factory did not create a Metal frontend");
@@ -205,20 +212,40 @@ void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const 
             "measurement dropped the requested profile");
     AlignedVector<std::uint8_t> input(static_cast<std::size_t>(cpu_config.input_bytes), 0xa5);
     std::size_t carried = 0;
+    std::set<std::vector<uint8_t>> packets;
+    bool token_mutant_detected = false;
     record.quality = quality;
     std::cout << "PROFILE pattern=" << pattern << " name=" << EncodingQualityName(quality)
               << " id=" << static_cast<int>(quality)
-              << " geometry=" << kWidth << 'x' << kHeight
-              << " frames=" << kFrames << " indices=0..19\n";
-    for (unsigned frame = 0; frame < kFrames; ++frame) {
+              << " geometry=" << width << 'x' << height
+              << " frames=" << frames << "\n";
+    for (unsigned frame = 0; frame < frames; ++frame) {
         Fill(input, cpu_config, frame, noise);
-        const auto before = ReadMetalTiming(*metal_frontend);
+        auto before = ReadMetalTiming(*metal_frontend);
+        if (frame == frames / 2) {
+            const auto saved = metal.state();
+            bool invalid_refused = false;
+            try { (void)metal.Encode(input.data(), input.size(), static_cast<std::size_t>(width) * 4 - 1); }
+            catch (const std::invalid_argument&) { invalid_refused = true; }
+            Require(invalid_refused && SameState(saved, metal.state()), "invalid input changed Metal state");
+            Require(ReadMetalTiming(*metal_frontend).command_buffers == before.command_buffers,
+                    "invalid input reached Metal");
+            FailNextMetalCompletion(*metal_frontend);
+            bool failed = false;
+            try { (void)metal.Encode(input.data(), input.size(), metal_config.input_stride_bytes); }
+            catch (const std::runtime_error&) { failed = true; }
+            const auto completed = ReadMetalTiming(*metal_frontend);
+            Require(failed && SameState(saved, metal.state()), "Metal completion failure changed state");
+            Require(completed.command_buffers > before.command_buffers && completed.waits > before.waits,
+                    "completion failure did not follow real Metal work");
+            before = completed;
+        }
         const auto cpu_frame = cpu.Encode(input.data(), input.size(), cpu_config.input_stride_bytes);
         const auto metal_frame = metal.Encode(input.data(), input.size(), metal_config.input_stride_bytes);
         const auto after = ReadMetalTiming(*metal_frontend);
-        Require(after.color_dispatches > before.color_dispatches &&
-                after.wavelet_dispatches > before.wavelet_dispatches &&
-                after.command_buffers > before.command_buffers && after.waits > before.waits,
+        Require(after.color_dispatches - before.color_dispatches == 1 &&
+                after.wavelet_dispatches - before.wavelet_dispatches == 27 &&
+                after.command_buffers - before.command_buffers == 1 && after.waits - before.waits == 1,
                 std::string(EncodingQualityName(quality)) + " did not execute real Metal work on frame " +
                     std::to_string(frame));
         const unsigned wavelet = after.wavelet_dispatches - before.wavelet_dispatches;
@@ -229,6 +256,22 @@ void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const 
                   << " command_buffers=" << after.command_buffers - before.command_buffers
                   << " waits=" << after.waits - before.waits << std::endl;
         CompareFrame(cpu_frame, metal_frame, frame, carried, quality);
+        const auto committed = metal.state();
+        Require(committed.frame_index == frame + 1 &&
+                committed.fs_rate_limiter == metal_frame.state.fs_rate_limiter &&
+                committed.fs_overbitrate == metal_frame.state.fs_overbitrate &&
+                committed.previous_sample_bytes == metal_frame.sample.size(),
+                "post-frame Metal state differs from returned frame");
+        packets.insert(metal_frame.sample);
+        if (metal_frame.state.fs_overbitrate > 0) {
+            auto mutant = metal_frame;
+            mutant.state.fs_overbitrate = 0;
+            bool rejected = false;
+            try { CompareFrame(cpu_frame, mutant, frame, carried, quality); }
+            catch (const std::runtime_error&) { rejected = true; }
+            Require(rejected, "reset-overbitrate mutant escaped frame comparison");
+            token_mutant_detected = true;
+        }
         carried = cpu_frame.sample.size();
         if (frame == 0) record.quant = cpu_frame.tables.quant;
         record.over_trace.push_back(cpu_frame.state.fs_overbitrate);
@@ -268,13 +311,58 @@ void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const 
                       << " equal=cpu_metal\n";
         }
     }
-    Require(record.over_trace.size() == kFrames, std::string(EncodingQualityName(quality)) + " did not compare 20 frames");
-    Require(record.frame8_compared, std::string(EncodingQualityName(quality)) + " frame 8 was not compared");
-    Require(record.frame17_compared, std::string(EncodingQualityName(quality)) + " frame 17 was not compared");
+    Require(packets.size() == frames, "ordered sequence packets were not distinct");
+    if (record.max_overbitrate > 0) Require(token_mutant_detected, "missing nonzero token mutation control");
+    if (noise && width == kWidth && height == kHeight && UsesOverbitrateCounter(quality)) {
+        // Change from high-entropy packets to a deterministic flat field. The
+        // already-entered overrate state must remain selected during decay and
+        // eventually leave; compare each real Metal frame against scalar.
+        bool held = false, left = false;
+        int previous_over = metal.state().fs_overbitrate;
+        for (unsigned step = 0; step < 32; ++step) {
+            std::fill(input.begin(), input.end(), 0);
+            const auto tail_before = ReadMetalTiming(*metal_frontend);
+            const auto tail_cpu = cpu.Encode(input.data(), input.size(), cpu_config.input_stride_bytes);
+            const auto tail_metal = metal.Encode(input.data(), input.size(), metal_config.input_stride_bytes);
+            const auto tail_after = ReadMetalTiming(*metal_frontend);
+            Require(tail_after.color_dispatches - tail_before.color_dispatches == 1 &&
+                    tail_after.wavelet_dispatches - tail_before.wavelet_dispatches == 27 &&
+                    tail_after.command_buffers - tail_before.command_buffers == 1 &&
+                    tail_after.waits - tail_before.waits == 1, "tail frame did not execute Metal work");
+            CompareFrame(tail_cpu, tail_metal, frames + step, carried, quality);
+            const int current_over = tail_metal.state.fs_overbitrate;
+            held = held || (current_over > 0 && current_over < previous_over);
+            previous_over = current_over;
+            carried = tail_cpu.sample.size();
+            if (current_over == 0) { left = true; break; }
+        }
+        Require(held && left, "real Metal overbitrate state failed to hold and leave");
+        std::cout << "HYSTERESIS profile=" << EncodingQualityName(quality)
+                  << " entered=1 held=1 left=1 cpu_metal_equal=1\n";
+    }
+    cpu.Reset(); metal.Reset();
+    Require(SameState(metal.state(), FilmScan3State{}), "Reset did not clear complete Metal state");
+    const auto reset_cpu = cpu.Encode(input.data(), input.size(), cpu_config.input_stride_bytes);
+    const auto reset_metal = metal.Encode(input.data(), input.size(), metal_config.input_stride_bytes);
+    CompareFrame(reset_cpu, reset_metal, 0, 0, quality);
+    cpu.Reset(); metal.Reset();
+    metal.SetCoefficientHashing(false);
+    const auto hash_cpu = cpu.Encode(input.data(), input.size(), cpu_config.input_stride_bytes);
+    const auto hash_metal = metal.Encode(input.data(), input.size(), metal_config.input_stride_bytes);
+    Require(hash_cpu.sample == hash_metal.sample && hash_cpu.tables.quant == hash_metal.tables.quant &&
+            hash_cpu.tables.scale == hash_metal.tables.scale && SameState(hash_cpu.state, hash_metal.state),
+            "disabling diagnostic hashing changed packet, tables or state");
+    Require(hash_cpu.coefficient_hash == FilmScan3CoefficientHash::Full &&
+            hash_metal.coefficient_hash == FilmScan3CoefficientHash::DiagnosticOff,
+            "diagnostic-off policy was not preserved");
+    Require(record.over_trace.size() == frames, std::string(EncodingQualityName(quality)) + " frame count differs");
+    if (frames > 8) Require(record.frame8_compared, std::string(EncodingQualityName(quality)) + " frame 8 was not compared");
+    if (frames > 17) Require(record.frame17_compared, std::string(EncodingQualityName(quality)) + " frame 17 was not compared");
     std::cout << "PARITY pattern=" << pattern << " profile=" << EncodingQualityName(quality)
-              << " cpu_metal_frames=" << kFrames
+              << " cpu_metal_frames=" << frames
               << " status=match fields=packet,quant36,scale36,limiter,overbitrate,overrate_quant,index,hash30"
-              << " frame8=compared frame17=compared"
+              << " frame8=" << (record.frame8_compared ? "compared" : "not_run")
+              << " frame17=" << (record.frame17_compared ? "compared" : "not_run")
               << " overbitrate_gt1_frames=" << record.overbitrate_gt1_frames
               << " max_overbitrate=" << record.max_overbitrate
               << " metal_wavelet_dispatches=" << record.wavelet_dispatches
@@ -314,6 +402,15 @@ int main() try {
             "real Metal device facts unavailable");
     std::cout << "PROFILE_MATRIX backend=metal geometry=" << kWidth << 'x' << kHeight
               << " frames=" << kFrames << " indices=0..19\n";
+    // Small geometry coverage precedes the existing full 1080p / 20-frame gate.
+    // Do not require high bitrate hysteresis on these intentionally tiny frames.
+    for (const auto size : {std::pair<int,int>{128,24}, {256,256}}) {
+        for (const auto quality : profiles) {
+            ProfileRecord gradient, noise;
+            RunProfile("small-gradient", false, quality, device, gradient, size.first, size.second, 4);
+            RunProfile("small-noise", true, quality, device, noise, size.first, size.second, 4);
+        }
+    }
     std::vector<ProfileRecord> records;
     unsigned wavelet_dispatches = 0;
     for (const auto quality : profiles) {
@@ -329,7 +426,7 @@ int main() try {
     std::set<std::array<unsigned, 36>> distinct;
     for (const auto& record : records) distinct.insert(record.quant);
     Require(distinct.size() == 6, "six profiles did not produce six distinct quant tables");
-    std::cout << "GPU_EXECUTION backend=metal wavelet_dispatches=" << wavelet_dispatches
+    std::cout << "GPU_EXECUTION backend=metal scope=1080p_ordered_frames_only wavelet_dispatches=" << wavelet_dispatches
               << " frames_executed=" << (records.size() * 2 * kFrames) << '\n';
     std::cout << "DISCRIMINATOR distinct_frame0_quant_tables=" << distinct.size()
               << " backend=metal frame_index=0\n";
