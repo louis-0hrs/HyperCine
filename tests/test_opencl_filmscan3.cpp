@@ -14,22 +14,31 @@
 #include <cstring>
 #include <exception>
 #include <limits>
+#include <stdexcept>
 #include <utility>
 
 namespace {
 using HyperCineTest::AlignedVector;
 using hypercine::opencl::OpenCLFrontend;
 constexpr int16_t kSentinel = -12345;
+constexpr size_t kGuard = 8; // 16 bytes; preserves the aligned active pointer.
 int failures = 0;
 
 int align8(int n) { return (n + 7) & ~7; }
 
 bool check_plane(const char* name, const int16_t* expected, int expected_stride,
                  const AlignedVector<int16_t>& actual, int stride, int width, int height) {
+    for (size_t i = 0; i < kGuard; ++i) {
+        if (actual[i] != kSentinel || actual[actual.size() - kGuard + i] != kSentinel) {
+            std::printf("FAIL %s guard zone at %zu\n", name, i);
+            ++failures;
+            return false;
+        }
+    }
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < stride; ++x) {
             int16_t want = x < width ? expected[static_cast<size_t>(y) * expected_stride + x] : kSentinel;
-            int16_t got = actual[static_cast<size_t>(y) * stride + x];
+            int16_t got = actual[kGuard + static_cast<size_t>(y) * stride + x];
             if (want != got) {
                 std::printf("FAIL %s at (%d,%d): expected %d got %d\n", name, x, y, int(want), int(got));
                 ++failures;
@@ -53,11 +62,11 @@ void color_case(OpenCLFrontend& cl, int width, int height, bool padded, int patt
     }
     auto reference = hypercine::standalone::ConvertFilmScan3Bgra(input.data(), input.size(), width, height, stride);
     const int ys = align8(width) + (padded ? 8 : 0), cs = align8(width / 2) + (padded ? 8 : 0);
-    AlignedVector<int16_t> y(static_cast<size_t>(ys) * height, kSentinel);
-    AlignedVector<int16_t> cr(static_cast<size_t>(cs) * height, kSentinel);
-    AlignedVector<int16_t> cb(static_cast<size_t>(cs) * height, kSentinel);
+    AlignedVector<int16_t> y(static_cast<size_t>(ys) * height + 2 * kGuard, kSentinel);
+    AlignedVector<int16_t> cr(static_cast<size_t>(cs) * height + 2 * kGuard, kSentinel);
+    AlignedVector<int16_t> cb(static_cast<size_t>(cs) * height + 2 * kGuard, kSentinel);
     const auto before = cl.dispatch_count();
-    cl.ConvertBgra(input.data(), input.size(), width, height, stride, y.data(), ys, cr.data(), cb.data(), cs);
+    cl.ConvertBgra(input.data(), input.size(), width, height, stride, y.data() + kGuard, ys, cr.data() + kGuard, cb.data() + kGuard, cs);
     if (cl.dispatch_count() != before + 1) { std::printf("FAIL color kernel was not dispatched\n"); ++failures; }
     check_plane("Y", reference[0].pixels.data(), reference[0].stride, y, ys, width, height);
     check_plane("Cr", reference[1].pixels.data(), reference[1].stride, cr, cs, width / 2, height);
@@ -77,25 +86,27 @@ void wavelet_case(OpenCLFrontend& cl, int width, int height, bool padded, int pa
         input[static_cast<size_t>(y) * stride + x] = static_cast<int16_t>(value);
     }
     const int hs = align8(width / 2) + (padded ? 8 : 0);
-    AlignedVector<int16_t> hlow(static_cast<size_t>(hs) * height, kSentinel), hhigh(hlow.size(), kSentinel);
-    AlignedVector<int16_t> hlow_ref(hlow.size(), kSentinel), hhigh_ref(hlow.size(), kSentinel);
+    const size_t hsize = static_cast<size_t>(hs) * height;
+    AlignedVector<int16_t> hlow(hsize + 2 * kGuard, kSentinel), hhigh(hlow.size(), kSentinel);
+    AlignedVector<int16_t> hlow_ref(hsize, kSentinel), hhigh_ref(hsize, kSentinel);
     if (HyperCine_ForwardHorizontal26_CPU(input.data(), width, height, stride, hlow_ref.data(), hs, hhigh_ref.data(), hs) != HYPERCINE_STATUS_SUCCESS) {
         std::printf("FAIL horizontal CPU reference\n"); ++failures; return;
     }
     const auto before_h = cl.dispatch_count();
-    cl.ForwardHorizontal26(input.data(), width, height, stride, hlow.data(), hs, hhigh.data(), hs);
+    cl.ForwardHorizontal26(input.data(), width, height, stride, hlow.data() + kGuard, hs, hhigh.data() + kGuard, hs);
     if (cl.dispatch_count() != before_h + 1) { std::printf("FAIL horizontal kernel was not dispatched\n"); ++failures; }
     check_plane("horizontal low", hlow_ref.data(), hs, hlow, hs, width / 2, height);
     check_plane("horizontal high", hhigh_ref.data(), hs, hhigh, hs, width / 2, height);
 
     const int vs = align8(width) + (padded ? 8 : 0);
-    AlignedVector<int16_t> vlow(static_cast<size_t>(vs) * (height / 2), kSentinel), vhigh(vlow.size(), kSentinel);
-    AlignedVector<int16_t> vlow_ref(vlow.size(), kSentinel), vhigh_ref(vlow.size(), kSentinel);
+    const size_t vsize = static_cast<size_t>(vs) * (height / 2);
+    AlignedVector<int16_t> vlow(vsize + 2 * kGuard, kSentinel), vhigh(vlow.size(), kSentinel);
+    AlignedVector<int16_t> vlow_ref(vsize, kSentinel), vhigh_ref(vsize, kSentinel);
     if (HyperCine_ForwardVertical26_CPU(input.data(), width, height, stride, vlow_ref.data(), vs, vhigh_ref.data(), vs) != HYPERCINE_STATUS_SUCCESS) {
         std::printf("FAIL vertical CPU reference\n"); ++failures; return;
     }
     const auto before_v = cl.dispatch_count();
-    cl.ForwardVertical26(input.data(), width, height, stride, vlow.data(), vs, vhigh.data(), vs);
+    cl.ForwardVertical26(input.data(), width, height, stride, vlow.data() + kGuard, vs, vhigh.data() + kGuard, vs);
     if (cl.dispatch_count() != before_v + 1) { std::printf("FAIL vertical kernel was not dispatched\n"); ++failures; }
     check_plane("vertical low", vlow_ref.data(), vs, vlow, vs, width, height / 2);
     check_plane("vertical high", vhigh_ref.data(), vs, vhigh, vs, width, height / 2);
@@ -104,7 +115,7 @@ void wavelet_case(OpenCLFrontend& cl, int width, int height, bool padded, int pa
 template <class F> void reject(const char* name, F call, const AlignedVector<int16_t>& output,
                                const AlignedVector<int16_t>& other, const AlignedVector<int16_t>& third) {
     bool threw = false;
-    try { call(); } catch (const std::exception&) { threw = true; }
+    try { call(); } catch (const std::invalid_argument&) { threw = true; }
     if (!threw) { std::printf("FAIL accepted invalid %s\n", name); ++failures; }
     for (const auto* plane : {&output, &other, &third}) {
         for (auto v : *plane) if (v != kSentinel) {
@@ -128,10 +139,23 @@ void invalid_cases(OpenCLFrontend& cl) {
     reject("null wavelet input", [&] { cl.ForwardHorizontal26(nullptr, w, h, w, out.data(), w / 2, other.data(), w / 2); }, out, other, third);
     reject("short horizontal source stride", [&] { cl.ForwardHorizontal26(src.data(), w, h, w - 1, out.data(), w / 2, other.data(), w / 2); }, out, other, third);
     reject("short horizontal output stride", [&] { cl.ForwardHorizontal26(src.data(), w, h, w, out.data(), w / 2 - 1, other.data(), w / 2); }, out, other, third);
+    reject("short horizontal high stride", [&] { cl.ForwardHorizontal26(src.data(), w, h, w, out.data(), w / 2, other.data(), w / 2 - 1); }, out, other, third);
     reject("short vertical source stride", [&] { cl.ForwardVertical26(src.data(), w, h, w - 1, out.data(), w, other.data(), w); }, out, other, third);
     reject("short vertical output stride", [&] { cl.ForwardVertical26(src.data(), w, h, w, out.data(), w - 1, other.data(), w); }, out, other, third);
+    reject("short vertical high stride", [&] { cl.ForwardVertical26(src.data(), w, h, w, out.data(), w, other.data(), w - 1); }, out, other, third);
     reject("negative source stride", [&] { cl.ForwardVertical26(src.data(), w, h, -1, out.data(), w, other.data(), w); }, out, other, third);
     reject("null color output", [&] { cl.ConvertBgra(bgra.data(), bgra.size(), w, h, w * 4, nullptr, w, other.data(), third.data(), w / 2); }, out, other, third);
+    reject("null Cr output", [&] { cl.ConvertBgra(bgra.data(), bgra.size(), w, h, w * 4, out.data(), w, nullptr, third.data(), w / 2); }, out, other, third);
+    reject("null Cb output", [&] { cl.ConvertBgra(bgra.data(), bgra.size(), w, h, w * 4, out.data(), w, other.data(), nullptr, w / 2); }, out, other, third);
+    reject("zero color width", [&] { cl.ConvertBgra(bgra.data(), bgra.size(), 0, h, w * 4, out.data(), w, other.data(), third.data(), w / 2); }, out, other, third);
+    reject("zero color height", [&] { cl.ConvertBgra(bgra.data(), bgra.size(), w, 0, w * 4, out.data(), w, other.data(), third.data(), w / 2); }, out, other, third);
+    reject("null horizontal low", [&] { cl.ForwardHorizontal26(src.data(), w, h, w, nullptr, w / 2, other.data(), w / 2); }, out, other, third);
+    reject("null horizontal high", [&] { cl.ForwardHorizontal26(src.data(), w, h, w, out.data(), w / 2, nullptr, w / 2); }, out, other, third);
+    reject("null vertical input", [&] { cl.ForwardVertical26(nullptr, w, h, w, out.data(), w, other.data(), w); }, out, other, third);
+    reject("null vertical low", [&] { cl.ForwardVertical26(src.data(), w, h, w, nullptr, w, other.data(), w); }, out, other, third);
+    reject("null vertical high", [&] { cl.ForwardVertical26(src.data(), w, h, w, out.data(), w, nullptr, w); }, out, other, third);
+    reject("zero horizontal height", [&] { cl.ForwardHorizontal26(src.data(), w, 0, w, out.data(), w / 2, other.data(), w / 2); }, out, other, third);
+    reject("zero vertical width", [&] { cl.ForwardVertical26(src.data(), 0, h, w, out.data(), w, other.data(), w); }, out, other, third);
     reject("odd horizontal width", [&] { cl.ForwardHorizontal26(src.data(), w - 1, h, w, out.data(), w / 2, other.data(), w / 2); }, out, other, third);
     reject("odd vertical height", [&] { cl.ForwardVertical26(src.data(), w, h - 1, w, out.data(), w, other.data(), w); }, out, other, third);
     reject("short horizontal width", [&] { cl.ForwardHorizontal26(src.data(), 4, h, w, out.data(), w / 2, other.data(), w / 2); }, out, other, third);
