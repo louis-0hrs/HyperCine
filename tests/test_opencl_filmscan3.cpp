@@ -9,6 +9,7 @@
 #include <vector>
 #include "test_vectors.h"
 
+#include <array>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -112,6 +113,91 @@ void wavelet_case(OpenCLFrontend& cl, int width, int height, bool padded, int pa
     check_plane("vertical high", vhigh_ref.data(), vs, vhigh, vs, width, height / 2);
 }
 
+// Compose the actual OpenCL 1-D stages. The scalar ForwardLevel oracle is
+// independent of this wiring and defines band order LL, LH, HL, HH.
+void l1_plane(OpenCLFrontend& cl, const int16_t* input, int input_stride,
+              const hypercine::standalone::Plane& reference, const char* domain) {
+    const int width = reference.width, height = reference.height;
+    const int half_width = width / 2, half_height = height / 2;
+    const int horizontal_stride = align8(half_width) + 8;
+    const int band_stride = align8(half_width) + 16;
+    const size_t hsize = static_cast<size_t>(horizontal_stride) * height;
+    const size_t bsize = static_cast<size_t>(band_stride) * half_height;
+    AlignedVector<int16_t> low(hsize + 2 * kGuard, kSentinel), high(hsize + 2 * kGuard, kSentinel);
+    AlignedVector<int16_t> cpu_low(hsize, kSentinel), cpu_high(hsize, kSentinel);
+    if (HyperCine_ForwardHorizontal26_CPU(reference.pixels.data(), width, height, reference.stride,
+                                           cpu_low.data(), horizontal_stride, cpu_high.data(), horizontal_stride)
+        != HYPERCINE_STATUS_SUCCESS) {
+        std::printf("FAIL %s L1 scalar horizontal reference\n", domain); ++failures; return;
+    }
+    std::array<AlignedVector<int16_t>, 4> bands{{
+        AlignedVector<int16_t>(bsize + 2 * kGuard, kSentinel),
+        AlignedVector<int16_t>(bsize + 2 * kGuard, kSentinel),
+        AlignedVector<int16_t>(bsize + 2 * kGuard, kSentinel),
+        AlignedVector<int16_t>(bsize + 2 * kGuard, kSentinel)}};
+    const auto cpu = hypercine::standalone::ForwardLevel(reference, 0, hypercine::standalone::WaveletIsa::Scalar);
+    const auto before = cl.dispatch_count();
+    cl.ForwardHorizontal26(input, width, height, input_stride,
+                           low.data() + kGuard, horizontal_stride, high.data() + kGuard, horizontal_stride);
+    cl.ForwardVertical26(low.data() + kGuard, half_width, height, horizontal_stride,
+                         bands[0].data() + kGuard, band_stride, bands[2].data() + kGuard, band_stride);
+    cl.ForwardVertical26(high.data() + kGuard, half_width, height, horizontal_stride,
+                         bands[1].data() + kGuard, band_stride, bands[3].data() + kGuard, band_stride);
+    if (cl.dispatch_count() != before + 3) {
+        std::printf("FAIL %s L1 expected three wavelet dispatches\n", domain); ++failures;
+    }
+    check_plane("L1 horizontal low", cpu_low.data(), horizontal_stride, low, horizontal_stride, half_width, height);
+    check_plane("L1 horizontal high", cpu_high.data(), horizontal_stride, high, horizontal_stride, half_width, height);
+    const char* names[] = {"L1 LL", "L1 LH", "L1 HL", "L1 HH"};
+    for (size_t i = 0; i < bands.size(); ++i)
+        check_plane(names[i], cpu.bands[i].pixels.data(), cpu.bands[i].stride,
+                    bands[i], band_stride, half_width, half_height);
+}
+
+void l1_color_chain(OpenCLFrontend& cl, int width, int height, int pattern) {
+    const size_t bgra_stride = static_cast<size_t>(width) * 4 + 16;
+    AlignedVector<uint8_t> bgra(bgra_stride * height, 0xA5);
+    HyperCineTest::DeterministicPRNG rng(0x1337BEEF + width + pattern);
+    for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
+        auto* p = bgra.data() + static_cast<size_t>(y) * bgra_stride + 4 * x;
+        if (pattern == 0) { p[0] = x * 7 + y; p[1] = y * 3 + x; p[2] = x + y * 11; }
+        else { p[0] = rng.NextByte(); p[1] = rng.NextByte(); p[2] = rng.NextByte(); }
+        p[3] = 255;
+    }
+    auto cpu = hypercine::standalone::ConvertFilmScan3Bgra(bgra.data(), bgra.size(), width, height, bgra_stride);
+    const int ys = align8(width) + 8, cs = align8(width / 2) + 16;
+    AlignedVector<int16_t> y(static_cast<size_t>(ys) * height + 2 * kGuard, kSentinel);
+    AlignedVector<int16_t> cr(static_cast<size_t>(cs) * height + 2 * kGuard, kSentinel);
+    AlignedVector<int16_t> cb(static_cast<size_t>(cs) * height + 2 * kGuard, kSentinel);
+    const auto before = cl.dispatch_count();
+    cl.ConvertBgra(bgra.data(), bgra.size(), width, height, bgra_stride,
+                   y.data() + kGuard, ys, cr.data() + kGuard, cb.data() + kGuard, cs);
+    if (cl.dispatch_count() != before + 1) { std::printf("FAIL L1 color dispatch count\n"); ++failures; }
+    check_plane("L1 Y", cpu[0].pixels.data(), cpu[0].stride, y, ys, width, height);
+    check_plane("L1 Cr", cpu[1].pixels.data(), cpu[1].stride, cr, cs, width / 2, height);
+    check_plane("L1 Cb", cpu[2].pixels.data(), cpu[2].stride, cb, cs, width / 2, height);
+    l1_plane(cl, y.data() + kGuard, ys, cpu[0], "color Y");
+    l1_plane(cl, cr.data() + kGuard, cs, cpu[1], "color Cr");
+    l1_plane(cl, cb.data() + kGuard, cs, cpu[2], "color Cb");
+    if (cl.dispatch_count() != before + 10) { std::printf("FAIL color-to-L1 dispatch count\n"); ++failures; }
+}
+
+void l1_native_planes(OpenCLFrontend& cl, int width, int height, int pattern) {
+    const auto before = cl.dispatch_count();
+    for (int channel = 0; channel < 3; ++channel) {
+        const int plane_width = channel == 0 ? width : width / 2;
+        hypercine::standalone::Plane plane(plane_width, height);
+        HyperCineTest::DeterministicPRNG rng(0x1337BEEF + width + 19 * channel + pattern);
+        for (int y = 0; y < height; ++y) for (int x = 0; x < plane_width; ++x) {
+            const int value = pattern == 0 ? (x * 13 + y * 31 + channel * 113) % 1025
+                                           : static_cast<int>(rng.Next() % 1025);
+            plane.pixels[static_cast<size_t>(y) * plane.stride + x] = static_cast<int16_t>(value);
+        }
+        l1_plane(cl, plane.pixels.data(), plane.stride, plane, "native plane");
+    }
+    if (cl.dispatch_count() != before + 9) { std::printf("FAIL native-plane L1 dispatch count\n"); ++failures; }
+}
+
 template <class F> void reject(const char* name, F call, const AlignedVector<int16_t>& output,
                                const AlignedVector<int16_t>& other, const AlignedVector<int16_t>& third) {
     bool threw = false;
@@ -184,6 +270,12 @@ int main(int argc, char** argv) {
             for (bool padded : {false, true}) for (int pattern = 0; pattern != 4; ++pattern) {
                 if (geometry.first >= 128 && geometry.first != 130 && pattern != 3) color_case(cl, geometry.first, geometry.second, padded, pattern);
                 wavelet_case(cl, geometry.first, geometry.second, padded, pattern);
+            }
+        }
+        for (const auto geometry : {std::pair<int,int>{128, 24}, {256, 256}, {1920, 1080}}) {
+            for (int pattern = 0; pattern < 2; ++pattern) {
+                l1_color_chain(cl, geometry.first, geometry.second, pattern);
+                l1_native_planes(cl, geometry.first, geometry.second, pattern);
             }
         }
     } catch (const std::exception& e) { std::printf("FAIL: %s\n", e.what()); return 1; }
