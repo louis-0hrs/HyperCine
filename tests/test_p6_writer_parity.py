@@ -19,6 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import p6_writer_parity as gate
 import p6_output_paths as paths
+from test_p6_profile_measure import P6ProfileReportSafety
 
 
 class RawPathSpelling(unittest.TestCase):
