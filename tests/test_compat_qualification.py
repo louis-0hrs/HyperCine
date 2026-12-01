@@ -12,10 +12,14 @@ recorded digest.
 Synthetic fixtures only; no retained corpus and no external decoder is needed.
 """
 import copy
+import errno
+import importlib.util
 import os
 from unittest import mock
 import pathlib
+import socket
 import subprocess
+import threading
 import time
 import json
 from pathlib import Path
@@ -335,6 +339,199 @@ class ReplayControls(unittest.TestCase):
                 cq.validate_matrix(broken, self.root)
 
 
+class DescendantWitness:
+    """A closed-pipe child must start, answer, and then lose its own socket.
+
+    Only the disposable descendant owns the connected endpoint. A readiness
+    challenge completes before its parent may exit. Its 30-second watchdog
+    cannot explain an EOF accepted within our ten-second observation window;
+    watchdog expiry also sends an explicit failure byte. Finally cleanup uses
+    this separate socket, never a reaped process or recycled process-group ID.
+    """
+    RUN_TIMEOUT = 5
+    OBSERVATION_WINDOW = 10
+
+    def __init__(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.marker = Path(self.temp.name) / 'ready'
+        self.listener = socket.socket()
+        try:
+            self.listener.bind(('127.0.0.1', 0))
+            self.listener.listen(1)
+            self.listener.settimeout(self.RUN_TIMEOUT)
+        except BaseException:
+            self.listener.close()
+            self.temp.cleanup()
+            raise
+        self.connection = None
+        self.readiness_error = None
+        self.ready = False
+        self.survival_ack = False
+        self.lock = threading.Lock()
+        self.closing = False
+        self.accepted = threading.Event()
+        self.started = time.monotonic()
+        self.thread = threading.Thread(target=self._handshake, daemon=True)
+
+    def __enter__(self):
+        self.thread.start()
+        return self
+
+    @staticmethod
+    def receive(connection, count, deadline):
+        value = bytearray()
+        while len(value) < count:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError('descendant witness deadline expired')
+            connection.settimeout(remaining)
+            chunk = connection.recv(count - len(value))
+            if not chunk:
+                break
+            value.extend(chunk)
+        return bytes(value)
+
+    def _handshake(self):
+        try:
+            connection, _ = self.listener.accept()
+            with self.lock:
+                if self.closing:
+                    connection.close()
+                    return
+                self.connection = connection
+                self.accepted.set()
+            deadline = self.started + self.RUN_TIMEOUT
+            if self.receive(self.connection, 5, deadline) != b'READY':
+                raise AssertionError('descendant readiness missing')
+            self.connection.sendall(b'P')
+            if self.receive(self.connection, 1, deadline) != b'A':
+                raise AssertionError('descendant readiness challenge failed')
+            self.ready = True
+            self.connection.sendall(b'G')
+        except Exception:
+            self.readiness_error = 'descendant readiness handshake failed'
+
+    def command(self):
+        # Child stdout/stderr are closed capture pipes. The socket is its only
+        # liveness witness and remains open until the child process exits.
+        child = '''import pathlib, socket, sys, time
+s = socket.create_connection(('127.0.0.1', %d), timeout=5)
+s.settimeout(30)
+s.sendall(b'READY')
+if s.recv(1) != b'P': sys.exit(2)
+s.sendall(b'A')
+if s.recv(1) != b'G': sys.exit(3)
+ready = pathlib.Path(%r)
+pending = ready.with_suffix('.pending')
+pending.write_bytes(b'READY')
+pending.replace(ready)
+deadline = time.monotonic() + 30
+while True:
+    remaining = deadline - time.monotonic()
+    if remaining <= 0:
+        s.sendall(b'X')
+        sys.exit(4)
+    s.settimeout(remaining)
+    try:
+        message = s.recv(1)
+    except socket.timeout:
+        s.sendall(b'X')
+        sys.exit(4)
+    if message == b'P':
+        s.sendall(b'A')
+    elif message in (b'S', b''):
+        sys.exit(0)
+    else:
+        sys.exit(5)
+''' % (self.listener.getsockname()[1], str(self.marker))
+        flags = ['-B'] + (['-O'] if sys.flags.optimize else [])
+        parent = '''import pathlib, subprocess, sys, time
+child = subprocess.Popen([sys.executable] + %r + ['-c', %r],
+    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+    stderr=subprocess.DEVNULL, close_fds=True)
+try:
+    deadline = time.monotonic() + 5
+    ready = pathlib.Path(%r)
+    while not ready.exists():
+        if child.poll() is not None or time.monotonic() >= deadline:
+            raise RuntimeError('descendant did not become ready')
+        time.sleep(.005)
+    if ready.read_bytes() != b'READY' or child.poll() is not None:
+        raise RuntimeError('descendant exited before parent')
+except BaseException:
+    if child.poll() is None: child.kill()
+    child.wait(timeout=2)
+    raise
+sys.stdout.write('ready')
+''' % (flags, child, str(self.marker))
+        return [sys.executable] + flags + ['-c', parent]
+
+    def assert_contained(self, test):
+        self.thread.join(timeout=2)
+        test.assertFalse(self.thread.is_alive(), 'descendant handshake incomplete')
+        test.assertIsNone(self.readiness_error, 'descendant readiness missing')
+        test.assertTrue(self.ready, 'descendant readiness missing')
+        deadline = self.started + self.OBSERVATION_WINDOW
+        test.assertLess(time.monotonic(), deadline, 'descendant observation expired')
+        try:
+            self.connection.sendall(b'P')
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        try:
+            reply = self.receive(self.connection, 1, min(deadline, time.monotonic() + 2))
+        except ConnectionResetError:
+            reply = b''  # Windows may reset the socket on forced termination.
+        except socket.timeout:
+            test.fail('descendant termination not witnessed')
+        self.survival_ack = reply == b'A'
+        test.assertLess(time.monotonic(), deadline, 'descendant observation expired')
+        test.assertEqual(reply, b'', 'descendant survived cleanup')
+
+    def __exit__(self, *exc):
+        with self.lock:
+            self.closing = True
+            connection = self.connection
+        try:
+            # Interrupt a pending accept/READY read before joining. No second
+            # reader may compete with the handshake for the same endpoint.
+            try:
+                self.listener.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.listener.close()
+            interrupted = self.thread.is_alive()
+            if interrupted and connection is not None:
+                try:
+                    connection.shutdown(socket.SHUT_RDWR)
+                except OSError:
+                    pass
+                connection.close()
+            self.thread.join(timeout=2)
+            if self.thread.is_alive():
+                raise AssertionError('descendant handshake did not stop')
+            if connection is not None and not interrupted:
+                try:
+                    connection.settimeout(2)
+                    connection.sendall(b'S')
+                    try:
+                        connection.shutdown(socket.SHUT_WR)
+                    except OSError as error:
+                        if error.errno not in (errno.ENOTCONN, 10057):
+                            raise
+                    deadline = time.monotonic() + 2
+                    for _ in range(8):
+                        if self.receive(connection, 1, deadline) == b'':
+                            break
+                    else:
+                        raise AssertionError('descendant fixture did not stop')
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
+        finally:
+            if connection is not None:
+                connection.close()
+            self.temp.cleanup()
+
+
 class ProcessControls(unittest.TestCase):
     def run_tool(self, source, **kwargs):
         from compat_process import run_bounded
@@ -405,14 +602,49 @@ class ProcessControls(unittest.TestCase):
             run_bounded(['MISSING_SECRET_PRIVATE_EXECUTABLE'])
 
     def test_exited_parent_grandchild_cleanup(self):
-        import time
+        with DescendantWitness() as witness:
+            self.assertEqual(run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT), b'ready')
+            witness.assert_contained(self)
+
+    def test_cleanup_omission_is_detected(self):
+        # Mutate a disposable copy of the actual runner, not a stand-in model.
+        # POSIX still kills/reaps its owned anchor; Windows still assigns its
+        # job. Only descendant containment is omitted. The separate witness
+        # endpoint stops any surviving child even when an assertion fails.
+        source = Path(compat_process.__file__).read_text(encoding='utf-8')
+        old, new = (('limits.Basic.Flags = 0x2000', 'limits.Basic.Flags = 0')
+                    if os.name == 'nt' else
+                    ('os.killpg(anchor.pid, signal.SIGKILL)',
+                     'os.kill(anchor.pid, signal.SIGKILL)'))
+        self.assertEqual(source.count(old), 1, 'cleanup mutation target changed')
         with tempfile.TemporaryDirectory() as temp:
-            sentinel = Path(temp) / 'escaped'
-            child = "import time,pathlib; time.sleep(1); pathlib.Path(%r).write_text('escaped')" % str(sentinel)
-            source = "import subprocess,sys; subprocess.Popen([sys.executable,'-c',%r],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)" % child
-            self.run_tool(source, timeout=0.5)
-            time.sleep(1.2)
-            self.assertFalse(sentinel.exists(), 'grandchild escaped containment')
+            path = Path(temp) / 'compat_process_omission.py'
+            path.write_text(source.replace(old, new), encoding='utf-8')
+            spec = importlib.util.spec_from_file_location('compat_process_omission', path)
+            mutant = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mutant)
+            with DescendantWitness() as witness:
+                self.assertEqual(mutant.run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT), b'ready')
+                with self.assertRaisesRegex(AssertionError, 'descendant survived cleanup'):
+                    witness.assert_contained(self)
+                self.assertTrue(witness.survival_ack, 'omission must leave a live answering child')
+        # Restored production code must pass the same witness immediately.
+        self.test_exited_parent_grandchild_cleanup()
+
+    def test_cleanup_witness_rejects_eof_before_readiness(self):
+        with DescendantWitness() as witness:
+            with socket.create_connection(witness.listener.getsockname(), timeout=2):
+                pass
+            with self.assertRaisesRegex(AssertionError, 'descendant readiness missing'):
+                witness.assert_contained(self)
+
+    def test_cleanup_witness_aborts_pending_handshake(self):
+        with DescendantWitness() as witness:
+            peer = socket.create_connection(witness.listener.getsockname(), timeout=2)
+            self.addCleanup(peer.close)
+            self.assertTrue(witness.accepted.wait(timeout=2), 'witness did not accept peer')
+            # Keep the peer open without sending READY until __exit__ runs.
+        self.assertFalse(witness.thread.is_alive(), 'witness reader survived cleanup')
 
     def test_inherited_pipe_descendant(self):
         import time
@@ -1350,9 +1582,9 @@ class IndependentReviewControls(unittest.TestCase):
  def test_stderr_over_limit(self):
   with self.assertRaisesRegex(ValueError,'output limit'):run_bounded([sys.executable,'-c',"import os;os.write(2,b'x'*8193)"],stdout_limit=8192)
  def test_closed_pipe_descendant_cleanup(self):
-  f=self.root/'sentinel';child="import time,pathlib;time.sleep(.4);pathlib.Path(%r).write_text('x')"%str(f)
-  run_bounded([sys.executable,'-c',"import subprocess,sys;subprocess.Popen([sys.executable,'-c',%r],stdout=subprocess.DEVNULL,stderr=subprocess.DEVNULL)"%child],timeout=1)
-  time.sleep(.6);self.assertFalse(f.exists())
+  with DescendantWitness() as witness:
+   self.assertEqual(run_bounded(witness.command(),timeout=witness.RUN_TIMEOUT),b'ready')
+   witness.assert_contained(self)
 
 
 class Metrics(unittest.TestCase):
