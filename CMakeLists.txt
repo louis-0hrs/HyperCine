@@ -475,7 +475,8 @@ if(HYPERCINE_BUILD_STANDALONE)
         # driver. vulkan_frontend.cpp calls them before it allocates anything.
         target_sources(hypercine_standalone PRIVATE
             src/vulkan/vulkan_frontend.cpp
-            src/vulkan/vulkan_admission.cpp)
+            src/vulkan/vulkan_admission.cpp
+            src/vulkan/vulkan_lifetime.cpp)
         target_include_directories(hypercine_standalone PRIVATE
             "${VULKAN_GEN_DIR}" ${Vulkan_INCLUDE_DIRS})
         target_compile_definitions(hypercine_standalone PRIVATE
@@ -807,6 +808,19 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_resource_faults PROPERTIES
                 LABELS "vulkan;negative-control"
                 SKIP_RETURN_CODE 77 TIMEOUT 600)
+
+            # #419: submission ownership and deferred disposal. Vulkan-free on
+            # purpose: the arms that matter (wait fails twice, device loss at
+            # submit and at wait, persistent unknown completion, missing destroy
+            # entry point) must not be provoked by injecting faults into a live
+            # driver and then really destroying pending work. The fake driver
+            # below records call order instead.
+            add_executable(test_vulkan_lifetime tests/test_vulkan_lifetime.cpp)
+            target_sources(test_vulkan_lifetime PRIVATE src/vulkan/vulkan_lifetime.cpp)
+            target_include_directories(test_vulkan_lifetime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
+            add_test(NAME vulkan_lifetime_ownership COMMAND test_vulkan_lifetime)
+            set_tests_properties(vulkan_lifetime_ownership PROPERTIES
+                LABELS "vulkan;negative-control" TIMEOUT 120)
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)

@@ -56,6 +56,13 @@ struct Counters {
     // Objects whose creation the driver never got to make because a fault fired
     // before the call: recorded so a test can prove the fault was reached at all.
     uint64_t faults = 0;
+    // Objects deliberately retained after an unknown completion (deferred
+    // disposal), and objects invalidated by a confirmed device loss. A session
+    // that ends normally leaves created - destroyed == 0; a quarantined or lost
+    // session must leave created - destroyed == abandoned + lost, i.e. every
+    // recorded object is accounted for and no leak is silent.
+    uint64_t abandoned = 0;
+    uint64_t lost = 0;
 };
 
 Counters counters();

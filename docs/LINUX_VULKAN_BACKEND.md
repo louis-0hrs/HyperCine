@@ -25,10 +25,13 @@ compares every sample against the CPU reference bit for bit - zero tolerance.
 | `tools/vulkan_spirv_embed.cpp` | deterministic GLSL -> SPIR-V embedder |
 | `src/vulkan/vulkan_admission.h` | internal, Vulkan-free admission/geometry guards (#419) |
 | `src/vulkan/vulkan_admission.cpp` | the guards themselves; unit- and mutation-testable without a driver |
+| `src/vulkan/vulkan_lifetime.h` | internal, Vulkan-free submission ownership/deferred-disposal ledger (#419) |
+| `src/vulkan/vulkan_lifetime.cpp` | the completion policy; fake-driver testable without a device |
 | `src/vulkan/vulkan_test_seam.h` | internal fault-injection seam + driver-object counters (#419) |
 | `tests/test_vulkan_filmscan3.cpp` | CPU <-> Vulkan parity and benchmark harness |
 | `tests/test_vulkan_admission.cpp` | deterministic admission controls (#419) |
 | `tests/test_vulkan_resource_faults.cpp` | fault-injected resource lifetime (#419) |
+| `tests/test_vulkan_lifetime.cpp` | submission ownership, device loss and deferred disposal arms (#419) |
 
 ## Build
 
@@ -153,13 +156,41 @@ each is covered by a gate that runs without a GPU:
    and used for every buffer, which is only correct by luck: a type can be legal
    for the first allocation and forbidden for the next one.
 3. **Rollback on partial failure.** Every creation step releases exactly what it
-   already created before rethrowing; `run()` releases the descriptor set and
-   command buffer through one guard; a failed constructor runs the same teardown
-   as a normal destructor. The guard refuses to free a command buffer or
-   descriptor set while a submission may still be in flight
-   (VUID-vkFreeCommandBuffers-pCommandBuffers-00047), and a wait that fails twice
-   *poisons* the session instead: further calls throw and the session is disposed
-   at device level rather than by destroying pools that still own in-flight work.
+   already created before rethrowing; a failed constructor runs the same teardown
+   as a normal destructor.
+
+### Ownership and deferred disposal (#419 review hold)
+
+A guard that "refuses to free" is still a guard that can be wrong: the previous
+version kept `submitted`/`idle` flags next to the handles, and although the
+`run()` guard honoured them, the caller's pipeline and buffer guards ran their
+destructors during unwinding and destroyed a pipeline, buffers and device memory
+that could still have been executing. Teardown then called `vkDestroyDevice`
+with live child pools.
+
+Ownership is now explicit. `src/vulkan/vulkan_lifetime.{h,cpp}` is a Vulkan-free
+ledger: every successful creation moves into it, and every destroy is issued
+only through `Ledger::release()`/`Ledger::drain()`. Because the ledger owns the
+completion state, the guards have nothing left to decide — a destructor that
+runs during unwinding after an unresolved wait releases nothing, by construction.
+
+The completion policy is the whole contract:
+
+| Completion | What may be destroyed | Accounting |
+|---|---|---|
+| `Complete` | everything, innermost first (reverse creation order) | `disposed` |
+| `DeviceLost` | the device and the instance only; children were invalidated with the device and are never passed to a destroy call | `lost` |
+| `Unknown` | nothing, no driver call at all — the bundle is retained on purpose (deferred disposal) | `abandoned` |
+
+`vkQueueWaitIdle` is retried once. If the retry fails, the *actual* `VkResult`
+decides: only `VK_ERROR_DEVICE_LOST` takes the device-loss path, every other
+failure quarantines the session without claiming loss or completion. A
+quarantined session refuses further work and is not reused. Teardown makes one
+last idle observation: if it succeeds the retained bundle is released normally,
+otherwise it stays retained and counted. The device destroy entry point is
+acquired immediately after `vkCreateDevice`, and the instance is owned by an RAII
+guard before `new Impl()` can throw, so no early failure leaves a live device or
+instance behind.
 
 ### Fault controls
 
@@ -172,6 +203,17 @@ design and the request must still succeed with correct output.
 ```
 device: NVIDIA A2 (discrete-gpu, software=0)
 fault cases: 63, failures: 0
+RESULT: PASS
+```
+
+`tests/test_vulkan_lifetime.cpp` covers the arms that must never be provoked on a
+live driver — a double wait failure and its teardown retry, device loss at submit
+and at wait, persistent unknown completion, a missing device destroy entry point
+and a partial constructor — through a recording fake `Sink`. It needs no Vulkan
+loader, so it cannot silently skip where the behaviour matters.
+
+```
+lifetime cases: 24, failures: 0
 RESULT: PASS
 ```
 
