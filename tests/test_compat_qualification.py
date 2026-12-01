@@ -509,7 +509,11 @@ sys.stdout.write('ready')
             self.thread.join(timeout=2)
             if self.thread.is_alive():
                 raise AssertionError('descendant handshake did not stop')
-            if connection is not None and not interrupted:
+            # STOP is meaningful only after an acknowledged handshake. A peer
+            # that already closed before READY must only be closed locally;
+            # another read can raise Winsock WSAECONNABORTED (10053).
+            if (connection is not None and not interrupted and self.ready
+                    and self.readiness_error is None):
                 try:
                     connection.settimeout(2)
                     connection.sendall(b'S')
@@ -637,6 +641,11 @@ class ProcessControls(unittest.TestCase):
                 pass
             with self.assertRaisesRegex(AssertionError, 'descendant readiness missing'):
                 witness.assert_contained(self)
+            # Model the observed native Windows teardown read. An unsuccessful
+            # handshake must not attempt this read on any platform.
+            witness.receive = mock.Mock(side_effect=ConnectionAbortedError(
+                10053, 'synthetic closed peer'))
+        witness.receive.assert_not_called()
 
     def test_cleanup_witness_aborts_pending_handshake(self):
         with DescendantWitness() as witness:
