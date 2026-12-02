@@ -30,6 +30,9 @@ def sha256(data):
 
 
 def unpack_frame(raw, counts=COUNTS):
+    if (len(counts) != 3 or any(type(count) is not int or count <= 0 for count in counts)
+            or counts[0] != 2 * counts[1] or counts[1] != counts[2]):
+        raise ValueError("invalid 4:2:2 plane counts")
     if len(raw) != sum(counts) * 2:
         raise ValueError("invalid frame length")
     values = tuple(v[0] for v in struct.iter_unpack("<H", raw))
@@ -66,14 +69,18 @@ def run_chain(source, step, generations=50, counts=COUNTS):
     if type(generations) is not int or not 1 <= generations <= 50:
         raise ValueError("generations must be 1..50")
     unpack_frame(source, counts)
+    source = bytes(source)
     previous, first = source, None
-    seen = {sha256(source): 0}
+    # Keep one immutable frame per distinct result (at most 51 frames).
+    # Digests are evidence identifiers, not the equality oracle.
+    seen = {source: 0}
     rows = []
     stable_since = None
     for generation in range(1, generations + 1):
         # Critical: pass the PREVIOUS decoded result, not the original source.
         output, evidence = step(previous, generation)
         unpack_frame(output, counts)
+        output = bytes(output)
         if first is None:
             first = output
         digest = sha256(output)
@@ -85,7 +92,7 @@ def run_chain(source, step, generations=50, counts=COUNTS):
             "output_sha256": digest,
             "equals_previous": same_previous,
             "equals_first": output == first,
-            "earlier_equal_generation": seen.get(digest),
+            "earlier_equal_generation": seen.get(output),
             "versus_original": compare_frames(source, output, counts),
             "versus_first": compare_frames(first, output, counts),
             "versus_previous": compare_frames(previous, output, counts),
@@ -95,11 +102,11 @@ def run_chain(source, step, generations=50, counts=COUNTS):
             "step_evidence": evidence,
         }
         rows.append(row)
-        seen.setdefault(digest, generation)
+        seen.setdefault(output, generation)
         previous = output
     return {
         "source_sha256": sha256(source), "generations": generations,
-        "initial_lossless": rows[0]["output_sha256"] == sha256(source),
+        "initial_lossless": first == source,
         "no_extra_loss_in_measured_generations": all(r["equals_first"] for r in rows[1:]) if generations >= 2 else None,
         "observed_final_stable_since_generation": stable_since,
         "rows": rows,

@@ -57,6 +57,45 @@ class GenerationControls(unittest.TestCase):
         self.assertEqual(r["rows"][1]["earlier_equal_generation"], 0)
         self.assertIsNone(r["observed_final_stable_since_generation"])
 
+    def test_exact_repeat_verdict_does_not_depend_on_report_digest(self):
+        source = pack(range(8))
+        different = pack([20] * 8)
+        outputs = (different, source, different, different)
+        with mock.patch.object(m, "sha256", return_value="0" * 64):
+            r = m.run_chain(source, lambda raw, n: (outputs[n - 1], {}), 4, COUNTS)
+        with self.subTest(field="initial_lossless"):
+            self.assertFalse(r["initial_lossless"])
+        with self.subTest(field="earlier_equal_generation"):
+            self.assertEqual([row["earlier_equal_generation"] for row in r["rows"]], [None, 0, 1, 1])
+        self.assertEqual(r["observed_final_stable_since_generation"], 3)
+
+    def test_step_can_reuse_a_mutable_output_buffer(self):
+        source = pack(range(8))
+        different = pack([20] * 8)
+        buffer = bytearray(len(source))
+
+        def step(raw, generation):
+            self.assertEqual(raw, source if generation != 2 else different)
+            buffer[:] = different if generation != 2 else source
+            return buffer, {}
+
+        r = m.run_chain(source, step, 3, COUNTS)
+        self.assertEqual([row["equals_first"] for row in r["rows"]], [True, False, True])
+        self.assertEqual([row["equals_previous"] for row in r["rows"]], [False] * 3)
+        self.assertEqual([row["earlier_equal_generation"] for row in r["rows"]], [None, 0, 1])
+
+    def test_reject_wrong_422_plane_partitions(self):
+        source = pack(range(8))
+        for counts in ((4, 4), (4, 2, 1, 1), (2, 3, 3), (4, 3, 1),
+                       (4, 4, 0), (4, 5, -1), (4, 3, True), (4, 2.0, 2)):
+            with self.subTest(counts=counts):
+                with self.assertRaisesRegex(ValueError, "invalid 4:2:2 plane counts"):
+                    m.compare_frames(source, source, counts)
+                step = mock.Mock()
+                with self.assertRaisesRegex(ValueError, "invalid 4:2:2 plane counts"):
+                    m.run_chain(source, step, 2, counts)
+                step.assert_not_called()
+
     def test_metrics_signed_bias_and_changed_count(self):
         r = m.plane_metrics([0,2,4], [1,2,2])
         self.assertEqual(r["changed_samples"], 2)
