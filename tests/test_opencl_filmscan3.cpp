@@ -251,6 +251,63 @@ void invalid_cases(OpenCLFrontend& cl) {
     reject("extreme wavelet extent", [&] { cl.ForwardHorizontal26(src.data(), w, std::numeric_limits<int>::max(), std::numeric_limits<int>::max(), out.data(), w / 2, other.data(), w / 2); }, out, other, third);
     if (cl.dispatch_count() != before) { std::printf("FAIL invalid input dispatched a kernel\n"); ++failures; }
 }
+
+// The injected failure occurs immediately before the final blocking read,
+// after earlier reads succeeded. No caller buffer may be partially published.
+void final_read_failure_case(bool gpu_required, int mode) {
+    constexpr int width = 128, height = 24, stride = 136;
+    const size_t bgra_stride = static_cast<size_t>(width) * 4 + 16;
+    AlignedVector<uint8_t> bgra(bgra_stride * height, 0xA5);
+    AlignedVector<int16_t> src(static_cast<size_t>(stride) * height, 0);
+    for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
+        auto* p = bgra.data() + static_cast<size_t>(y) * bgra_stride + 4 * x;
+        p[0] = x * 7 + y; p[1] = y * 3 + x; p[2] = x + y * 11; p[3] = 255;
+        src[static_cast<size_t>(y) * stride + x] = static_cast<int16_t>((x * 13 + y * 31) % 1025);
+    }
+    const size_t output_size = static_cast<size_t>(stride) * height + 2 * kGuard;
+    AlignedVector<int16_t> first(output_size, kSentinel), second(output_size, kSentinel), third(output_size, kSentinel);
+    OpenCLFrontend cl(gpu_required);
+    const char* name = mode == 0 ? "color" : mode == 1 ? "horizontal" : "vertical";
+    auto call = [&] {
+        if (mode == 0) {
+            cl.ConvertBgra(bgra.data(), bgra.size(), width, height, bgra_stride,
+                           first.data() + kGuard, stride, second.data() + kGuard, third.data() + kGuard, stride);
+        } else if (mode == 1) {
+            cl.ForwardHorizontal26(src.data(), width, height, stride,
+                                   first.data() + kGuard, stride, second.data() + kGuard, stride);
+        } else {
+            cl.ForwardVertical26(src.data(), width, height, stride,
+                                 first.data() + kGuard, stride, second.data() + kGuard, stride);
+        }
+    };
+    const auto dispatches = cl.dispatch_count();
+    const auto reads = cl.successful_read_count();
+    const auto injections = cl.injected_failure_count();
+    if (cl.poisoned()) { std::printf("FAIL %s fresh instance poisoned\n", name); ++failures; }
+    cl.fail_next_final_read_for_testing();
+    bool threw = false;
+    try { call(); } catch (const std::runtime_error&) { threw = true; }
+    if (!threw || !cl.poisoned() || cl.dispatch_count() != dispatches + 1 ||
+        cl.successful_read_count() != reads + (mode == 0 ? 2 : 1) ||
+        cl.injected_failure_count() != injections + 1) {
+        std::printf("FAIL %s final-read injection or preceding reads\n", name); ++failures;
+    }
+    for (const auto* output : {&first, &second, &third}) for (auto v : *output) {
+        if (v != kSentinel) { std::printf("FAIL %s failed read published output\n", name); ++failures; break; }
+    }
+
+    // Poisoned sessions must reject even a valid retry before dispatch/read.
+    const auto poisoned_dispatches = cl.dispatch_count(), poisoned_reads = cl.successful_read_count();
+    threw = false;
+    try { call(); } catch (const std::runtime_error&) { threw = true; }
+    if (!threw || !cl.poisoned() || cl.dispatch_count() != poisoned_dispatches ||
+        cl.successful_read_count() != poisoned_reads || cl.injected_failure_count() != injections + 1) {
+        std::printf("FAIL %s poisoned retry was not refused before dispatch\n", name); ++failures;
+    }
+    for (const auto* output : {&first, &second, &third}) for (auto v : *output) {
+        if (v != kSentinel) { std::printf("FAIL %s poisoned retry published output\n", name); ++failures; break; }
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -266,6 +323,7 @@ int main(int argc, char** argv) {
         std::printf("OpenCL platform=%s device=%s driver=%s gpu=%d\n", cl.info().platform_name.c_str(),
                     cl.info().device_name.c_str(), cl.info().driver_version.c_str(), cl.info().is_gpu ? 1 : 0);
         invalid_cases(cl);
+        for (int mode = 0; mode < 3; ++mode) final_read_failure_case(required, mode);
         for (const auto geometry : {std::pair<int,int>{128, 24}, {256, 256}, {1920, 1080}, {130, 26}, {6, 6}}) {
             for (bool padded : {false, true}) for (int pattern = 0; pattern != 4; ++pattern) {
                 if (geometry.first >= 128 && geometry.first != 130 && pattern != 3) color_case(cl, geometry.first, geometry.second, padded, pattern);

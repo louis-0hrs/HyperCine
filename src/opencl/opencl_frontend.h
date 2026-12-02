@@ -22,6 +22,13 @@ public:
     OpenCLFrontend& operator=(const OpenCLFrontend&) = delete;
     const DeviceInfo& info() const noexcept;
     uint64_t dispatch_count() const noexcept;
+    // Test seam: fail once immediately before the final blocking read of the
+    // next otherwise valid stage. The previous reads must have succeeded.
+    // Any read failure poisons this instance; create a new one to recover.
+    void fail_next_final_read_for_testing();
+    uint64_t successful_read_count() const noexcept;
+    uint64_t injected_failure_count() const noexcept;
+    bool poisoned() const noexcept;
     // All output strides are in int16 elements. Caller owns sufficient storage;
     // only active samples are written, and padding remains unchanged.
     void ConvertBgra(const uint8_t* data, std::size_t bytes, int width, int height,

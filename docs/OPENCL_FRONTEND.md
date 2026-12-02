@@ -43,6 +43,11 @@ one quarter of global device memory, 512 MiB and signed kernel-index bounds;
 the combined input/output device buffers are additionally bounded to 512 MiB.
 These are ceilings, not reservations; device allocation can still fail. Calls
 are synchronous and read back all results before copying them to the caller.
+If a blocking read reports an error, the frontend refuses further stage calls;
+construct a new frontend to retry. The failed call does not publish any output,
+and its staging storage is retained until frontend destruction. A test seam
+simulates an unsuccessful final read enqueue after earlier reads complete; it
+does not inject or qualify an actual driver failure.
 No device-resident input, zero-copy, concurrent sharing of one frontend instance,
 or allocation-free steady-state behavior is promised.
 

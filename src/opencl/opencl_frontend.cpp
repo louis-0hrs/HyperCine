@@ -119,6 +119,10 @@ struct Buffer {
     ~Buffer(){if(v) clReleaseMemObject(v);}
     Buffer() = default; Buffer(const Buffer&) = delete; Buffer& operator=(const Buffer&) = delete;
 };
+struct Staging {
+    AlignedVector<uint8_t> bytes;
+    AlignedVector<int16_t> first, second, third;
+};
 struct Kernel {
     cl_kernel v = nullptr;
     ~Kernel(){if(v) clReleaseKernel(v);}
@@ -130,8 +134,11 @@ void copy_out(const AlignedVector<int16_t>& src, int16_t* out, int stride, int w
 }
 struct OpenCLFrontend::Impl {
     DeviceInfo info; cl_context context = nullptr; cl_command_queue queue = nullptr; cl_program program = nullptr;
-    size_t limit = 0; uint64_t dispatches = 0;
+    size_t limit = 0; uint64_t dispatches = 0, successful_reads = 0, injected_failures = 0;
+    bool is_poisoned = false, fail_final_read = false;
+    std::unique_ptr<Staging> staging;
     ~Impl(){if(queue) clFinish(queue); if(program) clReleaseProgram(program); if(queue) clReleaseCommandQueue(queue); if(context) clReleaseContext(context);}
+    void ensure_healthy() const { if(is_poisoned) throw std::runtime_error("OpenCL frontend is poisoned after read failure"); }
     explicit Impl(bool gpu_required) {
         try {
             Choice c = choose(gpu_required); info = c.info; cl_int e;
@@ -155,14 +162,35 @@ struct OpenCLFrontend::Impl {
     void run(cl_kernel k, size_t x, size_t y) {
         const size_t global[2]={x,y}; check(clEnqueueNDRangeKernel(queue,k,2,nullptr,global,nullptr,0,nullptr,nullptr),"enqueue kernel"); ++dispatches;
     }
-    void read(cl_mem m, size_t n, void* p){check(clEnqueueReadBuffer(queue,m,CL_TRUE,0,n,p,0,nullptr,nullptr),"read buffer");}
+    void read(cl_mem m, size_t n, void* p, bool final) {
+        cl_int e;
+        if (final && fail_final_read) {
+            fail_final_read = false;
+            ++injected_failures;
+            // Emulate an unsuccessful enqueue, without submitting this read.
+            e = CL_OUT_OF_RESOURCES;
+        } else {
+            e = clEnqueueReadBuffer(queue,m,CL_TRUE,0,n,p,0,nullptr,nullptr);
+        }
+        if(e != CL_SUCCESS) {
+            // Preserve staging and refuse reuse after a real read failure.
+            is_poisoned = true;
+            check(e,"read buffer");
+        }
+        ++successful_reads;
+    }
 };
 DeviceInfo DiscoverDevice(bool gpu_required) { try{return choose(gpu_required).info;}catch(const std::exception& e){DeviceInfo i;i.notes=e.what();return i;} }
 OpenCLFrontend::OpenCLFrontend(bool gpu_required):impl_(new Impl(gpu_required)){}
 OpenCLFrontend::~OpenCLFrontend()=default;
 const DeviceInfo& OpenCLFrontend::info() const noexcept{return impl_->info;}
 uint64_t OpenCLFrontend::dispatch_count() const noexcept{return impl_->dispatches;}
+void OpenCLFrontend::fail_next_final_read_for_testing(){impl_->ensure_healthy();impl_->fail_final_read=true;}
+uint64_t OpenCLFrontend::successful_read_count() const noexcept{return impl_->successful_reads;}
+uint64_t OpenCLFrontend::injected_failure_count() const noexcept{return impl_->injected_failures;}
+bool OpenCLFrontend::poisoned() const noexcept{return impl_->is_poisoned;}
 void OpenCLFrontend::ConvertBgra(const uint8_t* data, size_t bytes, int w, int h, size_t stride, int16_t* y, int ys, int16_t* cr, int16_t* cb, int cs) {
+    impl_->ensure_healthy();
     if(!data||!y||!cr||!cb||w<2||(w&1)||h<1||ys<w||cs<w/2) throw std::invalid_argument("invalid color geometry, pointers or strides");
     size_t input=extent(stride,size_t(h),mul(size_t(w),4));
     if(input>bytes||input>size_t(std::numeric_limits<std::ptrdiff_t>::max())||input>size_t(std::numeric_limits<int>::max())||stride>size_t(std::numeric_limits<int>::max())) throw std::invalid_argument("invalid source extent");
@@ -171,39 +199,50 @@ void OpenCLFrontend::ConvertBgra(const uint8_t* data, size_t bytes, int w, int h
     size_t ibytes=mul(is,size_t(h)), ybytes=mul(mul(yst,size_t(h)),sizeof(int16_t)), cbytes=mul(mul(cst,size_t(h)),sizeof(int16_t));
     impl_->budget(ibytes);impl_->budget(ybytes);impl_->budget(cbytes);
     if(ibytes > kHostLimit-ybytes || cbytes > (kHostLimit-ibytes-ybytes)/2) throw std::invalid_argument("total memory budget exceeded");
-    AlignedVector<uint8_t> vin(ibytes); AlignedVector<int16_t> vy(ybytes/2), vr(cbytes/2), vb(cbytes/2);
+    impl_->staging.reset(new Staging);
+    auto& vin=impl_->staging->bytes; auto& vy=impl_->staging->first; auto& vr=impl_->staging->second; auto& vb=impl_->staging->third;
+    vin.resize(ibytes); vy.resize(ybytes/2); vr.resize(cbytes/2); vb.resize(cbytes/2);
     for(int row=0;row<h;++row) std::copy_n(data+size_t(row)*stride,size_t(w)*4,vin.data()+size_t(row)*is);
     Buffer a,b,c,d; impl_->buffer(a,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,ibytes,vin.data()); impl_->buffer(b,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,ybytes,vy.data()); impl_->buffer(c,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,cbytes,vr.data()); impl_->buffer(d,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,cbytes,vb.data());
     cl_int e; Kernel k; k.v=clCreateKernel(impl_->program,"color",&e);check(e,"create color kernel"); int st=int(is), ypitch=int(yst), cpitch=int(cst);
     arg(k.v,0,sizeof(a.v),&a.v);arg(k.v,1,sizeof(b.v),&b.v);arg(k.v,2,sizeof(c.v),&c.v);arg(k.v,3,sizeof(d.v),&d.v);arg(k.v,4,sizeof(w),&w);arg(k.v,5,sizeof(h),&h);arg(k.v,6,sizeof(st),&st);arg(k.v,7,sizeof(ypitch),&ypitch);arg(k.v,8,sizeof(cpitch),&cpitch);
-    impl_->run(k.v,size_t(w),size_t(h)); impl_->read(b.v,ybytes,vy.data());impl_->read(c.v,cbytes,vr.data());impl_->read(d.v,cbytes,vb.data());
+    impl_->run(k.v,size_t(w),size_t(h)); impl_->read(b.v,ybytes,vy.data(),false);impl_->read(c.v,cbytes,vr.data(),false);impl_->read(d.v,cbytes,vb.data(),true);
     copy_out(vy,y,ys,w,h,ypitch);copy_out(vr,cr,cs,w/2,h,cpitch);copy_out(vb,cb,cs,w/2,h,cpitch);
+    impl_->staging.reset();
 }
 void OpenCLFrontend::ForwardHorizontal26(const int16_t* src, int w, int h, int ss, int16_t* low, int ls, int16_t* high, int hs) {
+    impl_->ensure_healthy();
     if(!src||!low||!high||w<6||(w&1)||h<1||ss<w||ls<w/2||hs<w/2) throw std::invalid_argument("invalid horizontal geometry, pointers or strides");
     plane_extent(size_t(ss),size_t(h),size_t(w)); plane_extent(size_t(ls),size_t(h),size_t(w/2)); plane_extent(size_t(hs),size_t(h),size_t(w/2));
     size_t ip=padded(size_t(w),8), op=padded(size_t(w/2),8);
     size_t inbytes=mul(mul(ip,size_t(h)),sizeof(int16_t)), outbytes=mul(mul(op,size_t(h)),sizeof(int16_t));
     impl_->budget(inbytes);impl_->budget(outbytes);if(outbytes>(kHostLimit-inbytes)/2) throw std::invalid_argument("total memory budget exceeded");
-    AlignedVector<int16_t> input(inbytes/2), l(outbytes/2), r(outbytes/2);
+    impl_->staging.reset(new Staging);
+    auto& input=impl_->staging->first; auto& l=impl_->staging->second; auto& r=impl_->staging->third;
+    input.resize(inbytes/2); l.resize(outbytes/2); r.resize(outbytes/2);
     for(int row=0;row<h;++row) std::copy_n(src+size_t(row)*size_t(ss),w,input.data()+size_t(row)*ip);
     Buffer a,b,c;impl_->buffer(a,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,inbytes,input.data());impl_->buffer(b,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,outbytes,l.data());impl_->buffer(c,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,outbytes,r.data());
     cl_int e;Kernel k;k.v=clCreateKernel(impl_->program,"wave",&e);check(e,"create wavelet kernel");int vertical=0, istride=int(ip), ostride=int(op);
     arg(k.v,0,sizeof(a.v),&a.v);arg(k.v,1,sizeof(b.v),&b.v);arg(k.v,2,sizeof(c.v),&c.v);arg(k.v,3,sizeof(w),&w);arg(k.v,4,sizeof(h),&h);arg(k.v,5,sizeof(vertical),&vertical);arg(k.v,6,sizeof(istride),&istride);arg(k.v,7,sizeof(ostride),&ostride);
-    impl_->run(k.v,size_t(w/2),size_t(h));impl_->read(b.v,outbytes,l.data());impl_->read(c.v,outbytes,r.data());
+    impl_->run(k.v,size_t(w/2),size_t(h));impl_->read(b.v,outbytes,l.data(),false);impl_->read(c.v,outbytes,r.data(),true);
     copy_out(l,low,ls,w/2,h,ostride);copy_out(r,high,hs,w/2,h,ostride);
+    impl_->staging.reset();
 }
 void OpenCLFrontend::ForwardVertical26(const int16_t* src, int w, int h, int ss, int16_t* low, int ls, int16_t* high, int hs) {
+    impl_->ensure_healthy();
     if(!src||!low||!high||w<1||h<6||(h&1)||ss<w||ls<w||hs<w) throw std::invalid_argument("invalid vertical geometry, pointers or strides");
     plane_extent(size_t(ss),size_t(h),size_t(w)); plane_extent(size_t(ls),size_t(h/2),size_t(w)); plane_extent(size_t(hs),size_t(h/2),size_t(w));
     size_t pitch=padded(size_t(w),8); size_t inbytes=mul(mul(pitch,size_t(h)),sizeof(int16_t)),outbytes=inbytes/2;
     impl_->budget(inbytes);impl_->budget(outbytes);if(outbytes>(kHostLimit-inbytes)/2) throw std::invalid_argument("total memory budget exceeded");
-    AlignedVector<int16_t> input(inbytes/2), l(outbytes/2), r(outbytes/2);
+    impl_->staging.reset(new Staging);
+    auto& input=impl_->staging->first; auto& l=impl_->staging->second; auto& r=impl_->staging->third;
+    input.resize(inbytes/2); l.resize(outbytes/2); r.resize(outbytes/2);
     for(int row=0;row<h;++row) std::copy_n(src+size_t(row)*size_t(ss),w,input.data()+size_t(row)*pitch);
     Buffer a,b,c;impl_->buffer(a,CL_MEM_READ_ONLY|CL_MEM_COPY_HOST_PTR,inbytes,input.data());impl_->buffer(b,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,outbytes,l.data());impl_->buffer(c,CL_MEM_READ_WRITE|CL_MEM_COPY_HOST_PTR,outbytes,r.data());
     cl_int e;Kernel k;k.v=clCreateKernel(impl_->program,"wave",&e);check(e,"create wavelet kernel");int vertical=1, istride=int(pitch), ostride=int(pitch);
     arg(k.v,0,sizeof(a.v),&a.v);arg(k.v,1,sizeof(b.v),&b.v);arg(k.v,2,sizeof(c.v),&c.v);arg(k.v,3,sizeof(w),&w);arg(k.v,4,sizeof(h),&h);arg(k.v,5,sizeof(vertical),&vertical);arg(k.v,6,sizeof(istride),&istride);arg(k.v,7,sizeof(ostride),&ostride);
-    impl_->run(k.v,size_t(w),size_t(h/2));impl_->read(b.v,outbytes,l.data());impl_->read(c.v,outbytes,r.data());
+    impl_->run(k.v,size_t(w),size_t(h/2));impl_->read(b.v,outbytes,l.data(),false);impl_->read(c.v,outbytes,r.data(),true);
     copy_out(l,low,ls,w,h/2,ostride);copy_out(r,high,hs,w,h/2,ostride);
+    impl_->staging.reset();
 }
 }}
