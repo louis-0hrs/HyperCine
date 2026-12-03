@@ -180,13 +180,14 @@ class FFmpegControl:
                       "-f", "avi", "-fs", "1048576", str(encoded)])
         output = self.decode(encoded, decoded)
         if generation == 1:
-            # Repeated fresh-process decode of the identical immutable container.
+            # Compare actual decoded bytes; digests are report evidence only.
             hashes = [sha256(output)]
             for repeat in range(4):
                 target = self.directory / ("repeat-%d.raw" % repeat)
-                hashes.append(sha256(self.decode(encoded, target)))
-            if len(set(hashes)) != 1:
-                raise RuntimeError("unstable decoder; control is unqualified")
+                repeated = self.decode(encoded, target)
+                if repeated != output:
+                    raise RuntimeError("unstable decoder; control is unqualified")
+                hashes.append(sha256(repeated))
             self.decoder_repeat_checks = hashes
         data = encoded.read_bytes()
         if len(data) > 1048576:
