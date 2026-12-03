@@ -23,16 +23,28 @@ WIDTH, HEIGHT = 128, 64
 COUNTS = (WIDTH * HEIGHT, WIDTH * HEIGHT // 2, WIDTH * HEIGHT // 2)
 FRAME_BYTES = sum(COUNTS) * 2
 CHECKPOINTS = (1, 2, 5, 10, 25, 50)
+# Raw payload of the source and retained generation frames only; not a bound
+# on process RSS, transient metrics, subprocess memory or scratch disk usage.
+_MAX_RETAINED_HISTORY_BYTES = 64 * 1024 * 1024
 
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def unpack_frame(raw, counts=COUNTS):
-    if (len(counts) != 3 or any(type(count) is not int or count <= 0 for count in counts)
+def _validated_plane_counts(counts):
+    # Snapshot a list so a step cannot change the measured geometry after preflight.
+    if type(counts) is list and len(counts) == 3:
+        counts = tuple(counts)
+    if (type(counts) is not tuple or len(counts) != 3
+            or any(type(count) is not int or count <= 0 for count in counts)
             or counts[0] != 2 * counts[1] or counts[1] != counts[2]):
         raise ValueError("invalid 4:2:2 plane counts")
+    return counts
+
+
+def unpack_frame(raw, counts=COUNTS):
+    counts = _validated_plane_counts(counts)
     if len(raw) != sum(counts) * 2:
         raise ValueError("invalid frame length")
     values = tuple(v[0] for v in struct.iter_unpack("<H", raw))
@@ -68,6 +80,11 @@ def compare_frames(reference, observed, counts=COUNTS):
 def run_chain(source, step, generations=50, counts=COUNTS):
     if type(generations) is not int or not 1 <= generations <= 50:
         raise ValueError("generations must be 1..50")
+    counts = _validated_plane_counts(counts)
+    # Preflight the source plus one distinct full frame per generation, even
+    # if some frames might ultimately repeat. Samples occupy two bytes each.
+    if (generations + 1) * 2 * sum(counts) > _MAX_RETAINED_HISTORY_BYTES:
+        raise ValueError("retained frame history exceeds byte budget")
     unpack_frame(source, counts)
     source = bytes(source)
     previous, first = source, None
