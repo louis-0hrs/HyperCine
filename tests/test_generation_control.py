@@ -131,6 +131,46 @@ class FFmpegFailureControls(unittest.TestCase):
         executable.write_bytes(b"non-executable identity fixture")
         return executable, m.sha256(executable.read_bytes())
 
+    def run_decoder_repeat_control(self, root, frames):
+        executable, digest = self.fixture(root)
+        control = m.FFmpegControl(executable, digest, root)
+        encoded = root / "g01.avi"
+        frames = iter(frames)
+
+        def process(argv, **kwargs):
+            target = Path(argv[-1])
+            if target == encoded:
+                target.write_bytes(b"synthetic AVI")
+            else:
+                self.assertEqual(Path(argv[argv.index("-i") + 1]), encoded)
+                self.assertEqual(encoded.read_bytes(), b"synthetic AVI")
+                target.write_bytes(next(frames))
+            return subprocess.CompletedProcess(argv, 0, stderr=b"")
+
+        return control, mock.patch.object(m.subprocess, "run", side_effect=process)
+
+    def test_fresh_decoder_repeats_reject_unequal_frames_with_equal_evidence_digests(self):
+        flat = m.pattern("flat")
+        with tempfile.TemporaryDirectory() as directory:
+            control, process = self.run_decoder_repeat_control(
+                Path(directory), [flat] * 4 + [m.pattern("ramp")])
+            # Model equal report digests; no real hash collision is needed.
+            with process as invoked, mock.patch.object(m, "sha256", return_value="0" * 64):
+                with self.assertRaisesRegex(RuntimeError, "unstable decoder; control is unqualified"):
+                    control(flat, 1)
+            self.assertEqual(invoked.call_count, 6)  # One encode, five decodes.
+            self.assertEqual(control.decoder_repeat_checks, [])
+
+    def test_fresh_decoder_repeats_keep_all_five_stable_evidence_digests(self):
+        flat = m.pattern("flat")
+        with tempfile.TemporaryDirectory() as directory:
+            control, process = self.run_decoder_repeat_control(Path(directory), [flat] * 5)
+            with process as invoked:
+                observed, _ = control(flat, 1)
+            self.assertEqual(invoked.call_count, 6)
+            self.assertEqual(observed, flat)
+            self.assertEqual(control.decoder_repeat_checks, [m.sha256(flat)] * 5)
+
     def test_missing_executable_is_refused_before_process(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
