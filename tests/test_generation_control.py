@@ -112,16 +112,12 @@ class GenerationControls(unittest.TestCase):
             self.assertTrue(report["no_extra_loss_in_measured_generations"])
 
     def test_huge_history_refused_before_frame_unpack_snapshot_or_step(self):
-        class TinyFrame(bytearray):
-            def __bytes__(self):
-                raise AssertionError("source snapshotted before budget validation")
-
         chroma = 10 ** 30
         step = mock.Mock()
-        with mock.patch.object(m, "unpack_frame", wraps=m.unpack_frame) as unpack:
+        with mock.patch.object(m, "_snapshot_frame", wraps=m._snapshot_frame) as snapshot:
             with self.assertRaisesRegex(ValueError, "retained frame history exceeds byte budget"):
-                m.run_chain(TinyFrame(b"\0"), step, 1, (2 * chroma, chroma, chroma))
-        unpack.assert_not_called()
+                m.run_chain(b"\0", step, 1, (2 * chroma, chroma, chroma))
+        snapshot.assert_not_called()
         step.assert_not_called()
 
     def test_history_uses_the_preflight_plane_partition_for_all_generations(self):
@@ -147,6 +143,33 @@ class GenerationControls(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, "invalid 4:2:2 plane counts"):
                     m.run_chain(source, step, 2, counts)
                 step.assert_not_called()
+
+    def test_wrong_byte_length_source_refused_before_unpack_or_step(self):
+        raw = memoryview(bytes(32)).cast("H")
+        step = mock.Mock(return_value=(pack(range(8)), {}))
+        with mock.patch.object(m.struct, "iter_unpack", wraps=struct.iter_unpack) as unpack:
+            with self.assertRaisesRegex(ValueError, "invalid frame length"):
+                m.run_chain(raw, step, 1, COUNTS)
+            unpack.assert_not_called()
+        step.assert_not_called()
+
+    def test_wrong_byte_length_output_refused_before_unpack_or_digest(self):
+        raw = memoryview(bytes(32)).cast("H")
+        step = mock.Mock(return_value=(raw, {}))
+        with mock.patch.object(m.struct, "iter_unpack", wraps=struct.iter_unpack) as unpack, \
+                mock.patch.object(m, "sha256", wraps=m.sha256) as digest:
+            with self.assertRaisesRegex(ValueError, "invalid frame length"):
+                m.run_chain(pack(range(8)), step, 1, COUNTS)
+            self.assertEqual(unpack.call_count, 1)  # Only the valid source.
+            digest.assert_not_called()
+        step.assert_called_once()
+
+    def test_typed_frame_view_uses_its_byte_length(self):
+        source = pack(range(8))
+        raw = memoryview(source).cast("H")
+        report = m.run_chain(raw, lambda previous, _: (raw, {}), 2, COUNTS)
+        self.assertTrue(report["initial_lossless"])
+        self.assertEqual([row["earlier_equal_generation"] for row in report["rows"]], [0, 0])
 
     def test_metrics_signed_bias_and_changed_count(self):
         r = m.plane_metrics([0,2,4], [1,2,2])

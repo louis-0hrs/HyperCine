@@ -43,11 +43,13 @@ def _validated_plane_counts(counts):
     return counts
 
 
-def unpack_frame(raw, counts=COUNTS):
-    counts = _validated_plane_counts(counts)
-    if len(raw) != sum(counts) * 2:
+def _unpack_planes(view, counts):
+    # The buffer's element count can differ from its byte length.
+    if view.nbytes != sum(counts) * 2:
         raise ValueError("invalid frame length")
-    values = tuple(v[0] for v in struct.iter_unpack("<H", raw))
+    if not view.c_contiguous:
+        raise ValueError("frame buffer must be C-contiguous")
+    values = tuple(v[0] for v in struct.iter_unpack("<H", view))
     if any(v > 1023 for v in values):
         raise ValueError("sample outside 10-bit domain")
     planes, start = [], 0
@@ -55,6 +57,20 @@ def unpack_frame(raw, counts=COUNTS):
         planes.append(values[start:start + count])
         start += count
     return planes
+
+
+def unpack_frame(raw, counts=COUNTS):
+    counts = _validated_plane_counts(counts)
+    with memoryview(raw) as view:
+        return _unpack_planes(view, counts)
+
+
+def _snapshot_frame(raw, counts):
+    # Validate and copy through the same view so the admitted byte extent
+    # is also the extent of the immutable snapshot.
+    with memoryview(raw) as view:
+        _unpack_planes(view, counts)
+        return raw if type(raw) is bytes else view.tobytes()
 
 
 def plane_metrics(reference, observed):
@@ -85,8 +101,7 @@ def run_chain(source, step, generations=50, counts=COUNTS):
     # if some frames might ultimately repeat. Samples occupy two bytes each.
     if (generations + 1) * 2 * sum(counts) > _MAX_RETAINED_HISTORY_BYTES:
         raise ValueError("retained frame history exceeds byte budget")
-    unpack_frame(source, counts)
-    source = bytes(source)
+    source = _snapshot_frame(source, counts)
     previous, first = source, None
     # Keep one immutable frame per distinct result (at most 51 frames).
     # Digests are evidence identifiers, not the equality oracle.
@@ -96,8 +111,7 @@ def run_chain(source, step, generations=50, counts=COUNTS):
     for generation in range(1, generations + 1):
         # Critical: pass the PREVIOUS decoded result, not the original source.
         output, evidence = step(previous, generation)
-        unpack_frame(output, counts)
-        output = bytes(output)
+        output = _snapshot_frame(output, counts)
         if first is None:
             first = output
         digest = sha256(output)
