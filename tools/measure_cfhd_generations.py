@@ -23,19 +23,33 @@ WIDTH, HEIGHT = 128, 64
 COUNTS = (WIDTH * HEIGHT, WIDTH * HEIGHT // 2, WIDTH * HEIGHT // 2)
 FRAME_BYTES = sum(COUNTS) * 2
 CHECKPOINTS = (1, 2, 5, 10, 25, 50)
+# Raw payload of the source and retained generation frames only; not a bound
+# on process RSS, transient metrics, subprocess memory or scratch disk usage.
+_MAX_RETAINED_HISTORY_BYTES = 64 * 1024 * 1024
 
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def unpack_frame(raw, counts=COUNTS):
-    if (len(counts) != 3 or any(type(count) is not int or count <= 0 for count in counts)
+def _validated_plane_counts(counts):
+    # Snapshot a list so a step cannot change the measured geometry after preflight.
+    if type(counts) is list and len(counts) == 3:
+        counts = tuple(counts)
+    if (type(counts) is not tuple or len(counts) != 3
+            or any(type(count) is not int or count <= 0 for count in counts)
             or counts[0] != 2 * counts[1] or counts[1] != counts[2]):
         raise ValueError("invalid 4:2:2 plane counts")
-    if len(raw) != sum(counts) * 2:
+    return counts
+
+
+def _unpack_planes(view, counts):
+    # The buffer's element count can differ from its byte length.
+    if view.nbytes != sum(counts) * 2:
         raise ValueError("invalid frame length")
-    values = tuple(v[0] for v in struct.iter_unpack("<H", raw))
+    if not view.c_contiguous:
+        raise ValueError("frame buffer must be C-contiguous")
+    values = tuple(v[0] for v in struct.iter_unpack("<H", view))
     if any(v > 1023 for v in values):
         raise ValueError("sample outside 10-bit domain")
     planes, start = [], 0
@@ -43,6 +57,20 @@ def unpack_frame(raw, counts=COUNTS):
         planes.append(values[start:start + count])
         start += count
     return planes
+
+
+def unpack_frame(raw, counts=COUNTS):
+    counts = _validated_plane_counts(counts)
+    with memoryview(raw) as view:
+        return _unpack_planes(view, counts)
+
+
+def _snapshot_frame(raw, counts):
+    # Validate and copy through the same view so the admitted byte extent
+    # is also the extent of the immutable snapshot.
+    with memoryview(raw) as view:
+        _unpack_planes(view, counts)
+        return raw if type(raw) is bytes else view.tobytes()
 
 
 def plane_metrics(reference, observed):
@@ -68,8 +96,12 @@ def compare_frames(reference, observed, counts=COUNTS):
 def run_chain(source, step, generations=50, counts=COUNTS):
     if type(generations) is not int or not 1 <= generations <= 50:
         raise ValueError("generations must be 1..50")
-    unpack_frame(source, counts)
-    source = bytes(source)
+    counts = _validated_plane_counts(counts)
+    # Preflight the source plus one distinct full frame per generation, even
+    # if some frames might ultimately repeat. Samples occupy two bytes each.
+    if (generations + 1) * 2 * sum(counts) > _MAX_RETAINED_HISTORY_BYTES:
+        raise ValueError("retained frame history exceeds byte budget")
+    source = _snapshot_frame(source, counts)
     previous, first = source, None
     # Keep one immutable frame per distinct result (at most 51 frames).
     # Digests are evidence identifiers, not the equality oracle.
@@ -79,8 +111,7 @@ def run_chain(source, step, generations=50, counts=COUNTS):
     for generation in range(1, generations + 1):
         # Critical: pass the PREVIOUS decoded result, not the original source.
         output, evidence = step(previous, generation)
-        unpack_frame(output, counts)
-        output = bytes(output)
+        output = _snapshot_frame(output, counts)
         if first is None:
             first = output
         digest = sha256(output)
