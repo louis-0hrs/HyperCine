@@ -17,7 +17,13 @@ import random
 import re
 import struct
 import subprocess
+import sys
 import tempfile
+
+# Publication staging lives beside the report so the hardlink publish stays
+# inside one filesystem; resolve this file's directory regardless of CWD.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from p6_output_paths import Directory  # noqa: E402
 
 WIDTH, HEIGHT = 128, 64
 COUNTS = (WIDTH * HEIGHT, WIDTH * HEIGHT // 2, WIDTH * HEIGHT // 2)
@@ -235,6 +241,24 @@ class FFmpegControl:
             raise RuntimeError("executable changed during experiment")
 
 
+def publish_report(output, payload):
+    """Publish serialized JSON atomically without replacing any destination.
+
+    The complete bytes are serialized and staged with fsync inside the
+    destination directory before publication. POSIX publishes through a
+    no-clobber hardlink; Windows uses rename, which also refuses an existing
+    destination. A failure after staging never leaves the final name present,
+    and the intentionally retained private staging directory is documented in
+    the receipt policy rather than silently cleaned by pathname.
+    """
+    output = Path(output)
+    parent = output.parent if output.parent != Path("") else Path(".")
+    if not parent.exists():
+        raise FileNotFoundError("report destination directory is absent")
+    with Directory.open(parent) as directory:
+        directory.publish(output.name, payload)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ffmpeg", required=True)
@@ -262,9 +286,11 @@ def main():
             report["cases"][name] = run_chain(pattern(name), step)
             step.verify_unchanged()
             report["cases"][name]["fresh_process_decoder_repeat_sha256"] = step.decoder_repeat_checks
-    with args.output.open("x", encoding="utf-8") as handle:
-        json.dump(report, handle, indent=2, allow_nan=False)
-        handle.write("\n")
+    # Serialize and validate the complete document before touching the
+    # destination; a nonfinite value or encoding error must never leave a
+    # partial file at the final path.
+    payload = (json.dumps(report, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    publish_report(args.output, payload)
     print("FFmpeg CFHD control completed; not a codec conformance verdict.")
 
 
