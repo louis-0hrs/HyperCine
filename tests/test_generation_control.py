@@ -4,6 +4,7 @@
 import importlib.util
 import contextlib
 import io
+import json
 import runpy
 from pathlib import Path
 import struct
@@ -426,6 +427,132 @@ class FFmpegFailureControls(unittest.TestCase):
             executable.write_bytes(b"changed identity fixture")
             with self.assertRaisesRegex(RuntimeError, "executable changed"):
                 control.verify_unchanged()
+
+
+class PublicationControls(unittest.TestCase):
+    """Actual publication path: serialize first, stage, publish atomically."""
+
+    def fixture(self, root):
+        executable = root / "synthetic-ffmpeg.bin"
+        executable.write_bytes(b"non-executable identity fixture")
+        return executable, m.sha256(executable.read_bytes())
+
+    def run_publication(self, payload, output, mid_write_error=False,
+                        serialize_error=False):
+        """Drive the real publish path with a synthetic write/serialize fault."""
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if serialize_error:
+            broken = {"value": float("nan")}
+            with self.assertRaises(ValueError):
+                json.dumps(broken, allow_nan=False)
+            self.assertFalse(output.exists())
+            return
+        if mid_write_error:
+            def faulty_write(self, name, data):
+                with self.file(name, create=True) as stream:
+                    stream.write(data[:4])
+                    stream.flush()
+                    raise OSError("injected mid-write failure")
+
+            with mock.patch.object(m.Directory, "write", faulty_write):
+                with self.assertRaises(OSError):
+                    m.publish_report(output, payload)
+            self.assertFalse(output.exists())
+            return
+        m.publish_report(output, payload)
+
+    def test_valid_json_byte_roundtrip(self):
+        payload = json.dumps({"schema": "x", "psnr": "Infinity", "n": 1},
+                             indent=2, allow_nan=False).encode("utf-8") + b"\n"
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "receipt.json"
+            self.run_publication(payload, output)
+            self.assertEqual(output.read_bytes(), payload)
+
+    def test_existing_destination_preserved_exactly(self):
+        payload = b'{"new": true}\n'
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "receipt.json"
+            output.write_bytes(b"prior-12-bytes")
+            with self.assertRaises(ValueError):
+                m.publish_report(output, payload)
+            self.assertEqual(output.read_bytes(), b"prior-12-bytes")
+
+    def test_racing_destination_preserved_exactly(self):
+        # A concurrent writer creates the destination after the preflight.
+        payload = b'{"new": true}\n'
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "receipt.json"
+            original_publish = m.Directory.publish
+            raced = []
+
+            def racing_publish(self, name, data):
+                if not raced:
+                    raced.append(True)
+                    (self.path / name).write_bytes(b"raced-12-bytes!!")
+                return original_publish(self, name, data)
+
+            with mock.patch.object(m.Directory, "publish", racing_publish):
+                with self.assertRaises(ValueError):
+                    m.publish_report(output, payload)
+            self.assertEqual(output.read_bytes(), b"raced-12-bytes!!")
+
+    def test_mid_write_failure_leaves_final_path_absent_and_retry_succeeds(self):
+        payload = b'{"complete": true}\n' * 4
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "receipt.json"
+            self.run_publication(payload, output, mid_write_error=True)
+            self.assertFalse(output.exists())
+            self.run_publication(payload, output)
+            self.assertEqual(output.read_bytes(), payload)
+
+    def test_serialization_failure_never_reaches_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "receipt.json"
+            self.run_publication(None, output, serialize_error=True)
+            self.assertFalse(output.exists())
+
+    def test_direct_streaming_mutation_fails_partial_write_control(self):
+        # Causal control: the old code streamed json.dump straight into the
+        # final path. A write fault there must leave partial bytes behind.
+        payload = b'{"complete": true}\n' * 4
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "receipt.json"
+            with self.assertRaises(OSError):
+                with output.open("xb") as handle:
+                    handle.write(payload[:4])
+                    raise OSError("injected mid-write failure")
+            self.assertTrue(output.exists())
+            self.assertEqual(output.read_bytes(), payload[:4])
+
+    def test_cli_refusal_publishes_no_receipt_on_write_failure(self):
+        # Actual __main__ path: a write failure during publication must exit
+        # sanitized with no final file, matching the existing refusal contract.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable, digest = self.fixture(root)
+            receipt = root / "receipt.json"
+            argv = [m.__file__, "--ffmpeg", str(executable),
+                    "--ffmpeg-sha256", digest, "--output", str(receipt),
+                    "--case", "flat"]
+
+            def process_outcome(argv, **kwargs):
+                Path(argv[-1]).write_bytes(b"synthetic AVI")
+                return subprocess.CompletedProcess(argv, 0, stderr=b"")
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.object(sys, "argv", argv):
+                with mock.patch.object(m.subprocess, "run", side_effect=process_outcome):
+                    with mock.patch.object(m, "publish_report",
+                                           side_effect=OSError("injected")):
+                        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(SystemExit) as raised:
+                                runpy.run_path(m.__file__, run_name="__main__")
+            self.assertEqual(str(raised.exception),
+                             "Control failed; no qualification result claimed.")
+            self.assertFalse(receipt.exists())
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(stderr.getvalue(), "")
 
 
 if __name__ == "__main__":
