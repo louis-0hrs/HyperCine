@@ -206,6 +206,55 @@ class FFmpegFailureControls(unittest.TestCase):
         executable.write_bytes(b"non-executable identity fixture")
         return executable, m.sha256(executable.read_bytes())
 
+    def test_encoded_avi_read_is_bounded_before_first_decode(self):
+        limit = 1048576
+        flat = m.pattern("flat")
+        for size in (limit, limit + 1):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                executable, digest = self.fixture(root)
+                control = m.FFmpegControl(executable, digest, root)
+                encoded = root / "g01.avi"
+                avi = b"A" * size
+                reads = []
+                original_open = Path.open
+
+                @contextlib.contextmanager
+                def observe_open(path, mode="r", *args, **kwargs):
+                    with original_open(path, mode, *args, **kwargs) as handle:
+                        if path == encoded and mode == "rb":
+                            reader = mock.Mock(wraps=handle)
+                            yield reader
+                            reads.extend(reader.read.call_args_list)
+                        else:
+                            yield handle
+
+                def process(argv, **kwargs):
+                    target = Path(argv[-1])
+                    if target == encoded:
+                        self.assertEqual(argv[argv.index("-fs") + 1], str(limit))
+                        target.write_bytes(avi)
+                    else:
+                        if size == limit:
+                            self.assertEqual(reads, [mock.call(limit + 1)])
+                        target.write_bytes(flat)
+                    return subprocess.CompletedProcess(argv, 0, stderr=b"")
+
+                with mock.patch.object(Path, "open", observe_open), \
+                        mock.patch.object(m.subprocess, "run", side_effect=process) as invoked:
+                    if size == limit:
+                        output, evidence = control(flat, 1)
+                        self.assertEqual(output, flat)
+                        self.assertEqual(evidence["avi_bytes"], limit)
+                        self.assertEqual(evidence["avi_sha256"], m.sha256(avi))
+                        self.assertEqual(invoked.call_count, 6)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "encoded file exceeds experiment bound"):
+                            control(flat, 1)
+                        self.assertEqual(invoked.call_count, 1)
+                        self.assertEqual(control.decoder_repeat_checks, [])
+                    self.assertEqual(reads, [mock.call(limit + 1)])
+
     def run_decoder_repeat_control(self, root, frames):
         executable, digest = self.fixture(root)
         control = m.FFmpegControl(executable, digest, root)
@@ -303,11 +352,20 @@ class FFmpegFailureControls(unittest.TestCase):
             failure = (subprocess.TimeoutExpired([sentinel.decode()], 8,
                        output=sentinel, stderr=sentinel) if timeout else
                        subprocess.CompletedProcess([], 1, stderr=sentinel))
-            outcomes = [subprocess.CompletedProcess([], 0, stderr=b"")
-                        for _ in range(failing_call - 1)] + [failure]
+            outcomes = iter([subprocess.CompletedProcess([], 0, stderr=b"")
+                             for _ in range(failing_call - 1)] + [failure])
+
+            def process_outcome(argv, **kwargs):
+                outcome = next(outcomes)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                if outcome.returncode == 0:
+                    Path(argv[-1]).write_bytes(b"synthetic AVI")
+                return outcome
+
             stdout, stderr = io.StringIO(), io.StringIO()
             with mock.patch.object(sys, "argv", argv):
-                with mock.patch.object(m.subprocess, "run", side_effect=outcomes) as process:
+                with mock.patch.object(m.subprocess, "run", side_effect=process_outcome) as process:
                     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                         with self.assertRaises(SystemExit) as raised:
                             runpy.run_path(m.__file__, run_name="__main__")

@@ -22,6 +22,7 @@ import tempfile
 WIDTH, HEIGHT = 128, 64
 COUNTS = (WIDTH * HEIGHT, WIDTH * HEIGHT // 2, WIDTH * HEIGHT // 2)
 FRAME_BYTES = sum(COUNTS) * 2
+_MAX_AVI_BYTES = 1024 * 1024
 CHECKPOINTS = (1, 2, 5, 10, 25, 50)
 # Raw payload of the source and retained generation frames only; not a bound
 # on process RSS, transient metrics, subprocess memory or scratch disk usage.
@@ -208,7 +209,13 @@ class FFmpegControl:
                       "-c:v", "cfhd", "-quality", "film3", "-pix_fmt", "+yuv422p10le",
                       "-threads", "1", "-color_range", "tv", "-colorspace", "bt709",
                       "-color_primaries", "bt709", "-color_trc", "bt709", "-chroma_sample_location", "left",
-                      "-f", "avi", "-fs", "1048576", str(encoded)])
+                      "-f", "avi", "-fs", str(_MAX_AVI_BYTES), str(encoded)])
+        # The muxer's -fs limit can overshoot. Read at most one extra byte
+        # to distinguish an exact-limit file from an oversized one before decode.
+        with encoded.open("rb") as handle:
+            data = handle.read(_MAX_AVI_BYTES + 1)
+        if len(data) > _MAX_AVI_BYTES:
+            raise RuntimeError("encoded file exceeds experiment bound")
         output = self.decode(encoded, decoded)
         if generation == 1:
             # Compare actual decoded bytes; digests are report evidence only.
@@ -220,9 +227,6 @@ class FFmpegControl:
                     raise RuntimeError("unstable decoder; control is unqualified")
                 hashes.append(sha256(repeated))
             self.decoder_repeat_checks = hashes
-        data = encoded.read_bytes()
-        if len(data) > 1048576:
-            raise RuntimeError("encoded file exceeds experiment bound")
         return output, {"avi_sha256": sha256(data), "avi_bytes": len(data),
                         "encoder_quality_option": "film3", "quant_prescale_state": "NOT_MEASURED"}
 
