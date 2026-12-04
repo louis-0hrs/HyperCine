@@ -15,6 +15,12 @@
 // It also proves the positive control: with no fault installed the same request
 // succeeds and the counters still return to their baseline.
 //
+// Two further arms model the one answer that must not be treated as recoverable:
+// an injected VK_ERROR_DEVICE_LOST at submit and at wait. A lost device is
+// terminal for the session -- the next request must be refused before it
+// allocates, writes or touches the driver -- and teardown may destroy only the
+// device and the instance, which is what the Vulkan device-loss rules allow.
+//
 // Exit codes: 0 = PASS, 1 = failure, 77 = no Vulkan device (skipped).
 
 #include "hypercine/vulkan_frontend.h"
@@ -121,6 +127,102 @@ void sweep_stage(VulkanFrontend& vk, Stage stage, bool expect_recovery = false) 
           balance_text(created_delta, destroyed_delta).c_str());
 }
 
+
+// One confirmed device loss: the driver's answer at `where` is
+// VK_ERROR_DEVICE_LOST (-4). The request must throw, write nothing, and leave
+// the session unusable; the following request must be refused before any driver
+// object is created. Everything the failed request had already created is
+// invalidated with the device and must be accounted as lost, not disposed.
+void device_lost_arm(Stage where, const char* name) {
+    const auto base = counters();
+    char label[160];
+    {
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check("device-loss arm has a device", false, vk.info().notes.c_str());
+            return;
+        }
+
+        Request r = make_request();
+        hypercine::vulkan::detail::fail_next_result(where, -4 /* VK_ERROR_DEVICE_LOST */);
+        bool threw = false;
+        std::string why;
+        try {
+            run(vk, r);
+        } catch (const std::exception& e) {
+            threw = true;
+            why = e.what();
+        }
+        std::snprintf(label, sizeof(label), "%s: first request throws", name);
+        check(label, threw, why.c_str());
+        std::snprintf(label, sizeof(label), "%s: first request writes no output", name);
+        check(label, outputs_untouched(r));
+        std::snprintf(label, sizeof(label), "%s: first refusal names device loss", name);
+        check(label, why.find("VK_ERROR_DEVICE_LOST") != std::string::npos, why.c_str());
+
+        // The session is now lost. This request must be rejected by the entry
+        // guard itself: no allocation, no output, and the same named reason.
+        Request r2 = make_request();
+        const auto before_second = counters();
+        bool threw2 = false;
+        std::string why2;
+        try {
+            run(vk, r2);
+        } catch (const std::exception& e) {
+            threw2 = true;
+            why2 = e.what();
+        }
+        const auto after_second = counters();
+        std::snprintf(label, sizeof(label), "%s: lost session refuses a second request", name);
+        check(label, threw2, why2.c_str());
+        std::snprintf(label, sizeof(label), "%s: refusal precedes any driver object", name);
+        check(label,
+              after_second.created == before_second.created &&
+                  after_second.destroyed == before_second.destroyed,
+              balance_text(after_second.created - before_second.created,
+                           after_second.destroyed - before_second.destroyed).c_str());
+        std::snprintf(label, sizeof(label), "%s: second refusal names device loss", name);
+        check(label, why2.find("VK_ERROR_DEVICE_LOST") != std::string::npos, why2.c_str());
+        std::snprintf(label, sizeof(label), "%s: second request writes no output", name);
+        check(label, outputs_untouched(r2));
+    }
+
+    const auto after = counters();
+    const uint64_t created = after.created - base.created;
+    const uint64_t destroyed = after.destroyed - base.destroyed;
+    const uint64_t lost = after.lost - base.lost;
+    const uint64_t abandoned = after.abandoned - base.abandoned;
+    std::snprintf(label, sizeof(label), "%s: teardown accounts for every object", name);
+    check(label, created == destroyed + lost + abandoned,
+          ("created=" + std::to_string(created) + " destroyed=" + std::to_string(destroyed) +
+           " lost=" + std::to_string(lost) + " abandoned=" + std::to_string(abandoned))
+              .c_str());
+    // Construction probes the device once (DiscoverDevice) and destroys that
+    // probe instance; the lost session itself may destroy only the device and the
+    // instance. Three disposals of twenty created objects is therefore the
+    // expected number, and the seventeen children are the ones counted as lost.
+    std::snprintf(label, sizeof(label), "%s: only device, instance and the discovery probe", name);
+    check(label, destroyed == 3,
+          ("destroyed=" + std::to_string(destroyed) + " lost=" + std::to_string(lost)).c_str());
+
+    // The injected loss is a property of this session, not of the process: a
+    // freshly constructed frontend must still do real work afterwards.
+    {
+        VulkanFrontend fresh;
+        Request r = make_request();
+        bool ok = true;
+        std::string why;
+        try {
+            run(fresh, r);
+        } catch (const std::exception& e) {
+            ok = false;
+            why = e.what();
+        }
+        std::snprintf(label, sizeof(label), "%s: a fresh session still works", name);
+        check(label, ok, why.c_str());
+    }
+}
+
 } // namespace
 
 int main() {
@@ -197,6 +299,10 @@ int main() {
         Stage::QueueWaitIdle,
     };
     for (Stage s : stages) sweep_stage(vk, s, s == Stage::QueueWaitIdle);
+
+    // A confirmed device loss is terminal, at submit and at wait alike.
+    device_lost_arm(Stage::QueueSubmit, "device-lost-at-submit");
+    device_lost_arm(Stage::QueueWaitIdle, "device-lost-at-wait");
 
     // After everything has been released, tearing the session down must not
     // leave an object behind either.

@@ -78,8 +78,10 @@ void Ledger::settle(Completion outcome) {
     switch (outcome) {
         case Completion::Complete:
             // A retry established idleness after an unknown wait: the retained
-            // bundle may now be released normally.
-            state_ = State::Normal;
+            // bundle may now be released normally. Device loss is stronger than
+            // idleness and is never demoted -- a driver that reported
+            // VK_ERROR_DEVICE_LOST cannot later prove the same device sound.
+            if (state_ != State::Lost) state_ = State::Normal;
             break;
         case Completion::DeviceLost:
             state_ = State::Lost;

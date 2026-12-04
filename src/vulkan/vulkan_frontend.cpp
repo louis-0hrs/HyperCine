@@ -54,6 +54,9 @@ constexpr uint32_t kInvalid = 0xFFFFFFFFu;
 // load each; the create/destroy counters are the evidence the fault test reads.
 // ---------------------------------------------------------------------------
 std::atomic<int> g_fail_stage{static_cast<int>(detail::Stage::None)};
+// Result an armed fault reports when the frontend is allowed to simulate the
+// driver's answer instead of throwing before the call (see fail_next_result).
+std::atomic<int32_t> g_fail_result{0};
 std::atomic<uint64_t> g_objects_created{0};
 std::atomic<uint64_t> g_objects_destroyed{0};
 std::atomic<uint64_t> g_faults_fired{0};
@@ -113,10 +116,11 @@ std::string vk_result_text(int32_t r) {
     return std::string("VkResult(") + std::to_string(r) + ")";
 }
 
-bool take_fault(detail::Stage s) {
+bool take_fault(detail::Stage s, int32_t* injected = nullptr) {
     int expected = static_cast<int>(s);
     if (g_fail_stage.load(std::memory_order_relaxed) != expected) return false;
     if (!g_fail_stage.compare_exchange_strong(expected, static_cast<int>(detail::Stage::None))) return false;
+    if (injected) *injected = g_fail_result.load(std::memory_order_relaxed);
     g_faults_fired.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -373,10 +377,24 @@ struct VulkanFrontend::Impl : lifetime::Sink {
     std::uint64_t reported_abandoned = 0;
     std::uint64_t reported_lost = 0;
 
-    // Set when completion of a submission could not be established. True is
-    // derived from the ledger so the flag cannot disagree with the ownership
-    // state; the only way forward is to construct a new frontend.
-    bool poisoned() const { return !ledger.disposable(); }
+    // Refuse work on a session that can no longer complete any. The two terminal
+    // states are not the same thing to a caller -- a lost device is a driver-level
+    // event, an unresolved wait is an observation failure -- so the message names
+    // which one stopped this session.
+    void require_usable() const {
+        switch (ledger.completion()) {
+            case lifetime::Completion::Complete:
+                return;
+            case lifetime::Completion::DeviceLost:
+                throw std::runtime_error(
+                    "Vulkan session is unusable after VK_ERROR_DEVICE_LOST: the device is lost, "
+                    "no further work is admitted and teardown destroys only the device and the "
+                    "instance; construct a new frontend");
+            default:
+                throw std::runtime_error(
+                    "Vulkan session is unusable after an unresolved wait; construct a new frontend");
+        }
+    }
 
     // A successful creation made by this session: counted and owned.
     void record_new(lifetime::Kind kind, std::uint64_t handle) {
@@ -594,7 +612,8 @@ struct VulkanFrontend::Impl : lifetime::Sink {
 
     void destroy(Buffer& b) {
         // Host unmap is a pure host operation, but not while the memory's fate is
-        // unknown: under a quarantined session the mapping is left alone.
+        // unknown or the device is gone: under a quarantined or lost session the
+        // mapping is left alone (disposable() is false in both terminal states).
         if (b.mapped) {
             if (ledger.disposable() && b.memory) vkUnmapMemory(device, b.memory);
             b.mapped = nullptr;
@@ -823,9 +842,15 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
-        if (take_fault(detail::Stage::QueueSubmit))
+        // An injected result models the driver's answer; an injected fault with no
+        // result models a call that never reached the driver at all.
+        int32_t injected_submit = 0;
+        const bool submit_injected = take_fault(detail::Stage::QueueSubmit, &injected_submit);
+        if (submit_injected && injected_submit == 0)
             throw std::runtime_error("vkQueueSubmit failed (injected)");
-        const VkResult submit = vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
+        const VkResult submit = submit_injected
+                                    ? static_cast<VkResult>(injected_submit)
+                                    : vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
         if (submit != VK_SUCCESS) {
             note_error(static_cast<int32_t>(submit));
             if (submit == VK_ERROR_DEVICE_LOST) {
@@ -838,10 +863,15 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         }
 
         // An injected fault here models "the wait reported failure", not "the
-        // call was skipped": the retry below performs the real wait.
-        bool wait_reported_failure = take_fault(detail::Stage::QueueWaitIdle);
+        // call was skipped": the retry below performs the real wait. An injected
+        // result reports that failure with the driver's own answer, which is how
+        // a real VK_ERROR_DEVICE_LOST is modelled; zero keeps the old behaviour.
+        int32_t injected_wait = 0;
+        bool wait_reported_failure = take_fault(detail::Stage::QueueWaitIdle, &injected_wait);
         VkResult wait_result = VK_SUCCESS;
-        if (!wait_reported_failure) {
+        if (wait_reported_failure) {
+            wait_result = static_cast<VkResult>(injected_wait);
+        } else {
             wait_result = vkQueueWaitIdle(queue);
             wait_reported_failure = wait_result != VK_SUCCESS;
         }
@@ -1074,6 +1104,12 @@ const char* stage_name(Stage s) {
 }
 
 void fail_next(Stage s) {
+    g_fail_result.store(0, std::memory_order_relaxed);
+    g_fail_stage.store(static_cast<int>(s), std::memory_order_relaxed);
+}
+
+void fail_next_result(Stage s, int32_t result) {
+    g_fail_result.store(result, std::memory_order_relaxed);
     g_fail_stage.store(static_cast<int>(s), std::memory_order_relaxed);
 }
 
@@ -1094,6 +1130,7 @@ void reset_counters() {
     g_objects_abandoned.store(0, std::memory_order_relaxed);
     g_objects_lost.store(0, std::memory_order_relaxed);
     g_fail_stage.store(static_cast<int>(Stage::None), std::memory_order_relaxed);
+    g_fail_result.store(0, std::memory_order_relaxed);
 }
 
 } // namespace detail
@@ -1210,8 +1247,7 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
                                  int16_t* y, int y_stride,
                                  int16_t* cr, int16_t* cb, int c_stride) {
     if (!impl_) throw std::runtime_error("Vulkan frontend not available: " + info_.notes);
-    if (impl_->poisoned())
-        throw std::runtime_error("Vulkan session is unusable after an unresolved wait; construct a new frontend");
+    impl_->require_usable();
 
     admission::ConvertRequest req;
     req.data = data;
@@ -1300,8 +1336,7 @@ void VulkanFrontend::ForwardHorizontal26(const int16_t* src, int width, int heig
                                          int16_t* low, int low_stride,
                                          int16_t* high, int high_stride) {
     if (!impl_) throw std::runtime_error("Vulkan frontend not available: " + info_.notes);
-    if (impl_->poisoned())
-        throw std::runtime_error("Vulkan session is unusable after an unresolved wait; construct a new frontend");
+    impl_->require_usable();
 
     admission::WaveletRequest req;
     req.src = src;
@@ -1376,8 +1411,7 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
                                        int16_t* low, int low_stride,
                                        int16_t* high, int high_stride) {
     if (!impl_) throw std::runtime_error("Vulkan frontend not available: " + info_.notes);
-    if (impl_->poisoned())
-        throw std::runtime_error("Vulkan session is unusable after an unresolved wait; construct a new frontend");
+    impl_->require_usable();
 
     admission::WaveletRequest req;
     req.src = src;

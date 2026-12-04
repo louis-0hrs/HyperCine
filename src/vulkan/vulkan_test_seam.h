@@ -48,6 +48,12 @@ const char* stage_name(Stage s);
 // fires, so a second identical request is unaffected.
 void fail_next(Stage s);
 
+// Make the next call belonging to exactly this stage return `result` (a VkResult
+// value) instead of succeeding. Used to model the one driver answer the generic
+// failure above cannot express: VK_ERROR_DEVICE_LOST. A zero result behaves like
+// fail_next: the call is not made and the frontend throws its injected error.
+void fail_next_result(Stage s, int32_t result);
+
 // Number of live driver objects the frontend owns. created - destroyed must be
 // zero after a successful teardown and after a failed construction.
 struct Counters {

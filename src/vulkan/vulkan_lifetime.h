@@ -26,7 +26,9 @@
 //   * Complete    -- every object is released, children before their parents.
 //   * DeviceLost  -- the device and its children are invalid; only the device
 //                    and the instance may be destroyed, children are not
-//                    touched. Counted as `lost`, never as `disposed`.
+//                    touched. Counted as `lost`, never as `disposed`. Loss is
+//                    terminal: no later observation turns it back into a
+//                    usable session, and no caller-side release is allowed.
 //   * Unknown     -- completion could not be established and the driver was not
 //                    lost. Nothing is destroyed and nothing is reused: the whole
 //                    device-level bundle is retained and counted as
@@ -112,8 +114,11 @@ public:
     // retained.
     Totals abandon_all();
 
-    // May a release happen right now?
-    bool disposable() const { return state_ != State::Quarantined; }
+    // May a caller-side release happen right now? Only a session whose
+    // completion was established may dispose. A lost device is deliberately not
+    // "disposable": the only destruction still legal there is device-then-
+    // instance inside drain(), so a caller must not think its handle was freed.
+    bool disposable() const { return state_ == State::Normal; }
     Completion completion() const;
     std::uint64_t live() const { return static_cast<std::uint64_t>(entries_.size()); }
     const Totals& totals() const { return totals_; }

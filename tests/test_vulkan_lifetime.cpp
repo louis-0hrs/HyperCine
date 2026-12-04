@@ -15,13 +15,16 @@
 //      unwinding, nothing destroyed, teardown retry turns it into a complete
 //      child-first disposal
 //   B  confirmed VK_ERROR_DEVICE_LOST at submit    -> only device+instance are
-//      destroyed; children are invalid, not freed
+//      destroyed; children are invalid, not freed, and the session admits no
+//      further release
 //   C  confirmed VK_ERROR_DEVICE_LOST at wait      -> same as B
 //   D  persistent unknown completion               -> nothing destroyed at all,
 //      everything is accounted as retained
 //   E  no disposal path (missing vkDestroyDevice)  -> explicit retention, no call
 //   F  partial constructor with a working destroy  -> device then instance
 //   G  release of an already released handle       -> no duplicate driver call
+//   H  device loss is terminal                     -> a later "complete" cannot
+//      reopen the session or make a child releasable
 //
 // Exit codes: 0 = PASS, 1 = failure. No skip: this needs no Vulkan loader.
 
@@ -169,8 +172,12 @@ int main() {
         FakeDriver d;
         s.ledger.settle(Completion::DeviceLost);
 
-        for (const auto& h : unwinding_bundle()) s.ledger.release(d, h.first, h.second);
-        check("B: lost device frees no child", d.calls.empty(), "calls=" + d.order());
+        check("B: lost session is not disposable", !s.ledger.disposable());
+        bool any_released = false;
+        for (const auto& h : unwinding_bundle()) {
+            if (s.ledger.release(d, h.first, h.second)) any_released = true;
+        }
+        check("B: lost device frees no child", !any_released && d.calls.empty(), "calls=" + d.order());
 
         const Totals t = s.ledger.drain(d);
         check("B: only device and instance are destroyed", d.only_kinds(Kind::Device, Kind::Instance),
@@ -193,6 +200,7 @@ int main() {
         s.ledger.settle(Completion::DeviceLost); // retry reported DEVICE_LOST
         check("C: loss is not demoted by a later unknown",
               s.ledger.completion() == Completion::DeviceLost);
+        check("C: lost session is not disposable", !s.ledger.disposable());
         const Totals t = s.ledger.drain(d);
         check("C: device and instance only", d.calls.size() == 2, d.order());
         check("C: accounting closes", t.recorded == t.disposed + t.lost + t.abandoned);
@@ -247,6 +255,36 @@ int main() {
         l.record(Kind::Buffer, 7);
         check("G: first release disposes", l.release(d, Kind::Buffer, 7) && d.count(Kind::Buffer) == 1);
         check("G: second release is a no-op", l.release(d, Kind::Buffer, 7) && d.count(Kind::Buffer) == 1);
+    }
+
+    // --- H: device loss is terminal ----------------------------------------
+    // A stale "idle" observation, or any later settle(Complete), must not reopen
+    // a session whose driver already reported VK_ERROR_DEVICE_LOST. Otherwise a
+    // caller could be handed back a device that no longer exists.
+    {
+        Session s;
+        s.build();
+        FakeDriver d;
+        s.ledger.settle(Completion::DeviceLost);
+        s.ledger.settle(Completion::Complete);
+        s.ledger.settle(Completion::Unknown);
+        check("H: device loss survives a later complete and unknown",
+              s.ledger.completion() == Completion::DeviceLost);
+        check("H: session stays closed", !s.ledger.disposable());
+        bool any_released = false;
+        for (const auto& h : unwinding_bundle()) {
+            if (s.ledger.release(d, h.first, h.second)) any_released = true;
+        }
+        check("H: no child becomes releasable afterwards",
+              !any_released && d.calls.empty(), "calls=" + d.order());
+        const Totals t = s.ledger.drain(d);
+        check("H: teardown still device then instance only",
+              d.calls.size() == 2 && d.calls[0].kind == Kind::Device &&
+                  d.calls[1].kind == Kind::Instance,
+              d.order());
+        check("H: accounting closes", t.recorded == t.disposed + t.lost + t.abandoned,
+              "recorded=" + std::to_string(t.recorded) + " disposed=" + std::to_string(t.disposed) +
+                  " lost=" + std::to_string(t.lost) + " abandoned=" + std::to_string(t.abandoned));
     }
 
     std::printf("lifetime cases: %d, failures: %d\n", g_cases, g_failures);

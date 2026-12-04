@@ -184,8 +184,13 @@ The completion policy is the whole contract:
 
 `vkQueueWaitIdle` is retried once. If the retry fails, the *actual* `VkResult`
 decides: only `VK_ERROR_DEVICE_LOST` takes the device-loss path, every other
-failure quarantines the session without claiming loss or completion. A
-quarantined session refuses further work and is not reused. Teardown makes one
+failure quarantines the session without claiming loss or completion. Both
+terminal states refuse further work and are never reused: the entry guard reads
+the ledger completion, so a session whose device was lost can no longer be
+handed a request, and the refusal names device loss rather than an unresolved
+wait. Device loss is also terminal in the other direction — a later `settle(Complete)`
+(the teardown idle observation) cannot demote it back to a usable session.
+Teardown makes one
 last idle observation: if it succeeds the retained bundle is released normally,
 otherwise it stays retained and counted. The device destroy entry point is
 acquired immediately after `vkCreateDevice`, and the instance is owned by an RAII
@@ -198,11 +203,16 @@ instance behind.
 stage and asserts, for each: the request throws, no caller output was written,
 the fault actually fired, and `created - destroyed` returns to its baseline. The
 one exception is `vkQueueWaitIdle`, where a single reported failure is retried by
-design and the request must still succeed with correct output.
+design and the request must still succeed with correct output. Two further arms
+inject the driver's own `VK_ERROR_DEVICE_LOST` answer at submit and at wait
+(`fail_next_result`): the first request throws, writes nothing and names device
+loss, the next request is refused before any driver object is created, teardown
+disposes only the device, the instance and the construction probe, and a freshly
+constructed session still does real work.
 
 ```
 device: NVIDIA A2 (discrete-gpu, software=0)
-fault cases: 63, failures: 0
+fault cases: 83, failures: 0
 RESULT: PASS
 ```
 
