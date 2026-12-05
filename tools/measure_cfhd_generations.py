@@ -16,13 +16,13 @@ from pathlib import Path
 import random
 import re
 import struct
-import subprocess
 import sys
 import tempfile
 
 # Publication staging lives beside the report so the hardlink publish stays
 # inside one filesystem; resolve this file's directory regardless of CWD.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from compat_process import ToolFailure, run_bounded  # noqa: E402
 from p6_output_paths import Directory  # noqa: E402
 
 WIDTH, HEIGHT = 128, 64
@@ -30,6 +30,10 @@ COUNTS = (WIDTH * HEIGHT, WIDTH * HEIGHT // 2, WIDTH * HEIGHT // 2)
 FRAME_BYTES = sum(COUNTS) * 2
 _MAX_AVI_BYTES = 1024 * 1024
 _EXECUTABLE_HASH_CHUNK_BYTES = 64 * 1024
+# Defense in depth only: the command boundary rejects the first stderr byte,
+# so this cap never retains a payload; it bounds a future caller that forgets
+# the reject policy.
+_COMMAND_STDERR_BOUND_BYTES = 4096
 CHECKPOINTS = (1, 2, 5, 10, 25, 50)
 # Raw payload of the source and retained generation frames only; not a bound
 # on process RSS, transient metrics, subprocess memory or scratch disk usage.
@@ -185,6 +189,21 @@ def pattern(name):
     return struct.pack("<" + "H" * len(planes), *planes)
 
 
+def _run_control_command(argv, timeout=8):
+    """Run one pinned trusted-tool command with bounded capture.
+
+    Any stderr byte, nonzero exit, timeout or capture failure is a failure;
+    only a fixed public message leaves this boundary. Stderr bytes are never
+    retained, so a diagnostic flood cannot grow this process.
+    """
+    try:
+        run_bounded(argv, timeout=timeout,
+                    stdout_limit=_COMMAND_STDERR_BOUND_BYTES,
+                    discard_stdout=True, reject_any_stderr=True)
+    except ToolFailure:
+        raise RuntimeError("FFmpeg control failed; raw diagnostics withheld") from None
+
+
 class FFmpegControl:
     """Fixed trusted-binary experiment; not a hostile subprocess sandbox."""
     def __init__(self, executable, expected_sha256, directory):
@@ -198,10 +217,7 @@ class FFmpegControl:
 
     def command(self, args):
         # Fixed synthetic small inputs, one frame, bounded output and wall time.
-        result = subprocess.run([str(self.exe), "-hide_banner", "-loglevel", "error", "-nostdin", "-n"] + args,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=8)
-        if result.returncode or result.stderr:
-            raise RuntimeError("FFmpeg control failed; raw diagnostics withheld")
+        _run_control_command([str(self.exe), "-hide_banner", "-loglevel", "error", "-nostdin", "-n"] + args)
 
     def decode(self, encoded, output):
         self.command(["-threads", "1", "-i", str(encoded), "-map", "0:v:0", "-frames:v", "1",
@@ -307,5 +323,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired):
+    except (ValueError, OSError, RuntimeError):
         raise SystemExit("Control failed; no qualification result claimed.") from None
