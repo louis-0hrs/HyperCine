@@ -3,6 +3,7 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 import importlib.util
 import contextlib
+import hashlib
 import io
 import json
 import runpy
@@ -295,6 +296,37 @@ class FFmpegFailureControls(unittest.TestCase):
             self.assertEqual(invoked.call_count, 6)
             self.assertEqual(observed, flat)
             self.assertEqual(control.decoder_repeat_checks, [m.sha256(flat)] * 5)
+
+    def test_executable_pin_reads_in_bounded_chunks_before_and_after(self):
+        chunk = 64 * 1024
+        data = b"A" * chunk + b"B" * chunk + b"tail"
+        pin = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "synthetic-ffmpeg.bin"
+            executable.write_bytes(data)
+            reads = []
+            original_open = Path.open
+
+            @contextlib.contextmanager
+            def observe_open(path, mode="r", *args, **kwargs):
+                with original_open(path, mode, *args, **kwargs) as handle:
+                    if path == executable.resolve() and mode == "rb":
+                        reader = mock.Mock(wraps=handle)
+                        yield reader
+                        reads.append(reader.read.call_args_list)
+                    else:
+                        yield handle
+
+            with mock.patch.object(Path, "open", observe_open), \
+                    mock.patch.object(m.subprocess, "run") as process:
+                control = m.FFmpegControl(executable, pin, root)
+                control.verify_unchanged()
+                executable.write_bytes(data[:-1] + b"!")
+                with self.assertRaisesRegex(RuntimeError, "executable changed"):
+                    control.verify_unchanged()
+                process.assert_not_called()
+            self.assertEqual(reads, [[mock.call(chunk)] * 4] * 3)
 
     def test_missing_executable_is_refused_before_process(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -29,6 +29,7 @@ WIDTH, HEIGHT = 128, 64
 COUNTS = (WIDTH * HEIGHT, WIDTH * HEIGHT // 2, WIDTH * HEIGHT // 2)
 FRAME_BYTES = sum(COUNTS) * 2
 _MAX_AVI_BYTES = 1024 * 1024
+_EXECUTABLE_HASH_CHUNK_BYTES = 64 * 1024
 CHECKPOINTS = (1, 2, 5, 10, 25, 50)
 # Raw payload of the source and retained generation frames only; not a bound
 # on process RSS, transient metrics, subprocess memory or scratch disk usage.
@@ -37,6 +38,15 @@ _MAX_RETAINED_HISTORY_BYTES = 64 * 1024 * 1024
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
+
+
+def _executable_sha256(path):
+    # Hash the complete file without retaining an executable-sized buffer.
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(_EXECUTABLE_HASH_CHUNK_BYTES):
+            digest.update(chunk)
+    return digest.hexdigest()
 
 
 def _validated_plane_counts(counts):
@@ -181,7 +191,7 @@ class FFmpegControl:
         self.exe = Path(executable).resolve(strict=True)
         if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
             raise ValueError("invalid executable digest")
-        if sha256(self.exe.read_bytes()) != expected_sha256:
+        if _executable_sha256(self.exe) != expected_sha256:
             raise ValueError("executable digest mismatch")
         self.pin, self.directory = expected_sha256, Path(directory)
         self.decoder_repeat_checks = []
@@ -237,7 +247,7 @@ class FFmpegControl:
                         "encoder_quality_option": "film3", "quant_prescale_state": "NOT_MEASURED"}
 
     def verify_unchanged(self):
-        if sha256(self.exe.read_bytes()) != self.pin:
+        if _executable_sha256(self.exe) != self.pin:
             raise RuntimeError("executable changed during experiment")
 
 
