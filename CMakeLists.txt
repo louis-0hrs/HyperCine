@@ -22,6 +22,7 @@ option(HYPERCINE_BUILD_TESTS "Build HyperCine reference tests" ON)
 option(HYPERCINE_BUILD_BENCHMARKS "Build HyperCine benchmark tool" ON)
 option(HYPERCINE_ENABLE_CUDA "Enable CUDA acceleration backends" OFF)
 option(HYPERCINE_ENABLE_METAL "Enable experimental Apple Metal FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_OPENCL "Enable experimental OpenCL stage frontend" OFF)
 option(HYPERCINE_BUILD_QUALITY_STATE_ONLY "Build only the portable quality-state calculator and its tests" OFF)
 # Declared here, ahead of the CUDA configure block, so the policy guards below can
 # see it. The standalone path itself still lives further down; only the option
@@ -35,9 +36,9 @@ option(HYPERCINE_BUILD_STANDALONE "Build experimental SDK-free fixed-profile enc
 # one that surfaces.
 if(HYPERCINE_BUILD_QUALITY_STATE_ONLY AND
    (HYPERCINE_BUILD_STANDALONE OR HYPERCINE_ENABLE_CUDA OR HYPERCINE_ENABLE_METAL OR
-    HYPERCINE_ENABLE_VULKAN OR HYPERCINE_REQUIRE_EXTERNAL_DECODE))
+    HYPERCINE_ENABLE_VULKAN OR HYPERCINE_ENABLE_OPENCL OR HYPERCINE_REQUIRE_EXTERNAL_DECODE))
     message(FATAL_ERROR
-        "Quality-state-only cannot satisfy standalone, CUDA, Metal, Vulkan or external decode requests")
+        "Quality-state-only cannot satisfy standalone, CUDA, Metal, Vulkan, OpenCL or external decode requests")
 endif()
 if(HYPERCINE_ENABLE_CUDA AND NOT HYPERCINE_BUILD_UPSTREAM AND NOT HYPERCINE_BUILD_STANDALONE)
     message(FATAL_ERROR
@@ -238,7 +239,7 @@ endif()
 if(HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY)
     # Keep the regular SDK/CPU tests on the project's advertised CMake range.
     cmake_minimum_required(VERSION 3.25)
-    if(HYPERCINE_BUILD_UPSTREAM OR HYPERCINE_ENABLE_CUDA OR HYPERCINE_ENABLE_METAL OR
+    if(HYPERCINE_BUILD_UPSTREAM OR HYPERCINE_ENABLE_CUDA OR HYPERCINE_ENABLE_METAL OR HYPERCINE_ENABLE_OPENCL OR
        HYPERCINE_BUILD_STANDALONE OR HYPERCINE_BUILD_QUALITY_STATE_ONLY OR HYPERCINE_REQUIRE_EXTERNAL_DECODE)
         message(FATAL_ERROR "Task graph only mode requires SDK/GPU/other standalone modes OFF")
     endif()
@@ -379,6 +380,9 @@ endif()
 if(HYPERCINE_ENABLE_VULKAN AND NOT HYPERCINE_BUILD_STANDALONE)
     message(FATAL_ERROR "The Vulkan FilmScan3 frontend requires the SDK-free standalone build")
 endif()
+if(HYPERCINE_ENABLE_OPENCL AND NOT HYPERCINE_BUILD_STANDALONE)
+    message(FATAL_ERROR "The OpenCL stage frontend requires the SDK-free standalone build")
+endif()
 if(HYPERCINE_BUILD_STANDALONE)
     cmake_minimum_required(VERSION 3.25)
     if(HYPERCINE_BUILD_UPSTREAM)
@@ -400,6 +404,12 @@ if(HYPERCINE_BUILD_STANDALONE)
         src/core/encoder_backend_selection.cpp
         src/core/encoder_wire_request.cpp)
     target_include_directories(hypercine_standalone PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    if(HYPERCINE_ENABLE_OPENCL)
+        find_package(OpenCL REQUIRED)
+        add_library(hypercine_opencl STATIC src/opencl/opencl_frontend.cpp)
+        target_compile_features(hypercine_opencl PRIVATE cxx_std_17)
+        target_link_libraries(hypercine_opencl PRIVATE OpenCL::OpenCL)
+    endif()
     # The six-profile quality mathematics lives in one shared SDK-free library
     # (#29). The encoder consumes it instead of keeping a second table set.
     target_link_libraries(hypercine_standalone PRIVATE hypercine_quality_state)
@@ -781,6 +791,13 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_filmscan3_cpu_parity PROPERTIES
                 LABELS "vulkan;gpu-required"
                 SKIP_RETURN_CODE 77)
+        endif()
+        if(HYPERCINE_ENABLE_OPENCL)
+            add_executable(test_opencl_filmscan3 tests/test_opencl_filmscan3.cpp)
+            target_link_libraries(test_opencl_filmscan3 PRIVATE hypercine_opencl hypercine_standalone)
+            add_test(NAME opencl_filmscan3_gpu_parity COMMAND test_opencl_filmscan3 --gpu-required)
+            set_tests_properties(opencl_filmscan3_gpu_parity PROPERTIES
+                LABELS "opencl;gpu-required" TIMEOUT 600)
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)

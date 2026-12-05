@@ -72,6 +72,116 @@ class CompatibilityCommandTests(unittest.TestCase):
                 runner.validate_compat_commands({'tests': [t for t in document['tests'] if t is not item]}, root, python)
 
 
+class OpenCLGateTests(unittest.TestCase):
+    name = 'opencl_filmscan3_gpu_parity'
+
+    def test_cache_truth_matches_cmake_and_missing_registration_fails(self):
+        values = ('ON', 'TRUE', 'YES', 'Y', '1', '2', '0.0', 'custom',
+                  'on', 'true', 'yes', '', '0', 'OFF', 'NO', 'FALSE',
+                  'N', 'IGNORE', 'NOTFOUND', 'device-NOTFOUND', 'off',
+                  'false', 'device-notfound')
+        inventory = {'tests': [{'name': name} for name in REQUIRED]}
+        with tempfile.TemporaryDirectory() as directory:
+            script = Path(directory) / 'truth.cmake'
+            script.write_text('if(HYPERCINE_ENABLE_OPENCL)\n'
+                              'message(STATUS "OPENCL_ENABLED")\n'
+                              'else()\nmessage(STATUS "OPENCL_DISABLED")\nendif()\n')
+            for value in values:
+                with self.subTest(value=value):
+                    result = subprocess.run(['cmake', '-DHYPERCINE_ENABLE_OPENCL:BOOL=' + value,
+                                             '-P', str(script)], check=True,
+                                            capture_output=True, text=True)
+                    enabled = 'OPENCL_ENABLED' in result.stdout
+                    required = required_tests({'HYPERCINE_ENABLE_OPENCL': value})
+                    self.assertEqual(self.name in required, enabled)
+                    if enabled:
+                        with self.assertRaisesRegex(ValueError, self.name):
+                            registered_tests(inventory, required)
+                        full = {'tests': inventory['tests'] + [{'name': self.name}]}
+                        self.assertEqual(registered_tests(full, required), required)
+                    else:
+                        self.assertEqual(registered_tests(inventory, required), REQUIRED)
+        self.assertEqual(required_tests({}), REQUIRED)
+        base = {'HYPERCINE_ENABLE_METAL': 'ON', 'HYPERCINE_REFERENCE_CORPUS_ROOT': 'configured',
+                'HYPERCINE_FS3_SEQUENCE_ROOT': 'configured'}
+        self.assertEqual(required_tests({**base, 'HYPERCINE_ENABLE_OPENCL': 'ON'}),
+                         required_tests(base) | {self.name})
+
+    def test_gpu_command_identity_and_arguments(self):
+        for system, path_class, build, actual in (
+                ('Linux', PurePosixPath, '/work/build', '/work/build/test_opencl_filmscan3'),
+                ('Windows', PureWindowsPath, 'C:/Work/Build',
+                 r'c:\work\build\release\TEST_OPENCL_FILMSCAN3.EXE')):
+            with self.subTest(system=system):
+                cache = {'HYPERCINE_ENABLE_OPENCL': 'ON'}
+                if system == 'Windows':
+                    cache['CMAKE_CONFIGURATION_TYPES'] = 'Debug;Release'
+                def check(command):
+                    runner.validate_opencl_command({'tests': [{'name': self.name, 'command': command}]},
+                                                   build, cache, system, path_class)
+                check([actual, '--gpu-required'])
+                for command in ([actual], [actual, '--gpu-requird'],
+                                [actual, '--gpu-required', 'extra'],
+                                [actual + '.other', '--gpu-required'],
+                                [None, '--gpu-required'], None):
+                    with self.subTest(command=command), self.assertRaises(ValueError):
+                        check(command)
+                for tests in ([], [{'name': self.name}, {'name': self.name}]):
+                    with self.assertRaises(ValueError):
+                        runner.validate_opencl_command({'tests': tests}, build, cache, system, path_class)
+                runner.validate_opencl_command({'tests': []}, build, {}, system, path_class)
+                runner.validate_opencl_command({'tests': []}, build,
+                                               {'HYPERCINE_ENABLE_OPENCL': 'OFF'}, system, path_class)
+        # A Windows single-configuration generator puts its executable at the build root.
+        runner.validate_opencl_command({'tests': [{'name': self.name, 'command':
+            ['C:/Work/Build/test_opencl_filmscan3.exe', '--gpu-required']}]},
+            'C:/Work/Build', {'HYPERCINE_ENABLE_OPENCL': 'ON'}, 'Windows', PureWindowsPath)
+        with self.assertRaises(ValueError):
+            runner.validate_opencl_command({'tests': [{'name': self.name, 'command':
+                ['/work/Build/test_opencl_filmscan3', '--gpu-required']}]},
+                '/work/build', {'HYPERCINE_ENABLE_OPENCL': 'ON'}, 'Linux', PurePosixPath)
+
+    def test_gpu_test_cannot_be_missing_skipped_or_failed_in_junit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            result = Path(directory) / 'result.xml'
+            for body, passes in (('', True), ('<skipped/>', False),
+                                 ('<failure/>', False), ('<error/>', False)):
+                with self.subTest(body=body):
+                    result.write_text('<testsuite><testcase name="' + self.name +
+                                      '" status="run">' + body + '</testcase></testsuite>')
+                    if passes:
+                        self.assertEqual(completed_tests(result, {self.name}), 1)
+                    else:
+                        with self.assertRaises(ValueError):
+                            completed_tests(result, {self.name})
+            result.write_text('<testsuite/>')
+            with self.assertRaises(ValueError):
+                completed_tests(result, {self.name})
+
+    def test_native_symlink_alias_resolves_to_the_built_executable(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            build = root / 'build'
+            build.mkdir()
+            executable = build / 'test_opencl_filmscan3'
+            executable.touch()
+            alias = root / 'build-alias'
+            try:
+                alias.symlink_to(build, target_is_directory=True)
+            except OSError as error:
+                self.skipTest('directory symlink unavailable: ' + str(error))
+            cache = {'HYPERCINE_ENABLE_OPENCL': 'ON'}
+            def validate(path):
+                runner.validate_opencl_command({'tests': [{'name': self.name,
+                    'command': [str(path), '--gpu-required']}]}, build, cache, 'Linux')
+            validate(alias / executable.name)
+            other = root / 'other'
+            other.mkdir()
+            (other / executable.name).touch()
+            with self.assertRaises(ValueError):
+                validate(other / executable.name)
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
