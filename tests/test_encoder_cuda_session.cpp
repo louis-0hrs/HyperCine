@@ -18,6 +18,7 @@
 // caught both by the dispatch counter and by the identity assertions.
 #include "../src/core/encoder_backend_selection.h"
 #include "../src/cuda/filmscan3_cuda_stats.h"
+#include <algorithm>
 #include <fstream>
 #include <future>
 #include <iostream>
@@ -26,6 +27,7 @@
 
 using namespace hypercine::standalone;
 using namespace hypercine::standalone::detail;
+using hypercine::EncodingQuality;
 
 namespace {
 void Require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
@@ -61,12 +63,84 @@ void Equal(const FilmScan3Frame& a, const FilmScan3Frame& b, bool hashes) {
             "unified CUDA session tables differ");
     Require(a.state.frame_index == b.state.frame_index &&
             a.state.fs_rate_limiter == b.state.fs_rate_limiter &&
-            a.state.previous_sample_bytes == b.state.previous_sample_bytes,
+            a.state.previous_sample_bytes == b.state.previous_sample_bytes &&
+            a.state.fs_overbitrate == b.state.fs_overbitrate,
             "unified CUDA session rate/frame state differs");
     if (hashes) Require(FilmScan3FullCoefficientHashesEqual(a, b), "30 coefficient hashes differ");
     else Require(a.coefficient_hash == FilmScan3CoefficientHash::DiagnosticOff &&
                  b.coefficient_hash == FilmScan3CoefficientHash::Full,
                  "opposite diagnostic session policy lost");
+}
+
+void EqualState(const FilmScan3State& a, const FilmScan3State& b) {
+    Require(a.frame_index == b.frame_index && a.fs_rate_limiter == b.fs_rate_limiter &&
+            a.previous_sample_bytes == b.previous_sample_bytes &&
+            a.fs_overbitrate == b.fs_overbitrate, "committed CUDA state differs from scalar");
+}
+
+void Dispatch(std::uint64_t before, std::uint64_t after, const FilmScan3Frame& frame);
+
+// Direct, measurement-only use of the shared writer. This does not widen the
+// production session capability matrix, which still admits only FilmScan3.
+void Profiles(int w, int h, unsigned frames) {
+    const EncodingQuality profiles[] = {EncodingQuality::Low, EncodingQuality::Medium,
+        EncodingQuality::High, EncodingQuality::FilmScan1, EncodingQuality::FilmScan2,
+        EncodingQuality::FilmScan3};
+    for (const auto quality : profiles) {
+        auto c = Config(w, h);
+        c.quality = quality;
+        const auto device = ProbeCudaEncoderDevice();
+        const auto capability = CheckEncoderCapability(c, device);
+        Require(capability.profile_admitted == (quality == EncodingQuality::FilmScan3),
+                "CUDA profile admission changed");
+        const FilmScan3Geometry geometry{w, h, static_cast<std::size_t>(c.max_sample_bytes)};
+        auto frontend = CudaSessionFrontend(geometry);
+        Require(frontend && frontend->Backend() == FrontendBackend::Cuda,
+                "direct CUDA frontend unavailable");
+        FilmScan3Encoder gpu(geometry, WaveletIsa::Scalar), cpu(geometry, WaveletIsa::Scalar);
+        FrontendAccess::Use(gpu, frontend);
+        gpu.SetSessionQuality(quality); cpu.SetSessionQuality(quality);
+        AlignedVector<std::uint8_t> input(static_cast<std::size_t>(c.input_bytes), 0xa5);
+        bool nonzero = false, dropped = false, exited = false, held = false;
+        int last = 0;
+        for (unsigned f = 0; f < frames; ++f) {
+            std::uint32_t rng = 0x1337beefu ^ (f * 0x9e3779b9u);
+            for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+                auto* p = input.data() + static_cast<std::size_t>(y) * c.input_stride_bytes + 4 * x;
+                rng = rng * 1664525u + 1013904223u;
+                p[0] = static_cast<std::uint8_t>(rng);
+                p[1] = static_cast<std::uint8_t>(rng >> 8);
+                p[2] = static_cast<std::uint8_t>(rng >> 16);
+                p[3] = 255;
+            }
+            if (f >= 8 && frames > 4)
+                for (int y = 0; y < h; ++y)
+                    std::fill_n(input.data() + static_cast<std::size_t>(y) * c.input_stride_bytes,
+                                static_cast<std::size_t>(w) * 4, 0);
+            const auto before = CudaSpatialDispatchCount(*frontend);
+            const auto actual = gpu.Encode(input.data(), input.size(), c.input_stride_bytes);
+            const auto expected = cpu.Encode(input.data(), input.size(), c.input_stride_bytes);
+            Equal(actual, expected, true);
+            EqualState(gpu.state(), cpu.state());
+            Dispatch(before, CudaSpatialDispatchCount(*frontend), actual);
+            const int current = gpu.state().fs_overbitrate;
+            held = held || (current > 0 && last > 0);
+            nonzero = nonzero || current > 0;
+            dropped = dropped || (nonzero && current < last);
+            exited = exited || (nonzero && current == 0);
+            last = current;
+        }
+        if (frames > 4 && (quality == EncodingQuality::Low || quality == EncodingQuality::Medium || quality == EncodingQuality::High))
+            Require(nonzero && held && dropped && exited, "overbitrate entry/hold/exit not exercised");
+        FilmScan3State changed = gpu.state();
+        ++changed.fs_overbitrate;
+        bool detected = false;
+        try { EqualState(gpu.state(), changed); } catch (const std::runtime_error&) { detected = true; }
+        Require(detected, "overbitrate mismatch escaped committed-state comparison");
+        gpu.Reset(); cpu.Reset(); EqualState(gpu.state(), cpu.state());
+        std::cout << "PASS CUDA profile " << static_cast<int>(quality) << " geometry="
+                  << w << 'x' << h << " frames=" << frames << '\n';
+    }
 }
 
 void Dispatch(std::uint64_t before, std::uint64_t after, const FilmScan3Frame& frame) {
@@ -166,6 +240,9 @@ int main(int argc, char** argv) try {
             "real CUDA device facts unavailable");
     std::cout << "Required CUDA device memory: " << device.cuda_total_global_memory_bytes
               << " bytes; frontend: " << CudaSessionFrontend({128, 24})->DeviceName() << '\n';
+    Profiles(128, 24, 2);
+    Profiles(256, 256, 2);
+    Profiles(1920, 1080, 24);
     for (auto size : {std::pair<int, int>{128, 24}, {256, 256}, {1280, 720}, {1920, 1080},
                       {2048, 1080}, {3840, 2160}})
         Run(size.first, size.second, 1, true, device, {}, dump);
