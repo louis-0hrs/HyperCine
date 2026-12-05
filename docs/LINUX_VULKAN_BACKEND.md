@@ -23,7 +23,15 @@ compares every sample against the CPU reference bit for bit - zero tolerance.
 | `src/vulkan/vulkan_frontend.cpp` | headless Vulkan backend (loader via `dlopen`) |
 | `include/hypercine/vulkan_frontend.h` | portable public interface (no Vulkan headers) |
 | `tools/vulkan_spirv_embed.cpp` | deterministic GLSL -> SPIR-V embedder |
+| `src/vulkan/vulkan_admission.h` | internal, Vulkan-free admission/geometry guards (#419) |
+| `src/vulkan/vulkan_admission.cpp` | the guards themselves; unit- and mutation-testable without a driver |
+| `src/vulkan/vulkan_lifetime.h` | internal, Vulkan-free submission ownership/deferred-disposal ledger (#419) |
+| `src/vulkan/vulkan_lifetime.cpp` | the completion policy; fake-driver testable without a device |
+| `src/vulkan/vulkan_test_seam.h` | internal fault-injection seam + driver-object counters (#419) |
 | `tests/test_vulkan_filmscan3.cpp` | CPU <-> Vulkan parity and benchmark harness |
+| `tests/test_vulkan_admission.cpp` | deterministic admission controls (#419) |
+| `tests/test_vulkan_resource_faults.cpp` | fault-injected resource lifetime (#419) |
+| `tests/test_vulkan_lifetime.cpp` | submission ownership, device loss and deferred disposal arms (#419) |
 
 ## Build
 
@@ -112,7 +120,130 @@ validator). Geometries include 128, 256 and 1920x1088 (the 1088 height carries
 the odd L3 geometry already present in the 1080p reference).
 
 `--gpu-required` makes a missing device a hard failure; without it a missing
-device is a CTest skip (`SKIP_RETURN_CODE 77`).
+device is a CTest skip (`SKIP_RETURN_CODE 77`). It is also a hard failure when
+the selected device is **software**: `DeviceInfo::software_device` is derived from
+`VkPhysicalDeviceType`, so a CPU implementation (Mesa `llvmpipe`, a virtual GPU)
+cannot satisfy a GPU-required run. The device line prints the type explicitly:
+
+```
+Vulkan device: NVIDIA A2 (vendor 0x10de, device 0x25b6, api 1.3.277, compute family 0)
+Vulkan device type: discrete-gpu (software=0)
+```
+
+Forcing the software path is a one-variable experiment:
+
+```sh
+VK_ICD_FILENAMES=/usr/share/vulkan/icd.d/lvp_icd.json ./test_vulkan_filmscan3 --gpu-required
+#   Vulkan device type: cpu (software=1)
+#   GPU REQUIRED run: FAIL (selected device is not GPU hardware)   -> exit 1
+```
+
+## Admission and resource lifetime (#419)
+
+Three properties are enforced *before* the driver is asked to do anything, and
+each is covered by a gate that runs without a GPU:
+
+1. **Geometry and stride admission.** `src/vulkan/vulkan_admission.cpp` rejects a
+   null or negative dimension, a null plane, an odd colour width, a stride below
+   the row width, an input shorter than its last row, and any size whose checked
+   32-bit→byte arithmetic would overflow. Reason codes are stable literals
+   (`"chroma-stride-too-small"`, `"odd-color-width"`, `"size-overflow"`, ...).
+   The device-storage limit (`maxStorageBufferRange`) and the shaders' 8x8
+   workgroup size are checked against the reported device limits as well.
+2. **Per-buffer memory type.** `select_memory_type` intersects the process-wide
+   host-visible/coherent requirement with *this buffer's*
+   `VkMemoryRequirements::memoryTypeBits`. Previously one global type was chosen
+   and used for every buffer, which is only correct by luck: a type can be legal
+   for the first allocation and forbidden for the next one.
+3. **Rollback on partial failure.** Every creation step releases exactly what it
+   already created before rethrowing; a failed constructor runs the same teardown
+   as a normal destructor.
+
+### Ownership and deferred disposal (#419 review hold)
+
+A guard that "refuses to free" is still a guard that can be wrong: the previous
+version kept `submitted`/`idle` flags next to the handles, and although the
+`run()` guard honoured them, the caller's pipeline and buffer guards ran their
+destructors during unwinding and destroyed a pipeline, buffers and device memory
+that could still have been executing. Teardown then called `vkDestroyDevice`
+with live child pools.
+
+Ownership is now explicit. `src/vulkan/vulkan_lifetime.{h,cpp}` is a Vulkan-free
+ledger: every successful creation moves into it, and every destroy is issued
+only through `Ledger::release()`/`Ledger::drain()`. Because the ledger owns the
+completion state, the guards have nothing left to decide — a destructor that
+runs during unwinding after an unresolved wait releases nothing, by construction.
+
+The completion policy is the whole contract:
+
+| Completion | What may be destroyed | Accounting |
+|---|---|---|
+| `Complete` | everything, innermost first (reverse creation order) | `disposed` |
+| `DeviceLost` | the device and the instance only; children were invalidated with the device and are never passed to a destroy call | `lost` |
+| `Unknown` | nothing, no driver call at all — the bundle is retained on purpose (deferred disposal) | `abandoned` |
+
+`vkQueueWaitIdle` is retried once. If the retry fails, the *actual* `VkResult`
+decides: only `VK_ERROR_DEVICE_LOST` takes the device-loss path, every other
+failure quarantines the session without claiming loss or completion. Both
+terminal states refuse further work and are never reused: the entry guard reads
+the ledger completion, so a session whose device was lost can no longer be
+handed a request, and the refusal names device loss rather than an unresolved
+wait. Device loss is also terminal in the other direction — a later `settle(Complete)`
+(the teardown idle observation) cannot demote it back to a usable session.
+Teardown makes one
+last idle observation: if it succeeds the retained bundle is released normally,
+otherwise it stays retained and counted. The device destroy entry point is
+acquired immediately after `vkCreateDevice`, and the instance is owned by an RAII
+guard before `new Impl()` can throw, so no early failure leaves a live device or
+instance behind.
+
+### Fault controls
+
+`tests/test_vulkan_resource_faults.cpp` installs one injected failure per driver
+stage and asserts, for each: the request throws, no caller output was written,
+the fault actually fired, and `created - destroyed` returns to its baseline. The
+one exception is `vkQueueWaitIdle`, where a single reported failure is retried by
+design and the request must still succeed with correct output. Two further arms
+inject the driver's own `VK_ERROR_DEVICE_LOST` answer at submit and at wait
+(`fail_next_result`): the first request throws, writes nothing and names device
+loss, the next request is refused before any driver object is created, teardown
+disposes only the device, the instance and the construction probe, and a freshly
+constructed session still does real work.
+
+```
+device: NVIDIA A2 (discrete-gpu, software=0)
+fault cases: 83, failures: 0
+RESULT: PASS
+```
+
+`tests/test_vulkan_lifetime.cpp` covers the arms that must never be provoked on a
+live driver — a double wait failure and its teardown retry, device loss at submit
+and at wait, persistent unknown completion, a missing device destroy entry point
+and a partial constructor — through a recording fake `Sink`. It needs no Vulkan
+loader, so it cannot silently skip where the behaviour matters.
+
+```
+lifetime cases: 24, failures: 0
+RESULT: PASS
+```
+
+### Validation layer
+
+The Khronos validation layer *is* available on the recorded host as a user-level
+manifest, and it is now exercised rather than merely mentioned:
+
+```sh
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation ./test_vulkan_filmscan3   # 132 cases
+VK_INSTANCE_LAYERS=VK_LAYER_KHRONOS_validation ./test_vulkan_resource_faults
+```
+
+Load-time confirmation that the layer is actually inserted
+(`VK_LOADER_DEBUG=layer`): `Insert instance layer "VK_LAYER_KHRONOS_validation"
+(/usr/lib/chromium/libVkLayer_khronos_validation.so)`. Result at the recorded
+head: **zero** `VUID`/validation errors or warnings, both binaries, stdout and
+stderr. Running it once immediately paid for itself: it reported
+`VUID-vkFreeCommandBuffers-pCommandBuffers-00047` on the first version of the
+rollback guard, which is the in-flight case described above.
 
 Result on the recorded host:
 
@@ -163,13 +294,12 @@ shader wavelet_v26  words 2022  fnv1a64 40fc48953eed6386
 
 ## Sanitizer status
 
-Host-side sanitizers: a debug build with `-fsanitize=address` was used during
-bring-up and found no host memory error after the two defects below were fixed.
-**GPU-side tooling was not run**: the Vulkan validation layers
-(`VK_LAYER_KHRONOS_validation`) are not installed on the recorded host, and no
-compute-sanitizer equivalent was applied to the shaders. This is recorded
-honestly: the GPU path is *not* claimed to be sanitizer-clean, only
-CPU-parity-clean. Enabling validation layers is a follow-up.
+Host-side sanitizers: ASan+UBSan builds of the admission and fault controls are
+run as part of the #419 evidence; see the issue for the exact commands and
+results. **GPU-side tooling beyond validation was not run**: no
+compute-sanitizer equivalent was applied to the shaders, so the GPU path is not
+claimed to be sanitizer-clean at the device level, only CPU-parity-clean and
+validation-layer-clean.
 
 ## Deliberate exclusions (not implemented here)
 
@@ -193,4 +323,10 @@ for anyone re-deriving a backend from the CPU reference:
 
 Per-dispatch descriptor sets and command buffers are freed so the pools are
 reused across the long parity run (otherwise the pool exhausts after 16
-dispatches).
+dispatches). Since #419 that release is guarded: it happens only once the queue
+is known to be idle, never while a submission could still be pending.
+
+3. **Global memory type vs per-buffer requirements**: the host-visible memory type
+   was selected once for the process and reused for every buffer, ignoring each
+   buffer's `memoryTypeBits`. Harmless on the recorded driver, wrong in general,
+   and the reason `select_memory_type` exists.

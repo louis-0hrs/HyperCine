@@ -17,11 +17,17 @@
 
 #include <vulkan/vulkan.h>
 
+#include "vulkan_admission.h"
+#include "vulkan_lifetime.h"
+#include "vulkan_test_seam.h"
+
+#include <atomic>
 #include <cstdint>
 #include <cstring>
 #include <sstream>
 #include <stdexcept>
 #include <string>
+#include <type_traits>
 #include <vector>
 
 #if defined(_WIN32)
@@ -42,6 +48,82 @@ namespace vulkan {
 namespace {
 
 constexpr uint32_t kInvalid = 0xFFFFFFFFu;
+
+// ---------------------------------------------------------------------------
+// Internal fault seam (#419). With no plan installed these are one relaxed
+// load each; the create/destroy counters are the evidence the fault test reads.
+// ---------------------------------------------------------------------------
+std::atomic<int> g_fail_stage{static_cast<int>(detail::Stage::None)};
+// Result an armed fault reports when the frontend is allowed to simulate the
+// driver's answer instead of throwing before the call (see fail_next_result).
+std::atomic<int32_t> g_fail_result{0};
+std::atomic<uint64_t> g_objects_created{0};
+std::atomic<uint64_t> g_objects_destroyed{0};
+std::atomic<uint64_t> g_faults_fired{0};
+std::atomic<uint64_t> g_objects_abandoned{0};
+std::atomic<uint64_t> g_objects_lost{0};
+
+// Handles are opaque to the ledger. A dispatchable handle is a pointer, a
+// non-dispatchable one is an integer, so the conversion has to branch.
+template <typename H>
+std::uint64_t handle_bits(H h) {
+    if constexpr (std::is_pointer<H>::value) {
+        return static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(h));
+    } else {
+        return static_cast<std::uint64_t>(h);
+    }
+}
+
+template <typename H>
+H handle_from(std::uint64_t v) {
+    if constexpr (std::is_pointer<H>::value) {
+        return reinterpret_cast<H>(static_cast<std::uintptr_t>(v));
+    } else {
+        return static_cast<H>(v);
+    }
+}
+
+// VkResult names that may appear in a public message. Anything unknown is
+// reported numerically so the actual value is never invented.
+const char* vk_result_name(int32_t r) {
+    switch (r) {
+        case 0: return "VK_SUCCESS";
+        case 1: return "VK_NOT_READY";
+        case 2: return "VK_TIMEOUT";
+        case 3: return "VK_EVENT_SET";
+        case 4: return "VK_EVENT_RESET";
+        case 5: return "VK_INCOMPLETE";
+        case -1: return "VK_ERROR_OUT_OF_HOST_MEMORY";
+        case -2: return "VK_ERROR_OUT_OF_DEVICE_MEMORY";
+        case -3: return "VK_ERROR_INITIALIZATION_FAILED";
+        case -4: return "VK_ERROR_DEVICE_LOST";
+        case -5: return "VK_ERROR_MEMORY_MAP_FAILED";
+        case -6: return "VK_ERROR_LAYER_NOT_PRESENT";
+        case -7: return "VK_ERROR_EXTENSION_NOT_PRESENT";
+        case -8: return "VK_ERROR_FEATURE_NOT_PRESENT";
+        case -9: return "VK_ERROR_INCOMPATIBLE_DRIVER";
+        case -10: return "VK_ERROR_TOO_MANY_OBJECTS";
+        case -11: return "VK_ERROR_FORMAT_NOT_SUPPORTED";
+        case -12: return "VK_ERROR_FRAGMENTED_POOL";
+        case -1000000000: return "VK_ERROR_SURFACE_LOST_KHR";
+        case -1000000001: return "VK_ERROR_NATIVE_WINDOW_IN_USE_KHR";
+        default: return nullptr;
+    }
+}
+
+std::string vk_result_text(int32_t r) {
+    if (const char* n = vk_result_name(r)) return std::string(n);
+    return std::string("VkResult(") + std::to_string(r) + ")";
+}
+
+bool take_fault(detail::Stage s, int32_t* injected = nullptr) {
+    int expected = static_cast<int>(s);
+    if (g_fail_stage.load(std::memory_order_relaxed) != expected) return false;
+    if (!g_fail_stage.compare_exchange_strong(expected, static_cast<int>(detail::Stage::None))) return false;
+    if (injected) *injected = g_fail_result.load(std::memory_order_relaxed);
+    g_faults_fired.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
 
 PFN_vkGetInstanceProcAddr fp_vkGetInstanceProcAddr = nullptr;
 
@@ -170,8 +252,27 @@ bool open_instance(InstanceBundle& out, std::string& why) {
 
     if (g_api.vkCreateInstance(&ci, nullptr, &out.instance) != VK_SUCCESS) {
         why = "vkCreateInstance failed";
+        out.instance = VK_NULL_HANDLE;
         return false;
     }
+    g_objects_created.fetch_add(1, std::memory_order_relaxed);
+    // Every early return below now has to give the instance back: the previous
+    // code left a live VkInstance behind on each of these paths, and the
+    // constructor's catch block only deleted the Impl.
+    auto abandon = [&](const char* reason) {
+        why = reason;
+        if (out.instance) {
+            auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(
+                fp_vkGetInstanceProcAddr(out.instance, "vkDestroyInstance"));
+            if (destroy) destroy(out.instance, nullptr);
+            g_objects_destroyed.fetch_add(1, std::memory_order_relaxed);
+            out.instance = VK_NULL_HANDLE;
+        }
+        out.devices.clear();
+        out.chosen = VK_NULL_HANDLE;
+        out.compute_family = kInvalid;
+        return false;
+    };
 
     // Load instance-level commands now that an instance exists.
     g_api.vkEnumeratePhysicalDevices = reinterpret_cast<PFN_vkEnumeratePhysicalDevices>(fp_vkGetInstanceProcAddr(out.instance, "vkEnumeratePhysicalDevices"));
@@ -184,16 +285,21 @@ bool open_instance(InstanceBundle& out, std::string& why) {
         !g_api.vkGetPhysicalDeviceMemoryProperties || !g_api.vkGetPhysicalDeviceQueueFamilyProperties ||
         !g_api.vkCreateDevice || !g_api.vkDestroyInstance) {
         why = "Vulkan instance commands unavailable from the loader";
-        return false;
+        return abandon("Vulkan instance commands unavailable from the loader");
     }
 
     uint32_t count = 0;
     if (g_api.vkEnumeratePhysicalDevices(out.instance, &count, nullptr) != VK_SUCCESS || count == 0) {
-        why = "no Vulkan physical devices";
-        return false;
+        return abandon("no Vulkan physical devices");
     }
     out.devices.resize(count);
-    g_api.vkEnumeratePhysicalDevices(out.instance, &count, out.devices.data());
+    // The second enumeration is a separate call with its own result: a loader in
+    // a race can return fewer devices here, so the count is re-read and clamped.
+    VkResult enum2 = g_api.vkEnumeratePhysicalDevices(out.instance, &count, out.devices.data());
+    if (enum2 != VK_SUCCESS) {
+        return abandon("second vkEnumeratePhysicalDevices failed");
+    }
+    if (count < out.devices.size()) out.devices.resize(count);
 
     // Prefer a discrete GPU with a compute queue; fall back to integrated, then
     // anything with a compute queue. Never silently pick a CPU device if a
@@ -223,22 +329,28 @@ bool open_instance(InstanceBundle& out, std::string& why) {
             out.compute_family = fam;
         }
     }
-    if (out.chosen == VK_NULL_HANDLE) { why = "no compute-capable queue family"; return false; }
+    if (out.chosen == VK_NULL_HANDLE) return abandon("no compute-capable queue family");
     g_api.vkGetPhysicalDeviceMemoryProperties(out.chosen, &out.mem);
     return true;
 }
 
-uint32_t find_host_memory_type(const VkPhysicalDeviceMemoryProperties& mem) {
-    const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    for (uint32_t i = 0; i < mem.memoryTypeCount; ++i) {
-        if ((mem.memoryTypes[i].propertyFlags & want) == want) return i;
-    }
-    return kInvalid;
+// Host-visible and host-coherent for P1. The buffer's own memoryTypeBits decide
+// which of those types are legal for it: choosing one global type and hoping it
+// is allowed for every buffer is the defect this replaced.
+uint32_t pick_buffer_memory_type(const VkPhysicalDeviceMemoryProperties& mem,
+                                uint32_t memory_type_bits) {
+    uint32_t flags[32];
+    const uint32_t n = mem.memoryTypeCount > 32u ? 32u : mem.memoryTypeCount;
+    for (uint32_t i = 0; i < n; ++i) flags[i] = mem.memoryTypes[i].propertyFlags;
+    const int32_t idx = admission::select_memory_type(
+        n, flags, memory_type_bits,
+        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0u);
+    return idx < 0 ? kInvalid : static_cast<uint32_t>(idx);
 }
 
 } // namespace
 
-struct VulkanFrontend::Impl {
+struct VulkanFrontend::Impl : lifetime::Sink {
     double last_gpu_ns = -1.0;
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
@@ -247,12 +359,56 @@ struct VulkanFrontend::Impl {
     uint32_t queue_family = kInvalid;
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties mem{};
-    uint32_t host_memory = kInvalid;
+    admission::Limits limits{};
 
     VkCommandPool cmd_pool = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool = VK_NULL_HANDLE;
     VkQueryPool query_pool = VK_NULL_HANDLE;
     bool timestamps = false;
+
+    // Ownership of every live object. A release is only performed when the
+    // ledger's completion state allows it, so no destructor can free something
+    // that may still be executing (#419).
+    lifetime::Ledger ledger;
+
+    // First error observed by this session, preserved across the teardown path.
+    int32_t first_error = 0;
+    bool device_lost_reported = false;
+    std::uint64_t reported_abandoned = 0;
+    std::uint64_t reported_lost = 0;
+
+    // Refuse work on a session that can no longer complete any. The two terminal
+    // states are not the same thing to a caller -- a lost device is a driver-level
+    // event, an unresolved wait is an observation failure -- so the message names
+    // which one stopped this session.
+    void require_usable() const {
+        switch (ledger.completion()) {
+            case lifetime::Completion::Complete:
+                return;
+            case lifetime::Completion::DeviceLost:
+                throw std::runtime_error(
+                    "Vulkan session is unusable after VK_ERROR_DEVICE_LOST: the device is lost, "
+                    "no further work is admitted and teardown destroys only the device and the "
+                    "instance; construct a new frontend");
+            default:
+                throw std::runtime_error(
+                    "Vulkan session is unusable after an unresolved wait; construct a new frontend");
+        }
+    }
+
+    // A successful creation made by this session: counted and owned.
+    void record_new(lifetime::Kind kind, std::uint64_t handle) {
+        if (handle == 0) return;
+        ledger.record(kind, handle);
+        g_objects_created.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // An object created before this session existed (the instance from
+    // open_instance, which already counted itself).
+    void adopt(lifetime::Kind kind, std::uint64_t handle) {
+        if (handle == 0) return;
+        ledger.record(kind, handle);
+    }
 
     // device-level entry points
     PFN_vkGetDeviceQueue vkGetDeviceQueue = nullptr;
@@ -297,6 +453,88 @@ struct VulkanFrontend::Impl {
     PFN_vkDestroyQueryPool vkDestroyQueryPool = nullptr;
     PFN_vkDestroyDevice vkDestroyDevice = nullptr;
 
+    // The single place a driver destroy is issued. Reached only through
+    // Ledger::release/drain, i.e. only when the completion state allows it.
+    void dispose(lifetime::Kind kind, std::uint64_t h) override {
+        auto done = [&]() { g_objects_destroyed.fetch_add(1, std::memory_order_relaxed); };
+        switch (kind) {
+            case lifetime::Kind::Instance:
+                if (!g_api.vkDestroyInstance) break;
+                g_api.vkDestroyInstance(handle_from<VkInstance>(h), nullptr);
+                done();
+                return;
+            case lifetime::Kind::Device:
+                if (!vkDestroyDevice) break;
+                vkDestroyDevice(handle_from<VkDevice>(h), nullptr);
+                done();
+                return;
+            case lifetime::Kind::CommandPool:
+                if (!vkDestroyCommandPool) break;
+                vkDestroyCommandPool(device, handle_from<VkCommandPool>(h), nullptr);
+                done();
+                return;
+            case lifetime::Kind::DescriptorPool:
+                if (!vkDestroyDescriptorPool) break;
+                vkDestroyDescriptorPool(device, handle_from<VkDescriptorPool>(h), nullptr);
+                done();
+                return;
+            case lifetime::Kind::QueryPool:
+                if (!vkDestroyQueryPool) break;
+                vkDestroyQueryPool(device, handle_from<VkQueryPool>(h), nullptr);
+                done();
+                return;
+            case lifetime::Kind::ShaderModule:
+                if (!vkDestroyShaderModule) break;
+                vkDestroyShaderModule(device, handle_from<VkShaderModule>(h), nullptr);
+                done();
+                return;
+            case lifetime::Kind::DescriptorSetLayout:
+                if (!vkDestroyDescriptorSetLayout) break;
+                vkDestroyDescriptorSetLayout(device, handle_from<VkDescriptorSetLayout>(h), nullptr);
+                done();
+                return;
+            case lifetime::Kind::PipelineLayout:
+                if (!vkDestroyPipelineLayout) break;
+                vkDestroyPipelineLayout(device, handle_from<VkPipelineLayout>(h), nullptr);
+                done();
+                return;
+            case lifetime::Kind::Pipeline:
+                if (!vkDestroyPipeline) break;
+                vkDestroyPipeline(device, handle_from<VkPipeline>(h), nullptr);
+                done();
+                return;
+            case lifetime::Kind::Buffer:
+                if (!vkDestroyBuffer) break;
+                vkDestroyBuffer(device, handle_from<VkBuffer>(h), nullptr);
+                done();
+                return;
+            case lifetime::Kind::DeviceMemory:
+                if (!vkFreeMemory) break;
+                vkFreeMemory(device, handle_from<VkDeviceMemory>(h), nullptr);
+                done();
+                return;
+            case lifetime::Kind::DescriptorSet: {
+                if (!vkFreeDescriptorSets) break;
+                VkDescriptorSet set = handle_from<VkDescriptorSet>(h);
+                vkFreeDescriptorSets(device, desc_pool, 1, &set);
+                done();
+                return;
+            }
+            case lifetime::Kind::CommandBuffer: {
+                if (!vkFreeCommandBuffers) break;
+                VkCommandBuffer cb = handle_from<VkCommandBuffer>(h);
+                vkFreeCommandBuffers(device, cmd_pool, 1, &cb);
+                done();
+                return;
+            }
+            default:
+                break;
+        }
+        // No entry point for this object: it cannot be released, so it is
+        // counted as retained rather than silently dropped.
+        g_objects_abandoned.fetch_add(1, std::memory_order_relaxed);
+    }
+
     template <typename T>
     void bind(const char* name, T& slot) {
         slot = reinterpret_cast<T>(dev_proc(instance, name));
@@ -319,27 +557,78 @@ struct VulkanFrontend::Impl {
         bi.size = bytes;
         bi.usage = usage;
         bi.sharingMode = VK_SHARING_MODE_EXCLUSIVE;
+        // Each step below rolls back exactly what it already created, so a
+        // throw cannot leave a live VkBuffer or VkDeviceMemory behind.
+        if (take_fault(detail::Stage::CreateBuffer)) {
+            throw std::runtime_error("vkCreateBuffer failed (injected)");
+        }
         if (vkCreateBuffer(device, &bi, nullptr, &b.buffer) != VK_SUCCESS)
             throw std::runtime_error("vkCreateBuffer failed");
+        record_new(lifetime::Kind::Buffer, handle_bits(b.buffer));
+
         VkMemoryRequirements req{};
         vkGetBufferMemoryRequirements(device, b.buffer, &req);
+        if (req.size == 0) {
+            destroy(b);
+            throw std::runtime_error("vkGetBufferMemoryRequirements returned size 0");
+        }
+        const uint32_t type_index = pick_buffer_memory_type(mem, req.memoryTypeBits);
+        if (type_index == kInvalid) {
+            destroy(b);
+            throw std::runtime_error("no host-visible coherent memory type allowed for this buffer");
+        }
         VkMemoryAllocateInfo ai{};
         ai.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO;
         ai.allocationSize = req.size;
-        ai.memoryTypeIndex = host_memory;
-        if (vkAllocateMemory(device, &ai, nullptr, &b.memory) != VK_SUCCESS)
+        ai.memoryTypeIndex = type_index;
+        if (take_fault(detail::Stage::AllocateMemory)) {
+            destroy(b);
+            throw std::runtime_error("vkAllocateMemory failed (injected)");
+        }
+        if (vkAllocateMemory(device, &ai, nullptr, &b.memory) != VK_SUCCESS) {
+            destroy(b);
             throw std::runtime_error("vkAllocateMemory failed");
-        if (vkBindBufferMemory(device, b.buffer, b.memory, 0) != VK_SUCCESS)
+        }
+        record_new(lifetime::Kind::DeviceMemory, handle_bits(b.memory));
+
+        if (take_fault(detail::Stage::BindBufferMemory)) {
+            destroy(b);
+            throw std::runtime_error("vkBindBufferMemory failed (injected)");
+        }
+        if (vkBindBufferMemory(device, b.buffer, b.memory, 0) != VK_SUCCESS) {
+            destroy(b);
             throw std::runtime_error("vkBindBufferMemory failed");
-        if (vkMapMemory(device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped) != VK_SUCCESS)
+        }
+        if (take_fault(detail::Stage::MapMemory)) {
+            destroy(b);
+            throw std::runtime_error("vkMapMemory failed (injected)");
+        }
+        if (vkMapMemory(device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped) != VK_SUCCESS) {
+            destroy(b);
             throw std::runtime_error("vkMapMemory failed");
+        }
         return b;
     }
 
     void destroy(Buffer& b) {
-        if (b.mapped) { vkUnmapMemory(device, b.memory); b.mapped = nullptr; }
-        if (b.buffer) { vkDestroyBuffer(device, b.buffer, nullptr); b.buffer = VK_NULL_HANDLE; }
-        if (b.memory) { vkFreeMemory(device, b.memory, nullptr); b.memory = VK_NULL_HANDLE; }
+        // Host unmap is a pure host operation, but not while the memory's fate is
+        // unknown or the device is gone: under a quarantined or lost session the
+        // mapping is left alone (disposable() is false in both terminal states).
+        if (b.mapped) {
+            if (ledger.disposable() && b.memory) vkUnmapMemory(device, b.memory);
+            b.mapped = nullptr;
+        }
+        // release() refuses while a submission may be pending; in that case the
+        // ledger keeps ownership and this handle is dropped here. Nulling in both
+        // branches is the point: the caller cannot free it a second time.
+        if (b.buffer) {
+            ledger.release(*this, lifetime::Kind::Buffer, handle_bits(b.buffer));
+            b.buffer = VK_NULL_HANDLE;
+        }
+        if (b.memory) {
+            ledger.release(*this, lifetime::Kind::DeviceMemory, handle_bits(b.memory));
+            b.memory = VK_NULL_HANDLE;
+        }
     }
 
     struct Pipeline {
@@ -352,12 +641,19 @@ struct VulkanFrontend::Impl {
     Pipeline make_pipeline(const uint32_t* spv, unsigned words, uint32_t binding_count,
                           uint32_t push_bytes) {
         Pipeline p;
+        auto rollback = [&](const char* reason) {
+            std::string msg(reason);
+            destroy_pipeline(p);
+            throw std::runtime_error(msg);
+        };
         VkShaderModuleCreateInfo mi{};
         mi.sType = VK_STRUCTURE_TYPE_SHADER_MODULE_CREATE_INFO;
         mi.codeSize = static_cast<size_t>(words) * 4u;
         mi.pCode = spv;
+        if (take_fault(detail::Stage::CreateShaderModule)) rollback("vkCreateShaderModule failed (injected)");
         if (vkCreateShaderModule(device, &mi, nullptr, &p.module) != VK_SUCCESS)
-            throw std::runtime_error("vkCreateShaderModule failed");
+            rollback("vkCreateShaderModule failed");
+        record_new(lifetime::Kind::ShaderModule, handle_bits(p.module));
 
         std::vector<VkDescriptorSetLayoutBinding> b(binding_count);
         for (uint32_t i = 0; i < binding_count; ++i) {
@@ -370,8 +666,11 @@ struct VulkanFrontend::Impl {
         dl.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_LAYOUT_CREATE_INFO;
         dl.bindingCount = binding_count;
         dl.pBindings = b.data();
+        if (take_fault(detail::Stage::CreateDescriptorSetLayout))
+            rollback("vkCreateDescriptorSetLayout failed (injected)");
         if (vkCreateDescriptorSetLayout(device, &dl, nullptr, &p.dsl) != VK_SUCCESS)
-            throw std::runtime_error("vkCreateDescriptorSetLayout failed");
+            rollback("vkCreateDescriptorSetLayout failed");
+        record_new(lifetime::Kind::DescriptorSetLayout, handle_bits(p.dsl));
 
         VkPushConstantRange range{};
         range.stageFlags = VK_SHADER_STAGE_COMPUTE_BIT;
@@ -383,8 +682,11 @@ struct VulkanFrontend::Impl {
         pl.pSetLayouts = &p.dsl;
         pl.pushConstantRangeCount = push_bytes ? 1u : 0u;
         pl.pPushConstantRanges = push_bytes ? &range : nullptr;
+        if (take_fault(detail::Stage::CreatePipelineLayout))
+            rollback("vkCreatePipelineLayout failed (injected)");
         if (vkCreatePipelineLayout(device, &pl, nullptr, &p.layout) != VK_SUCCESS)
-            throw std::runtime_error("vkCreatePipelineLayout failed");
+            rollback("vkCreatePipelineLayout failed");
+        record_new(lifetime::Kind::PipelineLayout, handle_bits(p.layout));
 
         VkComputePipelineCreateInfo cp{};
         cp.sType = VK_STRUCTURE_TYPE_COMPUTE_PIPELINE_CREATE_INFO;
@@ -393,16 +695,27 @@ struct VulkanFrontend::Impl {
         cp.stage.module = p.module;
         cp.stage.pName = "main";
         cp.layout = p.layout;
+        if (take_fault(detail::Stage::CreateComputePipelines))
+            rollback("vkCreateComputePipelines failed (injected)");
         if (vkCreateComputePipelines(device, VK_NULL_HANDLE, 1, &cp, nullptr, &p.pipeline) != VK_SUCCESS)
-            throw std::runtime_error("vkCreateComputePipelines failed");
+            rollback("vkCreateComputePipelines failed");
+        record_new(lifetime::Kind::Pipeline, handle_bits(p.pipeline));
         return p;
     }
 
     void destroy_pipeline(Pipeline& p) {
-        if (p.pipeline) vkDestroyPipeline(device, p.pipeline, nullptr);
-        if (p.layout) vkDestroyPipelineLayout(device, p.layout, nullptr);
-        if (p.dsl) vkDestroyDescriptorSetLayout(device, p.dsl, nullptr);
-        if (p.module) vkDestroyShaderModule(device, p.module, nullptr);
+        if (p.pipeline) {
+            ledger.release(*this, lifetime::Kind::Pipeline, handle_bits(p.pipeline));
+        }
+        if (p.layout) {
+            ledger.release(*this, lifetime::Kind::PipelineLayout, handle_bits(p.layout));
+        }
+        if (p.dsl) {
+            ledger.release(*this, lifetime::Kind::DescriptorSetLayout, handle_bits(p.dsl));
+        }
+        if (p.module) {
+            ledger.release(*this, lifetime::Kind::ShaderModule, handle_bits(p.module));
+        }
         p = Pipeline{};
     }
 
@@ -411,6 +724,27 @@ struct VulkanFrontend::Impl {
     struct DispatchResult {
         double gpu_ns = -1.0; // -1 when timestamps are unavailable
     };
+
+    void note_error(int32_t r) {
+        if (r != 0 && first_error == 0) first_error = r;
+    }
+
+    // Completion failed twice. The real result decides the disposal contract; a
+    // non-device-lost failure is never reinterpreted as loss or as success.
+    [[noreturn]] void throw_after_failed_completion(int32_t result) {
+        if (result == static_cast<int32_t>(VK_ERROR_DEVICE_LOST)) {
+            ledger.settle(lifetime::Completion::DeviceLost);
+            device_lost_reported = true;
+            throw std::runtime_error(
+                "vkQueueWaitIdle reported VK_ERROR_DEVICE_LOST; the device is lost, the session "
+                "cannot be reused, and teardown destroys only the device and the instance");
+        }
+        ledger.settle(lifetime::Completion::Unknown);
+        throw std::runtime_error(
+            "vkQueueWaitIdle failed twice with " + vk_result_text(result) +
+            "; completion is unknown, so the session is quarantined: nothing is freed, no further "
+            "dispatch is admitted, and the device-level bundle is retained. Construct a new frontend.");
+    }
 
     DispatchResult run(Pipeline& pipe, uint32_t binding_count,
                        std::vector<VkDeviceSize> sizes,
@@ -424,8 +758,34 @@ struct VulkanFrontend::Impl {
         ai.descriptorSetCount = 1;
         ai.pSetLayouts = &pipe.dsl;
         VkDescriptorSet set = VK_NULL_HANDLE;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        // Releases whatever this dispatch has taken so far, on both the success
+        // and the throw path. It has no submitted/idle flags any more: ownership
+        // moved into the ledger, and the ledger refuses to release while
+        // completion is unknown, so a guard that frees a pending command buffer
+        // during unwinding is not expressible (#419).
+        struct DispatchGuard {
+            Impl* self;
+            VkCommandBuffer* cmd;
+            VkDescriptorSet* set;
+            ~DispatchGuard() {
+                if (*cmd) {
+                    self->ledger.release(*self, lifetime::Kind::CommandBuffer, handle_bits(*cmd));
+                    *cmd = VK_NULL_HANDLE;
+                }
+                if (*set) {
+                    self->ledger.release(*self, lifetime::Kind::DescriptorSet, handle_bits(*set));
+                    *set = VK_NULL_HANDLE;
+                }
+            }
+        };
+
+        if (take_fault(detail::Stage::AllocateDescriptorSets))
+            throw std::runtime_error("vkAllocateDescriptorSets failed (injected)");
         if (vkAllocateDescriptorSets(device, &ai, &set) != VK_SUCCESS)
             throw std::runtime_error("vkAllocateDescriptorSets failed");
+        record_new(lifetime::Kind::DescriptorSet, handle_bits(set));
+        DispatchGuard guard{this, &cmd, &set};
 
         std::vector<VkDescriptorBufferInfo> infos(binding_count);
         std::vector<VkWriteDescriptorSet> writes(binding_count);
@@ -447,14 +807,21 @@ struct VulkanFrontend::Impl {
         cbai.commandPool = cmd_pool;
         cbai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
         cbai.commandBufferCount = 1;
-        VkCommandBuffer cmd = VK_NULL_HANDLE;
+        if (take_fault(detail::Stage::AllocateCommandBuffers))
+            throw std::runtime_error("vkAllocateCommandBuffers failed (injected)");
         if (vkAllocateCommandBuffers(device, &cbai, &cmd) != VK_SUCCESS)
             throw std::runtime_error("vkAllocateCommandBuffers failed");
+        record_new(lifetime::Kind::CommandBuffer, handle_bits(cmd));
 
         VkCommandBufferBeginInfo bi{};
         bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
         bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
-        vkBeginCommandBuffer(cmd, &bi);
+        // Begin/end were previously recorded but never checked: a rejected begin
+        // made every following command a no-op that still returned "success".
+        if (take_fault(detail::Stage::BeginCommandBuffer))
+            throw std::runtime_error("vkBeginCommandBuffer failed (injected)");
+        if (vkBeginCommandBuffer(cmd, &bi) != VK_SUCCESS)
+            throw std::runtime_error("vkBeginCommandBuffer failed");
         // Query reset is a recording-time command; it must sit between
         // vkBeginCommandBuffer and vkEndCommandBuffer.
         if (timestamps) vkCmdResetQueryPool(cmd, query_pool, 0, 2);
@@ -466,20 +833,68 @@ struct VulkanFrontend::Impl {
         vkCmdDispatch(cmd, gx, gy, gz);
         if (timestamps)
             vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query_pool, 1);
-        vkEndCommandBuffer(cmd);
+        if (take_fault(detail::Stage::EndCommandBuffer))
+            throw std::runtime_error("vkEndCommandBuffer failed (injected)");
+        if (vkEndCommandBuffer(cmd) != VK_SUCCESS)
+            throw std::runtime_error("vkEndCommandBuffer failed");
 
         VkSubmitInfo si{};
         si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
         si.commandBufferCount = 1;
         si.pCommandBuffers = &cmd;
-        if (vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE) != VK_SUCCESS)
-            throw std::runtime_error("vkQueueSubmit failed");
-        if (vkQueueWaitIdle(queue) != VK_SUCCESS)
-            throw std::runtime_error("vkQueueWaitIdle failed");
+        // An injected result models the driver's answer; an injected fault with no
+        // result models a call that never reached the driver at all.
+        int32_t injected_submit = 0;
+        const bool submit_injected = take_fault(detail::Stage::QueueSubmit, &injected_submit);
+        if (submit_injected && injected_submit == 0)
+            throw std::runtime_error("vkQueueSubmit failed (injected)");
+        const VkResult submit = submit_injected
+                                    ? static_cast<VkResult>(injected_submit)
+                                    : vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
+        if (submit != VK_SUCCESS) {
+            note_error(static_cast<int32_t>(submit));
+            if (submit == VK_ERROR_DEVICE_LOST) {
+                // Nothing is known to be in flight after a failed submit, but a
+                // lost device invalidates every child object with it.
+                ledger.settle(lifetime::Completion::DeviceLost);
+                device_lost_reported = true;
+            }
+            throw std::runtime_error("vkQueueSubmit failed: " + vk_result_text(static_cast<int32_t>(submit)));
+        }
 
-        // Release the per-dispatch set and its recording so the pool is reused.
-        vkFreeCommandBuffers(device, cmd_pool, 1, &cmd);
-        if (vkFreeDescriptorSets) vkFreeDescriptorSets(device, desc_pool, 1, &set);
+        // An injected fault here models "the wait reported failure", not "the
+        // call was skipped": the retry below performs the real wait. An injected
+        // result reports that failure with the driver's own answer, which is how
+        // a real VK_ERROR_DEVICE_LOST is modelled; zero keeps the old behaviour.
+        int32_t injected_wait = 0;
+        bool wait_reported_failure = take_fault(detail::Stage::QueueWaitIdle, &injected_wait);
+        VkResult wait_result = VK_SUCCESS;
+        if (wait_reported_failure) {
+            wait_result = static_cast<VkResult>(injected_wait);
+        } else {
+            wait_result = vkQueueWaitIdle(queue);
+            wait_reported_failure = wait_result != VK_SUCCESS;
+        }
+        if (wait_reported_failure) {
+            note_error(static_cast<int32_t>(wait_result));
+            // Device loss is permanent: a subsequent "success" must not be read
+            // as the work having completed.
+            if (wait_result == VK_ERROR_DEVICE_LOST) {
+                throw_after_failed_completion(static_cast<int32_t>(wait_result));
+            }
+            // One reported failure is not proof that the work is still running,
+            // so it is retried once before the session is declared unusable.
+            const VkResult second = vkQueueWaitIdle(queue);
+            if (second != VK_SUCCESS) {
+                note_error(static_cast<int32_t>(second));
+                // The actual VkResult decides what may happen next. An unknown
+                // failure is not treated as device loss, and neither is turned
+                // into "the work finished".
+                throw_after_failed_completion(
+                    wait_result != VK_SUCCESS ? static_cast<int32_t>(wait_result)
+                                              : static_cast<int32_t>(second));
+            }
+        }
 
         DispatchResult res;
         if (timestamps) {
@@ -507,8 +922,21 @@ struct VulkanFrontend::Impl {
         dci.pQueueCreateInfos = &qci;
         if (g_api.vkCreateDevice(b.chosen, &dci, nullptr, &device) != VK_SUCCESS)
             throw std::runtime_error("vkCreateDevice failed");
+        record_new(lifetime::Kind::Device, handle_bits(device));
 
         auto load_dev = [&](const char* n) { return dev_proc(instance, n); };
+        // The teardown entry point is acquired before any other fallible load.
+        // A device whose destroy function is only resolved later can be left
+        // live by an earlier missing function, and teardown would then have no
+        // legal way to dispose it.
+        vkDestroyDevice = reinterpret_cast<PFN_vkDestroyDevice>(load_dev("vkDestroyDevice"));
+        if (!vkDestroyDevice) {
+            // No disposal path exists for this device: retain it explicitly
+            // rather than leaking it silently or calling destroy with children.
+            ledger.abandon_all();
+            publish_totals();
+            throw std::runtime_error("missing device fn vkDestroyDevice");
+        }
 #define LOADDEV(f) f = reinterpret_cast<PFN_##f>(load_dev(#f)); if (!f) throw std::runtime_error(std::string("missing device fn ") + #f);
         LOADDEV(vkGetDeviceQueue)
         LOADDEV(vkCreateBuffer)
@@ -555,15 +983,13 @@ struct VulkanFrontend::Impl {
 
         vkGetDeviceQueue(device, b.compute_family, 0, &queue);
 
-        vkDestroyDevice = reinterpret_cast<PFN_vkDestroyDevice>(load_dev("vkDestroyDevice"));
-        if (!vkDestroyDevice) throw std::runtime_error("missing device fn vkDestroyDevice");
-
         VkCommandPoolCreateInfo cp{};
         cp.sType = VK_STRUCTURE_TYPE_COMMAND_POOL_CREATE_INFO;
         cp.flags = VK_COMMAND_POOL_CREATE_RESET_COMMAND_BUFFER_BIT;
         cp.queueFamilyIndex = b.compute_family;
         if (vkCreateCommandPool(device, &cp, nullptr, &cmd_pool) != VK_SUCCESS)
             throw std::runtime_error("vkCreateCommandPool failed");
+        record_new(lifetime::Kind::CommandPool, handle_bits(cmd_pool));
 
         VkDescriptorPoolSize size{};
         size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -577,6 +1003,7 @@ struct VulkanFrontend::Impl {
         dp.pPoolSizes = &size;
         if (vkCreateDescriptorPool(device, &dp, nullptr, &desc_pool) != VK_SUCCESS)
             throw std::runtime_error("vkCreateDescriptorPool failed");
+        record_new(lifetime::Kind::DescriptorPool, handle_bits(desc_pool));
 
         uint32_t qcount = 0;
         g_api.vkGetPhysicalDeviceQueueFamilyProperties(physical, &qcount, nullptr);
@@ -592,43 +1019,177 @@ struct VulkanFrontend::Impl {
             if (vkCreateQueryPool(device, &qi, nullptr, &query_pool) != VK_SUCCESS) {
                 query_pool = VK_NULL_HANDLE;
                 timestamps = false;
+            } else {
+                record_new(lifetime::Kind::QueryPool, handle_bits(query_pool));
             }
         }
     }
+    // Accounting bridge: ledger totals -> seam counters. A test can then assert
+    // created - destroyed == abandoned + lost, i.e. no object is unaccounted for.
+    void publish_totals() {
+        const auto& t = ledger.totals();
+        if (t.abandoned > reported_abandoned) {
+            g_objects_abandoned.fetch_add(t.abandoned - reported_abandoned, std::memory_order_relaxed);
+            reported_abandoned = t.abandoned;
+        }
+        if (t.lost > reported_lost) {
+            g_objects_lost.fetch_add(t.lost - reported_lost, std::memory_order_relaxed);
+            reported_lost = t.lost;
+        }
+    }
+
+    // Single teardown path for both the destructor and a failed constructor.
+    // Idempotent: every handle is nulled and the ledger ends empty.
+    void teardown() {
+        if (ledger.completion() == lifetime::Completion::Unknown && vkQueueWaitIdle &&
+            queue != VK_NULL_HANDLE) {
+            // Deferred disposal: the bundle was retained because completion could
+            // not be established. One more idle observation is the only thing
+            // that can make the release legal.
+            if (vkQueueWaitIdle(queue) == VK_SUCCESS) {
+                ledger.settle(lifetime::Completion::Complete);
+            }
+        }
+        // While the ledger is still quarantined or the device is lost, drain()
+        // performs no child destruction: nothing that may still be executing is
+        // freed, and the device is never destroyed with live explicit children.
+        ledger.drain(*this);
+        publish_totals();
+        queue = VK_NULL_HANDLE;
+        query_pool = VK_NULL_HANDLE;
+        desc_pool = VK_NULL_HANDLE;
+        cmd_pool = VK_NULL_HANDLE;
+        device = VK_NULL_HANDLE;
+        instance = VK_NULL_HANDLE;
+    }
 };
+
+namespace {
+const char* device_type_name(uint32_t t) {
+    switch (t) {
+        case 1: return "integrated-gpu";
+        case 2: return "discrete-gpu";
+        case 3: return "virtual-gpu";
+        case 4: return "cpu";
+        default: return "other";
+    }
+}
+
+} // namespace
+
+// ---------------------------------------------------------------------------
+// Internal fault seam definitions (#419). See src/vulkan/vulkan_test_seam.h.
+// ---------------------------------------------------------------------------
+namespace detail {
+
+const char* stage_name(Stage s) {
+    switch (s) {
+        case Stage::None: return "none";
+        case Stage::CreateBuffer: return "vkCreateBuffer";
+        case Stage::AllocateMemory: return "vkAllocateMemory";
+        case Stage::BindBufferMemory: return "vkBindBufferMemory";
+        case Stage::MapMemory: return "vkMapMemory";
+        case Stage::CreateShaderModule: return "vkCreateShaderModule";
+        case Stage::CreateDescriptorSetLayout: return "vkCreateDescriptorSetLayout";
+        case Stage::CreatePipelineLayout: return "vkCreatePipelineLayout";
+        case Stage::CreateComputePipelines: return "vkCreateComputePipelines";
+        case Stage::AllocateDescriptorSets: return "vkAllocateDescriptorSets";
+        case Stage::AllocateCommandBuffers: return "vkAllocateCommandBuffers";
+        case Stage::BeginCommandBuffer: return "vkBeginCommandBuffer";
+        case Stage::EndCommandBuffer: return "vkEndCommandBuffer";
+        case Stage::QueueSubmit: return "vkQueueSubmit";
+        case Stage::QueueWaitIdle: return "vkQueueWaitIdle";
+        default: return "unknown";
+    }
+}
+
+void fail_next(Stage s) {
+    g_fail_result.store(0, std::memory_order_relaxed);
+    g_fail_stage.store(static_cast<int>(s), std::memory_order_relaxed);
+}
+
+void fail_next_result(Stage s, int32_t result) {
+    g_fail_result.store(result, std::memory_order_relaxed);
+    g_fail_stage.store(static_cast<int>(s), std::memory_order_relaxed);
+}
+
+Counters counters() {
+    Counters c;
+    c.created = g_objects_created.load(std::memory_order_relaxed);
+    c.destroyed = g_objects_destroyed.load(std::memory_order_relaxed);
+    c.faults = g_faults_fired.load(std::memory_order_relaxed);
+    c.abandoned = g_objects_abandoned.load(std::memory_order_relaxed);
+    c.lost = g_objects_lost.load(std::memory_order_relaxed);
+    return c;
+}
+
+void reset_counters() {
+    g_objects_created.store(0, std::memory_order_relaxed);
+    g_objects_destroyed.store(0, std::memory_order_relaxed);
+    g_faults_fired.store(0, std::memory_order_relaxed);
+    g_objects_abandoned.store(0, std::memory_order_relaxed);
+    g_objects_lost.store(0, std::memory_order_relaxed);
+    g_fail_stage.store(static_cast<int>(Stage::None), std::memory_order_relaxed);
+    g_fail_result.store(0, std::memory_order_relaxed);
+}
+
+} // namespace detail
 
 VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
     info_ = DiscoverDevice();
     if (!info_.available) return;
+    InstanceBundle b;
+    std::string why;
+    if (!open_instance(b, why)) { info_.available = false; info_.notes = why; return; }
+    // The instance is owned from here on, before anything that can throw. The
+    // previous code assigned it only after `new Impl()`; a throw there leaked a
+    // live VkInstance that no guard knew about.
+    struct InstanceOwner {
+        InstanceBundle* bundle;
+        bool armed = true;
+        ~InstanceOwner() {
+            if (!armed || !bundle->instance) return;
+            auto destroy = reinterpret_cast<PFN_vkDestroyInstance>(
+                fp_vkGetInstanceProcAddr(bundle->instance, "vkDestroyInstance"));
+            if (destroy) destroy(bundle->instance, nullptr);
+            g_objects_destroyed.fetch_add(1, std::memory_order_relaxed);
+            bundle->instance = VK_NULL_HANDLE;
+        }
+    } instance_owner{&b, true};
+
     try {
-        InstanceBundle b;
-        std::string why;
-        if (!open_instance(b, why)) { info_.available = false; info_.notes = why; return; }
         impl_ = new Impl();
         impl_->instance = b.instance;
+        // The instance was already counted by open_instance; the ledger takes
+        // ownership without counting it a second time.
+        impl_->adopt(lifetime::Kind::Instance, handle_bits(b.instance));
+        instance_owner.armed = false;
         impl_->physical = b.chosen;
         impl_->props = b.props;
         impl_->mem = b.mem;
         impl_->queue_family = b.compute_family;
-        impl_->host_memory = find_host_memory_type(b.mem);
-        if (impl_->host_memory == kInvalid) throw std::runtime_error("no host-visible memory type");
+        impl_->limits.max_storage_buffer_range = b.props.limits.maxStorageBufferRange;
+        impl_->limits.max_compute_workgroup_invocations =
+            b.props.limits.maxComputeWorkGroupInvocations;
         impl_->create_device(b);
     } catch (const std::exception& e) {
         info_.available = false;
         info_.notes = e.what();
-        if (impl_) { delete impl_; impl_ = nullptr; }
+        // A half-built session used to be deleted without its device, pools and
+        // instance: every failed construction leaked a live VkDevice. The
+        // teardown is the same one the destructor runs, and it is idempotent.
+        if (impl_) {
+            impl_->teardown();
+            delete impl_;
+            impl_ = nullptr;
+        }
+        // If `new Impl()` itself threw, the instance guard above still owns it.
     }
 }
 
 VulkanFrontend::~VulkanFrontend() {
     if (!impl_) return;
-    if (impl_->device) {
-        if (impl_->query_pool && impl_->vkDestroyQueryPool) impl_->vkDestroyQueryPool(impl_->device, impl_->query_pool, nullptr);
-        if (impl_->desc_pool) impl_->vkDestroyDescriptorPool(impl_->device, impl_->desc_pool, nullptr);
-        if (impl_->cmd_pool) impl_->vkDestroyCommandPool(impl_->device, impl_->cmd_pool, nullptr);
-        impl_->vkDestroyDevice(impl_->device, nullptr);
-    }
-    if (impl_->instance) g_api.vkDestroyInstance(impl_->instance, nullptr);
+    impl_->teardown();
     delete impl_;
     impl_ = nullptr;
 }
@@ -642,14 +1203,22 @@ DeviceInfo DiscoverDevice() {
     out.device_name = b.props.deviceName;
     out.vendor_id = b.props.vendorID;
     out.device_id = b.props.deviceID;
+    out.device_type = static_cast<uint32_t>(b.props.deviceType);
+    out.software_device = (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ||
+                          (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER);
     out.api_version = b.props.apiVersion;
     out.driver_version = b.props.driverVersion;
     out.compute_queue_family = b.compute_family;
     out.max_storage_buffer_range = b.props.limits.maxStorageBufferRange;
     out.max_compute_workgroup_invocations = b.props.limits.maxComputeWorkGroupInvocations;
-    g_api.vkDestroyInstance(b.instance, nullptr);
+    if (b.instance && g_api.vkDestroyInstance) {
+        g_api.vkDestroyInstance(b.instance, nullptr);
+        g_objects_destroyed.fetch_add(1, std::memory_order_relaxed);
+    }
     return out;
 }
+
+const char* DeviceTypeName(uint32_t device_type) { return device_type_name(device_type); }
 
 bool IsAvailable() { return DiscoverDevice().available; }
 
@@ -666,19 +1235,40 @@ std::string VulkanFrontend::ShaderFingerprint() const {
     return ss.str();
 }
 
+// Every entry point below runs the same three steps in the same order:
+//   1. admit the request from plain integers (no allocation, no driver call)
+//   2. create resources behind a guard that releases them on any throw
+//   3. dispatch, download, and release via the same guard
+// A rejected request therefore never allocates, never dispatches and never
+// writes to a caller's output buffer.
+
 void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
                                  int width, int height, std::size_t stride,
                                  int16_t* y, int y_stride,
                                  int16_t* cr, int16_t* cb, int c_stride) {
     if (!impl_) throw std::runtime_error("Vulkan frontend not available: " + info_.notes);
-    if (!data || width < 2 || height < 1) throw std::runtime_error("invalid color input");
-    if (stride < static_cast<std::size_t>(width) * 4u) throw std::runtime_error("stride too small");
-    if (bytes < stride * (static_cast<std::size_t>(height) - 1u) + static_cast<std::size_t>(width) * 4u)
-        throw std::runtime_error("input bytes too small");
+    impl_->require_usable();
+
+    admission::ConvertRequest req;
+    req.data = data;
+    req.bytes = bytes;
+    req.width = width;
+    req.height = height;
+    req.stride = stride;
+    req.y = y;
+    req.y_stride = y_stride;
+    req.cr = cr;
+    req.cb = cb;
+    req.c_stride = c_stride;
+    req.limits = impl_->limits;
+    uint64_t peak = 0;
+    if (const char* why = admission::check_convert(req, &peak)) {
+        throw std::runtime_error(std::string("color request rejected: ") + why);
+    }
 
     // Input: one uint per pixel (b | g<<8 | r<<16), stride in uints.
     const uint32_t in_stride = static_cast<uint32_t>(width);
-    std::vector<uint32_t> packed(static_cast<size_t>(in_stride) * height);
+    std::vector<uint32_t> packed(static_cast<size_t>(in_stride) * static_cast<size_t>(height));
     for (int row = 0; row < height; ++row) {
         const uint8_t* src = data + static_cast<size_t>(row) * stride;
         for (int x = 0; x < width; ++x) {
@@ -689,12 +1279,25 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
     }
 
     const uint32_t y_str = static_cast<uint32_t>(y_stride);
-    const uint32_t c_str = static_cast<uint32_t>(c_stride >= width / 2 ? c_stride : width / 2);
+    // The stride is used exactly as admitted above. It is no longer silently
+    // widened here while the download kept the caller's smaller value: that
+    // mismatch is what made a short chroma stride look safe.
+    const uint32_t c_str = static_cast<uint32_t>(c_stride);
 
-    auto in_buf = impl_->make_buffer(static_cast<VkDeviceSize>(in_stride) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    auto y_buf = impl_->make_buffer(static_cast<VkDeviceSize>(y_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    auto cr_buf = impl_->make_buffer(static_cast<VkDeviceSize>(c_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    auto cb_buf = impl_->make_buffer(static_cast<VkDeviceSize>(c_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    struct Buffers {
+        Impl* self;
+        std::vector<Impl::Buffer> items;
+        ~Buffers() { for (auto& b : items) self->destroy(b); }
+    } owned{impl_, {}};
+    owned.items.reserve(4);
+    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(in_stride) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(y_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(c_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(c_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    auto& in_buf = owned.items[0];
+    auto& y_buf = owned.items[1];
+    auto& cr_buf = owned.items[2];
+    auto& cb_buf = owned.items[3];
     std::memcpy(in_buf.mapped, packed.data(), packed.size() * 4u);
 
     struct Push { uint32_t width, height, in_stride, y_stride, c_stride; } push{};
@@ -704,8 +1307,14 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
     push.y_stride = y_str;
     push.c_stride = c_str;
 
-    auto pipe = impl_->make_pipeline(color_cg709_spv, color_cg709_spv_words, 4, sizeof(Push));
     std::vector<Impl::Buffer> bufs{in_buf, y_buf, cr_buf, cb_buf};
+    auto pipe = impl_->make_pipeline(color_cg709_spv, color_cg709_spv_words, 4, sizeof(Push));
+    struct PipeGuard {
+        Impl* self;
+        Impl::Pipeline* p;
+        ~PipeGuard() { self->destroy_pipeline(*p); }
+    } pipe_guard{impl_, &pipe};
+
     impl_->run(pipe, 4, {}, bufs, &push, sizeof(Push),
                (static_cast<uint32_t>(width) + 7u) / 8u, (static_cast<uint32_t>(height) + 7u) / 8u, 1u);
 
@@ -721,33 +1330,51 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
     copy_out(y_buf, y, width, height, y_stride);
     copy_out(cr_buf, cr, width / 2, height, c_stride);
     copy_out(cb_buf, cb, width / 2, height, c_stride);
-
-    impl_->destroy(in_buf);
-    impl_->destroy(y_buf);
-    impl_->destroy(cr_buf);
-    impl_->destroy(cb_buf);
-    impl_->destroy_pipeline(pipe);
 }
 
 void VulkanFrontend::ForwardHorizontal26(const int16_t* src, int width, int height, int src_stride,
                                          int16_t* low, int low_stride,
                                          int16_t* high, int high_stride) {
     if (!impl_) throw std::runtime_error("Vulkan frontend not available: " + info_.notes);
-    if (width < 6 || (width % 2) || height < 1) throw std::runtime_error("invalid wavelet dimensions");
+    impl_->require_usable();
+
+    admission::WaveletRequest req;
+    req.src = src;
+    req.width = width;
+    req.height = height;
+    req.src_stride = src_stride;
+    req.low = low;
+    req.low_stride = low_stride;
+    req.high = high;
+    req.high_stride = high_stride;
+    req.limits = impl_->limits;
+    uint64_t peak = 0;
+    if (const char* why = admission::check_wavelet_horizontal(req, &peak)) {
+        throw std::runtime_error(std::string("horizontal wavelet request rejected: ") + why);
+    }
 
     const uint32_t half_w = static_cast<uint32_t>(width / 2);
     const uint32_t src_str = static_cast<uint32_t>(src_stride);
     const uint32_t low_str = static_cast<uint32_t>(low_stride);
     const uint32_t high_str = static_cast<uint32_t>(high_stride);
 
-    std::vector<int32_t> in(static_cast<size_t>(src_str) * height, 0);
+    std::vector<int32_t> in(static_cast<size_t>(src_str) * static_cast<size_t>(height), 0);
     for (int row = 0; row < height; ++row)
         for (int x = 0; x < width; ++x)
             in[static_cast<size_t>(row) * src_str + x] = src[static_cast<size_t>(row) * src_stride + x];
 
-    auto in_buf = impl_->make_buffer(in.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    auto low_buf = impl_->make_buffer(static_cast<VkDeviceSize>(low_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    auto high_buf = impl_->make_buffer(static_cast<VkDeviceSize>(high_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    struct Buffers {
+        Impl* self;
+        std::vector<Impl::Buffer> items;
+        ~Buffers() { for (auto& b : items) self->destroy(b); }
+    } owned{impl_, {}};
+    owned.items.reserve(3);
+    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(in.size()) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(low_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(high_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    auto& in_buf = owned.items[0];
+    auto& low_buf = owned.items[1];
+    auto& high_buf = owned.items[2];
     std::memcpy(in_buf.mapped, in.data(), in.size() * 4u);
 
     struct Push { uint32_t width, height, src_stride, low_stride, high_stride, pad0; } push{};
@@ -757,8 +1384,14 @@ void VulkanFrontend::ForwardHorizontal26(const int16_t* src, int width, int heig
     push.low_stride = low_str;
     push.high_stride = high_str;
 
-    auto pipe = impl_->make_pipeline(wavelet_h26_spv, wavelet_h26_spv_words, 3, sizeof(Push));
     std::vector<Impl::Buffer> bufs{in_buf, low_buf, high_buf};
+    auto pipe = impl_->make_pipeline(wavelet_h26_spv, wavelet_h26_spv_words, 3, sizeof(Push));
+    struct PipeGuard {
+        Impl* self;
+        Impl::Pipeline* p;
+        ~PipeGuard() { self->destroy_pipeline(*p); }
+    } pipe_guard{impl_, &pipe};
+
     impl_->run(pipe, 3, {}, bufs, &push, sizeof(Push),
                (half_w + 7u) / 8u, (static_cast<uint32_t>(height) + 7u) / 8u, 1u);
 
@@ -772,32 +1405,51 @@ void VulkanFrontend::ForwardHorizontal26(const int16_t* src, int width, int heig
     };
     download(low_buf, low, width / 2, height, low_stride);
     download(high_buf, high, width / 2, height, high_stride);
-
-    impl_->destroy(in_buf);
-    impl_->destroy(low_buf);
-    impl_->destroy(high_buf);
-    impl_->destroy_pipeline(pipe);
 }
 
 void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height, int src_stride,
                                        int16_t* low, int low_stride,
                                        int16_t* high, int high_stride) {
     if (!impl_) throw std::runtime_error("Vulkan frontend not available: " + info_.notes);
-    if (height < 6 || (height % 2) || width < 1) throw std::runtime_error("invalid wavelet dimensions");
+    impl_->require_usable();
+
+    admission::WaveletRequest req;
+    req.src = src;
+    req.width = width;
+    req.height = height;
+    req.src_stride = src_stride;
+    req.low = low;
+    req.low_stride = low_stride;
+    req.high = high;
+    req.high_stride = high_stride;
+    req.limits = impl_->limits;
+    uint64_t peak = 0;
+    if (const char* why = admission::check_wavelet_vertical(req, &peak)) {
+        throw std::runtime_error(std::string("vertical wavelet request rejected: ") + why);
+    }
 
     const uint32_t src_str = static_cast<uint32_t>(src_stride);
     const uint32_t low_str = static_cast<uint32_t>(low_stride);
     const uint32_t high_str = static_cast<uint32_t>(high_stride);
     const uint32_t half_h = static_cast<uint32_t>(height / 2);
 
-    std::vector<int32_t> in(static_cast<size_t>(src_str) * height, 0);
+    std::vector<int32_t> in(static_cast<size_t>(src_str) * static_cast<size_t>(height), 0);
     for (int row = 0; row < height; ++row)
         for (int x = 0; x < width; ++x)
             in[static_cast<size_t>(row) * src_str + x] = src[static_cast<size_t>(row) * src_stride + x];
 
-    auto in_buf = impl_->make_buffer(in.size() * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    auto low_buf = impl_->make_buffer(static_cast<VkDeviceSize>(low_str) * half_h * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
-    auto high_buf = impl_->make_buffer(static_cast<VkDeviceSize>(high_str) * half_h * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT);
+    struct Buffers {
+        Impl* self;
+        std::vector<Impl::Buffer> items;
+        ~Buffers() { for (auto& b : items) self->destroy(b); }
+    } owned{impl_, {}};
+    owned.items.reserve(3);
+    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(in.size()) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(low_str) * half_h * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(high_str) * half_h * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    auto& in_buf = owned.items[0];
+    auto& low_buf = owned.items[1];
+    auto& high_buf = owned.items[2];
     std::memcpy(in_buf.mapped, in.data(), in.size() * 4u);
 
     struct Push { uint32_t width, height, src_stride, low_stride, high_stride, pad0; } push{};
@@ -807,8 +1459,14 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
     push.low_stride = low_str;
     push.high_stride = high_str;
 
-    auto pipe = impl_->make_pipeline(wavelet_v26_spv, wavelet_v26_spv_words, 3, sizeof(Push));
     std::vector<Impl::Buffer> bufs{in_buf, low_buf, high_buf};
+    auto pipe = impl_->make_pipeline(wavelet_v26_spv, wavelet_v26_spv_words, 3, sizeof(Push));
+    struct PipeGuard {
+        Impl* self;
+        Impl::Pipeline* p;
+        ~PipeGuard() { self->destroy_pipeline(*p); }
+    } pipe_guard{impl_, &pipe};
+
     impl_->run(pipe, 3, {}, bufs, &push, sizeof(Push),
                (static_cast<uint32_t>(width) + 7u) / 8u, (half_h + 7u) / 8u, 1u);
 
@@ -822,11 +1480,6 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
     };
     download(low_buf, low, width, height / 2, low_stride);
     download(high_buf, high, width, height / 2, high_stride);
-
-    impl_->destroy(in_buf);
-    impl_->destroy(low_buf);
-    impl_->destroy(high_buf);
-    impl_->destroy_pipeline(pipe);
 }
 
 }} // namespace hypercine::vulkan
