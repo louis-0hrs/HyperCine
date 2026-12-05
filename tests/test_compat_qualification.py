@@ -586,6 +586,34 @@ class ProcessControls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '^invalid tool budget$'):
             self.run_tool("print('should never execute')", discard_stdout=1)
 
+    def test_reject_any_stderr_is_opt_in_and_keeps_the_default(self):
+        # The historical default stays a positive byte cap: one stderr byte
+        # with a zero exit is still accepted unless the caller opts in.
+        self.assertEqual(self.run_tool("import os;os.write(2,b'x')", timeout=5,
+                                       stdout_limit=4096, discard_stdout=True), b'')
+        with self.assertRaisesRegex(ValueError, '^tool stderr not permitted$'):
+            self.run_tool("import os;os.write(2,b'x')", timeout=5, stdout_limit=4096,
+                          discard_stdout=True, reject_any_stderr=True)
+        with self.assertRaisesRegex(ValueError, '^invalid tool budget$'):
+            self.run_tool("print('should never execute')", reject_any_stderr=1)
+        with self.assertRaisesRegex(ValueError, '^tool nonzero exit$'):
+            self.run_tool("import sys;sys.exit(7)", timeout=5, stdout_limit=4096,
+                          discard_stdout=True, reject_any_stderr=True)
+
+    def test_reject_any_stderr_bounds_a_flood_without_retaining_it(self):
+        import tracemalloc
+        body = "import os\nfor _ in range(256): os.write(2,b'x'*65536)"
+        tracemalloc.start()
+        try:
+            with self.assertRaisesRegex(ValueError, '^tool stderr not permitted$'):
+                self.run_tool(body, timeout=15, stdout_limit=67108864,
+                              discard_stdout=True, reject_any_stderr=True)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        # 16 MiB is written; the policy must stop at the first chunk.
+        self.assertLess(peak, 1024 * 1024)
+
     def test_discard_stdout_still_requires_descendant_pipe_eof(self):
         with tempfile.TemporaryDirectory() as temp:
             sentinel = Path(temp) / 'escaped'
