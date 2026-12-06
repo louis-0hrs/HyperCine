@@ -24,6 +24,7 @@
 #include <iostream>
 #include <set>
 #include <string>
+#include <vector>
 
 using namespace hypercine::standalone;
 using namespace hypercine::standalone::detail;
@@ -80,6 +81,24 @@ void EqualState(const FilmScan3State& a, const FilmScan3State& b) {
 
 void Dispatch(std::uint64_t before, std::uint64_t after, const FilmScan3Frame& frame);
 
+bool CoversOverbitrateRecovery(const std::vector<int>& trace) {
+    bool persisted = false;
+    bool decayedWhilePositive = false;
+    for (std::size_t i = 1; i < trace.size(); ++i) {
+        const int previous = trace[i - 1];
+        const int current = trace[i];
+        if (current == 0) {
+            if (persisted && decayedWhilePositive) return true;
+            persisted = false;
+            decayedWhilePositive = false;
+        } else if (previous > 0 && current > 0) {
+            persisted = true;
+            decayedWhilePositive = decayedWhilePositive || current < previous;
+        }
+    }
+    return false;
+}
+
 // Direct, measurement-only use of the shared writer. This does not widen the
 // production session capability matrix, which still admits only FilmScan3.
 void Profiles(int w, int h, unsigned frames) {
@@ -101,8 +120,7 @@ void Profiles(int w, int h, unsigned frames) {
         FrontendAccess::Use(gpu, frontend);
         gpu.SetSessionQuality(quality); cpu.SetSessionQuality(quality);
         AlignedVector<std::uint8_t> input(static_cast<std::size_t>(c.input_bytes), 0xa5);
-        bool nonzero = false, dropped = false, exited = false, held = false;
-        int last = 0;
+        std::vector<int> overbitrateTrace{gpu.state().fs_overbitrate};
         for (unsigned f = 0; f < frames; ++f) {
             std::uint32_t rng = 0x1337beefu ^ (f * 0x9e3779b9u);
             for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
@@ -123,15 +141,13 @@ void Profiles(int w, int h, unsigned frames) {
             Equal(actual, expected, true);
             EqualState(gpu.state(), cpu.state());
             Dispatch(before, CudaSpatialDispatchCount(*frontend), actual);
-            const int current = gpu.state().fs_overbitrate;
-            held = held || (current > 0 && last > 0);
-            nonzero = nonzero || current > 0;
-            dropped = dropped || (nonzero && current < last);
-            exited = exited || (nonzero && current == 0);
-            last = current;
+            overbitrateTrace.push_back(gpu.state().fs_overbitrate);
         }
+        // Consecutive positive samples establish persistence in this fixture.
+        // The CPU boundary tests establish the 80–100% hysteresis behavior.
         if (frames > 4 && (quality == EncodingQuality::Low || quality == EncodingQuality::Medium || quality == EncodingQuality::High))
-            Require(nonzero && held && dropped && exited, "overbitrate entry/hold/exit not exercised");
+            Require(CoversOverbitrateRecovery(overbitrateTrace),
+                    "overbitrate persistence, positive decay and return to zero not exercised");
         FilmScan3State changed = gpu.state();
         ++changed.fs_overbitrate;
         bool detected = false;
@@ -232,6 +248,10 @@ void Run(int w, int h, unsigned frames, bool hashes, EncoderDevice device,
 }  // namespace
 
 int main(int argc, char** argv) try {
+    Require(!CoversOverbitrateRecovery({0, 1, 1, 0}),
+            "direct jump to zero falsely counted as positive overbitrate decay");
+    Require(CoversOverbitrateRecovery({0, 2, 1, 0}),
+            "decreasing positive overbitrate followed by zero was not recognized");
     if (argc != 1 && argc != 2) throw std::invalid_argument("optional packet dump directory only");
     const std::string dump = argc == 2 ? argv[1] : "";
     const auto device = ProbeCudaEncoderDevice();
