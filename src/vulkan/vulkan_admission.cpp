@@ -1,0 +1,189 @@
+// Copyright (c) 2026 HyperCine Contributors.
+// Dual-licensed under the MIT License or Apache License, Version 2.0.
+// See LICENSE-MIT and LICENSE-APACHE for details.
+//
+// Pure admission/geometry checks for the Vulkan P1 frontend (#419).
+// No Vulkan types, no device, no allocation: see vulkan_admission.h.
+
+#include "vulkan_admission.h"
+
+namespace hypercine {
+namespace vulkan {
+namespace admission {
+namespace {
+
+// Every device-side plane element is int32 (4 bytes), as the shaders expect.
+constexpr uint64_t kElementBytes = 4;
+
+// Accept one candidate device buffer: overflow-checked byte count, then the
+// narrowed device limits. Returns nullptr or a stable reason code.
+const char* check_buffer_bytes(uint64_t elements, const Limits& limits, uint64_t* peak) {
+    uint64_t bytes = 0;
+    if (mul_overflows_u64(elements, kElementBytes, &bytes)) return "size-overflow";
+    if (bytes > *peak) *peak = bytes;
+    if (limits.max_storage_buffer_range != 0 && bytes > limits.max_storage_buffer_range)
+        return "exceeds-max-storage-buffer-range";
+    if (limits.max_compute_workgroup_invocations != 0 &&
+        kWorkgroupInvocations > limits.max_compute_workgroup_invocations)
+        return "exceeds-max-compute-workgroup-invocations";
+    return nullptr;
+}
+
+// rows * stride, in elements, with overflow checking.
+const char* plane_elements(uint64_t rows, uint64_t stride, uint64_t* out) {
+    return mul_overflows_u64(rows, stride, out) ? "size-overflow" : nullptr;
+}
+
+} // namespace
+
+bool mul_overflows_u64(uint64_t a, uint64_t b, uint64_t* out) {
+    if (a != 0 && b > UINT64_MAX / a) return true;
+    *out = a * b;
+    return false;
+}
+
+bool add_overflows_u64(uint64_t a, uint64_t b, uint64_t* out) {
+    if (b > UINT64_MAX - a) return true;
+    *out = a + b;
+    return false;
+}
+
+int32_t select_memory_type(uint32_t type_count, const uint32_t* property_flags,
+                           uint32_t memory_type_bits, uint32_t required,
+                           uint32_t forbidden) {
+    if (!property_flags) return -1;
+    if (type_count > 32u) type_count = 32u; // one bit per type
+    for (uint32_t i = 0; i < type_count; ++i) {
+        const uint32_t bit = 1u << i;
+        if ((memory_type_bits & bit) == 0) continue;   // not allowed for this buffer
+        const uint32_t flags = property_flags[i];
+        if ((flags & required) != required) continue;  // missing a required property
+        if ((flags & forbidden) != 0) continue;        // carries a forbidden property
+        return static_cast<int32_t>(i);
+    }
+    return -1;
+}
+
+const char* check_convert(const ConvertRequest& r, uint64_t* peak_buffer_bytes) {
+    static uint64_t scratch = 0;
+    uint64_t* peak = peak_buffer_bytes ? peak_buffer_bytes : &scratch;
+    *peak = 0;
+
+    if (!r.data) return "null-input";
+    if (r.width < 2) return "color-width-too-small";
+    if (r.height < 1) return "height-too-small";
+    // The chroma planes are half-width. An odd colour width would silently drop
+    // the last column pair, so it is refused rather than rounded.
+    if ((r.width % 2) != 0) return "odd-color-width";
+
+    uint64_t row_bytes = 0;
+    if (mul_overflows_u64(static_cast<uint64_t>(r.width), 4u, &row_bytes)) return "size-overflow";
+    if (static_cast<uint64_t>(r.stride) < row_bytes) return "source-stride-too-small";
+
+    uint64_t last_row = 0, need_bytes = 0;
+    if (mul_overflows_u64(static_cast<uint64_t>(r.stride), static_cast<uint64_t>(r.height) - 1u, &last_row))
+        return "size-overflow";
+    if (add_overflows_u64(last_row, row_bytes, &need_bytes)) return "size-overflow";
+    if (static_cast<uint64_t>(r.bytes) < need_bytes) return "source-bytes-too-small";
+
+    if (!r.y) return "null-luma-plane";
+    if (!r.cr || !r.cb) return "null-chroma-plane";
+    // A stride below the row width used to write one row into the next one and,
+    // on the final row, past the caller's allocation.
+    if (r.y_stride < r.width) return "luma-stride-too-small";
+    if (r.c_stride < r.width / 2) return "chroma-stride-too-small";
+
+    const uint64_t in_stride = static_cast<uint64_t>(r.width);
+    const uint64_t y_stride = static_cast<uint64_t>(r.y_stride);
+    const uint64_t c_stride = static_cast<uint64_t>(r.c_stride);
+    const uint64_t height = static_cast<uint64_t>(r.height);
+
+    uint64_t in_elems = 0, y_elems = 0, c_elems = 0;
+    const char* e = plane_elements(height, in_stride, &in_elems);
+    if (e) return e;
+    e = plane_elements(height, y_stride, &y_elems);
+    if (e) return e;
+    e = plane_elements(height, c_stride, &c_elems);
+    if (e) return e;
+
+    e = check_buffer_bytes(in_elems, r.limits, peak);
+    if (e) return e;
+    e = check_buffer_bytes(y_elems, r.limits, peak);
+    if (e) return e;
+    e = check_buffer_bytes(c_elems, r.limits, peak);
+    if (e) return e;
+    return nullptr;
+}
+
+const char* check_wavelet_horizontal(const WaveletRequest& r, uint64_t* peak_buffer_bytes) {
+    static uint64_t scratch = 0;
+    uint64_t* peak = peak_buffer_bytes ? peak_buffer_bytes : &scratch;
+    *peak = 0;
+
+    if (!r.src) return "null-source-plane";
+    if (!r.low) return "null-low-plane";
+    if (!r.high) return "null-high-plane";
+    if (r.width < 6) return "width-too-small";
+    if ((r.width % 2) != 0) return "odd-width";
+    if (r.height < 1) return "height-too-small";
+    // A source stride below the width reads across the row boundary and, on the
+    // final row, past the caller's plane.
+    if (r.src_stride < r.width) return "source-stride-too-small";
+    if (r.low_stride < r.width / 2) return "low-stride-too-small";
+    if (r.high_stride < r.width / 2) return "high-stride-too-small";
+
+    const uint64_t height = static_cast<uint64_t>(r.height);
+    uint64_t src_elems = 0, low_elems = 0, high_elems = 0;
+    const char* e = plane_elements(height, static_cast<uint64_t>(r.src_stride), &src_elems);
+    if (e) return e;
+    e = plane_elements(height, static_cast<uint64_t>(r.low_stride), &low_elems);
+    if (e) return e;
+    e = plane_elements(height, static_cast<uint64_t>(r.high_stride), &high_elems);
+    if (e) return e;
+
+    e = check_buffer_bytes(src_elems, r.limits, peak);
+    if (e) return e;
+    e = check_buffer_bytes(low_elems, r.limits, peak);
+    if (e) return e;
+    e = check_buffer_bytes(high_elems, r.limits, peak);
+    if (e) return e;
+    return nullptr;
+}
+
+const char* check_wavelet_vertical(const WaveletRequest& r, uint64_t* peak_buffer_bytes) {
+    static uint64_t scratch = 0;
+    uint64_t* peak = peak_buffer_bytes ? peak_buffer_bytes : &scratch;
+    *peak = 0;
+
+    if (!r.src) return "null-source-plane";
+    if (!r.low) return "null-low-plane";
+    if (!r.high) return "null-high-plane";
+    if (r.width < 1) return "width-too-small";
+    if (r.height < 6) return "height-too-small";
+    if ((r.height % 2) != 0) return "odd-height";
+    if (r.src_stride < r.width) return "source-stride-too-small";
+    if (r.low_stride < r.width) return "low-stride-too-small";
+    if (r.high_stride < r.width) return "high-stride-too-small";
+
+    const uint64_t height = static_cast<uint64_t>(r.height);
+    const uint64_t out_rows = height / 2u;
+    uint64_t src_elems = 0, low_elems = 0, high_elems = 0;
+    const char* e = plane_elements(height, static_cast<uint64_t>(r.src_stride), &src_elems);
+    if (e) return e;
+    e = plane_elements(out_rows, static_cast<uint64_t>(r.low_stride), &low_elems);
+    if (e) return e;
+    e = plane_elements(out_rows, static_cast<uint64_t>(r.high_stride), &high_elems);
+    if (e) return e;
+
+    e = check_buffer_bytes(src_elems, r.limits, peak);
+    if (e) return e;
+    e = check_buffer_bytes(low_elems, r.limits, peak);
+    if (e) return e;
+    e = check_buffer_bytes(high_elems, r.limits, peak);
+    if (e) return e;
+    return nullptr;
+}
+
+} // namespace admission
+} // namespace vulkan
+} // namespace hypercine
