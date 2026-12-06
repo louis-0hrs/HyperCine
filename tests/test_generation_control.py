@@ -587,5 +587,174 @@ class PublicationControls(unittest.TestCase):
             self.assertEqual(stderr.getvalue(), "")
 
 
+class ScratchAccountingControls(unittest.TestCase):
+    """Synthetic scratch accounting; no FFmpeg installation or media required."""
+
+    def fixture(self, root):
+        executable = root / "synthetic-ffmpeg.bin"
+        executable.write_bytes(b"non-executable identity fixture")
+        return executable, m.sha256(executable.read_bytes())
+
+    def control_with_child(self, root, frames, scratch_limit, side_file_bytes=None):
+        """Synthetic child; an optional side file models a muxer spill."""
+        executable, digest = self.fixture(root)
+        control = m.FFmpegControl(executable, digest, root, scratch_limit=scratch_limit)
+        frames = iter(frames)
+        encodes = []
+
+        def process(argv, **kwargs):
+            target = Path(argv[-1])
+            if "cfhd" in argv:
+                target.write_bytes(b"synthetic AVI")
+                encodes.append(target)
+                if side_file_bytes is not None and len(encodes) == 1:
+                    # Written by the child itself, so the post-generation
+                    # accounting sees it before the next generation is admitted.
+                    (root / "muxer-side-file.bin").write_bytes(b"S" * side_file_bytes)
+            else:
+                target.write_bytes(next(frames))
+            return subprocess.CompletedProcess(argv, 0, stderr=b"")
+
+        return control, mock.patch.object(m.subprocess, "run", side_effect=process)
+
+    def test_completed_plan_is_the_documented_geometry_plus_sentinels(self):
+        frame = m.FRAME_BYTES
+        # Input frame is written exactly; the AVI and decoded children may each
+        # add one sentinel byte. Generation 1 keeps four extra repeat frames.
+        self.assertEqual(m.scratch_generation_bytes(2),
+                         2 * frame + 2 + m._MAX_AVI_BYTES)
+        self.assertEqual(m.scratch_generation_bytes(1) - m.scratch_generation_bytes(2),
+                         4 * (frame + 1))
+        self.assertEqual(m.scratch_budget_bytes(50),
+                         50 * (2 * frame + 2 + m._MAX_AVI_BYTES) + 4 * (frame + 1))
+        # The historical 53.25 MiB logical payload figure plus 50*2 + 4 bytes.
+        self.assertEqual(m.scratch_budget_bytes(50), 55836672 + 104)
+        self.assertEqual(m.scratch_budget_bytes(1), m.scratch_generation_bytes(1))
+        for bad in (0, 51, True):
+            with self.assertRaises(ValueError):
+                m.scratch_budget_bytes(bad)
+        for bad in (0, -1, True):
+            with self.assertRaises(ValueError):
+                m.scratch_generation_bytes(bad)
+
+    def test_generation_is_refused_before_any_child_or_file(self):
+        flat = m.pattern("flat")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            control, process = self.control_with_child(root, [flat] * 20, m.scratch_generation_bytes(2) - 1)
+            with process as invoked:
+                with self.assertRaisesRegex(RuntimeError, "scratch budget would be exceeded"):
+                    control(flat, 1)
+            self.assertEqual(invoked.call_count, 0)
+            self.assertEqual(sorted(p.name for p in root.iterdir()), ["synthetic-ffmpeg.bin"])
+
+    def test_exact_generation_admission_runs_and_one_byte_less_refuses(self):
+        flat = m.pattern("flat")
+        exact = m.scratch_generation_bytes(2)
+        for limit, expected in ((exact, True), (exact - 1, False)):
+            with self.subTest(limit=limit), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                control, process = self.control_with_child(root, [flat] * 20, limit)
+                with process as invoked:
+                    if expected:
+                        observed, _ = control(flat, 2)
+                        self.assertEqual(observed, flat)
+                        self.assertEqual(invoked.call_count, 2)
+                        self.assertLessEqual(control.scratch.peak, limit)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "scratch budget would be exceeded"):
+                            control(flat, 2)
+                        self.assertEqual(invoked.call_count, 0)
+
+    def test_settle_aborts_the_chain_when_a_child_side_file_breaks_the_budget(self):
+        flat = m.pattern("flat")
+        limit = m.scratch_budget_bytes(2)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            control, process = self.control_with_child(
+                root, [flat] * 20, limit, side_file_bytes=limit + 1)
+            calls = []
+
+            def step(raw, generation):
+                calls.append(generation)
+                return control(raw, generation)
+
+            with process:
+                with self.assertRaisesRegex(RuntimeError, "scratch budget exceeded"):
+                    m.run_chain(flat, step, 5)
+            self.assertEqual(calls, [1])
+            self.assertFalse((root / "g02-input.raw").exists())
+
+    def test_without_settle_the_same_side_file_does_not_abort_the_chain(self):
+        # Causal control: the accounting check, not the file itself, stops the
+        # chain. Disabling it lets the identical scenario finish every step.
+        flat = m.pattern("flat")
+        limit = m.scratch_budget_bytes(2)
+        with tempfile.TemporaryDirectory() as directory:
+            control, process = self.control_with_child(
+                Path(directory), [flat] * 20, limit, side_file_bytes=limit + 1)
+
+            def step(raw, generation):
+                return control(raw, generation)
+
+            with process, mock.patch.object(m.ScratchLedger, "settle", return_value=0):
+                report = m.run_chain(flat, step, 2)
+            self.assertEqual(len(report["rows"]), 2)
+
+    def test_admission_refuses_the_next_generation_after_a_measured_overshoot(self):
+        flat = m.pattern("flat")
+        limit = m.scratch_budget_bytes(2)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            control, process = self.control_with_child(
+                root, [flat] * 20, limit, side_file_bytes=1200000)
+            calls = []
+
+            def step(raw, generation):
+                calls.append(generation)
+                return control(raw, generation)
+
+            with process:
+                with self.assertRaisesRegex(RuntimeError, "scratch budget would be exceeded"):
+                    m.run_chain(flat, step, 5)
+            # Generation 2 was attempted and refused inside its own admission
+            # check, before it created a file or started a child.
+            self.assertEqual(calls, [1, 2])
+            self.assertFalse((root / "g02-input.raw").exists())
+            self.assertFalse((root / "g02.avi").exists())
+
+    def test_scratch_volume_free_space_is_checked_before_the_control_starts(self):
+        budget = m.scratch_budget_bytes(50)
+        with tempfile.TemporaryDirectory() as directory:
+            self.assertEqual(m.require_scratch_space(directory, budget), m.shutil.disk_usage(directory).free)
+            with mock.patch.object(m.shutil, "disk_usage",
+                                   return_value=mock.Mock(free=budget - 1)):
+                with self.assertRaisesRegex(RuntimeError, "insufficient scratch free space"):
+                    m.require_scratch_space(directory, budget)
+            with mock.patch.object(m.shutil, "disk_usage", side_effect=OSError("no volume")):
+                with self.assertRaisesRegex(RuntimeError, "scratch volume size unavailable"):
+                    m.require_scratch_space(directory, budget)
+            for bad in (0, -1, True, 1.0):
+                with self.assertRaises(ValueError):
+                    m.require_scratch_space(directory, bad)
+
+    def test_ledger_peak_is_the_walked_sum_and_never_decreases(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ledger = m.ScratchLedger(root, 1000)
+            (root / "a.bin").write_bytes(b"A" * 400)
+            self.assertEqual(ledger.settle(), 400)
+            (root / "b.bin").write_bytes(b"B" * 100)
+            self.assertEqual(ledger.settle(), 500)
+            (root / "a.bin").unlink()
+            # Removing bytes from the directory does not refund the plan.
+            self.assertEqual(ledger.settle(), 500)
+            ledger.admit(500)
+            with self.assertRaisesRegex(RuntimeError, "scratch budget would be exceeded"):
+                ledger.admit(501)
+            with self.assertRaises(ValueError):
+                m.ScratchLedger(root, 0)
+
+
 if __name__ == "__main__":
     unittest.main()

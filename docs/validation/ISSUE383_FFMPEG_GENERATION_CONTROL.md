@@ -106,12 +106,29 @@ YUV 4:2:2 sample). A completed case has 50 raw inputs, 50 decoded outputs,
 4 additional first-generation repeat files, and 50 AVI files. At the end of a
 successful chain their combined logical lengths are at most
 `104 × 32,768 + 50 × 1,048,576 = 55,836,672 bytes (53.25 MiB)`.
-This excludes allocated-block overhead, directory metadata, failed or
-in-progress writes, and the separately located report. It is **not** a minimum
-free-space recommendation or a disk quota: FFmpeg's `-fs` can overshoot, and a
-bounded read and size check happen only after the external write. The AVI read
-requests at most 1 MiB plus one byte; the raw output read requests at most one
-frame plus one byte. Successful raw output must have exactly the expected size.
+
+That accounting is now enforced as an admission plan rather than only
+described. Each bounded child output may legitimately add one sentinel byte
+beyond its own limit, so the plan is
+`50 × (2 × 32,768 + 2 + 1,048,576) + 4 × (32,768 + 1) = 55,836,776 bytes`,
+i.e. the logical figure plus 104 bytes. Before the scratch directory is used,
+`require_scratch_space` refuses to start the control when the volume reports
+less free space than the plan. Before each generation the ledger refuses the
+generation when the observed peak plus that generation's plan would exceed the
+budget, so no input file is created and no child starts; after each generation
+the scratch directory is walked and the chain aborts as soon as the observed
+bytes exceed the budget. Each case report records `scratch_budget_bytes` and
+`scratch_peak_bytes`.
+
+These checks are still **not** a filesystem quota and not a minimum free-space
+recommendation. FFmpeg's `-fs` can overshoot, and the bounded read and size
+check happen only after the external write, so a single child can write more
+than its plan before the next accounting step observes it; the guarantee is
+that the chain does not continue and no further child starts. Allocated-block
+overhead, directory metadata, failed or in-progress writes and the separately
+located report stay outside the plan. The AVI read requests at most 1 MiB plus
+one byte; the raw output read requests at most one frame plus one byte.
+Successful raw output must have exactly the expected size.
 
 The 64 MiB retained-history preflight budgets raw frame payloads, not total
 Python allocations or process RSS. For the fixed case, the 51 input and
