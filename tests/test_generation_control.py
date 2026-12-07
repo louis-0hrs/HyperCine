@@ -474,6 +474,214 @@ class FFmpegFailureControls(unittest.TestCase):
                 control.verify_unchanged()
 
 
+class ScratchAdmissionControls(unittest.TestCase):
+    """Synthetic scratch ledger; only a private temporary directory is real."""
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="scratch-ledger-")
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.scratch = self.root / "scratch"
+        self.scratch.mkdir()
+        # The pinned executable lives outside the measured scratch tree, as the
+        # real experiment's FFmpeg does.
+        self.executable = self.root / "synthetic-ffmpeg.bin"
+        self.executable.write_bytes(b"non-executable identity fixture")
+        self.digest = m.sha256(self.executable.read_bytes())
+
+    def control(self, limit):
+        return m.FFmpegControl(self.executable, self.digest, self.scratch,
+                               scratch_limit=limit)
+
+    def process(self, calls, flat, spill_at=0, spill_bytes=0):
+        def run(argv, timeout=8):
+            target = Path(argv[-1])
+            calls.append(target)
+            target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else flat)
+            if len(calls) == spill_at:
+                (self.scratch / "spill.raw").write_bytes(b"\0" * spill_bytes)
+        return run
+
+    def test_plan_is_the_documented_logical_budget_plus_the_sentinel_headroom(self):
+        frame = len(m.pattern("flat"))
+        self.assertEqual(m._BOUNDED_READ_SENTINEL_BYTES, 1)
+        # One generation: input, AVI, output and four repeats, with two read
+        # sentinels in the generation and one in each repeat read.
+        self.assertEqual(m.scratch_generation_bytes(1),
+                         2 * frame + 1_048_576 + 2 + 4 * (frame + 1))
+        # Documented logical 53.25 MiB chain (104 frames and 50 AVI) plus
+        # 104 bytes of read-sentinel headroom.
+        self.assertEqual(m.scratch_budget_bytes(50) - 104,
+                         104 * frame + 50 * 1_048_576)
+        self.assertEqual(m.scratch_budget_bytes(50), 55_836_776)
+        for generations in (0, 51, True, "50"):
+            with self.subTest(generations=generations), self.assertRaises(ValueError):
+                m.scratch_budget_bytes(generations)
+
+    def test_scratch_is_accounted_after_every_successful_child(self):
+        flat = m.pattern("flat")
+        limit = m.scratch_generation_bytes(1)
+        calls, settled = [], []
+        original = m.ScratchLedger.settle
+
+        def record(ledger):
+            settled.append(len(calls))
+            return original(ledger)
+
+        control = self.control(limit)
+        with mock.patch.object(m, "_run_control_command",
+                               side_effect=self.process(calls, flat)), \
+                mock.patch.object(m.ScratchLedger, "settle", autospec=True,
+                                  side_effect=record):
+            output, _ = control(flat, 1)
+        self.assertEqual(output, flat)
+        # One encode and five decodes; every settle follows its own child.
+        self.assertEqual(len(calls), 6)
+        self.assertEqual(settled, [1, 2, 3, 4, 5, 6])
+        self.assertEqual(control.scratch.peak,
+                         6 * len(flat) + len(b"synthetic AVI"))
+        self.assertEqual(control.decoder_repeat_checks, [m.sha256(flat)] * 5)
+
+    def test_side_file_overshoot_stops_before_the_next_child(self):
+        flat = m.pattern("flat")
+        limit = m.scratch_generation_bytes(1)
+        # The encoder arm aborts after one child, the initial-decode arm after
+        # two and the first-repeat arm after three; each later child is skipped.
+        for spill_at in (1, 2, 3):
+            with self.subTest(spill_at=spill_at):
+                for path in self.scratch.iterdir():
+                    path.unlink()
+                calls = []
+                control = self.control(limit)
+                with mock.patch.object(
+                        m, "_run_control_command",
+                        side_effect=self.process(calls, flat, spill_at, limit + 1)):
+                    with self.assertRaisesRegex(RuntimeError, "scratch budget exceeded"):
+                        control(flat, 1)
+                self.assertEqual(len(calls), spill_at)
+                self.assertEqual(control.decoder_repeat_checks, [])
+                remaining = {path.name for path in self.scratch.iterdir()}
+                self.assertNotIn("repeat-%d.raw" % (spill_at - 1), remaining)
+                self.assertGreater(control.scratch.peak, limit)
+
+    def test_unexpected_entries_are_refused_and_not_followed(self):
+        big = 2 * 1024 * 1024
+        makers = {
+            "directory": lambda path: (path / "child-dir").mkdir(),
+            "symlink": lambda path: (path / "link.raw").symlink_to(path / "target.raw"),
+            "fifo": lambda path: os.mkfifo(path / "fifo.raw"),
+        }
+        for name, make in makers.items():
+            if name == "fifo" and os.name == "nt":
+                continue
+            with self.subTest(entry=name), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                (root / "target.raw").write_bytes(b"\0" * big)
+                make(root)
+                # Following the link would exceed the budget and report that
+                # instead; the unexpected-entry refusal proves it is not read.
+                ledger = m.ScratchLedger(root, m.scratch_generation_bytes(1))
+                with self.assertRaisesRegex(RuntimeError, "unexpected scratch entry"):
+                    ledger.settle()
+                self.assertEqual(ledger.peak, 0)
+
+    def test_invalid_budgets_are_refused_before_any_file(self):
+        for limit in (0, -1, True, 1.5):
+            with self.subTest(limit=limit), self.assertRaises(ValueError):
+                m.ScratchLedger(self.scratch, limit)
+        with self.assertRaises(ValueError):
+            m.require_scratch_space(self.scratch, 0)
+        with self.assertRaisesRegex(RuntimeError, "insufficient scratch free space"):
+            m.require_scratch_space(self.scratch, 1 << 62)
+        with self.assertRaisesRegex(ValueError, "invalid scratch projection"):
+            self.control(m.scratch_generation_bytes(1)).scratch.admit(0)
+
+
+class ScratchAdmissionMutations(unittest.TestCase):
+    """Disposable copies of the control module; production is untouched."""
+
+    SETTLE = "        self.scratch.settle()\n        return raw"
+    REFUSE = ("            if not stat.S_ISREG(info.st_mode):\n"
+              "                raise RuntimeError(\"unexpected scratch entry; control refused\")\n")
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="scratch-mutant-")
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.scratch = self.root / "scratch"
+        self.scratch.mkdir()
+        self.executable = self.root / "synthetic-ffmpeg.bin"
+        self.executable.write_bytes(b"non-executable identity fixture")
+        self.digest = m.sha256(self.executable.read_bytes())
+        self.flat = m.pattern("flat")
+        self.limit = m.scratch_generation_bytes(1)
+
+    def mutant(self, replacements):
+        source = Path(m.__file__).read_text(encoding="utf-8")
+        for old, new in replacements:
+            self.assertIn(old, source)
+            source = source.replace(old, new)
+        home = Path(tempfile.mkdtemp(prefix="scratch-mutant-module-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(home))
+        path = home / "mutant_measure_cfhd.py"
+        path.write_text(source, encoding="utf-8")
+        tools = str(Path(m.__file__).resolve().parent)
+        spec = importlib.util.spec_from_file_location("mutant_measure_cfhd", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, tools)
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.path.remove(tools)
+        return module
+
+    def arm(self, module, spill_at):
+        for path in self.scratch.iterdir():
+            path.unlink()
+        control = module.FFmpegControl(self.executable, self.digest, self.scratch,
+                                        scratch_limit=self.limit)
+        calls = []
+
+        def run(argv, timeout=8):
+            target = Path(argv[-1])
+            calls.append(target)
+            target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else self.flat)
+            if len(calls) == spill_at:
+                (self.scratch / "spill.raw").write_bytes(b"\0" * (self.limit + 1))
+
+        with mock.patch.object(module, "_run_control_command", side_effect=run):
+            try:
+                control(self.flat, 1)
+            except RuntimeError as error:
+                return str(error), len(calls)
+        return None, len(calls)
+
+    def test_removed_per_child_settle_lets_the_decoder_overshoot_run_on(self):
+        self.assertEqual(self.arm(m, 2),
+                         ("scratch budget exceeded; chain aborted", 2))
+        mutant = self.mutant([(self.SETTLE, "        return raw")])
+        # Without the per-child settle the overshoot is never observed: all six
+        # children run and the chain reports success.
+        self.assertEqual(self.arm(mutant, 2), (None, 6))
+
+    def test_skipped_unexpected_entries_measure_the_link_target(self):
+        big = 2 * 1024 * 1024
+        links = self.root / "links"
+        links.mkdir()
+        (links / "target.raw").write_bytes(b"\0" * big)
+        (links / "link.raw").symlink_to(links / "target.raw")
+        ledger = m.ScratchLedger(links, self.limit)
+        with self.assertRaisesRegex(RuntimeError, "unexpected scratch entry"):
+            ledger.settle()
+        mutant = self.mutant([(self.REFUSE,
+                               "            if not stat.S_ISREG(info.st_mode):\n"
+                               "                continue\n")])
+        # The mutant keeps walking, so it reads the link's own regular-file
+        # target once instead of refusing the link entry.
+        skipped = mutant.ScratchLedger(links, 2 * big)
+        self.assertEqual(skipped.settle(), big)
+
+
 class CommandBoundary(unittest.TestCase):
     """Actual command path: production policy over the shared supervisor.
 
