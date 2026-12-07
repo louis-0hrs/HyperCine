@@ -13,7 +13,6 @@ import struct
 import subprocess
 import sys
 import tempfile
-import time
 import tracemalloc
 import unittest
 from unittest import mock
@@ -527,20 +526,15 @@ class CommandBoundary(unittest.TestCase):
             tracemalloc.stop()
         self.assertLess(peak, 1024 * 1024)
 
-    def test_timeout_is_a_fixed_refusal_and_cleanup_completes(self):
-        with tempfile.TemporaryDirectory() as directory:
-            marker = Path(directory) / "descendant-survived"
-            body = ("import subprocess,sys,time\n"
-                    "subprocess.Popen([sys.executable,'-c',"
-                    "'import time,pathlib;time.sleep(1.0);"
-                    "pathlib.Path(%r).write_text(\"x\")'])\n"
-                    "time.sleep(60)" % str(marker))
-            with self.assertRaises(RuntimeError) as raised:
-                self.run_command(body, timeout=0.3)
-            self.assertEqual(str(raised.exception),
-                             "FFmpeg control failed; raw diagnostics withheld")
-            time.sleep(1.4)
-            self.assertFalse(marker.exists(), "timed-out command left a descendant running")
+    def test_timeout_is_a_fixed_refusal(self):
+        with self.assertRaises(RuntimeError) as raised:
+            self.run_command('import time; time.sleep(30)', timeout=1)
+        failure = raised.exception.__context__
+        self.assertIsInstance(failure, compat_process.ToolFailure)
+        self.assertEqual(failure.primary_category, 'tool timeout')
+        self.assertFalse(failure.cleanup_failed)
+        self.assertEqual(str(raised.exception),
+                         "FFmpeg control failed; raw diagnostics withheld")
 
 
 class CommandBoundaryMutations(unittest.TestCase):

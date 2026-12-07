@@ -638,6 +638,39 @@ class ProcessControls(unittest.TestCase):
             self.assertEqual(run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT), b'ready')
             witness.assert_contained(self)
 
+    def assert_strict_failure(self, runner, argv, timeout, category):
+        compile(argv[-1], '<witness parent>', 'exec')
+        with self.assertRaises(runner.ToolFailure) as caught:
+            runner.run_bounded(argv, timeout=timeout, stdout_limit=4096,
+                               discard_stdout=True, reject_any_stderr=True)
+        self.assertEqual(caught.exception.primary_category, category)
+        self.assertFalse(caught.exception.cleanup_failed)
+        self.assertFalse(caught.exception.containment_unconfirmed)
+
+    def test_strict_timeout_cleans_up_ready_descendant(self):
+        with DescendantWitness() as witness:
+            argv = witness.command()
+            argv[-1] += '\nimport time; time.sleep(30)\n'
+            self.assert_strict_failure(compat_process, argv, witness.RUN_TIMEOUT, 'tool timeout')
+            witness.assert_contained(self)
+
+    def assert_strict_stderr_failure(self, runner, witness):
+        argv = witness.command()
+        argv[-1] += "\nimport os,time; os.write(2,b'X'); time.sleep(30)\n"
+        self.assert_strict_failure(runner, argv, witness.RUN_TIMEOUT, 'tool stderr not permitted')
+
+    def test_strict_stderr_cleans_up_ready_descendant(self):
+        with DescendantWitness() as witness:
+            self.assert_strict_stderr_failure(compat_process, witness)
+            witness.assert_contained(self)
+
+    def test_strict_timeout_without_descendant_cannot_pass_witness(self):
+        with DescendantWitness() as witness:
+            argv = [sys.executable, '-c', 'import time; time.sleep(30)']
+            self.assert_strict_failure(compat_process, argv, witness.RUN_TIMEOUT, 'tool timeout')
+            with self.assertRaisesRegex(AssertionError, 'descendant readiness missing'):
+                witness.assert_contained(self)
+
     def test_cleanup_omission_is_detected(self):
         # Mutate a disposable copy of the actual runner, not a stand-in model.
         # POSIX still kills/reaps its owned anchor; Windows still assigns its
@@ -660,8 +693,14 @@ class ProcessControls(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'descendant survived cleanup'):
                     witness.assert_contained(self)
                 self.assertTrue(witness.survival_ack, 'omission must leave a live answering child')
+            with DescendantWitness() as witness:
+                self.assert_strict_stderr_failure(mutant, witness)
+                with self.assertRaisesRegex(AssertionError, 'descendant survived cleanup'):
+                    witness.assert_contained(self)
+                self.assertTrue(witness.survival_ack, 'omission must leave a live answering child')
         # Restored production code must pass the same witness immediately.
         self.test_exited_parent_grandchild_cleanup()
+        self.test_strict_stderr_cleans_up_ready_descendant()
 
     def test_cleanup_witness_rejects_eof_before_readiness(self):
         with DescendantWitness() as witness:
