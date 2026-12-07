@@ -586,6 +586,34 @@ class ProcessControls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '^invalid tool budget$'):
             self.run_tool("print('should never execute')", discard_stdout=1)
 
+    def test_reject_any_stderr_is_opt_in_and_keeps_the_default(self):
+        # The historical default stays a positive byte cap: one stderr byte
+        # with a zero exit is still accepted unless the caller opts in.
+        self.assertEqual(self.run_tool("import os;os.write(2,b'x')", timeout=5,
+                                       stdout_limit=4096, discard_stdout=True), b'')
+        with self.assertRaisesRegex(ValueError, '^tool stderr not permitted$'):
+            self.run_tool("import os;os.write(2,b'x')", timeout=5, stdout_limit=4096,
+                          discard_stdout=True, reject_any_stderr=True)
+        with self.assertRaisesRegex(ValueError, '^invalid tool budget$'):
+            self.run_tool("print('should never execute')", reject_any_stderr=1)
+        with self.assertRaisesRegex(ValueError, '^tool nonzero exit$'):
+            self.run_tool("import sys;sys.exit(7)", timeout=5, stdout_limit=4096,
+                          discard_stdout=True, reject_any_stderr=True)
+
+    def test_reject_any_stderr_bounds_a_flood_without_retaining_it(self):
+        import tracemalloc
+        body = "import os\nfor _ in range(256): os.write(2,b'x'*65536)"
+        tracemalloc.start()
+        try:
+            with self.assertRaisesRegex(ValueError, '^tool stderr not permitted$'):
+                self.run_tool(body, timeout=15, stdout_limit=67108864,
+                              discard_stdout=True, reject_any_stderr=True)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        # 16 MiB is written; the policy must stop at the first chunk.
+        self.assertLess(peak, 1024 * 1024)
+
     def test_discard_stdout_still_requires_descendant_pipe_eof(self):
         with tempfile.TemporaryDirectory() as temp:
             sentinel = Path(temp) / 'escaped'
@@ -610,6 +638,39 @@ class ProcessControls(unittest.TestCase):
             self.assertEqual(run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT), b'ready')
             witness.assert_contained(self)
 
+    def assert_strict_failure(self, runner, argv, timeout, category):
+        compile(argv[-1], '<witness parent>', 'exec')
+        with self.assertRaises(runner.ToolFailure) as caught:
+            runner.run_bounded(argv, timeout=timeout, stdout_limit=4096,
+                               discard_stdout=True, reject_any_stderr=True)
+        self.assertEqual(caught.exception.primary_category, category)
+        self.assertFalse(caught.exception.cleanup_failed)
+        self.assertFalse(caught.exception.containment_unconfirmed)
+
+    def test_strict_timeout_cleans_up_ready_descendant(self):
+        with DescendantWitness() as witness:
+            argv = witness.command()
+            argv[-1] += '\nimport time; time.sleep(30)\n'
+            self.assert_strict_failure(compat_process, argv, witness.RUN_TIMEOUT, 'tool timeout')
+            witness.assert_contained(self)
+
+    def assert_strict_stderr_failure(self, runner, witness):
+        argv = witness.command()
+        argv[-1] += "\nimport os,time; os.write(2,b'X'); time.sleep(30)\n"
+        self.assert_strict_failure(runner, argv, witness.RUN_TIMEOUT, 'tool stderr not permitted')
+
+    def test_strict_stderr_cleans_up_ready_descendant(self):
+        with DescendantWitness() as witness:
+            self.assert_strict_stderr_failure(compat_process, witness)
+            witness.assert_contained(self)
+
+    def test_strict_timeout_without_descendant_cannot_pass_witness(self):
+        with DescendantWitness() as witness:
+            argv = [sys.executable, '-c', 'import time; time.sleep(30)']
+            self.assert_strict_failure(compat_process, argv, witness.RUN_TIMEOUT, 'tool timeout')
+            with self.assertRaisesRegex(AssertionError, 'descendant readiness missing'):
+                witness.assert_contained(self)
+
     def test_cleanup_omission_is_detected(self):
         # Mutate a disposable copy of the actual runner, not a stand-in model.
         # POSIX still kills/reaps its owned anchor; Windows still assigns its
@@ -632,8 +693,14 @@ class ProcessControls(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'descendant survived cleanup'):
                     witness.assert_contained(self)
                 self.assertTrue(witness.survival_ack, 'omission must leave a live answering child')
+            with DescendantWitness() as witness:
+                self.assert_strict_stderr_failure(mutant, witness)
+                with self.assertRaisesRegex(AssertionError, 'descendant survived cleanup'):
+                    witness.assert_contained(self)
+                self.assertTrue(witness.survival_ack, 'omission must leave a live answering child')
         # Restored production code must pass the same witness immediately.
         self.test_exited_parent_grandchild_cleanup()
+        self.test_strict_stderr_cleans_up_ready_descendant()
 
     def test_cleanup_witness_rejects_eof_before_readiness(self):
         with DescendantWitness() as witness:
