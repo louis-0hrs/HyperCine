@@ -4,122 +4,86 @@
 
 Tracked under [infrastructure issue #349](https://github.com/louis-0hrs/HyperCine/issues/349).
 
-## Why
-
 On 2026-10-27, GitHub Actions recorded 710 workflow runs (424 push and 286
-pull_request). Feature-branch commits with an open pull request sometimes
-started the same Windows reference test and the five-job Standalone matrix
-twice, and several successive commits kept older Standalone matrices running.
-This document changes scheduling only. Dollar savings require later measurement;
-the billing gross amount is not an invoice.
+pull_request). Feature-branch pushes and their PR events sometimes started the
+same hosted suites twice, and obsolete Standalone matrices could keep running.
+That historical count explains the routing change; it is not a measurement of
+current usage or savings.
 
-## Event routing with workflows enabled (#350-only proposal)
+## Routing defined on `main`
 
-This table is a **YAML trigger matrix**, not evidence that jobs ran or a
-claim about the current repository workflow-enable state. Path filters apply
-to branch pushes and pull requests, **not tag pushes**; a disabled workflow
-dispatches **zero** jobs even when the table says "Yes". Neither this Draft nor the separate Mac-only relay Draft #353 is merged
-or activated by these instructions.
+[PR #357](https://github.com/louis-0hrs/HyperCine/pull/357) integrated the
+routing work proposed in #350/#353. [PR #418](https://github.com/louis-0hrs/HyperCine/pull/418)
+added the hosted static routing gate with its frozen workflow-step checks.
+The table describes **eligibility in the checked-in YAML when workflows are
+enabled**, not current activation, deployment, or a receipt that any job ran.
+Read the [workflow definitions](../.github/workflows/) for exact filters.
 
-| Workflow | Feature-branch push | Pull request | main push | Tag push | Manual |
+| Workflow or job | Feature-branch push | Pull request | `main` push | Tag push | Manual |
 | --- | --- | --- | --- | --- | --- |
-| CPU Reference CI | No | Yes | Yes | Yes | No |
-| Standalone CFHD CI | No | Yes, paths-filtered | Yes, paths-filtered | No | Yes |
-| RCA160 Python compatibility | No | Yes, paths-filtered | Yes, paths-filtered | Yes, tag-filtered (paths ignored) | Yes |
-| Portable quality state | No | Yes, paths-filtered | Yes, paths-filtered | Yes, tag-filtered (paths ignored) | Yes |
-| CUDA build (Linux, compile-only) | No | Yes, paths-filtered | Yes, paths-filtered | No | Yes |
-| Privacy guard / publication-privacy | **Yes, every branch** | **Yes** | **Yes** | No (tag refs excluded by existing filter) | No |
-| Privacy guard / Windows installed hooks | No | Yes | Yes | No | No |
+| CPU Reference CI | No | Yes | Yes | Matching tags | No |
+| Standalone CFHD CI | No | Matching paths | Matching paths | No | Yes |
+| RCA160 Python compatibility | No | Matching paths | Matching paths | Matching tags | Yes |
+| Portable quality state | No | Matching paths | Matching paths | Matching tags | Yes |
+| CUDA build (Linux, compile-only) | No | Matching paths | Matching paths | No | Yes |
+| Workflow routing contract (advisory) | Matching paths | Matching paths | Matching paths | Eligible; paths ignored | Yes |
+| Publication privacy (all new commits) | Yes | Yes | Yes | No | No |
+| Installed privacy hooks (Windows) | No (job skipped) | Yes | Yes | No | No |
 
-For GitHub Actions `push` events on a tag, `paths` and `paths-ignore` do not
-restrict dispatch. The tag qualification in `ci/workflow_event_matrix.py`
-explicitly models this; for example, a doc-only tag push still qualifies the
-Python and Quality State jobs when their tag filters match. This table only
-predicts *eligible* jobs with workflows enabled; it is not an Actions receipt.
+GitHub does not apply `paths` or `paths-ignore` to tag pushes. The routing
+workflow's `push` has a path list but no branch or tag restriction, so the
+path list does not suppress tag events. An ordinary feature push is not a
+substitute for PR qualification: the compile/test matrices do not run on
+that push, though publication privacy and, for matching paths, the routing
+gate can run. Local privacy hooks remain mandatory before publication.
 
-The independent **Publication privacy (all new commits)** job remains unchanged
-and is the mandatory status check on protected main. Its full-history commit
-range and synthetic negative controls are not relaxed. Local pre-publication
-privacy hooks remain mandatory regardless of hosted CI decisions.
+Standalone, Quality State, and the routing gate group PR runs by PR number
+and cancel superseded runs of the same PR. Their non-PR runs use distinct
+run IDs. Do not generalize this to CPU Reference, RCA160 Python, or CUDA:
+those workflows use event/ref-based groups (CUDA also keys on the checkout
+input). An obsolete cancelled run is not a PASS.
 
-The Standalone five-job matrix is unchanged: macOS arm64 Release + ASan/UBSan,
-Windows MSVC Release, Linux Release + ASan/UBSan. Tests, validation manifests,
-path filters, timeouts, native architecture checks and artifacts are unchanged.
-The CPU Reference gate remains separate from Standalone.
+## macOS and workflow activation are separate
 
-The two new concurrency groups identify PRs by PR number. When a newer commit
-arrives on the same PR, its obsolete Standalone/Quality State run can be
-cancelled. Other events use the unique github.run_id; distinct main pushes,
-tag pushes and manual qualifications therefore do not cancel each other.
-The existing CPU/Python/CUDA concurrency settings are left unchanged.
+For eligible automatic events, hosted Standalone has three rows (Windows
+Release, Linux Release, Linux ASan/UBSan) and hosted Quality State has two
+(Windows and Linux). The two macOS Standalone lanes and the macOS Quality
+State lane require separately qualified native receipts; the public workflow
+YAML does not establish that the private relay is deployed, active or
+qualified. Missing or paused Mac evidence does not stop eligible non-Mac
+jobs and is not a Mac PASS. It never authorizes automatic hosted fallback.
 
-Feature-branch pushes without an open PR are **not** a substitute for hosted
-compile/test qualification. Open a PR before claiming hosted readiness. Agent
-handoffs must cite exact source SHA and which native tests actually ran.
-A skipped check, no run and a cancelled superseded run are **not PASS**.
+The hosted workflows add Mac rows only on an explicit owner-authorized manual
+dispatch whose fallback flag is set and whose candidate SHA matches the ref
+being run. An ordinary manual dispatch does not opt in. A disabled workflow
+runs no jobs even when its YAML would otherwise match. Do not change
+activation or dispatch paid fallback to make a review look green.
 
-## Cross-PR mode boundary: Mac-only relay proposal (#352/#353)
+## Verify an expected route and review actual results
 
-The later [#353 Mac-only proposal](https://github.com/louis-0hrs/HyperCine/pull/353)
-changes the *execution routing* for exactly three macOS jobs (two Standalone lanes and one Quality State lane),
-not the owner's non-Mac hosted coverage or the required Actions-owned privacy
-job. The event-routing matrix above describes #350 **by itself**; do not treat that
-hosted-Mac schedule as the production contract after a separately reviewed
-#353 stack integration. #353 remains Draft: these descriptions are intended
-future states, **not** an assertion of deployment or check success.
+For static checks (Python 3 with PyYAML), including the exact frozen-step
+commands run by the hosted routing job:
 
-| Explicitly selected state | Windows/Linux/CUDA jobs | Three macOS jobs (2 Standalone + 1 Quality) | Publication privacy |
-| --- | --- | --- | --- |
-| #350-only, workflows enabled | Hosted where trigger/path filters match | Hosted where trigger/path filters match | Actions-owned, required |
-| #353 Mac-only mode, Mac healthy, workflows enabled | Hosted where trigger/path filters match | Private relay, independently verified; **no automatic hosted Mac jobs** | Actions-owned, required |
-| #353 Mac-only mode, Mac offline/paused | Hosted jobs continue on eligible events | Fail closed / NOT RUN until owner recovery; **no automatic hosted fallback** | Actions-owned, required |
-| Temporary owner-authorized compute-workflow qualification pause | **NOT RUN** for disabled workflows; no synthetic PASS | **NOT RUN** unless independently authorized/verified | Keep required Actions privacy enabled |
-| Explicit owner-authorized manual hosted-Mac fallback (future; separately qualified) | Unchanged | Only explicitly acknowledged ref/SHA/owner; no automatic switch | Actions-owned, required |
+```sh
+python3 ci/workflow_event_matrix.py --list
+python3 -m unittest ci.test_workflow_event_matrix ci.test_runner_capability
+python3 -m unittest ci.compute_policy.tests.test_routing_scope
+python3 -O -m unittest ci.compute_policy.tests.test_routing_scope
+```
 
-For a feature push without a PR, #350's de-duplication rules still suppress
-the listed compute workflow triggers; the privacy push check remains active.
-For eligible main, PR and manual events, Mac-only routing must preserve
-non-Mac GitHub-hosted execution even if the Mac is unavailable. No whole-workflow
-disable or fabricated/skipped Mac success is a valid steady-state fallback.
-The Mac relay/Reporter result must have its own separately qualified, exact
-Head/Base and lane-capability evidence. A Mac outage must not switch on paid
-hosted runners, reset the persistent pause or bypass owner resumption.
+This models trigger and job eligibility; it does not prove that the event
+was delivered, a workflow was enabled, or native tests completed. For
+review, identify the event, changed paths and exact checkout SHA/tree from
+the actual job log. A PR merge checkout and the subsequent `main` push are
+separate evidence, even when their trees match. Report expected NOT_RUN
+(path or event filtered) separately from SKIP, CANCELLED, or a missing
+expected job. Publication privacy remains Actions-owned and separate from
+CPU, CUDA, and native relay evidence. A CUDA compile-only result does not
+establish GPU execution.
 
-**Static negative cases for integration review:** disabled compute workflow +
-matching PR event must produce **zero compute jobs**; Mac-offline eligible PR
-must not start any hosted Mac job but must retain non-Mac eligibility; untrusted
-manual actor or different SHA must not enable hosted Mac fallback; and a missing
-relay result must not be counted as PASS. These are acceptance expectations,
-**not executed tests**. Live trigger/cancellation behavior still needs
-authorized exact-head qualification. See
-[the #353 transition guide](https://github.com/louis-0hrs/HyperCine/blob/infra/premerge-controller-review-20261104/docs/SELF_HOSTED_CI_TRANSITION.md)
-and [separate privacy window](https://github.com/louis-0hrs/HyperCine/blob/infra/premerge-controller-review-20261104/docs/INTEGRATION_PRIVACY_WINDOW.md);
-the temporary cost window is **not** permanent Mac-only routing.
-
-## Initial qualification and rollback
-
-The infrastructure change is published as one `[skip ci]` commit at the owner's
-request. GitHub skips push/pull_request Actions on that commit, so **no hosted
-or native CTest pass is claimed**. The mandatory publication-privacy check will
-remain pending and the Draft PR must not be merged as-is.
-
-Before integration, the maintainer must explicitly authorize an exact-head,
-non-skipped qualification PR revision and verify:
-- Required publication privacy job passes on the final review head.
-- For #350-only hosted mode, all five Standalone jobs, CPU Reference and
-  applicable Python/Quality/CUDA checks report real results. For a separately
-  authorized #353 Mac-only stack, three non-Mac Standalone jobs (Windows
-  Release, Linux Release, Linux ASan/UBSan) plus Windows/Linux Quality State
-  remain hosted, while the two macOS Standalone jobs and one macOS Quality
-  State job require separately qualified relay receipts;
-  do not require or launch paid hosted Mac jobs by accident. No changed
-  test inventories or weakened thresholds in either mode.
-- Push to a development branch does not duplicate hosted compile matrices;
-  a later commit to the same PR cancels superseded Standalone/Quality State.
-- Separate main/tag/manual dispatches retain their intended coverage.
-- No secrets, paths, private corpora or frozen upstream changes were published.
-
-If an expected **enabled and eligible** event no longer runs, investigate and
-revert the trigger/concurrency-only commit through a reviewed PR if needed;
-do not misdiagnose an intentionally disabled workflow as a trigger regression. Do not weaken the privacy status requirement
-or silently remove job/test coverage to restore green status.
+If an eligible check is missing, verify activation and the actual commit
+message before retrying. Historical proposal commits used an intentional
+GitHub CI-skip directive; that is not the default for new work. The
+integration maintainer should supply and review an explicit squash message,
+so a proposal's skip directive is not inherited. Keep unexpected absences
+open until explained; do not weaken privacy or silently remove coverage.
