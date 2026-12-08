@@ -37,7 +37,7 @@ from validate_standalone import avi
 _REPO_ROOT = str(Path(__file__).resolve().parents[1])
 if _REPO_ROOT not in sys.path:
     sys.path.insert(0, _REPO_ROOT)
-from tools import compat_process
+from tools import compat_process, p6_output_paths
 
 VERSION_BUDGET_SECONDS = 30.0
 PROBE_BUDGET_SECONDS = 60.0
@@ -163,11 +163,17 @@ def validate_manifest(manifest):
 
 
 def load_manifest(fixtures):
+    """Read the manifest without trusting the directory it was named from.
+
+    `--fixtures` is caller-supplied, so `manifest.json` itself can be a FIFO,
+    a device or a symlink to one. Opening it with a plain `open()` would block
+    forever on a FIFO before any budget applied. Reuse the pinned P6 directory
+    primitives instead: descriptor-relative, nonblocking, no-follow, regular
+    files only, with the same 16 KiB manifest budget.
+    """
     try:
-        with (Path(fixtures) / 'manifest.json').open('rb') as handle:
-            raw = handle.read(MANIFEST_LIMIT_BYTES + 1)
-        if len(raw) > MANIFEST_LIMIT_BYTES:
-            raise Failed('fixture manifest exceeds size limit')
+        with p6_output_paths.Directory.open(fixtures) as directory:
+            raw = directory.read('manifest.json', MANIFEST_LIMIT_BYTES)
         manifest = json.loads(raw.decode('utf-8'), object_pairs_hook=unique_object)
     except (OSError, ValueError, RecursionError):
         raise Failed('cannot read fixture manifest') from None
