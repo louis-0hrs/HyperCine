@@ -320,6 +320,47 @@ class BoundedFixtureInputTest(unittest.TestCase):
             self.assertIn('flat.cfhd', outcome.get('reason', ''))
             self.assertNotIn(tmp, outcome.get('reason', ''))
 
+    @unittest.skipUnless(os.name == 'posix', 'needs a POSIX FIFO')
+    def test_fifo_manifest_fails_closed_instead_of_blocking(self):
+        # `--fixtures` is caller-supplied, so `manifest.json` itself can be a
+        # FIFO. A plain open() waits for a writer forever before any budget
+        # applies; the manifest must be rejected promptly and quietly.
+        marker = 'FIFO_MANIFEST_SENTINEL_412'
+        with tempfile.TemporaryDirectory(prefix=marker) as tmp:
+            copy = Path(tmp) / 'fixtures'
+            shutil.copytree(FIXTURES, copy)
+            (copy / 'manifest.json').unlink()
+            os.mkfifo(copy / 'manifest.json')
+            outcome = {}
+
+            def attempt():
+                try:
+                    harness.load_manifest(copy)
+                except harness.Failed as error:
+                    outcome['reason'] = str(error)
+                except BaseException as error:  # pragma: no cover - diagnostic
+                    outcome['reason'] = repr(error)
+
+            worker = threading.Thread(target=attempt, daemon=True)
+            worker.start()
+            worker.join(10)
+            self.assertFalse(worker.is_alive(), 'a FIFO manifest blocked the read')
+            self.assertEqual(outcome.get('reason'), 'cannot read fixture manifest')
+            self.assertNotIn(tmp, outcome.get('reason', ''))
+
+    def test_non_regular_manifest_fails_closed(self):
+        # A directory in place of the manifest must fail closed without a
+        # traceback or the caller-supplied `--fixtures` path.
+        with tempfile.TemporaryDirectory(prefix='hypercine-oracle-manifest-dir-') as tmp:
+            copy = Path(tmp) / 'fixtures'
+            shutil.copytree(FIXTURES, copy)
+            (copy / 'manifest.json').unlink()
+            (copy / 'manifest.json').mkdir()
+            with self.assertRaises(harness.Failed) as caught:
+                harness.load_manifest(copy)
+            self.assertEqual(str(caught.exception), 'cannot read fixture manifest')
+            self.assertNotIn(tmp, str(caught.exception))
+
     def test_sparse_oversized_fixture_is_bounded_by_the_declaration(self):
         # A declared 65,536-byte packet behind a 512 MiB sparse file: the read
         # stops at declaration + 1, so the measured Python allocation stays at
