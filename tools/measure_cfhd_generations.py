@@ -313,6 +313,11 @@ class FFmpegControl:
         if _executable_sha256(self.exe) != expected_sha256:
             raise ValueError("executable digest mismatch")
         self.pin, self.directory = expected_sha256, Path(directory)
+        # Pin the scratch directory once. Every expected child output is read
+        # relative to this held directory descriptor and never follows a link,
+        # so a path swapped in after the accounting is refused rather than
+        # read. This is bounded defense in depth, not a hostile sandbox.
+        self.pinned = Directory.open(self.directory)
         self.decoder_repeat_checks = []
         # Default to the documented completed 50-generation plan; a caller may
         # pass a stricter limit, never a looser one than its own experiment.
@@ -323,15 +328,25 @@ class FFmpegControl:
         # Fixed synthetic small inputs, one frame, bounded output and wall time.
         _run_control_command([str(self.exe), "-hide_banner", "-loglevel", "error", "-nostdin", "-n"] + args)
 
+    def _read_child_output(self, name, maximum):
+        """Read one expected child output after its own accounting.
+
+        The per-child accounting has already refused any entry that is not a
+        plain regular file, and this open is relative to the pinned scratch
+        directory without following a link. The caller's bounded read and
+        exact-size checks remain the accepted extent.
+        """
+        return self.pinned.read(name, maximum)
+
     def decode(self, encoded, output):
         self.command(["-threads", "1", "-i", str(encoded), "-map", "0:v:0", "-frames:v", "1",
                       "-pix_fmt", "+yuv422p10le", "-c:v", "rawvideo", "-threads", "1",
                       "-f", "rawvideo", "-fs", str(FRAME_BYTES + 1), str(output)])
-        with output.open("rb") as handle:
-            raw = handle.read(FRAME_BYTES + 1)
-        unpack_frame(raw)
-        # Account what the decoder child actually wrote before starting another.
+        # Account what the decoder child actually wrote before opening its
+        # expected output, so an unexpected entry is refused, not read.
         self.scratch.settle()
+        raw = self._read_child_output(output.name, FRAME_BYTES + 1)
+        unpack_frame(raw)
         return raw
 
     def __call__(self, raw, generation):
@@ -350,13 +365,12 @@ class FFmpegControl:
                       "-threads", "1", "-color_range", "tv", "-colorspace", "bt709",
                       "-color_primaries", "bt709", "-color_trc", "bt709", "-chroma_sample_location", "left",
                       "-f", "avi", "-fs", str(_MAX_AVI_BYTES), str(encoded)])
-        # The muxer's -fs limit can overshoot. Read at most one extra byte
-        # to distinguish an exact-limit file from an oversized one before decode.
-        with encoded.open("rb") as handle:
-            data = handle.read(_MAX_AVI_BYTES + 1)
-        # Account what the encoder child actually wrote before deciding about
-        # it, so an oversized file is measured rather than argued away.
+        # The muxer's -fs limit can overshoot. Account what the encoder
+        # child actually wrote before opening its output, then read at most
+        # one extra byte to distinguish an exact-limit file from an oversized
+        # one before decode.
         self.scratch.settle()
+        data = self._read_child_output(encoded.name, _MAX_AVI_BYTES + 1)
         if len(data) > _MAX_AVI_BYTES:
             raise RuntimeError("encoded file exceeds experiment bound")
         output = self.decode(encoded, decoded)

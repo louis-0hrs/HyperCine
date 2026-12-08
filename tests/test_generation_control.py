@@ -9,10 +9,12 @@ import json
 import os
 import runpy
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import sys
 import tempfile
+import time
 import tracemalloc
 import unittest
 from unittest import mock
@@ -226,17 +228,12 @@ class FFmpegFailureControls(unittest.TestCase):
                 encoded = root / "g01.avi"
                 avi = b"A" * size
                 reads = []
-                original_open = Path.open
+                original_read = m.Directory.read
 
-                @contextlib.contextmanager
-                def observe_open(path, mode="r", *args, **kwargs):
-                    with original_open(path, mode, *args, **kwargs) as handle:
-                        if path == encoded and mode == "rb":
-                            reader = mock.Mock(wraps=handle)
-                            yield reader
-                            reads.extend(reader.read.call_args_list)
-                        else:
-                            yield handle
+                def observe_read(directory, name, maximum):
+                    if name == encoded.name:
+                        reads.append(maximum)
+                    return original_read(directory, name, maximum)
 
                 def process(argv, timeout=8):
                     target = Path(argv[-1])
@@ -245,11 +242,11 @@ class FFmpegFailureControls(unittest.TestCase):
                         target.write_bytes(avi)
                     else:
                         if size == limit:
-                            self.assertEqual(reads, [mock.call(limit + 1)])
+                            self.assertEqual(reads, [limit + 1])
                         target.write_bytes(flat)
                     return subprocess.CompletedProcess(argv, 0, stderr=b"")
 
-                with mock.patch.object(Path, "open", observe_open), \
+                with mock.patch.object(m.Directory, "read", observe_read), \
                         mock.patch.object(m, "_run_control_command",
                                           side_effect=process) as invoked:
                     if size == limit:
@@ -263,7 +260,7 @@ class FFmpegFailureControls(unittest.TestCase):
                             control(flat, 1)
                         self.assertEqual(invoked.call_count, 1)
                         self.assertEqual(control.decoder_repeat_checks, [])
-                    self.assertEqual(reads, [mock.call(limit + 1)])
+                    self.assertEqual(reads, [limit + 1])
 
     def run_decoder_repeat_control(self, root, frames):
         executable, digest = self.fixture(root)
@@ -600,7 +597,9 @@ class ScratchAdmissionControls(unittest.TestCase):
 class ScratchAdmissionMutations(unittest.TestCase):
     """Disposable copies of the control module; production is untouched."""
 
-    SETTLE = "        self.scratch.settle()\n        return raw"
+    SETTLE = ("        self.scratch.settle()\n"
+              "        raw = self._read_child_output(output.name, FRAME_BYTES + 1)\n")
+    NO_SETTLE = "        raw = self._read_child_output(output.name, FRAME_BYTES + 1)\n"
     REFUSE = ("            if not stat.S_ISREG(info.st_mode):\n"
               "                raise RuntimeError(\"unexpected scratch entry; control refused\")\n")
 
@@ -659,7 +658,7 @@ class ScratchAdmissionMutations(unittest.TestCase):
     def test_removed_per_child_settle_lets_the_decoder_overshoot_run_on(self):
         self.assertEqual(self.arm(m, 2),
                          ("scratch budget exceeded; chain aborted", 2))
-        mutant = self.mutant([(self.SETTLE, "        return raw")])
+        mutant = self.mutant([(self.SETTLE, self.NO_SETTLE)])
         # Without the per-child settle the overshoot is never observed: all six
         # children run and the chain reports success.
         self.assertEqual(self.arm(mutant, 2), (None, 6))
@@ -680,6 +679,196 @@ class ScratchAdmissionMutations(unittest.TestCase):
         # target once instead of refusing the link entry.
         skipped = mutant.ScratchLedger(links, 2 * big)
         self.assertEqual(skipped.settle(), big)
+
+
+class ExpectedOutputOrdering(unittest.TestCase):
+    """Settle before opening an expected child output.
+
+    Only a private temporary directory and synthetic children are real; no
+    FFmpeg, media or corpus data is involved. The control refuses an
+    unexpected entry before its expected output is opened, so a link swapped
+    in for that output is refused by type instead of read through.
+    """
+
+    def setUp(self):
+        self.directory = tempfile.TemporaryDirectory(prefix="output-order-")
+        self.addCleanup(self.directory.cleanup)
+        self.root = Path(self.directory.name)
+        self.scratch = self.root / "scratch"
+        self.scratch.mkdir()
+        self.executable = self.root / "synthetic-ffmpeg.bin"
+        self.executable.write_bytes(b"non-executable identity fixture")
+        self.digest = m.sha256(self.executable.read_bytes())
+        self.flat = m.pattern("flat")
+        self.limit = m.scratch_generation_bytes(1)
+        self.target = None
+
+    def control(self, module=m):
+        return module.FFmpegControl(self.executable, self.digest, self.scratch,
+                                    scratch_limit=self.limit)
+
+    def child_writes_link(self, calls, child, name):
+        # The child at ``child`` leaves a link where its output is expected;
+        # every other child writes the bytes this control accepts.
+        def run(argv, timeout=8):
+            target = Path(argv[-1])
+            calls.append(target)
+            if len(calls) == child:
+                target.symlink_to(self.target)
+            else:
+                target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else self.flat)
+        return run
+
+    def test_linked_expected_output_is_refused_before_it_is_opened(self):
+        # One encoder, one initial decoder and one repeat decoder; the entry
+        # is rejected by type before any open of the expected output.
+        cases = (("encoder", 1, "g01.avi", 1024),
+                 ("decoder", 2, "g01-output.raw", m.FRAME_BYTES),
+                 ("repeat", 3, "repeat-0.raw", m.FRAME_BYTES))
+        for arm, child, name, size in cases:
+            with self.subTest(arm=arm):
+                for path in self.scratch.iterdir():
+                    path.unlink()
+                self.target = self.root / ("outside-%s.raw" % arm)
+                self.target.write_bytes(bytes(size))
+                calls, opened = [], []
+                original_open = Path.open
+
+                def observe_open(path, mode="r", *args, **kwargs):
+                    opened.append(Path(path))
+                    return original_open(path, mode, *args, **kwargs)
+
+                control = self.control()
+                with mock.patch.object(Path, "open", observe_open), \
+                        mock.patch.object(m, "_run_control_command",
+                                          side_effect=self.child_writes_link(
+                                              calls, child, name)):
+                    with self.assertRaisesRegex(RuntimeError, "unexpected scratch entry"):
+                        control(self.flat, 1)
+                # No child starts after the rejection, and no output is read.
+                self.assertEqual(len(calls), child)
+                self.assertEqual(control.decoder_repeat_checks, [])
+                linked = self.scratch / name
+                self.assertTrue(linked.is_symlink())
+                self.assertNotIn(linked, opened)
+                self.assertNotIn(self.target, opened)
+                self.assertEqual(self.target.read_bytes(), bytes(size))
+
+    def test_fifo_expected_output_is_refused_without_a_blocking_read(self):
+        if os.name == "nt":
+            self.skipTest("POSIX FIFO control")
+        cases = (("encoder", 1, "g01.avi"), ("decoder", 2, "g01-output.raw"))
+        for arm, child, name in cases:
+            with self.subTest(arm=arm):
+                for path in self.scratch.iterdir():
+                    path.unlink()
+                calls = []
+
+                def run(argv, timeout=8):
+                    target = Path(argv[-1])
+                    calls.append(target)
+                    if len(calls) == child:
+                        os.mkfifo(target)
+                    else:
+                        target.write_bytes(b"synthetic AVI" if target.suffix == ".avi"
+                                            else self.flat)
+
+                control = self.control()
+                started = time.monotonic()
+                with mock.patch.object(m, "_run_control_command", side_effect=run):
+                    with self.assertRaisesRegex(RuntimeError, "unexpected scratch entry"):
+                        control(self.flat, 1)
+                # A refusal before the open cannot block on a writer.
+                self.assertLess(time.monotonic() - started, 2)
+                self.assertEqual(len(calls), child)
+                self.assertTrue(stat.S_ISFIFO(os.lstat(self.scratch / name).st_mode))
+
+    def test_read_before_settle_mutation_opens_the_linked_output(self):
+        # Causal mutation: the reviewed pre-fix ordering reads the expected
+        # output through a path open before the accounting. It thereby opens
+        # and reads the link target, which production refuses by type first.
+        replacements = [
+            ("        self.scratch.settle()\n"
+             "        raw = self._read_child_output(output.name, FRAME_BYTES + 1)\n",
+             "        with output.open(\"rb\") as handle:\n"
+             "            raw = handle.read(FRAME_BYTES + 1)\n"
+             "        self.scratch.settle()\n"),
+            ("        self.scratch.settle()\n"
+             "        data = self._read_child_output(encoded.name, _MAX_AVI_BYTES + 1)\n",
+             "        with encoded.open(\"rb\") as handle:\n"
+             "            data = handle.read(_MAX_AVI_BYTES + 1)\n"
+             "        self.scratch.settle()\n"),
+        ]
+        mutant = self.mutant(replacements)
+        for arm, child, name in (("encoder", 1, "g01.avi"),
+                                  ("decoder", 2, "g01-output.raw")):
+            with self.subTest(arm=arm):
+                for path in self.scratch.iterdir():
+                    path.unlink()
+                self.target = self.root / ("outside-mutant-%s.raw" % arm)
+                self.target.write_bytes(bytes(1024 if arm == "encoder" else m.FRAME_BYTES))
+                calls, opened, read_bytes = [], [], []
+                original_open = Path.open
+
+                class Recorder:
+                    # Delegates to the real file object and counts read bytes.
+                    def __init__(self, handle):
+                        self.handle = handle
+
+                    def __enter__(self):
+                        return self
+
+                    def __exit__(self, *exc):
+                        self.handle.close()
+
+                    def read(self, *args):
+                        data = self.handle.read(*args)
+                        read_bytes.append(len(data))
+                        return data
+
+                def observe_open(path, mode="r", *args, **kwargs):
+                    opened.append(Path(path))
+                    handle = original_open(path, mode, *args, **kwargs)
+                    if Path(path) == self.scratch / name:
+                        return Recorder(handle)
+                    return handle
+
+                control = mutant.FFmpegControl(self.executable, self.digest,
+                                                self.scratch, scratch_limit=self.limit)
+                with mock.patch.object(Path, "open", observe_open), \
+                        mock.patch.object(mutant, "_run_control_command",
+                                          side_effect=self.child_writes_link(calls, child, name)):
+                    # The accounting still refuses the entry, but only after
+                    # the mutant has opened the link and read its target.
+                    with self.assertRaisesRegex(RuntimeError, "unexpected scratch entry"):
+                        control(self.flat, 1)
+                linked = self.scratch / name
+                size = 1024 if arm == "encoder" else m.FRAME_BYTES
+                self.assertEqual(len(calls), child)
+                # The mutant opened the linked path itself and read its bytes;
+                # production never reaches this open at all.
+                self.assertIn(linked, opened)
+                self.assertEqual(read_bytes, [size])
+                self.assertEqual(self.target.read_bytes(), bytes(size))
+
+    def mutant(self, replacements):
+        source = Path(m.__file__).read_text(encoding="utf-8")
+        for old, new in replacements:
+            self.assertIn(old, source)
+            source = source.replace(old, new)
+        home = Path(tempfile.mkdtemp(prefix="order-mutant-module-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(home))
+        path = home / "mutant_order_control.py"
+        path.write_text(source, encoding="utf-8")
+        tools = str(Path(m.__file__).resolve().parent)
+        spec = importlib.util.spec_from_file_location("mutant_order_control", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, tools)
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.path.remove(tools)
+        return module
 
 
 class CommandBoundary(unittest.TestCase):
@@ -925,7 +1114,9 @@ class PublicationControls(unittest.TestCase):
 
     def test_cli_refusal_publishes_no_receipt_on_write_failure(self):
         # Actual __main__ path: a write failure during publication must exit
-        # sanitized with no final file, matching the existing refusal contract.
+        # sanitized with no final file, matching the refusal contract. The
+        # injection is at the publication primitive the executed module
+        # really uses, so it is reached exactly once.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             executable, digest = self.fixture(root)
@@ -933,24 +1124,73 @@ class PublicationControls(unittest.TestCase):
             argv = [m.__file__, "--ffmpeg", str(executable),
                     "--ffmpeg-sha256", digest, "--output", str(receipt),
                     "--case", "flat"]
+            frame = bytes(m.FRAME_BYTES)
+            children = []
 
-            def process_outcome(argv, **kwargs):
-                Path(argv[-1]).write_bytes(b"synthetic AVI")
+            def run_chain(argv, **kwargs):
+                # Every synthetic child writes bytes its own caller accepts:
+                # a small AVI for the encoder, one valid frame for a decoder.
+                target = Path(argv[-1])
+                children.append(target.name)
+                target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else frame)
+                return None
+
+            published = []
+
+            def refuse_publish(directory, name, payload):
+                published.append(name)
+                raise OSError("injected publication failure")
 
             stdout, stderr = io.StringIO(), io.StringIO()
-            with mock.patch.object(sys, "argv", argv):
-                with mock.patch.object(compat_process, "run_bounded",
-                                       side_effect=process_outcome):
-                    with mock.patch.object(m, "publish_report",
-                                           side_effect=OSError("injected")):
-                        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
-                            with self.assertRaises(SystemExit) as raised:
-                                runpy.run_path(m.__file__, run_name="__main__")
+            with mock.patch.object(compat_process, "run_bounded",
+                                    side_effect=run_chain), \
+                    mock.patch.object(m.Directory, "publish", refuse_publish):
+                with mock.patch.object(sys, "argv", argv):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        with self.assertRaises(SystemExit) as raised:
+                            runpy.run_path(m.__file__, run_name="__main__")
             self.assertEqual(str(raised.exception),
                              "Control failed; no qualification result claimed.")
+            # The complete chain ran, the injection was reached exactly once,
+            # and no final receipt remains.
+            self.assertEqual(len(children), 104)
+            self.assertEqual(published, [receipt.name])
             self.assertFalse(receipt.exists())
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(stderr.getvalue(), "")
+
+    def test_cli_without_injection_publishes_a_valid_receipt(self):
+        # Control: the same real __main__ path with no injected failure must
+        # publish one complete report for the same synthetic chain.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable, digest = self.fixture(root)
+            receipt = root / "receipt.json"
+            argv = [m.__file__, "--ffmpeg", str(executable),
+                    "--ffmpeg-sha256", digest, "--output", str(receipt),
+                    "--case", "flat"]
+            frame = bytes(m.FRAME_BYTES)
+            children = []
+
+            def run_chain(argv, **kwargs):
+                target = Path(argv[-1])
+                children.append(target.name)
+                target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else frame)
+                return None
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.object(compat_process, "run_bounded",
+                                    side_effect=run_chain):
+                with mock.patch.object(sys, "argv", argv):
+                    with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                        runpy.run_path(m.__file__, run_name="__main__")
+            self.assertEqual(len(children), 104)
+            self.assertEqual(stderr.getvalue(), "")
+            self.assertEqual(stdout.getvalue(),
+                             "FFmpeg CFHD control completed; not a codec conformance verdict.\n")
+            report = json.loads(receipt.read_text(encoding="utf-8"))
+            self.assertEqual(report["status"], "CONTROL_ONLY")
+            self.assertEqual(report["cases"]["flat"]["generations"], 50)
 
 
 if __name__ == "__main__":

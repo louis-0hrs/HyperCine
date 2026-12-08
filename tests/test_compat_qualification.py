@@ -372,8 +372,27 @@ class DescendantWitness:
         self.accepted = threading.Event()
         self.started = time.monotonic()
         self.thread = threading.Thread(target=self._handshake, daemon=True)
+        # A separate private channel for the synthetic parent's own lifetime.
+        # The omission mutant signals only the runner's anchor, so this parent
+        # can outlive its runner; it is stopped here by our own stop byte and
+        # its exit is witnessed by this connection closing. No PID is ever
+        # signalled, so a recycled identifier cannot be hit.
+        self.stop_listener = socket.socket()
+        try:
+            self.stop_listener.bind(('127.0.0.1', 0))
+            self.stop_listener.listen(1)
+            self.stop_listener.settimeout(self.RUN_TIMEOUT)
+        except BaseException:
+            self.stop_listener.close()
+            self.listener.close()
+            self.temp.cleanup()
+            raise
+        self.parent_connection = None
+        self.parent_alive = self.parent_stopped = False
+        self.parent_thread = threading.Thread(target=self._accept_parent, daemon=True)
 
     def __enter__(self):
+        self.parent_thread.start()
         self.thread.start()
         return self
 
@@ -445,7 +464,20 @@ while True:
         sys.exit(5)
 ''' % (self.listener.getsockname()[1], str(self.marker))
         flags = ['-B'] + (['-O'] if sys.flags.optimize else [])
-        parent = '''import pathlib, subprocess, sys, time
+        # The parent owns its own private stop channel, so a fixture can stop
+        # it without a PID, group or the descendant's socket.
+        parent = '''import pathlib, socket, subprocess, sys, time
+def _hold(stop):
+    while True:
+        try:
+            message = stop.recv(1)
+        except OSError:
+            return
+        if message in (b'S', b''):
+            return
+stop = socket.create_connection(('127.0.0.1', %d), timeout=5)
+stop.settimeout(30)
+stop.sendall(b'P')
 child = subprocess.Popen([sys.executable] + %r + ['-c', %r],
     stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
     stderr=subprocess.DEVNULL, close_fds=True)
@@ -463,8 +495,69 @@ except BaseException:
     child.wait(timeout=2)
     raise
 sys.stdout.write('ready')
-''' % (flags, child, str(self.marker))
+''' % (self.stop_listener.getsockname()[1], flags, child, str(self.marker))
         return [sys.executable] + flags + ['-c', parent]
+
+    def _accept_parent(self):
+        try:
+            connection, _ = self.stop_listener.accept()
+            with self.lock:
+                if self.closing:
+                    connection.close()
+                    return
+                self.parent_connection = connection
+                connection.settimeout(self.RUN_TIMEOUT)
+            self.parent_alive = self.receive(
+                connection, 1, time.monotonic() + self.RUN_TIMEOUT) == b'P'
+        except (OSError, AssertionError):
+            pass
+
+    def stop_parent(self, test):
+        """Stop the synthetic parent through this fixture's own channel.
+
+        A runner may leave this parent alive (the omission mutant signals only
+        its anchor). The stop byte goes over the private connection the
+        parent opened, and its exit is witnessed by that connection closing;
+        no PID or process group is signalled.
+        """
+        connection = self.parent_connection
+        test.assertIsNotNone(connection, 'synthetic parent never connected')
+        self.parent_thread.join(timeout=2)
+        test.assertTrue(self.parent_alive, 'synthetic parent never announced itself')
+        connection.sendall(b'S')
+        deadline = time.monotonic() + 5
+        while time.monotonic() < deadline:
+            try:
+                if self.receive(connection, 1, deadline) == b'':
+                    self.parent_stopped = True
+                    break
+            except ConnectionResetError:
+                self.parent_stopped = True
+                break
+            except socket.timeout:
+                break
+        test.assertTrue(self.parent_stopped, 'synthetic parent did not exit after STOP')
+
+    def stop_descendant(self, test):
+        """Stop the ready descendant and witness its own exit."""
+        connection = self.connection
+        test.assertIsNotNone(connection, 'descendant never connected')
+        try:
+            connection.sendall(b'S')
+        except (BrokenPipeError, ConnectionResetError):
+            pass
+        deadline = time.monotonic() + 2
+        closed = False
+        try:
+            while True:
+                if self.receive(connection, 1, deadline) == b'':
+                    closed = True
+                    break
+        except ConnectionResetError:
+            closed = True
+        except socket.timeout:
+            test.fail('descendant termination not witnessed')
+        test.assertTrue(closed, 'descendant termination not witnessed')
 
     def assert_contained(self, test):
         self.thread.join(timeout=2)
@@ -500,6 +593,11 @@ sys.stdout.write('ready')
                 pass
             self.listener.close()
             interrupted = self.thread.is_alive()
+            if self.parent_connection is not None and not self.parent_stopped:
+                try:
+                    self.parent_connection.sendall(b'S')
+                except (BrokenPipeError, ConnectionResetError):
+                    pass
             if interrupted and connection is not None:
                 try:
                     connection.shutdown(socket.SHUT_RDWR)
@@ -507,6 +605,14 @@ sys.stdout.write('ready')
                     pass
                 connection.close()
             self.thread.join(timeout=2)
+            if self.parent_connection is not None:
+                self.parent_connection.close()
+            try:
+                self.stop_listener.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
+            self.stop_listener.close()
+            self.parent_thread.join(timeout=2)
             if self.thread.is_alive():
                 raise AssertionError('descendant handshake did not stop')
             # STOP is meaningful only after an acknowledged handshake. A peer
@@ -656,7 +762,7 @@ class ProcessControls(unittest.TestCase):
 
     def assert_strict_stderr_failure(self, runner, witness):
         argv = witness.command()
-        argv[-1] += "\nimport os,time; os.write(2,b'X'); time.sleep(30)\n"
+        argv[-1] += "\nimport os\nos.write(2, b'X')\n_hold(stop)\n"
         self.assert_strict_failure(runner, argv, witness.RUN_TIMEOUT, 'tool stderr not permitted')
 
     def test_strict_stderr_cleans_up_ready_descendant(self):
@@ -690,14 +796,25 @@ class ProcessControls(unittest.TestCase):
             spec.loader.exec_module(mutant)
             with DescendantWitness() as witness:
                 self.assertEqual(mutant.run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT), b'ready')
-                with self.assertRaisesRegex(AssertionError, 'descendant survived cleanup'):
-                    witness.assert_contained(self)
-                self.assertTrue(witness.survival_ack, 'omission must leave a live answering child')
+                try:
+                    with self.assertRaisesRegex(AssertionError, 'descendant survived cleanup'):
+                        witness.assert_contained(self)
+                    self.assertTrue(witness.survival_ack, 'omission must leave a live answering child')
+                finally:
+                    # The omission signals only the anchor, so this parent can
+                    # outlive it. Stop it through the fixture channel even
+                    # when the assertion above failed, and witness both exits.
+                    witness.stop_parent(self)
+                    witness.stop_descendant(self)
             with DescendantWitness() as witness:
                 self.assert_strict_stderr_failure(mutant, witness)
-                with self.assertRaisesRegex(AssertionError, 'descendant survived cleanup'):
-                    witness.assert_contained(self)
-                self.assertTrue(witness.survival_ack, 'omission must leave a live answering child')
+                try:
+                    with self.assertRaisesRegex(AssertionError, 'descendant survived cleanup'):
+                        witness.assert_contained(self)
+                    self.assertTrue(witness.survival_ack, 'omission must leave a live answering child')
+                finally:
+                    witness.stop_parent(self)
+                    witness.stop_descendant(self)
         # Restored production code must pass the same witness immediately.
         self.test_exited_parent_grandchild_cleanup()
         self.test_strict_stderr_cleans_up_ready_descendant()
