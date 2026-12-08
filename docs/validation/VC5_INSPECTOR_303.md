@@ -4,25 +4,28 @@ Copyright (c) 2026 HyperCine Contributors.
 Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE.
 
 This independently authored SDK-free Python 3 standard-library tool implements
-only the first small slice of the [integrated Phase A audit](../../research/vc5/PHASE_A_REFERENCE_AUDIT.md),
+only the first small slice of the [integrated Phase A audit](../research/vc5/PHASE_A_REFERENCE_AUDIT.md),
 sections 4.1, 4.2 and 8.1. No external reference source, table or media was imported.
 It is **not a conformance oracle**, decoder, entropy validator or CFHD validator.
 A structurally accepted synthetic packet is deliberately not proof of real media.
 
 ## Portable invocation
 
-Provide regular files and externally enforce a finite execution deadline:
+From the repository root, provide regular files and externally enforce a finite
+execution deadline:
 
-
+```sh
 timeout 10s python3 -B tools/vc5_inspect.py --input sample.bin --context context.json
+```
 
 The command above is POSIX; other callers must use their native process timeout
 (e.g. Python subprocess.run(timeout=10)). The inspector starts no subprocess.
 Network filesystems and OS-level stalled I/O still require the caller deadline.
 Input is at most 4 MiB, context 16 KiB, parsed segments 65,536, JSON output
 32 KiB. On POSIX, nonblocking open plus fstat rejects FIFOs/devices. Windows
-regular-file and CLI behavior require native confirmation; POSIX FIFO behavior
-is not claimed on Windows. The tests give every CLI child a five-second timeout.
+regular-file and CLI behavior must be assessed separately from the POSIX FIFO
+check; the latter does not run on Windows. The inspector contract tests bound
+their CLI invocations.
 
 Exit **1** means demonstrated syntax/claim/reference failure; **2** means
 blocked/refused input or missing prerequisite; **3** means unqualified or
@@ -105,12 +108,46 @@ implied. FAIL takes precedence over BLOCKED, then UNQUALIFIED and NOT_APPLICABLE
 Fixed reasons and constrained context fields prevent diagnostics echoing raw
 input, paths or decoder messages; hashes do not prove semantic correctness.
 
-## Tests and integration proposal
+## Reproduce the synthetic packet and ledger
 
-Run both commands normally and with python3 -O:
+The [synthetic generator](../../tools/vc5_synthetic_packet.py) from
+[#408](https://github.com/louis-0hrs/HyperCine/pull/408), integrated in
+[#411](https://github.com/louis-0hrs/HyperCine/pull/411), writes binary data to
+stdout with `--packet` and a JSON ledger without it. From the repository root,
+run these POSIX shell commands, choosing new output files in a scratch directory
+outside the checkout. The JSON mode requires Git checkout metadata:
 
-- python3 -B tests/test_vc5_inspect.py -v
-- python3 -B tests/test_vc5_inspect_mutations.py -v
+```sh
+python3 -B tools/vc5_synthetic_packet.py --packet > "$scratch/packet.bin"
+python3 -B tools/vc5_synthetic_packet.py > "$scratch/ledger.json"
+python3 -B tests/test_vc5_synthetic_ledger.py -v
+python3 -B -O tests/test_vc5_synthetic_ledger.py -v
+```
+
+The 28-byte packet has a `VC-5` marker, three channels, a 48×48 header and an
+opaque four-byte chunk. The JSON schema `hypercine.vc5-synthetic-ledger/1` records
+its byte count, SHA-256, structural expectations and both prescale interpretations.
+It distinguishes the commit and committed tree from the SHA-256 inventory of six
+working files; the `dirty` flag is for the checkout, not just those six files.
+On another checkout, the provenance fields can differ even when the packet is
+byte-identical.
+
+The ledger is **not** an inspector context file or an inspector verdict. The
+[ledger tests](../../tests/test_vc5_synthetic_ledger.py) construct a separate
+context with no reference decoder run and drive the real inspector CLI. For the
+synthetic packet they check the parsed framing/header/chunk, both prescale
+interpretations, and a top-level `BLOCKED` verdict (exit 2). The generator's
+`BLOCKED_REFERENCE` label is not a conformance result. Its successful exit means
+only that it emitted an artifact; it has not decoded any pixels.
+
+## Tests and CTest registration
+
+Run the inspector suites normally and with `python3 -O`:
+
+```sh
+python3 -B tests/test_vc5_inspect.py -v
+python3 -B tests/test_vc5_inspect_mutations.py -v
+```
 
 25 contract tests cover structure positives, malformed framing/header/chunks,
 PatternWidth context, both prescale interpretations, dialect claims, parts,
@@ -123,8 +160,15 @@ The mutation suite compiles individual mutants **in memory**, never changing
 owner source; each mapped regression test must fail for its mutant. Baseline
 runs must succeed separately; a mutation harness success means mutations caught.
 
-The shared SDK-free CTest registration includes all four normal and optimized
-unit and mutation tests with finite timeouts. The strict standalone inventory
-requires each entry; removal must fail the gate. Native Windows/macOS,
-qualified references, complete normative semantics/payloads and actual decoded
-pixel equality remain separate open gates. No existing gate is replaced.
+The SDK-free CTest registration includes all six entries: inspector contract,
+inspector mutation, and synthetic ledger, each in normal and optimized Python.
+The strict standalone inventory requires all six. To select only these checks
+from an already configured build (not a substitute for the full suite):
+
+```sh
+ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^test_vc5_(inspect|synthetic_ledger)'
+```
+
+A local run establishes only the tested host and configuration. Qualified
+references, complete normative semantics/payloads and decoded-pixel equality
+remain separate open gates. No existing gate is replaced.

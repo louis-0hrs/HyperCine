@@ -1,8 +1,8 @@
 # Issue 383: bounded FFmpeg CFHD multigeneration control
 
-2026-11-13. **CONTROL ONLY**, not HyperCine, GoPro SDK or normative VC-5
-qualification. Implements a first executable measurement slice of #383/#382.
-No existing codec, CMake, CI, private corpus or frozen upstream is changed.
+**CONTROL ONLY**, not HyperCine, GoPro SDK or normative VC-5 qualification.
+The experiment and test receipts below are historical (2026-11-13); the
+reproduction and resource notes describe the maintained runner.
 
 ## Actual experiment
 
@@ -92,11 +92,42 @@ python -B tools/measure_cfhd_generations.py \
 ```
 
 Repeat the last invocation separately with `flat`, `checker` and `noise`, each
-with a new output filename. The runner is deliberately bounded to small
-synthetic frames, 50 generations, 8-second individual process timeouts and
-bounded FFmpeg output. It is for a **trusted local executable**, not a sandbox
-for arbitrary hostile binaries/process trees. It has no core codec dependency.
-No CTest registration or mandatory CI migration is included in this first slice.
+with a new output filename in an existing, trusted directory. Use a
+**trusted local executable** and writable locations with adequate free space
+for both scratch and report staging. The runner has no core codec dependency
+and is not a sandbox for arbitrary binaries or process trees. The 8-second
+FFmpeg timeout is per invocation, not an end-to-end deadline.
+
+## Resource limits and report staging
+
+Each CLI invocation runs one 128x64 case for 50 generations. Each successful
+raw frame is `128 × 64 × 4 = 32,768` bytes (16-bit storage for each active
+YUV 4:2:2 sample). A completed case has 50 raw inputs, 50 decoded outputs,
+4 additional first-generation repeat files, and 50 AVI files. At the end of a
+successful chain their combined logical lengths are at most
+`104 × 32,768 + 50 × 1,048,576 = 55,836,672 bytes (53.25 MiB)`.
+This excludes allocated-block overhead, directory metadata, failed or
+in-progress writes, and the separately located report. It is **not** a minimum
+free-space recommendation or a disk quota: FFmpeg's `-fs` can overshoot, and a
+bounded read and size check happen only after the external write. The AVI read
+requests at most 1 MiB plus one byte; the raw output read requests at most one
+frame plus one byte. Successful raw output must have exactly the expected size.
+
+The 64 MiB retained-history preflight budgets raw frame payloads, not total
+Python allocations or process RSS. For the fixed case, the 51 input and
+generation snapshots account for at most `51 × 32,768 = 1,671,168` payload bytes.
+This does not cover temporary unpacking and metric buffers, diagnostics,
+serialized report data or FFmpeg memory.
+
+The per-case scratch directory is removed on normal completion and ordinary
+exception unwinding. The report is serialized after that scratch directory is
+closed, then staged in a private `.p6-report-*` directory beside the requested
+output. Publication does not replace an existing report. The staging directory
+is intentionally retained, including after a failure once staging has begun.
+On successful POSIX publication the staged file and final report are hard links
+to the same bytes; on Windows the staged file is renamed to the final name.
+Allow separately for the report and retained staging entries across runs. Do
+not assume that a missing final report means there are no staging leftovers.
 
 ## Failed attempts and limits
 
@@ -113,4 +144,5 @@ application interoperability, linked-library hashes, peak memory or timing.
 Fresh-process repeatability is not an independent pixel oracle. No full
 repository CTest/build or hardware suite was run: local GitHub DNS prevented a
 complete checkout; this standalone source and its tests were executed locally.
-The independent reviewer must verify this limited scope before integration.
+These historical results do not describe the maintained runner's current test
+inventory or qualify a wider geometry.

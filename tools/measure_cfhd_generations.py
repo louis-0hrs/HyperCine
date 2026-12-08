@@ -17,22 +17,56 @@ import random
 import re
 import struct
 import subprocess
+import sys
 import tempfile
+
+# Publication staging lives beside the report so the hardlink publish stays
+# inside one filesystem; resolve this file's directory regardless of CWD.
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from p6_output_paths import Directory  # noqa: E402
 
 WIDTH, HEIGHT = 128, 64
 COUNTS = (WIDTH * HEIGHT, WIDTH * HEIGHT // 2, WIDTH * HEIGHT // 2)
 FRAME_BYTES = sum(COUNTS) * 2
+_MAX_AVI_BYTES = 1024 * 1024
+_EXECUTABLE_HASH_CHUNK_BYTES = 64 * 1024
 CHECKPOINTS = (1, 2, 5, 10, 25, 50)
+# Raw payload of the source and retained generation frames only; not a bound
+# on process RSS, transient metrics, subprocess memory or scratch disk usage.
+_MAX_RETAINED_HISTORY_BYTES = 64 * 1024 * 1024
 
 
 def sha256(data):
     return hashlib.sha256(data).hexdigest()
 
 
-def unpack_frame(raw, counts=COUNTS):
-    if len(raw) != sum(counts) * 2:
+def _executable_sha256(path):
+    # Hash the complete file without retaining an executable-sized buffer.
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while chunk := handle.read(_EXECUTABLE_HASH_CHUNK_BYTES):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _validated_plane_counts(counts):
+    # Snapshot a list so a step cannot change the measured geometry after preflight.
+    if type(counts) is list and len(counts) == 3:
+        counts = tuple(counts)
+    if (type(counts) is not tuple or len(counts) != 3
+            or any(type(count) is not int or count <= 0 for count in counts)
+            or counts[0] != 2 * counts[1] or counts[1] != counts[2]):
+        raise ValueError("invalid 4:2:2 plane counts")
+    return counts
+
+
+def _unpack_planes(view, counts):
+    # The buffer's element count can differ from its byte length.
+    if view.nbytes != sum(counts) * 2:
         raise ValueError("invalid frame length")
-    values = tuple(v[0] for v in struct.iter_unpack("<H", raw))
+    if not view.c_contiguous:
+        raise ValueError("frame buffer must be C-contiguous")
+    values = tuple(v[0] for v in struct.iter_unpack("<H", view))
     if any(v > 1023 for v in values):
         raise ValueError("sample outside 10-bit domain")
     planes, start = [], 0
@@ -40,6 +74,20 @@ def unpack_frame(raw, counts=COUNTS):
         planes.append(values[start:start + count])
         start += count
     return planes
+
+
+def unpack_frame(raw, counts=COUNTS):
+    counts = _validated_plane_counts(counts)
+    with memoryview(raw) as view:
+        return _unpack_planes(view, counts)
+
+
+def _snapshot_frame(raw, counts):
+    # Validate and copy through the same view so the admitted byte extent
+    # is also the extent of the immutable snapshot.
+    with memoryview(raw) as view:
+        _unpack_planes(view, counts)
+        return raw if type(raw) is bytes else view.tobytes()
 
 
 def plane_metrics(reference, observed):
@@ -65,15 +113,22 @@ def compare_frames(reference, observed, counts=COUNTS):
 def run_chain(source, step, generations=50, counts=COUNTS):
     if type(generations) is not int or not 1 <= generations <= 50:
         raise ValueError("generations must be 1..50")
-    unpack_frame(source, counts)
+    counts = _validated_plane_counts(counts)
+    # Preflight the source plus one distinct full frame per generation, even
+    # if some frames might ultimately repeat. Samples occupy two bytes each.
+    if (generations + 1) * 2 * sum(counts) > _MAX_RETAINED_HISTORY_BYTES:
+        raise ValueError("retained frame history exceeds byte budget")
+    source = _snapshot_frame(source, counts)
     previous, first = source, None
-    seen = {sha256(source): 0}
+    # Keep one immutable frame per distinct result (at most 51 frames).
+    # Digests are evidence identifiers, not the equality oracle.
+    seen = {source: 0}
     rows = []
     stable_since = None
     for generation in range(1, generations + 1):
         # Critical: pass the PREVIOUS decoded result, not the original source.
         output, evidence = step(previous, generation)
-        unpack_frame(output, counts)
+        output = _snapshot_frame(output, counts)
         if first is None:
             first = output
         digest = sha256(output)
@@ -85,7 +140,7 @@ def run_chain(source, step, generations=50, counts=COUNTS):
             "output_sha256": digest,
             "equals_previous": same_previous,
             "equals_first": output == first,
-            "earlier_equal_generation": seen.get(digest),
+            "earlier_equal_generation": seen.get(output),
             "versus_original": compare_frames(source, output, counts),
             "versus_first": compare_frames(first, output, counts),
             "versus_previous": compare_frames(previous, output, counts),
@@ -95,11 +150,11 @@ def run_chain(source, step, generations=50, counts=COUNTS):
             "step_evidence": evidence,
         }
         rows.append(row)
-        seen.setdefault(digest, generation)
+        seen.setdefault(output, generation)
         previous = output
     return {
         "source_sha256": sha256(source), "generations": generations,
-        "initial_lossless": rows[0]["output_sha256"] == sha256(source),
+        "initial_lossless": first == source,
         "no_extra_loss_in_measured_generations": all(r["equals_first"] for r in rows[1:]) if generations >= 2 else None,
         "observed_final_stable_since_generation": stable_since,
         "rows": rows,
@@ -136,7 +191,7 @@ class FFmpegControl:
         self.exe = Path(executable).resolve(strict=True)
         if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
             raise ValueError("invalid executable digest")
-        if sha256(self.exe.read_bytes()) != expected_sha256:
+        if _executable_sha256(self.exe) != expected_sha256:
             raise ValueError("executable digest mismatch")
         self.pin, self.directory = expected_sha256, Path(directory)
         self.decoder_repeat_checks = []
@@ -170,26 +225,48 @@ class FFmpegControl:
                       "-c:v", "cfhd", "-quality", "film3", "-pix_fmt", "+yuv422p10le",
                       "-threads", "1", "-color_range", "tv", "-colorspace", "bt709",
                       "-color_primaries", "bt709", "-color_trc", "bt709", "-chroma_sample_location", "left",
-                      "-f", "avi", "-fs", "1048576", str(encoded)])
+                      "-f", "avi", "-fs", str(_MAX_AVI_BYTES), str(encoded)])
+        # The muxer's -fs limit can overshoot. Read at most one extra byte
+        # to distinguish an exact-limit file from an oversized one before decode.
+        with encoded.open("rb") as handle:
+            data = handle.read(_MAX_AVI_BYTES + 1)
+        if len(data) > _MAX_AVI_BYTES:
+            raise RuntimeError("encoded file exceeds experiment bound")
         output = self.decode(encoded, decoded)
         if generation == 1:
-            # Repeated fresh-process decode of the identical immutable container.
+            # Compare actual decoded bytes; digests are report evidence only.
             hashes = [sha256(output)]
             for repeat in range(4):
                 target = self.directory / ("repeat-%d.raw" % repeat)
-                hashes.append(sha256(self.decode(encoded, target)))
-            if len(set(hashes)) != 1:
-                raise RuntimeError("unstable decoder; control is unqualified")
+                repeated = self.decode(encoded, target)
+                if repeated != output:
+                    raise RuntimeError("unstable decoder; control is unqualified")
+                hashes.append(sha256(repeated))
             self.decoder_repeat_checks = hashes
-        data = encoded.read_bytes()
-        if len(data) > 1048576:
-            raise RuntimeError("encoded file exceeds experiment bound")
         return output, {"avi_sha256": sha256(data), "avi_bytes": len(data),
                         "encoder_quality_option": "film3", "quant_prescale_state": "NOT_MEASURED"}
 
     def verify_unchanged(self):
-        if sha256(self.exe.read_bytes()) != self.pin:
+        if _executable_sha256(self.exe) != self.pin:
             raise RuntimeError("executable changed during experiment")
+
+
+def publish_report(output, payload):
+    """Publish serialized JSON atomically without replacing any destination.
+
+    The complete bytes are serialized and staged with fsync inside the
+    destination directory before publication. POSIX publishes through a
+    no-clobber hardlink; Windows uses rename, which also refuses an existing
+    destination. A failure after staging never leaves the final name present,
+    and the intentionally retained private staging directory is documented in
+    the receipt policy rather than silently cleaned by pathname.
+    """
+    output = Path(output)
+    parent = output.parent if output.parent != Path("") else Path(".")
+    if not parent.exists():
+        raise FileNotFoundError("report destination directory is absent")
+    with Directory.open(parent) as directory:
+        directory.publish(output.name, payload)
 
 
 def main():
@@ -219,9 +296,11 @@ def main():
             report["cases"][name] = run_chain(pattern(name), step)
             step.verify_unchanged()
             report["cases"][name]["fresh_process_decoder_repeat_sha256"] = step.decoder_repeat_checks
-    with args.output.open("x", encoding="utf-8") as handle:
-        json.dump(report, handle, indent=2, allow_nan=False)
-        handle.write("\n")
+    # Serialize and validate the complete document before touching the
+    # destination; a nonfinite value or encoding error must never leave a
+    # partial file at the final path.
+    payload = (json.dumps(report, indent=2, allow_nan=False) + "\n").encode("utf-8")
+    publish_report(args.output, payload)
     print("FFmpeg CFHD control completed; not a codec conformance verdict.")
 
 

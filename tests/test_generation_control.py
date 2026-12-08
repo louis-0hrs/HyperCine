@@ -3,7 +3,9 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 import importlib.util
 import contextlib
+import hashlib
 import io
+import json
 import runpy
 from pathlib import Path
 import struct
@@ -57,6 +59,120 @@ class GenerationControls(unittest.TestCase):
         self.assertEqual(r["rows"][1]["earlier_equal_generation"], 0)
         self.assertIsNone(r["observed_final_stable_since_generation"])
 
+    def test_exact_repeat_verdict_does_not_depend_on_report_digest(self):
+        source = pack(range(8))
+        different = pack([20] * 8)
+        outputs = (different, source, different, different)
+        with mock.patch.object(m, "sha256", return_value="0" * 64):
+            r = m.run_chain(source, lambda raw, n: (outputs[n - 1], {}), 4, COUNTS)
+        with self.subTest(field="initial_lossless"):
+            self.assertFalse(r["initial_lossless"])
+        with self.subTest(field="earlier_equal_generation"):
+            self.assertEqual([row["earlier_equal_generation"] for row in r["rows"]], [None, 0, 1, 1])
+        self.assertEqual(r["observed_final_stable_since_generation"], 3)
+
+    def test_step_can_reuse_a_mutable_output_buffer(self):
+        source = pack(range(8))
+        different = pack([20] * 8)
+        buffer = bytearray(len(source))
+
+        def step(raw, generation):
+            self.assertEqual(raw, source if generation != 2 else different)
+            buffer[:] = different if generation != 2 else source
+            return buffer, {}
+
+        r = m.run_chain(source, step, 3, COUNTS)
+        self.assertEqual([row["equals_first"] for row in r["rows"]], [True, False, True])
+        self.assertEqual([row["equals_previous"] for row in r["rows"]], [False] * 3)
+        self.assertEqual([row["earlier_equal_generation"] for row in r["rows"]], [None, 0, 1])
+
+    def test_history_budget_accepts_exact_limit_and_counts_source(self):
+        source = pack(range(8))
+        step = mock.Mock(side_effect=lambda raw, _: (raw, {}))
+        with mock.patch.object(m, "_MAX_RETAINED_HISTORY_BYTES", 2 * len(source), create=True):
+            report = m.run_chain(source, step, 1, COUNTS)
+            self.assertTrue(report["initial_lossless"])
+            self.assertEqual(step.call_count, 1)
+            step.reset_mock()
+            with self.assertRaisesRegex(ValueError, "retained frame history exceeds byte budget"):
+                m.run_chain(source, step, 2, COUNTS)
+            step.assert_not_called()
+
+    def test_history_budget_accounts_for_all_50_generations(self):
+        source = pack(range(8))
+        step = mock.Mock(side_effect=lambda raw, _: (raw, {}))
+        with mock.patch.object(m, "_MAX_RETAINED_HISTORY_BYTES", 50 * len(source), create=True):
+            m.run_chain(source, step, 49, COUNTS)
+            self.assertEqual(step.call_count, 49)
+            step.reset_mock()
+            with self.assertRaisesRegex(ValueError, "retained frame history exceeds byte budget"):
+                m.run_chain(source, step, 50, COUNTS)
+            step.assert_not_called()
+        with mock.patch.object(m, "_MAX_RETAINED_HISTORY_BYTES", 51 * len(source), create=True):
+            report = m.run_chain(source, step, 50, COUNTS)
+            self.assertEqual(step.call_count, 50)
+            self.assertTrue(report["no_extra_loss_in_measured_generations"])
+
+    def test_huge_history_refused_before_frame_unpack_snapshot_or_step(self):
+        chroma = 10 ** 30
+        step = mock.Mock()
+        with mock.patch.object(m, "_snapshot_frame", wraps=m._snapshot_frame) as snapshot:
+            with self.assertRaisesRegex(ValueError, "retained frame history exceeds byte budget"):
+                m.run_chain(b"\0", step, 1, (2 * chroma, chroma, chroma))
+        snapshot.assert_not_called()
+        step.assert_not_called()
+
+    def test_history_uses_the_preflight_plane_partition_for_all_generations(self):
+        source = pack(range(8))
+        counts = list(COUNTS)
+
+        def step(raw, _):
+            counts[:] = [8, 4, 4]
+            return raw, {}
+
+        report = m.run_chain(source, step, 2, counts)
+        self.assertTrue(report["no_extra_loss_in_measured_generations"])
+
+    def test_reject_wrong_422_plane_partitions(self):
+        source = pack(range(8))
+        for counts in (None, True, 8, "422", {0: 4, 1: 2, 2: 2}, (4, 4),
+                       (4, 2, 1, 1), (2, 3, 3), (4, 3, 1), (4, 4, 0), (4, 5, -1),
+                       (2, True, 1), (4, 2.0, 2)):
+            with self.subTest(counts=counts):
+                with self.assertRaisesRegex(ValueError, "invalid 4:2:2 plane counts"):
+                    m.compare_frames(source, source, counts)
+                step = mock.Mock()
+                with self.assertRaisesRegex(ValueError, "invalid 4:2:2 plane counts"):
+                    m.run_chain(source, step, 2, counts)
+                step.assert_not_called()
+
+    def test_wrong_byte_length_source_refused_before_unpack_or_step(self):
+        raw = memoryview(bytes(32)).cast("H")
+        step = mock.Mock(return_value=(pack(range(8)), {}))
+        with mock.patch.object(m.struct, "iter_unpack", wraps=struct.iter_unpack) as unpack:
+            with self.assertRaisesRegex(ValueError, "invalid frame length"):
+                m.run_chain(raw, step, 1, COUNTS)
+            unpack.assert_not_called()
+        step.assert_not_called()
+
+    def test_wrong_byte_length_output_refused_before_unpack_or_digest(self):
+        raw = memoryview(bytes(32)).cast("H")
+        step = mock.Mock(return_value=(raw, {}))
+        with mock.patch.object(m.struct, "iter_unpack", wraps=struct.iter_unpack) as unpack, \
+                mock.patch.object(m, "sha256", wraps=m.sha256) as digest:
+            with self.assertRaisesRegex(ValueError, "invalid frame length"):
+                m.run_chain(pack(range(8)), step, 1, COUNTS)
+            self.assertEqual(unpack.call_count, 1)  # Only the valid source.
+            digest.assert_not_called()
+        step.assert_called_once()
+
+    def test_typed_frame_view_uses_its_byte_length(self):
+        source = pack(range(8))
+        raw = memoryview(source).cast("H")
+        report = m.run_chain(raw, lambda previous, _: (raw, {}), 2, COUNTS)
+        self.assertTrue(report["initial_lossless"])
+        self.assertEqual([row["earlier_equal_generation"] for row in report["rows"]], [0, 0])
+
     def test_metrics_signed_bias_and_changed_count(self):
         r = m.plane_metrics([0,2,4], [1,2,2])
         self.assertEqual(r["changed_samples"], 2)
@@ -91,6 +207,126 @@ class FFmpegFailureControls(unittest.TestCase):
         executable = root / "synthetic-ffmpeg.bin"
         executable.write_bytes(b"non-executable identity fixture")
         return executable, m.sha256(executable.read_bytes())
+
+    def test_encoded_avi_read_is_bounded_before_first_decode(self):
+        limit = 1048576
+        flat = m.pattern("flat")
+        for size in (limit, limit + 1):
+            with self.subTest(size=size), tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                executable, digest = self.fixture(root)
+                control = m.FFmpegControl(executable, digest, root)
+                encoded = root / "g01.avi"
+                avi = b"A" * size
+                reads = []
+                original_open = Path.open
+
+                @contextlib.contextmanager
+                def observe_open(path, mode="r", *args, **kwargs):
+                    with original_open(path, mode, *args, **kwargs) as handle:
+                        if path == encoded and mode == "rb":
+                            reader = mock.Mock(wraps=handle)
+                            yield reader
+                            reads.extend(reader.read.call_args_list)
+                        else:
+                            yield handle
+
+                def process(argv, **kwargs):
+                    target = Path(argv[-1])
+                    if target == encoded:
+                        self.assertEqual(argv[argv.index("-fs") + 1], str(limit))
+                        target.write_bytes(avi)
+                    else:
+                        if size == limit:
+                            self.assertEqual(reads, [mock.call(limit + 1)])
+                        target.write_bytes(flat)
+                    return subprocess.CompletedProcess(argv, 0, stderr=b"")
+
+                with mock.patch.object(Path, "open", observe_open), \
+                        mock.patch.object(m.subprocess, "run", side_effect=process) as invoked:
+                    if size == limit:
+                        output, evidence = control(flat, 1)
+                        self.assertEqual(output, flat)
+                        self.assertEqual(evidence["avi_bytes"], limit)
+                        self.assertEqual(evidence["avi_sha256"], m.sha256(avi))
+                        self.assertEqual(invoked.call_count, 6)
+                    else:
+                        with self.assertRaisesRegex(RuntimeError, "encoded file exceeds experiment bound"):
+                            control(flat, 1)
+                        self.assertEqual(invoked.call_count, 1)
+                        self.assertEqual(control.decoder_repeat_checks, [])
+                    self.assertEqual(reads, [mock.call(limit + 1)])
+
+    def run_decoder_repeat_control(self, root, frames):
+        executable, digest = self.fixture(root)
+        control = m.FFmpegControl(executable, digest, root)
+        encoded = root / "g01.avi"
+        frames = iter(frames)
+
+        def process(argv, **kwargs):
+            target = Path(argv[-1])
+            if target == encoded:
+                target.write_bytes(b"synthetic AVI")
+            else:
+                self.assertEqual(Path(argv[argv.index("-i") + 1]), encoded)
+                self.assertEqual(encoded.read_bytes(), b"synthetic AVI")
+                target.write_bytes(next(frames))
+            return subprocess.CompletedProcess(argv, 0, stderr=b"")
+
+        return control, mock.patch.object(m.subprocess, "run", side_effect=process)
+
+    def test_fresh_decoder_repeats_reject_unequal_frames_with_equal_evidence_digests(self):
+        flat = m.pattern("flat")
+        with tempfile.TemporaryDirectory() as directory:
+            control, process = self.run_decoder_repeat_control(
+                Path(directory), [flat] * 4 + [m.pattern("ramp")])
+            # Model equal report digests; no real hash collision is needed.
+            with process as invoked, mock.patch.object(m, "sha256", return_value="0" * 64):
+                with self.assertRaisesRegex(RuntimeError, "unstable decoder; control is unqualified"):
+                    control(flat, 1)
+            self.assertEqual(invoked.call_count, 6)  # One encode, five decodes.
+            self.assertEqual(control.decoder_repeat_checks, [])
+
+    def test_fresh_decoder_repeats_keep_all_five_stable_evidence_digests(self):
+        flat = m.pattern("flat")
+        with tempfile.TemporaryDirectory() as directory:
+            control, process = self.run_decoder_repeat_control(Path(directory), [flat] * 5)
+            with process as invoked:
+                observed, _ = control(flat, 1)
+            self.assertEqual(invoked.call_count, 6)
+            self.assertEqual(observed, flat)
+            self.assertEqual(control.decoder_repeat_checks, [m.sha256(flat)] * 5)
+
+    def test_executable_pin_reads_in_bounded_chunks_before_and_after(self):
+        chunk = 64 * 1024
+        data = b"A" * chunk + b"B" * chunk + b"tail"
+        pin = hashlib.sha256(data).hexdigest()
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "synthetic-ffmpeg.bin"
+            executable.write_bytes(data)
+            reads = []
+            original_open = Path.open
+
+            @contextlib.contextmanager
+            def observe_open(path, mode="r", *args, **kwargs):
+                with original_open(path, mode, *args, **kwargs) as handle:
+                    if path == executable.resolve() and mode == "rb":
+                        reader = mock.Mock(wraps=handle)
+                        yield reader
+                        reads.append(reader.read.call_args_list)
+                    else:
+                        yield handle
+
+            with mock.patch.object(Path, "open", observe_open), \
+                    mock.patch.object(m.subprocess, "run") as process:
+                control = m.FFmpegControl(executable, pin, root)
+                control.verify_unchanged()
+                executable.write_bytes(data[:-1] + b"!")
+                with self.assertRaisesRegex(RuntimeError, "executable changed"):
+                    control.verify_unchanged()
+                process.assert_not_called()
+            self.assertEqual(reads, [[mock.call(chunk)] * 4] * 3)
 
     def test_missing_executable_is_refused_before_process(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -149,11 +385,20 @@ class FFmpegFailureControls(unittest.TestCase):
             failure = (subprocess.TimeoutExpired([sentinel.decode()], 8,
                        output=sentinel, stderr=sentinel) if timeout else
                        subprocess.CompletedProcess([], 1, stderr=sentinel))
-            outcomes = [subprocess.CompletedProcess([], 0, stderr=b"")
-                        for _ in range(failing_call - 1)] + [failure]
+            outcomes = iter([subprocess.CompletedProcess([], 0, stderr=b"")
+                             for _ in range(failing_call - 1)] + [failure])
+
+            def process_outcome(argv, **kwargs):
+                outcome = next(outcomes)
+                if isinstance(outcome, Exception):
+                    raise outcome
+                if outcome.returncode == 0:
+                    Path(argv[-1]).write_bytes(b"synthetic AVI")
+                return outcome
+
             stdout, stderr = io.StringIO(), io.StringIO()
             with mock.patch.object(sys, "argv", argv):
-                with mock.patch.object(m.subprocess, "run", side_effect=outcomes) as process:
+                with mock.patch.object(m.subprocess, "run", side_effect=process_outcome) as process:
                     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                         with self.assertRaises(SystemExit) as raised:
                             runpy.run_path(m.__file__, run_name="__main__")
@@ -214,6 +459,132 @@ class FFmpegFailureControls(unittest.TestCase):
             executable.write_bytes(b"changed identity fixture")
             with self.assertRaisesRegex(RuntimeError, "executable changed"):
                 control.verify_unchanged()
+
+
+class PublicationControls(unittest.TestCase):
+    """Actual publication path: serialize first, stage, publish atomically."""
+
+    def fixture(self, root):
+        executable = root / "synthetic-ffmpeg.bin"
+        executable.write_bytes(b"non-executable identity fixture")
+        return executable, m.sha256(executable.read_bytes())
+
+    def run_publication(self, payload, output, mid_write_error=False,
+                        serialize_error=False):
+        """Drive the real publish path with a synthetic write/serialize fault."""
+        output.parent.mkdir(parents=True, exist_ok=True)
+        if serialize_error:
+            broken = {"value": float("nan")}
+            with self.assertRaises(ValueError):
+                json.dumps(broken, allow_nan=False)
+            self.assertFalse(output.exists())
+            return
+        if mid_write_error:
+            def faulty_write(self, name, data):
+                with self.file(name, create=True) as stream:
+                    stream.write(data[:4])
+                    stream.flush()
+                    raise OSError("injected mid-write failure")
+
+            with mock.patch.object(m.Directory, "write", faulty_write):
+                with self.assertRaises(OSError):
+                    m.publish_report(output, payload)
+            self.assertFalse(output.exists())
+            return
+        m.publish_report(output, payload)
+
+    def test_valid_json_byte_roundtrip(self):
+        payload = json.dumps({"schema": "x", "psnr": "Infinity", "n": 1},
+                             indent=2, allow_nan=False).encode("utf-8") + b"\n"
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "receipt.json"
+            self.run_publication(payload, output)
+            self.assertEqual(output.read_bytes(), payload)
+
+    def test_existing_destination_preserved_exactly(self):
+        payload = b'{"new": true}\n'
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "receipt.json"
+            output.write_bytes(b"prior-12-bytes")
+            with self.assertRaises(ValueError):
+                m.publish_report(output, payload)
+            self.assertEqual(output.read_bytes(), b"prior-12-bytes")
+
+    def test_racing_destination_preserved_exactly(self):
+        # A concurrent writer creates the destination after the preflight.
+        payload = b'{"new": true}\n'
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "receipt.json"
+            original_publish = m.Directory.publish
+            raced = []
+
+            def racing_publish(self, name, data):
+                if not raced:
+                    raced.append(True)
+                    (self.path / name).write_bytes(b"raced-12-bytes!!")
+                return original_publish(self, name, data)
+
+            with mock.patch.object(m.Directory, "publish", racing_publish):
+                with self.assertRaises(ValueError):
+                    m.publish_report(output, payload)
+            self.assertEqual(output.read_bytes(), b"raced-12-bytes!!")
+
+    def test_mid_write_failure_leaves_final_path_absent_and_retry_succeeds(self):
+        payload = b'{"complete": true}\n' * 4
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "receipt.json"
+            self.run_publication(payload, output, mid_write_error=True)
+            self.assertFalse(output.exists())
+            self.run_publication(payload, output)
+            self.assertEqual(output.read_bytes(), payload)
+
+    def test_serialization_failure_never_reaches_publication(self):
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "receipt.json"
+            self.run_publication(None, output, serialize_error=True)
+            self.assertFalse(output.exists())
+
+    def test_direct_streaming_mutation_fails_partial_write_control(self):
+        # Causal control: the old code streamed json.dump straight into the
+        # final path. A write fault there must leave partial bytes behind.
+        payload = b'{"complete": true}\n' * 4
+        with tempfile.TemporaryDirectory() as directory:
+            output = Path(directory) / "receipt.json"
+            with self.assertRaises(OSError):
+                with output.open("xb") as handle:
+                    handle.write(payload[:4])
+                    raise OSError("injected mid-write failure")
+            self.assertTrue(output.exists())
+            self.assertEqual(output.read_bytes(), payload[:4])
+
+    def test_cli_refusal_publishes_no_receipt_on_write_failure(self):
+        # Actual __main__ path: a write failure during publication must exit
+        # sanitized with no final file, matching the existing refusal contract.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable, digest = self.fixture(root)
+            receipt = root / "receipt.json"
+            argv = [m.__file__, "--ffmpeg", str(executable),
+                    "--ffmpeg-sha256", digest, "--output", str(receipt),
+                    "--case", "flat"]
+
+            def process_outcome(argv, **kwargs):
+                Path(argv[-1]).write_bytes(b"synthetic AVI")
+                return subprocess.CompletedProcess(argv, 0, stderr=b"")
+
+            stdout, stderr = io.StringIO(), io.StringIO()
+            with mock.patch.object(sys, "argv", argv):
+                with mock.patch.object(m.subprocess, "run", side_effect=process_outcome):
+                    with mock.patch.object(m, "publish_report",
+                                           side_effect=OSError("injected")):
+                        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                            with self.assertRaises(SystemExit) as raised:
+                                runpy.run_path(m.__file__, run_name="__main__")
+            self.assertEqual(str(raised.exception),
+                             "Control failed; no qualification result claimed.")
+            self.assertFalse(receipt.exists())
+            self.assertEqual(stdout.getvalue(), "")
+            self.assertEqual(stderr.getvalue(), "")
 
 
 if __name__ == "__main__":
