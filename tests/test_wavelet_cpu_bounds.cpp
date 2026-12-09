@@ -2,6 +2,7 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "hypercine/wavelet.h"
+#include "../src/cpu/wavelet_cpu_bounds.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -70,6 +71,39 @@ HyperCineStatus Inverse2D(Buffers& b, int width=3, int height=3,
     return HyperCine_InverseSpatial2D_CPU(b.input.data(), ll, b.input.data(), lh,
         b.input.data(), hl, b.input.data(), hh, width, height,
         b.output[0].data(), destination_stride);
+}
+void ExactGeometryBounds() {
+    using hypercine::cpu_wavelet_detail::CpuDimensionDoublingOverflows;
+    using hypercine::cpu_wavelet_detail::CpuPlaneExtentFits;
+
+    // Test the production checks directly: the dimensions can describe GiB
+    // of storage, and a public INVALID_ARGUMENT alone cannot identify the guard.
+    constexpr int half = int_max / 2;
+    Require(!CpuDimensionDoublingOverflows(half), "doubling cap must be accepted");
+    Require(CpuDimensionDoublingOverflows(half + 1), "doubling cap + 1 must overflow");
+
+    constexpr auto pointer_bytes = (std::numeric_limits<std::ptrdiff_t>::max)();
+    constexpr auto pointer_elements = static_cast<std::size_t>(pointer_bytes) / sizeof(int16_t);
+    constexpr int extent_cap = pointer_elements < static_cast<std::size_t>(int_max)
+        ? static_cast<int>(pointer_elements) : int_max;
+    // Two rows: both strides cover their active columns. The only possible
+    // rejection of the second geometry is the exclusive extent overflowing.
+    Require(CpuPlaneExtentFits(3, 2, extent_cap - 3), "plane extent cap must be accepted");
+    Require(!CpuPlaneExtentFits(3, 2, extent_cap - 2), "plane extent cap + 1 must overflow");
+
+    // 6x6 forward, with only the LL stride large. Intercept scratch allocation
+    // before data access; reaching it proves the public preflight accepted LL.
+    Buffers b;
+    constexpr int ll_stride = (extent_cap - 3) / 2;
+    {
+        AllocationFailure failure(0);
+        Require(Forward2D(b, 6, 6, 8, ll_stride) == HYPERCINE_STATUS_OUT_OF_MEMORY,
+                "public forward refused the largest representable LL stride before scratch");
+        Require(allocation_attempts == 1 && b.Untouched(), "accepted LL must reach scratch without stores");
+    }
+    Rejected(b, [&] { return Forward2D(b, 6, 6, 8, ll_stride + 1); });
+    std::puts("PASS: exact doubling and plane extent caps accepted; cap + 1 overflows; "
+              "public forward LL boundary checked before scratch/stores");
 }
 void InvalidCalls() {
     Buffers b;
@@ -189,6 +223,7 @@ void operator delete(void* memory,std::size_t) noexcept { ::operator delete(memo
 
 int main() {
     try {
+        ExactGeometryBounds();
         InvalidCalls();
         ValidCalls();
         AllocationFailures();
