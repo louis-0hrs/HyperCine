@@ -12,6 +12,7 @@ from unittest.mock import patch
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import verify_issue321_provenance as v
+import verify_windows_sdk_corpus as corpus
 import inspect_issue321_origin as origin
 import verify_issue321_toolchain as toolchain
 
@@ -453,6 +454,147 @@ class Provenance(unittest.TestCase):
                 else:
                     with self.assertRaises(ValueError):
                         v.replay(*args)
+
+
+def digest(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def write(root, name, data):
+    target = root / name
+    target.parent.mkdir(parents=True, exist_ok=True)
+    target.write_bytes(data)
+    return target
+
+
+def index(root):
+    lines = []
+    for target in sorted(root.rglob('*')):
+        if target.is_file() and target.name != 'TRANSFER_SHA256.tsv':
+            data = target.read_bytes()
+            lines.append('%s\t%d\t%s\n' % (target.relative_to(root).as_posix(),
+                                          len(data), digest(data)))
+    data = ''.join(lines).encode('utf-8')
+    write(root, 'TRANSFER_SHA256.tsv', data)
+    return len(lines), digest(data)
+
+
+class EvidenceSnapshots(unittest.TestCase):
+    """Synthetic retained evidence: index pins, never a real corpus."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.base = Path(self.temp.name).resolve()
+        self.golden = self.base / 'golden'
+        self.historical = self.base / 'retained-sdk'
+        self.library = write(self.base, 'sdk.lib', b'library')
+        captures = {'sdk_packet_capture': 'build/Release',
+                    'sdk_capture_state': 'instrumented/build/Release'}
+        binaries = {target: write(self.historical, build + '/' + target + '.exe', target.encode())
+                    for target, build in captures.items()}
+        for build in captures.values():
+            write(self.historical, build.rsplit('/Release', 1)[0] + '/CMakeLists.txt',
+                  b'# synthetic project\n')
+        write(self.historical, 'sdk_packet_capture.cpp', b'// synthetic source\n')
+        write(self.historical, 'instrumented/sdk_capture_state.cpp', b'// synthetic source\n')
+        for group, target in (('group-a-sequences', 'sdk_packet_capture'),
+                              ('group-b-hysteresis', 'sdk_packet_capture'),
+                              ('group-c-sdk-state', 'sdk_capture_state')):
+            root = self.golden / v.WINDOWS / group
+            write(root, 'manifest.json', json.dumps({
+                'note': 'first', 'sessions': [],
+                'sdk_static_library_sha256': digest(b'library'),
+                'capture_binary_sha256': digest(binaries[target].read_bytes())}).encode())
+            for name in ('sdk_packet_capture.cpp', 'sdk_capture_state.cpp', 'CMakeLists.txt'):
+                write(root, 'provenance/' + name, b'// synthetic provenance\n')
+        linux = self.golden / corpus.LINUX
+        write(linux, 'provenance/sdk_packet_capture.cpp', b'// synthetic provenance\n')
+        write(linux, 'manifest.json', json.dumps({'sessions': []}).encode())
+        self.indexes = {}
+        for group in ('group-a-sequences', 'group-b-hysteresis', 'group-c-sdk-state'):
+            self.indexes[group] = index(self.golden / v.WINDOWS / group)
+        self.indexes['linux-sdk-gaps'] = index(linux)
+        record = patch.object(v, 'build_record', return_value={'evidence_class': 'synthetic'})
+        record.start()
+        self.addCleanup(record.stop)
+
+    def test_manifest_replacement_after_index_verification_is_rejected(self):
+        root = self.golden / v.WINDOWS / 'group-a-sequences'
+        target = root / 'manifest.json'
+        changed = target.read_bytes().replace(b'"first"', b'"other"')
+        self.assertEqual(len(changed), target.stat().st_size)
+        real, fired = v.verify_index, []
+
+        def verify_then_swap(path, count, pin):
+            rows = real(path, count, pin)
+            if Path(path) == root and not fired:
+                fired.append(True)
+                target.write_bytes(changed)
+            return rows
+
+        with patch.object(v, 'INDEXES', self.indexes), \
+                patch.object(v, 'verify_index', side_effect=verify_then_swap), \
+                patch.object(v.json, 'loads', wraps=json.loads) as parser:
+            with self.assertRaises(ValueError):
+                v.run(self.golden, self.historical, self.library)
+        self.assertEqual(fired, [True])
+        parser.assert_not_called()
+
+    def test_oversize_indexed_manifest_is_refused_before_the_parser(self):
+        root = self.golden / v.WINDOWS / 'group-a-sequences'
+        manifest = json.loads((root / 'manifest.json').read_text())
+        # A structurally valid manifest that is only too large: the size budget,
+        # not a missing key, is what must stop it before the JSON parser.
+        manifest['pad'] = 'x' * (getattr(v, 'MAX_METADATA_BYTES', 4 * 1024 * 1024) + 1)
+        write(root, 'manifest.json', json.dumps(manifest).encode())
+        self.indexes['group-a-sequences'] = index(root)
+        with patch.object(v, 'INDEXES', self.indexes), \
+                patch.object(v.json, 'loads', wraps=json.loads) as parser:
+            with self.assertRaises(ValueError):
+                v.run(self.golden, self.historical, self.library)
+        parser.assert_not_called()
+
+    def replay_frame(self, **overrides):
+        write(self.base, 'frame.bgra', b'pixels')
+        write(self.base, 'original.cfhd', b'packet')
+
+        def capture(argv, **unused):
+            out = Path(argv[2])
+            out.mkdir(parents=True)
+            (out / 'frame_0.cfhd').write_bytes(b'packet')
+            (out / 'trace.tsv').write_text('0\t0\t48\t0\t6\tframe_0.cfhd\n')
+            return v.subprocess.CompletedProcess(argv, 0)
+
+        frame = {'input': 'frame.bgra', 'input_sha256': digest(b'pixels'),
+                 'sdk_packet': 'original.cfhd', 'sdk_sha256': digest(b'packet'),
+                 'sdk_overbitrate_after_encode': 0, 'sdk_rate_limiter_after_encode': 0,
+                 'sdk_lastgopbitcount_after_encode': 48}
+        frame.update(overrides)
+        process = patch.object(v.subprocess, 'run', capture)
+        compare = patch.object(v, 'compare_packet', return_value={'normalized_equal': True})
+        for context in (process, compare):
+            context.start()
+            self.addCleanup(context.stop)
+        return frame
+
+    def replay(self, frame):
+        return v.replay(self.base / 'capture.exe', self.base,
+                        [{'profile': 'low', 'frames': [frame]}], self.base / 'out', True)
+
+    def test_replay_rejects_a_packet_that_is_not_the_declared_length(self):
+        frame = self.replay_frame(sdk_byte_length=7)
+        with self.assertRaises(ValueError):
+            self.replay(frame)
+
+    def test_replay_rejects_an_input_that_is_not_the_declared_length(self):
+        frame = self.replay_frame(input_byte_length=7)
+        with self.assertRaises(ValueError):
+            self.replay(frame)
+
+    def test_replay_accepts_the_declared_lengths(self):
+        frame = self.replay_frame(sdk_byte_length=6, input_byte_length=6)
+        self.assertEqual(self.replay(frame)[0]['sdk_state'], [0, 0, 48])
 
 
 if __name__ == '__main__':
