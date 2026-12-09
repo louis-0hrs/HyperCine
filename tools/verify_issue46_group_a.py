@@ -23,7 +23,10 @@ must come from the separate state capture, not from this corpus.
 
 Fail closed: missing file, wrong size, wrong SHA-256, wrong frame count, a probe
 that exits non-zero, or a probe output that does not parse all abort the run.
-There is no skip path and no partial pass.
+There is no skip path and no partial pass. The index and the manifest are each
+read once into one bounded snapshot, so the bytes that were digested are exactly
+the bytes that are parsed and published: a replacement after verification cannot
+be parsed, and a symlink component is refused.
 """
 import argparse
 import hashlib
@@ -32,22 +35,73 @@ import subprocess
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_windows_sdk_corpus as verified  # noqa: E402
+
 PROFILES = {"low": 1, "medium": 2, "high": 3, "filmscan1": 4}
 FRAMES_PER_SEQUENCE = 120
 TRANSFER_SHA256 = "62c6f4c9297d760f1f14bde73ad15f62ca254371fa8b05f55c7ddf68e1d2e0bc"
 EXPECTED_RECORDS = 606  # 4x120 packets + 120 inputs + manifest + 5 provenance files
 
 
-def digest(path):
-    h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
-
-
 def fail(message):
     raise SystemExit("FAIL: " + message)
+
+
+def snapshot(root, name, maximum, label):
+    """Return the one bounded read whose bytes this script then uses.
+
+    Reading and verifying are the same operation: a file replaced after its digest
+    was checked cannot be the file that is parsed here, and a file that grows,
+    shrinks or resolves through a symlink component is refused.
+    """
+    try:
+        return verified._read_snapshot(root, name, maximum)
+    except ValueError:
+        fail(f"{label} missing or unsafe: {name}")
+
+
+def require_artifact(root, rel, size, expected):
+    """Hash exactly the declared byte length through one opened handle."""
+    try:
+        actual = verified._hash_artifact(root, rel, verified.MAX_ARTIFACT_BYTES, exact=size)
+    except ValueError:
+        fail(f"artifact missing, unsafe or not {size} bytes: {rel}")
+    if actual != expected:
+        fail(f"artifact SHA-256 mismatch: {rel}, expected={expected}, actual={actual}")
+
+
+def read_transfer(root):
+    """Parse the index from the snapshot whose digest was checked, not a re-open."""
+    data = snapshot(root, "TRANSFER_SHA256.tsv", verified.MAX_INDEX_BYTES, "transfer index")
+    if hashlib.sha256(data).hexdigest() != TRANSFER_SHA256:
+        fail("transfer index provenance SHA-256 mismatch")
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        fail("transfer index is not ASCII")
+    records = {}
+    for line_no, line in enumerate(text.splitlines(), 1):
+        parts = line.split("\t")
+        if len(parts) != 3:
+            fail(f"invalid transfer record at line {line_no}")
+        rel, size_text, expected = parts
+        if rel in records or rel.startswith(("/", "\\")) or ".." in Path(rel).parts:
+            fail(f"unsafe or duplicate path at line {line_no}: {rel}")
+        records[rel] = (int(size_text), expected)
+    if len(records) != EXPECTED_RECORDS:
+        fail(f"transfer inventory count mismatch: expected={EXPECTED_RECORDS} actual={len(records)}")
+    return records
+
+
+def read_manifest(root):
+    """Parse the manifest from the snapshot whose digest the report publishes."""
+    data = snapshot(root, "manifest.json", verified.MAX_METADATA_BYTES, "manifest")
+    try:
+        manifest = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError):
+        fail("manifest is not valid UTF-8 JSON")
+    return manifest, hashlib.sha256(data).hexdigest()
 
 
 def probe_table_index(level, band):
@@ -213,40 +267,17 @@ def main():
     args = parser.parse_args()
 
     root = args.corpus.resolve()
-    transfer = root / "TRANSFER_SHA256.tsv"
-    manifest_path = root / "manifest.json"
-    for path, label in ((transfer, "transfer index"), (manifest_path, "manifest"),
-                        (args.probe, "probe")):
-        if not path.is_file():
-            fail(f"{label} not found: {path}")
+    if not args.probe.is_file():
+        fail("probe not found")
 
-    if digest(transfer) != TRANSFER_SHA256:
-        fail("transfer index provenance SHA-256 mismatch")
-    records = {}
-    for line_no, line in enumerate(transfer.read_text(encoding="ascii").splitlines(), 1):
-        parts = line.split("\t")
-        if len(parts) != 3:
-            fail(f"invalid transfer record at line {line_no}")
-        rel, size_text, expected = parts
-        if rel in records or rel.startswith(("/", "\\")) or ".." in Path(rel).parts:
-            fail(f"unsafe or duplicate path at line {line_no}: {rel}")
-        records[rel] = (int(size_text), expected)
-    if len(records) != EXPECTED_RECORDS:
-        fail(f"transfer inventory count mismatch: expected={EXPECTED_RECORDS} actual={len(records)}")
+    records = read_transfer(root)
 
     for index, (rel, (size, expected)) in enumerate(records.items(), 1):
-        path = root / Path(rel)
-        if not path.is_file():
-            fail(f"artifact missing: {rel}")
-        if path.stat().st_size != size:
-            fail(f"artifact size mismatch: {rel}, expected={size}, actual={path.stat().st_size}")
-        actual = digest(path)
-        if actual != expected:
-            fail(f"artifact SHA-256 mismatch: {rel}, expected={expected}, actual={actual}")
+        require_artifact(root, rel, size, expected)
         if index % 120 == 0:
             print(f"verified corpus hashes {index}/{len(records)}", flush=True)
 
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest, manifest_sha256 = read_manifest(root)
     session_list = manifest["sessions"]
     sessions = {session["profile"]: session for session in session_list}
     if len(session_list) != len(PROFILES) or set(sessions) != set(PROFILES):
@@ -257,7 +288,7 @@ def main():
     if type(width) is not int or type(height) is not int or (width, height) != (1920, 1080):
         fail("unexpected Group A geometry")
 
-    report = {"schema": 1, "corpus_files": len(records), "manifest_sha256": digest(manifest_path),
+    report = {"schema": 1, "corpus_files": len(records), "manifest_sha256": manifest_sha256,
               "geometry": f"{width}x{height}", "profiles": {}, "totals": {}}
     total_frames = 0
     total_bad = 0

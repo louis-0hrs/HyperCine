@@ -6,6 +6,7 @@ import importlib.util
 from pathlib import Path
 import unittest
 from unittest import mock
+import hashlib
 import json
 import sys
 import tempfile
@@ -153,6 +154,84 @@ class FailClosedGroupA(unittest.TestCase):
         frames = sequence()
         frames[1]["sdk_byte_length"] = 0
         self.assert_rejected(lambda: verifier.validate_frames(frames, "low"))
+
+
+class SnapshotBoundCorpus(unittest.TestCase):
+    """The bytes that were digested must be the bytes that are parsed."""
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name).resolve()
+
+    def write(self, name, data):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def test_manifest_is_parsed_from_the_digested_snapshot(self):
+        original = b'{"sessions": []}'
+        target = self.write("manifest.json", original)
+        real_read = verifier.verified._read_snapshot
+
+        def replaced_after_read(*args):
+            data = real_read(*args)
+            target.write_bytes(b'{"sessions": [{"profile": "changed"}]}')
+            return data
+
+        with mock.patch.object(verifier.verified, "_read_snapshot",
+                               side_effect=replaced_after_read):
+            manifest, digest = verifier.read_manifest(self.root)
+        self.assertEqual(manifest, {"sessions": []})
+        self.assertEqual(digest, hashlib.sha256(original).hexdigest())
+        self.assertNotEqual(manifest, json.loads(target.read_bytes()))
+
+    def test_transfer_index_is_parsed_from_the_digested_snapshot(self):
+        original = "low/frame_0000.cfhd\t16\t" + "a" * 64 + "\n"
+        data = original.encode("ascii")
+        target = self.write("TRANSFER_SHA256.tsv", data)
+        real_read = verifier.verified._read_snapshot
+
+        def replaced_after_read(*args):
+            snapshot = real_read(*args)
+            target.write_bytes(b"evil/frame_0000.cfhd\t0\t" + b"b" * 64 + b"\n")
+            return snapshot
+
+        with mock.patch.object(verifier, "TRANSFER_SHA256",
+                               hashlib.sha256(data).hexdigest()), \
+                mock.patch.object(verifier, "EXPECTED_RECORDS", 1), \
+                mock.patch.object(verifier.verified, "_read_snapshot",
+                                  side_effect=replaced_after_read):
+            records = verifier.read_transfer(self.root)
+        self.assertEqual(records, {"low/frame_0000.cfhd": (16, "a" * 64)})
+
+    def test_artifact_length_is_the_length_that_was_hashed(self):
+        data = b"x" * 32
+        self.write("low/frame_0000.cfhd", data)
+        verifier.require_artifact(self.root, "low/frame_0000.cfhd", len(data),
+                                  hashlib.sha256(data).hexdigest())
+        for size, digest in ((len(data) - 1, hashlib.sha256(data).hexdigest()),
+                             (len(data) + 1, hashlib.sha256(data).hexdigest()),
+                             (len(data), "a" * 64)):
+            with self.subTest(size=size):
+                with self.assertRaises(SystemExit) as caught:
+                    verifier.require_artifact(self.root, "low/frame_0000.cfhd", size, digest)
+                self.assertIn("FAIL:", str(caught.exception))
+
+    def test_missing_artifact_and_manifest_refused_without_a_local_path(self):
+        with self.assertRaises(SystemExit) as caught:
+            verifier.require_artifact(self.root, "low/missing.cfhd", 1, "a" * 64)
+        self.assertIn("FAIL:", str(caught.exception))
+        self.assertNotIn(str(self.root), str(caught.exception))
+        self.write("TRANSFER_SHA256.tsv", b"low/frame_0000.cfhd\t0\t" + b"a" * 64 + b"\n")
+        with self.assertRaises(SystemExit) as caught:
+            verifier.read_transfer(self.root)
+        self.assertIn("FAIL:", str(caught.exception))
+        self.assertNotIn(str(self.root), str(caught.exception))
+        with self.assertRaises(SystemExit) as caught:
+            verifier.read_manifest(self.root)
+        self.assertNotIn(str(self.root), str(caught.exception))
 
 
 if __name__ == "__main__":
