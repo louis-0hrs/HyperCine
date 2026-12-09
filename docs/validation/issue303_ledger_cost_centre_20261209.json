@@ -1,0 +1,62 @@
+{
+  "issue": 303,
+  "base_head": "fdd118dffa08985eb0ce8c70dba370bc65eff780",
+  "change": {
+    "file": "tests/test_vc5_synthetic_ledger.py",
+    "blob_sha1": "eb2d7406af824b7614a13efdd1fc4d6e0ea286fb",
+    "sha256": "f94ba781b6303638fd38647c83ad2cb168dafbf3d43f735d49d742f67c89a1fa",
+    "bytes": 24899,
+    "what": "test_negative_framing_tag_truncation_and_ambiguity emits the CLI ledger and packet once per run instead of once per case",
+    "unchanged": [
+      "registered TIMEOUT 120 for both ledger tests",
+      "CTest names, count and listing",
+      "all assertions and the three per-case inspector subprocesses",
+      "the RED/GREEN causal controls and the strict deadline controls",
+      "packet generator, ledger schema, inspector, docs, CI and upstream/"
+    ]
+  },
+  "defect": {
+    "test": "test_vc5_synthetic_ledger",
+    "symptom": "reaches the registered TIMEOUT 120 on a slow guest and is reported as a failure with no ledger defect behind it",
+    "cause": "the negative-case loop re-emits a full ledger plus packet for each of its three cases, although all three inspect bytes from the same unchanged tree",
+    "observed_on": "untouched origin/main fdd118dffa08985eb0ce8c70dba370bc65eff780, no other change in the tree"
+  },
+  "host": {
+    "os": "Windows 11 Pro x86_64 QEMU guest, 16 logical CPUs",
+    "python": "3.12.10",
+    "toolchain": "MSVC 19.44 / Visual Studio 17 2022",
+    "cmake": "3.31.12",
+    "ffmpeg": "9.0.2",
+    "note": "slow guest storage makes interpreter and git startup dominate this suite; the same registrations pass on hosted runners"
+  },
+  "measured": {
+    "negative_case_test_alone_seconds": {"before": 9.05, "after": 3.72},
+    "causal_guard_test_alone_seconds": {"before": 55.60, "after": 22.23},
+    "full_ledger_suite_seconds": {
+      "before": {"normal": 133.32, "optimized": 125.77},
+      "after": {"normal": 85.53, "optimized": 84.57}
+    },
+    "earlier_same_test_seconds": {"normal": 117.0, "optimized": 121.0},
+    "avoided_cli_emissions_per_run": 6,
+    "avoided_cli_emissions_in_causal_guard": 42
+  },
+  "full_gate": {
+    "configure": "cmake -DHYPERCINE_BUILD_STANDALONE=ON -DHYPERCINE_BUILD_UPSTREAM=OFF -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_METAL=OFF -DHYPERCINE_BUILD_TESTS=ON -DHYPERCINE_BUILD_BENCHMARKS=OFF -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=ON",
+    "ctest": "ctest --test-dir <build> -C Release --output-on-failure",
+    "ctest_parallel_jobs": 1,
+    "registered_tests": 173,
+    "passed_tests": 173,
+    "failed_tests": 0,
+    "skipped_tests": 0,
+    "external_decode_required": true,
+    "wall_seconds": 1786.03,
+    "ledger_tests_seconds": {"test_vc5_synthetic_ledger": 83.88, "test_vc5_synthetic_ledger_optimized": 83.28},
+    "exit_code": 0
+  },
+  "not_claimed": [
+    "no conformance, pixel, GoPro or performance result",
+    "no hosted CI receipt for this head",
+    "no change to the registered budget, so a slower host can still reach it",
+    "no qualification of the retained original-SDK compiler or corpus"
+  ]
+}
