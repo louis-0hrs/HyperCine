@@ -24,7 +24,7 @@ import tempfile
 # Publication staging lives beside the report so the hardlink publish stays
 # inside one filesystem; resolve this file's directory regardless of CWD.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from compat_process import ToolFailure, run_bounded  # noqa: E402
+import compat_process  # noqa: E402
 from p6_output_paths import Directory  # noqa: E402
 
 WIDTH, HEIGHT = 128, 64
@@ -40,12 +40,9 @@ CHECKPOINTS = (1, 2, 5, 10, 25, 50)
 # Raw payload of the source and retained generation frames only; not a bound
 # on process RSS, transient metrics, subprocess memory or scratch disk usage.
 _MAX_RETAINED_HISTORY_BYTES = 64 * 1024 * 1024
-# Conservative accounting headroom for a bounded *read* sentinel: it is the
-# largest amount a single bounded child output may add beyond its own limit.
-# It is planned for here, never written by this process, and it is not a byte a
-# child can legitimately add to a rejected output (the individual size checks
-# refuse even one byte over the accepted limit and -fs is not a hard write
-# limit).
+# Conservative accounting headroom for a bounded *read* sentinel, not an extra
+# byte a child can legitimately add. The individual size checks refuse even
+# one byte over the accepted limit, and -fs is not a hard write limit.
 _BOUNDED_READ_SENTINEL_BYTES = 1
 
 
@@ -232,10 +229,10 @@ def _run_control_command(argv, timeout=8):
     retained, so a diagnostic flood cannot grow this process.
     """
     try:
-        run_bounded(argv, timeout=timeout,
-                    stdout_limit=_COMMAND_STDERR_BOUND_BYTES,
-                    discard_stdout=True, reject_any_stderr=True)
-    except ToolFailure:
+        compat_process.run_bounded(argv, timeout=timeout,
+                                   stdout_limit=_COMMAND_STDERR_BOUND_BYTES,
+                                   discard_stdout=True, reject_any_stderr=True)
+    except compat_process.ToolFailure:
         raise RuntimeError("FFmpeg control failed; raw diagnostics withheld") from None
 
 

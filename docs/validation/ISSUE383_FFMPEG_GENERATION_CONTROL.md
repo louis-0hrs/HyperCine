@@ -108,8 +108,8 @@ successful chain their combined logical lengths are at most
 `104 × 32,768 + 50 × 1,048,576 = 55,836,672 bytes (53.25 MiB)`.
 
 That accounting is enforced as an admission plan rather than only described.
-A bounded child output may add at most one sentinel byte beyond its own limit,
-so the plan is
+For each bounded output read, the plan conservatively reserves one extra byte
+to detect an oversized output. The plan is
 `50 × (2 × 32,768 + 2 + 1,048,576) + 4 × (32,768 + 1) = 55,836,776 bytes`,
 i.e. the logical figure plus 104 bytes of conservative headroom. That 104 is
 planned accounting headroom for the bounded *read* sentinel; it is **not** a
