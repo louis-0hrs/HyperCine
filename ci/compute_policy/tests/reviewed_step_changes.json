@@ -1,6 +1,6 @@
 {
   "license": "MIT OR Apache-2.0",
-  "reason": "Exact whole-step inverses from reviewed merged #391, #394 and #407, in source chronology; no baseline hashes replaced.",
+  "reason": "Exact whole-step inverses from reviewed merged #391, #394 and #407, and the reviewed #465 Linux leak-detection split, in source chronology; no baseline hashes replaced.",
   "changes": [
     {
       "pr": 391,
@@ -247,6 +247,37 @@
         }
       },
       "index_after": 3
+    },
+    {
+      "pr": 465,
+      "source": "990b835836c2652f8c479d37b3167e3ad47b2168",
+      "workflow": "ci-standalone.yml",
+      "job": "standalone",
+      "before": {
+        "name": "Full CTest, architecture and external decode gate",
+        "if": "runner.os != 'macOS'",
+        "env": {
+          "EXPECTED_SYSTEM": "${{ matrix.system }}",
+          "EXPECTED_MACHINE": "${{ matrix.machine }}",
+          "HYPERCINE_STANDALONE_CTEST_JOBS": "2",
+          "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
+          "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+        },
+        "run": "python ci/test_standalone_gate.py\npython ci/ci_performance.py measure --output build/ci-test-timing.json --label standalone-tests \\\n  --junit build/standalone-results.xml -- \\\n  python ci/run_standalone.py --system \"$EXPECTED_SYSTEM\" --machine \"$EXPECTED_MACHINE\"\n"
+      },
+      "after": {
+        "name": "Full CTest, architecture and external decode gate",
+        "if": "runner.os != 'macOS'",
+        "env": {
+          "EXPECTED_SYSTEM": "${{ matrix.system }}",
+          "EXPECTED_MACHINE": "${{ matrix.machine }}",
+          "HYPERCINE_STANDALONE_CTEST_JOBS": "2",
+          "ASAN_OPTIONS": "${{ matrix.sanitize == 'ON' && 'detect_leaks=1:halt_on_error=1' || 'detect_leaks=0:halt_on_error=1' }}",
+          "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+        },
+        "run": "python ci/test_standalone_gate.py\npython ci/ci_performance.py measure --output build/ci-test-timing.json --label standalone-tests \\\n  --junit build/standalone-results.xml -- \\\n  python ci/run_standalone.py --system \"$EXPECTED_SYSTEM\" --machine \"$EXPECTED_MACHINE\"\n"
+      },
+      "index_after": 10
     }
   ]
 }
