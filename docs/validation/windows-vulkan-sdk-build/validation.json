@@ -1,0 +1,156 @@
+{
+  "copyright": "Copyright (c) 2026 HyperCine Contributors.",
+  "license": "MIT OR Apache-2.0",
+  "recorded_at_utc": "2026-12-09T00:00:00+00:00",
+  "issue": 420,
+  "pull_request": null,
+  "branch": "feat/issue420-windows-vulkan-sdk-admission-20261209",
+  "head_sha": null,
+  "base_ref": "origin/main",
+  "base_sha": "fdd118dffa08985eb0ce8c70dba370bc65eff780",
+  "production_gate": "NOT_APPLICABLE_EXPERIMENTAL_P1",
+  "review_scope": "first bounded slice of Deliverable 1: SDK-present Windows configure/build and fail-closed device refusal",
+  "environment": {
+    "os": "Windows 11 Pro 10.0.26100, QEMU guest",
+    "logical_cpus": 16,
+    "compiler": "MSVC 19.44.35207 (Visual Studio 2022 Build Tools, x64)",
+    "cmake": "3.31.12",
+    "vulkan_sdk": "1.4.363.0 (glslc, glslangValidator, headers, vulkan-1.lib)",
+    "vulkan_loader": "vulkan-1.dll 1.4.363.0 (system32, vendor default install)",
+    "vulkan_icd_registered": false,
+    "vulkaninfo_summary": "Failed to detect any valid GPUs in the current config",
+    "icd_override_env": "VK_ICD_FILENAMES and VK_DRIVER_FILES unset",
+    "python": "3.12.10"
+  },
+  "shader_fingerprints": {
+    "color_cg709": {
+      "words": 1968,
+      "fnv1a64": "b382a2254df10ccb"
+    },
+    "wavelet_h26": {
+      "words": 2024,
+      "fnv1a64": "2c3e3eae4d8e5abc"
+    },
+    "wavelet_v26": {
+      "words": 2022,
+      "fnv1a64": "40fc48953eed6386"
+    },
+    "note": "Byte-identical to the Linux/A2 record in docs/validation/linux-vulkan-p1/: the SPIR-V embedder is reproducible across build hosts, not only across runs on one."
+  },
+  "vulkan_on_build": {
+    "configuration": "HYPERCINE_BUILD_STANDALONE=ON HYPERCINE_BUILD_UPSTREAM=OFF HYPERCINE_ENABLE_CUDA=OFF HYPERCINE_ENABLE_VULKAN=ON HYPERCINE_BUILD_TESTS=ON",
+    "generator": "Visual Studio 17 2022 x64",
+    "configure": "PASS",
+    "build_target_test_vulkan_filmscan3": "PASS",
+    "shader_embedding": "PASS (3 shaders)",
+    "runtime_link_dependency": "none (VK_NO_PROTOTYPES; loader resolved at runtime)"
+  },
+  "device_refusal_native": {
+    "loader_present": true,
+    "usable_devices": 0,
+    "optional_run": {
+      "argv": "test_vulkan_filmscan3",
+      "exit": 77,
+      "first_line": "Vulkan device unavailable: no Vulkan physical devices",
+      "verdict_line": "SKIP (no Vulkan device; not required)",
+      "cpu_fallback": false,
+      "parity_result": null
+    },
+    "required_run": {
+      "argv": "test_vulkan_filmscan3 --gpu-required",
+      "exit": 1,
+      "first_line": "Vulkan device unavailable: no Vulkan physical devices",
+      "verdict_line": "GPU REQUIRED run: FAIL (no Vulkan device)",
+      "cpu_fallback": false,
+      "parity_result": null
+    },
+    "note": "Native execution of the real loader, discovery code and binary; the device-less refusal is fail-closed in both modes."
+  },
+  "device_refusal_control": {
+    "test_source": "tests/test_vulkan_device_refusal.py",
+    "registered_names": [
+      "vulkan_filmscan3_device_refusal_control",
+      "vulkan_filmscan3_device_refusal_control_optimized"
+    ],
+    "labels": [
+      "vulkan",
+      "negative-control"
+    ],
+    "timeout_s": 1800,
+    "child_budget_s": 1500,
+    "runs": "the same binary twice: as registered, and with --gpu-required",
+    "contract": [
+      "non-required: 0 (parity PASS) or 77 (no device), nothing else",
+      "required: 0 (parity PASS) or 1 (documented refusal), never 77",
+      "a refusal must be the documented device-less refusal of both runs",
+      "a parity mismatch stays a failure; a PASS without a device line is rejected"
+    ],
+    "result_on_this_host": "PASS (required run refused fail-closed; Vulkan dispatch NOT_RUN on this host)",
+    "python_modes": [
+      "-B",
+      "-B -O"
+    ]
+  },
+  "causal_controls": {
+    "fixtures": "disposable synthetic children outside the repository",
+    "cases": [
+      {
+        "mutation": "always skips, even with --gpu-required (exit 77)",
+        "control": "FAIL: a GPU-required run must never report a skip",
+        "plain_ctest_registration": "Skipped; 100% tests passed, 0 tests failed out of 1"
+      },
+      {
+        "mutation": "prints RESULT: PASS without naming a device (exit 0)",
+        "control": "FAIL: a passing non-required run must name the Vulkan device",
+        "plain_ctest_registration": "Passed; 100% tests passed, 0 tests failed out of 1"
+      },
+      {
+        "mutation": "refuses with exit 1 but drops the documented refusal line",
+        "control": "FAIL: non-required run returned 1",
+        "plain_ctest_registration": "Failed (already caught by the exit code)"
+      }
+    ]
+  },
+  "full_ctest": {
+    "configuration": "standalone, Vulkan ON, tests ON, all targets built",
+    "status": "2_FAILED_PREEXISTING_HOST_SPEED_FLAKE",
+    "total": 176,
+    "passed": 174,
+    "failed": 2,
+    "skipped": 1,
+    "total_test_time_s": 1853.65,
+    "skipped_names": [
+      "vulkan_filmscan3_cpu_parity"
+    ],
+    "failures": [
+      {
+        "name": "test_vc5_synthetic_ledger",
+        "result": "Timeout at 120.02 s",
+        "cause": "host speed, not this change",
+        "evidence": "Standalone runs on this guest measured 117 s and 121 s against the registered 120 s TIMEOUT; the same test times out or passes at 118.5 s in the pre-existing build/ configuration, which does not contain this change. It is a VC-5 ledger test (#303), untouched here."
+      },
+      {
+        "name": "test_vc5_synthetic_ledger_optimized",
+        "result": "Timeout at 120.08 s",
+        "cause": "host speed, not this change",
+        "evidence": "Same budget and same test; the 2026-12-09 first attempt in this configuration passed it at 107.25 s, so the result sits inside the measurement noise around the limit."
+      }
+    ],
+    "vulkan_results": {
+      "vulkan_filmscan3_cpu_parity": "Skipped (77, no device) as documented",
+      "vulkan_filmscan3_device_refusal_control": "Passed (1.79 s)",
+      "vulkan_filmscan3_device_refusal_control_optimized": "Passed (1.78 s)"
+    }
+  },
+  "explicitly_not_claimed": [
+    "real Vulkan dispatch, packet/plane equality, ordered frames, active bands, quant/scale entries or coefficient hashes",
+    "six profiles Low/Medium/High/FilmScan1/2/3 and 1080p/4K/8K GPU geometry",
+    "resource/rollback evidence and validation-layer execution",
+    "software Vulkan (no ICD installed)",
+    "macOS, Linux or other-vendor native hardware",
+    "hosted-CI result: no workflow enables HYPERCINE_ENABLE_VULKAN",
+    "performance, FPS or throughput",
+    "#419 admission/lifetime slice and #259 shared writer contract"
+  ],
+  "follow_up": "No workflow change here: no hosted job enables HYPERCINE_ENABLE_VULKAN, so a Windows/SDK compile regression stays outside required checks. A hosted Vulkan build spends CI budget and is left to the maintainer under the #349 routing policy."
+}
