@@ -29,8 +29,10 @@ their CLI invocations.
 
 Exit **1** means demonstrated syntax/claim/reference failure; **2** means
 blocked/refused input or missing prerequisite; **3** means unqualified or
-not applicable. This first slice never emits top-level PASS or exits zero.
-Argument-parser usage errors produce fixed INSPECTION_REFUSED JSON and exit 2,
+not applicable. This first slice never emits top-level PASS, and its inspection
+mode never exits zero; only a successful report re-derivation below exits **0**,
+and that prints no verdict. Argument-parser usage errors produce fixed
+INSPECTION_REFUSED JSON and exit 2,
 without echoing argv or private values. --help remains usable; long-option
 abbreviations are disabled. Parser diagnostics are independent of argument size.
 Syntax.status PASS
@@ -108,6 +110,35 @@ implied. FAIL takes precedence over BLOCKED, then UNQUALIFIED and NOT_APPLICABLE
 Fixed reasons and constrained context fields prevent diagnostics echoing raw
 input, paths or decoder messages; hashes do not prove semantic correctness.
 
+## Re-derive a recorded report
+
+An emitted report is a claim, so `--verify-report` re-derives it instead of
+believing it. Supply the same immutable packet and context, and the recorded
+report file:
+
+```sh
+python3 -B tools/vc5_inspect.py --input sample.bin --context context.json \
+    --verify-report report.json
+```
+
+`verify_report(document, data, context)` is the pure form. It requires the
+recorded document to be an object within the same 32 KiB serialized output
+budget, recomputes `evidence(data, context)` and compares the whole document
+exactly. Any difference is refused with `REPORT_REDERIVATION_MISMATCH`; a
+non-object is `REPORT_OBJECT`, and an over-budget document is `REPORT_BUDGET`.
+Because the comparison covers every field, a flipped `verdict`, a rewritten
+`checks`/`coverage`/`claim_classes` row, a mutated `procedure`, a swapped
+`decoder` assertion, an altered `input` hash or size, an added or removed key,
+and an `inspector_sha256` from a different inspector all fail the same way.
+The report is never echoed: the CLI prints only
+`{"error":"REPORT_REJECTED","reason":<code>}` and exits **1**. A successful
+re-derivation prints `{"status":"VERIFIED","reason":"REPORT_REDERIVED"}` and
+exits **0**. An unreadable report file, or a missing `--input`/`--context`,
+stays a prerequisite refusal (INSPECTION_REFUSED, exit 2), and the report path
+never appears in output. This proves reproducibility of the recorded structure
+only; it does not turn any report into conformance, decoder or pixel evidence.
+`evidence()` is unchanged, so an emitted report still re-derives byte-for-byte.
+
 ## Reproduce the synthetic packet and ledger
 
 The [synthetic generator](../../tools/vc5_synthetic_packet.py) from
@@ -151,13 +182,18 @@ python3 -B tests/test_vc5_inspect.py -v
 python3 -B tests/test_vc5_inspect_mutations.py -v
 ```
 
-25 contract tests cover structure positives, malformed framing/header/chunks,
+29 contract tests cover structure positives, malformed framing/header/chunks,
 PatternWidth context, both prescale interpretations, dialect claims, parts,
-reference false-PASS controls, strict types, budgets, privacy and finite CLI.
-Review regressions include unsupported-body UNQUALIFIED, resource BLOCKED,
-known-dialect retention, real CLI unknown/malformed/private/oversized arguments,
-sanitized in-process parser behavior and working help. The 36 backward mutations
-include blanket-FAIL promotion and restoring default argparse argument echo.
+reference false-PASS controls, strict types, budgets, privacy and finite CLI,
+plus report re-derivation: the positive re-derivation, eleven doctored claims,
+three non-object documents, an over-budget document, the CLI mismatch, a
+duplicate report key, an oversized report, a missing report and missing
+prerequisites. Review regressions include unsupported-body UNQUALIFIED,
+resource BLOCKED, known-dialect retention, real CLI
+unknown/malformed/private/oversized arguments, sanitized in-process parser
+behavior and working help. The 39 backward mutations include blanket-FAIL
+promotion, restoring default argparse argument echo and removing the report
+re-derivation, object and budget checks.
 The mutation suite compiles individual mutants **in memory**, never changing
 owner source; each mapped regression test must fail for its mutant. Baseline
 runs must succeed separately; a mutation harness success means mutations caught.
