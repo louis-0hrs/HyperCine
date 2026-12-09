@@ -2,11 +2,18 @@
   "schema_version": 1,
   "issue": 363,
   "license": "MIT OR Apache-2.0",
-  "status": "NATIVE_WINDOWS_CONTROL_PASS",
+  "status": "NATIVE_WINDOWS_STANDALONE_PASS",
   "scope": "Native Windows acceptance of the merged #368 verifier, CMake registration and CUDA path filters; no source, workflow or codec change",
   "source_binding": {
-    "base_commit": "b5c8f528dc3102dd486602e108dbfc0ea2a97070",
-    "scope": "Unchanged current main tree; documentation added afterward",
+    "main_at_test": "e76f8883e7cd83f9c632803fdb653fbda201c2ef",
+    "tested_merge_commit": "1836a4267ddffd9ca4ae2244ab262fcbd84bf285",
+    "tested_tree": "357a77c86834f7156494e6c88ce009cd99050794",
+    "documentation_commit": "8f11139b67852d6169ec40240b14a41d76a2e08d",
+    "merge_parents": [
+      "8f11139b67852d6169ec40240b14a41d76a2e08d",
+      "e76f8883e7cd83f9c632803fdb653fbda201c2ef"
+    ],
+    "scope": "Documentation receipt plus a forward merge of current main; no bound implementation file changed",
     "post_run_fingerprints_verified": true,
     "source_sha256": {
       "ci/check_upstream_immutable.py": "eac0937cec683cca132e4e4a08af2d88dfec952ab8ae13403a15400dc43d1f1b",
@@ -53,47 +60,37 @@
   "validation": {
     "standalone": {
       "registered": 173,
-      "passed": 171,
-      "failed": 2,
+      "passed": 173,
+      "failed": 0,
       "errors": 0,
       "skipped": 0,
-      "seconds": 1904.51,
-      "gate_green": false,
-      "failures": [
-        {
-          "test": "test_vc5_synthetic_ledger",
-          "number": 16,
-          "result": "TIMEOUT",
-          "at_seconds": 120.06,
-          "registered_budget": "TIMEOUT 120",
-          "cause": "The registered budget is below this host's measured ledger module runtime; documented separately in the #456 lane and reproduced on the unmodified main tree.",
-          "assertion_failure": false,
-          "error": false
-        },
-        {
-          "test": "test_vc5_synthetic_ledger_optimized",
-          "number": 17,
-          "result": "TIMEOUT",
-          "at_seconds": 120.06,
-          "registered_budget": "TIMEOUT 120",
-          "cause": "Unchanged budget on the same host speed; no assertion failure and no ERROR.",
-          "assertion_failure": false,
-          "error": false
-        }
-      ]
+      "seconds": 1822.94,
+      "gate_green": true,
+      "serial": true
     },
-    "ledger_suite_direct": {
-      "result": "PASS",
-      "tests": 10,
-      "skipped": 0,
-      "seconds": 123.74,
-      "note": "Executed directly, outside the registered CTest budget; a direct receipt, not the registered gate."
+    "ledger_entries": {
+      "test_vc5_synthetic_ledger": {
+        "number": 16,
+        "result": "PASS",
+        "seconds": 81.96
+      },
+      "test_vc5_synthetic_ledger_optimized": {
+        "number": 17,
+        "result": "PASS",
+        "seconds": 84.5
+      }
     },
     "ctest_guard_entries": {
-      "upstream_immutable": "PASS",
-      "upstream_immutable_guardrails": "PASS",
-      "test_numbers": [27, 28],
-      "seconds": [6.96, 78.26]
+      "upstream_immutable": {
+        "number": 27,
+        "result": "PASS",
+        "seconds": 6.54
+      },
+      "upstream_immutable_guardrails": {
+        "number": 28,
+        "result": "PASS",
+        "seconds": 77.97
+      }
     },
     "frozen_reference_verifier": {
       "result": "PASS",
@@ -175,12 +172,19 @@
     "description": "A committed upstream change keeps the checkout clean, so a plain worktree/HEAD comparison accepts it. The merged verifier rejects it natively on Windows.",
     "native_rejected": true
   },
+  "prior_attempts": {
+    "not_receipts": true,
+    "attempts": [
+      "Pre-merge tree b5c8f528: full gate 171/173 with test_vc5_synthetic_ledger (#16) and _optimized (#17) at TIMEOUT 120.06 s, no assertion failure and no ERROR.",
+      "Pre-merge tree b5c8f528: the ledger suite executed directly was 10/10 OK in 123.74 s, i.e. above the registered budget on that host.",
+      "Forward merge 1836a426 of main e76f888 (the integrated #451 ledger cost-centre change) brought both entries to 81.96 s and 84.50 s, and the same serial gate then passed 173/173."
+    ]
+  },
   "not_claimed": [
-    "The full CTest gate is NOT green: 171/173 with two ledger timeouts at the registered TIMEOUT 120 on this host",
     "No conformance, pixel, GoPro, SMPTE VC-5, codec or performance result",
     "No macOS or native GPU execution; CUDA stays compile-only and was not run",
-    "Hosted Actions checks for this documentation head are NOT_RUN, not green",
     "No PowerShell-specific defect found or fixed",
+    "Hosted Actions checks for this documentation head are NOT_RUN, not green",
     "No merge, Ready transition or release"
   ]
 }

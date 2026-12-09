@@ -4,11 +4,11 @@
 
 ## Result
 
-**Native Windows control acceptance of the merged implementation: PASS.** The
-frozen upstream verifier, its guardrail suite, the routing evaluator and the
-routing/capability tests all run natively, not through model stand-ins. The full
-strict SDK-free CTest lane on the same tree is **171/173: the two ledger entries
-time out at their registered `TIMEOUT 120`, and no other test fails.**
+**Native Windows acceptance of the merged implementation: PASS.** The frozen
+upstream verifier, its guardrail suite, the routing evaluator and the
+routing/capability tests all run natively, not through model stand-ins, and the
+full strict SDK-free standalone lane is **173/173 PASS, 0 failed, 0 errors, 0
+skipped, 1822.94 s** in serial Release.
 
 | Control | Native Windows result |
 | --- | --- |
@@ -18,8 +18,9 @@ time out at their registered `TIMEOUT 120`, and no other test fails.**
 | `ci/workflow_event_matrix.py` | **PASS** — 7 workflows, 8 events, 66 job instances, 15 rules, 1.2 s |
 | `ci.test_workflow_event_matrix` + `ci.test_runner_capability` (normal) | **63/63 pass**, 2.2 s |
 | same pair in `-O` | **63/63 pass** |
-| CTest `upstream_immutable` (#27) | **PASS**, 6.96 s |
-| CTest `upstream_immutable_guardrails` (#28) | **PASS**, 78.26 s |
+| CTest `upstream_immutable` (#27) | **PASS**, 6.54 s |
+| CTest `upstream_immutable_guardrails` (#28) | **PASS**, 77.97 s |
+| CTest `test_vc5_synthetic_ledger` (#16), `..._optimized` (#17) | **PASS**, 81.96 s / 84.50 s |
 
 The two skips are properties of the platform, not of the verifier:
 `test_assume_unchanged_cannot_hide_executable_mode_drift` needs native POSIX
@@ -28,36 +29,40 @@ filesystem that can store two case variants of one name. Both are reported as
 `SKIP`, never as `PASS`; the executable-mode branch is additionally inert under
 `core.filemode=false`, which is the native Windows default.
 
-## The full gate is not green, and this receipt does not call it green
+## The first full run on the old tree was not green
 
-173 registered, **171 passed, 0 errors, 0 skipped, 1904.51 s**. The two failures
-are `test_vc5_synthetic_ledger` (#16) and `test_vc5_synthetic_ledger_optimized`
-(#17), both **`TIMEOUT` at exactly 120.06 s** — no assertion failure and no
-`ERROR`. The same suite executed directly, outside the registered budget, is
-**10/10 OK in 123.74 s**, which is above that budget on this host. The budget
-is deliberately unchanged here: it is the measured decision owned by the #456
-lane, and a test-only bump does not belong in this acceptance receipt. Both
-entries time out on the unmodified `main` tree too, so they are this host's wall
-clock and not a #363 or documentation effect.
+The first serial run, on `main` `b5c8f528` before this branch forward-merged
+current `main`, was **171/173** (1904.51 s). The two failures were
+`test_vc5_synthetic_ledger` (#16) and `test_vc5_synthetic_ledger_optimized`
+(#17), both `TIMEOUT` at exactly 120.06 s — no assertion failure and no `ERROR`.
+Executed directly on that tree the same suite was **10/10 OK in 123.74 s**, above
+the registered `TIMEOUT 120` on this host.
+
+That was the measured budget problem owned by the #456 lane, not a #363 effect.
+`main` `e76f888` then integrated the #451 ledger cost-centre change; the forward
+merge `1836a426` brought both entries to **81.96 s and 84.50 s**, and the same
+serial gate then passed **173/173**. No budget, test inventory or tolerance was
+changed in this branch to reach that result.
 
 ## Where this came from
 
 The merged receipt [frozen_reference_gates_363.json](frozen_reference_gates_363.json)
 records `"native_windows": "NOT_RUN"`. [#368](https://github.com/louis-0hrs/HyperCine/pull/368)
 listed native Windows/PowerShell acceptance as the remaining open item for this
-issue. This receipt closes only that acceptance gap: it adds no verifier,
-routing or CMake change, because the merged implementation needed none.
+issue. This receipt closes only that acceptance gap: it adds no verifier, routing
+or CMake change, because the merged implementation needed none.
 
 ## Source binding
 
-The tested tree is untouched `main` `b5c8f528dc3102dd486602e108dbfc0ea2a97070`.
-The [machine-readable receipt](frozen_reference_gates_363_windows_20261209.json)
-binds the ten implementation, test, workflow and build files by SHA-256; their
-fingerprints were identical before and after every run. These two documentation
-files were added afterward and bind no source change. The original SDK remains
-unchanged: `HEAD:upstream` is the 222-file tree
-`837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8`, the root tree of original commit
-`11574d0295771edccadd17af14af74a539f924c7`.
+The tested head is the forward merge `1836a4267ddffd9ca4ae2244ab262fcbd84bf285`
+(tree `357a77c86834f7156494e6c88ce009cd99050794`) with parents `8f11139b` (this
+documentation receipt) and `e76f8883` (current `main`). Nothing was rewritten and
+`main` itself was not modified. The [machine-readable receipt](frozen_reference_gates_363_windows_20261209.json)
+binds the ten implementation, test, workflow and build files by SHA-256; those
+fingerprints were identical before and after every run, because the merge changed
+only the ledger test and its own receipt. The original SDK remains unchanged:
+`HEAD:upstream` is the 222-file tree `837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8`,
+the root tree of original commit `11574d0295771edccadd17af14af74a539f924c7`.
 
 ## Native RED/GREEN controls
 
@@ -88,11 +93,10 @@ still fails.
 ## Not claimed
 
 - No conformance, pixel, GoPro, SMPTE VC-5, codec or performance result.
-- No macOS or native GPU execution; CUDA remains compile-only and was not run
-  here. Only the SDK-free standalone configuration was configured, built and
-  tested.
-- The hosted Actions checks for this documentation head are **NOT_RUN**, not
-  green; no dispatch or rerun was requested.
+- No macOS or native GPU execution; CUDA remains compile-only and was not run.
+  Only the SDK-free standalone configuration was configured, built and tested.
 - No PowerShell-specific defect was found or fixed: every control ran through the
   same `git` and `python` entry points the workflows use on Windows runners.
+- The hosted Actions checks for this head are **NOT_RUN**, not green; no dispatch
+  or rerun was requested and none is claimed.
 - No merge, Ready transition or release.
