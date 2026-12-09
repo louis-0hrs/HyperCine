@@ -104,14 +104,40 @@ for the unnamed siblings in `ci-workflow-routing.yml` and `python-compat.yml`).
 A name is a log label only; no `with:`, `run:`, `if:` or `env:` value changed,
 and the gate can only address a step by a unique name.
 
+## Measured evidence
+
+Code head `d256fb8f90e3786669e36a0c94059c2bb2ced3f7`; the commit that adds this
+section changes documentation only. Native Windows x86_64, Python 3.12.10,
+MSVC 19.44, CMake 3.31.12, FFmpeg 9.0.2.
+
+- **Hosted: 15 of 15 jobs pass, one intentional skip.** `windows-installed-hooks`
+  is skipped on a feature push by design; `publication-privacy` still audited every
+  new commit (38 s push, 32 s PR — inside the new 10-min bound). `quality-state`
+  48 s Linux and 101 s Windows, inside the new 20-min bound. `Windows MSVC
+  (CPU-Only Build & Tests)` 450 s with the new read-only permissions, so the
+  artifact upload still works. Standalone 575 s Linux ASan/UBSan, 462 s Windows,
+  274 s Linux Release; CUDA compile-only 490 s; routing 26 s.
+- **Hosted routing job log on that head:** `workflow hardening contract holds`,
+  `Ran 27 tests` twice (normal and `-O`), frozen step gate `Ran 18 tests` twice.
+- **Local full serial CTest** (`ctest --test-dir build-hardening -C Release
+  --output-on-failure --no-tests=error`): **172/173 passed, 0 CTest skips,
+  1808.33 s**. The single failure is `test_vc5_synthetic_ledger`, whose source is
+  byte-identical to `main` here (`git diff e76f888 -- tools/ tests/` is empty): a
+  `git status` call inside `tools/vc5_synthetic_packet.py` hit its 3 s bound under
+  load. Re-running only that test in the same build tree passes (83.18 s). That is
+  the known #303/#456 identity-probe budget on a slow host, not a regression from
+  this work.
+- **Local verifier and controls:** contract holds; `ci.test_workflow_hardening`
+  27/27 normal and 27/27 under `-O`; routing model, runner capability and the
+  frozen step gate plus the new suite together 108/108 (45/45 under `-O`).
+
 ## Limits
 
 - Only the three actions in the manifest are audited. A new remote action is
   refused until it is added deliberately.
 - The verifier models the workflow syntax this repository uses. Unsupported input
   fails closed (H9) rather than being judged safe.
-- Hosted execution of the pinned workflows is pending on this head. The local
-  evidence here is the verifier run and the 27 mutation controls, not a green
-  hosted run.
+- Hosted execution was verified on the code head named above. That run proves the
+  pinned workflows still execute; it is not evidence about any future pin bump.
 - Branch rules, required status checks, runner or service settings and frozen
   `upstream/` are untouched.
