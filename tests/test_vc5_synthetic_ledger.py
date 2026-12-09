@@ -133,9 +133,39 @@ class SyntheticLedgerTests(unittest.TestCase):
                          ledger["build"]["manifest_sha256"])
         self.assertEqual(ledger["source"]["files"], generator.working_manifest()[0])
         self.assertEqual(ledger["source"]["dirty"], bool(subprocess.check_output(
-            ["git", "-C", str(ROOT), "status", "--porcelain"], text=True, timeout=3).strip()))
+            ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=normal"],
+            text=True, timeout=3).strip()))
         self.assertEqual(ledger["build"]["python_executable_sha256"],
                          hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest())
+
+    def test_untracked_files_mark_checkout_dirty_despite_status_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            subprocess.run(["git", "clone", "--shared", "--quiet", "--no-tags",
+                            str(ROOT), str(root)],
+                           check=True, capture_output=True, timeout=60)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(root), *args],
+                                               text=True, timeout=8).strip()
+
+            git("config", "--local", "status.showUntrackedFiles", "no")
+            clean = generator.ledger(root)
+            self.assertFalse(clean["source"]["dirty"])
+            self.assertEqual(clean["source"]["commit"], git("rev-parse", "HEAD"))
+            self.assertEqual(clean["source"]["committed_tree"], git("rev-parse", "HEAD^{tree}"))
+
+            with (root / ".git" / "info" / "exclude").open("a", encoding="utf-8") as ignore:
+                ignore.write("\n/vc5-test-ignored.tmp\n")
+            (root / "vc5-test-ignored.tmp").write_bytes(b"ignored fixture\n")
+            self.assertFalse(generator.ledger(root)["source"]["dirty"])
+
+            (root / "vc5-test-untracked.tmp").write_bytes(b"untracked fixture\n")
+            self.assertEqual(git("status", "--porcelain"), "")
+            dirty = generator.ledger(root)
+            self.assertTrue(dirty["source"]["dirty"], "non-ignored untracked file was hidden")
+            self.assertEqual(dirty["packet"], clean["packet"])
+            self.assertEqual(dirty["source"], dict(clean["source"], dirty=True))
 
     def test_manifest_changes_with_working_source_bytes(self):
         self.assertEqual(len(generator.SOURCE_FILES), len(PINNED_SOURCE_FILES))
