@@ -367,6 +367,119 @@ class SyntheticLedgerTests(unittest.TestCase):
         self.assertNotEqual(prescale["table_b1"], prescale["reference_layout"])
         self.assertEqual(prescale["status"], "UNQUALIFIED")
 
+    def emitted_ledger(self):
+        return run_json([sys.executable, "-B", str(GENERATOR)])
+
+    def test_ledger_receipt_rederives_and_refuses_overclaims(self):
+        """A receipt is a claim: only one re-derived from the tree is accepted."""
+        ledger = generator.ledger()
+        report = generator.verify(ledger)
+        self.assertEqual(report["schema"], "hypercine.vc5-ledger-verification/1")
+        self.assertEqual((report["status"], report["reason"]),
+                         ("VERIFIED", "CLAIMS_REDERIVED"))
+        self.assertEqual({row["claim"] for row in report["claims"]},
+                         {"document", "fields", "schema", "scope", "standard",
+                          "conformance", "limits", "packet", "expectations",
+                          "source_fields", "source_files", "source_manifest",
+                          "source_identity", "build_fields", "build_command",
+                          "build_manifest", "build_identity"})
+
+        def edit(document, path, value):
+            target = document
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+
+        cases = [
+            ("overclaimed conformance", ("conformance",), "PASS", "conformance"),
+            ("forged packet digest", ("packet", "sha256"), "0" * 64, "packet"),
+            ("shortened packet", ("packet", "bytes"), 0, "packet"),
+            ("altered inventory hash",
+             ("source", "files", "tools/vc5_inspect.py"), "0" * 64, "source_files"),
+            ("altered manifest", ("source", "manifest_sha256"), "1" * 64,
+             "source_manifest"),
+            ("mutated expectation", ("expectations", 2, "expected"), 49,
+             "expectations"),
+            ("shortened limits", ("limits",), ["No normative bitstream claim"],
+             "limits"),
+            ("mutated edition", ("standard", "edition"), "ST 2073-1:2022", "standard"),
+            ("mutated schema", ("schema",), "hypercine.vc5-synthetic-ledger/2",
+             "schema"),
+            ("claimed full scope", ("scope",), "full_conformance", "scope"),
+            ("unqualified source identity", ("source", "commit"), "not-a-commit",
+             "source_identity"),
+            ("unqualified build identity",
+             ("build", "python_executable_sha256"), "0" * 63, "build_identity"),
+        ]
+        for label, path, value, reason in cases:
+            with self.subTest(case=label):
+                document = json.loads(json.dumps(ledger))
+                edit(document, path, value)
+                tampered = generator.verify(document)
+                self.assertEqual(tampered["status"], "REFUSED")
+                self.assertEqual(tampered["reason"], reason)
+        additions = {
+            "added decoder claim": lambda d: d.update({"decoder": {"qualified": True}}),
+            "missing limits": lambda d: d.pop("limits"),
+        }
+        for label, mutate in additions.items():
+            with self.subTest(case=label):
+                document = json.loads(json.dumps(ledger))
+                mutate(document)
+                self.assertEqual(generator.verify(document)["reason"], "fields")
+        self.assertEqual(generator.verify([])["reason"], "document")
+        self.assertEqual(generator.verify(ledger)["status"], "VERIFIED",
+                         "the unmutated receipt must still verify")
+        with tempfile.TemporaryDirectory() as temp:
+            unreadable = generator.verify(ledger, root=Path(temp) / "absent")
+        self.assertEqual((unreadable["status"], unreadable["reason"]),
+                         ("REFUSED", "tree"))
+
+    def test_ledger_receipt_cli_verifies_and_refuses_tampered_inputs(self):
+        ledger = self.emitted_ledger()
+        text = json.dumps(ledger)
+        receipts = [("forged", json.dumps(dict(ledger, conformance="PASS")),
+                     "conformance"),
+                    ("duplicate", text[:-1] + ', "conformance": "PASS"}',
+                     "LEDGER_JSON"),
+                    ("oversized", text + " " * generator.MAX_LEDGER_BYTES,
+                     "LEDGER_BUDGET")]
+        with tempfile.TemporaryDirectory() as temp:
+            valid = Path(temp) / "valid.json"
+            valid.write_text(text, encoding="utf-8")
+            accepted = subprocess.run(
+                [sys.executable, "-B", str(GENERATOR), "--verify", str(valid)],
+                capture_output=True, text=True, timeout=15)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            self.assertEqual(json.loads(accepted.stdout)["status"], "VERIFIED")
+            for name, content, reason in receipts:
+                with self.subTest(case=name):
+                    path = Path(temp) / (name + ".json")
+                    path.write_text(content, encoding="utf-8")
+                    result = subprocess.run(
+                        [sys.executable, "-B", str(GENERATOR), "--verify", str(path)],
+                        capture_output=True, text=True, timeout=15)
+                    self.assertEqual(result.returncode, 1, result.stderr)
+                    self.assertEqual(json.loads(result.stdout)["reason"], reason)
+                    self.assertNotIn(str(path), result.stdout + result.stderr,
+                                     "a refusal must not echo the receipt path")
+
+    def test_ledger_receipt_cli_refuses_arguments_without_echo(self):
+        missing = "hypercine-ledger-does-not-exist.json"
+        cases = [([], "VERIFY_ARGUMENTS"),
+                 ([missing, missing], "VERIFY_ARGUMENTS"),
+                 ([missing], "LEDGER_UNREADABLE"),
+                 (["."], "LEDGER_UNREADABLE")]
+        for index, (argv, reason) in enumerate(cases):
+            with self.subTest(case=index, reason=reason):
+                result = subprocess.run(
+                    [sys.executable, "-B", str(GENERATOR), "--verify", *argv],
+                    capture_output=True, text=True, timeout=15)
+                self.assertEqual(result.returncode, 1, result.stderr)
+                self.assertEqual(json.loads(result.stdout)["reason"], reason)
+                self.assertNotIn(missing, result.stdout + result.stderr,
+                                 "a refusal must not echo its argument")
+
     def test_cli_refusal_exit_is_causally_guarded(self):
         """A FAIL path returning 0 with an unchanged report must be caught."""
         before = "return 1 if report['verdict'] == 'FAIL' else 2"
