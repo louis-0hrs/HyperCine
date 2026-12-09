@@ -12,7 +12,7 @@ Machine-readable summary: `docs/validation/windows-vulkan-sdk-build/validation.j
 | Item | Value |
 |------|-------|
 | OS | Windows 11 Pro 10.0.26100, QEMU guest, 16 logical CPUs |
-| Compiler | MSVC 19.44.35207 (Visual Studio 2022 Build Tools, x64) |
+| Compiler | MSVC 19.44.35229 (Visual Studio 2022 Build Tools, x64); toolset directory `14.44.35207` |
 | CMake | 3.31.12 |
 | Vulkan SDK | 1.4.363.0 (`glslc`, `glslangValidator`, headers, `vulkan-1.lib`) |
 | Vulkan loader | `vulkan-1.dll` 1.4.363.0 (system32, vendor default install) |
@@ -20,10 +20,12 @@ Machine-readable summary: `docs/validation/windows-vulkan-sdk-build/validation.j
 | `vulkaninfo --summary` | `Failed to detect any valid GPUs in the current config` |
 | Python | 3.12.10 |
 
-The loader is present and the SDK is installed, so this host exercises the real
-admission path with zero usable devices — the configuration the fail-closed
-refusal exists for. It has no Vulkan device and no software ICD, so no dispatch
-is possible here.
+The loader is present and the SDK is installed, so this host exercises the
+real admission path with zero usable Vulkan physical devices — the
+configuration the fail-closed refusal exists for. A physical GPU (NVIDIA Tesla
+M4) is present, but no Vulkan ICD is registered and no software ICD is
+installed, so there is no Vulkan physical device and no dispatch is possible
+here.
 
 ## 1. SDK-present configure and build
 
@@ -72,15 +74,16 @@ and with `--gpu-required` — and binds the two results:
 
 * not required: 0 (parity PASS) or 77 (no device), nothing else
 * required: 0 (parity PASS) or 1 (documented refusal), **never 77**
-* a refusal must be the documented device-less refusal of both runs, so a
-  device-less host cannot be mistaken for a device that passed
+* a refusal must be the documented no-Vulkan-device refusal of both runs, so
+  a host without a Vulkan physical device cannot be mistaken for a device
+  that passed
 * a parity mismatch stays a failure, and a fake PASS without a device line is
   rejected
 
 Registered as `vulkan_filmscan3_device_refusal_control` and
 `..._optimized` (labels `vulkan;negative-control`). It is device-independent:
-on a device host both runs reach the parity harness, on a device-less host the
-required run must refuse.
+on a host with a Vulkan physical device both runs reach the parity harness,
+on a host without one the required run must refuse.
 
 ### Causal controls (deterministic, disposable synthetic children)
 

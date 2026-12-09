@@ -13,11 +13,13 @@
   "environment": {
     "os": "Windows 11 Pro 10.0.26100, QEMU guest",
     "logical_cpus": 16,
-    "compiler": "MSVC 19.44.35207 (Visual Studio 2022 Build Tools, x64)",
+    "compiler": "MSVC 19.44.35229 (Visual Studio 2022 Build Tools, x64)",
+    "msvc_toolset_directory": "14.44.35207",
     "cmake": "3.31.12",
     "vulkan_sdk": "1.4.363.0 (glslc, glslangValidator, headers, vulkan-1.lib)",
     "vulkan_loader": "vulkan-1.dll 1.4.363.0 (system32, vendor default install)",
     "vulkan_icd_registered": false,
+    "physical_gpu": "NVIDIA Tesla M4 present (adapter driver 32.0.15.8278); no Vulkan ICD",
     "vulkaninfo_summary": "Failed to detect any valid GPUs in the current config",
     "icd_override_env": "VK_ICD_FILENAMES and VK_DRIVER_FILES unset",
     "python": "3.12.10"
@@ -64,7 +66,7 @@
       "cpu_fallback": false,
       "parity_result": null
     },
-    "note": "Native execution of the real loader, discovery code and binary; the device-less refusal is fail-closed in both modes."
+    "note": "Native execution of the real loader, discovery code and binary; the refusal of a host without a Vulkan physical device is fail-closed in both modes."
   },
   "device_refusal_control": {
     "test_source": "tests/test_vulkan_device_refusal.py",
@@ -82,7 +84,7 @@
     "contract": [
       "non-required: 0 (parity PASS) or 77 (no device), nothing else",
       "required: 0 (parity PASS) or 1 (documented refusal), never 77",
-      "a refusal must be the documented device-less refusal of both runs",
+      "a refusal must be the documented no-Vulkan-device refusal of both runs",
       "a parity mismatch stays a failure; a PASS without a device line is rejected"
     ],
     "result_on_this_host": "PASS (required run refused fail-closed; Vulkan dispatch NOT_RUN on this host)",
