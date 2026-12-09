@@ -3,9 +3,9 @@
   "license": "MIT OR Apache-2.0",
   "recorded_at_utc": "2026-12-09T00:00:00+00:00",
   "issue": 420,
-  "pull_request": null,
+  "pull_request": 450,
   "branch": "feat/issue420-windows-vulkan-sdk-admission-20261209",
-  "head_sha": null,
+  "head_sha": "235f0eb347c58f038cad03a42468bb69f18fdc95",
   "base_ref": "origin/main",
   "base_sha": "fdd118dffa08985eb0ce8c70dba370bc65eff780",
   "production_gate": "NOT_APPLICABLE_EXPERIMENTAL_P1",
@@ -152,5 +152,7 @@
     "performance, FPS or throughput",
     "#419 admission/lifetime slice and #259 shared writer contract"
   ],
-  "follow_up": "No workflow change here: no hosted job enables HYPERCINE_ENABLE_VULKAN, so a Windows/SDK compile regression stays outside required checks. A hosted Vulkan build spends CI budget and is left to the maintainer under the #349 routing policy."
+  "follow_up": "No workflow change here: no hosted job enables HYPERCINE_ENABLE_VULKAN, so a Windows/SDK compile regression stays outside required checks. A hosted Vulkan build spends CI budget and is left to the maintainer under the #349 routing policy.",
+  "validated_tree": "a26e5b19c718d7e682aed5138fbec0857830df89",
+  "receipt_note": "head_sha/validated_tree identify the commit whose blobs were built and tested here; this receipt update is a docs-only follow-up commit."
 }
