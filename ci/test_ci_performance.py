@@ -3,7 +3,6 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Fast controls for reuse-only setup and non-authoritative timing receipts."""
 import contextlib
-import copy
 import io
 import json
 from pathlib import Path
@@ -255,44 +254,52 @@ class LeakSanitizerScopeTests(unittest.TestCase):
 
     def setUp(self):
         root = Path(__file__).resolve().parents[1]
-        self.workflows = leak_scope.load_workflows(str(root / '.github/workflows'))
+        self.text = (root / '.github' / 'workflows' / leak_scope.WORKFLOW).read_text(encoding='utf-8')
 
-    def _step_location(self, workflows):
-        job = workflows[leak_scope.WORKFLOW]['jobs']['standalone']
-        names = [step.get('name') for step in job['steps']]
-        return job, names.index(leak_scope.STEP_NAME)
-
-    def _refused(self, code, change):
-        workflows = copy.deepcopy(self.workflows)
-        job, index = self._step_location(workflows)
-        change(job, job['steps'][index])
+    def _refused(self, code, replacements):
+        text = self.text
+        for old, new in replacements:
+            self.assertIn(old, text)
+            text = text.replace(old, new)
         with self.assertRaises(leak_scope.LeakScopeError) as caught:
-            leak_scope.verify(workflows)
+            leak_scope.verify(text)
         self.assertEqual(code, caught.exception.code)
 
     def test_real_workflow_measures_linux_leaks(self):
-        self.assertIsNone(leak_scope.verify(self.workflows))
+        self.assertIsNone(leak_scope.verify(self.text))
 
     def test_mac_workaround_on_a_non_mac_step_is_refused(self):
         # The historical state: one unconditional value copied from the macOS
         # measurement, on a step that only ever runs on Linux or Windows.
-        self._refused('L2', lambda job, step: step['env'].__setitem__(
-            'ASAN_OPTIONS', 'detect_leaks=0:halt_on_error=1'))
+        self._refused('L2', [(
+            '          ASAN_OPTIONS: ' + leak_scope.SANITIZED_OPTIONS,
+            '          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1')])
 
     def test_leak_detection_without_failure_is_refused(self):
-        self._refused('L2', lambda job, step: step['env'].__setitem__(
-            'ASAN_OPTIONS', "${{ matrix.sanitize == 'ON' && 'detect_leaks=1'"
-                            " || 'detect_leaks=0:halt_on_error=1' }}"))
+        self._refused('L2', [(
+            "'detect_leaks=1:halt_on_error=1'", "'detect_leaks=1'")])
 
     def test_missing_gate_step_is_refused(self):
-        self._refused('L1', lambda job, step: step.pop('name'))
+        self._refused('L1', [(
+            '      - name: ' + leak_scope.STEP_NAME,
+            '      - name: Renamed sanitizer gate')])
 
     def test_gate_step_that_could_run_on_mac_is_refused(self):
-        self._refused('L3', lambda job, step: step.__setitem__('if', 'always()'))
+        self._refused('L3', [(
+            '      - name: ' + leak_scope.STEP_NAME + "\n"
+            "        if: runner.os != 'macOS'\n",
+            '      - name: ' + leak_scope.STEP_NAME + '\n        if: always()\n')])
 
     def test_matrix_without_the_sanitized_entry_is_refused(self):
-        self._refused('L4', lambda job, step: job['strategy']['matrix'].__setitem__(
-            'include', '[{"name":"Windows MSVC x64 Release","sanitize":"OFF"}]'))
+        self._refused('L4', [
+            (leak_scope.SANITIZED_ENTRY, 'Linux x64 Release ASan UBSan')])
+
+    def test_inline_env_mapping_is_refused(self):
+        self._refused('L5', [(
+            '      - name: ' + leak_scope.STEP_NAME + '\n        if: '
+            "runner.os != 'macOS'\n        env:\n",
+            '      - name: ' + leak_scope.STEP_NAME + '\n        if: '
+            "runner.os != 'macOS'\n        env: {ASAN_OPTIONS: detect_leaks=0}\n")])
 
 
 if __name__ == '__main__':
