@@ -18,16 +18,26 @@
 // caught both by the dispatch counter and by the identity assertions.
 #include "../src/core/encoder_backend_selection.h"
 #include "../src/cuda/filmscan3_cuda_stats.h"
+#include <algorithm>
 #include <fstream>
 #include <future>
 #include <iostream>
 #include <set>
 #include <string>
+#include <string_view>
+#include <vector>
 
 using namespace hypercine::standalone;
 using namespace hypercine::standalone::detail;
+using hypercine::EncodingQuality;
 
 namespace {
+constexpr EncodingQuality kProfiles[] = {EncodingQuality::Low, EncodingQuality::Medium,
+    EncodingQuality::High, EncodingQuality::FilmScan1, EncodingQuality::FilmScan2,
+    EncodingQuality::FilmScan3};
+constexpr std::uint64_t kDiagnosticSerialMask = 0xffffffu;
+constexpr std::uint64_t kDiagnosticIdentityMask = 0xffffffffffffull;
+
 void Require(bool value, const char* message) { if (!value) throw std::runtime_error(message); }
 
 EncoderSessionConfig Config(int w, int h, bool hashes = true) {
@@ -53,20 +63,170 @@ void Fill(AlignedVector<std::uint8_t>& input, const EncoderSessionConfig& c, uns
         }
 }
 
+bool ValidDiagnosticOffStamps(const FilmScan3Frame& frame) {
+    if (frame.coefficient_hash != FilmScan3CoefficientHash::DiagnosticOff) return false;
+    const auto identity = frame.coefficient_fnv64.front() & kDiagnosticIdentityMask;
+    for (std::size_t slot = 0; slot < frame.coefficient_fnv64.size(); ++slot) {
+        const auto stamp = frame.coefficient_fnv64[slot];
+        if ((stamp >> 48) != (0xd100u | slot) || (stamp & kDiagnosticIdentityMask) != identity)
+            return false;
+    }
+    return true;
+}
+
+void EqualState(const FilmScan3State& a, const FilmScan3State& b) {
+    Require(a.frame_index == b.frame_index && a.fs_rate_limiter == b.fs_rate_limiter &&
+            a.previous_sample_bytes == b.previous_sample_bytes &&
+            a.fs_overbitrate == b.fs_overbitrate, "FilmScan3 frame/rate state differs");
+}
+
 // Compares everything the sole writer produces. The packet comparison alone would
 // hide a table or rate-state difference that happens not to change bytes here.
 void Equal(const FilmScan3Frame& a, const FilmScan3Frame& b, bool hashes) {
     Require(!a.sample.empty() && a.sample == b.sample, "unified CUDA session packet differs from scalar");
     Require(a.tables.quant == b.tables.quant && a.tables.scale == b.tables.scale,
             "unified CUDA session tables differ");
-    Require(a.state.frame_index == b.state.frame_index &&
-            a.state.fs_rate_limiter == b.state.fs_rate_limiter &&
-            a.state.previous_sample_bytes == b.state.previous_sample_bytes,
-            "unified CUDA session rate/frame state differs");
-    if (hashes) Require(FilmScan3FullCoefficientHashesEqual(a, b), "30 coefficient hashes differ");
-    else Require(a.coefficient_hash == FilmScan3CoefficientHash::DiagnosticOff &&
-                 b.coefficient_hash == FilmScan3CoefficientHash::Full,
-                 "opposite diagnostic session policy lost");
+    EqualState(a.state, b.state);
+    if (hashes) {
+        Require(FilmScan3FullCoefficientHashesEqual(a, b), "30 coefficient hashes differ");
+    } else {
+        Require(b.coefficient_hash == FilmScan3CoefficientHash::Full, "scalar hashing disabled");
+        Require(ValidDiagnosticOffStamps(a), "malformed DiagnosticOff coefficient stamps");
+    }
+}
+
+void CheckDiagnosticOffComparator() {
+    FilmScan3Frame full;
+    full.sample = {1};
+    full.coefficient_hash = FilmScan3CoefficientHash::Full;
+    FilmScan3Frame valid = full;
+    valid.coefficient_hash = FilmScan3CoefficientHash::DiagnosticOff;
+    for (std::size_t slot = 0; slot < valid.coefficient_fnv64.size(); ++slot) {
+        full.coefficient_fnv64[slot] = 0x100u + slot;
+        valid.coefficient_fnv64[slot] = (std::uint64_t{0xd100u | slot} << 48) | 0x12000001u;
+    }
+    Equal(valid, full, false);
+    const auto reject = [&](const FilmScan3Frame& malformed, const char* message) {
+        try { Equal(malformed, full, false); } catch (const std::runtime_error&) { return; }
+        throw std::runtime_error(message);
+    };
+    auto malformed = valid;
+    malformed.coefficient_fnv64.fill(0);
+    reject(malformed, "comparator accepted zero DiagnosticOff stamps");
+    malformed.coefficient_fnv64 = full.coefficient_fnv64;
+    reject(malformed, "comparator accepted full hashes relabelled DiagnosticOff");
+    malformed = valid;
+    malformed.coefficient_fnv64[12] = malformed.coefficient_fnv64[11];
+    reject(malformed, "comparator accepted a duplicated DiagnosticOff slot");
+    malformed = valid;
+    malformed.coefficient_fnv64[12] ^= 1u;
+    reject(malformed, "comparator accepted an inconsistent DiagnosticOff serial");
+}
+
+// Each frame was validated by Equal. Slot zero carries the session and serial
+// for all 30 slots, and only the low 24 bits advance on each successful encode.
+void RequireNextDiagnosticStamp(const FilmScan3Frame& previous, const FilmScan3Frame& current) {
+    const auto before = previous.coefficient_fnv64.front();
+    const auto after = current.coefficient_fnv64.front();
+    Require((after >> 24) == (before >> 24), "DiagnosticOff session identity changed");
+    Require((after & kDiagnosticSerialMask) == ((before + 1) & kDiagnosticSerialMask),
+            "DiagnosticOff serial did not advance exactly once");
+}
+
+void Dispatch(std::uint64_t before, std::uint64_t after, const FilmScan3Frame& frame);
+
+template <typename Encode>
+void RequireCudaMidframeFailure(hypercine::standalone::detail::Frontend& frontend, Encode encode) {
+    const auto before = CudaSpatialDispatchCount(frontend);
+    ArmCudaMidframeFailureAfter(frontend, before + 1);
+    bool injected = false;
+    try { (void)encode(); }
+    catch (const std::runtime_error& error) {
+        const std::string_view message(error.what());
+        injected = message.find("CUDA FilmScan3 mid-frame failure: ") == 0 &&
+                   message.find(" code=") != std::string_view::npos;
+    }
+    ArmCudaMidframeFailureAfter(frontend, 0);
+    Require(injected, "expected injected CUDA mid-frame allocation failure");
+    Require(CudaSpatialDispatchCount(frontend) == before + 1,
+            "injected CUDA failure did not follow one spatial launch");
+}
+
+bool CoversOverbitrateRecovery(const std::vector<int>& trace) {
+    bool persisted = false;
+    bool decayedWhilePositive = false;
+    for (std::size_t i = 1; i < trace.size(); ++i) {
+        const int previous = trace[i - 1];
+        const int current = trace[i];
+        if (current == 0) {
+            if (persisted && decayedWhilePositive) return true;
+            persisted = false;
+            decayedWhilePositive = false;
+        } else if (previous > 0 && current > 0) {
+            persisted = true;
+            decayedWhilePositive = decayedWhilePositive || current < previous;
+        }
+    }
+    return false;
+}
+
+// Direct, measurement-only use of the shared writer. This does not widen the
+// production session capability matrix, which still admits only FilmScan3.
+void Profiles(int w, int h, unsigned frames) {
+    for (const auto quality : kProfiles) {
+        auto c = Config(w, h);
+        c.quality = quality;
+        const auto device = ProbeCudaEncoderDevice();
+        const auto capability = CheckEncoderCapability(c, device);
+        Require(capability.profile_admitted == (quality == EncodingQuality::FilmScan3),
+                "CUDA profile admission changed");
+        const FilmScan3Geometry geometry{w, h, static_cast<std::size_t>(c.max_sample_bytes)};
+        auto frontend = CudaSessionFrontend(geometry);
+        Require(frontend && frontend->Backend() == FrontendBackend::Cuda,
+                "direct CUDA frontend unavailable");
+        FilmScan3Encoder gpu(geometry, WaveletIsa::Scalar), cpu(geometry, WaveletIsa::Scalar);
+        FrontendAccess::Use(gpu, frontend);
+        gpu.SetSessionQuality(quality); cpu.SetSessionQuality(quality);
+        AlignedVector<std::uint8_t> input(static_cast<std::size_t>(c.input_bytes), 0xa5);
+        std::vector<int> overbitrateTrace{gpu.state().fs_overbitrate};
+        for (unsigned f = 0; f < frames; ++f) {
+            std::uint32_t rng = 0x1337beefu ^ (f * 0x9e3779b9u);
+            for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x) {
+                auto* p = input.data() + static_cast<std::size_t>(y) * c.input_stride_bytes + 4 * x;
+                rng = rng * 1664525u + 1013904223u;
+                p[0] = static_cast<std::uint8_t>(rng);
+                p[1] = static_cast<std::uint8_t>(rng >> 8);
+                p[2] = static_cast<std::uint8_t>(rng >> 16);
+                p[3] = 255;
+            }
+            if (f >= 8 && frames > 4)
+                for (int y = 0; y < h; ++y)
+                    std::fill_n(input.data() + static_cast<std::size_t>(y) * c.input_stride_bytes,
+                                static_cast<std::size_t>(w) * 4, 0);
+            const auto before = CudaSpatialDispatchCount(*frontend);
+            const auto actual = gpu.Encode(input.data(), input.size(), c.input_stride_bytes);
+            const auto expected = cpu.Encode(input.data(), input.size(), c.input_stride_bytes);
+            Equal(actual, expected, true);
+            EqualState(gpu.state(), cpu.state());
+            Dispatch(before, CudaSpatialDispatchCount(*frontend), actual);
+            overbitrateTrace.push_back(gpu.state().fs_overbitrate);
+        }
+        // Consecutive positive samples establish persistence in this fixture.
+        // The CPU boundary tests establish the 80–100% hysteresis behavior.
+        if (frames > 4 && (quality == EncodingQuality::Low || quality == EncodingQuality::Medium || quality == EncodingQuality::High))
+            Require(CoversOverbitrateRecovery(overbitrateTrace),
+                    "overbitrate persistence, positive decay and return to zero not exercised");
+        FilmScan3State changed = gpu.state();
+        ++changed.fs_overbitrate;
+        bool detected = false;
+        try { EqualState(gpu.state(), changed); } catch (const std::runtime_error&) { detected = true; }
+        Require(detected, "overbitrate mismatch escaped committed-state comparison");
+        gpu.Reset(); cpu.Reset();
+        EqualState(gpu.state(), FilmScan3State{});
+        EqualState(cpu.state(), FilmScan3State{});
+        std::cout << "PASS CUDA profile " << static_cast<int>(quality) << " geometry="
+                  << w << 'x' << h << " frames=" << frames << '\n';
+    }
 }
 
 void Dispatch(std::uint64_t before, std::uint64_t after, const FilmScan3Frame& frame) {
@@ -75,6 +235,53 @@ void Dispatch(std::uint64_t before, std::uint64_t after, const FilmScan3Frame& f
     Require(after > before, "unified session did not execute real CUDA work");
     Require(after - before == 6u, "unexpected CUDA spatial launch count for one frame");
     Require(!frame.sample.empty(), "empty packet after real CUDA dispatch");
+}
+
+void ProfileDiagnosticOff(EncodingQuality quality) {
+    constexpr int size = 256;
+    const auto c = Config(size, size, false);
+    const FilmScan3Geometry geometry{size, size, static_cast<std::size_t>(c.max_sample_bytes)};
+    auto frontend = CudaSessionFrontend(geometry);
+    Require(frontend && frontend->Backend() == FrontendBackend::Cuda,
+            "direct CUDA frontend unavailable");
+    FilmScan3Encoder gpu(geometry, WaveletIsa::Scalar), cpu(geometry, WaveletIsa::Scalar);
+    FrontendAccess::Use(gpu, frontend);
+    gpu.SetSessionQuality(quality);
+    cpu.SetSessionQuality(quality);
+    gpu.SetCoefficientHashing(false);
+    AlignedVector<std::uint8_t> input(static_cast<std::size_t>(c.input_bytes), 0xa5);
+    const auto encode_gpu = [&] { return gpu.Encode(input.data(), input.size(), c.input_stride_bytes); };
+    const auto compare = [&] {
+        const auto before = CudaSpatialDispatchCount(*frontend);
+        auto actual = encode_gpu();
+        const auto expected = cpu.Encode(input.data(), input.size(), c.input_stride_bytes);
+        Equal(actual, expected, false);
+        EqualState(gpu.state(), cpu.state());
+        Dispatch(before, CudaSpatialDispatchCount(*frontend), actual);
+        return actual;
+    };
+
+    Fill(input, c, 0);
+    const auto first = compare();
+    Fill(input, c, 1);
+    const auto committed = gpu.state();
+    RequireCudaMidframeFailure(*frontend, encode_gpu);
+    EqualState(gpu.state(), committed);
+    const auto retried = compare();
+    RequireNextDiagnosticStamp(first, retried);
+
+    gpu.Reset();
+    cpu.Reset();
+    EqualState(gpu.state(), FilmScan3State{});
+    EqualState(cpu.state(), FilmScan3State{});
+    Require(gpu.session_quality() == quality && cpu.session_quality() == quality &&
+            !gpu.coefficient_hashing() && cpu.coefficient_hashing(), "Reset changed profile or hashing policy");
+    Fill(input, c, 0);
+    const auto restarted = compare();
+    Require(restarted.sample == first.sample, "Reset did not reproduce the first packet");
+    RequireNextDiagnosticStamp(retried, restarted);
+    std::cout << "PASS CUDA profile " << static_cast<int>(quality)
+              << " DiagnosticOff stamps, rollback/retry and Reset\n";
 }
 
 void Dump(const std::string& root, int w, int h, const char* backend,
@@ -120,17 +327,9 @@ void Run(int w, int h, unsigned frames, bool hashes, EncoderDevice device,
         Require(refused, "bound CUDA storage bypassed");
         Require(CudaSpatialDispatchCount(*selection.frontend) == before, "invalid input reached the GPU");
         if (f == frames / 2) {
-            // Failure after real GPU completion: the frame must fail, the backend
-            // must not change, and the following frame must still be correct.
-            ArmCudaMidframeFailureAfter(*selection.frontend, before + 1);
-            bool failed = false;
-            try { (void)session.Encode(input.data(), input.size(), c.input_stride_bytes); }
-            catch (const std::runtime_error&) { failed = true; }
-            // Disarm before anything else: a still-armed session would fail the
-            // very next frame and make the recovery check meaningless.
-            ArmCudaMidframeFailureAfter(*selection.frontend, 0);
-            Require(failed, "injected CUDA mid-frame failure ignored");
-            Require(CudaSpatialDispatchCount(*selection.frontend) > before, "injected failure did not reach the GPU");
+            RequireCudaMidframeFailure(*selection.frontend, [&] {
+                return session.Encode(input.data(), input.size(), c.input_stride_bytes);
+            });
             Require(selection.frontend->Backend() == FrontendBackend::Cuda &&
                     selection.fallback == ScalarFallbackReason::None, "failed frame switched backend");
             before = CudaSpatialDispatchCount(*selection.frontend);
@@ -158,6 +357,11 @@ void Run(int w, int h, unsigned frames, bool hashes, EncoderDevice device,
 }  // namespace
 
 int main(int argc, char** argv) try {
+    CheckDiagnosticOffComparator();
+    Require(!CoversOverbitrateRecovery({0, 1, 1, 0}),
+            "direct jump to zero falsely counted as positive overbitrate decay");
+    Require(CoversOverbitrateRecovery({0, 2, 1, 0}),
+            "decreasing positive overbitrate followed by zero was not recognized");
     if (argc != 1 && argc != 2) throw std::invalid_argument("optional packet dump directory only");
     const std::string dump = argc == 2 ? argv[1] : "";
     const auto device = ProbeCudaEncoderDevice();
@@ -166,6 +370,10 @@ int main(int argc, char** argv) try {
             "real CUDA device facts unavailable");
     std::cout << "Required CUDA device memory: " << device.cuda_total_global_memory_bytes
               << " bytes; frontend: " << CudaSessionFrontend({128, 24})->DeviceName() << '\n';
+    for (const auto quality : kProfiles) ProfileDiagnosticOff(quality);
+    Profiles(128, 24, 2);
+    Profiles(256, 256, 2);
+    Profiles(1920, 1080, 24);
     for (auto size : {std::pair<int, int>{128, 24}, {256, 256}, {1280, 720}, {1920, 1080},
                       {2048, 1080}, {3840, 2160}})
         Run(size.first, size.second, 1, true, device, {}, dump);
