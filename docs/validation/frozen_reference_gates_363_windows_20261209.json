@@ -1,0 +1,186 @@
+{
+  "schema_version": 1,
+  "issue": 363,
+  "license": "MIT OR Apache-2.0",
+  "status": "NATIVE_WINDOWS_CONTROL_PASS",
+  "scope": "Native Windows acceptance of the merged #368 verifier, CMake registration and CUDA path filters; no source, workflow or codec change",
+  "source_binding": {
+    "base_commit": "b5c8f528dc3102dd486602e108dbfc0ea2a97070",
+    "scope": "Unchanged current main tree; documentation added afterward",
+    "post_run_fingerprints_verified": true,
+    "source_sha256": {
+      "ci/check_upstream_immutable.py": "eac0937cec683cca132e4e4a08af2d88dfec952ab8ae13403a15400dc43d1f1b",
+      "ci/test_upstream_immutable.py": "e805335c1c1707eed90b7d3c54f3ba6f4ebc985ebfe1d500aa6dbc23c357867a",
+      "ci/workflow_event_matrix.py": "8a504b14d89051de9ce995b67ae53e741301c639ae4094fff834c497146044c9",
+      "ci/test_workflow_event_matrix.py": "acf7f989efb0aacaa94e1e889fae02c76d77bbf22c21e2a53958faf29be4286c",
+      "ci/test_runner_capability.py": "8c10a1187324e937effe25f8170d51d5061625c20b437070289ebe044f9ec66d",
+      "ci/run_standalone.py": "4a46e6efe01a5e770a9add07c2e00de70d0169a98170aebb31389cc4bc9781d3",
+      "CMakeLists.txt": "5f1d22e3ad51e5d9becd88e32cb7633cd0929f0da9366e320c0635008dc9b357",
+      ".github/workflows/ci-cuda-build.yml": "2dd57eb284468441c3aa9fa8b9f0eea9f004beee59082fa0699e0cec2cc9c867",
+      ".github/workflows/ci-cpu.yml": "70c0ced538175bb380de3845acd81ce2253fca822e827364caa6f9e47985fddf",
+      ".github/workflows/ci-standalone.yml": "24dad95ebe84af5ec19b29731fd13f6f1747b4ac4176011e97a6b0a4585624a4"
+    }
+  },
+  "upstream": {
+    "original_commit": "11574d0295771edccadd17af14af74a539f924c7",
+    "tree": "837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8",
+    "files": 222,
+    "modified": false,
+    "observed_crlf_checkout_accepted": true
+  },
+  "environment": {
+    "system": "Windows",
+    "architecture": "AMD64",
+    "os_version": "10.0.26100",
+    "logical_cpus": 16,
+    "compiler": "MSVC 19.44 (Build Tools 14.44.35207)",
+    "generator": "Visual Studio 17 2022",
+    "build_type": "Release",
+    "cmake_ctest": "3.31.12",
+    "python": "3.12.10",
+    "git": "2.56.0.windows.2",
+    "ffmpeg": "9.0.2"
+  },
+  "cmake_options": {
+    "HYPERCINE_BUILD_STANDALONE": "ON",
+    "HYPERCINE_BUILD_UPSTREAM": "OFF",
+    "HYPERCINE_ENABLE_CUDA": "OFF",
+    "HYPERCINE_ENABLE_METAL": "OFF",
+    "HYPERCINE_BUILD_TESTS": "ON",
+    "HYPERCINE_BUILD_BENCHMARKS": "OFF",
+    "HYPERCINE_REQUIRE_EXTERNAL_DECODE": "ON"
+  },
+  "validation": {
+    "standalone": {
+      "registered": 173,
+      "passed": 171,
+      "failed": 2,
+      "errors": 0,
+      "skipped": 0,
+      "seconds": 1904.51,
+      "gate_green": false,
+      "failures": [
+        {
+          "test": "test_vc5_synthetic_ledger",
+          "number": 16,
+          "result": "TIMEOUT",
+          "at_seconds": 120.06,
+          "registered_budget": "TIMEOUT 120",
+          "cause": "The registered budget is below this host's measured ledger module runtime; documented separately in the #456 lane and reproduced on the unmodified main tree.",
+          "assertion_failure": false,
+          "error": false
+        },
+        {
+          "test": "test_vc5_synthetic_ledger_optimized",
+          "number": 17,
+          "result": "TIMEOUT",
+          "at_seconds": 120.06,
+          "registered_budget": "TIMEOUT 120",
+          "cause": "Unchanged budget on the same host speed; no assertion failure and no ERROR.",
+          "assertion_failure": false,
+          "error": false
+        }
+      ]
+    },
+    "ledger_suite_direct": {
+      "result": "PASS",
+      "tests": 10,
+      "skipped": 0,
+      "seconds": 123.74,
+      "note": "Executed directly, outside the registered CTest budget; a direct receipt, not the registered gate."
+    },
+    "ctest_guard_entries": {
+      "upstream_immutable": "PASS",
+      "upstream_immutable_guardrails": "PASS",
+      "test_numbers": [27, 28],
+      "seconds": [6.96, 78.26]
+    },
+    "frozen_reference_verifier": {
+      "result": "PASS",
+      "tree": "837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8",
+      "wall_seconds": 10.0
+    },
+    "immutable_controls": {
+      "tests": 27,
+      "passed": 25,
+      "skipped": 2,
+      "seconds": 76.4,
+      "python_optimized_passed": 25,
+      "python_optimized_skipped": 2,
+      "python_optimized_seconds": 78.0
+    },
+    "platform_inherent_skips": [
+      {
+        "test": "test_assume_unchanged_cannot_hide_executable_mode_drift",
+        "reason": "native executable bits require POSIX",
+        "counted_as": "SKIP"
+      },
+      {
+        "test": "test_ignorecase_cannot_hide_a_distinct_extra_file",
+        "reason": "filesystem cannot store both case variants",
+        "counted_as": "SKIP"
+      }
+    ],
+    "routing_model": {
+      "workflows": 7,
+      "events": 8,
+      "job_instances": 66,
+      "rules": 15,
+      "seconds": 1.2
+    },
+    "routing_capability": {
+      "tests": 63,
+      "passed": 63,
+      "seconds": 2.2,
+      "python_optimized_passed": 63
+    }
+  },
+  "native_negative_controls": {
+    "disposable_shared_clone": true,
+    "real_repository_modified": false,
+    "results": [
+      {
+        "mutation": "committed byte change inside upstream/",
+        "result": "REJECTED",
+        "message": "committed upstream tree differs from the frozen SDK"
+      },
+      {
+        "mutation": "staged-only change, nothing committed",
+        "result": "REJECTED",
+        "message": "upstream index differs from the frozen SDK"
+      },
+      {
+        "mutation": "untracked file inside upstream/",
+        "result": "REJECTED",
+        "message": "upstream worktree contains untracked files"
+      },
+      {
+        "mutation": "file hidden by an info/exclude pattern",
+        "result": "REJECTED",
+        "message": "upstream worktree contains untracked files"
+      },
+      {
+        "mutation": "non-newline worktree byte change",
+        "result": "REJECTED",
+        "message": "upstream worktree bytes differ from the frozen SDK"
+      },
+      {
+        "mutation": "restored tree",
+        "result": "PASS",
+        "message": "Frozen upstream committed tree, index and worktree: PASS"
+      }
+    ]
+  },
+  "defect_covered": {
+    "description": "A committed upstream change keeps the checkout clean, so a plain worktree/HEAD comparison accepts it. The merged verifier rejects it natively on Windows.",
+    "native_rejected": true
+  },
+  "not_claimed": [
+    "The full CTest gate is NOT green: 171/173 with two ledger timeouts at the registered TIMEOUT 120 on this host",
+    "No conformance, pixel, GoPro, SMPTE VC-5, codec or performance result",
+    "No macOS or native GPU execution; CUDA stays compile-only and was not run",
+    "Hosted Actions checks for this documentation head are NOT_RUN, not green",
+    "No PowerShell-specific defect found or fixed",
+    "No merge, Ready transition or release"
+  ]
+}
