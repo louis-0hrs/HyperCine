@@ -89,6 +89,19 @@ untrusted value:
 Missing PyYAML or an unusable manifest stops the verifier with a non-zero status;
 neither is a pass.
 
+## Frozen workflow-step gate
+
+`ci/compute_policy/tests/test_routing_scope.py` freezes the whole step list of
+six non-Mac jobs and only inverts changes registered in
+`reviewed_step_changes.json`. This work registers **14 whole-step inverses**
+(one per changed step; `before` is the `main` step, `after` is this head), so the
+frozen digests still reproduce the reviewed baseline rather than being replaced.
+
+Seven unnamed `uses:` steps in those jobs gained an explicit `name` (and the same
+for their siblings in `ci-cuda-build.yml`, `ci-workflow-routing.yml` and
+`python-compat.yml`). A name is a log label only; no `with:`, `run:`, `if:` or
+`env:` value changed, and the gate can only address a step by a unique name.
+
 ## Limits
 
 - Only the three actions in the manifest are audited. A new remote action is
