@@ -1,0 +1,247 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 HyperCine Contributors.
+# Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE.
+"""Negative controls for ci/workflow_hardening.py (issue #460).
+
+A hardening gate that only ever prints OK proves nothing. Each test below
+takes the real workflow texts, applies exactly one mutation that would make a
+pinned action, a token permission or a job budget unsafe, and requires the
+verifier to report the specific rule that covers it. The unmodified copy must
+stay clean, so a rule that fires on everything is caught too.
+
+Run standalone (no CI needed):  python3 ci/test_workflow_hardening.py
+Under unittest:                 python3 -m unittest ci.test_workflow_hardening
+Both also have to pass under `python3 -O`; the verifier must never depend on
+an `assert` statement for a refusal.
+
+PyYAML is required by the verifier itself. A missing PyYAML is reported as a
+skip here, never as a pass.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import tempfile
+import unittest
+
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+
+import workflow_hardening as wh  # noqa: E402
+
+YAML_AVAILABLE = wh.yaml is not None
+BASE = wh.load_texts()
+PINS = wh.load_pins()
+
+CHECKOUT = "11d5960a326750d5838078e36cf38b85af677262"
+ARTIFACT = "ea165f8d65b6e75b540449e92b4886f43607fa02"
+SRC = "ci-cpu.yml"
+
+
+def texts() -> dict[str, str]:
+    return dict(BASE)
+
+
+def rules(findings: list[wh.Finding]) -> set[str]:
+    return {finding.rule for finding in findings}
+
+
+@unittest.skipUnless(YAML_AVAILABLE, "PyYAML is required by the verifier")
+class PinRules(unittest.TestCase):
+    def assert_rule(self, expected: str, files: dict[str, str]) -> None:
+        caught = rules(wh.verify(files, PINS))
+        self.assertIn(expected, caught, f"{expected} did not fire; got {sorted(caught)}")
+
+    def replace(self, old: str, new: str, name: str = SRC) -> dict[str, str]:
+        files = texts()
+        self.assertIn(old, files[name])
+        files[name] = files[name].replace(old, new, 1)
+        return files
+
+    def test_repository_workflows_hold(self) -> None:
+        self.assertEqual(wh.check_repository(), [])
+
+    def test_mutable_major_tag_is_refused(self) -> None:
+        files = self.replace(f"actions/checkout@{CHECKOUT} # v4.4.0", "actions/checkout@v4")
+        self.assert_rule("H1", files)
+
+    def test_branch_reference_is_refused(self) -> None:
+        files = self.replace(f"actions/checkout@{CHECKOUT} # v4.4.0", "actions/checkout@main")
+        self.assert_rule("H1", files)
+
+    def test_short_sha_is_refused(self) -> None:
+        files = self.replace(CHECKOUT, CHECKOUT[:12])
+        self.assert_rule("H1", files)
+
+    def test_uppercase_sha_is_refused(self) -> None:
+        files = self.replace(CHECKOUT, CHECKOUT.upper())
+        self.assert_rule("H1", files)
+
+    def test_unlisted_action_is_refused(self) -> None:
+        files = self.replace(
+            f"actions/checkout@{CHECKOUT} # v4.4.0",
+            f"example/not-audited@{CHECKOUT} # v4.4.0",
+        )
+        self.assert_rule("H4", files)
+
+    def test_pin_drift_is_refused(self) -> None:
+        files = self.replace(CHECKOUT, ARTIFACT)
+        self.assert_rule("H2", files)
+
+    def test_missing_version_comment_is_refused(self) -> None:
+        files = self.replace(f"actions/checkout@{CHECKOUT} # v4.4.0", f"actions/checkout@{CHECKOUT}")
+        self.assert_rule("H3", files)
+
+    def test_wrong_version_comment_is_refused(self) -> None:
+        files = self.replace(f"actions/checkout@{CHECKOUT} # v4.4.0",
+                             f"actions/checkout@{CHECKOUT} # v4.3.1")
+        self.assert_rule("H3", files)
+
+    def test_local_action_reference_is_allowed(self) -> None:
+        files = self.replace(f"actions/checkout@{CHECKOUT} # v4.4.0", "./.github/actions/local")
+        self.assertEqual(wh.verify(files, PINS), [])
+
+    def test_each_mutation_restores_a_clean_contract(self) -> None:
+        """The mutation is the cause: restore the original text and it holds."""
+        mutations = (
+            (f"actions/checkout@{CHECKOUT} # v4.4.0", "actions/checkout@v4"),
+            (CHECKOUT, ARTIFACT),
+            (f"actions/checkout@{CHECKOUT} # v4.4.0", f"actions/checkout@{CHECKOUT}"),
+        )
+        for old, new in mutations:
+            with self.subTest(mutation=new):
+                self.assertTrue(wh.verify(self.replace(old, new), PINS))
+                self.assertEqual(wh.verify(texts(), PINS), [])
+
+
+@unittest.skipUnless(YAML_AVAILABLE, "PyYAML is required by the verifier")
+class PermissionAndBudgetRules(unittest.TestCase):
+    def synthetic(self, permissions: str, timeout: str) -> dict[str, str]:
+        pin = f"actions/checkout@{CHECKOUT} # v4.4.0"
+        body = [
+            "name: Synthetic",
+            "on:",
+            "  push:",
+            permissions,
+            "jobs:",
+            "  build:",
+            "    runs-on: ubuntu-24.04",
+            timeout,
+            "    steps:",
+            f"      - uses: {pin}",
+            "",
+        ]
+        return {"synthetic.yml": "\n".join(line for line in body if line != "")}
+
+    def assert_rule(self, expected: str, files: dict[str, str]) -> None:
+        caught = rules(wh.verify(files, PINS))
+        self.assertIn(expected, caught, f"{expected} did not fire; got {sorted(caught)}")
+
+    def test_read_only_permissions_and_bound_timeout_hold(self) -> None:
+        files = self.synthetic("permissions:\n  contents: read", "    timeout-minutes: 10")
+        self.assertEqual(wh.verify(files, PINS), [])
+
+    def test_missing_permissions_is_refused(self) -> None:
+        files = self.synthetic("# no permissions block", "    timeout-minutes: 10")
+        self.assert_rule("H5", files)
+
+    def test_write_permission_is_refused(self) -> None:
+        files = self.synthetic("permissions:\n  contents: write", "    timeout-minutes: 10")
+        self.assert_rule("H6", files)
+
+    def test_none_permission_is_refused(self) -> None:
+        files = self.synthetic("permissions:\n  contents: none", "    timeout-minutes: 10")
+        self.assert_rule("H6", files)
+
+    def test_missing_timeout_is_refused(self) -> None:
+        files = self.synthetic("permissions:\n  contents: read", "# no timeout")
+        self.assert_rule("H7", files)
+
+    def test_timeouts_outside_the_bound_are_refused(self) -> None:
+        for minutes in ("0", "1", "121", "999", "'10'", "10.5", "true"):
+            with self.subTest(minutes=minutes):
+                files = self.synthetic("permissions:\n  contents: read",
+                                       f"    timeout-minutes: {minutes}")
+                caught = rules(wh.verify(files, PINS))
+                if minutes == "1":
+                    self.assertNotIn("H8", caught)
+                else:
+                    self.assertIn("H8", caught)
+
+    def test_each_mutation_restores_a_clean_contract(self) -> None:
+        clean = self.synthetic("permissions:\n  contents: read", "    timeout-minutes: 10")
+        for broken in (
+            self.synthetic("# no permissions block", "    timeout-minutes: 10"),
+            self.synthetic("permissions:\n  contents: write", "    timeout-minutes: 10"),
+            self.synthetic("permissions:\n  contents: read", "# no timeout"),
+        ):
+            with self.subTest(broken=broken):
+                self.assertTrue(wh.verify(broken, PINS))
+                self.assertEqual(wh.verify(clean, PINS), [])
+
+
+@unittest.skipUnless(YAML_AVAILABLE, "PyYAML is required by the verifier")
+class FailClosed(unittest.TestCase):
+    def test_unmodellable_documents_are_refused(self) -> None:
+        documents = {
+            "list.yml": "- just\n- a list\n",
+            "empty.yml": "",
+            "jobs.yml": "permissions:\n  contents: read\njobs:\n  build: scalar\n",
+            "steps.yml": "permissions:\n  contents: read\njobs:\n  build:\n    timeout-minutes: 10"
+                        "\n    steps: scalar\n",
+        }
+        for name, text in documents.items():
+            with self.subTest(name=name):
+                caught = rules(wh.verify({name: text}, PINS))
+                self.assertIn("H9", caught)
+
+    def test_raw_and_parsed_uses_disagree_fails_closed(self) -> None:
+        """A `uses:` line inside a run block is not a step; the mismatch stops us."""
+        text = (
+            "permissions:\n  contents: read\njobs:\n  build:\n    timeout-minutes: 10\n"
+            "    steps:\n      - name: print\n        run: |\n"
+            f"          uses: actions/checkout@{CHECKOUT} # v4.4.0\n"
+        )
+        caught = rules(wh.verify({"synthetic.yml": text}, PINS))
+        self.assertIn("H9", caught)
+
+    def test_unusable_manifest_never_passes(self) -> None:
+        documents = {
+            "schema": "not json",
+            "empty": "{}",
+            "no-schema": '{"actions": {}, "timeouts": {"min_minutes": 1, "max_minutes": 9}}',
+            "tag-sha": '{"schema": 1, "actions": {"actions/checkout": '
+                       '{"version": "v4.4.0", "sha": "v4"}}, '
+                       '"timeouts": {"min_minutes": 1, "max_minutes": 9}}',
+            "bad-version": '{"schema": 1, "actions": {"actions/checkout": '
+                           '{"version": "v4", "sha": "' + CHECKOUT + '"}}, '
+                           '"timeouts": {"min_minutes": 1, "max_minutes": 9}}',
+            "empty-bound": '{"schema": 1, "actions": {"actions/checkout": '
+                           '{"version": "v4.4.0", "sha": "' + CHECKOUT + '"}}, '
+                           '"timeouts": {"min_minutes": 10, "max_minutes": 10}}',
+        }
+        with tempfile.TemporaryDirectory() as directory:
+            for name, document in documents.items():
+                path = os.path.join(directory, name + ".json")
+                with open(path, "w", encoding="utf-8") as handle:
+                    handle.write(document)
+                with self.subTest(name=name), self.assertRaises(SystemExit):
+                    wh.load_pins(path)
+
+    def test_findings_never_echo_an_untrusted_value(self) -> None:
+        marker = "PRIVATE_TOKEN_460"
+        files = dict(BASE)
+        files[SRC] = files[SRC].replace(
+            f"actions/checkout@{CHECKOUT} # v4.4.0",
+            f"actions/checkout@{CHECKOUT} # {marker}",
+            1,
+        )
+        findings = wh.verify(files, PINS)
+        self.assertTrue(findings)
+        rendered = "\n".join(finding.describe() for finding in findings)
+        self.assertNotIn(marker, rendered)
+        self.assertNotIn(os.path.abspath(os.curdir), rendered)
+
+
+if __name__ == "__main__":
+    unittest.main()
