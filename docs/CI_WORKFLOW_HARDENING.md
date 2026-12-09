@@ -35,7 +35,9 @@ action version is unchanged by this work. Only the resolution stops being mutabl
 
 ## Permissions and budgets
 
-`ci-cpu.yml` now declares `permissions: contents: read`. The two unbounded jobs
+`ci-cpu.yml` now declares `permissions: contents: read`. A job-level
+`permissions:` block replaces the top-level one and can re-grant write, so both
+levels are checked. The two unbounded jobs
 get a budget derived from their own measured hosted durations, not a guess:
 
 | Job | Measured worst case | Bound | Margin |
@@ -64,7 +66,7 @@ only one of them is refused.
 
 ```bash
 python3 ci/workflow_hardening.py                          # exit 0 only when the contract holds
-python3 -m unittest ci.test_workflow_hardening            # 22 mutation controls
+python3 -m unittest ci.test_workflow_hardening            # 27 mutation controls
 python3 -O -m unittest ci.test_workflow_hardening         # same, without assert
 ```
 
@@ -80,8 +82,8 @@ untrusted value:
 | H2 | a pin that differs from the manifest |
 | H3 | a missing or mismatched `# vX.Y.Z` comment |
 | H4 | a remote action that is not in the manifest |
-| H5 | a workflow without an explicit top-level `permissions:` mapping |
-| H6 | a permission scope that is not `read` |
+| H5 | no top-level `permissions:` mapping that keeps `contents: read` |
+| H6 | a permission scope, top-level or job-level, that is not `read` |
 | H7 | a job without `timeout-minutes` |
 | H8 | a `timeout-minutes` that is not a plain integer inside `1..120` |
 | H9 | a file that could not be modelled, including raw/parsed `uses:` drift |
@@ -98,9 +100,9 @@ six non-Mac jobs and only inverts changes registered in
 frozen digests still reproduce the reviewed baseline rather than being replaced.
 
 Seven unnamed `uses:` steps in those jobs gained an explicit `name` (and the same
-for their siblings in `ci-cuda-build.yml`, `ci-workflow-routing.yml` and
-`python-compat.yml`). A name is a log label only; no `with:`, `run:`, `if:` or
-`env:` value changed, and the gate can only address a step by a unique name.
+for the unnamed siblings in `ci-workflow-routing.yml` and `python-compat.yml`).
+A name is a log label only; no `with:`, `run:`, `if:` or `env:` value changed,
+and the gate can only address a step by a unique name.
 
 ## Limits
 
@@ -109,7 +111,7 @@ for their siblings in `ci-cuda-build.yml`, `ci-workflow-routing.yml` and
 - The verifier models the workflow syntax this repository uses. Unsupported input
   fails closed (H9) rather than being judged safe.
 - Hosted execution of the pinned workflows is pending on this head. The local
-  evidence here is the verifier run and the 22 mutation controls, not a green
+  evidence here is the verifier run and the 27 mutation controls, not a green
   hosted run.
 - Branch rules, required status checks, runner or service settings and frozen
   `upstream/` are untouched.

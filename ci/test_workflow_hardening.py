@@ -116,7 +116,8 @@ class PinRules(unittest.TestCase):
 
 @unittest.skipUnless(YAML_AVAILABLE, "PyYAML is required by the verifier")
 class PermissionAndBudgetRules(unittest.TestCase):
-    def synthetic(self, permissions: str, timeout: str) -> dict[str, str]:
+    def synthetic(self, permissions: str, timeout: str,
+                  job_permissions: str = "") -> dict[str, str]:
         pin = f"actions/checkout@{CHECKOUT} # v4.4.0"
         body = [
             "name: Synthetic",
@@ -127,6 +128,7 @@ class PermissionAndBudgetRules(unittest.TestCase):
             "  build:",
             "    runs-on: ubuntu-24.04",
             timeout,
+            job_permissions,
             "    steps:",
             f"      - uses: {pin}",
             "",
@@ -148,6 +150,29 @@ class PermissionAndBudgetRules(unittest.TestCase):
     def test_write_permission_is_refused(self) -> None:
         files = self.synthetic("permissions:\n  contents: write", "    timeout-minutes: 10")
         self.assert_rule("H6", files)
+
+    def test_empty_permissions_block_is_refused(self) -> None:
+        files = self.synthetic("permissions: {}", "    timeout-minutes: 10")
+        self.assert_rule("H5", files)
+
+    def test_permissions_without_contents_read_are_refused(self) -> None:
+        files = self.synthetic("permissions:\n  actions: read", "    timeout-minutes: 10")
+        self.assert_rule("H5", files)
+
+    def test_read_all_shorthand_is_refused(self) -> None:
+        files = self.synthetic("permissions: read-all", "    timeout-minutes: 10")
+        self.assert_rule("H5", files)
+
+    def test_job_level_write_is_refused(self) -> None:
+        """A job-level block replaces the top-level one, so it can re-grant write."""
+        files = self.synthetic("permissions:\n  contents: read", "    timeout-minutes: 10",
+                               "    permissions:\n      contents: write")
+        self.assert_rule("H6", files)
+
+    def test_job_level_read_only_is_allowed(self) -> None:
+        files = self.synthetic("permissions:\n  contents: read", "    timeout-minutes: 10",
+                               "    permissions:\n      contents: read")
+        self.assertEqual(wh.verify(files, PINS), [])
 
     def test_none_permission_is_refused(self) -> None:
         files = self.synthetic("permissions:\n  contents: none", "    timeout-minutes: 10")

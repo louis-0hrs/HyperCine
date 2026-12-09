@@ -143,15 +143,32 @@ def _document_references(document: dict) -> list[str]:
     return values
 
 
+def _scopes(block) -> list[Finding]:
+    """Every scope in one permissions mapping must be read."""
+    if not isinstance(block, dict):
+        return [Finding("H5", "permissions is not a mapping")]
+    return [
+        Finding("H6", f"permission {scope} is not read")
+        for scope, level in sorted(block.items())
+        if level != "read"
+    ]
+
+
 def _check_permissions(name: str, document: dict) -> list[Finding]:
     top = document.get("permissions")
     if not isinstance(top, dict):
         return [Finding("H5", f"{name}: no explicit top-level permissions mapping")]
     findings: list[Finding] = []
-    for scope, level in sorted(top.items()):
-        if level != "read":
-            # The value is echoed as its own bounded token, never as raw YAML.
-            findings.append(Finding("H6", f"{name}: permission {scope} is not read"))
+    if top.get("contents") != "read":
+        findings.append(Finding("H5", f"{name}: top-level permissions omit contents: read"))
+    for finding in _scopes(top):
+        findings.append(Finding(finding.rule, f"{name}: {finding.detail}"))
+    for job_id, job in sorted((document.get("jobs") or {}).items()):
+        if not isinstance(job, dict) or "permissions" not in job:
+            continue
+        # A job-level block replaces the top-level one, so it can re-grant write.
+        for finding in _scopes(job["permissions"]):
+            findings.append(Finding(finding.rule, f"{name}:{job_id} {finding.detail}"))
     return findings
 
 
