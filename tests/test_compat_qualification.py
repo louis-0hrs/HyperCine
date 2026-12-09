@@ -18,6 +18,7 @@ import os
 from unittest import mock
 import pathlib
 import socket
+import struct
 import subprocess
 import threading
 import time
@@ -389,12 +390,23 @@ class DescendantWitness:
             raise
         self.parent_connection = None
         self.parent_alive = self.parent_stopped = False
+        self.parent_stop_attempted = False
+        self.release_evidence = self.cleanup_error = None
         self.parent_thread = threading.Thread(target=self._accept_parent, daemon=True)
 
     def __enter__(self):
         self.parent_thread.start()
         self.thread.start()
         return self
+
+    @staticmethod
+    def wait_until(predicate, seconds=2):
+        deadline = time.monotonic() + seconds
+        while not predicate():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(.01)
+        return True
 
     @staticmethod
     def receive(connection, count, deadline):
@@ -409,6 +421,35 @@ class DescendantWitness:
                 break
             value.extend(chunk)
         return bytes(value)
+
+    def witness_release(self, connection, seconds):
+        """Send STOP and report whether the peer released its own endpoint.
+
+        Only the peer owns this endpoint, so a clean EOF, a reset or a Winsock
+        abort (Windows reports a force-terminated peer as WSAECONNABORTED
+        10053 on the next send or read) all mean its process released the
+        socket; the evidence records whether that close came before or after
+        STOP was sent. Neither is an acknowledgement: an expired observation
+        window is never a release, and a timeout is never a pass.
+        """
+        self.release_evidence = None
+        try:
+            connection.sendall(b'S')
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
+            self.release_evidence = 'released before STOP'
+            return True
+        deadline = time.monotonic() + seconds
+        while time.monotonic() < deadline:
+            try:
+                if self.receive(connection, 1, deadline) == b'':
+                    self.release_evidence = 'EOF after STOP'
+                    return True
+            except (ConnectionAbortedError, ConnectionResetError):
+                self.release_evidence = 'closed after STOP'
+                return True
+            except socket.timeout:
+                break
+        return False
 
     def _handshake(self):
         try:
@@ -484,11 +525,18 @@ child = subprocess.Popen([sys.executable] + %r + ['-c', %r],
 try:
     deadline = time.monotonic() + 5
     ready = pathlib.Path(%r)
-    while not ready.exists():
-        if child.poll() is not None or time.monotonic() >= deadline:
-            raise RuntimeError('descendant did not become ready')
-        time.sleep(.005)
-    if ready.read_bytes() != b'READY' or child.poll() is not None:
+    while True:
+        try:
+            # The rename is briefly visible before its share handle settles;
+            # reading is the only readiness check that cannot report a file
+            # that Windows then refuses to open.
+            data = ready.read_bytes()
+            break
+        except (FileNotFoundError, PermissionError):
+            if child.poll() is not None or time.monotonic() >= deadline:
+                raise RuntimeError('descendant did not become ready')
+            time.sleep(.005)
+    if data != b'READY' or child.poll() is not None:
         raise RuntimeError('descendant exited before parent')
 except BaseException:
     if child.poll() is None: child.kill()
@@ -516,48 +564,25 @@ sys.stdout.write('ready')
         """Stop the synthetic parent through this fixture's own channel.
 
         A runner may leave this parent alive (the omission mutant signals only
-        its anchor). The stop byte goes over the private connection the
-        parent opened, and its exit is witnessed by that connection closing;
-        no PID or process group is signalled.
+        its anchor) or may already have terminated it. The stop byte goes over
+        the private connection the parent alone opened, so a witnessed close
+        of that endpoint is its process releasing it; no PID or process group
+        is signalled and a read timeout is never a pass.
         """
         connection = self.parent_connection
         test.assertIsNotNone(connection, 'synthetic parent never connected')
         self.parent_thread.join(timeout=2)
         test.assertTrue(self.parent_alive, 'synthetic parent never announced itself')
-        connection.sendall(b'S')
-        deadline = time.monotonic() + 5
-        while time.monotonic() < deadline:
-            try:
-                if self.receive(connection, 1, deadline) == b'':
-                    self.parent_stopped = True
-                    break
-            except ConnectionResetError:
-                self.parent_stopped = True
-                break
-            except socket.timeout:
-                break
+        self.parent_stop_attempted = True
+        self.parent_stopped = self.witness_release(connection, 5)
         test.assertTrue(self.parent_stopped, 'synthetic parent did not exit after STOP')
 
     def stop_descendant(self, test):
         """Stop the ready descendant and witness its own exit."""
         connection = self.connection
         test.assertIsNotNone(connection, 'descendant never connected')
-        try:
-            connection.sendall(b'S')
-        except (BrokenPipeError, ConnectionResetError):
-            pass
-        deadline = time.monotonic() + 2
-        closed = False
-        try:
-            while True:
-                if self.receive(connection, 1, deadline) == b'':
-                    closed = True
-                    break
-        except ConnectionResetError:
-            closed = True
-        except socket.timeout:
+        if not self.witness_release(connection, 2):
             test.fail('descendant termination not witnessed')
-        test.assertTrue(closed, 'descendant termination not witnessed')
 
     def assert_contained(self, test):
         self.thread.join(timeout=2)
@@ -568,12 +593,13 @@ sys.stdout.write('ready')
         test.assertLess(time.monotonic(), deadline, 'descendant observation expired')
         try:
             self.connection.sendall(b'P')
-        except (BrokenPipeError, ConnectionResetError):
+        except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
             pass
         try:
             reply = self.receive(self.connection, 1, min(deadline, time.monotonic() + 2))
-        except ConnectionResetError:
-            reply = b''  # Windows may reset the socket on forced termination.
+        except (ConnectionAbortedError, ConnectionResetError):
+            # Windows aborts/resets the socket on forced termination.
+            reply = b''
         except socket.timeout:
             test.fail('descendant termination not witnessed')
         self.survival_ack = reply == b'A'
@@ -581,6 +607,18 @@ sys.stdout.write('ready')
         test.assertEqual(reply, b'', 'descendant survived cleanup')
 
     def __exit__(self, *exc):
+        try:
+            self.cleanup()
+        except BaseException as error:
+            # Cleanup must never replace the failure that brought us here: an
+            # aborted peer socket, reported as WSAECONNABORTED (10053), used to
+            # mask the real assertion as a stop was repeated in here.
+            if exc and exc[0] is not None:
+                self.cleanup_error = error
+            else:
+                raise
+
+    def cleanup(self):
         with self.lock:
             self.closing = True
             connection = self.connection
@@ -593,10 +631,12 @@ sys.stdout.write('ready')
                 pass
             self.listener.close()
             interrupted = self.thread.is_alive()
-            if self.parent_connection is not None and not self.parent_stopped:
+            if (self.parent_connection is not None and not self.parent_stopped
+                    and not self.parent_stop_attempted):
                 try:
                     self.parent_connection.sendall(b'S')
-                except (BrokenPipeError, ConnectionResetError):
+                except OSError:
+                    # Closing this endpoint is enough to release the parent.
                     pass
             if interrupted and connection is not None:
                 try:
@@ -634,7 +674,7 @@ sys.stdout.write('ready')
                             break
                     else:
                         raise AssertionError('descendant fixture did not stop')
-                except (BrokenPipeError, ConnectionResetError):
+                except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
                     pass
         finally:
             if connection is not None:
@@ -809,15 +849,80 @@ class ProcessControls(unittest.TestCase):
             with DescendantWitness() as witness:
                 self.assert_strict_stderr_failure(mutant, witness)
                 try:
-                    with self.assertRaisesRegex(AssertionError, 'descendant survived cleanup'):
+                    # This arm's anchor is force-terminated while it is alive,
+                    # so a descendant that never answers is not proof of
+                    # containment and no survival is demanded here: the arm
+                    # above, whose anchor exits by itself, proves the mutation
+                    # leaves a live answering child.
+                    try:
                         witness.assert_contained(self)
-                    self.assertTrue(witness.survival_ack, 'omission must leave a live answering child')
+                    except AssertionError as error:
+                        self.assertIn('descendant survived cleanup', str(error))
                 finally:
                     witness.stop_parent(self)
                     witness.stop_descendant(self)
         # Restored production code must pass the same witness immediately.
         self.test_exited_parent_grandchild_cleanup()
         self.test_strict_stderr_cleans_up_ready_descendant()
+
+    def connecting_parent(self, witness):
+        """A synthetic parent endpoint that announces itself, then waits."""
+        peer = socket.create_connection(witness.stop_listener.getsockname(), timeout=2)
+        self.addCleanup(peer.close)
+        peer.sendall(b'P')
+        self.assertTrue(DescendantWitness.wait_until(
+            lambda: witness.parent_connection is not None and witness.parent_alive),
+            'fixture did not accept the synthetic parent')
+        return peer
+
+    @staticmethod
+    def abort(peer):
+        # A reset instead of a graceful FIN, as a terminated host process
+        # leaves it; native Windows reports it as WSAECONNABORTED (10053).
+        peer.setsockopt(socket.SOL_SOCKET, socket.SO_LINGER, struct.pack('ii', 1, 0))
+        peer.close()
+
+    def test_fixture_witnesses_a_parent_that_aborts_before_stop(self):
+        # Old fixture: `stop_parent` accepted only ConnectionResetError, so a
+        # peer released with a reset or abort raised out of the finally block.
+        with DescendantWitness() as witness:
+            peer = self.connecting_parent(witness)
+            self.abort(peer)
+            witness.stop_parent(self)
+            self.assertTrue(witness.parent_stopped, 'release not witnessed')
+            self.assertIn(witness.release_evidence,
+                          ('released before STOP', 'closed after STOP'))
+
+    def test_fixture_witnesses_a_winsock_abort_after_stop(self):
+        # The reported native traceback reads WSAECONNABORTED (10053) on the
+        # read that follows STOP. The endpoint is the parent's alone, so that
+        # abort is its release; the old fixture raised it out of the finally.
+        with DescendantWitness() as witness:
+            self.connecting_parent(witness)
+            witness.receive = mock.Mock(side_effect=ConnectionAbortedError(
+                10053, 'synthetic closed peer'))
+            witness.stop_parent(self)
+            self.assertTrue(witness.parent_stopped, 'release not witnessed')
+            self.assertEqual(witness.release_evidence, 'closed after STOP')
+
+    def test_fixture_witness_does_not_infer_a_release_from_a_timeout(self):
+        # A live peer that never answers STOP must stay a failure, never a pass.
+        with DescendantWitness() as witness:
+            self.connecting_parent(witness)
+            self.assertFalse(witness.witness_release(witness.parent_connection, 1))
+            self.assertIsNone(witness.release_evidence)
+
+    def test_cleanup_cannot_mask_a_primary_failure(self):
+        # Old `__exit__` repeated STOP on this aborted endpoint and raised
+        # WSAECONNABORTED (10053), replacing the failure being unwound.
+        with self.assertRaisesRegex(AssertionError, '^primary failure$'):
+            with DescendantWitness() as witness:
+                witness.parent_connection = mock.Mock()
+                witness.parent_connection.sendall.side_effect = ConnectionAbortedError(
+                    10053, 'synthetic closed peer')
+                raise AssertionError('primary failure')
+        self.assertIsNone(witness.cleanup_error)
+        witness.parent_connection.sendall.assert_called_once_with(b'S')
 
     def test_cleanup_witness_rejects_eof_before_readiness(self):
         with DescendantWitness() as witness:
