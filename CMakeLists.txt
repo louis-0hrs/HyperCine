@@ -888,6 +888,15 @@ if(HYPERCINE_BUILD_STANDALONE)
             PROPERTIES LABELS "output-safety;negative-control" TIMEOUT 180)
         add_test(NAME p6_sdk_gap_negative_controls COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_sdk_gap_gate.py")
+        # Corpus-free control: the SDK-gap capture must consume exactly the bytes
+        # whose length and SHA-256 it pins, not a second read of the same path.
+        add_test(NAME sdk_gap_corpus_snapshot_contract COMMAND "${Python3_EXECUTABLE}"
+            -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sdk_gap_corpus.py")
+        add_test(NAME sdk_gap_corpus_snapshot_contract_optimized COMMAND "${Python3_EXECUTABLE}"
+            -B -O "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_sdk_gap_corpus.py")
+        set_tests_properties(sdk_gap_corpus_snapshot_contract
+            sdk_gap_corpus_snapshot_contract_optimized
+            PROPERTIES LABELS "quality;oracle-contract" TIMEOUT 120)
         add_test(NAME p6_sdk_gap_historical_pre325 COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_sdk_gap_gate.py"
             GapGateControls.test_historical_expected_to_fail_before_325)
