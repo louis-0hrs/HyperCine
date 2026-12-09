@@ -3,6 +3,7 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Fast controls for reuse-only setup and non-authoritative timing receipts."""
 import contextlib
+import copy
 import io
 import json
 from pathlib import Path
@@ -13,8 +14,10 @@ import unittest
 from unittest.mock import patch
 if __package__:
     from . import ci_performance as perf
+    from . import leak_scope
 else:
     import ci_performance as perf
+    import leak_scope
 
 
 class CIPerformanceTests(unittest.TestCase):
@@ -236,7 +239,8 @@ class CIPerformanceTests(unittest.TestCase):
         self.assertIn('python ci/run_standalone.py --system "$EXPECTED_SYSTEM" --machine "$EXPECTED_MACHINE"', workflow)
         self.assertIn("HYPERCINE_STANDALONE_CTEST_JOBS: '2'", workflow)
         self.assertIn('mac_candidate_sha == github.sha', workflow)
-        self.assertIn('ASAN_OPTIONS: detect_leaks=0:halt_on_error=1', workflow)
+        self.assertNotIn('ASAN_OPTIONS: detect_leaks=0:halt_on_error=1', workflow)
+        self.assertIn('ASAN_OPTIONS: ' + leak_scope.SANITIZED_OPTIONS, workflow)
         self.assertIn('UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1', workflow)
         self.assertIn("if: runner.os != 'macOS'", workflow)
         self.assertNotIn('continue-on-error', workflow)
@@ -244,6 +248,51 @@ class CIPerformanceTests(unittest.TestCase):
         self.assertIn('cmake --build build-cpu --config Release --parallel 3', cpu)
         self.assertIn('ctest --test-dir build-cpu -C Release --output-on-failure', cpu)
         self.assertNotIn('ctest --test-dir build-cpu -C Release --parallel', cpu)
+
+
+class LeakSanitizerScopeTests(unittest.TestCase):
+    """The Linux sanitizer entry must measure leaks, not inherit a macOS fix."""
+
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1]
+        self.workflows = leak_scope.load_workflows(str(root / '.github/workflows'))
+
+    def _step_location(self, workflows):
+        job = workflows[leak_scope.WORKFLOW]['jobs']['standalone']
+        names = [step.get('name') for step in job['steps']]
+        return job, names.index(leak_scope.STEP_NAME)
+
+    def _refused(self, code, change):
+        workflows = copy.deepcopy(self.workflows)
+        job, index = self._step_location(workflows)
+        change(job, job['steps'][index])
+        with self.assertRaises(leak_scope.LeakScopeError) as caught:
+            leak_scope.verify(workflows)
+        self.assertEqual(code, caught.exception.code)
+
+    def test_real_workflow_measures_linux_leaks(self):
+        self.assertIsNone(leak_scope.verify(self.workflows))
+
+    def test_mac_workaround_on_a_non_mac_step_is_refused(self):
+        # The historical state: one unconditional value copied from the macOS
+        # measurement, on a step that only ever runs on Linux or Windows.
+        self._refused('L2', lambda job, step: step['env'].__setitem__(
+            'ASAN_OPTIONS', 'detect_leaks=0:halt_on_error=1'))
+
+    def test_leak_detection_without_failure_is_refused(self):
+        self._refused('L2', lambda job, step: step['env'].__setitem__(
+            'ASAN_OPTIONS', "${{ matrix.sanitize == 'ON' && 'detect_leaks=1'"
+                            " || 'detect_leaks=0:halt_on_error=1' }}"))
+
+    def test_missing_gate_step_is_refused(self):
+        self._refused('L1', lambda job, step: step.pop('name'))
+
+    def test_gate_step_that_could_run_on_mac_is_refused(self):
+        self._refused('L3', lambda job, step: step.__setitem__('if', 'always()'))
+
+    def test_matrix_without_the_sanitized_entry_is_refused(self):
+        self._refused('L4', lambda job, step: job['strategy']['matrix'].__setitem__(
+            'include', '[{"name":"Windows MSVC x64 Release","sanitize":"OFF"}]'))
 
 
 if __name__ == '__main__':
