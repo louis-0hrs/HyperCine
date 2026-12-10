@@ -114,10 +114,11 @@ CMake 3.31.12, Python 3.12, CPU-only.
 | --- | --- |
 | `tests/test_p6_profile_measure.py`, normal and `-O` | 15 passed each |
 | Seven single-rule mutants above | 7 caught |
-| Complete strict standalone CTest, serial `Release` | **175 registered, 175 passed, 0 skipped, 0 failed**, 1907.65 s |
+| Complete strict standalone CTest, serial `Release` | **175 registered, 175 passed, 0 skipped, 0 failed**, 1920.24 s |
+| same tree, earlier serial run | 175 registered, 175 passed, 1907.65 s |
 
-The two new entries are `p6_profile_measure_contract` (5.62 s) and
-`p6_profile_measure_optimized` (5.81 s), and both are listed in `REQUIRED`, so
+The two new entries are `p6_profile_measure_contract` (7.78 s) and
+`p6_profile_measure_optimized` (5.72 s), and both are listed in `REQUIRED`, so
 a dropped registration fails the gate. The configure is standalone on, upstream
 off, external decode required, CUDA/Metal/Vulkan off, Visual Studio 17 2022 x64.
 A detached checkout of protected `main` `a627ca3` in that same configure
