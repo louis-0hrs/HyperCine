@@ -36,11 +36,11 @@ class PinnedSourceReads(unittest.TestCase):
         path.write_bytes(data)
         return path
 
-    def symlink(self, target, link):
+    def symlink(self, target, link, directory=False):
         # Creating a link needs a privilege a Windows host may not grant; no
         # control can run there, and an error would misreport that as a defect.
         try:
-            os.symlink(target, link)
+            os.symlink(target, link, target_is_directory=directory)
         except OSError as error:
             if os.name == "nt" and getattr(error, "winerror", None) == 1314:
                 self.skipTest("Windows symlink privilege is unavailable")
@@ -102,6 +102,24 @@ class PinnedSourceReads(unittest.TestCase):
         with self.assertRaises(SystemExit) as caught:
             corpus.pinned_bytes(self.root / "manifest.json", pin[0], pin[1],
                                 {"manifest.json": pin}, self.root, "source manifest")
+        self.assertNotIn(str(self.root), str(caught.exception))
+
+    def test_artifact_under_a_linked_parent_directory_is_refused(self):
+        """A linked parent directory is path syntax, not a retained artifact.
+
+        `pinned_bytes` opens every path component without following a link.
+        Resolving only the parent and refusing the final component would accept
+        this artifact, because its bytes and length do match the index entries.
+        """
+        data = b'{"frames": []}'
+        parent = self.root / "real" / "low"
+        parent.mkdir(parents=True)
+        (parent / "manifest.json").write_bytes(data)
+        self.symlink(parent, self.root / "linked", directory=True)
+        pin = (len(data), hashlib.sha256(data).hexdigest())
+        with self.assertRaises(SystemExit) as caught:
+            corpus.pinned_bytes(self.root / "linked" / "manifest.json", pin[0], pin[1],
+                                {"linked/manifest.json": pin}, self.root, "source manifest")
         self.assertNotIn(str(self.root), str(caught.exception))
 
     @unittest.skipUnless(os.name == "nt", "Windows symlink-privilege semantics")
