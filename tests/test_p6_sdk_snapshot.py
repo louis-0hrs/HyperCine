@@ -38,6 +38,45 @@ def pin(path):
     return len(data), sha(data)
 
 
+def measure_fixture(tmp):
+    """A two-frame low/sequence-120f corpus with its transfer index."""
+    root = Path(tmp) / 'corpus'
+    kind = 'low/sequence-120f'
+    frames = []
+    for frame in (0, 1):
+        source = b'input bytes %d' % frame
+        packet = b'packet bytes %d' % frame
+        for name, data in (('inputs/frame_%04d.bgra' % frame, source),
+                           ('packets/frame_%04d.cfhd' % frame, packet)):
+            path = root / kind / name
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes(data)
+        frames.append({'frame_index': frame,
+                       'input': kind + '/inputs/frame_%04d.bgra' % frame,
+                       'packet': kind + '/packets/frame_%04d.cfhd' % frame,
+                       'input_sha256': sha(source), 'input_byte_length': len(source),
+                       'sdk_sha256': sha(packet), 'sdk_byte_length': len(packet),
+                       'packet_quant': [1], 'packet_scale': [2],
+                       'packet_tags': [], 'metadata_mask_ranges': []})
+    manifest = {'schema_version': 1, 'profile': 'low', 'kind': 'sequence-120f',
+                'geometry': [1920, 1080], 'timebase': 'SDK default 30 fps',
+                'sdk': {'implementation': 'original CFHD_EncodeSample', 'frozen_ref': gate.FROZEN},
+                'frames': frames}
+    trace = ['%d\t%d\tframe_%d.cfhd' % (frame['frame_index'], frame['sdk_byte_length'],
+                                       frame['frame_index']) for frame in frames]
+    for rel, data in ((kind + '/manifest.json', json.dumps(manifest).encode()),
+                      (kind + '/packets/trace.tsv', ('\n'.join(trace) + '\n').encode())):
+        path = root / rel
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+    index = {}
+    for path in root.rglob('*'):
+        if path.is_file():
+            data = path.read_bytes()
+            index[path.relative_to(root).as_posix()] = (len(data), sha(data))
+    return root, index
+
+
 class SnapshotBinding(unittest.TestCase):
     """A verified artifact is consumed as bytes, not as a re-opened path."""
 
@@ -120,6 +159,35 @@ class TransferIndexBinding(unittest.TestCase):
                 with self.subTest(pin=pin_value), self.assertRaisesRegex(ValueError, 'invalid transfer index pin'):
                     gate.pinned_index(root, pin_value)
 
+    def test_declared_pin_above_the_tool_budget_is_refused_before_opening(self):
+        """A transient index may claim twenty digits; the tool decides the cap."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            (root / 'packet.cfhd').write_bytes(b'x' * 8)
+            index = {'packet.cfhd': (gate.MAX_ARTIFACT_BYTES + 1, sha(b'x'))}
+            with mock.patch.object(gate, '_read_snapshot',
+                                   side_effect=AssertionError('artifact was opened')):
+                for verify in (gate.verified_bytes, gate.verified):
+                    with self.subTest(verify=verify.__name__), \
+                            self.assertRaisesRegex(SystemExit, 'artifact byte budget'):
+                        verify(root, 'packet.cfhd', index)
+
+    def test_inventory_pass_streams_instead_of_allocating(self):
+        """The inventory hash must not materialize every artifact in memory."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = b'inventory artifact' * 32
+            (root / 'packet.cfhd').write_bytes(data)
+            index = {'packet.cfhd': (len(data), sha(data))}
+            with mock.patch.object(gate, '_read_snapshot',
+                                   side_effect=AssertionError('artifact was allocated')):
+                self.assertEqual(gate.verified(root, 'packet.cfhd', index),
+                                 root / 'packet.cfhd')
+
+            (root / 'packet.cfhd').write_bytes(b'inventory artifacT' * 32)
+            with self.assertRaisesRegex(SystemExit, 'hash mismatch'):
+                gate.verified(root, 'packet.cfhd', index)
+
     def test_windows_inventory_reads_the_index_once(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -168,48 +236,48 @@ class ChildHandoff(unittest.TestCase):
                 with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'invalid staged input name'):
                     gate.stage_bytes(Path(tmp) / 'staged', [(name, b'x')])
 
+    def test_staging_refuses_a_request_beyond_the_scratch_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / 'staged'
+            with self.assertRaisesRegex(ValueError, 'scratch byte budget'):
+                gate.staging_directory(destination, [gate.MAX_STAGING_BYTES + 1])
+            # A boolean is an int subclass but is not a byte count.
+            with self.assertRaisesRegex(ValueError, 'invalid staged input size'):
+                gate.staging_directory(destination, [True])
+            self.assertFalse(destination.exists(), 'a refused request still created staging')
+
+    def test_staging_refuses_insufficient_free_space(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            destination = Path(tmp) / 'staged'
+            with mock.patch.object(gate, 'available_bytes', return_value=1023):
+                with self.assertRaisesRegex(ValueError, 'insufficient free space'):
+                    gate.staging_directory(destination, [1024])
+            self.assertFalse(destination.exists(), 'a refused request still created staging')
+
+    def test_admission_refusal_never_launches_the_child(self):
+        """A session that cannot be staged must fail before the encoder runs."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root, index = measure_fixture(tmp)
+            with mock.patch.object(gate, 'available_bytes', return_value=0):
+                with mock.patch.object(gate.subprocess, 'run',
+                                       side_effect=AssertionError('child was launched')):
+                    with self.assertRaisesRegex(ValueError, 'insufficient free space'):
+                        gate.measure(root, index, root / 'encoder', Path(tmp) / 'work', 'low',
+                                     'sequence-120f', 2)
+            self.assertFalse((Path(tmp) / 'work' / 'staged').exists(),
+                             'a refused run created staging')
+
     def test_measure_passes_staged_inputs_to_the_encoder(self):
         """The real comparison entry hands the child copies, not corpus paths."""
         with tempfile.TemporaryDirectory() as tmp:
-            root = Path(tmp) / 'corpus'
+            root, index = measure_fixture(tmp)
             kind = 'low/sequence-120f'
-            frames = []
-            for frame in (0, 1):
-                source = b'input bytes %d' % frame
-                packet = b'packet bytes %d' % frame
-                for name, data in (('inputs/frame_%04d.bgra' % frame, source),
-                                   ('packets/frame_%04d.cfhd' % frame, packet)):
-                    path = root / kind / name
-                    path.parent.mkdir(parents=True, exist_ok=True)
-                    path.write_bytes(data)
-                frames.append({'frame_index': frame,
-                               'input': kind + '/inputs/frame_%04d.bgra' % frame,
-                               'packet': kind + '/packets/frame_%04d.cfhd' % frame,
-                               'input_sha256': sha(source), 'input_byte_length': len(source),
-                               'sdk_sha256': sha(packet), 'sdk_byte_length': len(packet),
-                               'packet_quant': [1], 'packet_scale': [2],
-                               'packet_tags': [], 'metadata_mask_ranges': []})
-            manifest = {'schema_version': 1, 'profile': 'low', 'kind': 'sequence-120f',
-                        'geometry': [1920, 1080], 'timebase': 'SDK default 30 fps',
-                        'sdk': {'implementation': 'original CFHD_EncodeSample', 'frozen_ref': gate.FROZEN},
-                        'frames': frames}
-            trace = ['%d\t%d\tframe_%d.cfhd' % (frame['frame_index'], frame['sdk_byte_length'],
-                                               frame['frame_index']) for frame in frames]
-            for rel, data in ((kind + '/manifest.json', json.dumps(manifest).encode()),
-                              (kind + '/packets/trace.tsv', ('\n'.join(trace) + '\n').encode())):
-                path = root / rel
-                path.parent.mkdir(parents=True, exist_ok=True)
-                path.write_bytes(data)
-            index = {}
-            for path in root.rglob('*'):
-                if path.is_file():
-                    data = path.read_bytes()
-                    index[path.relative_to(root).as_posix()] = (len(data), sha(data))
-
             recorded = {}
 
             def child(argv, **kwargs):
                 recorded['argv'] = argv
+                recorded['staged'] = {Path(path).name: Path(path).read_bytes()
+                                      for path in argv[-2:]}
                 # The replacement happens when the child would open its inputs.
                 for frame in (0, 1):
                     (root / kind / ('inputs/frame_%04d.bgra' % frame)).write_bytes(b'replaced input bytes')
@@ -222,9 +290,14 @@ class ChildHandoff(unittest.TestCase):
                                      'sequence-120f', 2)
             inputs = recorded['argv'][-2:]
             self.assertEqual(len(inputs), 2)
-            for frame, staged in enumerate(inputs):
-                self.assertNotIn(str(root), staged, 'the child received a corpus path')
-                self.assertEqual(Path(staged).read_bytes(), b'input bytes %d' % frame)
+            for path in inputs:
+                self.assertNotIn(str(root), path, 'the child received a corpus path')
+            self.assertEqual(recorded['staged']['frame_0000.bgra'], b'input bytes 0')
+            self.assertEqual(recorded['staged']['frame_0001.bgra'], b'input bytes 1')
+
+            # Retention is bounded to the child's use: the run drops the copies.
+            self.assertFalse((Path(tmp) / 'work' / 'staged' / 'low' / 'sequence-120f').exists(),
+                             'staged inputs outlived the child')
 
     def test_windows_source_inputs_stage_the_verified_bytes(self):
         with tempfile.TemporaryDirectory() as tmp:
@@ -247,6 +320,57 @@ class ChildHandoff(unittest.TestCase):
 
             (root / rel).write_bytes(b'replaced sequence input')
             self.assertEqual(Path(staged[0]).read_bytes(), original)
+
+    def test_hold_ramp_base_is_not_held_or_re_read_per_amplitude(self):
+        """Only the one base frame the derivation needs remains in memory."""
+        with tempfile.TemporaryDirectory() as tmp:
+            root, gap = Path(tmp) / 'windows', Path(tmp) / 'gap'
+            base_rel = 'inputs/sequence-120f/frame_0006.bgra'
+            base = b'\x10\x20\x30\x40' * 4
+            for tree in (root, gap):
+                path = tree / base_rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(base)
+            frames = [{'input': base_rel, 'input_sha256': sha(base),
+                       'input_byte_length': len(base)}]
+            for percent in (50, 60):
+                rel = 'inputs/hold-ramp/amplitude_%d.bgra' % percent
+                lut = bytes((v*percent+128*(100-percent))//100 for v in range(256))
+                derived = bytearray(base)
+                for channel in range(3):
+                    derived[channel::4] = derived[channel::4].translate(lut)
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                path.write_bytes(bytes(derived))
+                frames.append({'input': rel, 'input_sha256': sha(bytes(derived)),
+                               'input_byte_length': len(derived)})
+            index = {frame['input']: (frame['input_byte_length'], frame['input_sha256'])
+                     for frame in frames}
+            reads = {}
+            real = windows.verified_bytes
+
+            def counting(tree, rel, rows):
+                reads[(Path(tree), rel)] = reads.get((Path(tree), rel), 0) + 1
+                return real(tree, rel, rows)
+
+            with mock.patch.object(windows, 'verified_bytes', side_effect=counting):
+                staged = windows.source_inputs(root, index, gap, dict(index), frames,
+                                               Path(tmp) / 'staged')
+            self.assertEqual(len(staged), 3)
+            # The independent Linux original is hashed once, not once per amplitude.
+            self.assertEqual(reads.get((gap, base_rel)), 1)
+            self.assertEqual(reads.get((root, base_rel)), 1)
+
+    def test_emitted_output_is_read_under_a_bound(self):
+        """The writer's own packets are read under a budget, not as whole files."""
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'frame_0000.cfhd'
+            path.write_bytes(b'x' * 16)
+            self.assertEqual(windows.output_bytes(path, 16), b'x' * 16)
+            with self.assertRaises(ValueError):
+                windows.output_bytes(path, 8)
+            with self.assertRaises(ValueError):
+                windows.output_bytes(path, 0)
 
     def test_staged_snapshot_is_rehashed_before_it_is_compared(self):
         with tempfile.TemporaryDirectory() as tmp:

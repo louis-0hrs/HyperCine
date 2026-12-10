@@ -12,6 +12,7 @@ the trace comparison or the child process.
 import argparse
 import hashlib
 import json
+import shutil
 import subprocess
 import tempfile
 import sys
@@ -19,10 +20,11 @@ from pathlib import Path
 from p6_output_paths import read_bounded
 from p6_writer_parity import parse_transfer_index, sha_file, first_diff
 from sdk_gap_corpus import PROFILES, FROZEN, packet_tables, sample
-from verify_windows_sdk_corpus import _read_snapshot
+from verify_windows_sdk_corpus import MAX_ARTIFACT_BYTES, _hash_artifact, _read_snapshot
 
 # Tool budgets, not CFHD format maxima.
 MAX_INDEX_BYTES = 8 * 1024 * 1024
+MAX_STAGING_BYTES = 1024 * 1024 * 1024
 
 
 def _artifact(root, rel, index):
@@ -35,12 +37,26 @@ def _artifact(root, rel, index):
     return path
 
 
-def _pinned_snapshot(root, rel, index, label):
-    """Return the one bounded read whose length and SHA-256 are pinned."""
+def _declared_pin(root, rel, index, label):
+    """Validate the selector and refuse a declaration the tool cannot afford.
+
+    An index record may claim up to twenty decimal digits, so its declared size
+    must never become the read budget. The tool's own artifact ceiling decides
+    what is admissible, and it is checked before the artifact is opened.
+    """
     path = _artifact(root, rel, index)
     size, digest = index[rel]
+    if size > MAX_ARTIFACT_BYTES:
+        raise SystemExit(label + ' exceeds the artifact byte budget')
+    return path, size, digest
+
+
+def _pinned_snapshot(root, rel, index, label):
+    """Return the one bounded read whose length and SHA-256 are pinned."""
+    path, size, digest = _declared_pin(root, rel, index, label)
     try:
-        data = _read_snapshot(root, path.relative_to(root).as_posix(), max(1, size), exact=size)
+        data = _read_snapshot(root, path.relative_to(root).as_posix(),
+                              MAX_ARTIFACT_BYTES, exact=size)
     except ValueError:
         raise SystemExit(label + ' byte length mismatch') from None
     actual = hashlib.sha256(data).hexdigest()
@@ -51,8 +67,22 @@ def _pinned_snapshot(root, rel, index, label):
 
 
 def verified(root, rel, index):
-    """Verify one corpus artifact without returning consumable bytes."""
-    return _pinned_snapshot(root, rel, index, 'corpus artifact')[0]
+    """Verify one corpus artifact without retaining or returning its bytes.
+
+    An inventory pass visits every indexed file. Hashing it in one snapshot
+    would allocate each artifact in full, so the pinned bytes are streamed and
+    only their digest is kept.
+    """
+    path, size, digest = _declared_pin(root, rel, index, 'corpus artifact')
+    try:
+        actual = _hash_artifact(root, path.relative_to(root).as_posix(),
+                                MAX_ARTIFACT_BYTES, exact=size)
+    except ValueError:
+        raise SystemExit('corpus artifact byte length mismatch') from None
+    if actual != digest:
+        raise SystemExit('corpus artifact hash mismatch (%s): expected %s actual %s'
+                         % (path.name, digest, actual))
+    return path
 
 
 def verified_bytes(root, rel, index):
@@ -91,13 +121,47 @@ def staged_name(name):
     return name
 
 
-def staging_directory(destination):
-    """Create the staging directory this run owns, refusing an existing path."""
+def staging_budget(sizes):
+    """Return the declared staging total, refusing a request beyond the budget."""
+    total = 0
+    for size in sizes:
+        if type(size) is not int or size < 0:
+            raise ValueError('invalid staged input size')
+        total += size
+        if total > MAX_STAGING_BYTES:
+            raise ValueError('input staging exceeds the scratch byte budget')
+    return total
+
+
+def available_bytes(path):
+    """Free bytes on the filesystem that would hold a new staging directory."""
+    path = Path(path)
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return shutil.disk_usage(path).free
+
+
+def staging_directory(destination, sizes=()):
+    """Create the staging directory this run owns, refusing an existing path.
+
+    Admission happens before anything is created, so a sequence that cannot fit
+    the scratch budget or the free space refuses before a child is launched.
+    """
     if destination.exists():
         raise ValueError('input staging directory already exists')
+    if staging_budget(sizes) > available_bytes(destination.parent):
+        raise ValueError('insufficient free space for input staging')
     try: destination.mkdir(parents=True)
     except FileExistsError: raise ValueError('input staging directory already exists') from None
     return destination
+
+
+def release_staging(destination):
+    """Drop one session's staged inputs once the child has consumed them."""
+    try:
+        shutil.rmtree(destination)
+    except FileNotFoundError:
+        pass
 
 
 def stage_file(destination, number, name, data):
@@ -114,7 +178,7 @@ def stage_bytes(destination, entries):
     entries = list(entries)
     for name, _ in entries:
         staged_name(name)
-    staging_directory(destination)
+    staging_directory(destination, [len(data) for _, data in entries])
     return [stage_file(destination, number, name, data)
             for number, (name, data) in enumerate(entries)]
 
@@ -164,29 +228,38 @@ def measure(root, index, encoder, work, profile, kind, count):
     sdk_trace=verified_bytes(root,profile+'/'+kind+'/packets/trace.tsv',index).decode('utf-8').splitlines()
     expected_trace=['%d\t%d\tframe_%d.cfhd' % (f['frame_index'],f['sdk_byte_length'],f['frame_index']) for f in frames]
     if sdk_trace!=expected_trace: raise ValueError('original SDK trace count/order/size mismatch')
-    # The child receives staged copies of the verified inputs, not corpus paths.
-    staging=staging_directory(work/'staged'/profile/kind)
-    inputs=[];packets=[]
-    for number,f in enumerate(frames):
-        if (index[f['input']]!=(f['input_byte_length'],f['input_sha256']) or
-            index[f['packet']]!=(f['sdk_byte_length'],f['sdk_sha256'])):
+    for f in frames:
+        if (index.get(f['input'])!=(f['input_byte_length'],f['input_sha256']) or
+            index.get(f['packet'])!=(f['sdk_byte_length'],f['sdk_sha256'])):
             raise ValueError('frame/transfer provenance mismatch')
-        source=verified_bytes(root,f['input'],index)
-        packet=verified_bytes(root,f['packet'],index)
-        q,s,t,masks=packet_tables(packet)
-        if (q,s,t,masks)!=(f['packet_quant'],f['packet_scale'],f['packet_tags'],f['metadata_mask_ranges']):
-            raise ValueError('packet tables/tags differ from manifest')
-        inputs.append(stage_file(staging,2*number,Path(f['input']).name,source))
-        packets.append(stage_file(staging,2*number+1,Path(f['packet']).name,packet))
-    directory=work/profile/kind
-    # A fresh directory is mandatory; stale emitted packets cannot fill gaps.
-    if directory.exists(): raise ValueError('work output already exists')
-    # The CLI owns and publishes only its final fresh output directory; the
-    # validator owns the per-profile parent inside its unique run.
-    directory.parent.mkdir(parents=True, exist_ok=True)
-    prefix=[sys.executable,str(encoder)] if encoder.suffix=='.py' else [str(encoder)]
-    subprocess.run(prefix+['--coefficient-hash','off','--quality',profile,str(directory)]+inputs,
-                   check=True,capture_output=True,text=True)
+    # The child receives staged copies of the verified inputs, not corpus paths.
+    declared=[size for f in frames for size in (index[f['input']][0],index[f['packet']][0])]
+    staging=staging_directory(work/'staged'/profile/kind,declared)
+    try:
+        inputs=[];packets=[]
+        for number,f in enumerate(frames):
+            source=verified_bytes(root,f['input'],index)
+            packet=verified_bytes(root,f['packet'],index)
+            q,s,t,masks=packet_tables(packet)
+            if (q,s,t,masks)!=(f['packet_quant'],f['packet_scale'],f['packet_tags'],f['metadata_mask_ranges']):
+                raise ValueError('packet tables/tags differ from manifest')
+            inputs.append(stage_file(staging,2*number,Path(f['input']).name,source))
+            packets.append(stage_file(staging,2*number+1,Path(f['packet']).name,packet))
+        directory=work/profile/kind
+        # A fresh directory is mandatory; stale emitted packets cannot fill gaps.
+        if directory.exists(): raise ValueError('work output already exists')
+        # The CLI owns and publishes only its final fresh output directory; the
+        # validator owns the per-profile parent inside its unique run.
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        prefix=[sys.executable,str(encoder)] if encoder.suffix=='.py' else [str(encoder)]
+        subprocess.run(prefix+['--coefficient-hash','off','--quality',profile,str(directory)]+inputs,
+                       check=True,capture_output=True,text=True)
+        return _compare_frames(directory,frames,packets,profile,count)
+    finally:
+        release_staging(staging)
+
+
+def _compare_frames(directory,frames,packets,profile,count):
     trace=json.loads((directory/'trace.json').read_text())['frames'];trace_contract(trace,count)
     rows=[]
     for f,actual,packet_path in zip(frames,trace,packets):

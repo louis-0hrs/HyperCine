@@ -11,8 +11,11 @@ import sys
 import tempfile
 from pathlib import Path
 from p6_sdk_gap_gate import (verified, verified_bytes, pinned_index, staging_directory,
-                            stage_file, trace_contract, packet_tables, FROZEN, sample)
+                            stage_file, release_staging, trace_contract, packet_tables,
+                            FROZEN, sample)
+from p6_output_paths import read_bounded
 from p6_writer_parity import first_diff
+from verify_windows_sdk_corpus import MAX_METADATA_BYTES, MAX_PACKET_BYTES
 
 PINS = {
     'group-a-sequences': '62c6f4c9297d760f1f14bde73ad15f62ca254371fa8b05f55c7ddf68e1d2e0bc',
@@ -24,6 +27,12 @@ PROFILES = ['low', 'medium', 'high', 'filmscan1']
 LIMITS = dict(zip(PROFILES[:3], [110000000, 130000000, 150000000]))
 STATE = [0, 2, 3, 2, 1, 1, 0]
 STATE_SOURCE = 'original SDK CSampleEncoder::m_encoder->q read immediately after CFHD_EncodeSample; no state injection'
+
+
+def output_bytes(path, maximum=MAX_PACKET_BYTES):
+    """Read one artifact this run emitted under an absolute bound."""
+    with path.open('rb') as stream:
+        return read_bounded(stream, maximum)
 
 
 def inventory(root, pin):
@@ -97,18 +106,24 @@ def source_inputs(root, index, gap_root, gap_index, frames, destination):
     Every artifact is consumed from the snapshot that was verified, and the
     encoder child receives staged copies of those bytes instead of the corpus
     paths, so a replacement after verification cannot change what it encodes.
+    Only the one hold-ramp base frame this derivation needs is kept; holding
+    the whole original sequence would double the corpus in memory.
     """
-    cache = {}
+    base_rel = 'inputs/sequence-120f/frame_0006.bgra'
+    base = []
     def original(rel):
-        if rel not in cache:
-            cache[rel] = verified_bytes(gap_root, rel, gap_index)
-        return cache[rel]
-    staging = staging_directory(destination)
+        if rel == base_rel:
+            if not base:
+                base.append(verified_bytes(gap_root, rel, gap_index))
+            return base[0]
+        return verified_bytes(gap_root, rel, gap_index)
+    for f in frames:
+        if index.get(f['input']) != (f['input_byte_length'], f['input_sha256']):
+            raise ValueError('Windows input provenance disagrees with the transfer index')
+    staging = staging_directory(destination, [index[f['input']][0] for f in frames])
     staged = []
     for number, f in enumerate(frames):
         rel = f['input']
-        if index[rel] != (f['input_byte_length'], f['input_sha256']):
-            raise ValueError('Windows input provenance disagrees with the transfer index')
         data = verified_bytes(root, rel, index)
         if rel.startswith('inputs/sequence-120f/'):
             expected = original(rel)
@@ -116,14 +131,11 @@ def source_inputs(root, index, gap_root, gap_index, frames, destination):
             percent = int(Path(rel).stem.split('_')[1])
             if not 0 <= percent <= 100:
                 raise ValueError('invalid amplitude')
-            key = ('amplitude', percent)
-            if key not in cache:
-                derived = bytearray(original('inputs/sequence-120f/frame_0006.bgra'))
-                lut = bytes((v*percent+128*(100-percent))//100 for v in range(256))
-                for channel in range(3):
-                    derived[channel::4] = derived[channel::4].translate(lut)
-                cache[key] = derived
-            expected = cache[key]
+            derived = bytearray(original(base_rel))
+            lut = bytes((v*percent+128*(100-percent))//100 for v in range(256))
+            for channel in range(3):
+                derived[channel::4] = derived[channel::4].translate(lut)
+            expected = derived
         else:
             raise ValueError('unqualified input provenance')
         if data != expected:
@@ -150,12 +162,10 @@ def packet_contract(data, frame, code):
 
 def compare(root, index, session, encoder, directory, state, inputs):
     profile = session['profile']; frames = session['frames']; code = PROFILES.index(profile)+1
-    packets = []
     for i, f in enumerate(frames):
-        if index[f['sdk_packet']] != (f['sdk_byte_length'], f['sdk_sha256']):
+        if index.get(f['sdk_packet']) != (f['sdk_byte_length'], f['sdk_sha256']):
             raise ValueError('SDK packet provenance disagrees with the transfer index')
-        data = verified_bytes(root, f['sdk_packet'], index)
-        packet_contract(data, f, code); packets.append(data)
+        packet_contract(verified_bytes(root, f['sdk_packet'], index), f, code)
         if f['previous_sdk_sample_bytes'] != (frames[i-1]['sdk_byte_length'] if i else None):
             raise ValueError('SDK previous sample order mismatch')
     if state:
@@ -172,13 +182,15 @@ def compare(root, index, session, encoder, directory, state, inputs):
     prefix = [sys.executable, str(encoder)] if encoder.suffix == '.py' else [str(encoder)]
     subprocess.run(prefix+['--coefficient-hash', 'off', '--quality', profile, str(directory)]+
                    inputs, check=True, capture_output=True, text=True)
-    trace = json.loads((directory/'trace.json').read_text())['frames']; trace_contract(trace, len(frames))
+    trace = json.loads(output_bytes(directory/'trace.json', MAX_METADATA_BYTES))['frames']
+    trace_contract(trace, len(frames))
     if state:
         for actual in trace:
             integer_state_fields(actual, ('fs_overbitrate', 'fs_rate_limiter', 'previous_sample_bytes'))
     rows = []
-    for i, (f, actual, sdk) in enumerate(zip(frames, trace, packets)):
-        ours = (directory/('frame_%04d.cfhd'%i)).read_bytes()
+    for i, (f, actual) in enumerate(zip(frames, trace)):
+        sdk = verified_bytes(root, f['sdk_packet'], index)
+        ours = output_bytes(directory/('frame_%04d.cfhd'%i))
         q, s = packet_tables(ours)[:2]; sdk_q, sdk_s = packet_tables(sdk)[:2]
         a = sample.normalized_sample(sdk, sample.parse_sample(sdk), f['metadata_mask_ranges'])
         b = sample.normalized_sample(ours, sample.parse_sample(ours), f['metadata_mask_ranges'])
@@ -217,8 +229,11 @@ def main():
         profile = session['profile']
         key = profile+'/'+session.get('sequence', 'direct-state')
         inputs = source_inputs(root, index, gap, gap_index, session['frames'], run/'inputs'/key)
-        out[key] = compare(root, index, session, a.encoder.resolve(), run/key,
-                           a.group == 'group-c-sdk-state', inputs)
+        try:
+            out[key] = compare(root, index, session, a.encoder.resolve(), run/key,
+                               a.group == 'group-c-sdk-state', inputs)
+        finally:
+            release_staging(run/'inputs'/key)
         print(key, out[key]['status'], str(out[key]['matched'])+'/'+str(out[key]['requested']), flush=True)
     a.report.parent.mkdir(parents=True, exist_ok=True)
     a.report.write_text(json.dumps(out, indent=1)+chr(10))
