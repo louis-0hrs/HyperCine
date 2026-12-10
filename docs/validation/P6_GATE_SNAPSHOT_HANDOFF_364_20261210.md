@@ -67,7 +67,7 @@ after the verified read and before consumption:
 | index pin spelling | a partial or malformed pin being accepted |
 | staged copies outside the source root | the child receiving a corpus path |
 | exclusive staging | an existing staging directory being reused |
-| staged names | a staged entry that is a path, not a filename |
+| staged names | a staged entry that is a path, or `.`/`..`, not a filename |
 | staged digest re-check | a staged packet compared without its pin |
 | `measure()` handoff | the real comparison entry passing corpus paths |
 | `source_inputs()` handoff | the Windows gate returning corpus paths |
@@ -82,11 +82,16 @@ this suite; every one is caught, and the restored file was byte-identical:
 | index parsed from a later read | 1 failed |
 | staged digest not re-checked | 1 failed |
 | pinned length not enforced | 1 failed |
+| staging accepts `.`/`..` | 1 error |
 | child receives `root/<input>` (Windows gate) | 1 failed |
 
 Existing controls were re-run unchanged and still pass:
 `tests/test_p6_sdk_gap_gate.py`, `tests/test_p6_windows_sdk_gate.py`,
 `tests/test_windows_sdk_snapshots.py`.
+
+The staged-name control takes a backslash arm only on Windows: on POSIX a
+backslash is an ordinary filename character, so that arm describes Windows
+path semantics and is not asserted elsewhere.
 
 ## Limits
 

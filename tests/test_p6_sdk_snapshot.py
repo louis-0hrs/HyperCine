@@ -17,6 +17,7 @@ means the contract is enforced and not merely that the fixture works.
 """
 import hashlib
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -157,8 +158,13 @@ class ChildHandoff(unittest.TestCase):
                 gate.stage_bytes(destination, [('input.bgra', b'x')])
 
     def test_staging_rejects_a_path_instead_of_a_name(self):
+        # A backslash is a separator only on Windows; on POSIX it is an
+        # ordinary filename character, so that arm is host-specific.
+        names = ['', '.', '..', '../input.bgra', 'folder/input.bgra']
+        if os.name == 'nt':
+            names.append('folder' + chr(92) + 'input.bgra')
         with tempfile.TemporaryDirectory() as tmp:
-            for name in ['', '../input.bgra', 'folder/input.bgra', 'folder' + chr(92) + 'input.bgra']:
+            for name in names:
                 with self.subTest(name=name), self.assertRaisesRegex(ValueError, 'invalid staged input name'):
                     gate.stage_bytes(Path(tmp) / 'staged', [(name, b'x')])
 

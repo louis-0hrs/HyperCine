@@ -85,7 +85,8 @@ def pinned_index(root, pin):
 
 def staged_name(name):
     """A staged entry is a filename inside the staging directory, not a path."""
-    if not isinstance(name, str) or not name or Path(name).name != name:
+    if (not isinstance(name, str) or not name or name in ('.', '..') or
+            Path(name).name != name):
         raise ValueError('invalid staged input name')
     return name
 
