@@ -11,8 +11,8 @@ import sys
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-SPEC = importlib.util.spec_from_file_location(
-    "verify_issue46_group_a", ROOT / "tools" / "verify_issue46_group_a.py")
+SOURCE = ROOT / "tools" / "verify_issue46_group_a.py"
+SPEC = importlib.util.spec_from_file_location("verify_issue46_group_a", SOURCE)
 verifier = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(verifier)
 
@@ -37,11 +37,15 @@ def sequence():
     return [frame(i, 0 if i == 0 else 100) for i in range(120)]
 
 
-class FailClosedGroupA(unittest.TestCase):
+class RejectedCase(unittest.TestCase):
     def assert_rejected(self, action):
         with self.assertRaises(SystemExit) as caught:
             action()
         self.assertIn("FAIL:", str(caught.exception))
+        return caught.exception
+
+
+class FailClosedGroupA(RejectedCase):
 
     def test_valid_sequence_and_tables(self):
         frames = sequence()
@@ -153,6 +157,121 @@ class FailClosedGroupA(unittest.TestCase):
         frames = sequence()
         frames[1]["sdk_byte_length"] = 0
         self.assert_rejected(lambda: verifier.validate_frames(frames, "low"))
+
+
+TRANSFER_PARSE = '        text = data.decode("ascii")\n'
+VERIFY_THEN_READ = ('        text = read_snapshot(root, "TRANSFER_SHA256.tsv", '
+                    'verified.MAX_INDEX_BYTES, "transfer index").decode("ascii")\n')
+PINNED_HASH = ('        actual = verified._hash_artifact(root, rel, '
+               'verified.MAX_ARTIFACT_BYTES, exact=size)\n')
+FIRST_TRANSFER = b"low/sequence-120f/frame_000.cfhd\t1\t" + b"0" * 64 + b"\n"
+SECOND_TRANSFER = b"medium/sequence-120f/frame_001.cfhd\t1\t" + b"1" * 64 + b"\n"
+
+
+def transfer_records(module):
+    """Read the index from a fixture whose second read would be a swap."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        (root / "TRANSFER_SHA256.tsv").write_bytes(FIRST_TRANSFER)
+        with mock.patch.object(module.verified, "_read_snapshot",
+                               side_effect=[FIRST_TRANSFER, SECOND_TRANSFER]), \
+                mock.patch.object(module, "TRANSFER_SHA256",
+                                  module.verified.sha(FIRST_TRANSFER)), \
+                mock.patch.object(module, "EXPECTED_RECORDS", 1):
+            return list(module.load_transfer(root))
+
+
+class SnapshotIdentity(RejectedCase):
+    """Every artifact is interpreted from the one read whose SHA-256 is checked."""
+
+    def test_transfer_index_is_parsed_from_the_verified_bytes(self):
+        self.assertEqual(transfer_records(verifier), ["low/sequence-120f/frame_000.cfhd"])
+
+    def test_transfer_index_over_the_read_budget_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "TRANSFER_SHA256.tsv").write_bytes(
+                b"x" * (verifier.verified.MAX_INDEX_BYTES + 1))
+            error = self.assert_rejected(lambda: verifier.load_transfer(root))
+        self.assertNotIn(directory, str(error))
+
+    def test_directory_in_place_of_the_transfer_index_is_refused(self):
+        # The regular-file check belongs to the opened descriptor; a separate
+        # path observation can be swapped between that check and the read.
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "TRANSFER_SHA256.tsv").mkdir()
+            self.assert_rejected(lambda: verifier.load_transfer(root))
+
+    def test_manifest_is_parsed_and_hashed_from_the_same_bytes(self):
+        first = b'{"sessions": [{"profile": "filmscan1"}], "profile": {"width": 1920, "height": 1080}}'
+        second = b'{"sessions": ["replaced"]}'
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "manifest.json").write_bytes(first)
+            replacements = mock.Mock(side_effect=[first, second])
+            with mock.patch.object(verifier.verified, "_read_snapshot", replacements):
+                manifest, manifest_sha256 = verifier.load_manifest(root)
+        self.assertEqual(replacements.call_count, 1)
+        self.assertEqual(manifest["sessions"], [{"profile": "filmscan1"}])
+        self.assertEqual(manifest_sha256, verifier.verified.sha(first))
+
+    def test_artifact_must_match_its_pinned_length(self):
+        data = b"ab"
+        digest = verifier.verified.sha(data)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "frame_0000.cfhd").write_bytes(data)
+            error = self.assert_rejected(
+                lambda: verifier.verify_artifact(root, "frame_0000.cfhd", 1, digest))
+            self.assertNotIn(directory, str(error))
+            verifier.verify_artifact(root, "frame_0000.cfhd", len(data), digest)
+            self.assert_rejected(
+                lambda: verifier.verify_artifact(root, "frame_0000.cfhd", len(data), "0" * 64))
+
+    def test_directory_in_place_of_an_artifact_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "frames").mkdir()
+            self.assert_rejected(lambda: verifier.verify_artifact(root, "frames", 1, "0" * 64))
+
+
+class MutationTests(RejectedCase):
+    """Each mutation must lose exactly the control it removes."""
+
+    def load(self, old, new):
+        text = SOURCE.read_text(encoding="utf-8")
+        self.assertIn(old, text, "mutation target is not in the verifier")
+        mutated = text.replace(old, new, 1)
+        self.assertNotEqual(mutated, text, "mutation did not apply")
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / "mutated_verify_issue46_group_a.py"
+        path.write_text(mutated, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("mutated_verify_issue46_group_a", path)
+        module = importlib.util.module_from_spec(spec)
+        self.addCleanup(sys.modules.pop, "mutated_verify_issue46_group_a", None)
+        spec.loader.exec_module(module)
+        return module
+
+    def test_a_second_transfer_read_is_caught(self):
+        # Verify one read and parse a second one: the parsed records then come
+        # from bytes whose SHA-256 was never checked.
+        module = self.load(TRANSFER_PARSE, VERIFY_THEN_READ)
+        self.assertEqual(transfer_records(module), ["medium/sequence-120f/frame_001.cfhd"])
+
+    def test_pinned_artifact_length_is_required(self):
+        module = self.load(PINNED_HASH, PINNED_HASH.replace(", exact=size", ""))
+        data = b"ab"
+        digest = module.verified.sha(data)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / "frame_0000.cfhd").write_bytes(data)
+            # The control refuses the over-length artifact ...
+            self.assert_rejected(
+                lambda: verifier.verify_artifact(root, "frame_0000.cfhd", 1, digest))
+            # ... while the mutant hashes the extra byte and accepts it.
+            module.verify_artifact(root, "frame_0000.cfhd", 1, digest)
 
 
 if __name__ == "__main__":
