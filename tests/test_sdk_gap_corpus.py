@@ -36,6 +36,16 @@ class PinnedSourceReads(unittest.TestCase):
         path.write_bytes(data)
         return path
 
+    def symlink(self, target, link):
+        # Creating a link needs a privilege a Windows host may not grant; no
+        # control can run there, and an error would misreport that as a defect.
+        try:
+            os.symlink(target, link)
+        except OSError as error:
+            if os.name == "nt" and getattr(error, "winerror", None) == 1314:
+                self.skipTest("Windows symlink privilege is unavailable")
+            raise
+
     def test_pinned_source_bytes_are_the_bytes_that_are_used(self):
         original = b'{"frames": []}'
         target = self.write("low/1080p-16f/manifest.json", original)
@@ -87,12 +97,25 @@ class PinnedSourceReads(unittest.TestCase):
         data = b'{"frames": []}'
         (self.root / "real").mkdir()
         (self.root / "real" / "manifest.json").write_bytes(data)
-        os.symlink(self.root / "real" / "manifest.json", self.root / "manifest.json")
+        self.symlink(self.root / "real" / "manifest.json", self.root / "manifest.json")
         pin = (len(data), hashlib.sha256(data).hexdigest())
         with self.assertRaises(SystemExit) as caught:
             corpus.pinned_bytes(self.root / "manifest.json", pin[0], pin[1],
                                 {"manifest.json": pin}, self.root, "source manifest")
         self.assertNotIn(str(self.root), str(caught.exception))
+
+    @unittest.skipUnless(os.name == "nt", "Windows symlink-privilege semantics")
+    def test_only_a_missing_link_privilege_is_skipped(self):
+        """A denied privilege is an environment limit; any other error is not."""
+        target = self.root / "real"
+        target.mkdir()
+        denial = OSError(13, "symlink", str(target), 1314)
+        with mock.patch.object(os, "symlink", side_effect=denial):
+            with self.assertRaises(unittest.SkipTest):
+                self.symlink(target, self.root / "link")
+        with mock.patch.object(os, "symlink", side_effect=OSError(2, "symlink")):
+            with self.assertRaises(OSError):
+                self.symlink(target, self.root / "link")
 
     def test_index_is_parsed_from_the_bytes_that_were_digested(self):
         rows = ["safe/frame_0000.cfhd\t16\t" + "a" * 64]
