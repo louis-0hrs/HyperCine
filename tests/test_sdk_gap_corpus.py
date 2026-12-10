@@ -114,8 +114,11 @@ class PinnedSourceReads(unittest.TestCase):
             with self.assertRaises(unittest.SkipTest):
                 self.symlink(target, self.root / "link")
         with mock.patch.object(os, "symlink", side_effect=OSError(2, "symlink")):
-            with self.assertRaises(OSError):
-                self.symlink(target, self.root / "link")
+            try:
+                with self.assertRaises(OSError):
+                    self.symlink(target, self.root / "link")
+            except unittest.SkipTest:
+                self.fail("only a missing symlink privilege may be skipped")
 
     def test_index_is_parsed_from_the_bytes_that_were_digested(self):
         rows = ["safe/frame_0000.cfhd\t16\t" + "a" * 64]
