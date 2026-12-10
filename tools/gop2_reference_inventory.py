@@ -9,16 +9,21 @@ Never emits the binding, arbitrary manifest contents, or OS exception messages.
 Exit 2 is a completed inventory with the external-reference gate still BLOCKED.
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import sys
+from p6_output_paths import Directory
 
 CANDIDATE = '7ed4a82ed97598454c2680bd264dedf259e6e7dc'
 SDK = '11574d0295771edccadd17af14af74a539f924c7'
 SAFE_ID = re.compile(r'[A-Za-z0-9_. /-]+\Z')
+# Resource budget for one discovery manifest, not a CFHD or VC-5 format limit.
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
 
 def safe_id(value):
@@ -74,46 +79,54 @@ def inventory(root):
     total_bytes = 0
     candidates = []
     unparsed = []
-    # Keep DirEntry's cached Windows enumeration metadata: a remote stat and
-    # resolve for every file unnecessarily multiply SMB round trips.
-    pending = [root]
-    while pending:
-        directory = pending.pop()
-        with os.scandir(directory) as scan:
-            entries = sorted(scan, key=lambda e: e.name)
-        for entry in entries:
-            if entry.is_symlink() or getattr(entry, 'is_junction', lambda: False)():
-                raise ValueError('linked corpus entry rejected')
-            if entry.is_dir(follow_symlinks=False):
-                pending.append(Path(entry.path))
-                continue
-            if not entry.is_file(follow_symlinks=False):
-                raise ValueError('nonregular corpus file rejected')
-            path = Path(entry.path)
-            relative = path.relative_to(root).as_posix()
-            safe_id(relative)
-            size = entry.stat(follow_symlinks=False).st_size
-            total_bytes += size
-            ext = path.suffix.lower() or '(none)'
-            extensions[ext] = extensions.get(ext, 0) + 1
-            if ext != '.json':
-                continue
-            data = path.read_bytes()
-            record = {'id': relative, 'byte_length': len(data),
-                      'sha256': hashlib.sha256(data).hexdigest()}
-            try:
-                parsed = json.loads(data)
-                # Discovery only: a text match must never qualify a reference.
-                possible = bool(re.search(r'FIELDPLUS|2FRAME|GOP.?2|"gop(?:_size)?"\s*:\s*2',
-                                          data.decode('utf-8'), re.I))
-                record['gop2_candidate'] = possible
-                record['contains_artifact_index'] = isinstance(parsed, dict) and 'artifacts' in parsed
-                if possible:
-                    candidates.append(relative)
-            except (ValueError, UnicodeError):
-                record['parse_status'] = 'INVALID_JSON'
-                unparsed.append(relative)
-            manifests.append(record)
+    try:
+        # Classification and reading share one pinned no-follow chain, so a
+        # classified name is never reopened by path and a manifest is digested
+        # and parsed from the bytes of a single bounded read.
+        with contextlib.ExitStack() as stack:
+            pending = [stack.enter_context(Directory.open(root))]
+            top = pending[0]
+            while pending:
+                directory = pending.pop()
+                for name in sorted(directory.names()):
+                    info = directory.info(name)
+                    entry = directory.path / name
+                    if (stat.S_ISLNK(info.st_mode) or
+                            getattr(entry, 'is_junction', lambda: False)()):
+                        raise ValueError('linked corpus entry rejected')
+                    if stat.S_ISDIR(info.st_mode):
+                        pending.append(stack.enter_context(directory.child(name)))
+                        continue
+                    if not stat.S_ISREG(info.st_mode):
+                        raise ValueError('nonregular corpus file rejected')
+                    relative = entry.relative_to(top.path).as_posix()
+                    safe_id(relative)
+                    total_bytes += info.st_size
+                    ext = PurePosixPath(name).suffix.lower() or '(none)'
+                    extensions[ext] = extensions.get(ext, 0) + 1
+                    if ext != '.json':
+                        continue
+                    if info.st_size > MAX_MANIFEST_BYTES:
+                        raise ValueError('manifest exceeds the read budget')
+                    data = directory.read(name, MAX_MANIFEST_BYTES, exact=info.st_size)
+                    record = {'id': relative, 'byte_length': len(data),
+                              'sha256': hashlib.sha256(data).hexdigest()}
+                    try:
+                        parsed = json.loads(data)
+                        # Discovery only: a text match must never qualify a reference.
+                        possible = bool(re.search(r'FIELDPLUS|2FRAME|GOP.?2|"gop(?:_size)?"\s*:\s*2',
+                                                  data.decode('utf-8'), re.I))
+                        record['gop2_candidate'] = possible
+                        record['contains_artifact_index'] = isinstance(parsed, dict) and 'artifacts' in parsed
+                        if possible:
+                            candidates.append(relative)
+                    except (ValueError, UnicodeError, RecursionError):
+                        record['parse_status'] = 'INVALID_JSON'
+                        unparsed.append(relative)
+                    manifests.append(record)
+    except (OSError, RuntimeError):
+        # Public integrity helpers use ValueError and never expose corpus paths.
+        raise ValueError('missing or unsafe corpus entry') from None
     required = []
     for w, h in ((1920, 1080), (3840, 2160)):
         for frame in (0, 1):
