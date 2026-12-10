@@ -1009,6 +1009,15 @@ if(HYPERCINE_BUILD_STANDALONE)
             -O "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_geometry_reference_p10.py")
         add_test(NAME filmscan3_geometry_validation COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_geometry_validation.py")
+        # #364: the geometry gate reads each input at an admitted extent instead
+        # of trusting a prior stat, so a regression in the reader fails here and
+        # not only in a full native encode job. Normal and optimized.
+        add_test(NAME filmscan3_geometry_bounds COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_geometry_bounds.py")
+        add_test(NAME filmscan3_geometry_bounds_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_geometry_bounds.py")
+        set_tests_properties(filmscan3_geometry_bounds filmscan3_geometry_bounds_optimized
+            PROPERTIES LABELS "cpu;validation;bounded-read" TIMEOUT 60)
         add_test(NAME filmscan3_report_provenance COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_report_provenance.py")
         add_test(NAME filmscan3_report_provenance_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
