@@ -24,6 +24,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,11 @@ SDK_FREE_TESTS = (
 
 # Targets that reference the archive anywhere in a generated build tree.
 ARCHIVE_RE = re.compile(r'CFHDCodecStatic')
+
+# A generated build file is searched only within a diagnostic extent. The bound
+# applies to the bytes actually read, never to a size observed before the read.
+ARCHIVE_READ_LIMIT = 4 * 1024 * 1024
+ARCHIVE_READ_CHUNK = 64 * 1024
 
 
 def _generator_args():
@@ -110,16 +116,60 @@ def _registered_tests(build_dir):
             if re.search(r'\b{}\b'.format(re.escape(name)), listed)}
 
 
+def _read_extent(stream, maximum):
+    """Read at most `maximum` bytes, accumulating legitimate short reads.
+
+    A size observed before the read is not a read bound: a generated file can
+    grow or be replaced after that check. Every read therefore carries the
+    remaining budget, and the one read after the extent is only a probe whose
+    result is never returned. The admitted extent comes from the configured
+    limit, not from a caller's arbitrary request.
+    """
+    if type(maximum) is not int or not 0 < maximum <= ARCHIVE_READ_LIMIT:
+        raise ValueError('invalid build-file read extent')
+    chunks = []
+    remaining = maximum
+    while remaining:
+        block = stream.read(min(ARCHIVE_READ_CHUNK, remaining))
+        if not block:
+            break
+        chunks.append(block)
+        remaining -= len(block)
+    if not remaining and stream.read(1):
+        raise ValueError('generated build file exceeds the search extent')
+    return b''.join(chunks)
+
+
+def _searchable_text(path):
+    """Read one generated build file through one descriptor within its extent.
+
+    The directory walk cannot pin what the path still refers to, so the
+    regular-file check belongs to the descriptor that is read. A file beyond
+    the diagnostic extent is out of scope for this scan: its prefix is not
+    interpreted as if it were the whole file. A path that cannot be opened is
+    skipped, as before.
+    """
+    flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+    try:
+        descriptor = os.open(str(path), flags)
+    except OSError:
+        return None
+    with os.fdopen(descriptor, 'rb', buffering=0) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            return None
+        try:
+            return _read_extent(stream, ARCHIVE_READ_LIMIT).decode('utf-8', 'ignore')
+        except ValueError:
+            return None
+
+
 def _archive_references(build_dir):
     hits = []
     for path in sorted(Path(build_dir).rglob('*')):
-        if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
-            continue
         if path.name in ('CMakeCache.txt', 'ConfigureLog.txt'):
             continue
-        try:
-            text = path.read_text(errors='ignore')
-        except OSError:
+        text = _searchable_text(path)
+        if text is None:
             continue
         for line in text.splitlines():
             if ARCHIVE_RE.search(line):
