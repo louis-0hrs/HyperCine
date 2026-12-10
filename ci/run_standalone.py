@@ -46,6 +46,7 @@ REQUIRED = {
     'rgb444_p12_transform_contract',
     'reference_decode_contract',
     'quality_state_unit', 'standalone_gate_guardrails',
+    'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',
     'optimized_standalone_acceptance',
     'filmscan3_backend_selection', 'entropy_bitexact',
     'encoder_backend_selection_contract', 'encoder_backend_session_packets',
@@ -66,6 +67,7 @@ REQUIRED = {
     'filmscan3_cli_4k_ffmpeg_gate',
     'filmscan3_geometry', 'filmscan3_geometry_external_decode',
     'filmscan3_geometry_validation', 'filmscan3_geometry_reference_p10',
+    'filmscan3_report_provenance', 'filmscan3_report_provenance_optimized',
     'filmscan3_4k_gate_contract',
     # #383: losing the native planes entry would silently return the generation
     # measurement lane to an 8-bit BGRA re-entry.
