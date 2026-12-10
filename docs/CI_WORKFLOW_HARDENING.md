@@ -189,6 +189,13 @@ native hardware need — the verifier is static and its inputs are synthetic:
   job-level `permissions: {}` grants no scope at all, and a workflow with no
   jobs executes nothing.
 
+Hosted execution of this change was verified on the code tree above: every
+trigger passed, and the routing job log reads `workflow hardening contract
+holds`, `Ran 40 tests` twice (normal and `-O`) and the frozen step gate
+`Ran 18 tests` twice, so the changed gate itself ran in the cloud rather than
+only its fixture. The commit that adds these lines changes documentation only,
+so those receipts stay bound to the same code tree.
+
 For the parent's own claim, each pinned commit was resolved again from the
 upstream tag: `actions/checkout` `v4` and `v4.4.0` are `11d5960`,
 `actions/setup-python` `v5` and `v5.6.0` are `a26af69`,
