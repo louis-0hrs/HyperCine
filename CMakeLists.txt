@@ -188,6 +188,13 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_windows_sdk_snapshots.py")
     set_tests_properties(windows_sdk_corpus_contract windows_sdk_snapshot_contract
         windows_sdk_snapshot_optimized PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
+    # #364: the SDK gap generator must consume from the snapshot it verified.
+    add_test(NAME sdk_gap_corpus_snapshot_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_sdk_gap_corpus_snapshot.py")
+    add_test(NAME sdk_gap_corpus_snapshot_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_sdk_gap_corpus_snapshot.py")
+    set_tests_properties(sdk_gap_corpus_snapshot_contract sdk_gap_corpus_snapshot_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
     add_test(NAME qualification_report_contract
         COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/ci/test_summarize_qualification.py")
     set_tests_properties(qualification_report_contract PROPERTIES LABELS "validation;reference-oracle")

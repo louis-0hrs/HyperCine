@@ -88,6 +88,8 @@ REQUIRED = {
     'windows_reference_process_contract',
     'windows_sdk_corpus_contract', 'windows_sdk_snapshot_contract',
     'windows_sdk_snapshot_optimized',
+    # #364: the SDK gap generator must consume from the snapshot it verified.
+    'sdk_gap_corpus_snapshot_contract', 'sdk_gap_corpus_snapshot_optimized',
     # Toolchain contract: the CUDA host-compiler guard must stay registered, or
     # the split-toolchain refusal can be dropped without any gate noticing.
     'test_cuda_host_compiler_contract',
