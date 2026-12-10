@@ -1,6 +1,6 @@
 {
   "license": "MIT OR Apache-2.0",
-  "reason": "Exact whole-step inverses from reviewed merged #391, #394 and #407, in source chronology; no baseline hashes replaced.",
+  "reason": "Exact whole-step inverses for merged changes and the reviewed #461/#468/#465 integration, in source chronology; no baseline hashes replaced.",
   "changes": [
     {
       "pr": 391,
@@ -247,6 +247,360 @@
         }
       },
       "index_after": 3
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "ci-cpu.yml",
+      "job": "cpu-only-windows-msvc",
+      "index_after": 0,
+      "before": {
+        "name": "Checkout repository",
+        "uses": "actions/checkout@v4"
+      },
+      "after": {
+        "name": "Checkout repository",
+        "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "ci-cpu.yml",
+      "job": "cpu-only-windows-msvc",
+      "index_after": 5,
+      "before": {
+        "name": "Preserve CPU timing diagnostics",
+        "if": "always()",
+        "uses": "actions/upload-artifact@v4",
+        "with": {
+          "name": "reference-cpu-timing",
+          "retention-days": 7,
+          "path": "build-cpu/ci-*-timing.json\nbuild-cpu/reference-results.xml\n"
+        }
+      },
+      "after": {
+        "name": "Preserve CPU timing diagnostics",
+        "if": "always()",
+        "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "with": {
+          "name": "reference-cpu-timing",
+          "retention-days": 7,
+          "path": "build-cpu/ci-*-timing.json\nbuild-cpu/reference-results.xml\n"
+        }
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "ci-cuda-build.yml",
+      "job": "cuda-build",
+      "index_after": 0,
+      "before": {
+        "name": "Checkout repository",
+        "uses": "actions/checkout@v4",
+        "with": {
+          "ref": "${{ inputs.checkout_ref || github.sha }}"
+        }
+      },
+      "after": {
+        "name": "Checkout repository",
+        "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "with": {
+          "ref": "${{ inputs.checkout_ref || github.sha }}"
+        }
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "ci-cuda-build.yml",
+      "job": "cuda-build",
+      "index_after": 9,
+      "before": {
+        "name": "Preserve build log",
+        "if": "always()",
+        "uses": "actions/upload-artifact@v4",
+        "with": {
+          "name": "cuda-build-log",
+          "path": "build.log",
+          "if-no-files-found": "warn",
+          "retention-days": 7
+        }
+      },
+      "after": {
+        "name": "Preserve build log",
+        "if": "always()",
+        "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "with": {
+          "name": "cuda-build-log",
+          "path": "build.log",
+          "if-no-files-found": "warn",
+          "retention-days": 7
+        }
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "ci-cuda-build.yml",
+      "job": "inventory-gate-selftest",
+      "index_after": 0,
+      "before": {
+        "name": "Checkout repository",
+        "uses": "actions/checkout@v4",
+        "with": {
+          "ref": "${{ inputs.checkout_ref || github.sha }}"
+        }
+      },
+      "after": {
+        "name": "Checkout repository",
+        "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "with": {
+          "ref": "${{ inputs.checkout_ref || github.sha }}"
+        }
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "ci-cuda-build.yml",
+      "job": "inventory-gate-selftest",
+      "index_after": 3,
+      "before": {
+        "name": "Preserve selftest log",
+        "if": "always()",
+        "uses": "actions/upload-artifact@v4",
+        "with": {
+          "name": "cuda-inventory-gate-selftest-log",
+          "path": "inventory-gate-selftest.log",
+          "if-no-files-found": "warn",
+          "retention-days": 7
+        }
+      },
+      "after": {
+        "name": "Preserve selftest log",
+        "if": "always()",
+        "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "with": {
+          "name": "cuda-inventory-gate-selftest-log",
+          "path": "inventory-gate-selftest.log",
+          "if-no-files-found": "warn",
+          "retention-days": 7
+        }
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "ci-standalone.yml",
+      "job": "standalone",
+      "index_after": 0,
+      "before": {
+        "uses": "actions/checkout@v4"
+      },
+      "after": {
+        "name": "Checkout repository",
+        "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "ci-standalone.yml",
+      "job": "standalone",
+      "index_after": 1,
+      "before": {
+        "uses": "actions/setup-python@v5",
+        "with": {
+          "python-version": "3.12"
+        }
+      },
+      "after": {
+        "name": "Set up Python",
+        "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "with": {
+          "python-version": "3.12"
+        }
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "ci-standalone.yml",
+      "job": "standalone",
+      "index_after": 11,
+      "before": {
+        "name": "Preserve test diagnostics",
+        "if": "always()",
+        "uses": "actions/upload-artifact@v4",
+        "with": {
+          "name": "standalone-${{ matrix.system }}-${{ matrix.config }}",
+          "retention-days": 7,
+          "path": "build/CMakeCache.txt\nbuild/compile_commands.json\nbuild/registered-tests.json\nbuild/standalone-results.xml\nbuild/standalone-gate.json\nbuild/ci-*-timing.json\nbuild/Testing/Temporary/\nbuild/samples*/validation.json\nbuild/windows-oracle-replay/*.json\n"
+        }
+      },
+      "after": {
+        "name": "Preserve test diagnostics",
+        "if": "always()",
+        "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "with": {
+          "name": "standalone-${{ matrix.system }}-${{ matrix.config }}",
+          "retention-days": 7,
+          "path": "build/CMakeCache.txt\nbuild/compile_commands.json\nbuild/registered-tests.json\nbuild/standalone-results.xml\nbuild/standalone-gate.json\nbuild/ci-*-timing.json\nbuild/Testing/Temporary/\nbuild/samples*/validation.json\nbuild/windows-oracle-replay/*.json\n"
+        }
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "quality-state.yml",
+      "job": "quality-state",
+      "index_after": 0,
+      "before": {
+        "uses": "actions/checkout@v4"
+      },
+      "after": {
+        "name": "Checkout repository",
+        "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "privacy-guard.yml",
+      "job": "windows-installed-hooks",
+      "index_after": 0,
+      "before": {
+        "uses": "actions/checkout@v4"
+      },
+      "after": {
+        "name": "Checkout repository",
+        "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262"
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "privacy-guard.yml",
+      "job": "windows-installed-hooks",
+      "index_after": 1,
+      "before": {
+        "uses": "actions/setup-python@v5",
+        "with": {
+          "python-version": "3.12"
+        }
+      },
+      "after": {
+        "name": "Set up Python",
+        "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "with": {
+          "python-version": "3.12"
+        }
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "privacy-guard.yml",
+      "job": "publication-privacy",
+      "index_after": 0,
+      "before": {
+        "uses": "actions/checkout@v4",
+        "with": {
+          "fetch-depth": 0
+        }
+      },
+      "after": {
+        "name": "Checkout repository",
+        "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+        "with": {
+          "fetch-depth": 0
+        }
+      }
+    },
+    {
+      "pr": 461,
+      "source": "646c74798959b7382e0dd7b6b89c4238deac0bac",
+      "workflow": "privacy-guard.yml",
+      "job": "publication-privacy",
+      "index_after": 1,
+      "before": {
+        "uses": "actions/setup-python@v5",
+        "with": {
+          "python-version": "3.12"
+        }
+      },
+      "after": {
+        "name": "Set up Python",
+        "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "with": {
+          "python-version": "3.12"
+        }
+      }
+    },
+    {
+      "pr": 465,
+      "source": "990b835836c2652f8c479d37b3167e3ad47b2168",
+      "workflow": "ci-standalone.yml",
+      "job": "standalone",
+      "before": {
+        "name": "Full CTest, architecture and external decode gate",
+        "if": "runner.os != 'macOS'",
+        "env": {
+          "EXPECTED_SYSTEM": "${{ matrix.system }}",
+          "EXPECTED_MACHINE": "${{ matrix.machine }}",
+          "HYPERCINE_STANDALONE_CTEST_JOBS": "2",
+          "ASAN_OPTIONS": "detect_leaks=0:halt_on_error=1",
+          "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+        },
+        "run": "python ci/test_standalone_gate.py\npython ci/ci_performance.py measure --output build/ci-test-timing.json --label standalone-tests \\\n  --junit build/standalone-results.xml -- \\\n  python ci/run_standalone.py --system \"$EXPECTED_SYSTEM\" --machine \"$EXPECTED_MACHINE\"\n"
+      },
+      "after": {
+        "name": "Full CTest, architecture and external decode gate",
+        "if": "runner.os != 'macOS'",
+        "env": {
+          "EXPECTED_SYSTEM": "${{ matrix.system }}",
+          "EXPECTED_MACHINE": "${{ matrix.machine }}",
+          "HYPERCINE_STANDALONE_CTEST_JOBS": "2",
+          "ASAN_OPTIONS": "${{ matrix.sanitize == 'ON' && 'detect_leaks=1:halt_on_error=1' || 'detect_leaks=0:halt_on_error=1' }}",
+          "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+        },
+        "run": "python ci/test_standalone_gate.py\npython ci/ci_performance.py measure --output build/ci-test-timing.json --label standalone-tests \\\n  --junit build/standalone-results.xml -- \\\n  python ci/run_standalone.py --system \"$EXPECTED_SYSTEM\" --machine \"$EXPECTED_MACHINE\"\n"
+      },
+      "index_after": 10
+    },
+    {
+      "pr": 465,
+      "source": "729705bb9be9e64aee65fa88a5f39213c40c5d08",
+      "scope": "Reviewed integration adds bounded real Linux leak runtime control before the unchanged full suite.",
+      "workflow": "ci-standalone.yml",
+      "job": "standalone",
+      "before": {
+        "name": "Full CTest, architecture and external decode gate",
+        "if": "runner.os != 'macOS'",
+        "env": {
+          "EXPECTED_SYSTEM": "${{ matrix.system }}",
+          "EXPECTED_MACHINE": "${{ matrix.machine }}",
+          "HYPERCINE_STANDALONE_CTEST_JOBS": "2",
+          "ASAN_OPTIONS": "${{ matrix.sanitize == 'ON' && 'detect_leaks=1:halt_on_error=1' || 'detect_leaks=0:halt_on_error=1' }}",
+          "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+        },
+        "run": "python ci/test_standalone_gate.py\npython ci/ci_performance.py measure --output build/ci-test-timing.json --label standalone-tests \\\n  --junit build/standalone-results.xml -- \\\n  python ci/run_standalone.py --system \"$EXPECTED_SYSTEM\" --machine \"$EXPECTED_MACHINE\"\n"
+      },
+      "after": {
+        "name": "Full CTest, architecture and external decode gate",
+        "if": "runner.os != 'macOS'",
+        "env": {
+          "EXPECTED_SYSTEM": "${{ matrix.system }}",
+          "EXPECTED_MACHINE": "${{ matrix.machine }}",
+          "HYPERCINE_STANDALONE_CTEST_JOBS": "2",
+          "ASAN_OPTIONS": "${{ matrix.sanitize == 'ON' && 'detect_leaks=1:halt_on_error=1' || 'detect_leaks=0:halt_on_error=1' }}",
+          "UBSAN_OPTIONS": "halt_on_error=1:print_stacktrace=1"
+        },
+        "run": "if [[ \"$EXPECTED_SYSTEM\" == Linux && \"$ASAN_OPTIONS\" == detect_leaks=1:halt_on_error=1 ]]; then\n  python ci/check_leak_runtime.py\nfi\npython ci/test_standalone_gate.py\npython ci/ci_performance.py measure --output build/ci-test-timing.json --label standalone-tests \\\n  --junit build/standalone-results.xml -- \\\n  python ci/run_standalone.py --system \"$EXPECTED_SYSTEM\" --machine \"$EXPECTED_MACHINE\"\n"
+      },
+      "index_after": 10
     }
   ]
 }
