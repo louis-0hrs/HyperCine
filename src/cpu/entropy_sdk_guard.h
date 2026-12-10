@@ -109,36 +109,62 @@ inline bool SelectCoding(ENCODER* encoder, int subband, CodingSelection* selecte
     return true;
 }
 
-inline IMAGE* ResolveExternalBand(ENCODER* encoder, TRANSFORM* const* transforms,
-                                  int channel_count, const ExternalCoeff& coeff) noexcept {
-    if (!encoder || encoder->gop_length != 1 || !ValidChannelCount(channel_count) ||
-        coeff.channel < 0 || coeff.channel >= channel_count ||
-        !ValidSubband(encoder, coeff.subband) || !coeff.data || coeff.width <= 0 || coeff.height <= 0 ||
-        coeff.band < 0 || coeff.band >= IMAGE_NUM_BANDS || coeff.level <= 0 ||
-        coeff.level > TRANSFORM_MAX_LEVELS || (coeff.elem_bytes != 1 && coeff.elem_bytes != 2) ||
-        (coeff.elem_bytes == 1 && (coeff.lowpass || coeff.value_min < -128 || coeff.value_max > 127 ||
-                                 coeff.value_min > coeff.value_max)) ||
-        !ValidTransforms(transforms, channel_count)) return nullptr;
-
-    TRANSFORM* transform = transforms[coeff.channel];
-    IMAGE* selected = nullptr;
+// Placement of one band inside the prepared spatial pyramid, shared by the
+// external-coefficient and assembled-piece entry points. The level must name
+// exactly one prepared wavelet, the band must exist in that image, and the subband
+// must be the position EnumerateTransform assigns to it. Lowpass is the top LL
+// band in subband zero; highpass bands are never LL and follow the descending
+// LH/HL/HH enumeration. The accumulated count must equal the prepared encoder's
+// subband count. The caller still compares geometry it actually has.
+inline const IMAGE* MatchPreparedBand(const TRANSFORM* transform, const ENCODER* encoder, int level,
+                                     int band, int subband, bool lowpass) noexcept {
+    if (!transform || !encoder || transform->num_wavelets <= 0 ||
+        transform->num_wavelets > static_cast<int>(std::size(transform->wavelet))) return nullptr;
+    const IMAGE* selected = nullptr;
     int expected_subband = 1;
     for (int k = transform->num_wavelets - 1; k >= 0; --k) {
-        IMAGE* image = transform->wavelet[k];
-        if (image->level == coeff.level) {
-            if (coeff.band >= image->num_bands || image->width != coeff.width || image->height != coeff.height)
-                return nullptr;
-            if (coeff.lowpass) {
-                if (k != transform->num_wavelets - 1 || coeff.band != LL_BAND || coeff.subband != 0)
-                    return nullptr;
-            } else if (coeff.band == LL_BAND || coeff.subband != expected_subband + coeff.band - 1) {
+        const IMAGE* image = transform->wavelet[k];
+        if (image->level == level) {
+            if (band >= image->num_bands) return nullptr;
+            if (lowpass) {
+                if (k != transform->num_wavelets - 1 || band != LL_BAND || subband != 0) return nullptr;
+            } else if (band == LL_BAND || subband != expected_subband + band - 1) {
                 return nullptr;
             }
             selected = image;
         }
         expected_subband += image->num_bands - 1;
     }
-    return expected_subband == encoder->num_subbands ? selected : nullptr;
+    if (!selected || expected_subband != encoder->num_subbands) return nullptr;
+    return selected;
+}
+
+inline IMAGE* ResolveExternalBand(ENCODER* encoder, TRANSFORM* const* transforms,
+                                  int channel_count, const ExternalCoeff& coeff) noexcept {
+    if (!encoder || encoder->gop_length != 1 || !ValidChannelCount(channel_count) ||
+        coeff.channel < 0 || coeff.channel >= channel_count ||
+        !ValidSubband(encoder, coeff.subband) || !coeff.data || coeff.width <= 0 || coeff.height <= 0 ||
+        coeff.level <= 0 || coeff.level > TRANSFORM_MAX_LEVELS ||
+        (coeff.elem_bytes != 1 && coeff.elem_bytes != 2) ||
+        (coeff.elem_bytes == 1 && (coeff.lowpass || coeff.value_min < -128 || coeff.value_max > 127 ||
+                                 coeff.value_min > coeff.value_max)) ||
+        !ValidTransforms(transforms, channel_count)) return nullptr;
+
+    const IMAGE* image = MatchPreparedBand(transforms[coeff.channel], encoder, coeff.level, coeff.band,
+                                           coeff.subband, coeff.lowpass);
+    if (!image || image->width != coeff.width || image->height != coeff.height) return nullptr;
+    return const_cast<IMAGE*>(image);
+}
+
+// An EncodedPiece carries the same placement fields without geometry or storage.
+// AssembleEncodedPieces must reject a piece the prepared pyramid does not have
+// instead of dropping its payload or appending it twice under a successful group.
+inline bool ValidPiecePlacement(TRANSFORM* const* transforms, int channel_count,
+                                const ENCODER* encoder, const EncodedPiece& piece) noexcept {
+    if (!ValidTransforms(transforms, channel_count)) return false;
+    if (piece.channel < 0 || piece.channel >= channel_count) return false;
+    return MatchPreparedBand(transforms[piece.channel], encoder, piece.level, piece.band,
+                             piece.subband, piece.lowpass) != nullptr;
 }
 
 }}  // namespace hypercine::entropy_detail
