@@ -1015,6 +1015,14 @@ if(HYPERCINE_BUILD_STANDALONE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_report_provenance.py")
         set_tests_properties(filmscan3_report_provenance filmscan3_report_provenance_optimized
             PROPERTIES LABELS "validation;report-provenance" TIMEOUT 30)
+        # #364: the pinned FilmScan3 corpus read must stay within its manifest
+        # extent in both modes, so -O cannot drop a control.
+        add_test(NAME filmscan3_bounded_corpus_read COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_validate_filmscan3_bounded.py")
+        add_test(NAME filmscan3_bounded_corpus_read_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_validate_filmscan3_bounded.py")
+        set_tests_properties(filmscan3_bounded_corpus_read filmscan3_bounded_corpus_read_optimized
+            PROPERTIES LABELS "validation;bounded-read" TIMEOUT 30)
         # Optional private F1 original-artifact replay. Not a default pixel-oracle claim.
         add_test(NAME rgb444_rg48_replay_contract COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rgb444_rg48_replay.py"
