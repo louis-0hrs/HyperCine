@@ -153,14 +153,26 @@ the measure handoff control now also asserts that the staging directory is gone
 after the child returns.
 
 **3. Exact CTest totals.** The previous receipt said "105 registered, 104 passed,
-1 skipped, 1 failed", which does not add up. The exact numbers for this head are
-**105 registered, 104 passed, 1 skipped, 0 failed** (1176.95 s, strict Release,
-serial, VS 17 2022 x64, upstream OFF, standalone ON, external decode required).
-The skip is `standalone_sdk_decode_3_packets`: no SDK/corpus is configured here,
-which is not a `PASS`. The previously reported `upstream_off_configure_contract`
-failure is environmental, not a source difference: in a bare shell its nested
-configure reports `No CMAKE_C_COMPILER could be found`, and with the MSVC Build
-Tools on `PATH` the same test passes at this head in 143.18 s.
+1 skipped, 1 failed", which does not add up. At this head a **freshly
+configured** SDK-free tree (standalone on, upstream off, external decode
+required, CUDA/Metal/Vulkan off, Visual Studio 17 2022 x64) registers **175**
+tests, and its strict serial Release run on 10 December 2026 was **175
+registered, 175 passed, 0 skipped, 0 failed** in 1870.82 s.
+
+The 105-test inventory is the shared `build` tree, configured with upstream on,
+standalone off and external decode off; its 104/1/0 split is real for that
+configure and is not this tree's. `standalone_sdk_decode_3_packets` and
+`upstream_off_configure_contract` are registered **only** in that
+non-standalone tree: neither exists in a standalone configure, so the 105
+figure cannot describe one. `build-issue303` carries the standalone options but
+reports only 173 registrations because it was configured before the two new
+snapshot tests; reconfigure before taking an inventory. A stale configure
+under-reports its own test count, so a receipt has to name the configure it
+measured.
+
+`upstream_off_configure_contract` is not a source failure either way: in a bare
+shell its nested configure reports `No CMAKE_C_COMPILER could be found`, and
+with the MSVC Build Tools on `PATH` it passes at this head in 143.18 s.
 
 ## Limits
 
