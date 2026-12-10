@@ -338,18 +338,21 @@ class SyntheticLedgerTests(unittest.TestCase):
                     assert_artifact()
 
     def test_negative_framing_tag_truncation_and_ambiguity(self):
-        _, packet = self.cli_artifacts()
+        # All three cases mutate one CLI emission and inspect the same tree, so a
+        # per-case re-emission only re-hashes identical bytes; the real inspector
+        # still runs as its own subprocess for every case.
+        ledger, packet = self.cli_artifacts()
+        context = context_for(ledger)
         cases = [("wrong framing", b"NOPE" + packet[4:], "UNKNOWN_FRAMING", "FAIL", 1),
                  ("invalid header tag", packet[:8] + b"\x03\xe7\x00\x01" + packet[12:],
                   "HEADER_TAG", "UNQUALIFIED", 3),
                  ("truncated chunk", packet[:-1], "TRUNCATED_SEGMENT", "FAIL", 1)]
         for label, data, reason, verdict, expected_exit in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as temp:
-                ledger, _ = self.cli_artifacts()
                 packet_path = Path(temp) / "packet"
                 context_path = Path(temp) / "context.json"
                 packet_path.write_bytes(data)
-                context_path.write_text(json.dumps(context_for(ledger)), encoding="utf-8")
+                context_path.write_text(json.dumps(context), encoding="utf-8")
                 result = subprocess.run([sys.executable, "-B", str(INSPECTOR),
                                          "--input", str(packet_path), "--context", str(context_path)],
                                         capture_output=True, timeout=8)
