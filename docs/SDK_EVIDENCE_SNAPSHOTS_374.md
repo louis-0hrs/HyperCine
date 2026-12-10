@@ -148,6 +148,11 @@ to the child process. Reference manifests, traces, packets and transfer indexes
 must likewise be interpreted from hash-bound bounded snapshots. Merely bounding
 a later `read_bytes()` would leave the child-process handoff unprotected.
 
+That separate correction is recorded in
+[the P6 gate snapshot and handoff receipt](validation/P6_GATE_SNAPSHOT_HANDOFF_364_20261210.md);
+it does not extend this document's own snapshot contract to those callers or
+qualify them beyond its stated controls.
+
 Other reader work listed in the parent audit remains open. This patch does not
 import the separate #361/#370 lineage or resolve its historical publication
 finding. It does not establish native Windows filesystem behavior, original-SDK
