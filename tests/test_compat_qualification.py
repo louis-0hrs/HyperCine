@@ -343,12 +343,13 @@ class ReplayControls(unittest.TestCase):
 PROCESS_SYNCHRONIZE = 0x00100000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
-# These controls require a process-instance token, which is currently provided
-# only by Windows creation times and Linux procfs. Other platforms still run
-# the command/channel controls; missing identity coverage is an explicit skip.
+# These controls require a process-instance token, which is provided by
+# Windows creation times, Linux procfs and macOS libproc. Other platforms
+# still run the command/channel controls; missing identity coverage is an
+# explicit skip.
 requires_process_identity = unittest.skipUnless(
-    sys.platform == 'win32' or Path('/proc/self').is_dir(),
-    'process-instance identity requires Windows or Linux procfs')
+    sys.platform in ('win32', 'darwin') or Path('/proc/self').is_dir(),
+    'process-instance identity requires Windows, Linux procfs or macOS libproc')
 
 
 def boot_token():
@@ -381,16 +382,86 @@ def _windows_creation_token(kernel, handle):
                                  created.dwLowDateTime & 0xffffffff)
 
 
+DARWIN_PROC_PIDTBSDINFO = 3
+_DARWIN_ENTRY_READER = None
+
+
+def _darwin_entry_reader():
+    """Load libproc and its process-table entry, once per process."""
+    import ctypes
+    import ctypes.util
+
+    class ProcBsdInfo(ctypes.Structure):
+        """struct proc_bsdinfo from sys/proc_info.h."""
+
+        _fields_ = [
+            ('pbi_flags', ctypes.c_uint32),
+            ('pbi_status', ctypes.c_uint32),
+            ('pbi_xstatus', ctypes.c_uint32),
+            ('pbi_pid', ctypes.c_uint32),
+            ('pbi_ppid', ctypes.c_uint32),
+            ('pbi_uid', ctypes.c_uint32),
+            ('pbi_gid', ctypes.c_uint32),
+            ('pbi_ruid', ctypes.c_uint32),
+            ('pbi_rgid', ctypes.c_uint32),
+            ('pbi_svuid', ctypes.c_uint32),
+            ('pbi_svgid', ctypes.c_uint32),
+            ('rfu_1', ctypes.c_uint32),
+            ('pbi_comm', ctypes.c_char * 16),
+            ('pbi_name', ctypes.c_char * 32),
+            ('pbi_nfiles', ctypes.c_uint32),
+            ('pbi_pgid', ctypes.c_uint32),
+            ('pbi_pjobc', ctypes.c_uint32),
+            ('e_tdev', ctypes.c_uint32),
+            ('e_tpgid', ctypes.c_uint32),
+            ('pbi_nice', ctypes.c_int32),
+            ('pbi_start_tvsec', ctypes.c_uint64),
+            ('pbi_start_tvusec', ctypes.c_uint64),
+        ]
+
+    library = ctypes.CDLL(ctypes.util.find_library('proc')
+                          or '/usr/lib/libproc.dylib', use_errno=True)
+    library.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int,
+                                     ctypes.c_uint64, ctypes.c_void_p,
+                                     ctypes.c_int]
+    library.proc_pidinfo.restype = ctypes.c_int
+    return ctypes, ProcBsdInfo, library
+
+
+def _darwin_bsd_info(pid):
+    """Read libproc's process-table entry for ``pid``.
+
+    ``None`` means no process owns the identifier at all, which is already
+    its exit: a reaped child and a retired process both read that way. Any
+    other refusal - no permission to inspect the process - raises instead,
+    so an entry that could not be read is never taken for an exit.
+    """
+    global _DARWIN_ENTRY_READER
+    if _DARWIN_ENTRY_READER is None:
+        _DARWIN_ENTRY_READER = _darwin_entry_reader()
+    ctypes, entry_type, library = _DARWIN_ENTRY_READER
+    entry = entry_type()
+    filled = library.proc_pidinfo(pid, DARWIN_PROC_PIDTBSDINFO, 0,
+                                  ctypes.byref(entry), ctypes.sizeof(entry))
+    if filled == ctypes.sizeof(entry):
+        return entry
+    error = ctypes.get_errno()
+    if error == errno.ESRCH:
+        return None
+    raise OSError(error, os.strerror(error))
+
+
 def instance_token(pid):
     """Report which process instance owns ``pid``, or ``None`` if none does.
 
     An identifier is reused, so the number alone never names the process
     that was started. The token below changes as soon as the identifier is
     handed to another process: Linux pairs this boot with the start time of
-    the entry, Windows uses the creation time. ``None`` means no process
-    holds the number at all, which is already its exit. Where the platform
-    exposes no such source the token is empty, and the caller is then told
-    to claim no binding rather than guess one.
+    the entry, Windows uses the creation time, macOS reads the start time
+    through libproc. ``None`` means no process holds the number at all,
+    which is already its exit. Where the platform exposes no such source
+    the token is empty, and the caller is then told to claim no binding
+    rather than guess one.
     """
     if sys.platform == 'win32':
         import ctypes
@@ -411,6 +482,18 @@ def instance_token(pid):
             return _windows_creation_token(kernel, handle)
         finally:
             kernel.CloseHandle(handle)
+    if sys.platform == 'darwin':
+        # macOS reports the start time as an absolute wall-clock reading
+        # through libproc, so it needs no boot token: another instance
+        # inherits neither that start time nor this boot. A process we may
+        # not inspect reports no token, so no binding is claimed.
+        try:
+            entry = _darwin_bsd_info(pid)
+        except OSError:
+            return ''
+        if entry is None:
+            return None
+        return 'darwin:%s:%s' % (entry.pbi_start_tvsec, entry.pbi_start_tvusec)
     if not Path('/proc/self').is_dir():
         return ''
     entry = Path('/proc') / str(pid) / 'stat'
@@ -492,6 +575,20 @@ def observe_process_exit(pid, seconds, *, identity=None):
                              'linux:%s:%s' % (boot_token(), fields[19]) != identity):
                 return True
             if state in ('Z', 'X'):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+    if sys.platform == 'darwin':
+        while True:
+            current = instance_token(pid)
+            # libproc reports a reaped and a retired process as no process
+            # at all, so a missing entry is the observed exit. A token
+            # that changed proves the identifier was handed to another
+            # process: the started child owns the number no longer.
+            if current is None:
+                return True
+            if identity and current and current != identity:
                 return True
             if time.monotonic() >= deadline:
                 return False
