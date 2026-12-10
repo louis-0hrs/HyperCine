@@ -21,6 +21,9 @@ REQUIRED = {
     'p7_plane_contract', 'p7_json_contract', 'p7_public_sdk_fixture',
     'upstream_immutable', 'upstream_immutable_guardrails',
     'dialect_capability_proof',
+    # #364: lose either 1080p reader registration and the growth control would
+    # disappear without the standalone gate noticing.
+    'independent_ffmpeg_1080_contract', 'independent_ffmpeg_1080_optimized',
     'compat_qualification_matrix', 'compat_qualification_matrix_optimized',
     'compat_qualification_committed_matrix',
     'ffmpeg_oracle_process_contract', 'ffmpeg_oracle_process_contract_optimized',
