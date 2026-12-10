@@ -144,8 +144,11 @@ def _searchable_text(path):
     """Read one generated build file through one descriptor within its extent.
 
     The directory walk cannot pin what the path still refers to, so the
-    regular-file check belongs to the descriptor that is read. A file beyond
-    the diagnostic extent is out of scope for this scan: its prefix is not
+    regular-file check belongs to the descriptor that is read. It has to run
+    before the descriptor is wrapped: POSIX opens a directory successfully and
+    only fdopen refuses it, so a check placed after the wrap would turn a
+    directory into an exception instead of a skip. A file beyond the
+    diagnostic extent is out of scope for this scan: its prefix is not
     interpreted as if it were the whole file. A path that cannot be opened is
     skipped, as before.
     """
@@ -154,9 +157,10 @@ def _searchable_text(path):
         descriptor = os.open(str(path), flags)
     except OSError:
         return None
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        return None
     with os.fdopen(descriptor, 'rb', buffering=0) as stream:
-        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-            return None
         try:
             return _read_extent(stream, ARCHIVE_READ_LIMIT).decode('utf-8', 'ignore')
         except ValueError:

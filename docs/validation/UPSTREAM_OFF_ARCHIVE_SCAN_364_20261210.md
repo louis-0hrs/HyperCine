@@ -29,6 +29,10 @@ a diagnostic extent:
 - the path is opened once, so the regular-file check belongs to the open
   descriptor;
 - the open is non-blocking and a non-regular descriptor is not read at all;
+- the regular-file check runs before the descriptor is wrapped, because POSIX
+  opens a directory successfully and only `fdopen` refuses it; a check placed
+  after the wrap turned a directory into `IsADirectoryError` on Linux;
+- a descriptor the check refuses is closed again instead of leaked;
 - `_read_extent()` reads at most the admitted extent in 64 KiB chunks, so the
   remaining budget bounds every single read;
 - legitimate short reads are accumulated, and only an empty read ends the file;
@@ -59,6 +63,10 @@ private corpus, an SDK build or a GPU.
   a hit;
 - a directory and an absent path are skipped without an exception;
 - a descriptor that reports a non-regular file is not read;
+- the descriptor is never wrapped when the check refuses it, so the ordering
+  is tested on every host and not only on POSIX; the pre-fix reader from
+  `12bd952` fails this control here with `descriptor was wrapped`;
+- a refused descriptor is closed exactly once;
 - a file whose link rule lies inside the extent but which continues past it is
   not interpreted, while the same prefix without the trailing bytes is
   reported, so the refusal is not vacuous;
@@ -76,8 +84,8 @@ private corpus, an SDK build or a GPU.
 Windows 11 `10.0.26100` AMD64, Visual Studio 17 2022 x64, CMake 3.31.12,
 Python 3.12.10, CPU-only; CUDA, Metal and Vulkan off; external decode required.
 
-- `tests/test_upstream_off_archive_scan.py`: **17 passed** in normal and
-  **17 passed** in optimized Python.
+- `tests/test_upstream_off_archive_scan.py`: **19 passed** in normal and
+  **19 passed** in optimized Python.
 - The new reader was also run against two real generated trees on this host
   (`build-s3` and the fresh configure below): both returned **no hits** and
   raised nothing, so the descriptor read works on actual CMake output rather
@@ -85,20 +93,45 @@ Python 3.12.10, CPU-only; CUDA, Metal and Vulkan off; external decode required.
 - Fresh configure at a short build path with `HYPERCINE_BUILD_STANDALONE=ON`,
   `HYPERCINE_BUILD_UPSTREAM=OFF`, `HYPERCINE_BUILD_TESTS=ON`,
   `HYPERCINE_BUILD_BENCHMARKS=OFF`, `HYPERCINE_REQUIRE_EXTERNAL_DECODE=ON`
-  registers **175** tests. A detached checkout of protected `main` `a627ca3`
-  configured with the same options registers **173**; the only name-list
-  difference is `upstream_off_archive_scan` and
+  registers **175** tests. The same options applied to a clean tree of
+  protected `main` `a627ca3` register **173**, and the two name lists differ
+  in exactly `upstream_off_archive_scan` and
   `upstream_off_archive_scan_optimized`.
-- Complete serial CTest at that configure: **175 registered, 175 passed,
-  0 failed, 0 not run**, 1857.48 s. Both new tests executed (1.05 s and
-  0.89 s) and are in `REQUIRED`, so a dropped registration fails the gate
-  instead of disappearing silently.
+- Complete strict serial CTest on the fixed tree: **175 registered,
+  175 passed, 0 failed, 0 not run**, CTest total **1890.22 s**, including both
+  `upstream_off_archive_scan` entries (0.88 s and 0.85 s). Both are in
+  `REQUIRED`, so a dropped registration fails the gate instead of disappearing
+  silently.
 - `tests/test_upstream_off_contract.py` itself, run in a shell initialised by
   `vcvars64.bat` so its three child configures find a compiler: **8 passed** in
-  129.77 s, including `test_upstream_off_emits_no_archive_link_rule` on a real
+  128.64 s, including `test_upstream_off_emits_no_archive_link_rule` on a real
   generated tree and the SDK-ON negative control. In an uninitialised shell the
   same module fails its child configures with no compiler found; that is a
   host-environment boundary, not a result of this change.
+- The ordering control was also run against the reader as it was pushed at
+  `12bd952`: on this Windows host it fails there with
+  `descriptor was wrapped`. The control is therefore not vacuous and does not
+  need POSIX to notice the regression.
+
+## Hosted CI on the first head
+
+The first hosted snapshot for Draft #480 at head
+`12bd952413d6da657b0c459a3791a31a2dfa9461` (run 48626753406) reported
+**failed** for `Standalone full decode (Linux x64 Release)` and
+`Standalone full decode (Linux x64 ASan UBSan)`. Both failed on exactly
+`upstream_off_archive_scan` and `upstream_off_archive_scan_optimized` with
+`IsADirectoryError: [Errno 21] Is a directory` raised from `os.fdopen`.
+`Standalone full decode (Windows MSVC x64 Release)` and the other jobs of that
+run completed successfully; one installed privacy-hooks entry was `skipping`
+on a non-Windows event.
+
+The cause is the ordering that the Windows-only local run could not reach: on
+POSIX a directory opens successfully and only `fdopen` refuses it, so checking
+the descriptor after the wrap produced an exception instead of a skip. The
+branch now checks the descriptor before the wrap, closes it on refusal and adds
+the host-independent control above. That hosted result belongs to `12bd952`,
+not to this head; no hosted result is claimed for this head before its own run
+reports.
 
 ## Limits
 

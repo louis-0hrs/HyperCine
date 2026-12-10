@@ -26,8 +26,9 @@ SAMPLE = b'0123456789'
 EXTENT = 256
 GROWTH_PROBE = ("    if not remaining and stream.read(1):\n"
                 "        raise ValueError('generated build file exceeds the search extent')\n")
-REGULAR_CHECK = ("        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):\n"
-                 "            return None\n")
+REGULAR_CHECK = ("    if not stat.S_ISREG(os.fstat(descriptor).st_mode):\n"
+                 "        os.close(descriptor)\n"
+                 "        return None\n")
 BUDGETED_READ = "        block = stream.read(min(ARCHIVE_READ_CHUNK, remaining))\n"
 
 
@@ -120,6 +121,30 @@ class ArchiveScanTests(unittest.TestCase):
         with patch.object(contract.os, 'fstat', lambda descriptor: Directory):
             self.assertIsNone(contract._searchable_text(path))
 
+    def test_non_regular_descriptor_is_not_wrapped(self):
+        # POSIX opens a directory successfully and only fdopen refuses it, so
+        # a Windows-only check would pass here and fail on Linux. This control
+        # fails on every host if the descriptor check moves after the wrap.
+        path = self.write('build.ninja', LINK_RULE)
+        with patch.object(contract.os, 'fstat', lambda descriptor: Directory), \
+                patch.object(contract.os, 'fdopen',
+                             side_effect=AssertionError('descriptor was wrapped')):
+            self.assertIsNone(contract._searchable_text(path))
+
+    def test_non_regular_descriptor_is_closed(self):
+        path = self.write('build.ninja', LINK_RULE)
+        closed = []
+        real_close = contract.os.close
+
+        def recording_close(descriptor):
+            closed.append(descriptor)
+            real_close(descriptor)
+
+        with patch.object(contract.os, 'fstat', lambda descriptor: Directory), \
+                patch.object(contract.os, 'close', recording_close):
+            self.assertIsNone(contract._searchable_text(path))
+        self.assertEqual(len(closed), 1)
+
     def test_file_beyond_the_extent_is_not_interpreted(self):
         padding = b'-' * 64
         rule = LINK_RULE.encode()
@@ -176,7 +201,7 @@ class MutationTests(unittest.TestCase):
         self.assertEqual(len(self.grown_tree(module)), 1)
 
     def test_regular_file_check_is_required(self):
-        module = self.load(REGULAR_CHECK, '        if False:\n            return None\n')
+        module = self.load(REGULAR_CHECK, '    if False:\n        pass\n')
         with tempfile.TemporaryDirectory() as temporary:
             path = Path(temporary) / 'build.ninja'
             path.write_text(LINK_RULE)
