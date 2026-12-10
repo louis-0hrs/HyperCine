@@ -340,6 +340,68 @@ class ReplayControls(unittest.TestCase):
                 cq.validate_matrix(broken, self.root)
 
 
+PROCESS_SYNCHRONIZE = 0x00100000
+
+
+def observe_process_exit(pid, seconds):
+    """Report whether a test-owned process has itself exited, within a bound.
+
+    An endpoint closing is not a process exit: a peer can abort its own socket
+    in its host software (Winsock WSAECONNABORTED, 10053) and keep running,
+    and even a clean EOF only proves the channel closed. This reads the
+    process's own state instead, and never signals a recycled identifier; a
+    recycled PID can only be misread as still running, which fails the
+    assertion rather than passing it. An expired window is never an exit, and
+    losing the process object is the one observed exit.
+    """
+    deadline = time.monotonic() + seconds
+    if sys.platform == 'win32':
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                      wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+        kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(PROCESS_SYNCHRONIZE, False, pid)
+        if not handle:
+            # 87: the process object is gone, so the process has exited.
+            return ctypes.get_last_error() == 87
+        try:
+            remaining = max(0, int((deadline - time.monotonic()) * 1000))
+            return kernel.WaitForSingleObject(handle, remaining) == 0
+        finally:
+            kernel.CloseHandle(handle)
+    if Path('/proc/self').is_dir():
+        entry = Path('/proc') / str(pid) / 'stat'
+        while True:
+            try:
+                # An exited child can briefly remain an unreaped zombie:
+                # that state is an exit even while its entry is listed.
+                state = entry.read_text(encoding='utf-8',
+                                        errors='replace').rsplit(')', 1)[1].split()[0]
+            except (OSError, IndexError):
+                return True
+            if state in ('Z', 'X'):
+                return True
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(0.02)
+    while True:
+        try:
+            # Signal 0 delivers nothing; it only proves the PID still exists.
+            os.kill(pid, 0)
+        except ProcessLookupError:
+            return True
+        except OSError:
+            return False
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+
+
 class DescendantWitness:
     """A closed-pipe child must start, answer, and then lose its own socket.
 
@@ -354,7 +416,12 @@ class DescendantWitness:
     ``inherit_capture`` instead lets the descendant keep the parent's captured
     stdout/stderr open. The readiness challenge still proves the descendant
     ran; the bounded deadline then proves the runner timed out rather than
-    returned, and the same socket remains the only containment witness.
+    returned, and the same socket remains the containment witness.
+
+    This socket only ever proves the channel ended. Where an assertion
+    promises a process exit, the synthetic processes report their own PID and
+    that exit is observed directly by ``observe_process_exit``; an endpoint
+    close alone is the cleanup signal, never an exit.
     """
     RUN_TIMEOUT = 5
     PARENT_GUARD = 2
@@ -384,9 +451,10 @@ class DescendantWitness:
         self.thread = threading.Thread(target=self._handshake, daemon=True)
         # A separate private channel for the synthetic parent's own lifetime.
         # The omission mutant signals only the runner's anchor, so this parent
-        # can outlive its runner; it is stopped here by our own stop byte and
-        # its exit is witnessed by this connection closing. No PID is ever
-        # signalled, so a recycled identifier cannot be hit.
+        # can outlive its runner; it is stopped here by our own stop byte, and
+        # that close is the cleanup signal. No signal is ever sent to a PID,
+        # so a recycled identifier cannot be hit; where an assertion promises
+        # the parent's exit, that exit is observed through its own report.
         self.stop_listener = socket.socket()
         try:
             self.stop_listener.bind(('127.0.0.1', 0))
@@ -398,9 +466,10 @@ class DescendantWitness:
             self.temp.cleanup()
             raise
         self.parent_connection = None
-        self.parent_alive = self.parent_stopped = False
+        self.parent_alive = self.parent_closed = False
         self.parent_stop_attempted = False
-        self.release_evidence = self.cleanup_error = None
+        self.parent_pid = self.descendant_pid = None
+        self.close_evidence = self.cleanup_error = None
         self.parent_thread = threading.Thread(target=self._accept_parent, daemon=True)
 
     def __enter__(self):
@@ -431,30 +500,52 @@ class DescendantWitness:
             value.extend(chunk)
         return bytes(value)
 
-    def witness_release(self, connection, seconds):
-        """Send STOP and report whether the peer released its own endpoint.
+    def reported_pid(self, suffix):
+        """Read the PID a synthetic process reported, bounded and never guessed.
+
+        Both synthetic processes write their own PID before they announce
+        themselves, so this is their identity rather than an inference from
+        the channel. Without a report nothing is claimed: ``None`` keeps the
+        caller from promising an exit it cannot observe.
+        """
+        path = self.marker.with_suffix(suffix)
+        def reported():
+            try:
+                return int(path.read_text(encoding='utf-8'))
+            except (OSError, ValueError):
+                return None
+        if not self.wait_until(lambda: reported() is not None, 2):
+            return None
+        return reported()
+
+    def witness_channel_close(self, connection, seconds):
+        """Send STOP and report whether the peer closed its own endpoint.
 
         Only the peer owns this endpoint, so a clean EOF, a reset or a Winsock
         abort (Windows reports a force-terminated peer as WSAECONNABORTED
         10053 on the next send or read) all mean its process released the
         socket; the evidence records whether that close came before or after
         STOP was sent. Neither is an acknowledgement: an expired observation
-        window is never a release, and a timeout is never a pass.
+        window is never a close, and a timeout is never a pass.
+
+        This is the release cleanup acts on. It proves the channel ended, not
+        that the process exited, so an assertion that promises a process exit
+        observes that exit directly through ``observe_process_exit``.
         """
-        self.release_evidence = None
+        self.close_evidence = None
         try:
             connection.sendall(b'S')
         except (BrokenPipeError, ConnectionAbortedError, ConnectionResetError):
-            self.release_evidence = 'released before STOP'
+            self.close_evidence = 'closed before STOP'
             return True
         deadline = time.monotonic() + seconds
         while time.monotonic() < deadline:
             try:
                 if self.receive(connection, 1, deadline) == b'':
-                    self.release_evidence = 'EOF after STOP'
+                    self.close_evidence = 'EOF after STOP'
                     return True
             except (ConnectionAbortedError, ConnectionResetError):
-                self.release_evidence = 'closed after STOP'
+                self.close_evidence = 'closed after STOP'
                 return True
             except socket.timeout:
                 break
@@ -480,10 +571,16 @@ class DescendantWitness:
         except Exception:
             self.readiness_error = 'descendant readiness handshake failed'
 
-    def command(self):
+    def command(self, *, hold_on_stop=False):
         # Child stdout/stderr are closed capture pipes. The socket is its only
         # liveness witness and remains open until the child process exits.
-        child = '''import pathlib, socket, sys, time
+        # The child also reports its own PID: the socket only ever shows the
+        # channel closing, so its exit is read from the process itself.
+        # ``hold_on_stop`` models a peer that closes its endpoint and keeps
+        # running, as an aborted host socket does; only the direct exit
+        # observation can tell those apart.
+        child = '''import os, pathlib, socket, sys, time
+pathlib.Path(%r).write_text(str(os.getpid()))
 s = socket.create_connection(('127.0.0.1', %d), timeout=5)
 s.settimeout(30)
 s.sendall(b'READY')
@@ -509,18 +606,22 @@ while True:
     if message == b'P':
         s.sendall(b'A')
     elif message in (b'S', b''):
-        sys.exit(0)
+        %s
     else:
         sys.exit(5)
-''' % (self.listener.getsockname()[1], str(self.marker))
+''' % (str(self.marker.with_suffix('.pid')),
+       self.listener.getsockname()[1], str(self.marker),
+       's.close(); time.sleep(3)' if hold_on_stop else 'sys.exit(0)')
         flags = ['-B'] + (['-O'] if sys.flags.optimize else [])
         # The parent owns its own private stop channel, so a fixture can stop
-        # it without a PID, group or the descendant's socket.
+        # it without a PID, group or the descendant's socket. It reports its
+        # own PID as well, so a fixture that launched it observes that very
+        # exit instead of inferring one from the channel.
         # ``inherit_capture`` instead lets the descendant keep the parent's
         # captured stdout/stderr open, so the bounded run outlives the parent.
         capture = ('' if self.inherit_capture else
                    ', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL')
-        parent = '''import pathlib, socket, subprocess, sys, time
+        parent = '''import os, pathlib, socket, subprocess, sys, time
 def _hold(stop):
     while True:
         try:
@@ -529,6 +630,7 @@ def _hold(stop):
             return
         if message in (b'S', b''):
             return
+pathlib.Path(%r).write_text(str(os.getpid()))
 stop = socket.create_connection(('127.0.0.1', %d), timeout=5)
 stop.settimeout(30)
 stop.sendall(b'P')
@@ -550,7 +652,8 @@ while time.monotonic() < deadline:
         pass
     time.sleep(.005)
 sys.stdout.write('ready')
-''' % (self.stop_listener.getsockname()[1], flags, child, capture,
+''' % (str(self.marker.with_suffix('.parent')),
+       self.stop_listener.getsockname()[1], flags, child, capture,
        self.PARENT_GUARD, str(self.marker))
         return [sys.executable] + flags + ['-c', parent]
 
@@ -573,23 +676,43 @@ sys.stdout.write('ready')
 
         A runner may leave this parent alive (the omission mutant signals only
         its anchor) or may already have terminated it. The stop byte goes over
-        the private connection the parent alone opened, so a witnessed close
-        of that endpoint is its process releasing it; no PID or process group
-        is signalled and a read timeout is never a pass.
+        the private connection the parent alone opened, so a witnessed close of
+        that endpoint is the release cleanup needs; no signal is ever sent to a
+        PID and a read timeout is never a pass.
+
+        That close only proves the channel ended. Where this fixture launched
+        the synthetic parent, the parent reports its own PID and its exit is
+        then observed directly; the peer arms below own their endpoint in this
+        process and therefore claim only the close.
         """
         connection = self.parent_connection
         test.assertIsNotNone(connection, 'synthetic parent never connected')
         self.parent_thread.join(timeout=2)
         test.assertTrue(self.parent_alive, 'synthetic parent never announced itself')
         self.parent_stop_attempted = True
-        self.parent_stopped = self.witness_release(connection, 5)
-        test.assertTrue(self.parent_stopped, 'synthetic parent did not exit after STOP')
+        self.parent_closed = self.witness_channel_close(connection, 5)
+        test.assertTrue(self.parent_closed,
+                        'synthetic parent endpoint did not close after STOP')
+        self.parent_pid = self.reported_pid('.parent')
+        if self.parent_pid is not None:
+            test.assertTrue(observe_process_exit(self.parent_pid, 5),
+                            'synthetic parent did not exit after STOP')
 
     def stop_descendant(self, test):
-        """Stop the ready descendant and witness its own exit."""
+        """Stop the ready descendant and observe its own exit.
+
+        The stop byte closes its endpoint, which is the cleanup signal; that
+        close alone is not a process exit, so the descendant's own PID is read
+        from its report and its exit is observed directly within a bound.
+        """
         connection = self.connection
         test.assertIsNotNone(connection, 'descendant never connected')
-        if not self.witness_release(connection, 2):
+        if not self.witness_channel_close(connection, 2):
+            test.fail('descendant endpoint did not close after STOP')
+        self.descendant_pid = self.reported_pid('.pid')
+        if self.descendant_pid is None:
+            test.fail('descendant never reported its own process')
+        if not observe_process_exit(self.descendant_pid, 2):
             test.fail('descendant termination not witnessed')
 
     def assert_contained(self, test):
@@ -615,6 +738,14 @@ sys.stdout.write('ready')
         self.survival_ack = reply == b'A'
         test.assertLess(time.monotonic(), deadline, 'descendant observation expired')
         test.assertEqual(reply, b'', 'descendant survived cleanup')
+        # The channel above only shows the descendant's endpoint closing. Its
+        # own exit is observed directly, bounded by the same window.
+        self.descendant_pid = self.reported_pid('.pid')
+        test.assertIsNotNone(self.descendant_pid,
+                             'descendant never reported its own process')
+        test.assertTrue(observe_process_exit(
+            self.descendant_pid, max(0.0, min(2, deadline - time.monotonic()))),
+            'descendant termination not witnessed')
 
     def __exit__(self, *exc):
         try:
@@ -641,7 +772,7 @@ sys.stdout.write('ready')
                 pass
             self.listener.close()
             interrupted = self.thread.is_alive()
-            if (self.parent_connection is not None and not self.parent_stopped
+            if (self.parent_connection is not None and not self.parent_closed
                     and not self.parent_stop_attempted):
                 try:
                     self.parent_connection.sendall(b'S')
@@ -896,6 +1027,28 @@ class ProcessControls(unittest.TestCase):
             'fixture did not accept the synthetic parent')
         return peer
 
+    def start_running_parent(self, witness):
+        """A peer that closes its endpoint on STOP and keeps running.
+
+        An abort inside the peer's own host software (Winsock 10053) leaves
+        exactly this state: the channel is gone while the process is not.
+        """
+        script = '''import os, pathlib, socket, sys, time
+pathlib.Path(%r).write_text(str(os.getpid()))
+stop = socket.create_connection(('127.0.0.1', %d), timeout=5)
+stop.sendall(b'P')
+stop.close()
+time.sleep(10)
+''' % (str(witness.marker.with_suffix('.parent')),
+       witness.stop_listener.getsockname()[1])
+        process = subprocess.Popen([sys.executable, '-c', script],
+                                   stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait, 10)
+        self.addCleanup(process.kill)
+        return process
+
     @staticmethod
     def abort(peer):
         # A reset instead of a graceful FIN, as a terminated host process
@@ -906,13 +1059,17 @@ class ProcessControls(unittest.TestCase):
     def test_fixture_witnesses_a_parent_that_aborts_before_stop(self):
         # Old fixture: `stop_parent` accepted only ConnectionResetError, so a
         # peer released with a reset or abort raised out of the finally block.
+        # This peer is owned by the test process itself, so this arm proves
+        # the endpoint close it is named for and claims no process exit.
         with DescendantWitness() as witness:
             peer = self.connecting_parent(witness)
             self.abort(peer)
             witness.stop_parent(self)
-            self.assertTrue(witness.parent_stopped, 'release not witnessed')
-            self.assertIn(witness.release_evidence,
-                          ('released before STOP', 'closed after STOP'))
+            self.assertTrue(witness.parent_closed, 'endpoint close not witnessed')
+            self.assertIn(witness.close_evidence,
+                          ('closed before STOP', 'closed after STOP'))
+            self.assertIsNone(witness.parent_pid,
+                              'a test-owned peer must not be reported as a process')
 
     def test_fixture_witnesses_a_winsock_abort_after_stop(self):
         # The reported native traceback reads WSAECONNABORTED (10053) on the
@@ -923,15 +1080,83 @@ class ProcessControls(unittest.TestCase):
             witness.receive = mock.Mock(side_effect=ConnectionAbortedError(
                 10053, 'synthetic closed peer'))
             witness.stop_parent(self)
-            self.assertTrue(witness.parent_stopped, 'release not witnessed')
-            self.assertEqual(witness.release_evidence, 'closed after STOP')
+            self.assertTrue(witness.parent_closed, 'endpoint close not witnessed')
+            self.assertEqual(witness.close_evidence, 'closed after STOP')
 
-    def test_fixture_witness_does_not_infer_a_release_from_a_timeout(self):
+    def test_fixture_witness_does_not_infer_a_close_from_a_timeout(self):
         # A live peer that never answers STOP must stay a failure, never a pass.
         with DescendantWitness() as witness:
             self.connecting_parent(witness)
-            self.assertFalse(witness.witness_release(witness.parent_connection, 1))
-            self.assertIsNone(witness.release_evidence)
+            self.assertFalse(
+                witness.witness_channel_close(witness.parent_connection, 1))
+            self.assertIsNone(witness.close_evidence)
+
+    def test_stop_parent_requires_the_parent_process_to_exit(self):
+        # Winsock WSAECONNABORTED (10053) is an abort in the peer's own host
+        # software: a peer can release its endpoint and keep running. This
+        # parent closes its endpoint on STOP and stays alive, exactly as the
+        # review describes, so the endpoint close alone must not stand in for
+        # a process exit and the direct exit observation has to fail it.
+        with DescendantWitness() as witness:
+            survivor = self.start_running_parent(witness)
+            self.assertTrue(DescendantWitness.wait_until(
+                lambda: witness.parent_connection is not None and witness.parent_alive),
+                'fixture did not accept the running parent')
+            with self.assertRaisesRegex(AssertionError,
+                                        'synthetic parent did not exit after STOP'):
+                witness.stop_parent(self)
+            self.assertTrue(witness.parent_closed, 'endpoint close not witnessed')
+            self.assertIsNotNone(witness.parent_pid, 'parent identity not reported')
+            self.assertIsNone(survivor.poll(), 'the running parent exited on its own')
+
+    def start_witness_parent(self, witness, *, hold_after_ready=False,
+                              hold_on_stop=False):
+        """Start the synthetic parent here, outside the bounded runner.
+
+        The bounded runner reaps the descendants it can, so a control that
+        needs one to outlive the run starts the same parent directly and
+        waits until its descendant answers the readiness challenge.
+        """
+        argv = witness.command(hold_on_stop=hold_on_stop)
+        if hold_after_ready:
+            argv[-1] += '\n_hold(stop)\n'
+        parent = subprocess.Popen(
+            argv, stdin=subprocess.DEVNULL,
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(parent.wait, 10)
+        self.addCleanup(parent.kill)
+        self.assertTrue(DescendantWitness.wait_until(lambda: witness.ready),
+                        'descendant never became ready')
+        pid = witness.reported_pid('.pid')
+        if pid is not None:
+            self.addCleanup(self.wait_for_reported_exit, pid)
+        return parent
+
+    def wait_for_reported_exit(self, pid):
+        self.assertTrue(DescendantWitness.wait_until(
+            lambda: observe_process_exit(pid, 0.05), 10),
+            'stopped descendant outlived the fixture')
+
+    def test_stop_parent_observes_the_parents_own_exit(self):
+        # The same endpoint close, but this parent really exits on STOP, so
+        # the direct exit observation must accept it rather than fail it.
+        with DescendantWitness() as witness:
+            self.start_witness_parent(witness, hold_after_ready=True)
+            witness.stop_parent(self)
+            self.assertTrue(witness.parent_closed, 'endpoint close not witnessed')
+            self.assertIsNotNone(witness.parent_pid, 'parent identity not reported')
+
+    def test_stop_descendant_requires_the_descendant_process_to_exit(self):
+        # This descendant closes its endpoint on STOP and keeps running, so
+        # the endpoint close alone must not be read as the descendant's exit.
+        with DescendantWitness() as witness:
+            self.start_witness_parent(witness, hold_on_stop=True)
+            with self.assertRaisesRegex(AssertionError,
+                                        'descendant termination not witnessed'):
+                witness.stop_descendant(self)
+            self.assertEqual(witness.close_evidence, 'EOF after STOP')
+            self.assertIsNotNone(witness.descendant_pid,
+                                 'descendant identity not reported')
 
     def test_cleanup_cannot_mask_a_primary_failure(self):
         # Old `__exit__` repeated STOP on this aborted endpoint and raised
