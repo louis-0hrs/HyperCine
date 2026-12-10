@@ -341,18 +341,99 @@ class ReplayControls(unittest.TestCase):
 
 
 PROCESS_SYNCHRONIZE = 0x00100000
+PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
 
-def observe_process_exit(pid, seconds):
-    """Report whether a test-owned process has itself exited, within a bound.
+def boot_token():
+    """Name this boot, so a start time is never read across boots.
+
+    A start time is counted from the boot, so the same number comes back
+    after a reboot and could name another instance; the boot identifier
+    keeps an earlier boot apart from a later one.
+    """
+    try:
+        identifier = Path('/proc/sys/kernel/random/boot_id').read_text(
+            encoding='utf-8', errors='replace').strip()
+    except OSError:
+        identifier = ''
+    return identifier.split('-')[0] or 'unknown'
+
+
+def _windows_creation_token(kernel, handle):
+    """Read the creation time of the process object ``handle`` names."""
+    import ctypes
+    from ctypes import wintypes
+    created, exited, kernel_time, user_time = (wintypes.FILETIME()
+                                              for _ in range(4))
+    if not kernel.GetProcessTimes(handle, ctypes.byref(created),
+                                  ctypes.byref(exited),
+                                  ctypes.byref(kernel_time),
+                                  ctypes.byref(user_time)):
+        raise ctypes.WinError(ctypes.get_last_error())
+    return 'windows:%08x%08x' % (created.dwHighDateTime & 0xffffffff,
+                                 created.dwLowDateTime & 0xffffffff)
+
+
+def instance_token(pid):
+    """Report which process instance owns ``pid``, or ``None`` if none does.
+
+    An identifier is reused, so the number alone never names the process
+    that was started. The token below changes as soon as the identifier is
+    handed to another process: Linux pairs this boot with the start time of
+    the entry, Windows uses the creation time. ``None`` means no process
+    holds the number at all, which is already its exit. Where the platform
+    exposes no such source the token is empty, and the caller is then told
+    to claim no binding rather than guess one.
+    """
+    if sys.platform == 'win32':
+        import ctypes
+        from ctypes import wintypes
+        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
+        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
+                                      wintypes.DWORD]
+        kernel.OpenProcess.restype = wintypes.HANDLE
+        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [
+            ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel.GetProcessTimes.restype = wintypes.BOOL
+        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
+        handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
+        if not handle:
+            # 87: no process object for this identifier, so nothing owns it.
+            return None if ctypes.get_last_error() == 87 else ''
+        try:
+            return _windows_creation_token(kernel, handle)
+        finally:
+            kernel.CloseHandle(handle)
+    if not Path('/proc/self').is_dir():
+        return ''
+    entry = Path('/proc') / str(pid) / 'stat'
+    try:
+        fields = entry.read_text(encoding='utf-8', errors='replace').rsplit(
+            ')', 1)[1].split()
+    except FileNotFoundError:
+        return None
+    # The fields after the command name start at field 3, so the start time
+    # (field 22) is index 19; a short entry is never read as a token.
+    if len(fields) < 20:
+        return ''
+    return 'linux:%s:%s' % (boot_token(), fields[19])
+
+
+def observe_process_exit(pid, seconds, *, identity=None):
+    """Report whether the started process that owns ``pid`` has exited.
 
     An endpoint closing is not a process exit: a peer can abort its own socket
     in its host software (Winsock WSAECONNABORTED, 10053) and keep running,
     and even a clean EOF only proves the channel closed. This reads the
-    process's own state instead, and never signals a recycled identifier; a
-    recycled PID can only be misread as still running, which fails the
-    assertion rather than passing it. An expired window is never an exit, and
-    losing the process object is the one observed exit.
+    process's own state instead, and never signals an identifier.
+
+    ``identity`` is the token the started process reported for itself (see
+    ``instance_token``), so the number is never taken at face value: once
+    the identifier is handed to another process, that recycled number is the
+    started child's exit, never a stranger's liveness and never a
+    stranger's end. Without the token only the number is left, so every
+    assertion that promises a process exit passes one. An expired window is
+    never an exit, and losing the process object is the one observed exit.
     """
     deadline = time.monotonic() + seconds
     if sys.platform == 'win32':
@@ -364,12 +445,24 @@ def observe_process_exit(pid, seconds):
         kernel.OpenProcess.restype = wintypes.HANDLE
         kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
         kernel.WaitForSingleObject.restype = wintypes.DWORD
+        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [
+            ctypes.POINTER(wintypes.FILETIME)] * 4
+        kernel.GetProcessTimes.restype = wintypes.BOOL
         kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-        handle = kernel.OpenProcess(PROCESS_SYNCHRONIZE, False, pid)
+        handle = kernel.OpenProcess(PROCESS_SYNCHRONIZE
+                                    | PROCESS_QUERY_LIMITED_INFORMATION,
+                                    False, pid)
         if not handle:
             # 87: the process object is gone, so the process has exited.
             return ctypes.get_last_error() == 87
         try:
+            # The handle names one process object, so its creation time
+            # cannot change while the handle is held: another token means
+            # the identifier now belongs to a stranger, and the started
+            # child is gone. Waiting on the handle this check just
+            # cleared is then a wait on that very child.
+            if identity and _windows_creation_token(kernel, handle) != identity:
+                return True
             remaining = max(0, int((deadline - time.monotonic()) * 1000))
             return kernel.WaitForSingleObject(handle, remaining) == 0
         finally:
@@ -380,9 +473,16 @@ def observe_process_exit(pid, seconds):
             try:
                 # An exited child can briefly remain an unreaped zombie:
                 # that state is an exit even while its entry is listed.
-                state = entry.read_text(encoding='utf-8',
-                                        errors='replace').rsplit(')', 1)[1].split()[0]
+                fields = entry.read_text(encoding='utf-8', errors='replace').rsplit(
+                    ')', 1)[1].split()
+                state = fields[0]
             except (OSError, IndexError):
+                return True
+            # The entry is re-read every pass, so a token that changed
+            # proves the identifier was handed to another process: the
+            # started child owns the number no longer and has exited.
+            if identity and (len(fields) < 20 or
+                             'linux:%s:%s' % (boot_token(), fields[19]) != identity):
                 return True
             if state in ('Z', 'X'):
                 return True
@@ -390,6 +490,12 @@ def observe_process_exit(pid, seconds):
                 return False
             time.sleep(0.02)
     while True:
+        # Where this platform exposes no identity, the token is empty and
+        # only the number is left to read.
+        if identity:
+            current = instance_token(pid)
+            if current is not None and current != identity:
+                return True
         try:
             # Signal 0 delivers nothing; it only proves the PID still exists.
             os.kill(pid, 0)
@@ -469,6 +575,7 @@ class DescendantWitness:
         self.parent_alive = self.parent_closed = False
         self.parent_stop_attempted = False
         self.parent_pid = self.descendant_pid = None
+        self.parent_identity = self.descendant_identity = None
         self.close_evidence = self.cleanup_error = None
         self.parent_thread = threading.Thread(target=self._accept_parent, daemon=True)
 
@@ -500,6 +607,26 @@ class DescendantWitness:
             value.extend(chunk)
         return bytes(value)
 
+    def report_source(self):
+        """The prelude a synthetic process uses to report who it is.
+
+        A PID alone is reused, so the process also reports the identity of
+        its own instance, read through the observer's own ``instance_token``:
+        one definition, so the two sides cannot disagree about the format.
+        The identity file is written before the PID file, so a reader that
+        waits for the PID never sees an identity that is still missing.
+        """
+        return '''import importlib.util, os, pathlib
+
+def _report(suffix):
+    spec = importlib.util.spec_from_file_location('_qualification', %r)
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    token = module.instance_token(os.getpid())
+    pathlib.Path(%r + suffix + '.id').write_text(token)
+    pathlib.Path(%r + suffix).write_text(str(os.getpid()))
+''' % (str(Path(__file__).resolve()), str(self.marker), str(self.marker))
+
     def reported_pid(self, suffix):
         """Read the PID a synthetic process reported, bounded and never guessed.
 
@@ -508,11 +635,28 @@ class DescendantWitness:
         the channel. Without a report nothing is claimed: ``None`` keeps the
         caller from promising an exit it cannot observe.
         """
-        path = self.marker.with_suffix(suffix)
+        path = Path(str(self.marker) + suffix)
         def reported():
             try:
                 return int(path.read_text(encoding='utf-8'))
             except (OSError, ValueError):
+                return None
+        if not self.wait_until(lambda: reported() is not None, 2):
+            return None
+        return reported()
+
+    def reported_identity(self, suffix):
+        """Read the instance token a synthetic process reported for itself.
+
+        The token is written before the PID that names it, so a PID on disk
+        always has its identity next to it. An empty report is never a
+        token: without one nothing binds the number to the started child.
+        """
+        path = Path(str(self.marker) + suffix + '.id')
+        def reported():
+            try:
+                return path.read_text(encoding='utf-8').strip() or None
+            except OSError:
                 return None
         if not self.wait_until(lambda: reported() is not None, 2):
             return None
@@ -579,8 +723,8 @@ class DescendantWitness:
         # ``hold_on_stop`` models a peer that closes its endpoint and keeps
         # running, as an aborted host socket does; only the direct exit
         # observation can tell those apart.
-        child = '''import os, pathlib, socket, sys, time
-pathlib.Path(%r).write_text(str(os.getpid()))
+        child = self.report_source() + ('''import socket, sys, time
+_report('.pid')
 s = socket.create_connection(('127.0.0.1', %d), timeout=5)
 s.settimeout(30)
 s.sendall(b'READY')
@@ -609,9 +753,8 @@ while True:
         %s
     else:
         sys.exit(5)
-''' % (str(self.marker.with_suffix('.pid')),
-       self.listener.getsockname()[1], str(self.marker),
-       's.close(); time.sleep(3)' if hold_on_stop else 'sys.exit(0)')
+''' % (self.listener.getsockname()[1], str(self.marker),
+       's.close(); time.sleep(3)' if hold_on_stop else 'sys.exit(0)'))
         flags = ['-B'] + (['-O'] if sys.flags.optimize else [])
         # The parent owns its own private stop channel, so a fixture can stop
         # it without a PID, group or the descendant's socket. It reports its
@@ -621,7 +764,8 @@ while True:
         # captured stdout/stderr open, so the bounded run outlives the parent.
         capture = ('' if self.inherit_capture else
                    ', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL')
-        parent = '''import os, pathlib, socket, subprocess, sys, time
+        parent = self.report_source() + ('''import socket, subprocess, sys, time
+_report('.parent')
 def _hold(stop):
     while True:
         try:
@@ -630,7 +774,6 @@ def _hold(stop):
             return
         if message in (b'S', b''):
             return
-pathlib.Path(%r).write_text(str(os.getpid()))
 stop = socket.create_connection(('127.0.0.1', %d), timeout=5)
 stop.settimeout(30)
 stop.sendall(b'P')
@@ -652,9 +795,8 @@ while time.monotonic() < deadline:
         pass
     time.sleep(.005)
 sys.stdout.write('ready')
-''' % (str(self.marker.with_suffix('.parent')),
-       self.stop_listener.getsockname()[1], flags, child, capture,
-       self.PARENT_GUARD, str(self.marker))
+''' % (self.stop_listener.getsockname()[1], flags, child, capture,
+       self.PARENT_GUARD, str(self.marker)))
         return [sys.executable] + flags + ['-c', parent]
 
     def _accept_parent(self):
@@ -695,7 +837,11 @@ sys.stdout.write('ready')
                         'synthetic parent endpoint did not close after STOP')
         self.parent_pid = self.reported_pid('.parent')
         if self.parent_pid is not None:
-            test.assertTrue(observe_process_exit(self.parent_pid, 5),
+            self.parent_identity = self.reported_identity('.parent')
+            test.assertIsNotNone(self.parent_identity,
+                                 'synthetic parent identity not reported')
+            test.assertTrue(observe_process_exit(self.parent_pid, 5,
+                                                identity=self.parent_identity),
                             'synthetic parent did not exit after STOP')
 
     def stop_descendant(self, test):
@@ -712,7 +858,11 @@ sys.stdout.write('ready')
         self.descendant_pid = self.reported_pid('.pid')
         if self.descendant_pid is None:
             test.fail('descendant never reported its own process')
-        if not observe_process_exit(self.descendant_pid, 2):
+        self.descendant_identity = self.reported_identity('.pid')
+        if self.descendant_identity is None:
+            test.fail('descendant never reported its own identity')
+        if not observe_process_exit(self.descendant_pid, 2,
+                                    identity=self.descendant_identity):
             test.fail('descendant termination not witnessed')
 
     def assert_contained(self, test):
@@ -743,8 +893,12 @@ sys.stdout.write('ready')
         self.descendant_pid = self.reported_pid('.pid')
         test.assertIsNotNone(self.descendant_pid,
                              'descendant never reported its own process')
+        self.descendant_identity = self.reported_identity('.pid')
+        test.assertIsNotNone(self.descendant_identity,
+                             'descendant never reported its own identity')
         test.assertTrue(observe_process_exit(
-            self.descendant_pid, max(0.0, min(2, deadline - time.monotonic()))),
+            self.descendant_pid, max(0.0, min(2, deadline - time.monotonic())),
+            identity=self.descendant_identity),
             'descendant termination not witnessed')
 
     def __exit__(self, *exc):
@@ -1033,14 +1187,13 @@ class ProcessControls(unittest.TestCase):
         An abort inside the peer's own host software (Winsock 10053) leaves
         exactly this state: the channel is gone while the process is not.
         """
-        script = '''import os, pathlib, socket, sys, time
-pathlib.Path(%r).write_text(str(os.getpid()))
+        script = witness.report_source() + ('''import socket, time
+_report('.parent')
 stop = socket.create_connection(('127.0.0.1', %d), timeout=5)
 stop.sendall(b'P')
 stop.close()
 time.sleep(10)
-''' % (str(witness.marker.with_suffix('.parent')),
-       witness.stop_listener.getsockname()[1])
+''' % (witness.stop_listener.getsockname()[1],))
         process = subprocess.Popen([sys.executable, '-c', script],
                                    stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL,
@@ -1129,12 +1282,13 @@ time.sleep(10)
                         'descendant never became ready')
         pid = witness.reported_pid('.pid')
         if pid is not None:
-            self.addCleanup(self.wait_for_reported_exit, pid)
+            self.addCleanup(self.wait_for_reported_exit, pid,
+                            witness.reported_identity('.pid'))
         return parent
 
-    def wait_for_reported_exit(self, pid):
+    def wait_for_reported_exit(self, pid, identity):
         self.assertTrue(DescendantWitness.wait_until(
-            lambda: observe_process_exit(pid, 0.05), 10),
+            lambda: observe_process_exit(pid, 0.05, identity=identity), 10),
             'stopped descendant outlived the fixture')
 
     def test_stop_parent_observes_the_parents_own_exit(self):
@@ -1157,6 +1311,68 @@ time.sleep(10)
             self.assertEqual(witness.close_evidence, 'EOF after STOP')
             self.assertIsNotNone(witness.descendant_pid,
                                  'descendant identity not reported')
+
+    def test_stop_descendant_requires_the_reported_identity(self):
+        # Without the token only the number is left to read. The fixture
+        # must refuse to promise an exit instead of falling back to it, so a
+        # missing report is red rather than a silent PID-only observation.
+        with DescendantWitness() as witness:
+            self.start_witness_parent(witness, hold_after_ready=True)
+            Path(str(witness.marker) + '.pid.id').unlink()
+            with self.assertRaisesRegex(
+                    AssertionError, 'descendant never reported its own identity'):
+                witness.stop_descendant(self)
+
+    def test_instance_token_never_names_another_instance(self):
+        # The token has to change with the instance; a token that survived a
+        # handover would keep a recycled identifier looking like the child.
+        child = subprocess.Popen([sys.executable, '-c',
+                                   'import time; time.sleep(30)'])
+        self.addCleanup(child.wait, 10)
+        self.addCleanup(child.kill)
+        self.assertIsNone(child.poll(), 'the child exited on its own')
+        own, other = instance_token(child.pid), instance_token(os.getpid())
+        self.assertIsNotNone(own, 'a live child has no identity')
+        self.assertIsNotNone(other, 'the caller has no identity')
+        self.assertNotEqual(own, other, 'two instances shared one token')
+        # The same instance keeps its token across reads.
+        self.assertEqual(own, instance_token(child.pid))
+        self.assertIsNone(instance_token(2 ** 22 + 12345),
+                          'an unused identifier reported an instance')
+
+    def test_observe_process_exit_reads_a_recycled_identifier_as_an_exit(self):
+        # A recycled identifier names another process. Another instance's
+        # token must therefore be the started child's exit, while the same
+        # number read without the token is the stranger's liveness - the
+        # false failure this binding removes.
+        stranger = subprocess.Popen([sys.executable, '-c',
+                                      'import time; time.sleep(30)'])
+        self.addCleanup(stranger.wait, 10)
+        self.addCleanup(stranger.kill)
+        self.assertIsNone(stranger.poll(), 'the stranger exited on its own')
+        caller = instance_token(os.getpid())
+        self.assertIsNotNone(caller, 'the caller has no identity')
+        self.assertTrue(
+            observe_process_exit(stranger.pid, 0.2, identity=caller),
+            'a recycled identifier was read as the started child')
+        self.assertFalse(observe_process_exit(stranger.pid, 0.2),
+                          'the number alone was read as an exit')
+        self.assertIsNone(stranger.poll(), 'the stranger exited on its own')
+
+    def test_observe_process_exit_keeps_a_matching_instance_running(self):
+        # The same instance, still running, is never an exit: binding the
+        # identity must not turn a live child into an observed exit.
+        child = subprocess.Popen([sys.executable, '-c',
+                                   'import time; time.sleep(30)'])
+        self.addCleanup(child.wait, 10)
+        self.addCleanup(child.kill)
+        self.assertIsNone(child.poll(), 'the child exited on its own')
+        identity = instance_token(child.pid)
+        self.assertIsNotNone(identity, 'a live child has no identity')
+        self.assertFalse(
+            observe_process_exit(child.pid, 0.2, identity=identity),
+            'a matching instance was read as an exit')
+        self.assertIsNone(child.poll(), 'the child exited on its own')
 
     def test_cleanup_cannot_mask_a_primary_failure(self):
         # Old `__exit__` repeated STOP on this aborted endpoint and raised
