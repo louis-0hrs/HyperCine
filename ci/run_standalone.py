@@ -64,6 +64,9 @@ REQUIRED = {
     'p6_output_ownership_contract', 'p6_output_ownership_optimized',
     'filmscan3_output_safety', 'filmscan3_output_transaction',
     'p6_output_cli_integration',
+    # #364: the six-profile measurement must keep reading its corpus artifacts
+    # from the snapshots the transfer index pinned.
+    'p6_profile_measure_contract', 'p6_profile_measure_optimized',
     'filmscan3_cli_4k_ffmpeg_gate',
     'filmscan3_geometry', 'filmscan3_geometry_external_decode',
     'filmscan3_geometry_validation', 'filmscan3_geometry_reference_p10',

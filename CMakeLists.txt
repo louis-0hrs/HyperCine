@@ -883,6 +883,15 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME p6_output_cli_integration COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/validate_p6_output_integration.py"
             --encoder $<TARGET_FILE:hypercine_encode_filmscan3>)
+        # Issue #364: the six-profile measurement must read its index, manifests
+        # and packets from the snapshots the corpus inventory pinned. Without
+        # these, re-opening a path after verification stays green.
+        add_test(NAME p6_profile_measure_contract COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_profile_measure.py")
+        add_test(NAME p6_profile_measure_optimized COMMAND "${Python3_EXECUTABLE}" -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_profile_measure.py")
+        set_tests_properties(p6_profile_measure_contract p6_profile_measure_optimized
+            PROPERTIES LABELS "quality;oracle-contract" TIMEOUT 180)
         set_tests_properties(p6_output_ownership_contract p6_output_ownership_optimized
             filmscan3_output_safety filmscan3_output_transaction p6_output_cli_integration
             PROPERTIES LABELS "output-safety;negative-control" TIMEOUT 180)
