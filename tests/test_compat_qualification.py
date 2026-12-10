@@ -343,6 +343,13 @@ class ReplayControls(unittest.TestCase):
 PROCESS_SYNCHRONIZE = 0x00100000
 PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 
+# These controls require a process-instance token, which is currently provided
+# only by Windows creation times and Linux procfs. Other platforms still run
+# the command/channel controls; missing identity coverage is an explicit skip.
+requires_process_identity = unittest.skipUnless(
+    sys.platform == 'win32' or Path('/proc/self').is_dir(),
+    'process-instance identity requires Windows or Linux procfs')
+
 
 def boot_token():
     """Name this boot, so a start time is never read across boots.
@@ -1074,6 +1081,7 @@ class ProcessControls(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, '^tool launch failed$'):
             run_bounded(['MISSING_SECRET_PRIVATE_EXECUTABLE'])
 
+    @requires_process_identity
     def test_exited_parent_grandchild_cleanup(self):
         with DescendantWitness() as witness:
             self.assertEqual(run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT), b'ready')
@@ -1088,6 +1096,7 @@ class ProcessControls(unittest.TestCase):
         self.assertFalse(caught.exception.cleanup_failed)
         self.assertFalse(caught.exception.containment_unconfirmed)
 
+    @requires_process_identity
     def test_strict_timeout_cleans_up_ready_descendant(self):
         with DescendantWitness() as witness:
             argv = witness.command()
@@ -1100,6 +1109,7 @@ class ProcessControls(unittest.TestCase):
         argv[-1] += "\nimport os\nos.write(2, b'X')\n_hold(stop)\n"
         self.assert_strict_failure(runner, argv, witness.RUN_TIMEOUT, 'tool stderr not permitted')
 
+    @requires_process_identity
     def test_strict_stderr_cleans_up_ready_descendant(self):
         with DescendantWitness() as witness:
             self.assert_strict_stderr_failure(compat_process, witness)
@@ -1112,6 +1122,7 @@ class ProcessControls(unittest.TestCase):
             with self.assertRaisesRegex(AssertionError, 'descendant readiness missing'):
                 witness.assert_contained(self)
 
+    @requires_process_identity
     def test_cleanup_omission_is_detected(self):
         # Mutate a disposable copy of the actual runner, not a stand-in model.
         # POSIX still kills/reaps its owned anchor; Windows still assigns its
@@ -1244,6 +1255,7 @@ time.sleep(10)
                 witness.witness_channel_close(witness.parent_connection, 1))
             self.assertIsNone(witness.close_evidence)
 
+    @requires_process_identity
     def test_stop_parent_requires_the_parent_process_to_exit(self):
         # Winsock WSAECONNABORTED (10053) is an abort in the peer's own host
         # software: a peer can release its endpoint and keep running. This
@@ -1291,6 +1303,7 @@ time.sleep(10)
             lambda: observe_process_exit(pid, 0.05, identity=identity), 10),
             'stopped descendant outlived the fixture')
 
+    @requires_process_identity
     def test_stop_parent_observes_the_parents_own_exit(self):
         # The same endpoint close, but this parent really exits on STOP, so
         # the direct exit observation must accept it rather than fail it.
@@ -1300,6 +1313,7 @@ time.sleep(10)
             self.assertTrue(witness.parent_closed, 'endpoint close not witnessed')
             self.assertIsNotNone(witness.parent_pid, 'parent identity not reported')
 
+    @requires_process_identity
     def test_stop_descendant_requires_the_descendant_process_to_exit(self):
         # This descendant closes its endpoint on STOP and keeps running, so
         # the endpoint close alone must not be read as the descendant's exit.
@@ -1312,6 +1326,7 @@ time.sleep(10)
             self.assertIsNotNone(witness.descendant_pid,
                                  'descendant identity not reported')
 
+    @requires_process_identity
     def test_stop_descendant_requires_the_reported_identity(self):
         # Without the token only the number is left to read. The fixture
         # must refuse to promise an exit instead of falling back to it, so a
@@ -1323,6 +1338,7 @@ time.sleep(10)
                     AssertionError, 'descendant never reported its own identity'):
                 witness.stop_descendant(self)
 
+    @requires_process_identity
     def test_instance_token_never_names_another_instance(self):
         # The token has to change with the instance; a token that survived a
         # handover would keep a recycled identifier looking like the child.
@@ -1340,6 +1356,7 @@ time.sleep(10)
         self.assertIsNone(instance_token(2 ** 22 + 12345),
                           'an unused identifier reported an instance')
 
+    @requires_process_identity
     def test_observe_process_exit_reads_a_recycled_identifier_as_an_exit(self):
         # A recycled identifier names another process. Another instance's
         # token must therefore be the started child's exit, while the same
@@ -1359,6 +1376,7 @@ time.sleep(10)
                           'the number alone was read as an exit')
         self.assertIsNone(stranger.poll(), 'the stranger exited on its own')
 
+    @requires_process_identity
     def test_observe_process_exit_keeps_a_matching_instance_running(self):
         # The same instance, still running, is never an exit: binding the
         # identity must not turn a live child into an observed exit.
@@ -1406,6 +1424,7 @@ time.sleep(10)
             # Keep the peer open without sending READY until __exit__ runs.
         self.assertFalse(witness.thread.is_alive(), 'witness reader survived cleanup')
 
+    @requires_process_identity
     def test_inherited_pipe_descendant(self):
         # The parent exits once its descendant is ready, but that descendant
         # inherits the captured stdout/stderr, so the pipe outlives the parent.
