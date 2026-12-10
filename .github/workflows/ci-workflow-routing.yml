@@ -19,6 +19,7 @@ on:
   push:
     paths:
       - '.github/workflows/**'
+      - '.github/actions/**'
       - 'ci/workflow_event_matrix.py'
       - 'ci/test_workflow_event_matrix.py'
       - 'ci/check_runner_capability.py'
@@ -31,6 +32,7 @@ on:
   pull_request:
     paths:
       - '.github/workflows/**'
+      - '.github/actions/**'
       - 'ci/workflow_event_matrix.py'
       - 'ci/test_workflow_event_matrix.py'
       - 'ci/check_runner_capability.py'

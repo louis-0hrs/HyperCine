@@ -21,6 +21,12 @@ every audited pin, permission block and job budget from the real files and
 refuses anything else. It is deliberately not a general Actions linter; any
 syntax it does not model fails closed instead of passing.
 
+One `uses:` is not reachable from `.github/workflows/` alone. A local composite
+action (`.github/actions/<name>/action.yml`) is referenced as `./...`, so the
+workflow reference is correctly skipped as this repository's own code — but the
+steps *inside* that definition still execute a third-party action with the job's
+token. Those definitions are therefore read and judged by the same pin rules.
+
 Rules
 -----
     H1  `uses:` is not `owner/repo@<40 lowercase hex>`
@@ -33,6 +39,9 @@ Rules
     H8  a `timeout-minutes` is not a plain integer inside the declared bound
     H9  a file could not be modelled (not a mapping, raw/YAML `uses:` disagree,
         manifest unreadable or malformed)
+
+H1-H4 apply equally to a `uses:` inside a local composite action. H5-H8 are
+workflow properties and are not looked for there.
 
 Exit status is 0 only when no rule fired. Unusable input exits 2 and never 0:
 a missing PyYAML or an unreadable manifest is not a pass.
@@ -58,7 +67,9 @@ except ImportError:  # pragma: no cover - the hosted routing job installs it
     yaml = None
 
 WORKFLOW_DIR = os.path.join(".github", "workflows")
+ACTION_DIR = os.path.join(".github", "actions")
 PINS_PATH = os.path.join("ci", "action_pins.json")
+COMPOSITE_NAMES = ("action.yml", "action.yaml")
 
 # A remote action reference: owner/repo@<40 hex>. Anything shorter is a branch,
 # tag or abbreviated SHA and can be re-pointed after review.
@@ -76,35 +87,45 @@ class Finding:
         return f"VIOLATION {self.rule} {self.detail}"
 
 
+def refuse(message: str) -> None:
+    """Refuse input that cannot be judged: a fixed message on stderr, exit 2."""
+    print(message, file=sys.stderr)
+    raise SystemExit(2)
+
+
+def unusable(detail: str) -> None:
+    refuse(f"action pin manifest unusable: {detail}")
+
+
 def load_pins(path: str = PINS_PATH) -> dict:
     """Read and validate the audited pin manifest. Never returns a partial one."""
     try:
         with open(path, "r", encoding="utf-8") as handle:
             document = json.load(handle)
     except (OSError, ValueError) as exc:
-        raise SystemExit(f"action pin manifest unusable: {type(exc).__name__}")
+        unusable(type(exc).__name__)
     if not isinstance(document, dict) or document.get("schema") != 1:
-        raise SystemExit("action pin manifest unusable: unsupported schema")
+        unusable("unsupported schema")
     actions = document.get("actions")
     timeouts = document.get("timeouts")
     if not isinstance(actions, dict) or not actions:
-        raise SystemExit("action pin manifest unusable: no actions")
+        unusable("no actions")
     if not isinstance(timeouts, dict):
-        raise SystemExit("action pin manifest unusable: no timeout bound")
+        unusable("no timeout bound")
     low, high = timeouts.get("min_minutes"), timeouts.get("max_minutes")
     for value in (low, high):
         if type(value) is not int or value < 1:
-            raise SystemExit("action pin manifest unusable: bad timeout bound")
+            unusable("bad timeout bound")
     if low >= high:
-        raise SystemExit("action pin manifest unusable: empty timeout bound")
+        unusable("empty timeout bound")
     for name, entry in actions.items():
         if not isinstance(name, str) or not isinstance(entry, dict):
-            raise SystemExit("action pin manifest unusable: bad action entry")
+            unusable("bad action entry")
         sha, version = entry.get("sha"), entry.get("version")
         if not isinstance(sha, str) or not REMOTE.match(f"{name}@{sha}"):
-            raise SystemExit("action pin manifest unusable: bad pinned commit")
+            unusable("bad pinned commit")
         if not isinstance(version, str) or not VERSION.match(version):
-            raise SystemExit("action pin manifest unusable: bad version")
+            unusable("bad version")
     return document
 
 
@@ -114,6 +135,21 @@ def load_texts(directory: str = WORKFLOW_DIR) -> dict[str, str]:
         if name.endswith((".yml", ".yaml")):
             with open(os.path.join(directory, name), "r", encoding="utf-8") as handle:
                 texts[name] = handle.read()
+    return texts
+
+
+def load_action_texts(directory: str = ACTION_DIR) -> dict[str, str]:
+    """Every local composite action definition, keyed by its repository path."""
+    texts: dict[str, str] = {}
+    if not os.path.isdir(directory):
+        return texts
+    for root, subdirs, names in os.walk(directory):
+        subdirs.sort()
+        for name in sorted(names):
+            if name in COMPOSITE_NAMES:
+                path = os.path.join(root, name)
+                with open(path, "r", encoding="utf-8") as handle:
+                    texts[os.path.relpath(path).replace(os.sep, "/")] = handle.read()
     return texts
 
 
@@ -141,6 +177,52 @@ def _document_references(document: dict) -> list[str]:
             if isinstance(step, dict) and "uses" in step:
                 values.append(str(step["uses"]).strip())
     return values
+
+
+def _action_references(document: dict) -> list[str]:
+    """The `uses:` of a composite action: runs.steps[*].uses."""
+    runs = document.get("runs")
+    if not isinstance(runs, dict):
+        raise ValueError("runs is not a mapping")
+    steps = runs.get("steps")
+    if not isinstance(steps, list):
+        raise ValueError("runs.steps is not a list")
+    values: list[str] = []
+    for step in steps:
+        if isinstance(step, dict) and "uses" in step:
+            values.append(str(step["uses"]).strip())
+    return values
+
+
+def _pin_findings(name: str, text: str, parsed: list[str], audited: dict,
+                  findings: list[Finding]) -> bool:
+    """Apply H1-H4 to one file. False when the file could not be modelled."""
+    raw = _raw_references(text)
+    if sorted(parsed) != sorted(value for value, _ in raw):
+        findings.append(Finding("H9", f"{name}: raw and parsed uses: disagree"))
+        return False
+    for value, comment in raw:
+        if value.startswith("./"):
+            continue  # a local action executes this repository's own code
+        match = REMOTE.match(value)
+        if match is None:
+            findings.append(Finding("H1", f"{name}: uses: is not a full commit SHA"))
+            continue
+        action, sha = match.group("action"), match.group("sha")
+        entry = audited.get(action)
+        if entry is None:
+            findings.append(Finding("H4", f"{name}: {action} is not in the audited manifest"))
+            continue
+        if sha != entry["sha"]:
+            findings.append(
+                Finding("H2", f"{name}: {action} is not at the audited {entry['version']}")
+            )
+            continue
+        if comment != entry["version"]:
+            findings.append(
+                Finding("H3", f"{name}: {action} lacks the {entry['version']} comment")
+            )
+    return True
 
 
 def _scopes(block) -> list[Finding]:
@@ -188,10 +270,11 @@ def _check_jobs(name: str, document: dict, low: int, high: int) -> list[Finding]
     return findings
 
 
-def verify(texts: dict[str, str], pins: dict) -> list[Finding]:
+def verify(texts: dict[str, str], pins: dict,
+           actions: dict[str, str] | None = None) -> list[Finding]:
     """Re-derive every audited property from the workflow texts. Fail closed."""
     if yaml is None:
-        raise SystemExit("PyYAML is required to verify the workflows")
+        refuse("PyYAML is required to verify the workflows")
     audited = pins["actions"]
     low = pins["timeouts"]["min_minutes"]
     high = pins["timeouts"]["max_minutes"]
@@ -206,47 +289,38 @@ def verify(texts: dict[str, str], pins: dict) -> list[Finding]:
         except (ValueError, AttributeError, yaml.YAMLError):
             findings.append(Finding("H9", f"{name}: workflow could not be modelled"))
             continue
-        raw = _raw_references(text)
-        if sorted(parsed) != sorted(value for value, _ in raw):
-            findings.append(Finding("H9", f"{name}: raw and parsed uses: disagree"))
+        if not _pin_findings(name, text, parsed, audited, findings):
             continue
-        for value, comment in raw:
-            if value.startswith("./"):
-                continue  # a local action executes this repository's own code
-            match = REMOTE.match(value)
-            if match is None:
-                findings.append(Finding("H1", f"{name}: uses: is not a full commit SHA"))
-                continue
-            action, sha = match.group("action"), match.group("sha")
-            entry = audited.get(action)
-            if entry is None:
-                findings.append(Finding("H4", f"{name}: {action} is not in the audited manifest"))
-                continue
-            if sha != entry["sha"]:
-                findings.append(
-                    Finding("H2", f"{name}: {action} is not at the audited {entry['version']}")
-                )
-                continue
-            if comment != entry["version"]:
-                findings.append(
-                    Finding("H3", f"{name}: {action} lacks the {entry['version']} comment")
-                )
         findings.extend(structure)
+    for name, text in sorted((actions or {}).items()):
+        try:
+            document = yaml.safe_load(text)
+            if not isinstance(document, dict):
+                raise ValueError("not a mapping")
+            parsed = _action_references(document)
+        except (ValueError, AttributeError, yaml.YAMLError):
+            findings.append(Finding("H9", f"{name}: composite action could not be modelled"))
+            continue
+        _pin_findings(name, text, parsed, audited, findings)
     return findings
 
 
-def check_repository(workflow_dir: str = WORKFLOW_DIR, pins_path: str = PINS_PATH) -> list[Finding]:
-    return verify(load_texts(workflow_dir), load_pins(pins_path))
+def check_repository(workflow_dir: str = WORKFLOW_DIR, pins_path: str = PINS_PATH,
+                     action_dir: str = ACTION_DIR) -> list[Finding]:
+    return verify(load_texts(workflow_dir), load_pins(pins_path),
+                  load_action_texts(action_dir))
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--workflow-dir", default=WORKFLOW_DIR)
+    parser.add_argument("--action-dir", default=ACTION_DIR,
+                        help="directory of local composite action definitions")
     parser.add_argument("--pins", default=PINS_PATH)
     parser.add_argument("--json", action="store_true", help="machine-readable findings")
     args = parser.parse_args(argv)
 
-    findings = check_repository(args.workflow_dir, args.pins)
+    findings = check_repository(args.workflow_dir, args.pins, args.action_dir)
     if args.json:
         print(json.dumps([finding.__dict__ for finding in findings], indent=2))
     for finding in findings:
