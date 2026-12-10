@@ -608,14 +608,14 @@ class ScratchAdmissionControls(unittest.TestCase):
         # root and query the junction itself without following the reparse point.
         with mock.patch.object(path_type, "iterdir", autospec=True,
                                side_effect=path_type.iterdir) as walked, \
-                mock.patch.object(path_type, "stat", autospec=True,
-                                  side_effect=path_type.stat) as metadata, \
+                mock.patch.object(path_type, "lstat", autospec=True,
+                                  side_effect=path_type.lstat) as metadata, \
                 mock.patch.object(path_type, "open", autospec=True,
                                   side_effect=AssertionError("unexpected scratch read")) as opened:
             with self.assertRaisesRegex(RuntimeError, "unexpected scratch entry"):
                 ledger.settle()
         walked.assert_called_once_with(self.scratch)
-        metadata.assert_called_once_with(junction, follow_symlinks=False)
+        metadata.assert_called_once_with(junction)
         opened.assert_not_called()
         self.assertEqual(ledger.peak, 0)
         self.assertEqual(sentinel.read_bytes(), marker)

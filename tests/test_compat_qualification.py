@@ -799,9 +799,25 @@ def _report(suffix):
                 break
         return False
 
+    def _accept_until_closing(self, listener):
+        # Closing a listening socket from another thread need not interrupt
+        # accept() on every platform. Keep the original admission deadline,
+        # but observe cleanup's closing flag within its shorter join budget.
+        deadline = time.monotonic() + self.RUN_TIMEOUT
+        while not self.closing:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise socket.timeout('witness accept deadline expired')
+            listener.settimeout(min(0.1, remaining))
+            try:
+                return listener.accept()
+            except socket.timeout:
+                pass
+        raise OSError('witness listener closing')
+
     def _handshake(self):
         try:
-            connection, _ = self.listener.accept()
+            connection, _ = self._accept_until_closing(self.listener)
             with self.lock:
                 if self.closing:
                     connection.close()
@@ -905,7 +921,7 @@ sys.stdout.write('ready')
 
     def _accept_parent(self):
         try:
-            connection, _ = self.stop_listener.accept()
+            connection, _ = self._accept_until_closing(self.stop_listener)
             with self.lock:
                 if self.closing:
                     connection.close()

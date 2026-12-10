@@ -276,7 +276,7 @@ class ScratchLedger:
             try:
                 # Refuse anything that is not a plain regular file; do not
                 # follow a link or recurse into a directory a child created.
-                info = entry.stat(follow_symlinks=False)
+                info = entry.lstat()
             except OSError:
                 raise RuntimeError("scratch accounting failed; control refused") from None
             if not stat.S_ISREG(info.st_mode):
