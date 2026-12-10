@@ -128,6 +128,31 @@ and cycling transforms, wrong channels/range, missing or unstable decoders, and
 the accidental reuse of `x[0]`. Test the actual chained inputs, not just the final
 score. Include HyperCine, qualified GoPro and mixed CFHD chains where available.
 
+## Run the synthetic VC-5 evidence check
+
+The [partial inspector and synthetic packet guide](validation/VC5_INSPECTOR_303.md)
+shows how to save the generated packet and its ledger. To check the whole
+synthetic path without an SDK, corpus or configured CMake build, run these
+existing tests from the Git checkout root (Git and Python 3 required):
+
+```sh
+check_synthetic_vc5() {
+  python3 -B "$@" tests/test_vc5_synthetic_ledger.py -v \
+    SyntheticLedgerTests.test_cli_ledger_packet_and_field_expectations \
+    SyntheticLedgerTests.test_real_inspector_source_and_packet_identity
+}
+check_synthetic_vc5 && check_synthetic_vc5 -O
+```
+
+The generator emits a packet and a ledger of expected fields and hashes. The
+ledger is not an inspector context: the tests construct a separate context with
+no reference decoder run and invoke the real inspector CLI. They compare the
+packet hash and source identifiers across the ledger and the report, and require
+`syntax.status = PASS` but top-level `BLOCKED` (inspector exit 2). The test
+command succeeds precisely because it observes that blocked verdict. This checks
+synthetic structure and evidence consistency, not normative VC-5 conformance,
+CFHD interoperability or decoded-pixel equality. It does not replace full CTest.
+
 ## Migration and executable milestones
 
 | Owner / task | Next concrete result |
