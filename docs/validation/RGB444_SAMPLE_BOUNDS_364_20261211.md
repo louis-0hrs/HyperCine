@@ -17,15 +17,22 @@ First cycle, code head `a1de6e1755736b4dc1a28a3e8251526a8186c0d4`:
 | `tests/test_rgb444_sample_bounds.py` | `a0d2d1ed67c2af6ec285861b5ed7864091ee13489880ab1cd11419907624e6ad` |
 | Frozen `upstream/` tree | `837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8` (`ci/check_upstream_immutable.py` PASS) |
 
-Second cycle (the review correction), tested working-tree bytes:
+Second cycle (the review correction), code head `32483d7`:
 
 | Item | Value |
 | --- | --- |
 | Source base | `15691807856df29a61ba796106a569705d1b1b1a` (first cycle's docs head) |
-| `tools/rgb444_p12_prescale_audit.py` | `dcd41157988648c8149172019b87872e319c0b84c3bd52f6d209d763d8bded68` |
-| `tools/rgb444_prescale_probe.py` | `e1397563d7bcd06d91559a214ddf9e5ce79a57ad3aed85323735676f8df6d630` (unchanged) |
+| Commit / tree | `32483d7e9cc1c6f87db67ed2b1b2047340ce4a9b` / `9adb4ae44605483cd4479bd046ae99fd2568780f` |
+| `tools/rgb444_p12_prescale_audit.py` (`git show HEAD:`) | `3a07da7ebfa36d7dd065e1e45e515ddcbcb1cba3d97b50a395b0c9a33787bd2b` |
+| `tools/rgb444_prescale_probe.py` (`git show HEAD:`) | `5bfb72b1bbe9f1bba14d8c3e9e36a1ce01e280fcbea0f1f9955b4c176a6fabb3` |
 | `tests/test_rgb444_sample_bounds.py` | `670c420674dd4972e2386687c38f0c489be7e9686b55adbe1252889221f11838` |
 | Frozen `upstream/` tree | `837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8` (`ci/check_upstream_immutable.py` PASS, `git status --porcelain upstream/` empty) |
+
+This clone has `core.autocrlf=true`, so the two tool blobs are checked out
+with CRLF: the worktree copies hash as `dcd41157…` and `e1397563…`, and
+Python's universal newlines make the two spellings identical program text. The
+test module is LF in both. The byte hashes above are the ones read back from
+the commit.
 
 Host: Windows 11 Pro `10.0.26100`, 16 logical CPUs, Python 3.12.10,
 CMake/CTest 3.31.12, MSVC 19.44. CUDA, Vulkan and Metal are off; no GPU path is
@@ -223,6 +230,27 @@ skips**, so the `mkfifo` arm ran there instead of being gated out. That is the
 only place the no-blocking control has actually executed; the Windows host
 still has no execution of it.
 
+## Hosted execution in the second cycle
+
+Code head `32483d7`; GitHub tested the merge checkout `a01a412` (this branch
+merged with `main` `38c4fda`). Every job passed:
+
+| Job | Result |
+| --- | --- |
+| Standalone full decode (Linux x64 Release) | **181/181 PASS**, 0 failed, `skipped_count: 0`, 2 parallel jobs, 185.50 s (wall 186.36 s) |
+| Standalone full decode (Linux x64 ASan UBSan) | PASS |
+| Standalone full decode (Windows MSVC x64 Release) | PASS, 5 m 3 s |
+| Windows MSVC (CPU-Only Build & Tests) | PASS |
+| Linux GCC (CUDA-ON full build, no GPU) / CUDA-ON inventory gate | PASS / PASS |
+| Publication privacy (all new commits) / Installed privacy hooks (Windows) | PASS / PASS; the push event's hook job is skipped by the workflow's own guard |
+| Quality state (Linux x64 / Windows MSVC x64), RCA160 Python 3.9 / 3.12 | PASS |
+
+On the Linux job `rgb444_sample_read_bounds` passed in 0.46 s and
+`rgb444_sample_read_bounds_optimized` in 0.55 s, with `skipped_count: 0`, so
+the `mkfifo` arm executed there for the third and fourth time in this PR's
+history — again under a hosted job. `rgb444_p12_prescale_audit` passed in
+0.06 s in the same run.
+
 ## Limits, plainly
 
 This is a validation-tool resource and race change. It does not qualify a codec,
@@ -230,8 +258,9 @@ an encoder, a decoder, a pixel comparison or any interoperability claim, and it
 says nothing about the frozen sample's content beyond its already-recorded
 digest. The bound is a fixed extent chosen from the retained sample size, not a
 measured memory limit, and it admits a sample up to 32 MiB. The POSIX FIFO
-control was not executed on this Windows host; it executed once on the hosted
-Linux job above and nowhere else. This is still a resource bound on two
+control was not executed on this Windows host; it executed only inside the
+hosted Linux jobs above and nowhere else, and each of those was a hosted run at
+2 parallel jobs, not an independent one. This is still a resource bound on two
 validation tools, not a codec, pixel or conformance result. The pinned
 `off_t`/stat contract and the `p6_output_paths` primitives remain the property
 of their own lanes.
