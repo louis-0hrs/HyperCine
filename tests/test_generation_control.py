@@ -192,6 +192,31 @@ class GenerationControls(unittest.TestCase):
         self.assertEqual(r["U"]["max_abs_error"], 50)
         self.assertEqual(r["V"]["signed_bias"], -50)
 
+    def test_edges_pattern_is_a_step_with_isolated_impulses(self):
+        planes = m.unpack_frame(m.pattern("edges"))
+        for plane, width, high in zip(planes, (m.WIDTH, m.WIDTH // 2, m.WIDTH // 2), (940, 960, 960)):
+            rows, half = len(plane) // width, width // 2
+            at = lambda x, y: plane[y * width + x]
+            self.assertEqual(rows, m.HEIGHT)
+            self.assertEqual(set(plane), {64, high})
+            # The one minimum sample inside the high half and the one
+            # maximum sample inside the low half cancel each other.
+            self.assertEqual(sum(v == high for v in plane), (width - half) * rows)
+            for y in range(rows):
+                for x in range(half):
+                    if (x, y) != (half - 3, 5):
+                        self.assertEqual(at(x, y), 64)
+                for x in range(half, width):
+                    if (x, y) != (half + 3, 11):
+                        self.assertEqual(at(x, y), high)
+            for x, y, own, other in ((half - 3, 5, high, 64), (half + 3, 11, 64, high)):
+                self.assertEqual(at(x, y), own)
+                self.assertEqual((at(x - 1, y), at(x + 1, y), at(x, y - 1), at(x, y + 1)),
+                                 (other,) * 4)
+
+    def test_edges_pattern_is_deterministic(self):
+        self.assertEqual(m.pattern("edges"), m.pattern("edges"))
+
     def test_one_generation_not_extra_loss_proof(self):
         r = m.run_chain(pack(range(8)), mapped(lambda v:v), 1, COUNTS)
         self.assertIsNone(r["no_extra_loss_in_measured_generations"])
