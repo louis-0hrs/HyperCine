@@ -620,6 +620,20 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(rgb444_p12_prescale_audit PROPERTIES
                 LABELS "rgb444;prescale" TIMEOUT 120)
         endif()
+        # Issue #364: both RGB444 tools read the --avi container through one
+        # bounded read from an opened parent. A replaced, grown or non-regular
+        # sample is refused before it is buffered, and the pinned digest still
+        # decides whether the bytes are the sample the audit knows.
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME rgb444_sample_read_bounds
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rgb444_sample_bounds.py")
+            add_test(NAME rgb444_sample_read_bounds_optimized
+                COMMAND "${Python3_EXECUTABLE}" -B -O
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rgb444_sample_bounds.py")
+            set_tests_properties(rgb444_sample_read_bounds rgb444_sample_read_bounds_optimized
+                PROPERTIES LABELS "rgb444;input-safety;negative-control" TIMEOUT 180)
+        endif()
         # The Quality-only mode returns before this block; require the same
         # shared arithmetic unit suite in normal SDK-free Standalone builds.
         add_executable(test_quality_state tests/test_quality_state.cpp)
