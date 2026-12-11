@@ -356,6 +356,92 @@ class SnapshotIntegrity(unittest.TestCase):
         self.assertEqual((outside / 'frame.cfhd').read_bytes(), changed)
 
 
+class InventoryClassBudget(unittest.TestCase):
+    """The integrity pre-pass must not read past a class's consumer ceiling."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name).resolve() / 'corpus'
+        self.root.mkdir()
+        write(self.root, 'packets/frame.cfhd', packet())
+        write(self.root, 'inputs/frame.bgra', b'BGRA')
+        write(self.root, 'manifest.json', b'{"note":"original"}')
+        write(self.root, 'low/trace.tsv', b'00\t4\t0\t0\t0\tframe_0.cfhd\n')
+
+    @contextlib.contextmanager
+    def recorded_opens(self, opened):
+        original = v.Directory.file
+
+        @contextlib.contextmanager
+        def recorded(directory, name, create=False):
+            opened.append(name)
+            with original(directory, name, create=create) as stream:
+                yield stream
+
+        with patch.object(v.Directory, 'file', recorded):
+            yield opened
+
+    def test_manifest_declaration_above_its_ceiling_is_refused_before_any_open(self):
+        write(self.root, 'low/trace.tsv', b'0')
+        index(self.root)
+        declared = (self.root / 'manifest.json').stat().st_size
+        with patch.object(v, 'MAX_METADATA_BYTES', declared - 1):
+            with self.recorded_opens([]) as opened:
+                with self.assertRaises(ValueError) as failure:
+                    v.verify_index(self.root)
+        self.assertEqual(opened, ['TRANSFER_SHA256.tsv'])
+        self.assertNotIn('manifest.json', str(failure.exception))
+
+    def test_trace_declaration_above_its_ceiling_is_refused_before_any_open(self):
+        write(self.root, 'manifest.json', b'{}')
+        index(self.root)
+        declared = (self.root / 'low/trace.tsv').stat().st_size
+        with patch.object(v, 'MAX_METADATA_BYTES', declared - 1):
+            with self.recorded_opens([]) as opened:
+                with self.assertRaises(ValueError) as failure:
+                    v.verify_index(self.root)
+        self.assertEqual(opened, ['TRANSFER_SHA256.tsv'])
+        self.assertNotIn('trace.tsv', str(failure.exception))
+
+    def test_metadata_artifacts_at_their_ceiling_are_accepted(self):
+        sizes = {name: (self.root / name).stat().st_size
+                 for name in ('manifest.json', 'low/trace.tsv')}
+        index(self.root)
+        with patch.object(v, 'MAX_METADATA_BYTES', max(sizes.values())):
+            rows = v.verify_index(self.root)
+        for name, size in sizes.items():
+            with self.subTest(name=name), patch.object(v, 'MAX_METADATA_BYTES', size):
+                self.assertEqual(v.read_verified(self.root, name, rows, size),
+                                 (self.root / name).read_bytes())
+
+    def test_artifact_ceiling_is_class_specific_not_a_blanket_limit(self):
+        root = Path(self.temp.name).resolve() / 'artifacts'
+        root.mkdir()
+        write(root, 'packets/frame.cfhd', packet())
+        write(root, 'inputs/frame.bgra', b'BGRA')
+        index(root)
+        with patch.object(v, 'MAX_METADATA_BYTES', 1):
+            rows = v.verify_index(root)
+        self.assertEqual(sorted(rows), ['inputs/frame.bgra', 'packets/frame.cfhd'])
+        self.assertEqual(v.read_verified(root, 'packets/frame.cfhd', rows, len(packet())), packet())
+
+    def test_read_verified_applies_the_class_ceiling_to_a_larger_caller_budget(self):
+        name = 'manifest.json'
+        data = (self.root / name).read_bytes()
+        rows = {name: (len(data), digest(data))}
+        index(self.root)
+        with patch.object(v, 'MAX_METADATA_BYTES', len(data) - 1):
+            with self.assertRaises(ValueError):
+                v.read_verified(self.root, name, rows, v.MAX_ARTIFACT_BYTES)
+        with patch.object(v, 'MAX_METADATA_BYTES', len(data)):
+            self.assertEqual(v.read_verified(self.root, name, rows, v.MAX_ARTIFACT_BYTES), data)
+
+    def test_every_artifact_budget_is_routed_through_the_class_helper(self):
+        source = (TOOLS / 'verify_windows_sdk_corpus.py').read_text(encoding='utf-8')
+        self.assertEqual(source.count('class_budget('), 4)
+
+
 class VerifierBoundaries(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
