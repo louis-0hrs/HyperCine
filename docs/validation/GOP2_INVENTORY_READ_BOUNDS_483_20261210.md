@@ -3,7 +3,8 @@
 # Bounded gop2 reference-inventory manifest reads (#483)
 
 Lane: Windows x86_64 CPU/Python, 2026-12-10. Base `main`
-`a627ca3fef5210912a7fbc59add5f9ecbb9a27ea`.
+`a627ca3fef5210912a7fbc59add5f9ecbb9a27ea`, then forward-integrated
+`main` `7131fb16f328c559b1d6a7cac81180604bbc4db0`.
 
 This is a bounded reader repair for the `Related unbounded readers` audit
 category in `docs/SAFETY_CONTINUATION_20261112.md`.
@@ -57,7 +58,8 @@ Synthetic temporary trees only; no private corpus, SDK, GPU or network access.
 | Mutant digest from a second read of the name | RED on the one-snapshot control |
 | Mutant without the manifest budget check | RED on the oversized-manifest control |
 | Mutant without `RecursionError` classification | RED on the per-file status control |
-| Full strict serial CTest, external decode required | **173/173 PASS**, 0 failed, 1946.67 s |
+| Full strict serial CTest, external decode required, base `a627ca3` | **173/173 PASS**, 0 failed, 1946.67 s |
+| Same strict CTest after forward-integrating `main` `7131fb1` | **179/179 PASS**, 0 failed, 1920.24 s |
 | Synthetic CLI runs | clean inventory exit 2; 5 MiB manifest and a junction each exit 1 with the generic message and no stdout |
 
 ## Boundaries
