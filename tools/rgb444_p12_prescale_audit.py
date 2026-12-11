@@ -38,7 +38,14 @@ from pathlib import Path
 
 REPO = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(REPO / "tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reference_formats.rgb444_probe import avi_video_chunks  # noqa: E402
+from p6_output_paths import Directory, absolute_path  # noqa: E402
+
+# The frozen 4:4:4 sample is 9,558,660 B. The admitted extent leaves room for a
+# replacement sample without buffering an arbitrary --avi whole; the pinned
+# digest still decides whether the bytes are the sample this audit knows.
+MAX_SAMPLE_BYTES = 32 * 1024 * 1024
 
 TAG_PRESCALE_TABLE = 83
 PRESCALE_ENTRIES = 8
@@ -59,6 +66,19 @@ DECLARED = {
 
 def fail(message):
     raise SystemExit("FAIL: " + message)
+
+
+def read_sample(path):
+    """Read the sample once at its admitted extent from an opened directory.
+
+    `Path.read_bytes()` buffers whatever the path holds, so a replaced or grown
+    `--avi` costs its full size before the pinned digest can refuse it. The
+    parent handle is opened first and the file is opened relative to it, so a
+    non-regular replacement is refused instead of read.
+    """
+    absolute = absolute_path(path)
+    with Directory.open(absolute.parent) as parent:
+        return parent.read(absolute.name, MAX_SAMPLE_BYTES)
 
 
 def decode_prescale_table(value):
@@ -157,7 +177,12 @@ def main():
         if not path.is_file():
             fail(f"{label} not found: {path}")
 
-    container = args.avi.read_bytes()
+    try:
+        container = read_sample(args.avi)
+    except (OSError, ValueError):
+        # The caller's file is not public evidence: never echo its path, size or
+        # the underlying errno into a log.
+        fail("the sample could not be read within its admitted extent")
     digest = hashlib.sha256(container).hexdigest()
     if digest != CODEC_AVI_SHA256:
         fail(f"sample hash {digest} does not match the pinned {CODEC_AVI_SHA256}")

@@ -28,7 +28,13 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent / "tests"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from reference_formats.rgb444_probe import avi_video_chunks  # noqa: E402
+from p6_output_paths import Directory, absolute_path  # noqa: E402
+
+# The frozen 4:4:4 sample is 9,558,660 B. The admitted extent leaves room for a
+# replacement sample without buffering an arbitrary --avi whole.
+MAX_SAMPLE_BYTES = 32 * 1024 * 1024
 
 TAG_PRESCALE_TABLE = 83
 PRECISION_10BIT = 10
@@ -41,6 +47,18 @@ PRESCALE_ENTRIES = 8
 
 def decode_prescale_table(value):
     return [(value >> (14 - i * 2)) & 0x3 for i in range(PRESCALE_ENTRIES)]
+
+
+def read_sample(path):
+    """Read the sample once at its admitted extent from an opened directory.
+
+    `Path.read_bytes()` blocks on a FIFO and buffers whatever the path holds.
+    The parent handle is opened first and the file is opened relative to it, so
+    a non-regular or over-budget replacement is refused instead of read.
+    """
+    absolute = absolute_path(path)
+    with Directory.open(absolute.parent) as parent:
+        return parent.read(absolute.name, MAX_SAMPLE_BYTES)
 
 
 def find_prescale_tag(data):
@@ -79,7 +97,11 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    blob = args.avi.read_bytes()
+    try:
+        blob = read_sample(args.avi)
+    except (OSError, ValueError):
+        print("the sample could not be read within its admitted extent", file=sys.stderr)
+        return 1
     packets = avi_video_chunks(blob)
     report = {
         "container_sha256": hashlib.sha256(blob).hexdigest(),
