@@ -102,6 +102,27 @@ unchanged `TIMEOUT 120`. `compat_qualification_matrix` and its optimized
 variant passed here at 44.16 s and 44.64 s; this was a serial run, so it is not
 evidence about their behaviour in parallel.
 
+## Hosted execution at `a1de6e17` (first push cycle)
+
+All hosted jobs at this head passed; the standalone Linux job is the run that
+executed the POSIX arm this Windows host could not:
+
+| Job | Result |
+| --- | --- |
+| Standalone full decode (Linux x64 Release) | **181/181 PASS**, 0 failed, `skipped_count: 0`, 2 parallel jobs, 249.34 s |
+| Standalone full decode (Linux x64 ASan UBSan) | PASS, 9 m 37 s |
+| Standalone full decode (Windows MSVC x64 Release) | PASS, 5 m 28 s |
+| Windows MSVC (CPU-Only Build & Tests) | PASS, 5 m 13 s |
+| CUDA-ON inventory gate (negative controls) / Linux GCC CUDA-ON build | PASS, 7 s / 7 m 3 s |
+| Publication privacy (all new commits) and Installed privacy hooks (Windows) | PASS; the push event's hook job is skipped by the workflow's own guard |
+| Quality state (Linux x64 / Windows MSVC x64), RCA160 Python 3.9 / 3.12 | PASS |
+
+On that Linux job `rgb444_sample_read_bounds` passed in 0.26 s and
+`rgb444_sample_read_bounds_optimized` in 0.41 s, and the suite reported **zero
+skips**, so the `mkfifo` arm ran there instead of being gated out. That is the
+only place the no-blocking control has actually executed; the Windows host
+still has no execution of it.
+
 ## Limits, plainly
 
 This is a validation-tool resource and race change. It does not qualify a codec,
@@ -109,13 +130,16 @@ an encoder, a decoder, a pixel comparison or any interoperability claim, and it
 says nothing about the frozen sample's content beyond its already-recorded
 digest. The bound is a fixed extent chosen from the retained sample size, not a
 measured memory limit, and it admits a sample up to 32 MiB. The POSIX FIFO
-control was not executed on this Windows host, so it remains unverified here;
-Linux CI must supply that arm. The pinned `off_t`/stat contract and the
-`p6_output_paths` primitives remain the property of their own lanes.
+control was not executed on this Windows host; it executed once on the hosted
+Linux job above and nowhere else. This is still a resource bound on two
+validation tools, not a codec, pixel or conformance result. The pinned
+`off_t`/stat contract and the `p6_output_paths` primitives remain the property
+of their own lanes.
 
 ## Next action
 
-Independent review of the one-read change and of the two added registrations at
-this exact head; the POSIX FIFO arm needs a Linux run before it is claimed.
+Independent review of the bounded-read change and of the two added
+registrations; the POSIX FIFO arm has one hosted Linux execution and no
+independent one.
 #37 and the frozen-reference audit stay open; no merge, release or conformance
 claim is made here.
