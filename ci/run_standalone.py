@@ -67,7 +67,11 @@ REQUIRED = {
     'filmscan3_cli_4k_ffmpeg_gate',
     'filmscan3_geometry', 'filmscan3_geometry_external_decode',
     'filmscan3_geometry_validation', 'filmscan3_geometry_reference_p10',
+    'filmscan3_geometry_bounds', 'filmscan3_geometry_bounds_optimized',
     'filmscan3_report_provenance', 'filmscan3_report_provenance_optimized',
+    # #364: lose either bounded archive scan and the growth probe would
+    # disappear from the standalone gate without the inventory noticing.
+    'upstream_off_archive_scan', 'upstream_off_archive_scan_optimized',
     'filmscan3_4k_gate_contract',
     # #383: losing the native planes entry would silently return the generation
     # measurement lane to an 8-bit BGRA re-entry.
@@ -88,6 +92,8 @@ REQUIRED = {
     'windows_reference_process_contract',
     'windows_sdk_corpus_contract', 'windows_sdk_snapshot_contract',
     'windows_sdk_snapshot_optimized',
+    # #364: the SDK gap generator must consume from the snapshot it verified.
+    'sdk_gap_corpus_snapshot_contract', 'sdk_gap_corpus_snapshot_optimized',
     # Toolchain contract: the CUDA host-compiler guard must stay registered, or
     # the split-toolchain refusal can be dropped without any gate noticing.
     'test_cuda_host_compiler_contract',
