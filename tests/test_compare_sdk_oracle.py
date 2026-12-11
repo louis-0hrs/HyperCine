@@ -519,10 +519,28 @@ class SharedOracleSupervisor(unittest.TestCase):
 
     @staticmethod
     def heartbeat(path):
+        """Count beats from file size; the live counter is never opened."""
         try:
-            return int(path.read_text(encoding='utf-8'))
+            return path.stat().st_size
         except FileNotFoundError:
             return 0
+
+    def settled_heartbeat(self, path, timeout=10.0):
+        """Wait out a beat already in flight before recording the counter.
+
+        A grandchild being killed can publish one last beat after the run was
+        refused. A survivor keeps advancing every heartbeat interval, so an
+        unchanged counter across two samples is settled.
+        """
+        deadline = time.monotonic() + timeout
+        value = self.heartbeat(path)
+        while time.monotonic() < deadline:
+            time.sleep(0.3)
+            current = self.heartbeat(path)
+            if current == value:
+                return current
+            value = current
+        return value
 
     def descendant_pipe_case(self, root, delay=0.0):
         """An ended parent whose grandchild inherits its captured stdout pipe.
@@ -542,16 +560,14 @@ class SharedOracleSupervisor(unittest.TestCase):
             + 'beats = Path(' + repr(str(beats)) + ')\n'
             + 'stop = Path(' + repr(str(stop)) + ')\n'
             + 'escaped = Path(' + repr(str(escaped)) + ')\n'
-            + 'pending = beats.with_suffix(".pending")\ncount = 1\n'
-            + 'pending.write_text(str(count))\npending.replace(beats)\n'
+            + 'beats.write_bytes(b".")\n'
             + 'Path(' + repr(str(ready)) + ').write_text("started")\n'
             + 'time.sleep(' + repr(delay) + ')\n'
             + 'escaped.write_text("escaped")\n'
+            + 'handle = open(beats, "ab", buffering=0)\n'
             + 'deadline = time.monotonic() + 20\n'
             + 'while time.monotonic() < deadline and not stop.exists():\n'
-            + '    count += 1\n'
-            + '    pending.write_text(str(count))\n'
-            + '    pending.replace(beats)\n'
+            + '    handle.write(b".")\n'
             + '    time.sleep(0.05)\n',
             'descendant.py')
         parent = self.child(root,
@@ -587,7 +603,7 @@ class SharedOracleSupervisor(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'external tool rejected'):
                 compare.run_bounded(parent, 1.0, 65536)
             self.assertTrue(ready.is_file(), 'grandchild never entered the held-pipe case')
-            stopped = self.heartbeat(beats)
+            stopped = self.settled_heartbeat(beats)
             self.assertGreaterEqual(stopped, 1, 'grandchild heartbeat never started')
             time.sleep(2.0)
             self.assert_stopped(beats, stopped)
@@ -630,6 +646,71 @@ class SharedOracleSupervisor(unittest.TestCase):
                 with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
                     self.assert_stopped(beats, stopped)
             finally:
+                self.stop_descendant(stop, beats)
+
+    def test_one_heartbeat_in_flight_is_not_a_survivor(self):
+        """A last beat published during the refusal is not a live grandchild.
+
+        The first sample can land just before the child publishes its final
+        beat while it is being killed. Comparing that sample with the
+        observation after two seconds reports a survivor for a child that is
+        already gone; the settled sample does not.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            beats = Path(directory) / 'beats'
+            ready = Path(directory) / 'ready'
+            writer = self.child(directory,
+                'from pathlib import Path\nimport time\n'
+                + 'beats = Path(' + repr(str(beats)) + ')\n'
+                + 'beats.write_bytes(b".")\n'
+                + 'Path(' + repr(str(ready)) + ').write_text("started")\n'
+                + 'time.sleep(0.5)\n'
+                + 'beats.write_bytes(b"..")\n',
+                'in-flight.py')
+            process = subprocess.Popen(writer, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.is_file() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.is_file(), 'in-flight writer never started')
+                sampled = self.heartbeat(beats)
+                time.sleep(2.0)
+                with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
+                    self.assert_stopped(beats, sampled)
+                settled = self.settled_heartbeat(beats)
+                time.sleep(0.3)
+                self.assert_stopped(beats, settled)
+            finally:
+                process.wait(timeout=10)
+
+    @unittest.skipUnless(os.name == 'nt', 'delete sharing is a Windows file semantic')
+    def test_heartbeat_witness_tolerates_a_reader_holding_the_file(self):
+        """A reader holding the counter open must not stall the witness.
+
+        The arm's reads and the grandchild's beats share this counter. A
+        replace-based counter fails with WinError 5 while any reader holds
+        the file open, which stops the witness; the append-based counter
+        keeps advancing under the same reader.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            parent, ready, beats, stop, _ = self.descendant_pipe_case(directory)
+            process = subprocess.Popen(parent, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.is_file() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.is_file(), 'witness never started')
+                started = self.heartbeat(beats)
+                with open(beats, 'rb'):
+                    time.sleep(1.0)
+                self.assertGreaterEqual(self.heartbeat(beats) - started, 5,
+                                        'heartbeat stalled while a reader held the file')
+            finally:
+                process.wait(timeout=10)
                 self.stop_descendant(stop, beats)
 
     def test_stdout_and_ffprobe_parsers_reject_malformed_data(self):
