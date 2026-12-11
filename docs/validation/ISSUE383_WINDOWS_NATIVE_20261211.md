@@ -109,6 +109,18 @@ above identify this Windows run only.
   was replaced. Sanitized receipts contain no host path, user name or tool
   location.
 
+## Repository gates on this head
+
+- Fresh strict configure (`STANDALONE=ON`, `UPSTREAM=OFF`, CUDA/Metal/Vulkan
+  OFF, tests ON, `REQUIRE_EXTERNAL_DECODE=ON`, benchmarks OFF) registers
+  **179** tests.
+- Complete serial `ctest -C Release --output-on-failure` (`-j1`): **179/179
+  PASS, 0 failed, 0 skipped**, 1860.75 s; log SHA-256
+  `ff7bc01d01297917904b2b2f9541017ab0db0475b1e9212364b1f4a711a1c4e2`.
+- A discarded first attempt used a malformed MSBuild argument, so the test
+  executables were absent and CTest reported `Not Run`; that log is not a
+  result and none of its rows are reused here.
+
 ## Limits
 
 - FFmpeg encode/decode only. No HyperCine, GoPro SDK, VC-5 conformance or
