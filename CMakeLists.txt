@@ -1088,6 +1088,15 @@ if(HYPERCINE_BUILD_STANDALONE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_reference.py")
         add_test(NAME windows_reference_parser COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_sample.py")
+        # Issue #364: corpus artifacts are admitted by their pinned byte_length
+        # and read in bounded chunks; a grown, truncated or non-regular artifact
+        # is refused before it is hashed.
+        add_test(NAME windows_reference_bounds COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_reference_bounds.py")
+        add_test(NAME windows_reference_bounds_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_reference_bounds.py")
+        set_tests_properties(windows_reference_bounds windows_reference_bounds_optimized
+            PROPERTIES LABELS "boundary;bounded-read;negative-control" TIMEOUT 60)
         add_test(NAME optimized_standalone_acceptance COMMAND "${Python3_EXECUTABLE}" -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_optimized_standalone_acceptance.py")
         add_test(NAME standalone_gate_guardrails COMMAND "${Python3_EXECUTABLE}"
