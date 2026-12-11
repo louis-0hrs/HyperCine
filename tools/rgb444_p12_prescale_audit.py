@@ -173,9 +173,14 @@ def main():
     parser.add_argument("--json", action="store_true")
     args = parser.parse_args()
 
-    for path, label in ((args.avi, "sample"), (WAVELET_C, "wavelet.c"), (ENCODER_C, "encoder.c")):
+    # Only the repository's own frozen sources are admitted by pathname: those
+    # names are public. The caller's --avi is never stat'ed first, because a
+    # `not found: <path>` message would echo the caller's path and a FIFO or a
+    # directory would fail there instead of in the guarded read below.
+    for path, label in ((WAVELET_C, "upstream/Codec/wavelet.c"),
+                        (ENCODER_C, "upstream/Codec/encoder.c")):
         if not path.is_file():
-            fail(f"{label} not found: {path}")
+            fail(f"{label} is missing from the frozen tree")
 
     try:
         container = read_sample(args.avi)
