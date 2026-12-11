@@ -357,6 +357,53 @@ class FFmpegFailureControls(unittest.TestCase):
                             m.FFmpegControl(executable, digest, root)
                         process.assert_not_called()
 
+    def test_only_the_six_sdk_quality_levels_are_admitted(self):
+        self.assertEqual(m.QUALITY_LEVELS, {
+            "film3": "FILMSCAN3", "film2": "FILMSCAN2", "film1": "FILMSCAN1",
+            "high": "HIGH", "medium": "MEDIUM", "low": "LOW"})
+
+    def test_default_quality_remains_the_recorded_film3_control(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable, digest = self.fixture(root)
+            self.assertEqual(m.FFmpegControl(executable, digest, root).quality, "film3")
+
+    def test_unadmitted_quality_is_refused_before_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable, digest = self.fixture(root)
+            for quality in ("film3+", "film2+", "film1.5", "film1+", "high+",
+                            "medium+", "low+", "FILM3", "", None, 3, True):
+                with self.subTest(quality=quality):
+                    with mock.patch.object(m.subprocess, "run") as process:
+                        with self.assertRaisesRegex(ValueError, "unadmitted encoder quality"):
+                            m.FFmpegControl(executable, digest, root, quality=quality)
+                        process.assert_not_called()
+
+    def test_requested_quality_reaches_the_encoder_and_the_record(self):
+        flat = m.pattern("flat")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable, digest = self.fixture(root)
+            control = m.FFmpegControl(executable, digest, root, quality="medium")
+            encoded = root / "g01.avi"
+
+            def process(argv, **kwargs):
+                target = Path(argv[-1])
+                if target == encoded:
+                    self.assertEqual(argv[argv.index("-quality") + 1], "medium")
+                    target.write_bytes(b"synthetic AVI")
+                else:
+                    target.write_bytes(flat)
+                return subprocess.CompletedProcess(argv, 0, stderr=b"")
+
+            with mock.patch.object(m.subprocess, "run", side_effect=process) as invoked:
+                output, evidence = control(flat, 1)
+            self.assertEqual(output, flat)
+            self.assertEqual(evidence["encoder_quality_option"], "medium")
+            self.assertEqual(evidence["sdk_quality_level"], "MEDIUM")
+            self.assertEqual(invoked.call_count, 6)
+
     def test_nonzero_exit_or_stderr_is_not_success(self):
         sentinel = b"CONTROL_PRIVATE_SENTINEL"
         with tempfile.TemporaryDirectory() as directory:
@@ -449,6 +496,24 @@ class FFmpegFailureControls(unittest.TestCase):
                     self.assertEqual(result.stderr.strip(),
                                      b"Control failed; no qualification result claimed.")
                     self.assertFalse(receipt.exists())
+
+    def test_real_cli_refuses_an_unadmitted_quality_before_any_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable, digest = self.fixture(root)
+            receipt = root / "quality-receipt.json"
+            args = [sys.executable, "-B"]
+            if sys.flags.optimize:
+                args.append("-O")
+            args += [m.__file__, "--ffmpeg", str(executable),
+                     "--ffmpeg-sha256", digest, "--output", str(receipt),
+                     "--quality", "film3+"]
+            result = subprocess.run(args, stdout=subprocess.PIPE,
+                                    stderr=subprocess.PIPE, timeout=10)
+            self.assertNotEqual(result.returncode, 0)
+            self.assertEqual(result.stdout, b"")
+            self.assertFalse(receipt.exists())
+            self.assertNotIn(str(root).encode("utf-8"), result.stderr)
 
     def test_executable_change_is_detected_after_experiment(self):
         with tempfile.TemporaryDirectory() as directory:
