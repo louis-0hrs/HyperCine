@@ -144,19 +144,16 @@ class InventoryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     module.inventory(root)
 
-    @unittest.skipIf(os.name == "nt", "Windows denies renaming a directory "
-                     "that contains a handle opened without delete sharing, "
-                     "so the pinned-snapshot swap cannot be expressed")
     def test_recorded_bytes_come_from_one_pinned_snapshot(self):
         # A pre-repair walk re-resolved the classified name by pathname, so
         # this swap would have recorded the replacement bytes. Both read paths
         # are hooked so the control discriminates repaired and old code.
-        # The swap happens while the manifest handle is open, which only POSIX
-        # permits; Windows pins the handle with FILE_SHARE_READ|FILE_SHARE_WRITE
-        # only (tools/p6_output_paths.py), so the rename fails with WinError 5.
-        # The bounded-read limits are still covered on Windows by
-        # test_refuse_growth_after_the_size_check and
-        # test_refuse_truncation_after_the_size_check above.
+        # POSIX lets the swap happen during the read and the pinned handle
+        # still yields the original bytes. Windows pins the directory with
+        # FILE_SHARE_READ|FILE_SHARE_WRITE and no FILE_SHARE_DELETE
+        # (tools/p6_output_paths.py), so the swap itself is refused while
+        # the handle lives. That refusal is the same property, so it is
+        # asserted directly instead of being skipped.
         with tempfile.TemporaryDirectory() as temp:
             corpus = Path(temp) / 'corpus'
             corpus.mkdir()
@@ -164,6 +161,7 @@ class InventoryTests(unittest.TestCase):
             manifest.write_text('{"note": "original"}', encoding='utf-8')
             expected = hashlib.sha256(manifest.read_bytes()).hexdigest()
             swapped = []
+            denied = []
             original_bounded = paths.read_bounded
             original_read_bytes = Path.read_bytes
 
@@ -175,6 +173,13 @@ class InventoryTests(unittest.TestCase):
                 staged.mkdir()
                 (staged / 'manifest.json').write_text('{"note": "replacement"}',
                                                       encoding='utf-8')
+                if os.name == 'nt':
+                    # The live pinned handle must make the corpus unrenamable,
+                    # so no replacement can ever be recorded through it.
+                    with self.assertRaises(PermissionError):
+                        corpus.rename(Path(temp) / 'moved')
+                    denied.append(True)
+                    return
                 corpus.rename(Path(temp) / 'moved')
                 staged.rename(corpus)
 
@@ -193,6 +198,11 @@ class InventoryTests(unittest.TestCase):
             self.assertEqual(result['manifests'][0]['sha256'], expected)
             self.assertEqual(result['manifests'][0]['byte_length'],
                              len(b'{"note": "original"}'))
+            if os.name == 'nt':
+                self.assertEqual(denied, [True])
+                # inventory() closed its handles, so the same rename now
+                # succeeds: the refusal was the pin, not a Windows limit.
+                corpus.rename(Path(temp) / 'released')
 
     def test_reject_linked_manifest_and_directory(self):
         with tempfile.TemporaryDirectory() as temp:
