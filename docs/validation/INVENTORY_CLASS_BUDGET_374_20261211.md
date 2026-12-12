@@ -11,14 +11,19 @@ corpus content or workflow changed.
 | --- | --- |
 | Source base | `275957cfc5bbd2c0037dbb1c0cb8fed88c1630f3` (`main`) |
 | Code head | `df86183ea8121097c51b6827cbb99e0727608fc1` |
-| Commit / tree | `df86183ea8121097c51b6827cbb99e0727608fc1` / `ce78bbccacf1099421a04e29370ce890b425e839` |
+| Commit / tree | `0776bb6dea4b944185612a1d35364c4954723f01` / `77a062d4a2766b421d7580e7d8f9e73dc5750aed` |
 | `tools/verify_windows_sdk_corpus.py` (`git show HEAD:`) | `72805fcba2a0525b4a5171b4593335838d7b6944` |
-| `tests/test_windows_sdk_snapshots.py` (`git show HEAD:`) | `4112852396651e529ee43514efe06ecca280ae14` |
+| `tests/test_windows_sdk_snapshots.py` (`git show HEAD:`) | `d50d0ac1c77874bd9136c80d9870dde2e200e18b` |
 | Frozen `upstream/` tree | `837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8` (`ci/check_upstream_immutable.py` PASS, `git status --porcelain upstream/` empty) |
+
+The first commit `df86183ea8121097c51b6827cbb99e0727608fc1`
+(`ce78bbccacf1099421a04e29370ce890b425e839`) is the code head; the second,
+`0776bb6dea4b944185612a1d35364c4954723f01`, adds the two controls below to
+the test module and leaves the tool blob unchanged.
 
 This clone has `core.autocrlf=true`, so both worktrees are CRLF and hash raw as
 `63e29fa62083b285372545ac5f796433dafc98ebfe941137c51297d3b05ff829` (tool) and
-`70a0d343266b00560ee84679d19bb592c75d0e0a43f589b32bc03d79b4298ab2` (test
+`d1d3418c485b18032d30e058cd49985f2f64da8722cd4b8fd475b4bdf0b75e02` (test
 module). `git hash-object` applies the clean filter and returns the committed LF
 blobs above, and Python's universal newlines make worktree and blob identical
 program text. The hashes in the table are read back from the commit.
@@ -77,12 +82,15 @@ The pin is the deciding gate: the transfer rows are pinned before the hash loop
 and before `_check_inventory` opens anything, so a metadata declaration above
 its ceiling is refused after `TRANSFER_SHA256.tsv` was read and before any
 artifact is opened. The hash and the read carry the same ceiling as defence in
-depth; because the pin already refused a larger declaration, a mutant that
-bypasses only one of those two sites changes no result, which is stated as a
-limitation below rather than claimed as independent coverage.
+depth. Bypassing the hash site changes the refusal reason from the hash's own
+`file exceeds read limit` to a declared-length mismatch, so one control
+observes that site; the read site changes no result under the pin, which is
+stated as a limitation below rather than claimed as independent coverage.
 
-Packets and inputs keep the 128 MiB ceiling; their accepted set is unchanged.
-No public helper name or signature changed. `file_sha()` and the callers in
+Index entries with leaves other than the two metadata names keep the 128 MiB
+ceiling and their accepted set is unchanged; the class is keyed on the leaf
+name, not on the path's role, which the limits below state. No public helper
+name or signature changed. `file_sha()` and the callers in
 `sdk_gap_corpus.py`, `verify_issue46_group_a.py` and
 `tests/validate_quality_state_corpus.py` are untouched; the last one's own
 `_hash_artifact(..., MAX_ARTIFACT_BYTES, exact=size)` loop stays a named open
@@ -100,58 +108,90 @@ registrations; no CMake registration was added or changed:
 | trace above its ceiling | the same for `low/trace.tsv` | PASS |
 | metadata at the ceiling | metadata at exactly the patched ceiling is pinned, hashed and read back | PASS |
 | class-specific, not blanket | with `MAX_METADATA_BYTES` patched to 1 a packet and an input still verify and read; the metadata ceiling is not a blanket limit | PASS |
+| non-metadata leaves | with `MAX_METADATA_BYTES` patched to 1, `frames.json` and `old-trace.tsv` — a `.json` leaf, and a leaf that only *ends* with `trace.tsv` — still verify and read at the artifact ceiling | PASS |
+| declaration at the ceiling, larger file | an index declaration at the patched ceiling whose file grew is refused with the hash site's own `file exceeds read limit` | PASS |
 | larger caller budget | `read_verified()` with `MAX_ARTIFACT_BYTES` still refuses a metadata declaration above its ceiling and accepts the same bytes at it | PASS |
 | routing | the tool's source contains exactly four `class_budget(` occurrences: the definition and the pin, the inventory hash and the read | PASS |
 
-The routing row is the only source-shape control; it exists because the hash and
-read sites are behaviourally redundant under the pin, so their routing is
-otherwise unpinned. Six controls ran and passed in normal Python and in `-O`;
-the module's six POSIX-gated arms were skipped on this host and are not PASS.
+The non-metadata row pins the other side of the boundary: the earlier controls
+proved a non-metadata artifact is not capped, not that a `.json`/`.tsv` leaf is
+kept out of the metadata class or matched exactly, so a broadened leaf rule
+survived them. The routing row remains the only source-shape control; it exists
+because the read site is behaviourally redundant under the pin, so its routing
+is otherwise unpinned. The inventory hash is no longer in that position: the
+larger-file row observes its own refusal reason, so bypassing it changes the
+failure to a length mismatch. Eight controls ran and passed in normal Python
+and in `-O`; the module's six POSIX-gated arms were skipped on this host and
+are not PASS.
 
 Focused suites at this tree:
 
-- `tests.test_windows_sdk_snapshots` **31 tests, 25 PASS, 6 skipped**, normal and
+- `tests.test_windows_sdk_snapshots` **33 tests, 27 PASS, 6 skipped**, normal and
   `-O`.
-- `tests.test_windows_sdk_snapshots.InventoryClassBudget` **6/6 PASS**, normal
+- `tests.test_windows_sdk_snapshots.InventoryClassBudget` **8/8 PASS**, normal
   and `-O`.
 - `tests.test_windows_sdk_snapshots`, `test_windows_sdk_corpus`,
   `test_sdk_gap_corpus_snapshot`, `test_p6_sdk_gap_gate` and
-  `test_p6_windows_sdk_gate` together: **95 tests, 89 PASS, 6 skipped**, normal
+  `test_p6_windows_sdk_gate` together: **97 tests, 91 PASS, 6 skipped**, normal
   and `-O`.
 - `tests.test_p6_writer_parity` + `tests.test_p6_writer_trace`: **63 PASS, 1
-  pre-existing skip**.
+  pre-existing skip**, normal and `-O`.
 
 ## Mutation controls
 
-All mutations were applied in a disposable copy of `tools/` and `tests/` outside
-the repository, and the same module was run there. The unmutated copy was green.
+Seven distinct single-rule mutants — five that narrow or bypass a budget and
+two that broaden the leaf rule — were applied one at a time in a disposable
+copy of `tools/` and `tests/` outside the repository, and the same module was
+run there in normal and `-O` Python. Deleting the pin's `class_budget()` call
+and rebinding `maximum = maximum` are the same mutation, so they are one row.
+The unmutated copy was green in both modes.
 
-| Mutant | Intended result | Observed |
+| Mutant | Intended result | Observed in both modes |
 | --- | --- | --- |
-| the pin keeps the caller's budget (`maximum = maximum`) | the two refusal controls RED; the routing control sees one `class_budget(` fewer | RED: manifest and trace refusal, plus routing |
-| `class_budget` ignores the class ceiling (`return maximum`) | the refusal controls and the larger-budget control RED | RED: both refusals and the larger-budget control |
-| the pin rejects the ceiling itself (`<` instead of `<=`) | the at-ceiling and class-specific controls RED | RED: at-ceiling, class-specific and larger-budget controls |
-| the read site bypasses the helper | the routing control RED, nothing else | RED: routing only |
-| the inventory hash bypasses the helper | the routing control RED, nothing else | RED: routing only |
-| the pin site bypasses the helper | the routing control and both refusals RED | RED: routing and both refusals |
+| the pin keeps the caller's budget (`maximum = maximum`, equivalently no helper call in the pin) | both refusals and routing RED | RED: routing, manifest and trace refusal |
+| `class_budget` ignores the class ceiling (`return maximum`) | both refusals, larger-budget and hash-site RED | RED: both refusals, larger-budget, hash-site |
+| the pin rejects the ceiling itself (`<` instead of `<=`) | at-ceiling, class-specific and larger-budget RED | ERROR: at-ceiling, class-specific, non-metadata, larger-budget; FAIL: hash-site |
+| the read site bypasses the helper | routing RED, nothing else | RED: routing only |
+| the inventory hash bypasses the helper | routing and hash-site RED | RED: routing and hash-site |
+| the leaf rule broadens to file extensions (`leaf.endswith(('.json', '.tsv'))`) | non-metadata RED, nothing else | RED: non-metadata only |
+| the leaf rule broadens to a substring and suffix (`'manifest.json' in name or name.endswith('trace.tsv')`) | non-metadata RED, nothing else | RED: non-metadata only |
 
-The restored copy was green in normal and `-O` Python.
+Both broadening rules survived every earlier control and the combined focused
+suite; the non-metadata control is what turns them red. The restored copy was
+green in normal and `-O` Python.
 
 ## Test gate
 
-Strict SDK-free Release configure in a dedicated build directory:
-`HYPERCINE_BUILD_STANDALONE=ON`, `HYPERCINE_BUILD_UPSTREAM=OFF`, CUDA, Vulkan
-and Metal off, `HYPERCINE_REQUIRE_EXTERNAL_DECODE=ON`, benchmarks off. It
-registers **181** tests, the same number as current `main`; this change adds no
-registration and renames none.
+Strict SDK-free Release configure at the control commit `0776bb6` in
+`build-374cl`: `HYPERCINE_BUILD_STANDALONE=ON`,
+`HYPERCINE_BUILD_UPSTREAM=OFF`, CUDA, Vulkan and Metal off,
+`HYPERCINE_REQUIRE_EXTERNAL_DECODE=ON`, benchmarks off. It registers **181**
+tests, the same number as current `main`; this change adds no registration and
+renames none.
 
-One serial run, `-j1`, no reruns and no exclusions: **181/181 PASS, 0 failed,
-0 skipped**, 1900.36 s, exit 0. `windows_sdk_snapshot_contract` passed in 2.69 s
-and `windows_sdk_snapshot_optimized` in 2.38 s inside the unchanged
-`TIMEOUT 120`; `windows_sdk_corpus_contract` passed in 1.32 s,
-`sdk_gap_corpus_snapshot_contract` in 2.26 s and its optimized variant in
-2.31 s. These `*_corpus_contract` registrations are synthetic-fixture
-contracts, not a replay of the private corpus.
+Two earlier runs are recorded rather than replaced. At the code head `df86183`,
+`build-374ib-ctest.log` is an interrupted attempt: serial `-j1`, stopped by the
+host at 00:35:28 +01:00 after 43 passed tests, last
+`test_rca160_all_channel_contract` at 59.72 s, at `Start 44:
+test_rca160_ledger_audit`; `build-374ib/Testing/Temporary/CTestCheckpoint.txt`
+lists tests 1–43 and its `LastTest.log` holds only the 00:23 invocation, so that
+attempt is INCOMPLETE, not PASS. An earlier version of this receipt quoted
+1900.36 s for a completed run that no retained log carries; that figure is
+withdrawn. The completed gate at `ed0e8f3` was the independent review's own
+strict configure in its `build-496rev`, `build-496rev-ctest.log`: 181/181 PASS,
+1981.93 s, exit 0 — review evidence, not re-claimed here.
+
+The gate of record for this receipt is the new run at `0776bb6`, log
+`build-374cl-ctest.log`: one serial run, `-j1`, no reruns and no exclusions,
+**181/181 PASS, 0 failed, 0 skipped**, 2050.02 s, exit 0. In it
+`windows_sdk_snapshot_contract` passed in 2.93 s and
+`windows_sdk_snapshot_optimized` in 2.51 s inside the unchanged
+`TIMEOUT 120`; `windows_sdk_corpus_contract` passed in 1.31 s,
+`sdk_gap_corpus_snapshot_contract` in 2.27 s and
+`sdk_gap_corpus_snapshot_optimized` in 2.38 s. These `*_corpus_contract`
+registrations are synthetic-fixture contracts, not a replay of the private
+corpus. The gate ran at the control commit; the receipt commit that follows
+adds this document only and changes no registration, test or tool.
 
 ## Hosted execution
 
@@ -169,22 +209,37 @@ manifest sizes are not measured here and no corpus replay is claimed. The
 `*_corpus_contract` CTest registrations in the gate are synthetic-fixture
 contracts and are not that replay.
 
-The accepted metadata set cannot widen: every consumer already refused metadata
-above `MAX_METADATA_BYTES`, so the only change is that a declaration between
+The accepted metadata set cannot widen: every metadata consumer that parses
+`manifest.json` or `trace.tsv` already refused those artifacts above
+`MAX_METADATA_BYTES`, so the only change is that a declaration between
 `MAX_METADATA_BYTES` and `MAX_ARTIFACT_BYTES` now fails at the pin before any
 artifact is opened instead of after a full hash. That is an argument about the
 code, not evidence about the retained corpus.
 
-The helper decides the class by leaf name only (`manifest.json`, `trace.tsv`).
-A metadata-bearing file with another name is treated as a general artifact, as
-before; this change does not introduce a content-based classification. The
-inventory hash and the read-site ceiling are redundant under the pin, and the
-mutants above record that: only the routing control and the pin's refusal arms
-catch their removal.
+The helper decides the class by exact leaf name (`manifest.json`, `trace.tsv`)
+only. An index entry with any other leaf keeps the 128 MiB artifact ceiling,
+including a `.json` or `.tsv` leaf and one that merely ends with `trace.tsv`.
+This holds per path name, not per role: an entry whose leaf *is* `trace.tsv`
+is admitted at the metadata ceiling wherever it lives, so a `packets/trace.tsv`
+entry would be capped at `MAX_METADATA_BYTES` here although the tool that reads
+that path, `p6_sdk_gap_gate.py`, bounds it only at its declared extent and has
+no class budget, and `p6_writer_parity.py` bounds packet bytes at 128 MiB. No
+retained index is known to carry such an entry — the `packets/trace.tsv` that
+`p6_sdk_gap_gate.py` reads is a small text trace — so nothing in this tree
+narrows; the limit is recorded rather than fixed. A metadata-bearing file with
+another name is still treated as a general artifact; this change does not
+introduce a content-based classification.
+
+The read-site ceiling remains redundant under the pin, and the mutants above
+record that: only the routing control catches its removal. The inventory hash
+is observed by its own control, because bypassing it changes the refusal from
+`file exceeds read limit` to a declared-length mismatch.
 
 ## Next action
 
-Independent review of this branch at its exact head, then the integration review
-of the owned #374 slices on one combined tree. No merge, Ready transition,
-release or conformance claim is made here. #259/#46 and external SDK, native GPU
-and SMPTE VC-5 qualification remain separate; the frozen `upstream/` is untouched.
+Independent review of this branch at the new head
+`0776bb6dea4b944185612a1d35364c4954723f01`, then the integration review of
+the owned #374 slices on one combined tree. No merge, Ready transition,
+release or conformance claim is made here. #259/#46 and external SDK, native
+GPU and SMPTE VC-5 qualification remain separate; the frozen `upstream/` is
+untouched.
