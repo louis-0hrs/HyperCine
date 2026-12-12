@@ -1,0 +1,54 @@
+{
+  "copyright": "Copyright (c) 2026 HyperCine Contributors.",
+  "license": "MIT OR Apache-2.0",
+  "tracking_issue": 371,
+  "slice": "S1",
+  "base_commit": "6a3924844fa2455bc271f6e6ddffca64faf7b366",
+  "source_sha256": {
+    "CMakeLists.txt": "4e3692d68c6ec608006ece8d081f1c29c4344acce49be4c30382d97ff5b4b1c0",
+    "ci/run_standalone.py": "283a6d502f8d078d593b05afd9ad5544acfb71ef496726716ede565d7973f5fe",
+    "ci/test_standalone_gate.py": "d97d6729cf337dc39f5a368addbf045462822146e578333438346c743f18e50e",
+    "include/hypercine/filmscan3.h": "5c801b77eccff07c8d68b4e5ce25e23ba587a63d5db0e2a668946d6cb3decf45",
+    "src/core/encoder_backend_selection.cpp": "5486e3a30683e6f6a3f8dbf585142891854ed2f8633699bc20d1412f349697be",
+    "src/core/encoder_backend_selection.h": "3b25d4a2270c9b6129ec5fd6616622102858b6542958e1cc551445222d6e0bf3",
+    "src/core/filmscan3_backend.h": "743b784502b5ef5fccccbc085fd233970e65ccdbf8ec681c9d588e47390dded2",
+    "src/core/filmscan3_encoder.cpp": "3a9cf2562eaf2e211fd2c55c9d324c7b6dbe5c4cddcd21d673985a5e351a00a9",
+    "tests/test_encoder_ownership.cpp": "433cfe05d744a148f2df311f6e84b402255a0896fdcba39f0acf379333a135cf"
+  },
+  "environment": {
+    "system": "Windows",
+    "architecture": "x86_64",
+    "compiler": "MSVC 19.44.35229.0",
+    "configuration": "Release",
+    "python": "3.12.10",
+    "cmake": "3.31.12",
+    "ffmpeg": "9.0.2-essentials_build-www.gyan.dev"
+  },
+  "full_gate": {
+    "registered": 181,
+    "passed": 181,
+    "failed": 0,
+    "errors": 0,
+    "skipped": 0,
+    "ctest_seconds": 2081.48,
+    "wall_seconds": 2096,
+    "ctest_parallel_jobs": 1,
+    "external_decode_required": true,
+    "source_unchanged": true,
+    "fingerprints_verified": 9,
+    "log_sha256": "3ebc7616d56e2277e26e96a161c665f08c06ce2725d0bd89c5ee61e9f3e13333",
+    "command": "python ci/run_standalone.py --build-dir build-371-s1 --system Windows --machine x86_64",
+    "timing_context": "Serial local qualification on an otherwise idle host; not a throughput benchmark"
+  },
+  "focused_gate": "encoder_move_ownership",
+  "superseded_record": "docs/validation/ENCODER_OWNERSHIP_371_20261112.json",
+  "registered_since_recorded_base": "The 2026-11-12 record counts 128 CTests at base dca0c07; this run registers 181 at main 6a39248. This slice adds no test, registration or source change, and does not investigate the delta.",
+  "limitations": [
+    "Native Metal move and resource destruction are NOT_RUN on this CPU-only host.",
+    "Native CUDA move, device switching and completion-failure transfer are NOT_RUN.",
+    "Cross-thread moves and same-object concurrency stay outside the contract.",
+    "The 120-frame manifest replay, the Windows-SDK oracle and macOS are NOT_RUN.",
+    "The marker is a gate re-baseline on a second host, not a re-measurement of the Linux record, and no codec, performance or conformance claim follows."
+  ],
+  "measurement": "The registered and passed counts are ci/run_standalone.py's own registration check and JUnit report; the gate refuses a missing, duplicate or skipped test and verifies the frozen upstream tree before running. The raw log stays outside Git; only its SHA-256 is recorded."
+}
