@@ -5,9 +5,10 @@
 """Deterministic tests for the RGBA4444 family-identity rule.
 
 The rule is corpus-free: it states which family the frozen decoder derives from
-an encoded-format tag together with the declared channel count. The interesting
-case is the downgrade, because the tag alone would label a three-plane packet
-RGBA_4444. Nothing here measures original bytes, a transform or Alpha pixels.
+an encoded-format tag together with the channel count the index entry count and
+the NUM_CHANNELS declaration share. The interesting case is the downgrade,
+because the tag alone would label a three-plane packet RGBA_4444. Nothing here
+measures original bytes, a transform or Alpha pixels.
 """
 from pathlib import Path
 import sys
@@ -65,8 +66,23 @@ class FamilyIdentityTests(unittest.TestCase):
         measured = contract.measure_packet(build_sample())
         self.assertEqual(
             contract.identify_family(measured['encoded_format'],
-                                     measured['num_channels']),
+                                     measured['index_channels']),
             contract.FAMILY_RGB_444)
+
+    def test_index_and_declaration_mismatch_is_refused(self):
+        # A crafted sample can declare four channels while its index carries
+        # only three. The decoder follows the index count, so the rule is not
+        # applied to such a sample at all: the measurement refuses it by name.
+        sample = build_sample(channels=3, declared_channels=4)
+        with self.assertRaisesRegex(contract.ContractError,
+                                    'index carries 3'):
+            contract.measure_packet(sample)
+
+    def test_yuva_tag_is_refused_by_its_frozen_name(self):
+        # upstream/Codec/codec.h:467-472 names ENCODED_FORMAT_YUVA_4444 = 5;
+        # the refusal must use that name rather than call it unknown.
+        with self.assertRaisesRegex(contract.ContractError, 'YUVA_4444'):
+            contract.identify_family(5, 4)
 
 
 if __name__ == '__main__':

@@ -42,8 +42,12 @@ def build_sample(channels=3, wavelets=3, width=1920, height=1080,
                  precision=12, encoded_format=3, num_frames=1,
                  channel_geometry=None, channel_tag=None,
                  duplicate_subband=False, omit_lowpass_channel=None,
-                 bad_trailer=False):
-    """Build a source-shaped synthetic sample; never a real codec output."""
+                 bad_trailer=False, declared_channels=None):
+    """Build a source-shaped synthetic sample; never a real codec output.
+
+    `declared_channels` writes the NUM_CHANNELS tag independently of the
+    number of planes and index entries; the default keeps them equal.
+    """
     subbands = 1 + 3*wavelets
     lowpass_width, lowpass_height = scaled(width, height, wavelets)
     body = bytearray()
@@ -74,7 +78,8 @@ def build_sample(channels=3, wavelets=3, width=1920, height=1080,
                 payload = struct.pack('>I', 0x01020304 + channel*16 + level*4 + band)
                 body += chunk(0x2000, tag(55, 0)+payload+tag(56, 0))
     header = tag(1, 9)+tag(2, 3)+struct.pack('>3I', 1000, 1200, 1400)
-    header += tag(10, 0)+tag(11, num_frames)+tag(12, channels)
+    header += tag(10, 0)+tag(11, num_frames)
+    header += tag(12, channels if declared_channels is None else declared_channels)
     header += tag(71, 120)+tag(84, encoded_format)
     header += tag(13, wavelets)+tag(14, subbands)+tag(15, 2)+tag(16, 3)
     header += tag(20, width)+tag(21, height)+tag(70, precision)
