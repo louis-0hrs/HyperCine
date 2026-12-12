@@ -2,8 +2,10 @@
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """SDK/tool-free adversarial controls for the bounded #120 experiment."""
+import io
 from pathlib import Path
 import tempfile
+import types
 import unittest
 from unittest.mock import patch
 
@@ -41,6 +43,50 @@ class Observation(unittest.TestCase):
             path.write_bytes(b'abd')
             with self.assertRaises(ValueError):
                 v.bound(path, 3, v.sha(b'abc'))
+
+    def test_short_stream_reads_are_accumulated(self):
+        source = b'0123456789'
+        self.assertEqual(v.read_bounded(io.BytesIO(source), len(source), chunk=3), source)
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'artifact'
+            path.write_bytes(source)
+            self.assertEqual(v.bound(path, len(source), v.sha(source)), source)
+
+    def test_read_beyond_the_admitted_extent_is_refused(self):
+        with self.assertRaises(ValueError):
+            v.read_bounded(io.BytesIO(b'0123'), 3, chunk=2)
+
+    def test_short_artifact_is_refused(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'artifact'
+            path.write_bytes(b'012')
+            with self.assertRaises(ValueError):
+                v.bound(path, 4, v.sha(b'0123'))
+
+    def test_larger_artifact_is_refused_before_it_is_read(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'artifact'
+            path.write_bytes(b'01234')
+            with self.assertRaises(ValueError):
+                v.artifact_bytes(path, 3)
+
+    def test_growth_after_the_size_check_is_refused(self):
+        class Growing(io.BytesIO):
+            def fileno(self):
+                return -1
+
+        with tempfile.TemporaryDirectory() as temporary:
+            path = Path(temporary) / 'artifact'
+            path.write_bytes(b'012')
+            with patch.object(v.Path, 'open', return_value=Growing(b'0123')), \
+                    patch.object(v.os, 'fstat', return_value=types.SimpleNamespace(st_size=3)):
+                with self.assertRaises(ValueError):
+                    v.artifact_bytes(path, 3)
+
+    def test_invalid_read_budget_is_refused(self):
+        for length, chunk in ((-1, 1), (1, 0), (1, v.MAX_READ_CHUNK + 1)):
+            with self.subTest(length=length, chunk=chunk), self.assertRaises(ValueError):
+                v.read_bounded(io.BytesIO(b''), length, chunk=chunk)
 
     def test_absent_candidate_is_explicitly_unavailable(self):
         with tempfile.TemporaryDirectory() as temporary, self.assertRaises(v.CandidateUnavailable):
