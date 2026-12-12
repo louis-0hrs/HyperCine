@@ -6,18 +6,26 @@ import contextlib
 import hashlib
 import io
 import json
+import os
 import runpy
 from pathlib import Path
 import struct
 import subprocess
 import sys
 import tempfile
+import time
+import tracemalloc
 import unittest
 from unittest import mock
 
 SPEC = importlib.util.spec_from_file_location("control", Path(__file__).resolve().parents[1] / "tools/measure_cfhd_generations.py")
 m = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(m)
+
+# The shared supervisor is the production dependency of the command boundary;
+# the mutations below load disposable copies of these exact bytes.
+import compat_process  # noqa: E402
+
 COUNTS = (4, 2, 2)
 
 
@@ -231,7 +239,7 @@ class FFmpegFailureControls(unittest.TestCase):
                         else:
                             yield handle
 
-                def process(argv, **kwargs):
+                def process(argv, timeout=8):
                     target = Path(argv[-1])
                     if target == encoded:
                         self.assertEqual(argv[argv.index("-fs") + 1], str(limit))
@@ -243,7 +251,8 @@ class FFmpegFailureControls(unittest.TestCase):
                     return subprocess.CompletedProcess(argv, 0, stderr=b"")
 
                 with mock.patch.object(Path, "open", observe_open), \
-                        mock.patch.object(m.subprocess, "run", side_effect=process) as invoked:
+                        mock.patch.object(m, "_run_control_command",
+                                          side_effect=process) as invoked:
                     if size == limit:
                         output, evidence = control(flat, 1)
                         self.assertEqual(output, flat)
@@ -263,7 +272,7 @@ class FFmpegFailureControls(unittest.TestCase):
         encoded = root / "g01.avi"
         frames = iter(frames)
 
-        def process(argv, **kwargs):
+        def process(argv, timeout=8):
             target = Path(argv[-1])
             if target == encoded:
                 target.write_bytes(b"synthetic AVI")
@@ -271,9 +280,9 @@ class FFmpegFailureControls(unittest.TestCase):
                 self.assertEqual(Path(argv[argv.index("-i") + 1]), encoded)
                 self.assertEqual(encoded.read_bytes(), b"synthetic AVI")
                 target.write_bytes(next(frames))
-            return subprocess.CompletedProcess(argv, 0, stderr=b"")
+            return None
 
-        return control, mock.patch.object(m.subprocess, "run", side_effect=process)
+        return control, mock.patch.object(m, "_run_control_command", side_effect=process)
 
     def test_fresh_decoder_repeats_reject_unequal_frames_with_equal_evidence_digests(self):
         flat = m.pattern("flat")
@@ -319,7 +328,7 @@ class FFmpegFailureControls(unittest.TestCase):
                         yield handle
 
             with mock.patch.object(Path, "open", observe_open), \
-                    mock.patch.object(m.subprocess, "run") as process:
+                    mock.patch.object(m, "_run_control_command") as process:
                 control = m.FFmpegControl(executable, pin, root)
                 control.verify_unchanged()
                 executable.write_bytes(data[:-1] + b"!")
@@ -331,7 +340,7 @@ class FFmpegFailureControls(unittest.TestCase):
     def test_missing_executable_is_refused_before_process(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            with mock.patch.object(m.subprocess, "run") as process:
+            with mock.patch.object(m, "_run_control_command") as process:
                 with self.assertRaises(OSError):
                     m.FFmpegControl(root / "missing.bin", "0" * 64, root)
                 process.assert_not_called()
@@ -341,7 +350,7 @@ class FFmpegFailureControls(unittest.TestCase):
             root = Path(directory)
             executable, digest = self.fixture(root)
             wrong = ("0" if digest[0] != "0" else "1") + digest[1:]
-            with mock.patch.object(m.subprocess, "run") as process:
+            with mock.patch.object(m, "_run_control_command") as process:
                 with self.assertRaisesRegex(ValueError, "digest mismatch"):
                     m.FFmpegControl(executable, wrong, root)
                 process.assert_not_called()
@@ -352,7 +361,7 @@ class FFmpegFailureControls(unittest.TestCase):
             executable, _ = self.fixture(root)
             for digest in ("", "0" * 63, "g" * 64):
                 with self.subTest(digest_length=len(digest)):
-                    with mock.patch.object(m.subprocess, "run") as process:
+                    with mock.patch.object(m, "_run_control_command") as process:
                         with self.assertRaises(ValueError):
                             m.FFmpegControl(executable, digest, root)
                         process.assert_not_called()
@@ -405,20 +414,30 @@ class FFmpegFailureControls(unittest.TestCase):
             self.assertEqual(invoked.call_count, 6)
 
     def test_nonzero_exit_or_stderr_is_not_success(self):
-        sentinel = b"CONTROL_PRIVATE_SENTINEL"
+        # The command boundary itself is exercised for real in CommandBoundary;
+        # here the complete fixed argv and the single sanitized message that the
+        # boundary hands to this layer are pinned.
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             executable, digest = self.fixture(root)
             control = m.FFmpegControl(executable, digest, root)
-            for code, stderr in ((1, b""), (0, sentinel), (1, sentinel)):
-                with self.subTest(returncode=code, has_stderr=bool(stderr)):
-                    outcome = subprocess.CompletedProcess([], code, stderr=stderr)
-                    with mock.patch.object(m.subprocess, "run", return_value=outcome):
-                        with self.assertRaises(RuntimeError) as raised:
-                            control.command(["synthetic-argument"])
-                    self.assertNotIn(sentinel.decode(), str(raised.exception))
+            with mock.patch.object(
+                    m, "_run_control_command",
+                    side_effect=RuntimeError(
+                        "FFmpeg control failed; raw diagnostics withheld")) as invoked:
+                with self.assertRaises(RuntimeError) as raised:
+                    control.command(["synthetic-argument"])
+            self.assertEqual(str(raised.exception),
+                             "FFmpeg control failed; raw diagnostics withheld")
+            argv, = invoked.call_args.args
+            self.assertEqual(argv[0], str(control.exe))
+            self.assertEqual(argv[-1], "synthetic-argument")
+            self.assertEqual(argv[1:5], ["-hide_banner", "-loglevel", "error", "-nostdin"])
+            self.assertIn("-n", argv)
+            # The 8 s budget stays the boundary default; no caller overrides it.
+            self.assertEqual(m._run_control_command.__defaults__, (8,))
 
-    def assert_cli_refusal(self, failing_call, timeout):
+    def assert_cli_refusal(self, failing_call):
         # Execute the actual __main__ exception handler, replacing only the
         # external process boundary. A decode failure must follow one encode.
         with tempfile.TemporaryDirectory() as directory:
@@ -428,24 +447,23 @@ class FFmpegFailureControls(unittest.TestCase):
             argv = [m.__file__, "--ffmpeg", str(executable),
                     "--ffmpeg-sha256", digest, "--output", str(receipt),
                     "--case", "flat"]
-            sentinel = b"CONTROL_PRIVATE_SENTINEL"
-            failure = (subprocess.TimeoutExpired([sentinel.decode()], 8,
-                       output=sentinel, stderr=sentinel) if timeout else
-                       subprocess.CompletedProcess([], 1, stderr=sentinel))
-            outcomes = iter([subprocess.CompletedProcess([], 0, stderr=b"")
-                             for _ in range(failing_call - 1)] + [failure])
+            calls = []
 
-            def process_outcome(argv, **kwargs):
-                outcome = next(outcomes)
-                if isinstance(outcome, Exception):
-                    raise outcome
-                if outcome.returncode == 0:
-                    Path(argv[-1]).write_bytes(b"synthetic AVI")
-                return outcome
+            def process_outcome(argv, timeout=15.0, stdout_limit=65536,
+                                *, discard_stdout=False, reject_any_stderr=False):
+                calls.append((argv, timeout, stdout_limit, discard_stdout,
+                              reject_any_stderr))
+                if len(calls) == failing_call:
+                    # Production converts every boundary failure, including a
+                    # timeout, into this one fixed message; CommandBoundary
+                    # proves the timeout arm through the real supervisor.
+                    raise compat_process.ToolFailure("tool timed out")
+                Path(argv[-1]).write_bytes(b"synthetic AVI")
 
             stdout, stderr = io.StringIO(), io.StringIO()
             with mock.patch.object(sys, "argv", argv):
-                with mock.patch.object(m.subprocess, "run", side_effect=process_outcome) as process:
+                with mock.patch.object(compat_process, "run_bounded",
+                                       side_effect=process_outcome):
                     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                         with self.assertRaises(SystemExit) as raised:
                             runpy.run_path(m.__file__, run_name="__main__")
@@ -454,26 +472,22 @@ class FFmpegFailureControls(unittest.TestCase):
             self.assertFalse(receipt.exists())
             self.assertEqual(stdout.getvalue(), "")
             self.assertEqual(stderr.getvalue(), "")
-            self.assertEqual(process.call_count, failing_call)
-            self.assertIn("cfhd", process.call_args_list[0].args[0])
+            self.assertEqual(len(calls), failing_call)
+            self.assertIn("cfhd", calls[0][0])
             if failing_call == 2:
-                self.assertIn("rawvideo", process.call_args_list[1].args[0])
-            for call in process.call_args_list:
-                self.assertEqual(call.kwargs["timeout"], 8)
-                self.assertEqual(call.kwargs["stdout"], subprocess.DEVNULL)
-                self.assertEqual(call.kwargs["stderr"], subprocess.PIPE)
-                self.assertIn("-nostdin", call.args[0])
-                self.assertIn("-n", call.args[0])
+                self.assertIn("rawvideo", calls[1][0])
+            for argv_seen, timeout_seen, limit, discard, reject in calls:
+                self.assertEqual(timeout_seen, 8)
+                self.assertTrue(discard)
+                self.assertTrue(reject)
+                self.assertLessEqual(limit, 4096)
+                self.assertIn("-nostdin", argv_seen)
+                self.assertIn("-n", argv_seen)
 
     def test_encode_and_decode_failures_publish_no_receipt(self):
         for failing_call in (1, 2):
             with self.subTest(failing_call=failing_call):
-                self.assert_cli_refusal(failing_call, timeout=False)
-
-    def test_encode_and_decode_timeouts_publish_no_receipt(self):
-        for failing_call in (1, 2):
-            with self.subTest(failing_call=failing_call):
-                self.assert_cli_refusal(failing_call, timeout=True)
+                self.assert_cli_refusal(failing_call)
 
     def test_real_cli_identity_refusals_are_sanitized(self):
         with tempfile.TemporaryDirectory() as directory:
@@ -524,6 +538,156 @@ class FFmpegFailureControls(unittest.TestCase):
             executable.write_bytes(b"changed identity fixture")
             with self.assertRaisesRegex(RuntimeError, "executable changed"):
                 control.verify_unchanged()
+
+
+class CommandBoundary(unittest.TestCase):
+    """Actual command path: production policy over the shared supervisor.
+
+    The child is invoked through the running interpreter because a pinned
+    executable fixture cannot carry FFmpeg-like arguments portably; the
+    policy under test (8 s, discarded stdout, any stderr is failure, one fixed
+    public message) is exactly what FFmpegControl.command delegates to.
+    """
+
+    def run_command(self, body, timeout=8):
+        return m._run_control_command([sys.executable, "-c", body], timeout=timeout)
+
+    def test_quiet_success_is_accepted(self):
+        self.run_command("pass")
+
+    def test_single_stderr_byte_with_zero_exit_is_refused(self):
+        with self.assertRaises(RuntimeError) as raised:
+            self.run_command("import os;os.write(2,b'X')")
+        self.assertEqual(str(raised.exception),
+                         "FFmpeg control failed; raw diagnostics withheld")
+
+    def test_silent_nonzero_exit_is_refused(self):
+        with self.assertRaises(RuntimeError) as raised:
+            self.run_command("raise SystemExit(7)")
+        self.assertEqual(str(raised.exception),
+                         "FFmpeg control failed; raw diagnostics withheld")
+
+    def test_stderr_flood_is_refused_without_retaining_the_payload(self):
+        body = "import os\nfor _ in range(256): os.write(2, b'X' * 65536)"
+        tracemalloc.start()
+        try:
+            with self.assertRaises(RuntimeError) as raised:
+                self.run_command(body, timeout=15)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(str(raised.exception),
+                         "FFmpeg control failed; raw diagnostics withheld")
+        # 16 MiB is written; anything near that would mean the payload was
+        # retained. Traced Python allocations, not process RSS.
+        self.assertLess(peak, 1024 * 1024)
+
+    def test_stdout_flood_is_accepted_and_discarded(self):
+        tracemalloc.start()
+        try:
+            self.run_command("import os\nfor _ in range(256): os.write(1, b'X' * 65536)",
+                             timeout=15)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 1024 * 1024)
+
+    def test_timeout_is_a_fixed_refusal_and_cleanup_completes(self):
+        with tempfile.TemporaryDirectory() as directory:
+            marker = Path(directory) / "descendant-survived"
+            body = ("import subprocess,sys,time\n"
+                    "subprocess.Popen([sys.executable,'-c',"
+                    "'import time,pathlib;time.sleep(1.0);"
+                    "pathlib.Path(%r).write_text(\"x\")'])\n"
+                    "time.sleep(60)" % str(marker))
+            with self.assertRaises(RuntimeError) as raised:
+                self.run_command(body, timeout=0.3)
+            self.assertEqual(str(raised.exception),
+                             "FFmpeg control failed; raw diagnostics withheld")
+            time.sleep(1.4)
+            self.assertFalse(marker.exists(), "timed-out command left a descendant running")
+
+
+class CommandBoundaryMutations(unittest.TestCase):
+    """Disposable copies of the production supervisor; production is untouched."""
+
+    def mutant(self, replacements):
+        source = Path(compat_process.__file__).read_text(encoding="utf-8")
+        for old, new in replacements:
+            self.assertIn(old, source)
+            source = source.replace(old, new)
+        self.mutant_dir = Path(tempfile.mkdtemp(prefix="stderr-mutant-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(self.mutant_dir))
+        path = self.mutant_dir / "mutant_compat_process.py"
+        path.write_text(source, encoding="utf-8")
+        spec = importlib.util.spec_from_file_location("mutant_compat_process", path)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def strict_block(self):
+        if os.name == "nt":
+            return ("                    if index == 1 and reject_any_stderr:\n"
+                    "                        # Fail on the first captured stderr byte; the payload is\n"
+                    "                        # never retained, so a flood cannot grow this process.\n"
+                    "                        raise ToolFailure('tool stderr not permitted')\n")
+        return ("                    if key.data == 'err' and reject_any_stderr:\n"
+                "                        # Fail on the first captured stderr byte; the payload is\n"
+                "                        # never retained, so a flood cannot grow this process.\n"
+                "                        raise ToolFailure('tool stderr not permitted')\n")
+
+    def test_removed_strict_rejection_fails_the_one_byte_arm(self):
+        mutant = self.mutant([(self.strict_block(), "")])
+        argv = [sys.executable, "-c", "import os;os.write(2,b'X')"]
+        mutant.run_bounded(argv, timeout=8, discard_stdout=True, reject_any_stderr=True)
+        with self.assertRaisesRegex(ValueError, "^tool stderr not permitted$"):
+            compat_process.run_bounded(argv, timeout=8, discard_stdout=True,
+                                       reject_any_stderr=True)
+
+    def test_unbounded_stderr_retention_fails_the_allocation_control(self):
+        if os.name == "nt":
+            retention = ("                    if index == 1 and reject_any_stderr:\n"
+                         "                        # Fail on the first captured stderr byte; the payload is\n"
+                         "                        # never retained, so a flood cannot grow this process.\n"
+                         "                        raise ToolFailure('tool stderr not permitted')\n")
+            replacement = ("                    if index == 1:\n"
+                           "                        output.extend(chunk)\n"
+                           "                        continue\n")
+        else:
+            retention = ("                    if key.data == 'err' and reject_any_stderr:\n"
+                         "                        # Fail on the first captured stderr byte; the payload is\n"
+                         "                        # never retained, so a flood cannot grow this process.\n"
+                         "                        raise ToolFailure('tool stderr not permitted')\n")
+            replacement = ("                    if key.data == 'err':\n"
+                           "                        output.extend(chunk)\n"
+                           "                        continue\n")
+        mutant = self.mutant([(retention, replacement)])
+        # The mutant also drops strict rejection, so the count cap is what
+        # remains; removing the cap is the point of the retention control.
+        body = "import os\nfor _ in range(256): os.write(2, b'X' * 65536)"
+        argv = [sys.executable, "-c", body]
+        tracemalloc.start()
+        try:
+            try:
+                mutant.run_bounded(argv, timeout=15, stdout_limit=67108864,
+                                   discard_stdout=True, reject_any_stderr=True)
+            except Exception:
+                pass  # Either outcome is acceptable for the broken control.
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertGreater(peak, 8 * 1024 * 1024,
+                           "the retention control no longer distinguishes a flood")
+        # The unmutated boundary keeps the same 16 MiB flood bounded.
+        tracemalloc.start()
+        try:
+            with self.assertRaises(compat_process.ToolFailure):
+                compat_process.run_bounded(argv, timeout=15, stdout_limit=67108864,
+                                           discard_stdout=True, reject_any_stderr=True)
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertLess(peak, 1024 * 1024)
 
 
 class PublicationControls(unittest.TestCase):
@@ -635,11 +799,11 @@ class PublicationControls(unittest.TestCase):
 
             def process_outcome(argv, **kwargs):
                 Path(argv[-1]).write_bytes(b"synthetic AVI")
-                return subprocess.CompletedProcess(argv, 0, stderr=b"")
 
             stdout, stderr = io.StringIO(), io.StringIO()
             with mock.patch.object(sys, "argv", argv):
-                with mock.patch.object(m.subprocess, "run", side_effect=process_outcome):
+                with mock.patch.object(compat_process, "run_bounded",
+                                       side_effect=process_outcome):
                     with mock.patch.object(m, "publish_report",
                                            side_effect=OSError("injected")):
                         with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
