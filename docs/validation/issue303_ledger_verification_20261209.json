@@ -1,0 +1,89 @@
+{
+  "issue": 303,
+  "lane": "Windows x86_64 CPU/Python, isolated worktree from current main",
+  "base_head": "e76f8883e7cd83f9c632803fdb653fbda201c2ef",
+  "change": {
+    "what": "re-derive a ledger receipt's claims from the tree and refuse every mismatch instead of accepting the receipt as written",
+    "files": [
+      "tools/vc5_synthetic_packet.py",
+      "tests/test_vc5_synthetic_ledger.py",
+      "docs/validation/VC5_INSPECTOR_303.md"
+    ],
+    "unchanged": [
+      "ledger schema hypercine.vc5-synthetic-ledger/1 and the emitted receipt's key sets",
+      "registered TIMEOUT 120 and the CTest names, count and listing",
+      "packet bytes and the inspector tool and its suites",
+      "CI workflows and the frozen upstream/ tree"
+    ]
+  },
+  "verification": {
+    "schema": "hypercine.vc5-ledger-verification/1",
+    "positive": "an emitted receipt re-derives with reason CLAIMS_REDERIVED and exit 0",
+    "rederived": [
+      "schema", "scope", "standard", "conformance", "limits", "packet",
+      "expectations", "source.files", "source.manifest_sha256",
+      "build.command", "build.manifest_sha256"
+    ],
+    "shape_checked_only": [
+      "source.commit", "source.committed_tree", "source.dirty",
+      "build.python_executable_sha256", "build.python_version"
+    ],
+    "refusals": [
+      "overclaimed conformance",
+      "forged packet digest",
+      "shortened packet",
+      "altered inventory hash",
+      "altered manifest",
+      "mutated expectation",
+      "shortened limits",
+      "mutated edition",
+      "mutated schema",
+      "claimed full scope",
+      "unqualified source identity",
+      "unqualified build identity",
+      "added decoder claim",
+      "missing limits",
+      "non-object document",
+      "unreadable tree",
+      "duplicate JSON key",
+      "oversized receipt",
+      "unreadable receipt file",
+      "duplicate or missing CLI arguments"
+    ],
+    "privacy": "a refusal never echoes the receipt path or a receipt value",
+    "no_git_probe": true,
+    "no_second_subprocess": true
+  },
+  "measured": {
+    "ledger_suite_tests": 13,
+    "ledger_suite_direct_seconds": {"normal": 92.24, "optimized": 92.25},
+    "ledger_suite_ctest_seconds": {"normal": 89.52, "optimized": 90.2},
+    "ledger_suite_before_change_seconds": {"normal": 85.53, "optimized": 84.57},
+    "new_tests_seconds": 5.47,
+    "identity_probe_observation": "one direct full-suite run reported a TimeoutExpired in test_untracked_files_mark_checkout_dirty_despite_status_config from the unchanged 3 s Git probe in repository_identity; the next full run and the registered gate were green. That probe is the pending #456 lane, not this change."
+  },
+  "full_gate": {
+    "configure": "cmake -S . -B <build> -DCMAKE_BUILD_TYPE=Release -DHYPERCINE_BUILD_STANDALONE=ON -DHYPERCINE_BUILD_UPSTREAM=OFF -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_METAL=OFF -DHYPERCINE_BUILD_TESTS=ON -DHYPERCINE_BUILD_BENCHMARKS=OFF -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=ON",
+    "ctest": "ctest --test-dir <build> -C Release --output-on-failure --no-tests=error",
+    "ctest_parallel_jobs": 1,
+    "registered_tests": 173,
+    "passed_tests": 173,
+    "failed_tests": 0,
+    "skipped_tests": 0,
+    "external_decode_required": true,
+    "wall_seconds": 1846.2,
+    "ledger_tests_seconds": {
+      "test_vc5_synthetic_ledger": 89.52,
+      "test_vc5_synthetic_ledger_optimized": 90.2
+    },
+    "exit_code": 0,
+    "launcher_note": "ci/run_standalone.py fails closed on this host because it requires a compile database and the Visual Studio generator produces none; the gate here is the same strict configure, a full Release build and the serial registered ctest run."
+  },
+  "not_claimed": [
+    "no conformance, decoder, GoPro or pixel result; a verified receipt proves identity only",
+    "no hosted CI receipt for this head",
+    "no change to the registered TIMEOUT 120, so the added controls narrow the margin on a slow guest",
+    "no re-derived source.commit/committed_tree/dirty or interpreter identity, so a receipt that misstates them is not detected",
+    "no CUDA, Metal or Vulkan build or runtime evidence"
+  ]
+}

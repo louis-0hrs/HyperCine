@@ -142,6 +142,31 @@ interpretations, and a top-level `BLOCKED` verdict (exit 2). The generator's
 `BLOCKED_REFERENCE` label is not a conformance result. Its successful exit means
 only that it emitted an artifact; it has not decoded any pixels.
 
+### Verify a receipt instead of trusting it
+
+The same generator re-derives a receipt instead of accepting it as written:
+
+```sh
+python3 -B tools/vc5_synthetic_packet.py --verify "$scratch/ledger.json"
+```
+
+It exits 0 only when the receipt's recomputable claims match this tree again: the
+packet byte count/SHA-256/hex, the six-file working manifest and its digest, the
+expectation rows, the blocked-reference label, the limits, the standard and the
+schema/scope. A `conformance` value other than `BLOCKED_REFERENCE`, a forged
+packet digest, an altered or dropped inventory entry, an added top-level claim, a
+missing key, a mutated expectation/limit/edition/schema/scope or a malformed
+identity field is refused with a fixed reason code and exit 1. A duplicate JSON
+key, an oversized receipt, an unreadable file and an unreadable tree are refusals
+too, and none of them echoes the receipt path or a receipt value.
+
+Equality proves identity only. A `VERIFIED` receipt is still not a conformance,
+decoder, GoPro or pixel result. Repository commit/tree/`dirty` and interpreter
+identity stay recorded facts and are shape-checked only, so a receipt that
+misstates its checkout or interpreter is **not** detected here; verifying those
+needs the Git probe that #456 is hardening. This mode runs no Git probe and
+starts no second subprocess.
+
 ## Tests and CTest registration
 
 Run the inspector suites normally and with `python3 -O`:
