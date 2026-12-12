@@ -176,5 +176,74 @@ class DecodeContract(unittest.TestCase):
             self.assertEqual(json.loads(run.stdout)['classification'], 'REFERENCE_DECODER_NONDETERMINISTIC')
 
 
+class _CappedStream:
+    """Stream stub that never returns more than `step` bytes per read."""
+
+    def __init__(self, data, step):
+        self.data = data
+        self.step = step
+        self.offset = 0
+
+    def read(self, size):
+        end = min(self.offset + min(size, self.step), len(self.data))
+        block = self.data[self.offset:end]
+        self.offset = end
+        return block
+
+
+class BoundedEvidenceRead(unittest.TestCase):
+    def padded(self, extra):
+        document = json.dumps(evidence()).encode('utf-8')
+        return document + b' ' * (contract.MAX_EVIDENCE_BYTES + extra - len(document))
+
+    def test_short_reads_are_accumulated_within_the_extent(self):
+        data = bytes(range(256)) * 40
+        self.assertEqual(contract.read_extent(_CappedStream(data, 3), len(data)), data)
+        with self.assertRaises(ValueError):
+            contract.read_extent(_CappedStream(data + b'x', 3), len(data))
+
+    def test_exact_extent_is_accepted_and_one_byte_more_is_refused(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'synthetic.json'
+            for extra, code in ((0, 0), (1, 2)):
+                path.write_bytes(self.padded(extra))
+                run = subprocess.run([sys.executable, str(Path(contract.__file__)), str(path)],
+                                     capture_output=True, text=True)
+                with self.subTest(extra=extra):
+                    self.assertEqual(run.returncode, code)
+                    expected = 'PASS' if code == 0 else 'INVALID_EVIDENCE'
+                    self.assertEqual(json.loads(run.stdout)['classification'], expected)
+                    self.assertNotIn(str(path), run.stdout + run.stderr)
+
+    def test_truncated_evidence_never_passes(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'synthetic.json'
+            document = json.dumps(evidence()).encode('utf-8')
+            path.write_bytes(document[:-1])
+            run = subprocess.run([sys.executable, str(Path(contract.__file__)), str(path)],
+                                 capture_output=True, text=True)
+            self.assertEqual(run.returncode, 2)
+            self.assertEqual(json.loads(run.stdout)['classification'], 'INVALID_EVIDENCE')
+            self.assertEqual(run.stderr, '')
+
+    def test_repeated_reads_return_the_same_admitted_extent(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'synthetic.json'
+            path.write_bytes(self.padded(0))
+            self.assertEqual(contract.evidence_text(path), contract.evidence_text(path))
+            path.write_bytes(self.padded(1))
+            with self.assertRaises(ValueError):
+                contract.evidence_text(path)
+
+    def test_non_regular_evidence_is_refused(self):
+        # A directory opens on POSIX and is refused by the descriptor's mode;
+        # Windows already refuses the open itself. Both are refusals, never data.
+        with tempfile.TemporaryDirectory() as tmp:
+            with self.assertRaises((OSError, ValueError)):
+                contract.evidence_text(Path(tmp))
+            with self.assertRaises(OSError):
+                contract.evidence_text(Path(tmp) / 'missing.json')
+
+
 if __name__ == '__main__':
     unittest.main()
