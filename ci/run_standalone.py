@@ -136,6 +136,8 @@ def cmake_enabled(value):
 
 def required_tests(cache):
     required = set(REQUIRED)
+    if cmake_enabled(cache.get('HYPERCINE_ENABLE_OPENCL', '')):
+        required.add('opencl_filmscan3_gpu_parity')
     if cache.get('HYPERCINE_REFERENCE_CORPUS_ROOT'):
         required |= {'windows_reference_binaries', 'filmscan3_actual_tier_a'}
     if cache.get('HYPERCINE_FS3_SEQUENCE_ROOT'):
@@ -196,6 +198,32 @@ def validate_compat_commands(document, source, python, path_class=Path):
             raise ValueError('invalid compatibility CTest command: ' + name)
 
 
+def validate_opencl_command(document, build, cache, system, path_class=Path):
+    """Require the actual built GPU-only test, not a same-name substitute."""
+    if not cmake_enabled(cache.get('HYPERCINE_ENABLE_OPENCL', '')):
+        return
+    name = 'opencl_filmscan3_gpu_parity'
+    matches = [test for test in document['tests'] if test['name'] == name]
+    actual = matches[0].get('command') if len(matches) == 1 else None
+    directory = path_class(build)
+    if cache.get('CMAKE_CONFIGURATION_TYPES'):
+        directory /= 'Release'
+    executable = directory / ('test_opencl_filmscan3.exe' if system == 'Windows'
+                              else 'test_opencl_filmscan3')
+    if (not isinstance(actual, list) or len(actual) != 2
+            or not isinstance(actual[0], str)
+            or actual[1] != '--gpu-required'):
+        raise ValueError('invalid OpenCL CTest command: ' + name)
+    actual_executable = path_class(actual[0])
+    if path_class is Path:
+        # CMake may record the build directory through a symlink even though
+        # main() canonicalizes --build-dir before inspecting the inventory.
+        actual_executable = actual_executable.resolve()
+        executable = executable.resolve()
+    if actual_executable != executable:
+        raise ValueError('invalid OpenCL CTest command: ' + name)
+
+
 def completed_tests(path, registered):
     root = ET.parse(path).getroot()
     cases = list(root.iter('testcase'))
@@ -249,6 +277,7 @@ def main():
     document = json.loads(subprocess.check_output(ctest + ['--show-only=json-v1'], text=True))
     registered = registered_tests(document, required_tests(cache))
     validate_compat_commands(document, Path(__file__).resolve().parents[1], cache['_Python3_EXECUTABLE'])
+    validate_opencl_command(document, build, cache, args.system)
     if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT') and 'scalar_inverse_original_six_pairs' not in registered:
         raise ValueError('requested original scalar replay not registered')
     (build / 'registered-tests.json').write_text(json.dumps(document, indent=2) + '\n')
