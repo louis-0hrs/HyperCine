@@ -50,6 +50,9 @@ MUTATIONS = [
  ('output_budget', "require(len(json.dumps(report)) <= MAX_OUTPUT, 'OUTPUT_BUDGET')", 'pass', 'test_budgets'),
  ('boolean', 'type(value) is int', 'isinstance(value, int)', 'test_strict_context_types'),
  ('coverage_false_pass', "row('coverage', 'UNQUALIFIED'", "row('coverage', 'PASS'", 'test_coverage_and_claims'),
+ ('report_rederivation', "require(document == evidence(data, context), 'REPORT_REDERIVATION_MISMATCH')", 'pass', 'test_report_rederivation_refuses_doctored_claims'),
+ ('report_object', "require(type(document) is dict, 'REPORT_OBJECT')", 'pass', 'test_report_rederivation_refuses_doctored_claims'),
+ ('report_budget', "require(len(encoded) <= MAX_OUTPUT, 'REPORT_BUDGET')", 'pass', 'test_report_rederivation_refuses_doctored_claims'),
 ]
 
 
