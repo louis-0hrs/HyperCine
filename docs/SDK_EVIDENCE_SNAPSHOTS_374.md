@@ -45,7 +45,16 @@ the finite indexed shape.
 | Transfer index | 8 MiB |
 | Manifest or trace consumed as metadata | 4 MiB |
 | Parsed packet | 128 MiB |
-| Any inventory or provenance artifact hashed by this tool | 128 MiB |
+| Any other inventory or provenance artifact hashed by this tool | 128 MiB |
+
+An indexed artifact whose exact leaf name is `manifest.json` or `trace.tsv` is
+admitted at the 4 MiB metadata ceiling wherever it is indexed, including in the
+inventory pin and the inventory hash. The class is keyed on the leaf name, not
+on the path's role: a packet whose own path ends in `manifest.json` is capped
+here at 4 MiB, while the P6 replay gate (#474) reads that packet at its
+declared extent up to 128 MiB. The SDK trace at `packets/trace.tsv` agrees at
+4 MiB in both tools. That is a recorded limit of this verifier, not a corpus
+recommendation.
 
 An indexed size is additionally an exact length. Reads use at most 64 KiB per
 request and at most one overflow-probe byte beyond the admitted extent. The
