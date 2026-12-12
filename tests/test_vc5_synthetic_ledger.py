@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = ROOT / "tools" / "vc5_synthetic_packet.py"
@@ -133,8 +134,9 @@ class SyntheticLedgerTests(unittest.TestCase):
                          ledger["build"]["manifest_sha256"])
         self.assertEqual(ledger["source"]["files"], generator.working_manifest()[0])
         self.assertEqual(ledger["source"]["dirty"], bool(subprocess.check_output(
-            ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=normal"],
-            text=True, timeout=3).strip()))
+            ["git", "-C", str(ROOT), "--no-optional-locks", "status", "--porcelain",
+             "--untracked-files=normal"], text=True,
+            timeout=generator.IDENTITY_TIMEOUT_S).strip()))
         self.assertEqual(ledger["build"]["python_executable_sha256"],
                          hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest())
 
@@ -166,6 +168,32 @@ class SyntheticLedgerTests(unittest.TestCase):
             self.assertTrue(dirty["source"]["dirty"], "non-ignored untracked file was hidden")
             self.assertEqual(dirty["packet"], clean["packet"])
             self.assertEqual(dirty["source"], dict(clean["source"], dirty=True))
+
+    def test_identity_probes_share_the_declared_budget(self):
+        calls = []
+
+        def record(argv, **kwargs):
+            calls.append((list(argv), kwargs))
+            return "fixture\n"
+
+        with mock.patch.object(subprocess, "check_output", record):
+            generator.repository_identity()
+        self.assertEqual(len(calls), 3)
+        self.assertGreaterEqual(generator.IDENTITY_TIMEOUT_S, 10)
+        for argv, kwargs in calls:
+            self.assertEqual(kwargs.get("timeout"), generator.IDENTITY_TIMEOUT_S, argv)
+        status = [argv for argv, _ in calls if "status" in argv]
+        self.assertEqual(len(status), 1, status)
+        self.assertLess(status[0].index("--no-optional-locks"), status[0].index("status"),
+                        "the global option must precede the subcommand")
+
+    def test_identity_probe_fails_closed_when_git_times_out(self):
+        def hung(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+
+        with mock.patch.object(subprocess, "check_output", hung):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                generator.repository_identity()
 
     def test_manifest_changes_with_working_source_bytes(self):
         self.assertEqual(len(generator.SOURCE_FILES), len(PINNED_SOURCE_FILES))

@@ -41,14 +41,23 @@ def working_manifest(root=ROOT):
                          separators=(",", ":")).encode("utf-8")
     return manifest, hashlib.sha256(encoded).hexdigest()
 
-def repository_identity(root=ROOT):
+# Wall-clock bound per read-only git probe, not a semantic gate: a hung git must
+# fail closed instead of stalling the ledger. A cold first `git status` in a fresh
+# full clone measured 1.45-5.63 s over seven clones on an 8-vCPU host, so the
+# former 3 s bound sat below the measured worst case and surfaced as a suite ERROR.
+IDENTITY_TIMEOUT_S = 10
+
+def repository_identity(root=ROOT, timeout=IDENTITY_TIMEOUT_S):
     def git(*args):
         return subprocess.check_output(["git", "-C", str(root), *args],
-                                       text=True, timeout=3).strip()
+                                       text=True, timeout=timeout).strip()
     commit = git("rev-parse", "HEAD")
     tree = git("rev-parse", "HEAD^{tree}")
     # Include non-ignored untracked files even if local status output hides them.
-    dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
+    # Skip the optional index write: after a fresh clone it costs seconds and
+    # leaves the porcelain lines unchanged.
+    dirty = bool(git("--no-optional-locks", "status", "--porcelain",
+                     "--untracked-files=normal"))
     return commit, tree, dirty
 
 def ledger(root=ROOT):
