@@ -20,7 +20,13 @@ test, CMake registration or packet.
 
 The two heads merge cleanly, and the docs commits on the `#499` branch do not
 touch a tool, test or CMake file, so the combined tree differs from the
-`#499` head only by `#474`'s changes and this receipt.
+`#499` head only by `#474`'s changes, which are seven files:
+`docs/SAFETY_CONTINUATION_20261112.md`, `docs/SDK_EVIDENCE_SNAPSHOTS_374.md`,
+`docs/validation/P6_REPLAY_GATES_374_20261210.md`, `tools/p6_sdk_gap_gate.py`,
+`tools/p6_windows_sdk_gate.py`, `tests/test_p6_sdk_gap_gate.py` and
+`tests/test_p6_windows_sdk_gate.py`. That merge does not carry this receipt:
+`git cat-file -e 09fd9b3f:docs/validation/INVENTORY_CLASS_BLOB_IDENTITY_374_20261212.md`
+exits 128.
 
 ## The sentence this corrects
 
@@ -88,8 +94,9 @@ the frozen `upstream/` tree is unchanged. The `#499` hosted jobs remain its own
 receipt; none were dispatched for this correction.
 
 One strict serial `ctest -C Release --output-on-failure -j1` invocation on the
-combined tree finished **180/181 PASS** with no failing test, 2038.60 s, log
-`build-499-ctest.log`. The single non-pass is a host timeout, not a failure:
+combined tree finished **180 of 181 PASS**, 2038.60 s, log
+`build-499-ctest.log`; CTest counts the single non-pass, a host timeout, as a
+failed test, and that run's exit code is not measured here:
 `test_vc5_synthetic_ledger_optimized` hit the 120 s limit at 120.07 s while its
 non-optimized sibling passed in 110.97 s in the same run, and it passed
 standalone immediately afterwards in 96.49 s. That rerun is reported as a

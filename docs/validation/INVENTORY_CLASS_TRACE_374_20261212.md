@@ -81,8 +81,9 @@ blobs that `#498`'s head also carries — `verify_windows_sdk_corpus.py`,
 not: `p6_sdk_gap_gate.py` and `p6_windows_sdk_gate.py` differ by `#474`'s
 change, and the table above gives their base values separately.
 
-- `tests.test_windows_sdk_snapshots` **33 tests, 27 PASS, 6 POSIX-gated
-  skips**, in normal and `-O` Python on this host.
+- `tests.test_windows_sdk_snapshots` **33 tests, 33 PASS, 0 skips**, in
+  normal and `-O` Python on this Linux host; the six `os.name == 'posix'`
+  guards do not skip here.
 - Strict SDK-free Release standalone configure registers **181** tests, the
   same number as the `#496` head; neither slice adds or renames one.
 - Serial `ctest -C Release --output-on-failure -j1` on this head, in two
