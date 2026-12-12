@@ -11,7 +11,7 @@ corpus content or workflow changed.
 | --- | --- |
 | Source base | `275957cfc5bbd2c0037dbb1c0cb8fed88c1630f3` (`main`) |
 | Code head | `df86183ea8121097c51b6827cbb99e0727608fc1` |
-| Commit / tree | `0776bb6dea4b944185612a1d35364c4954723f01` / `77a062d4a2766b421d7580e7d8f9e73dc5750aed` |
+| Control commit / tree (code and test commit) | `0776bb6dea4b944185612a1d35364c4954723f01` / `77a062d4a2766b421d7580e7d8f9e73dc5750aed` |
 | `tools/verify_windows_sdk_corpus.py` (`git show HEAD:`) | `72805fcba2a0525b4a5171b4593335838d7b6944` |
 | `tests/test_windows_sdk_snapshots.py` (`git show HEAD:`) | `d50d0ac1c77874bd9136c80d9870dde2e200e18b` |
 | Frozen `upstream/` tree | `837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8` (`ci/check_upstream_immutable.py` PASS, `git status --porcelain upstream/` empty) |
@@ -26,7 +26,10 @@ This clone has `core.autocrlf=true`, so both worktrees are CRLF and hash raw as
 `d1d3418c485b18032d30e058cd49985f2f64da8722cd4b8fd475b4bdf0b75e02` (test
 module). `git hash-object` applies the clean filter and returns the committed LF
 blobs above, and Python's universal newlines make worktree and blob identical
-program text. The hashes in the table are read back from the commit.
+program text. The hashes in the table are read back from the commit. The row is
+labelled for the commit that carries the code and tests: a later documentation
+commit on this branch changes the tip tree but not those two blobs, so the next
+action below points at the tip rather than at the tree in this table.
 
 Host: Windows 11 Pro `10.0.26100`, 16 logical CPUs, Python 3.12.10,
 CMake/CTest 3.31.12, MSVC 19.44.35207, FFmpeg 9.0.2. CUDA, Vulkan and Metal are
@@ -221,14 +224,19 @@ only. An index entry with any other leaf keeps the 128 MiB artifact ceiling,
 including a `.json` or `.tsv` leaf and one that merely ends with `trace.tsv`.
 This holds per path name, not per role: an entry whose leaf *is* `trace.tsv`
 is admitted at the metadata ceiling wherever it lives, so a `packets/trace.tsv`
-entry would be capped at `MAX_METADATA_BYTES` here although the tool that reads
-that path, `p6_sdk_gap_gate.py`, bounds it only at its declared extent and has
-no class budget, and `p6_writer_parity.py` bounds packet bytes at 128 MiB. No
-retained index is known to carry such an entry — the `packets/trace.tsv` that
-`p6_sdk_gap_gate.py` reads is a small text trace — so nothing in this tree
-narrows; the limit is recorded rather than fixed. A metadata-bearing file with
-another name is still treated as a general artifact; this change does not
-introduce a content-based classification.
+entry is capped at `MAX_METADATA_BYTES` here. The neighbouring tools bound
+that path differently, and which one applies depends on the tree: on this
+branch's own base `p6_sdk_gap_gate.py` bounds it only at its declared extent,
+but on the combined #496+#474 tree the same tool reads the SDK trace through
+its bounded snapshot at `MAX_TRACE_BYTES` (4 MiB), so that path then agrees at
+4 MiB in both tools. The gate still hashes the same bytes at their declared
+extent in its inventory hash and reads a packet whose own path ends in
+`manifest.json` at up to `MAX_PACKET_BYTES`, which is the recorded
+#474/#498 disagreement. No retained index is known to carry such an entry —
+the `packets/trace.tsv` that `p6_sdk_gap_gate.py` reads is a small text trace
+— so nothing in this tree narrows; the limit is recorded rather than fixed.
+A metadata-bearing file with another name is still treated as a general
+artifact; this change does not introduce a content-based classification.
 
 The read-site ceiling remains redundant under the pin, and the mutants above
 record that: only the routing control catches its removal. The inventory hash
