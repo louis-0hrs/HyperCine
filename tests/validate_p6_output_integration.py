@@ -44,10 +44,10 @@ def run(label, command, success=True):
                                 stderr=subprocess.PIPE, timeout=45)
     except subprocess.TimeoutExpired:
         raise IntegrationFailure(label + " timed out") from None
-    if success:
+    if success is True:
         require(result.returncode == 0, "%s failed (exit %d)" % (label, result.returncode))
-    else:
-        require(result.returncode != 0, label + " accepted an occupied run")
+    elif success is False:
+        require(result.returncode != 0, label + " unexpectedly succeeded")
     return result
 
 
@@ -138,6 +138,29 @@ def main():
                 "occupied P6 replay failed for an unrelated reason")
         require(snapshot(work) == first_hashes, "occupied replay changed retained run bytes")
 
+        # An absent destination is not sufficient: its parent still belongs
+        # to the corpus. With no existing leaf, exclusive creation alone
+        # would not protect these retained inputs/evidence.
+        nested_work = corpus / work.name
+        refusal = run("fresh destination inside corpus", [sys.executable, "-B", str(parity),
+            *common, "--work", str(nested_work)], success=None)
+        require(snapshot(corpus) == corpus_hashes, "nested replay changed the corpus SHA-256 inventory")
+        require(not nested_work.exists(), "nested replay left a run inside the corpus")
+        require(snapshot(work) == first_hashes, "nested replay changed retained run bytes")
+        require(refusal.returncode != 0 and b"work and corpus must be disjoint" in refusal.stderr,
+                "nested replay did not reject the corpus boundary")
+
+        # The corpus itself is the other boundary case: rejecting it must
+        # happen before any create or cleanup, because a run that repairs the
+        # destination instead of refusing it deletes retained evidence.
+        refusal = run("fresh destination equal to corpus", [sys.executable, "-B", str(parity),
+            *common, "--work", str(corpus)], success=None)
+        require(corpus.is_dir(), "equal replay removed the retained corpus directory")
+        require(snapshot(corpus) == corpus_hashes, "equal replay changed the corpus SHA-256 inventory")
+        require(snapshot(work) == first_hashes, "equal replay changed retained run bytes")
+        require(refusal.returncode != 0 and b"work and corpus must be disjoint" in refusal.stderr,
+                "equal replay did not reject the corpus boundary")
+
         wrapper_root = root / "ctest-runs"
         wrapper_root.mkdir()
         wrapped = [sys.executable, "-B", str(runner), *common,
@@ -159,7 +182,8 @@ def main():
         require(snapshot(reference) == reference_hashes, "real replay changed reference packets")
         require(snapshot(seed_inputs) == seed_hashes, "real replay changed retained seed inputs")
     print("p6_output_integration: PASS (real 2-frame CLI/P6 replay, occupied-run preservation, "
-          "two separate adapter runs; SYNTHETIC interoperability only, NOT original-SDK parity)")
+          "corpus-boundary SHA-256 preservation, two separate adapter runs; "
+          "SYNTHETIC interoperability only, NOT original-SDK parity)")
     return 0
 
 
