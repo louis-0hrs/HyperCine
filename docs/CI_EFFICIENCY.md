@@ -59,6 +59,61 @@ being run. An ordinary manual dispatch does not opt in. A disabled workflow
 runs no jobs even when its YAML would otherwise match. Do not change
 activation or dispatch paid fallback to make a review look green.
 
+## What remains to deduplicate after PR #357
+
+The 710-run count above is historical, not a current saving. Measured from
+the public Actions API on 2026-12-12 at `main` `6a39248`, over the 100
+most recent runs (20 distinct head commits):
+
+- 16 of the 20 commits scheduled **Privacy guard** for both the branch
+  push and the pull request. The repeated work there is the
+  `Publication privacy` scan: the push run audits
+  `github.event.before..HEAD`, and the pull-request run audits
+  `base.sha..merge`, so the newer commits are audited by both ranges.
+  The push run is that scan plus nothing else (35 s in run
+  `49014025081`). The pull-request run is longer (2.4–3.3 min) because
+  it also runs `Installed privacy hooks (Windows)` (2.4 min in run
+  `49014134106`), which the job-level `if:` at `privacy-guard.yml:16`
+  restricts to pull requests and `main` pushes. That Windows unit test
+  is not duplicated work.
+- `strict_required_status_checks_policy` is false (see above), so a
+  pull-request scan never stands in for the push-event scan of the same
+  head; the two are separate required runs, not one run reported twice.
+- The ceiling is therefore the 16 repeated scans at about 0.6 min each:
+  roughly 10 of 888 measured run-minutes, about 1%. Counting the whole
+  **Privacy guard** workflow twice per commit (1.0 min push plus 2.7 min
+  pull request) overstates that ceiling by about six times. These are
+  wall-clock durations, not billable job minutes.
+- One further duplicate exists: a commit that touches `ci/**` also
+  schedules the advisory **Workflow routing contract** on the branch push
+  and on its pull request, because the two path lists match by design
+  (about 0.7 min in total on `3a60da1`). It is not a required check.
+- The **CPU Reference CI** row above is the one place where a docs-only
+  pull request still starts the Windows CPU build: its `pull_request`
+  trigger has no `paths` filter (`ci-cpu.yml:13`). Adding one would be a
+  new path filter, which is a separate maintainer decision.
+
+Reproduce the counts from the public API:
+
+```sh
+gh api repos/louis-0hrs/HyperCine/actions/runs?per_page=100 > runs.json
+python3 - <<'PY'
+import json
+from collections import defaultdict
+runs = json.load(open('runs.json'))['workflow_runs']
+heads = defaultdict(lambda: defaultdict(set))
+for r in runs:
+    heads[r['head_sha']][r['name']].add(r['event'])
+dups = [(s, w) for s, per in heads.items() for w, ev in per.items()
+        if {'push', 'pull_request'} <= ev]
+print(len(heads), 'commits,', len(dups), 'duplicated workflow runs')
+PY
+```
+
+This is a snapshot of the last 100 runs, not a property that stays true,
+and it is not evidence that any run was dispatched or saved. Re-measure
+before quoting a count or a saving; no workflow change follows from it.
+
 ## Verify an expected route and review actual results
 
 For static checks (Python 3 with PyYAML), including the exact frozen-step
