@@ -47,7 +47,8 @@ def repository_identity(root=ROOT):
                                        text=True, timeout=3).strip()
     commit = git("rev-parse", "HEAD")
     tree = git("rev-parse", "HEAD^{tree}")
-    dirty = bool(git("status", "--porcelain"))
+    # Include non-ignored untracked files even if local status output hides them.
+    dirty = bool(git("status", "--porcelain", "--untracked-files=normal"))
     return commit, tree, dirty
 
 def ledger(root=ROOT):

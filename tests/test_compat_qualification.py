@@ -342,16 +342,25 @@ class ReplayControls(unittest.TestCase):
 class DescendantWitness:
     """A closed-pipe child must start, answer, and then lose its own socket.
 
-    Only the disposable descendant owns the connected endpoint. A readiness
-    challenge completes before its parent may exit. Its 30-second watchdog
-    cannot explain an EOF accepted within our ten-second observation window;
-    watchdog expiry also sends an explicit failure byte. Finally cleanup uses
-    this separate socket, never a reaped process or recycled process-group ID.
+    Only the disposable descendant owns the connected endpoint. The parent
+    waits up to PARENT_GUARD so the readiness challenge normally completes
+    before it exits, but this socket - never the parent's exit code - decides
+    whether the descendant really ran. Its 30-second watchdog cannot explain
+    an EOF accepted within our ten-second observation window; watchdog expiry
+    also sends an explicit failure byte. Finally cleanup uses this separate
+    socket, never a reaped process or recycled process-group ID.
+
+    ``inherit_capture`` instead lets the descendant keep the parent's captured
+    stdout/stderr open. The readiness challenge still proves the descendant
+    ran; the bounded deadline then proves the runner timed out rather than
+    returned, and the same socket remains the only containment witness.
     """
     RUN_TIMEOUT = 5
+    PARENT_GUARD = 2
     OBSERVATION_WINDOW = 10
 
-    def __init__(self):
+    def __init__(self, *, inherit_capture=False):
+        self.inherit_capture = inherit_capture
         self.temp = tempfile.TemporaryDirectory()
         self.marker = Path(self.temp.name) / 'ready'
         self.listener = socket.socket()
@@ -445,29 +454,26 @@ while True:
         sys.exit(5)
 ''' % (self.listener.getsockname()[1], str(self.marker))
         flags = ['-B'] + (['-O'] if sys.flags.optimize else [])
+        capture = ('' if self.inherit_capture else
+                   ', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL')
         parent = '''import pathlib, subprocess, sys, time
 child = subprocess.Popen([sys.executable] + %r + ['-c', %r],
-    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-    stderr=subprocess.DEVNULL, close_fds=True)
-try:
-    deadline = time.monotonic() + 5
-    ready = pathlib.Path(%r)
-    while not ready.exists():
-        if child.poll() is not None or time.monotonic() >= deadline:
-            raise RuntimeError('descendant did not become ready')
-        time.sleep(.005)
-    if ready.read_bytes() != b'READY' or child.poll() is not None:
-        raise RuntimeError('descendant exited before parent')
-except BaseException:
-    if child.poll() is None: child.kill()
-    child.wait(timeout=2)
-    raise
+    stdin=subprocess.DEVNULL%s, close_fds=True)
+# Waiting only orders the parent's exit after readiness. The witness
+# socket, not this process, decides whether the descendant really
+# started, so a slow child is never misreported as a launch failure.
+deadline = time.monotonic() + %r
+ready = pathlib.Path(%r)
+while not ready.exists() and time.monotonic() < deadline:
+    time.sleep(.005)
 sys.stdout.write('ready')
-''' % (flags, child, str(self.marker))
+''' % (flags, child, capture, self.PARENT_GUARD, str(self.marker))
         return [sys.executable] + flags + ['-c', parent]
 
     def assert_contained(self, test):
-        self.thread.join(timeout=2)
+        # The run may itself consume the whole deadline, so readiness gets
+        # the same bound rather than a shorter second one.
+        self.thread.join(timeout=self.RUN_TIMEOUT)
         test.assertFalse(self.thread.is_alive(), 'descendant handshake incomplete')
         test.assertIsNone(self.readiness_error, 'descendant readiness missing')
         test.assertTrue(self.ready, 'descendant readiness missing')
@@ -627,13 +633,23 @@ class ProcessControls(unittest.TestCase):
             spec = importlib.util.spec_from_file_location('compat_process_omission', path)
             mutant = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mutant)
-            with DescendantWitness() as witness:
-                self.assertEqual(mutant.run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT), b'ready')
-                with self.assertRaisesRegex(AssertionError, 'descendant survived cleanup'):
-                    witness.assert_contained(self)
-                self.assertTrue(witness.survival_ack, 'omission must leave a live answering child')
+            for inherit_capture in (False, True):
+                with self.subTest(inherit_capture=inherit_capture), \
+                     DescendantWitness(inherit_capture=inherit_capture) as witness:
+                    if inherit_capture:
+                        # The surviving descendant keeps the inherited
+                        # capture pipe open, so the run itself times out.
+                        with self.assertRaisesRegex(ValueError, '^tool timeout$'):
+                            mutant.run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT)
+                    else:
+                        self.assertEqual(mutant.run_bounded(witness.command(),
+                                                            timeout=witness.RUN_TIMEOUT), b'ready')
+                    with self.assertRaisesRegex(AssertionError, 'descendant survived cleanup'):
+                        witness.assert_contained(self)
+                    self.assertTrue(witness.survival_ack, 'omission must leave a live answering child')
         # Restored production code must pass the same witness immediately.
         self.test_exited_parent_grandchild_cleanup()
+        self.test_inherited_pipe_descendant()
 
     def test_cleanup_witness_rejects_eof_before_readiness(self):
         with DescendantWitness() as witness:
@@ -656,15 +672,16 @@ class ProcessControls(unittest.TestCase):
         self.assertFalse(witness.thread.is_alive(), 'witness reader survived cleanup')
 
     def test_inherited_pipe_descendant(self):
-        import time
-        with tempfile.TemporaryDirectory() as temp:
-            sentinel = Path(temp) / 'escaped'
-            child = "import time,pathlib; time.sleep(1); pathlib.Path(%r).write_text('escaped')" % str(sentinel)
-            source = "import subprocess,sys; subprocess.Popen([sys.executable,'-c',%r])" % child
+        # The parent exits once its descendant is ready, but that descendant
+        # inherits the captured stdout/stderr, so the pipe outlives the parent.
+        # The bounded deadline must expire. Readiness - observed by an
+        # independent socket, not inferred from a sentinel that is simply
+        # missing - is what proves the descendant really ran, and that same
+        # socket witnesses its termination.
+        with DescendantWitness(inherit_capture=True) as witness:
             with self.assertRaisesRegex(ValueError, '^tool timeout$'):
-                self.run_tool(source, timeout=0.3)
-            time.sleep(1.1)
-            self.assertFalse(sentinel.exists())
+                run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT)
+            witness.assert_contained(self)
 
 
 class WindowsCleanupModelControls(unittest.TestCase):
