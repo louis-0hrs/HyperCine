@@ -74,8 +74,12 @@ to be in that range, and no corpus was read for these checks.
 
 ## Tests actually run
 
-Docs only: no tool, test, CMake registration or packet byte changes, and the
-tool and test blobs above are byte-identical to `#498`'s head.
+Docs only: no tool, test, CMake registration or packet byte changes. The four
+blobs that `#498`'s head also carries — `verify_windows_sdk_corpus.py`,
+`test_windows_sdk_snapshots.py`, `p6_writer_parity.py` and
+`p6_output_paths.py` — are byte-identical to it. The two P6 replay tools are
+not: `p6_sdk_gap_gate.py` and `p6_windows_sdk_gate.py` differ by `#474`'s
+change, and the table above gives their base values separately.
 
 - `tests.test_windows_sdk_snapshots` **33 tests, 27 PASS, 6 POSIX-gated
   skips**, in normal and `-O` Python on this host.
