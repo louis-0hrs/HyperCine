@@ -321,6 +321,7 @@ if(HYPERCINE_BUILD_TESTS)
 endif()
 
 option(HYPERCINE_ENABLE_VULKAN "Enable experimental Vulkan compute FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_OPENCL "Enable experimental OpenCL compute FilmScan3 frontend" OFF)
 option(HYPERCINE_REQUIRE_EXTERNAL_DECODE "Require standalone FFmpeg decode tests" OFF)
 # This path intentionally returns before any SDK include directory or target.
 set(HYPERCINE_QUALITY_ORACLE_ROOT "" CACHE PATH "Optional verified Windows quality-profile corpus root")
@@ -396,6 +397,9 @@ if(HYPERCINE_ENABLE_METAL AND (NOT APPLE OR NOT HYPERCINE_BUILD_STANDALONE))
 endif()
 if(HYPERCINE_ENABLE_VULKAN AND NOT HYPERCINE_BUILD_STANDALONE)
     message(FATAL_ERROR "The Vulkan FilmScan3 frontend requires the SDK-free standalone build")
+endif()
+if(HYPERCINE_ENABLE_OPENCL AND NOT HYPERCINE_BUILD_STANDALONE)
+    message(FATAL_ERROR "The OpenCL compute frontend requires the SDK-free standalone build")
 endif()
 if(HYPERCINE_BUILD_STANDALONE)
     cmake_minimum_required(VERSION 3.25)
@@ -494,6 +498,17 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_compile_definitions(hypercine_standalone PRIVATE
             HYPERCINE_VULKAN_AVAILABLE=1 VK_NO_PROTOTYPES)
         set_property(GLOBAL PROPERTY HYPERCINE_HAS_VULKAN TRUE)
+    endif()
+    if(HYPERCINE_ENABLE_OPENCL)
+        # No OpenCL SDK is required: no CL header is included (the stable ABI
+        # subset is private to src/opencl) and no library is linked. The ICD
+        # loader is resolved with dlopen at runtime, so the build host needs
+        # neither headers nor a device. tests/test_opencl_sdk_free.py checks
+        # that the produced binary really has no link-time OpenCL dependency.
+        target_sources(hypercine_standalone PRIVATE src/opencl/opencl_frontend.cpp)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_OPENCL_AVAILABLE=1)
+        target_link_libraries(hypercine_standalone PRIVATE ${CMAKE_DL_LIBS})
+        set_property(GLOBAL PROPERTY HYPERCINE_HAS_OPENCL TRUE)
     endif()
     if(HYPERCINE_ENABLE_METAL)
         enable_language(OBJCXX)
@@ -813,6 +828,28 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_filmscan3_cpu_parity PROPERTIES
                 LABELS "vulkan;gpu-required"
                 SKIP_RETURN_CODE 77)
+        endif()
+        if(HYPERCINE_ENABLE_OPENCL)
+            # CPU<->OpenCL stage parity. The registered CTest passes
+            # --gpu-required, so the gate fails closed on a host without a
+            # device instead of skipping. The same binary returns 77 when run
+            # without the flag, which is what a manual smoke run wants.
+            add_executable(test_opencl_filmscan3 tests/test_opencl_filmscan3.cpp)
+            target_link_libraries(test_opencl_filmscan3 PRIVATE hypercine_standalone)
+            add_test(NAME opencl_filmscan3_gpu_parity
+                     COMMAND test_opencl_filmscan3 --gpu-required)
+            set_tests_properties(opencl_filmscan3_gpu_parity PROPERTIES
+                LABELS "opencl;gpu-required" TIMEOUT 1800)
+            # The SDK-free claim is tested, not just documented: no CL header in
+            # the tree, no OpenCL library in the ELF dynamic section.
+            find_package(Python3 COMPONENTS Interpreter REQUIRED)
+            add_test(NAME opencl_sdk_free_contract
+                     COMMAND "${Python3_EXECUTABLE}" -B
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_opencl_sdk_free.py"
+                     --binary $<TARGET_FILE:test_opencl_filmscan3>
+                     --source-root "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties(opencl_sdk_free_contract PROPERTIES
+                LABELS "opencl;packaging" TIMEOUT 120)
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
