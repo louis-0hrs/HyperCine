@@ -31,14 +31,17 @@ mutation applied to the tree in the same process cannot be masked by an earlier
 the focused suite moved from 63 s (15 tests) to 179 s (18 tests) in normal
 Python and 181 s under `-O`.
 
-`tests/test_rca160_all_channel_contract.py` adds `FrozenTreeBindingTests` with
-three synthetic temporary-Git controls. Each one first runs the removed
-porcelain probe on the same repository, so the case is the gap shape and not a
-proxy: a committed modification and a committed addition both answer `clean`
-there while the report answers `dirty`, and an uncommitted modification stays
-`dirty` in both.
+`FrozenTreeBindingTests` records the pristine tree of each temporary Git
+fixture and supplies that pin only to the real verifier in the test. The report's
+status function returns `clean` before any change. A committed modification and
+addition still answer `clean` in the removed porcelain probe, while the same
+pinned fixture answers `dirty` in the report. Staged drift and worktree-only
+drift each return `dirty` and return to `clean` after restoration in the same
+process. Unavailable Git or an unavailable verifier keeps the status non-clean
+without printing the underlying diagnostic. The separate real-tree control uses
+the production pin.
 
-## Evidence
+## Evidence at the original PR head
 
 Host: Windows 11 Pro `10.0.26100`, x86_64, Python 3.12.10, CMake/CTest 3.31.12,
 MSVC 19.44, FFmpeg 9.0.2; CUDA, Vulkan and Metal off. Base `main`

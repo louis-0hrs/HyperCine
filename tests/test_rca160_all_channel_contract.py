@@ -8,12 +8,16 @@ These tests do not decode anything. They pin the source-level facts the
 2026-10-28 report rests on, so a rebase that silently repairs one of them shows
 up as a red test instead of a stale handoff.
 """
+from contextlib import redirect_stderr, redirect_stdout
+from functools import partial
 import importlib.util
+from io import StringIO
 import os
 from pathlib import Path
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 import unittest
 from unittest.mock import patch
 
@@ -120,8 +124,8 @@ class FrozenTreeBindingTests(unittest.TestCase):
 
     ``git status --porcelain upstream/`` is empty for a change that was
     committed, so a status that reads only that output accepts a rewritten SDK.
-    Each drift case below first runs that exact probe on the same synthetic
-    repository: it answers ``clean`` where the report must not.
+    Each fixture pins its pristine tree before any mutation and delegates to
+    the real verifier. The old probe sees neither committed edit nor addition.
     """
 
     @classmethod
@@ -146,9 +150,15 @@ class FrozenTreeBindingTests(unittest.TestCase):
                            ("core.hooksPath", "disabled-test-hooks")):
             self.git("config", key, value)
         (self.repo / "upstream").mkdir()
-        (self.repo / "upstream" / "reference.txt").write_bytes(b"frozen reference\n")
+        self.reference = self.repo / "upstream" / "reference.txt"
+        self.pristine_bytes = b"frozen reference\n"
+        self.reference.write_bytes(self.pristine_bytes)
         self.git("add", "--", "upstream")
         self.git("commit", "-qm", "test: synthetic frozen reference")
+        tree = self.git("rev-parse", "HEAD:upstream").strip().decode("ascii")
+        verifier = contract._frozen_tree_verifier()
+        self.fixture_verifier = SimpleNamespace(
+            verify_upstream=partial(verifier.verify_upstream, expected_tree=tree))
 
     def git(self, *arguments):
         result = subprocess.run(["git", "-C", str(self.repo), *arguments],
@@ -164,24 +174,63 @@ class FrozenTreeBindingTests(unittest.TestCase):
         self.assertEqual(result.returncode, 0, "synthetic Git probe failed")
         return "clean" if not result.stdout.strip() else "dirty"
 
+    def report_status(self):
+        with patch.dict(os.environ, self.environment, clear=True), \
+                patch.object(contract, "_frozen_tree_verifier",
+                             return_value=self.fixture_verifier):
+            return contract.upstream_status(self.repo)
+
+    def test_pristine_fixture_is_clean(self):
+        self.assertEqual(self.porcelain_probe(), "clean")
+        self.assertEqual(self.report_status(), "clean")
+
     def test_committed_modification_with_clean_status_is_not_clean(self):
-        (self.repo / "upstream" / "reference.txt").write_bytes(b"changed reference\n")
+        self.assertEqual(self.report_status(), "clean")
+        self.reference.write_bytes(b"changed reference\n")
         self.git("add", "--", "upstream")
         self.git("commit", "-qm", "test: synthetic committed drift")
         self.assertEqual(self.porcelain_probe(), "clean")
-        self.assertEqual(contract.upstream_status(self.repo), "dirty")
+        self.assertEqual(self.report_status(), "dirty")
 
     def test_committed_addition_with_clean_status_is_not_clean(self):
+        self.assertEqual(self.report_status(), "clean")
         (self.repo / "upstream" / "extra.h").write_bytes(b"extra\n")
         self.git("add", "--", "upstream")
         self.git("commit", "-qm", "test: synthetic committed addition")
         self.assertEqual(self.porcelain_probe(), "clean")
-        self.assertEqual(contract.upstream_status(self.repo), "dirty")
+        self.assertEqual(self.report_status(), "dirty")
 
-    def test_uncommitted_modification_stays_dirty(self):
-        (self.repo / "upstream" / "reference.txt").write_bytes(b"changed reference\n")
+    def test_staged_drift_is_dirty_with_pristine_worktree_bytes(self):
+        self.assertEqual(self.report_status(), "clean")
+        self.reference.write_bytes(b"changed reference\n")
+        self.git("add", "--", "upstream")
+        self.reference.write_bytes(self.pristine_bytes)
+        self.assertEqual(self.report_status(), "dirty")
+        self.git("restore", "--staged", "--", "upstream/reference.txt")
+        self.assertEqual(self.report_status(), "clean")
+
+    def test_uncommitted_modification_stays_dirty_until_restored(self):
+        self.assertEqual(self.report_status(), "clean")
+        self.reference.write_bytes(b"changed reference\n")
         self.assertEqual(self.porcelain_probe(), "dirty")
-        self.assertEqual(contract.upstream_status(self.repo), "dirty")
+        self.assertEqual(self.report_status(), "dirty")
+        self.reference.write_bytes(self.pristine_bytes)
+        self.assertEqual(self.report_status(), "clean")
+
+    def test_unavailable_git_is_non_clean_without_diagnostics(self):
+        output = StringIO()
+        with redirect_stdout(output), redirect_stderr(output), \
+                patch.object(subprocess, "run", side_effect=FileNotFoundError(str(self.repo))):
+            self.assertEqual(self.report_status(), "dirty")
+        self.assertEqual(output.getvalue(), "")
+
+    def test_unavailable_verifier_is_non_clean_without_diagnostics(self):
+        output = StringIO()
+        with redirect_stdout(output), redirect_stderr(output), \
+                patch.object(contract, "_frozen_tree_verifier",
+                             side_effect=FileNotFoundError(str(self.repo))):
+            self.assertEqual(contract.upstream_status(self.repo), "unknown")
+        self.assertEqual(output.getvalue(), "")
 
 
 class SelfTestTests(unittest.TestCase):
