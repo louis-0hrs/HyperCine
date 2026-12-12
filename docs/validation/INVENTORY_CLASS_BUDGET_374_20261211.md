@@ -11,7 +11,8 @@ corpus content or workflow changed.
 | --- | --- |
 | Source base | `275957cfc5bbd2c0037dbb1c0cb8fed88c1630f3` (`main`) |
 | Code head | `df86183ea8121097c51b6827cbb99e0727608fc1` |
-| Commit / tree | `0776bb6dea4b944185612a1d35364c4954723f01` / `77a062d4a2766b421d7580e7d8f9e73dc5750aed` |
+| Control commit / tree (code and tests; the document commits add this receipt only) | `0776bb6dea4b944185612a1d35364c4954723f01` / `77a062d4a2766b421d7580e7d8f9e73dc5750aed` |
+| Receipt tip reviewed at `#496` (document only) | `522dcb2e819b8e1479f8525dea5030cad3286b17` / `5cd128b587cd5eb48a07fd0d29f933a6594de0ac` |
 | `tools/verify_windows_sdk_corpus.py` (`git show HEAD:`) | `72805fcba2a0525b4a5171b4593335838d7b6944` |
 | `tests/test_windows_sdk_snapshots.py` (`git show HEAD:`) | `d50d0ac1c77874bd9136c80d9870dde2e200e18b` |
 | Frozen `upstream/` tree | `837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8` (`ci/check_upstream_immutable.py` PASS, `git status --porcelain upstream/` empty) |
@@ -19,7 +20,9 @@ corpus content or workflow changed.
 The first commit `df86183ea8121097c51b6827cbb99e0727608fc1`
 (`ce78bbccacf1099421a04e29370ce890b425e839`) is the code head; the second,
 `0776bb6dea4b944185612a1d35364c4954723f01`, adds the two controls below to
-the test module and leaves the tool blob unchanged.
+the test module and leaves the tool blob unchanged. Two document-only commits
+follow: `241588f` corrects this receipt and `522dcb2` changes its next-action
+sentence; neither changes the tool, the test module or a registration.
 
 This clone has `core.autocrlf=true`, so both worktrees are CRLF and hash raw as
 `63e29fa62083b285372545ac5f796433dafc98ebfe941137c51297d3b05ff829` (tool) and
@@ -237,10 +240,10 @@ is observed by its own control, because bypassing it changes the refusal from
 
 ## Next action
 
-Independent review of this branch at the tip that carries this document; its
-code and tests are the control commit
-`0776bb6dea4b944185612a1d35364c4954723f01`. Then the integration review of
-the owned #374 slices on one combined tree. No merge, Ready transition,
-release or conformance claim is made here. #259/#46 and external SDK, native
-GPU and SMPTE VC-5 qualification remain separate; the frozen `upstream/` is
-untouched.
+Independent review of this branch at its current tip: the document commits
+that carry and correct this receipt are separate from the code and tests, which
+are the control commit `0776bb6dea4b944185612a1d35364c4954723f01`. The
+integration review of the owned #374 slices on one combined tree is recorded in
+this issue's follow-up docs Draft #498. No merge, Ready transition, release or
+conformance claim is made here. #259/#46 and external SDK, native GPU and SMPTE
+VC-5 qualification remain separate; the frozen `upstream/` is untouched.
