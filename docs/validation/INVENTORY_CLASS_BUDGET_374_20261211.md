@@ -5,13 +5,25 @@ conformance result. It records one bounded-budget change in a validation tool an
 the controls that were actually executed on this host. No packet, table, pixel,
 corpus content or workflow changed.
 
+**CONSOLIDATED** — the documentation corrections formerly published as Drafts
+`#498`, `#499` and `#500` are folded into this `#496` branch on 2026-12-12;
+those Drafts are superseded and their history is preserved. Each result below
+is labelled where it applies. The controls, mutants and the `0776bb6` gate are
+this branch's **own-base** results and ran on this branch alone. A statement
+that names the combined `#496`+`#474` tree is **historical** evidence from
+that integration tree; it is not an own-base result and it does not accept
+`#474`. The combined-tree measurements are set out in
+`INVENTORY_CLASS_CEILING_374_20261212.md`,
+`INVENTORY_CLASS_TRACE_374_20261212.md` and
+`INVENTORY_CLASS_BLOB_IDENTITY_374_20261212.md`.
+
 ## Exact identities
 
 | Item | Value |
 | --- | --- |
 | Source base | `275957cfc5bbd2c0037dbb1c0cb8fed88c1630f3` (`main`) |
 | Code head | `df86183ea8121097c51b6827cbb99e0727608fc1` |
-| Commit / tree | `0776bb6dea4b944185612a1d35364c4954723f01` / `77a062d4a2766b421d7580e7d8f9e73dc5750aed` |
+| Control commit / tree (code and test commit) | `0776bb6dea4b944185612a1d35364c4954723f01` / `77a062d4a2766b421d7580e7d8f9e73dc5750aed` |
 | `tools/verify_windows_sdk_corpus.py` (`git show HEAD:`) | `72805fcba2a0525b4a5171b4593335838d7b6944` |
 | `tests/test_windows_sdk_snapshots.py` (`git show HEAD:`) | `d50d0ac1c77874bd9136c80d9870dde2e200e18b` |
 | Frozen `upstream/` tree | `837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8` (`ci/check_upstream_immutable.py` PASS, `git status --porcelain upstream/` empty) |
@@ -26,7 +38,10 @@ This clone has `core.autocrlf=true`, so both worktrees are CRLF and hash raw as
 `d1d3418c485b18032d30e058cd49985f2f64da8722cd4b8fd475b4bdf0b75e02` (test
 module). `git hash-object` applies the clean filter and returns the committed LF
 blobs above, and Python's universal newlines make worktree and blob identical
-program text. The hashes in the table are read back from the commit.
+program text. The hashes in the table are read back from the commit. The row is
+labelled for the commit that carries the code and tests: a later documentation
+commit on this branch changes the tip tree but not those two blobs, so the next
+action below points at the tip rather than at the tree in this table.
 
 Host: Windows 11 Pro `10.0.26100`, 16 logical CPUs, Python 3.12.10,
 CMake/CTest 3.31.12, MSVC 19.44.35207, FFmpeg 9.0.2. CUDA, Vulkan and Metal are
@@ -160,7 +175,7 @@ Both broadening rules survived every earlier control and the combined focused
 suite; the non-metadata control is what turns them red. The restored copy was
 green in normal and `-O` Python.
 
-## Test gate
+## Test gate (own base)
 
 Strict SDK-free Release configure at the control commit `0776bb6` in
 `build-374cl`: `HYPERCINE_BUILD_STANDALONE=ON`,
@@ -195,8 +210,15 @@ adds this document only and changes no registration, test or tool.
 
 ## Hosted execution
 
-NOT_RUN at the time of writing; no hosted result is claimed here. Hosted CI is
-expected only after the push, and its outcome is not part of this receipt.
+At the control head `522dcb2`'s PR test merge
+`6441ae82a3fd474a7a9ce1a1eb4bd24faae8ee29` (tree `2fc2a938`, parents main
+`58ff4ac` and head `522dcb2`), `#496`'s PR description records Windows MSVC
+x64 Release **181/181**, Linux x64 Release **181/181**, Linux x64 ASan+UBSan
+**181/181**, a CUDA-ON build/gate and both privacy jobs passing, with no open
+inline threads. Those are merge-commit results relayed from that description;
+the maintainer also reports reading the six job logs. For the consolidated
+documentation tip, hosted execution is **NOT_RUN** at the time of writing and
+no result is claimed for it; it is expected only after the push.
 
 ## Limits, plainly
 
@@ -221,14 +243,19 @@ only. An index entry with any other leaf keeps the 128 MiB artifact ceiling,
 including a `.json` or `.tsv` leaf and one that merely ends with `trace.tsv`.
 This holds per path name, not per role: an entry whose leaf *is* `trace.tsv`
 is admitted at the metadata ceiling wherever it lives, so a `packets/trace.tsv`
-entry would be capped at `MAX_METADATA_BYTES` here although the tool that reads
-that path, `p6_sdk_gap_gate.py`, bounds it only at its declared extent and has
-no class budget, and `p6_writer_parity.py` bounds packet bytes at 128 MiB. No
-retained index is known to carry such an entry — the `packets/trace.tsv` that
-`p6_sdk_gap_gate.py` reads is a small text trace — so nothing in this tree
-narrows; the limit is recorded rather than fixed. A metadata-bearing file with
-another name is still treated as a general artifact; this change does not
-introduce a content-based classification.
+entry is capped at `MAX_METADATA_BYTES` here. The neighbouring tools bound
+that path differently, and which one applies depends on the tree: on this
+branch's own base `p6_sdk_gap_gate.py` bounds it only at its declared extent,
+but on the historical combined #496+#474 tree the same tool reads the SDK trace through
+its bounded snapshot at `MAX_TRACE_BYTES` (4 MiB), so that path then agrees at
+4 MiB in both tools. On that combined tree the gate still hashes the same
+bytes at their declared extent in its inventory hash and reads a packet whose
+own path ends in `manifest.json` at up to `MAX_PACKET_BYTES`, which is the
+recorded #474/#498 disagreement. No retained index is known to carry such an entry —
+the `packets/trace.tsv` that `p6_sdk_gap_gate.py` reads is a small text trace
+— so nothing in this tree narrows; the limit is recorded rather than fixed.
+A metadata-bearing file with another name is still treated as a general
+artifact; this change does not introduce a content-based classification.
 
 The read-site ceiling remains redundant under the pin, and the mutants above
 record that: only the routing control catches its removal. The inventory hash
@@ -237,10 +264,12 @@ is observed by its own control, because bypassing it changes the refusal from
 
 ## Next action
 
-Independent review of this branch at the tip that carries this document; its
-code and tests are the control commit
-`0776bb6dea4b944185612a1d35364c4954723f01`. Then the integration review of
-the owned #374 slices on one combined tree. No merge, Ready transition,
-release or conformance claim is made here. #259/#46 and external SDK, native
-GPU and SMPTE VC-5 qualification remain separate; the frozen `upstream/` is
-untouched.
+Independent review of this consolidated branch tip, which carries the code
+and tests of the control commit
+`0776bb6dea4b944185612a1d35364c4954723f01` plus the documentation only. The
+combined-tree receipts are historical evidence and do not accept `#474`; #470
+remains the nominated bounded replay target, and `#474` keeps its own owner.
+Then a separate integration review of the owned #374 slices on one combined
+tree. No merge, Ready transition, release or conformance claim is made here.
+#259/#46 and external SDK, native GPU and SMPTE VC-5 qualification remain
+separate; the frozen `upstream/` is untouched.
