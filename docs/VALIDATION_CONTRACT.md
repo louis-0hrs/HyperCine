@@ -198,6 +198,27 @@ The example exits successfully only after checking the inspector's expected exit
 synthetic and records no decoder run. Keep these exploratory files in scratch;
 they are not conformance evidence or a substitute for the tests above.
 
+### Interpret the inspector exit and JSON together
+
+For inspection (`--input` and `--context`), exit 2 has two forms. A report
+with `schema: "hypercine.vc5-evidence/1"` and `verdict: "BLOCKED"` contains
+inspection evidence. For the recipe above, `syntax.status` is `PASS`; the
+`checks` rows say which prerequisites are missing. A refusal such as an
+unreadable context also exits 2, but returns only
+`{"error":"INSPECTION_REFUSED","verdict":"BLOCKED"}`. It produced no evidence
+report, and callers must not try to read `syntax`, `input` or `checks` from it.
+
+| Exit | Interpretation for an inspection caller |
+| :--- | :--- |
+| 1 | A report with `verdict: "FAIL"`; read `reason` and `checks` for the demonstrated failure. |
+| 2 | A `BLOCKED` report or a refusal without a report; distinguish them by the JSON form above. |
+| 3 | A report with `verdict: "UNQUALIFIED"` or `"NOT_APPLICABLE"`; preserve the distinction. Legacy framing under `identify` is not a VC-5 failure or a CFHD validation. |
+
+Keep a finite process deadline and treat a timeout, missing JSON or an
+unexpected exit/JSON combination as an execution error, not an acceptance
+verdict. `--help` exits 0 with help text, not an evidence report. No exit or
+report from this partial inspector establishes conformance.
+
 ## Migration and executable milestones
 
 | Owner / task | Next concrete result |
