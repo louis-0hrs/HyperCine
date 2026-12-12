@@ -237,8 +237,9 @@ is observed by its own control, because bypassing it changes the refusal from
 
 ## Next action
 
-Independent review of this branch at the new head
-`0776bb6dea4b944185612a1d35364c4954723f01`, then the integration review of
+Independent review of this branch at the tip that carries this document; its
+code and tests are the control commit
+`0776bb6dea4b944185612a1d35364c4954723f01`. Then the integration review of
 the owned #374 slices on one combined tree. No merge, Ready transition,
 release or conformance claim is made here. #259/#46 and external SDK, native
 GPU and SMPTE VC-5 qualification remain separate; the frozen `upstream/` is
