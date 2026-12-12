@@ -437,6 +437,32 @@ class InventoryClassBudget(unittest.TestCase):
         with patch.object(v, 'MAX_METADATA_BYTES', len(data)):
             self.assertEqual(v.read_verified(self.root, name, rows, v.MAX_ARTIFACT_BYTES), data)
 
+    def test_non_metadata_leaves_keep_the_artifact_ceiling(self):
+        root = Path(self.temp.name).resolve() / 'leaves'
+        root.mkdir()
+        write(root, 'packets/frame.cfhd', packet())
+        artifacts = {'frames.json': b'{"frame":0}',
+                     'old-trace.tsv': b'00\t4\t0\t0\t0\tframe_0.cfhd\n'}
+        for name, data in artifacts.items():
+            write(root, name, data)
+        index(root)
+        with patch.object(v, 'MAX_METADATA_BYTES', 1):
+            rows = v.verify_index(root)
+            for name, data in artifacts.items():
+                with self.subTest(name=name):
+                    self.assertEqual(v.read_verified(root, name, rows, len(data)), data)
+
+    def test_declaration_at_the_ceiling_with_a_larger_file_is_refused_by_the_hash(self):
+        root = Path(self.temp.name).resolve() / 'growing'
+        root.mkdir()
+        target = write(root, 'manifest.json', b'{"note":"original"}')
+        index(root)
+        target.write_bytes(target.read_bytes() + b'!')
+        with patch.object(v, 'MAX_METADATA_BYTES', target.stat().st_size - 1):
+            with self.assertRaises(ValueError) as failure:
+                v.verify_index(root)
+        self.assertIn('file exceeds read limit', str(failure.exception))
+
     def test_every_artifact_budget_is_routed_through_the_class_helper(self):
         source = (TOOLS / 'verify_windows_sdk_corpus.py').read_text(encoding='utf-8')
         self.assertEqual(source.count('class_budget('), 4)
