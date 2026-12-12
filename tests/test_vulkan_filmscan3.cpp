@@ -332,6 +332,16 @@ int main(int argc, char** argv) {
                 info.device_name.c_str(), info.vendor_id, info.device_id,
                 (info.api_version >> 22) & 0x7Fu, (info.api_version >> 12) & 0x3FFu, info.api_version & 0xFFFu,
                 info.compute_queue_family);
+    // #419: name the execution device type, and never let a software rasteriser
+    // satisfy a GPU-required run. A CPU-typed Vulkan device is a real device, so
+    // the old code accepted it and printed "bit-exact" as if it were hardware.
+    std::printf("Vulkan device type: %s (software=%d)\n",
+                hypercine::vulkan::DeviceTypeName(info.device_type),
+                info.software_device ? 1 : 0);
+    if (gpu_required && info.software_device) {
+        std::printf("GPU REQUIRED run: FAIL (selected device is not GPU hardware)\n");
+        return 1;
+    }
 
     hypercine::vulkan::VulkanFrontend vk;
     if (!vk.info().available) {
