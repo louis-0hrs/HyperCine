@@ -150,6 +150,17 @@ def main():
         require(refusal.returncode != 0 and b"work and corpus must be disjoint" in refusal.stderr,
                 "nested replay did not reject the corpus boundary")
 
+        # The corpus itself is the other boundary case: rejecting it must
+        # happen before any create or cleanup, because a run that repairs the
+        # destination instead of refusing it deletes retained evidence.
+        refusal = run("fresh destination equal to corpus", [sys.executable, "-B", str(parity),
+            *common, "--work", str(corpus)], success=None)
+        require(corpus.is_dir(), "equal replay removed the retained corpus directory")
+        require(snapshot(corpus) == corpus_hashes, "equal replay changed the corpus SHA-256 inventory")
+        require(snapshot(work) == first_hashes, "equal replay changed retained run bytes")
+        require(refusal.returncode != 0 and b"work and corpus must be disjoint" in refusal.stderr,
+                "equal replay did not reject the corpus boundary")
+
         wrapper_root = root / "ctest-runs"
         wrapper_root.mkdir()
         wrapped = [sys.executable, "-B", str(runner), *common,
