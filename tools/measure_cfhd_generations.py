@@ -5,8 +5,9 @@
 """Bounded FFmpeg/CFHD control, NOT a HyperCine/GoPro/VC-5 qualification.
 
 Trusted local FFmpeg only; no user media. Native YUV422p10le, 128x64,
-film3, fresh single-frame encoder/decoder processes at every generation.
-Run the independent unit tests before interpreting a real experiment.
+one admitted encoder quality option (default film3), fresh single-frame
+encoder/decoder processes at every generation. Run the independent unit
+tests before interpreting a real experiment.
 """
 import argparse
 import hashlib
@@ -26,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from p6_output_paths import Directory  # noqa: E402
 
 WIDTH, HEIGHT = 128, 64
+TV_RANGES = ((64, 940), (64, 960), (64, 960))  # Y, U, V
 COUNTS = (WIDTH * HEIGHT, WIDTH * HEIGHT // 2, WIDTH * HEIGHT // 2)
 FRAME_BYTES = sum(COUNTS) * 2
 _MAX_AVI_BYTES = 1024 * 1024
@@ -34,6 +36,20 @@ CHECKPOINTS = (1, 2, 5, 10, 25, 50)
 # Raw payload of the source and retained generation frames only; not a bound
 # on process RSS, transient metrics, subprocess memory or scratch disk usage.
 _MAX_RETAINED_HISTORY_BYTES = 64 * 1024 * 1024
+# The six SDK encoder quality levels this control admits, by the local
+# FFmpeg option name. The "+"/film1.5 variants of the option are not the
+# six SDK levels and stay unadmitted rather than silently mapping to one.
+QUALITY_LEVELS = {
+    "film3": "FILMSCAN3", "film2": "FILMSCAN2", "film1": "FILMSCAN1",
+    "high": "HIGH", "medium": "MEDIUM", "low": "LOW",
+}
+
+
+def _validated_quality(quality):
+    # Reject an unadmitted option before any encoder/decoder process starts.
+    if type(quality) is not str or quality not in QUALITY_LEVELS:
+        raise ValueError("unadmitted encoder quality option")
+    return quality
 
 
 def sha256(data):
@@ -110,6 +126,17 @@ def compare_frames(reference, observed, counts=COUNTS):
     return {name: plane_metrics(x, y) for name, x, y in zip(("Y", "U", "V"), a, b)}
 
 
+def _component_extrema(plane, low, high):
+    # Excursions outside the declared TV range do not by themselves prove
+    # clipping. Keep the 10-bit rail counts separate and never clamp samples.
+    return {
+        "min": min(plane), "max": max(plane),
+        "at_zero": plane.count(0), "at_1023": plane.count(1023),
+        "below_tv_min": sum(v < low for v in plane),
+        "above_tv_max": sum(v > high for v in plane),
+    }
+
+
 def run_chain(source, step, generations=50, counts=COUNTS):
     if type(generations) is not int or not 1 <= generations <= 50:
         raise ValueError("generations must be 1..50")
@@ -144,9 +171,10 @@ def run_chain(source, step, generations=50, counts=COUNTS):
             "versus_original": compare_frames(source, output, counts),
             "versus_first": compare_frames(first, output, counts),
             "versus_previous": compare_frames(previous, output, counts),
-            "component_extrema": {name: {"min": min(p), "max": max(p),
-                "at_zero": p.count(0), "at_1023": p.count(1023)}
-                for name, p in zip(("Y", "U", "V"), unpack_frame(output, counts))},
+            "component_extrema": {
+                name: _component_extrema(plane, *limits)
+                for name, plane, limits in zip(("Y", "U", "V"), unpack_frame(output, counts), TV_RANGES)
+            },
             "step_evidence": evidence,
         }
         rows.append(row)
@@ -166,7 +194,7 @@ def pattern(name):
     planes = []
     for channel, count in enumerate(COUNTS):
         width = WIDTH if channel == 0 else WIDTH // 2
-        low, high = (64, 940) if channel == 0 else (64, 960)
+        low, high = TV_RANGES[channel]
         values = []
         for index in range(count):
             x, y = index % width, index // width
@@ -187,7 +215,8 @@ def pattern(name):
 
 class FFmpegControl:
     """Fixed trusted-binary experiment; not a hostile subprocess sandbox."""
-    def __init__(self, executable, expected_sha256, directory):
+    def __init__(self, executable, expected_sha256, directory, quality="film3"):
+        self.quality = _validated_quality(quality)
         self.exe = Path(executable).resolve(strict=True)
         if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
             raise ValueError("invalid executable digest")
@@ -222,7 +251,7 @@ class FFmpegControl:
                       "-framerate", "30", "-color_range", "tv", "-colorspace", "bt709",
                       "-color_primaries", "bt709", "-color_trc", "bt709", "-chroma_sample_location", "left",
                       "-i", str(source), "-map", "0:v:0", "-frames:v", "1",
-                      "-c:v", "cfhd", "-quality", "film3", "-pix_fmt", "+yuv422p10le",
+                      "-c:v", "cfhd", "-quality", self.quality, "-pix_fmt", "+yuv422p10le",
                       "-threads", "1", "-color_range", "tv", "-colorspace", "bt709",
                       "-color_primaries", "bt709", "-color_trc", "bt709", "-chroma_sample_location", "left",
                       "-f", "avi", "-fs", str(_MAX_AVI_BYTES), str(encoded)])
@@ -244,7 +273,9 @@ class FFmpegControl:
                 hashes.append(sha256(repeated))
             self.decoder_repeat_checks = hashes
         return output, {"avi_sha256": sha256(data), "avi_bytes": len(data),
-                        "encoder_quality_option": "film3", "quant_prescale_state": "NOT_MEASURED"}
+                        "encoder_quality_option": self.quality,
+                        "sdk_quality_level": QUALITY_LEVELS[self.quality],
+                        "quant_prescale_state": "NOT_MEASURED"}
 
     def verify_unchanged(self):
         if _executable_sha256(self.exe) != self.pin:
@@ -275,6 +306,7 @@ def main():
     parser.add_argument("--ffmpeg-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
     parser.add_argument("--case", choices=("flat", "ramp", "checker", "noise"), default="ramp")
+    parser.add_argument("--quality", choices=tuple(QUALITY_LEVELS), default="film3")
     args = parser.parse_args()
     if args.output.exists():
         raise ValueError("report already exists")
@@ -283,16 +315,17 @@ def main():
         "runner_sha256": sha256(Path(__file__).read_bytes()), "ffmpeg_sha256": args.ffmpeg_sha256,
         "width": WIDTH, "height": HEIGHT, "pixel_format": "yuv422p10le", "range": "tv",
         "matrix": "bt709", "chroma_location": "left", "seed": "0x1337BEEF", "checkpoints": CHECKPOINTS,
+        "encoder_quality_option": args.quality, "sdk_quality_level": QUALITY_LEVELS[args.quality],
         "limits": ["FFmpeg encoder/decoder only; no HyperCine or GoPro result", "no normative VC-5 qualification",
                    "fresh single-frame sessions; no persistent-session/adaptive-sequence proof",
-                   "quality option fixed, actual quant/prescale tables NOT_MEASURED",
+                   "one fixed quality option per run; actual quant/prescale tables NOT_MEASURED",
                    "repeatability is not independent pixel correctness", "binary pinned; dynamic-library hashes not recorded",
                    "no RGB conversion requested; no coefficient-domain instrumentation"],
         "cases": {},
     }
     for name in (args.case,):
         with tempfile.TemporaryDirectory(prefix="cfhd-generation-control-") as directory:
-            step = FFmpegControl(args.ffmpeg, args.ffmpeg_sha256, directory)
+            step = FFmpegControl(args.ffmpeg, args.ffmpeg_sha256, directory, args.quality)
             report["cases"][name] = run_chain(pattern(name), step)
             step.verify_unchanged()
             report["cases"][name]["fresh_process_decoder_repeat_sha256"] = step.decoder_repeat_checks
