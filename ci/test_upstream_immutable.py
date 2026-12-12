@@ -5,6 +5,7 @@
 """Real temporary-Git controls; the repository's upstream/ is never modified."""
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -20,6 +21,23 @@ else:
 
 FROZEN_UPSTREAM_TREE = checker.FROZEN_UPSTREAM_TREE
 verify_upstream = checker.verify_upstream
+
+# Original SDK commit whose root tree is FROZEN_UPSTREAM_TREE. The verifier's
+# docstring names it and the documents below quote it; this is the commit
+# identity the documentation must keep, not a second independent tree pin.
+FROZEN_UPSTREAM_BASELINE = '11574d0295771edccadd17af14af74a539f924c7'
+DOCUMENTED_PINS = {
+    'README.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/validation/frozen_reference_gates_363.md': (FROZEN_UPSTREAM_TREE,
+                                                    FROZEN_UPSTREAM_BASELINE),
+    'docs/SCALAR_INVERSE_STAGE_144.md': (FROZEN_UPSTREAM_TREE, FROZEN_UPSTREAM_BASELINE),
+}
+HEX40 = re.compile(r'\b[0-9a-f]{40}\b')
+
+
+def missing_pins(text, pins):
+    tokens = set(HEX40.findall(text))
+    return [pin for pin in pins if pin not in tokens]
 
 
 class FrozenUpstreamTests(unittest.TestCase):
@@ -282,6 +300,27 @@ class FrozenUpstreamTests(unittest.TestCase):
         with patch.object(checker.subprocess, 'run', side_effect=FileNotFoundError), \
              self.assertRaisesRegex(ValueError, 'Git verification unavailable'):
             self.verify()
+
+
+class DocumentedPinTests(unittest.TestCase):
+    """A rotated reference pin must not survive silently in the documentation."""
+
+    def test_documents_carry_the_verifier_pins(self):
+        root = Path(__file__).resolve().parents[1]
+        missing = ['%s: %s' % (name, pin)
+                   for name, pins in DOCUMENTED_PINS.items()
+                   for pin in missing_pins((root / name).read_text(encoding='utf-8'), pins)]
+        self.assertEqual(missing, [], 'documented reference pin is stale')
+
+    def test_a_rotated_pin_is_reported_missing(self):
+        # The check above is only discriminating if one rotated token in one
+        # document is reported and the untouched text is not.
+        text = 'frozen tree `%s`, root of `%s`\n' % (FROZEN_UPSTREAM_TREE,
+                                                    FROZEN_UPSTREAM_BASELINE)
+        self.assertEqual(missing_pins(text, DOCUMENTED_PINS['README.md']), [])
+        rotated = text.replace(FROZEN_UPSTREAM_BASELINE, '0' * 40)
+        self.assertEqual(missing_pins(rotated, DOCUMENTED_PINS['README.md']),
+                         [FROZEN_UPSTREAM_BASELINE])
 
 
 if __name__ == '__main__':
