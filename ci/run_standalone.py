@@ -100,6 +100,9 @@ REQUIRED = {
     'standalone_oracle_fixtures', 'windows_reference_inputs',
     'windows_reference_report_artifact', 'windows_reference_report_provenance',
     'windows_reference_guardrails', 'windows_reference_parser',
+    # #364: losing the bounded corpus-artifact read would let read_bytes()
+    # return without the inventory noticing.
+    'windows_reference_bounds', 'windows_reference_bounds_optimized',
     'windows_reference_sdk_coefficients', 'filmscan3_autonomous_manifest',
     'filmscan3_sequence_manifest', 'filmscan3_external_decode',
     'standalone_external_decode', 'standalone_windows_oracle_replay',
