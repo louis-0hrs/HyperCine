@@ -153,6 +153,72 @@ command succeeds precisely because it observes that blocked verdict. This checks
 synthetic structure and evidence consistency, not normative VC-5 conformance,
 CFHD interoperability or decoded-pixel equality. It does not replace full CTest.
 
+### Save the inspector report for review
+
+The tests discard their temporary files. To keep the packet, ledger, context and
+report for inspection, run this POSIX shell example from the checkout root with
+`TMPDIR` unset or pointing outside the checkout. It reuses the ledger test's
+synthetic context factory rather than hand-copying the inspector schema.
+
+```sh
+scratch=$(mktemp -d) && python3 -B - "$scratch" <<'PY'
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+scratch = Path(sys.argv[1])
+generator = [sys.executable, "-B", "tools/vc5_synthetic_packet.py"]
+packet, ledger_file, context_file, report_file = (
+    scratch / name for name in ("packet.bin", "ledger.json", "context.json", "report.json")
+)
+for path, args in ((packet, ["--packet"]), (ledger_file, [])):
+    with path.open("xb") as output:
+        subprocess.run(generator + args, stdout=output, check=True, timeout=15)
+ledger = json.loads(ledger_file.read_bytes())
+context_for = runpy.run_path("tests/test_vc5_synthetic_ledger.py")["context_for"]
+context_file.write_text(json.dumps(context_for(ledger)), encoding="utf-8")
+result = subprocess.run(
+    [sys.executable, "-B", "tools/vc5_inspect.py", "--input", str(packet),
+     "--context", str(context_file)], capture_output=True, timeout=10,
+)
+report = json.loads(result.stdout)
+packet_identity = {key: ledger["packet"][key] for key in ("bytes", "sha256")}
+if (result.returncode != 2 or report.get("verdict") != "BLOCKED"
+        or report["syntax"]["status"] != "PASS" or report["input"] != packet_identity):
+    raise SystemExit("Unexpected synthetic inspector result")
+report_file.write_bytes(result.stdout)
+print("Saved report:", report_file)
+PY
+```
+
+The example exits successfully only after checking the inspector's expected exit
+2, the structured verdict and the reported packet identity. `context.json` is
+synthetic and records no decoder run. Keep these exploratory files in scratch;
+they are not conformance evidence or a substitute for the tests above.
+
+### Interpret the inspector exit and JSON together
+
+For inspection (`--input` and `--context`), exit 2 has two forms. A report
+with `schema: "hypercine.vc5-evidence/1"` and `verdict: "BLOCKED"` contains
+inspection evidence. For the recipe above, `syntax.status` is `PASS`; the
+`checks` rows say which prerequisites are missing. A refusal such as an
+unreadable context also exits 2, but returns only
+`{"error":"INSPECTION_REFUSED","verdict":"BLOCKED"}`. It produced no evidence
+report, and callers must not try to read `syntax`, `input` or `checks` from it.
+
+| Exit | Interpretation for an inspection caller |
+| :--- | :--- |
+| 1 | A report with `verdict: "FAIL"`; read `reason` and `checks` for the demonstrated failure. |
+| 2 | A `BLOCKED` report or a refusal without a report; distinguish them by the JSON form above. |
+| 3 | A report with `verdict: "UNQUALIFIED"` or `"NOT_APPLICABLE"`; preserve the distinction. Legacy framing under `identify` is not a VC-5 failure or a CFHD validation. |
+
+Keep a finite process deadline and treat a timeout, missing JSON or an
+unexpected exit/JSON combination as an execution error, not an acceptance
+verdict. `--help` exits 0 with help text, not an evidence report. No exit or
+report from this partial inspector establishes conformance.
+
 ## Migration and executable milestones
 
 | Owner / task | Next concrete result |
