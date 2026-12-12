@@ -3,30 +3,18 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 
 #include "hypercine/wavelet.h"
+#include "wavelet_cpu_bounds.h"
 #include <atomic>
-#include <cstddef>
 #include <vector>
 #include <cstring>
 #include <cstdlib>
-#include <limits>
 #include <new>
 #include <stdexcept>
 
 namespace {
 
-// The scalar kernels below use int row offsets. Validate the entire active
-// extent before any arithmetic, allocation or store, including output planes.
-// Callers still own the buffers and must provide the declared storage.
-bool CpuPlaneExtentFits(int columns, int rows, int stride) noexcept {
-    if (columns <= 0 || rows <= 0 || stride < columns) return false;
-    constexpr auto int_limit = static_cast<std::size_t>((std::numeric_limits<int>::max)());
-    constexpr auto pointer_limit = static_cast<std::size_t>(
-        (std::numeric_limits<std::ptrdiff_t>::max)()) / sizeof(int16_t);
-    constexpr auto limit = int_limit < pointer_limit ? int_limit : pointer_limit;
-    return static_cast<std::size_t>(columns) <= limit &&
-        static_cast<std::size_t>(rows - 1) <=
-            (limit - static_cast<std::size_t>(columns)) / static_cast<std::size_t>(stride);
-}
+using hypercine::cpu_wavelet_detail::CpuDimensionDoublingOverflows;
+using hypercine::cpu_wavelet_detail::CpuPlaneExtentFits;
 
 // C++17 signed shifts are implementation-defined; use exact floor division.
 inline int32_t FloorDivide8(int32_t value) { return value>=0 ? value/8 : -((-value+7)/8); }
@@ -478,7 +466,7 @@ HyperCineStatus HyperCine_InverseVertical26_CPU(
     int16_t* dst, int dst_stride
 ) {
     if (!lowpass || !highpass || !dst) return HYPERCINE_STATUS_INVALID_ARGUMENT;
-    if (width <= 0 || height < 3 || height > (std::numeric_limits<int>::max)() / 2)
+    if (width <= 0 || height < 3 || CpuDimensionDoublingOverflows(height))
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     if (!CpuPlaneExtentFits(width, height, low_stride) ||
         !CpuPlaneExtentFits(width, height, high_stride) ||
@@ -550,7 +538,7 @@ HyperCineStatus HyperCine_InverseHorizontal26_CPU(
     int16_t* dst, int dst_stride
 ) {
     if (!lowpass || !highpass || !dst) return HYPERCINE_STATUS_INVALID_ARGUMENT;
-    if (width < 3 || width > (std::numeric_limits<int>::max)() / 2 || height <= 0)
+    if (width < 3 || CpuDimensionDoublingOverflows(width) || height <= 0)
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     if (!CpuPlaneExtentFits(width, height, low_stride) ||
         !CpuPlaneExtentFits(width, height, high_stride) ||
@@ -626,8 +614,8 @@ HyperCineStatus HyperCine_InverseSpatial2D_CPU(
 ) try {
     if (!ll || !lh || !hl || !hh || !dst) return HYPERCINE_STATUS_INVALID_ARGUMENT;
     if (subband_width < 3 || subband_height < 3 ||
-        subband_width > (std::numeric_limits<int>::max)() / 2 ||
-        subband_height > (std::numeric_limits<int>::max)() / 2)
+        CpuDimensionDoublingOverflows(subband_width) ||
+        CpuDimensionDoublingOverflows(subband_height))
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
 
     const int recon_h = subband_height * 2;
