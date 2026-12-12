@@ -9,6 +9,7 @@ These tests do not decode anything. They pin the source-level facts the
 up as a red test instead of a stale handoff.
 """
 import importlib.util
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -112,6 +113,75 @@ class ScopeTests(unittest.TestCase):
     def test_frozen_tree_is_untouched(self):
         report = contract.validate()
         self.assertEqual(report["upstream_tree"], "clean")
+
+
+class FrozenTreeBindingTests(unittest.TestCase):
+    """Committed upstream drift must not read as a clean frozen tree.
+
+    ``git status --porcelain upstream/`` is empty for a change that was
+    committed, so a status that reads only that output accepts a rewritten SDK.
+    Each drift case below first runs that exact probe on the same synthetic
+    repository: it answers ``clean`` where the report must not.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.environment = dict(os.environ, GIT_CONFIG_NOSYSTEM="1",
+                               GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT="0")
+        for key in ("GIT_DIR", "GIT_WORK_TREE", "GIT_INDEX_FILE", "GIT_COMMON_DIR",
+                    "GIT_OBJECT_DIRECTORY", "GIT_ALTERNATE_OBJECT_DIRECTORIES",
+                    "GIT_AUTHOR_NAME", "GIT_AUTHOR_EMAIL", "GIT_COMMITTER_NAME",
+                    "GIT_COMMITTER_EMAIL"):
+            cls.environment.pop(key, None)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="rca160-binding-")
+        self.addCleanup(self.temp.cleanup)
+        self.repo = Path(self.temp.name) / "repository"
+        self.repo.mkdir()
+        self.git("init", "-q")
+        for key, value in (("user.name", "HyperCine Test"),
+                           ("user.email", "test@users.noreply.github.com"),
+                           ("commit.gpgsign", "false"), ("core.autocrlf", "false"),
+                           ("core.hooksPath", "disabled-test-hooks")):
+            self.git("config", key, value)
+        (self.repo / "upstream").mkdir()
+        (self.repo / "upstream" / "reference.txt").write_bytes(b"frozen reference\n")
+        self.git("add", "--", "upstream")
+        self.git("commit", "-qm", "test: synthetic frozen reference")
+
+    def git(self, *arguments):
+        result = subprocess.run(["git", "-C", str(self.repo), *arguments],
+                                capture_output=True, env=self.environment, timeout=30)
+        self.assertEqual(result.returncode, 0, "synthetic Git fixture command failed")
+        return result.stdout
+
+    def porcelain_probe(self):
+        """The removed implementation: it reads the worktree, not the tree."""
+        result = subprocess.run(
+            ["git", "-C", str(self.repo), "status", "--porcelain", "upstream/"],
+            capture_output=True, text=True, env=self.environment, timeout=30)
+        self.assertEqual(result.returncode, 0, "synthetic Git probe failed")
+        return "clean" if not result.stdout.strip() else "dirty"
+
+    def test_committed_modification_with_clean_status_is_not_clean(self):
+        (self.repo / "upstream" / "reference.txt").write_bytes(b"changed reference\n")
+        self.git("add", "--", "upstream")
+        self.git("commit", "-qm", "test: synthetic committed drift")
+        self.assertEqual(self.porcelain_probe(), "clean")
+        self.assertEqual(contract.upstream_status(self.repo), "dirty")
+
+    def test_committed_addition_with_clean_status_is_not_clean(self):
+        (self.repo / "upstream" / "extra.h").write_bytes(b"extra\n")
+        self.git("add", "--", "upstream")
+        self.git("commit", "-qm", "test: synthetic committed addition")
+        self.assertEqual(self.porcelain_probe(), "clean")
+        self.assertEqual(contract.upstream_status(self.repo), "dirty")
+
+    def test_uncommitted_modification_stays_dirty(self):
+        (self.repo / "upstream" / "reference.txt").write_bytes(b"changed reference\n")
+        self.assertEqual(self.porcelain_probe(), "dirty")
+        self.assertEqual(contract.upstream_status(self.repo), "dirty")
 
 
 class SelfTestTests(unittest.TestCase):
