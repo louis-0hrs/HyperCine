@@ -12,6 +12,10 @@ It deliberately does not model the transform. Reading `B_QUANT` tells you what
 the encoder chose; it does not tell you how the coefficients were produced.
 That distinction is what keeps this from being mistaken for encoder math.
 
+It also states the family-identity rule for the RGBA_4444 delivery (issue #18):
+the tag alone does not decide the family, and the three-channel downgrade is a
+named rule rather than an assumption.
+
 Source anchors are the frozen upstream tree (read-only):
   * upstream/Codec/codec.h            codec tag numbering
   * upstream/Codec/codec.h:465-489   internal ENCODED_FORMAT values
@@ -27,8 +31,12 @@ import sys
 
 SAMPLE_TYPE_INTRA = 9
 ENCODED_FORMAT_RGB_444 = 3
+ENCODED_FORMAT_RGBA_4444 = 4
 ENCODED_FORMAT_NAMES = {1: 'YUV_422', 2: 'BAYER', 3: 'RGB_444', 4: 'RGBA_4444'}
 PRECISION_P12 = 12
+
+FAMILY_RGB_444 = 'RGB_444'
+FAMILY_RGBA_4444 = 'RGBA_4444'
 
 CHANNEL_ORDER = ('G', 'R', 'B')
 BAND_LH, BAND_HL, BAND_HH = 1, 2, 3
@@ -63,6 +71,35 @@ class ContractError(ValueError):
 
 def _pair(data, offset):
     return struct.unpack_from('>hH', data, offset)
+
+
+def identify_family(encoded_format, num_channels):
+    """Return the family the frozen decoder derives from one declaration.
+
+    The encoded-format tag alone does not decide the family: the decoder
+    rewrites an RGBA_4444 tag to RGB_444 when the sample declares three
+    channels (`upstream/Codec/decoder.c:2471`), and the encoder only marks
+    RGBA_4444 when the channel count is four (`upstream/Codec/codec.c:380-387`).
+    A declaration that matches neither pairing is refused by name instead of
+    being mapped onto a neighbouring family.
+
+    This is the identity rule, not a measurement: it says nothing about Alpha
+    geometry, precision, prescale bands or pixel values.
+    """
+    for value in (encoded_format, num_channels):
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ContractError('encoded format and channel count must be integers')
+    if encoded_format == ENCODED_FORMAT_RGBA_4444:
+        if num_channels == 4:
+            return FAMILY_RGBA_4444
+        if num_channels == 3:
+            return FAMILY_RGB_444
+    elif encoded_format == ENCODED_FORMAT_RGB_444 and num_channels == 3:
+        return FAMILY_RGB_444
+    name = ENCODED_FORMAT_NAMES.get(encoded_format, 'unknown family')
+    raise ContractError(
+        'declaration encoded_format=%d (%s) with %d channel(s) is not RGB_444 '
+        'or RGBA_4444' % (encoded_format, name, num_channels))
 
 
 def measure_packet(data):

@@ -1099,6 +1099,11 @@ if(HYPERCINE_BUILD_STANDALONE)
         # it is not an encoder, transform or decode claim.
         add_test(NAME rgb444_band_contract COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_band_contract.py")
+        # Issue #18: the corpus-free RGBA4444 family identity. The decoder
+        # downgrades an RGBA tag that declares three channels, so the identity
+        # must be a tested rule rather than an assumption in the probe.
+        add_test(NAME rgba4444_family_identity COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_identity.py")
         # Issue #37: the format-specific p12 band table pinned from the corpus.
         # Synthetic cases always run; the corpus comparison runs when the private
         # F1 root is configured through HYPERCINE_RGB444_F1_ROOT.
