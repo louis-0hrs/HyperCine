@@ -75,9 +75,13 @@ teardown. Hard termination would require a separately reviewed process boundary.
 
 ## Deterministic verification
 
-Each of the four CTests executes **20 scenarios**, at worker counts **1/2/4/16**
-(80 scenario executions total). No random data or timing-based success oracle is
-used. Negative scenarios require explicit rejection/failure classifications.
+The four `decode_task_graph_workers_*` CTests each execute **20 scenarios**, at
+worker counts **1/2/4/16** (80 scenario executions for those four binaries). They
+were the module's whole registered set at this delivery; later gates register
+beside them, so this figure describes those four tests and not today's total
+registration (see "Current registration"). No random data or timing-based success
+oracle is used. Negative scenarios require explicit rejection/failure
+classifications.
 
 - A producer is held before writing a non-atomic output-valid flag and value.
   The controller observes the consumer Pending and untouched, then releases the
@@ -163,6 +167,40 @@ reproduction instructions, not results obtained on this Windows host.
 The native MSVC ASan build used `/EHsc /fsanitize=address /Zi` and executable
 linker flags `/INCREMENTAL:NO /DEBUG`, with the toolchain's ASan runtime directory
 on PATH and `ASAN_OPTIONS=halt_on_error=1`.
+
+## Current registration and re-run, Windows x86_64 (2026-12-12)
+
+The tables above are dated host records and stay as written. This section states
+the module's current registration and one fresh run of it.
+
+Graph-only configure (`-DHYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON
+-DHYPERCINE_BUILD_UPSTREAM=OFF`), Visual Studio 2022 x64, Release, CMake 3.31.12,
+Python 3.12.10: `ctest -N` registers **31 tests** and the run reports
+`100% tests passed, 0 tests failed out of 31` in 22.09 s with zero skips.
+
+| Group | Tests |
+| --- | --- |
+| `decode_task_graph_workers_1/2/4/16` | 4 |
+| `decoder_attachment_292_workers_1/2/4/16` | 4 |
+| `scheduler_contract_195_workers_1/2/4/16` | 4 |
+| `scheduler_t1_t2_144_workers_1/2/4/16` | 4 |
+| `scheduler_s2_output_144_workers_1/2/4/16` | 4 |
+| `scheduler_t4_plane_144_workers_1/2/4/8` | 4 |
+| `scheduler_t5_publish_after_stop_144_workers_1/2/4/16` | 4 |
+| `decode_s3_plane` | 1 |
+| `s3_original_replay_protocol` | 1 |
+| `rca160_public_evidence` | 1 |
+
+`s3_original_stage_144` is registered only when `HYPERCINE_S3_ORIGINAL_ROOT` is
+set and that corpus is present; it was not registered here. The groups beyond
+the four original tests gate the S3 signed-plane attachment (#292), the RCA-195
+scheduler contract, T1/T2 topology and publication, S2 output completion, T4
+plane dependency with its generation budget, and T5 publication after a
+stop/error decision.
+
+This is synthetic scheduling evidence from one Windows host. Linux, macOS, TSan,
+GPU and SDK-corpus execution are NOT_RUN here, and no result measured on another
+host is adopted by this section.
 
 ## Downstream handoff
 
