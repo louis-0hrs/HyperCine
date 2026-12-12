@@ -14,11 +14,19 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import sys
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from p6_output_paths import Directory  # noqa: E402
 
 CANDIDATE = '7ed4a82ed97598454c2680bd264dedf259e6e7dc'
 SDK = '11574d0295771edccadd17af14af74a539f924c7'
 SAFE_ID = re.compile(r'[A-Za-z0-9_. /-]+\Z')
+
+# This tool's per-manifest read budget, not a CFHD/VC-5 format maximum. A
+# manifest that grows beyond it fails closed before any parsing.
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 
 
 def safe_id(value):
@@ -69,51 +77,69 @@ def write_new(path, value):
 
 
 def inventory(root):
+    """Classify the corpus through one pinned, bounded no-follow walk.
+
+    A directory is opened once and every classified entry is read through that
+    descriptor, so the hashed and parsed bytes are the bytes of one bounded
+    read instead of a fresh pathname lookup of the same name. An oversized,
+    growing, shrinking, linked or unresolvable entry fails closed.
+    """
     manifests = []
     extensions = {}
     total_bytes = 0
     candidates = []
     unparsed = []
-    # Keep DirEntry's cached Windows enumeration metadata: a remote stat and
-    # resolve for every file unnecessarily multiply SMB round trips.
-    pending = [root]
-    while pending:
-        directory = pending.pop()
-        with os.scandir(directory) as scan:
-            entries = sorted(scan, key=lambda e: e.name)
-        for entry in entries:
-            if entry.is_symlink() or getattr(entry, 'is_junction', lambda: False)():
-                raise ValueError('linked corpus entry rejected')
-            if entry.is_dir(follow_symlinks=False):
-                pending.append(Path(entry.path))
-                continue
-            if not entry.is_file(follow_symlinks=False):
-                raise ValueError('nonregular corpus file rejected')
-            path = Path(entry.path)
-            relative = path.relative_to(root).as_posix()
-            safe_id(relative)
-            size = entry.stat(follow_symlinks=False).st_size
-            total_bytes += size
-            ext = path.suffix.lower() or '(none)'
-            extensions[ext] = extensions.get(ext, 0) + 1
-            if ext != '.json':
-                continue
-            data = path.read_bytes()
-            record = {'id': relative, 'byte_length': len(data),
-                      'sha256': hashlib.sha256(data).hexdigest()}
-            try:
-                parsed = json.loads(data)
-                # Discovery only: a text match must never qualify a reference.
-                possible = bool(re.search(r'FIELDPLUS|2FRAME|GOP.?2|"gop(?:_size)?"\s*:\s*2',
-                                          data.decode('utf-8'), re.I))
-                record['gop2_candidate'] = possible
-                record['contains_artifact_index'] = isinstance(parsed, dict) and 'artifacts' in parsed
-                if possible:
-                    candidates.append(relative)
-            except (ValueError, UnicodeError):
-                record['parse_status'] = 'INVALID_JSON'
-                unparsed.append(relative)
-            manifests.append(record)
+    pending = []
+    opened = []
+    try:
+        base = Directory.open(Path(root))
+        opened.append(base)
+        pending.append(('', base))
+        while pending:
+            relative, directory = pending.pop()
+            for name in sorted(directory.names()):
+                child = f'{relative}/{name}' if relative else name
+                info = directory.info(name)
+                if stat.S_ISLNK(info.st_mode):
+                    raise ValueError('linked corpus entry rejected')
+                if stat.S_ISDIR(info.st_mode):
+                    pinned = directory.child(name)
+                    opened.append(pinned)
+                    pending.append((child, pinned))
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError('nonregular corpus file rejected')
+                safe_id(child)
+                size = info.st_size
+                total_bytes += size
+                ext = PurePosixPath(child).suffix.lower() or '(none)'
+                extensions[ext] = extensions.get(ext, 0) + 1
+                if ext != '.json':
+                    continue
+                # The pinned read enforces the same maximum, so this early
+                # refusal is the explicit budget statement, not the only guard.
+                if size > MAX_MANIFEST_BYTES:
+                    raise ValueError('manifest exceeds the inventory byte budget')
+                # One bounded read: digest and parse exactly these bytes.
+                data = directory.read(name, MAX_MANIFEST_BYTES, exact=size)
+                record = {'id': child, 'byte_length': len(data),
+                          'sha256': hashlib.sha256(data).hexdigest()}
+                try:
+                    parsed = json.loads(data)
+                    # Discovery only: a text match must never qualify a reference.
+                    possible = bool(re.search(r'FIELDPLUS|2FRAME|GOP.?2|"gop(?:_size)?"\s*:\s*2',
+                                              data.decode('utf-8'), re.I))
+                    record['gop2_candidate'] = possible
+                    record['contains_artifact_index'] = isinstance(parsed, dict) and 'artifacts' in parsed
+                    if possible:
+                        candidates.append(child)
+                except (ValueError, UnicodeError):
+                    record['parse_status'] = 'INVALID_JSON'
+                    unparsed.append(child)
+                manifests.append(record)
+    finally:
+        for directory in reversed(opened):
+            directory.close()
     required = []
     for w, h in ((1920, 1080), (3840, 2160)):
         for frame in (0, 1):

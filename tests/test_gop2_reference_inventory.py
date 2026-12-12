@@ -3,11 +3,17 @@
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Negative integrity/path tests; synthetic bytes never qualify an SDK oracle."""
+import hashlib
 import importlib.util
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest import mock
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
+import p6_output_paths as paths  # noqa: E402
 
 spec = importlib.util.spec_from_file_location(
     'gop2_inventory', Path(__file__).resolve().parents[1] / 'tools/gop2_reference_inventory.py')
@@ -82,6 +88,123 @@ class InventoryTests(unittest.TestCase):
         with self.assertRaises(ValueError):
             module.validate_comparison_shape({'compared': 112, 'comparisons': [
                 {'frame_index': 0, 'id': 'BGRA'}] * 112})
+
+
+    def test_refuse_oversized_manifest_before_parsing(self):
+        # Negative control: the pre-repair read_bytes path recorded this file
+        # in full instead of refusing it before json.loads.
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = root / 'manifest.json'
+            manifest.write_bytes(b'{"gop2": ' + b' ' * module.MAX_MANIFEST_BYTES + b'}')
+            self.assertGreater(manifest.stat().st_size, module.MAX_MANIFEST_BYTES)
+            with self.assertRaises(ValueError):
+                module.inventory(root)
+
+    def test_admitted_manifest_at_the_budget_still_records(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            body = b'{"gop2": true}'
+            payload = body + b' ' * (module.MAX_MANIFEST_BYTES - len(body))
+            (root / 'manifest.json').write_bytes(payload)
+            result = module.inventory(root)
+            self.assertEqual(result['manifests'][0]['byte_length'], module.MAX_MANIFEST_BYTES)
+            self.assertEqual(result['manifests'][0]['sha256'],
+                             hashlib.sha256(payload).hexdigest())
+            self.assertEqual(result['gop2_manifest_candidates'], ['manifest.json'])
+
+    def test_refuse_growth_after_the_size_check(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = root / 'manifest.json'
+            manifest.write_text('{"gop2": true}', encoding='utf-8')
+            original = paths.read_bounded
+
+            def grow(stream, maximum, exact=None):
+                manifest.write_text('{"gop2": true, "grown": true}', encoding='utf-8')
+                return original(stream, maximum, exact)
+
+            with mock.patch.object(paths, 'read_bounded', grow):
+                with self.assertRaises(ValueError):
+                    module.inventory(root)
+
+    def test_refuse_truncation_after_the_size_check(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = root / 'manifest.json'
+            manifest.write_text('{"gop2": true}', encoding='utf-8')
+            original = paths.read_bounded
+
+            def truncate(stream, maximum, exact=None):
+                manifest.write_text('{"go', encoding='utf-8')
+                return original(stream, maximum, exact)
+
+            with mock.patch.object(paths, 'read_bounded', truncate):
+                with self.assertRaises(ValueError):
+                    module.inventory(root)
+
+    def test_recorded_bytes_come_from_one_pinned_snapshot(self):
+        # A pre-repair walk re-resolved the classified name by pathname, so
+        # this swap would have recorded the replacement bytes. Both read paths
+        # are hooked so the control discriminates repaired and old code.
+        with tempfile.TemporaryDirectory() as temp:
+            corpus = Path(temp) / 'corpus'
+            corpus.mkdir()
+            manifest = corpus / 'manifest.json'
+            manifest.write_text('{"note": "original"}', encoding='utf-8')
+            expected = hashlib.sha256(manifest.read_bytes()).hexdigest()
+            swapped = []
+            original_bounded = paths.read_bounded
+            original_read_bytes = Path.read_bytes
+
+            def swap():
+                if swapped:
+                    return
+                swapped.append(True)
+                staged = Path(temp) / 'staged'
+                staged.mkdir()
+                (staged / 'manifest.json').write_text('{"note": "replacement"}',
+                                                      encoding='utf-8')
+                corpus.rename(Path(temp) / 'moved')
+                staged.rename(corpus)
+
+            def bounded(stream, maximum, exact=None):
+                swap()
+                return original_bounded(stream, maximum, exact)
+
+            def read_bytes(target, *args, **kwargs):
+                swap()
+                return original_read_bytes(target, *args, **kwargs)
+
+            with mock.patch.object(paths, 'read_bounded', bounded), \
+                    mock.patch.object(Path, 'read_bytes', read_bytes):
+                result = module.inventory(corpus)
+            self.assertEqual(len(swapped), 1)
+            self.assertEqual(result['manifests'][0]['sha256'], expected)
+            self.assertEqual(result['manifests'][0]['byte_length'],
+                             len(b'{"note": "original"}'))
+
+    def test_reject_linked_manifest_and_directory(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'real.json').write_text('{"gop2": true}', encoding='utf-8')
+            (root / 'link.json').symlink_to(root / 'real.json')
+            with self.assertRaises(ValueError):
+                module.inventory(root)
+            (root / 'link.json').unlink()
+            (root / 'nested').mkdir()
+            (root / 'nested' / 'manifest.json').write_text('{}', encoding='utf-8')
+            (root / 'joined').symlink_to(root / 'nested')
+            with self.assertRaises(ValueError):
+                module.inventory(root)
+
+    def test_empty_manifest_remains_unparsed(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            (root / 'manifest.json').write_bytes(b'')
+            result = module.inventory(root)
+            self.assertEqual(result['unparsed_manifests'], ['manifest.json'])
+            self.assertEqual(result['manifests'][0]['byte_length'], 0)
 
 
 class ComparisonVerificationTests(unittest.TestCase):
