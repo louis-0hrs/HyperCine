@@ -75,11 +75,11 @@ teardown. Hard termination would require a separately reviewed process boundary.
 
 ## Deterministic verification
 
-The four `decode_task_graph_workers_*` CTests each execute **20 scenarios**, at
-worker counts **1/2/4/16** (80 scenario executions for those four binaries). They
-were the module's whole registered set at this delivery; later gates register
-beside them, so this figure describes those four tests and not today's total
-registration (see "Current registration"). No random data or timing-based success
+Four `decode_task_graph_workers_*` CTest entries invoke the same
+`test_decode_task_graph` executable at worker counts **1/2/4/16**. Each runs
+**20 scenarios**, for 80 scenario executions across the four entries. These
+entries were the module's full registration at this delivery. See "Current
+registration" for the later gates. No random data or timing-based success
 oracle is used. Negative scenarios require explicit rejection/failure
 classifications.
 
@@ -168,15 +168,18 @@ The native MSVC ASan build used `/EHsc /fsanitize=address /Zi` and executable
 linker flags `/INCREMENTAL:NO /DEBUG`, with the toolchain's ASan runtime directory
 on PATH and `ASAN_OPTIONS=halt_on_error=1`.
 
-## Current registration and re-run, Windows x86_64 (2026-12-12)
+## Current registration and evidence (2026-12-12)
 
-The tables above are dated host records and stay as written. This section states
-the module's current registration and one fresh run of it.
+The tables above are dated host records and stay as written. The graph-only
+configuration (`-DHYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON
+-DHYPERCINE_BUILD_UPSTREAM=OFF`) registered **31 tests** in the independent
+Linux x86_64 audit of PR #504 at
+`b516bdb5eae3e65fc9b074f0856360a597cff4d4`. All 31 passed with zero skips.
+[Independent Linux receipt](https://github.com/louis-0hrs/HyperCine/pull/504#issuecomment-7656757872)
 
-Graph-only configure (`-DHYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON
--DHYPERCINE_BUILD_UPSTREAM=OFF`), Visual Studio 2022 x64, Release, CMake 3.31.12,
-Python 3.12.10: `ctest -N` registers **31 tests** and the run reports
-`100% tests passed, 0 tests failed out of 31` in 22.09 s with zero skips.
+The Windows x86_64 author separately reported 31 registered and 31 passing on
+a graph-only Release build.
+[Windows author receipt](https://github.com/louis-0hrs/HyperCine/issues/147#issuecomment-7655681653)
 
 | Group | Tests |
 | --- | --- |
@@ -191,16 +194,17 @@ Python 3.12.10: `ctest -N` registers **31 tests** and the run reports
 | `s3_original_replay_protocol` | 1 |
 | `rca160_public_evidence` | 1 |
 
-`s3_original_stage_144` is registered only when `HYPERCINE_S3_ORIGINAL_ROOT` is
-set and that corpus is present; it was not registered here. The groups beyond
+`s3_original_stage_144` is registered when `HYPERCINE_S3_ORIGINAL_ROOT` is
+configured with a corpus path and Python validation tooling is available. The
+test requires the corpus at runtime. The 31-test inventory leaves the root
+unset. The groups beyond
 the four original tests gate the S3 signed-plane attachment (#292), the RCA-195
 scheduler contract, T1/T2 topology and publication, S2 output completion, T4
 plane dependency with its generation budget, and T5 publication after a
 stop/error decision.
 
-This is synthetic scheduling evidence from one Windows host. Linux, macOS, TSan,
-GPU and SDK-corpus execution are NOT_RUN here, and no result measured on another
-host is adopted by this section.
+These graph-only results cover synthetic scheduling on the reported Linux and
+Windows hosts. macOS, TSan, GPU and SDK-corpus execution are outside this receipt.
 
 ## Downstream handoff
 
