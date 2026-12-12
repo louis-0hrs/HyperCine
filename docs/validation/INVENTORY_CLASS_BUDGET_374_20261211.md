@@ -216,9 +216,31 @@ At the control head `522dcb2`'s PR test merge
 x64 Release **181/181**, Linux x64 Release **181/181**, Linux x64 ASan+UBSan
 **181/181**, a CUDA-ON build/gate and both privacy jobs passing, with no open
 inline threads. Those are merge-commit results relayed from that description;
-the maintainer also reports reading the six job logs. For the consolidated
-documentation tip, hosted execution is **NOT_RUN** at the time of writing and
-no result is claimed for it; it is expected only after the push.
+the maintainer also reports reading the six job logs.
+
+For the consolidated documentation tip `cbe70f9` (`b107d473`), the
+`pull_request` workflows ran at that head and tested the PR test merge
+`08cbd87e4a3460b9a409ae9592e1263cf7b45557` (head `cbe70f9` into main
+`c5d465a`), not the head tree; the jobs' own summaries read Windows MSVC x64
+Release **181/181** in 248.96 s, Linux x64 Release **181/181** in 186.33 s,
+Linux x64 ASan+UBSan **181/181** in 394.54 s, Windows MSVC CPU-only **105
+registered / 100 % passed** with `skipped_count` 2 and `command_exit_code` 0
+(wall 274.94 s, CTest's own total 274.50 s), and the CUDA-ON inventory gate
+plus compile-only build SUCCESS with GPU execution **NOT_RUN**.
+`scalar_original_stage_replay` is **NOT_RUN** in those job summaries.
+
+The `push` event at `cbe70f9` ran the privacy workflow only and checked out
+the pushed head commit itself: publication privacy passed and the
+installed-hooks job was skipped by the workflow's own guard. The test
+workflows' `push` trigger is limited to `main`, so their absence on a
+documentation push to this branch is the workflows' own routing, not a missing
+or failed result. The `pull_request` privacy workflow ran both jobs,
+publication privacy and installed Windows hooks, and both passed.
+
+These are merge-commit and event-specific results. Hosted execution of the
+head tree itself is **NOT_RUN**: no job tests that tree, and no head-tree
+result is claimed here. No native GPU, macOS, decoder, corpus or conformance
+result is claimed.
 
 ## Limits, plainly
 
