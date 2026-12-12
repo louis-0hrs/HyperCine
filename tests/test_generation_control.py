@@ -42,6 +42,43 @@ class GenerationControls(unittest.TestCase):
         self.assertTrue(r["no_extra_loss_in_measured_generations"])
         self.assertEqual(r["observed_final_stable_since_generation"], 1)
 
+    def test_tv_range_excursions_are_plane_specific_and_per_generation(self):
+        # The nominal endpoints themselves are in range. Excursions need
+        # not hit either rail of the 10-bit representation.
+        source = struct.pack("<16H", 0, 63, 64, 940, 941, 960, 961, 1023,
+                             63, 64, 960, 961, 64, 940, 941, 960)
+        neutral = struct.pack("<16H", *([512] * 16))
+        report = m.run_chain(source, lambda raw, n: (raw if n == 1 else neutral, {}),
+                             2, (8, 4, 4))
+        first, second = [row["component_extrema"] for row in report["rows"]]
+        for plane, low, high in (("Y", 2, 4), ("U", 1, 1), ("V", 0, 0)):
+            with self.subTest(plane=plane):
+                self.assertEqual(first[plane]["below_tv_min"], low)
+                self.assertEqual(first[plane]["above_tv_max"], high)
+                self.assertEqual(second[plane]["below_tv_min"], 0)
+                self.assertEqual(second[plane]["above_tv_max"], 0)
+        self.assertEqual(first["Y"]["at_zero"], 1)
+        self.assertEqual(first["Y"]["at_1023"], 1)
+
+    def test_changed_quantization_and_rounding_separate_later_loss(self):
+        # First truncate to even samples, then round half up to multiples
+        # of four. Y goes from (64, 66, 68, 70) to (64, 68, 68, 72).
+        def step(raw, generation):
+            if generation == 1:
+                return mapped(lambda v: v // 2 * 2)(raw, generation)
+            return mapped(lambda v: (v + 2) // 4 * 4)(raw, generation)
+
+        report = m.run_chain(pack([65, 66, 69, 70] + [512] * 4), step, 3, COUNTS)
+        first, second, third = report["rows"]
+        self.assertFalse(report["initial_lossless"])
+        self.assertFalse(report["no_extra_loss_in_measured_generations"])
+        self.assertEqual(report["observed_final_stable_since_generation"], 2)
+        self.assertEqual(first["versus_original"]["Y"]["signed_bias"], -0.5)
+        self.assertEqual(second["versus_first"]["Y"]["signed_bias"], 1)
+        self.assertEqual(second["versus_previous"]["Y"]["changed_samples"], 2)
+        self.assertEqual(third["versus_previous"]["Y"]["mse"], 0)
+        self.assertEqual(third["versus_first"]["Y"]["mse"], 2)
+
     def test_drift_chained_inputs_not_original(self):
         received = []
         def step(raw, generation):

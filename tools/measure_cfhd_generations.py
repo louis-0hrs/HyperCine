@@ -27,6 +27,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 from p6_output_paths import Directory  # noqa: E402
 
 WIDTH, HEIGHT = 128, 64
+TV_RANGES = ((64, 940), (64, 960), (64, 960))  # Y, U, V
 COUNTS = (WIDTH * HEIGHT, WIDTH * HEIGHT // 2, WIDTH * HEIGHT // 2)
 FRAME_BYTES = sum(COUNTS) * 2
 _MAX_AVI_BYTES = 1024 * 1024
@@ -125,6 +126,17 @@ def compare_frames(reference, observed, counts=COUNTS):
     return {name: plane_metrics(x, y) for name, x, y in zip(("Y", "U", "V"), a, b)}
 
 
+def _component_extrema(plane, low, high):
+    # Excursions outside the declared TV range do not by themselves prove
+    # clipping. Keep the 10-bit rail counts separate and never clamp samples.
+    return {
+        "min": min(plane), "max": max(plane),
+        "at_zero": plane.count(0), "at_1023": plane.count(1023),
+        "below_tv_min": sum(v < low for v in plane),
+        "above_tv_max": sum(v > high for v in plane),
+    }
+
+
 def run_chain(source, step, generations=50, counts=COUNTS):
     if type(generations) is not int or not 1 <= generations <= 50:
         raise ValueError("generations must be 1..50")
@@ -159,9 +171,10 @@ def run_chain(source, step, generations=50, counts=COUNTS):
             "versus_original": compare_frames(source, output, counts),
             "versus_first": compare_frames(first, output, counts),
             "versus_previous": compare_frames(previous, output, counts),
-            "component_extrema": {name: {"min": min(p), "max": max(p),
-                "at_zero": p.count(0), "at_1023": p.count(1023)}
-                for name, p in zip(("Y", "U", "V"), unpack_frame(output, counts))},
+            "component_extrema": {
+                name: _component_extrema(plane, *limits)
+                for name, plane, limits in zip(("Y", "U", "V"), unpack_frame(output, counts), TV_RANGES)
+            },
             "step_evidence": evidence,
         }
         rows.append(row)
@@ -181,7 +194,7 @@ def pattern(name):
     planes = []
     for channel, count in enumerate(COUNTS):
         width = WIDTH if channel == 0 else WIDTH // 2
-        low, high = (64, 940) if channel == 0 else (64, 960)
+        low, high = TV_RANGES[channel]
         values = []
         for index in range(count):
             x, y = index % width, index // width
