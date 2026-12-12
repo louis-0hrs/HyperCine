@@ -14,6 +14,7 @@ Synthetic fixtures only; no retained corpus and no external decoder is needed.
 import copy
 import errno
 import importlib.util
+import inspect
 import os
 from unittest import mock
 import pathlib
@@ -25,6 +26,7 @@ import json
 from pathlib import Path
 import sys
 import tempfile
+import tracemalloc
 import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
@@ -148,6 +150,134 @@ class Inventory(unittest.TestCase):
         with self.assertRaises(ValueError) as caught:
             cq.load_manifest(self.root / 'standalone' / 'manifest.json')
         self.assertEqual(str(caught.exception), 'missing fixture manifest')
+
+
+class LiveSampleAdmission(unittest.TestCase):
+    """A live decoder measurement may only consume declared fixture packets."""
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.root = Path(self.temp.name)
+        SyntheticTree(self.root).write()
+
+    def sample(self, group='standalone', name='flat.cfhd'):
+        return self.root / group / name
+
+    def payload(self, group, name):
+        return {(item[0], item[1]): item[2] for item in FIXTURES}[(group, name)]
+
+    def assert_refused(self, sample, reason):
+        with self.assertRaises(ValueError) as caught:
+            cq.bound_sample(sample.parent, sample.name)
+        self.assertEqual(str(caught.exception), reason)
+
+    def test_declared_packets_are_read_at_their_declared_extent(self):
+        for group, name in cq.LIVE_SAMPLES:
+            with self.subTest(sample=name):
+                self.assertEqual(cq.bound_sample(self.root / group, name),
+                                 self.payload(group, name))
+
+    def test_committed_packets_read_at_their_pinned_digest(self):
+        fixtures = Path(cq.__file__).resolve().parents[1] / 'tests' / 'fixtures'
+        for group, name in cq.LIVE_SAMPLES:
+            with self.subTest(sample=name):
+                self.assertTrue(cq.bound_sample(fixtures / group, name))
+
+    def test_grown_packet_is_refused_before_it_is_read(self):
+        sample = self.sample()
+        with open(sample, 'wb') as stream:
+            stream.truncate(64 * 1024 * 1024)
+        tracemalloc.start()
+        try:
+            self.assert_refused(sample, 'artifact length mismatch')
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        # Eight MiB is far below the 64 MiB sparse file and above the
+        # interpreter's own traced allocations, so only a full read reaches it.
+        self.assertLess(peak, 8 << 20, 'the whole undeclared file was buffered')
+
+    def test_empty_packet_is_refused(self):
+        sample = self.sample()
+        sample.write_bytes(b'')
+        self.assert_refused(sample, 'artifact length mismatch')
+
+    def test_directory_is_refused(self):
+        sample = self.sample()
+        sample.unlink()
+        sample.mkdir()
+        self.assert_refused(sample, 'missing or linked artifact')
+
+    def test_linked_packet_is_refused(self):
+        sample = self.sample()
+        target = self.root / 'standalone' / 'target.cfhd'
+        target.write_bytes(FRAME)
+        sample.unlink()
+        try:
+            os.symlink(target, sample)
+        except (OSError, NotImplementedError):
+            self.skipTest('this host does not create symlinks without elevation')
+        self.assert_refused(sample, 'missing or linked artifact')
+
+    def test_manifest_without_the_packet_is_refused(self):
+        manifest = self.root / 'standalone' / 'manifest.json'
+        records = json.loads(manifest.read_text())
+        records['files'] = [record for record in records['files']
+                            if record['file'] != 'flat.cfhd']
+        manifest.write_text(json.dumps(records))
+        self.assert_refused(self.sample(), 'fixture manifest declares no such artifact')
+
+    def test_inadmissible_packets_are_refused_before_the_decoder_is_touched(self):
+        sample = self.sample()
+        sample.unlink()
+        sample.mkdir()
+        missing = self.root / 'missing-decoder'
+        with self.assertRaises(ValueError) as caught:
+            cq.live_measurements(self.root, missing, missing)
+        self.assertEqual(str(caught.exception), 'missing or linked artifact')
+
+    @unittest.skipUnless(hasattr(os, 'mkfifo'), 'POSIX FIFO control')
+    def test_fifo_is_refused_without_blocking(self):
+        sample = self.sample()
+        sample.unlink()
+        os.mkfifo(sample)
+        outcome = {}
+
+        def read():
+            try:
+                cq.bound_sample(sample.parent, sample.name)
+            except ValueError as caught:
+                outcome['reason'] = str(caught)
+
+        thread = threading.Thread(target=read, daemon=True)
+        thread.start()
+        thread.join(10)
+        self.assertEqual(outcome.get('reason'), 'missing or linked artifact')
+
+    def test_cli_refuses_an_inadmissible_packet_without_echoing_it(self):
+        sample = self.sample()
+        sample.unlink()
+        sample.mkdir()
+        result = subprocess.run(
+            [sys.executable, '-B', str(Path(cq.__file__)), '--fixtures',
+             str(self.root), '--ffmpeg', 'ffmpeg', '--ffprobe', 'ffprobe'],
+            capture_output=True, timeout=60)
+        self.assertEqual(result.returncode, 2)
+        output = (result.stdout + result.stderr).decode('utf-8', 'replace')
+        self.assertNotIn(str(self.root), output)
+        self.assertNotIn('Traceback', output)
+        self.assertEqual(result.stderr.decode('utf-8', 'replace').strip(),
+                         'compat qualification failed: invalid evidence or '
+                         'bounded tool failure')
+
+    def test_live_measurement_never_reads_a_packet_unbounded(self):
+        reader = inspect.getsource(cq.bound_sample)
+        self.assertIn('bound_artifact(', reader)
+        self.assertNotIn('read_bytes()', reader)
+        measurement = inspect.getsource(cq.live_measurements)
+        self.assertIn('bound_sample(', measurement)
+        self.assertNotIn('read_bytes()', measurement)
 
 
 class Matrix(unittest.TestCase):
