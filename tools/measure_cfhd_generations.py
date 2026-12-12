@@ -16,14 +16,16 @@ import math
 from pathlib import Path
 import random
 import re
+import shutil
+import stat
 import struct
-import subprocess
 import sys
 import tempfile
 
 # Publication staging lives beside the report so the hardlink publish stays
 # inside one filesystem; resolve this file's directory regardless of CWD.
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+import compat_process  # noqa: E402
 from p6_output_paths import Directory  # noqa: E402
 
 WIDTH, HEIGHT = 128, 64
@@ -32,10 +34,46 @@ COUNTS = (WIDTH * HEIGHT, WIDTH * HEIGHT // 2, WIDTH * HEIGHT // 2)
 FRAME_BYTES = sum(COUNTS) * 2
 _MAX_AVI_BYTES = 1024 * 1024
 _EXECUTABLE_HASH_CHUNK_BYTES = 64 * 1024
+# Defense in depth only: the command boundary rejects the first stderr byte,
+# so this cap never retains a payload; it bounds a future caller that forgets
+# the reject policy.
+_COMMAND_STDERR_BOUND_BYTES = 4096
 CHECKPOINTS = (1, 2, 5, 10, 25, 50)
 # Raw payload of the source and retained generation frames only; not a bound
 # on process RSS, transient metrics, subprocess memory or scratch disk usage.
 _MAX_RETAINED_HISTORY_BYTES = 64 * 1024 * 1024
+# Conservative accounting headroom for a bounded *read* sentinel, not an extra
+# byte a child can legitimately add. The individual size checks refuse even
+# one byte over the accepted limit, and -fs is not a hard write limit.
+_BOUNDED_READ_SENTINEL_BYTES = 1
+
+
+def scratch_generation_bytes(generation, counts=COUNTS):
+    """Scratch plan for one generation of the fixed one-frame experiment.
+
+    A generation keeps its input frame (written here), its encoded AVI and its
+    decoded frame; both files come from a bounded child that may legitimately
+    add one sentinel byte beyond its own limit. Generation 1 also keeps four
+    decoder repeat frames. These are planned bytes for this control, not a
+    filesystem quota and not a bound on what a child writes before the
+    post-child accounting observes it.
+    """
+    if type(generation) is not int or generation < 1:
+        raise ValueError("generation must be positive")
+    frame_bytes = 2 * sum(_validated_plane_counts(counts))
+    planned = 2 * frame_bytes + 2 * _BOUNDED_READ_SENTINEL_BYTES + _MAX_AVI_BYTES
+    if generation == 1:
+        planned += 4 * (frame_bytes + _BOUNDED_READ_SENTINEL_BYTES)
+    return planned
+
+
+def scratch_budget_bytes(generations, counts=COUNTS):
+    """Completed-chain fail-closed admission budget for the fixed experiment."""
+    if type(generations) is not int or not 1 <= generations <= 50:
+        raise ValueError("generations must be 1..50")
+    return sum(scratch_generation_bytes(n, counts) for n in range(1, generations + 1))
+
+
 # The six SDK encoder quality levels this control admits, by the local
 # FFmpeg option name. The "+"/film1.5 variants of the option are not the
 # six SDK levels and stay unadmitted rather than silently mapping to one.
@@ -213,9 +251,90 @@ def pattern(name):
     return struct.pack("<" + "H" * len(planes), *planes)
 
 
+def _run_control_command(argv, timeout=8):
+    """Run one pinned trusted-tool command with bounded capture.
+
+    Any stderr byte, nonzero exit, timeout or capture failure is a failure;
+    only a fixed public message leaves this boundary. Stderr bytes are never
+    retained, so a diagnostic flood cannot grow this process.
+    """
+    try:
+        compat_process.run_bounded(argv, timeout=timeout,
+                                   stdout_limit=_COMMAND_STDERR_BOUND_BYTES,
+                                   discard_stdout=True, reject_any_stderr=True)
+    except compat_process.ToolFailure:
+        raise RuntimeError("FFmpeg control failed; raw diagnostics withheld") from None
+
+
+class ScratchLedger:
+    """Admission and post-child accounting for one private scratch tree.
+
+    The budget is the completed-chain worst case computed by
+    ``scratch_budget_bytes``. ``admit`` refuses a generation *before* any file
+    is created or any child starts; ``settle`` walks the top-level entries
+    after every successful child so a chain cannot continue past its plan.
+    Both are fail-closed checks inside this process; neither is a filesystem
+    quota, so a child that overshoots has already written those bytes when it
+    is rejected.
+
+    The walk never follows links and never accepts anything other than a plain
+    regular file: a directory, symlink, junction or other special entry is a
+    refusal, not something to be measured recursively.
+    """
+    def __init__(self, directory, limit):
+        if type(limit) is not int or limit <= 0:
+            raise ValueError("invalid scratch budget")
+        self.directory = Path(directory)
+        self.limit = limit
+        self.peak = 0
+
+    def admit(self, planned):
+        if type(planned) is not int or planned <= 0:
+            raise ValueError("invalid scratch projection")
+        # Account against the observed peak, not the last walk, so a
+        # replacement file cannot hide bytes that were already written.
+        if self.peak + planned > self.limit:
+            raise RuntimeError("scratch budget would be exceeded; control refused")
+
+    def settle(self):
+        total = 0
+        try:
+            entries = list(self.directory.iterdir())
+        except OSError:
+            raise RuntimeError("scratch accounting failed; control refused") from None
+        for entry in entries:
+            try:
+                # Refuse anything that is not a plain regular file; do not
+                # follow a link or recurse into a directory a child created.
+                info = entry.lstat()
+            except OSError:
+                raise RuntimeError("scratch accounting failed; control refused") from None
+            if not stat.S_ISREG(info.st_mode):
+                raise RuntimeError("unexpected scratch entry; control refused")
+            total += info.st_size
+        self.peak = max(self.peak, total)
+        if self.peak > self.limit:
+            raise RuntimeError("scratch budget exceeded; chain aborted")
+        return self.peak
+
+
+def require_scratch_space(directory, budget):
+    """Refuse to start the control when the scratch volume cannot hold the plan."""
+    if type(budget) is not int or budget <= 0:
+        raise ValueError("invalid scratch budget")
+    try:
+        usage = shutil.disk_usage(directory)
+    except OSError:
+        raise RuntimeError("scratch volume size unavailable; control refused") from None
+    if usage.free < budget:
+        raise RuntimeError("insufficient scratch free space; control refused")
+    return usage.free
+
+
 class FFmpegControl:
     """Fixed trusted-binary experiment; not a hostile subprocess sandbox."""
-    def __init__(self, executable, expected_sha256, directory, quality="film3"):
+    def __init__(self, executable, expected_sha256, directory, quality="film3",
+                 *, scratch_limit=None):
         self.quality = _validated_quality(quality)
         self.exe = Path(executable).resolve(strict=True)
         if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
@@ -223,26 +342,46 @@ class FFmpegControl:
         if _executable_sha256(self.exe) != expected_sha256:
             raise ValueError("executable digest mismatch")
         self.pin, self.directory = expected_sha256, Path(directory)
+        # Pin the scratch directory once. Every expected child output is read
+        # relative to this held directory descriptor and never follows a link,
+        # so a path swapped in after the accounting is refused rather than
+        # read. This is bounded defense in depth, not a hostile sandbox.
+        self.pinned = Directory.open(self.directory)
         self.decoder_repeat_checks = []
+        # Default to the documented completed 50-generation plan; a caller may
+        # pass a stricter limit, never a looser one than its own experiment.
+        self.scratch = ScratchLedger(
+            self.directory, scratch_budget_bytes(50) if scratch_limit is None else scratch_limit)
 
     def command(self, args):
         # Fixed synthetic small inputs, one frame, bounded output and wall time.
-        result = subprocess.run([str(self.exe), "-hide_banner", "-loglevel", "error", "-nostdin", "-n"] + args,
-                                stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, timeout=8)
-        if result.returncode or result.stderr:
-            raise RuntimeError("FFmpeg control failed; raw diagnostics withheld")
+        _run_control_command([str(self.exe), "-hide_banner", "-loglevel", "error", "-nostdin", "-n"] + args)
+
+    def _read_child_output(self, name, maximum):
+        """Read one expected child output after its own accounting.
+
+        The per-child accounting has already refused any entry that is not a
+        plain regular file, and this open is relative to the pinned scratch
+        directory without following a link. The caller's bounded read and
+        exact-size checks remain the accepted extent.
+        """
+        return self.pinned.read(name, maximum)
 
     def decode(self, encoded, output):
         self.command(["-threads", "1", "-i", str(encoded), "-map", "0:v:0", "-frames:v", "1",
                       "-pix_fmt", "+yuv422p10le", "-c:v", "rawvideo", "-threads", "1",
                       "-f", "rawvideo", "-fs", str(FRAME_BYTES + 1), str(output)])
-        with output.open("rb") as handle:
-            raw = handle.read(FRAME_BYTES + 1)
+        # Account what the decoder child actually wrote before opening its
+        # expected output, so an unexpected entry is refused, not read.
+        self.scratch.settle()
+        raw = self._read_child_output(output.name, FRAME_BYTES + 1)
         unpack_frame(raw)
         return raw
 
     def __call__(self, raw, generation):
         unpack_frame(raw)
+        # Admit the whole generation before its first byte reaches the disk.
+        self.scratch.admit(scratch_generation_bytes(generation))
         source = self.directory / ("g%02d-input.raw" % generation)
         encoded = self.directory / ("g%02d.avi" % generation)
         decoded = self.directory / ("g%02d-output.raw" % generation)
@@ -255,10 +394,12 @@ class FFmpegControl:
                       "-threads", "1", "-color_range", "tv", "-colorspace", "bt709",
                       "-color_primaries", "bt709", "-color_trc", "bt709", "-chroma_sample_location", "left",
                       "-f", "avi", "-fs", str(_MAX_AVI_BYTES), str(encoded)])
-        # The muxer's -fs limit can overshoot. Read at most one extra byte
-        # to distinguish an exact-limit file from an oversized one before decode.
-        with encoded.open("rb") as handle:
-            data = handle.read(_MAX_AVI_BYTES + 1)
+        # The muxer's -fs limit can overshoot. Account what the encoder
+        # child actually wrote before opening its output, then read at most
+        # one extra byte to distinguish an exact-limit file from an oversized
+        # one before decode.
+        self.scratch.settle()
+        data = self._read_child_output(encoded.name, _MAX_AVI_BYTES + 1)
         if len(data) > _MAX_AVI_BYTES:
             raise RuntimeError("encoded file exceeds experiment bound")
         output = self.decode(encoded, decoded)
@@ -320,14 +461,20 @@ def main():
                    "fresh single-frame sessions; no persistent-session/adaptive-sequence proof",
                    "one fixed quality option per run; actual quant/prescale tables NOT_MEASURED",
                    "repeatability is not independent pixel correctness", "binary pinned; dynamic-library hashes not recorded",
-                   "no RGB conversion requested; no coefficient-domain instrumentation"],
+                   "no RGB conversion requested; no coefficient-domain instrumentation",
+                   "scratch budget is a fail-closed admission plan for this control, not a filesystem quota"],
         "cases": {},
     }
+    budget = scratch_budget_bytes(50)
     for name in (args.case,):
         with tempfile.TemporaryDirectory(prefix="cfhd-generation-control-") as directory:
-            step = FFmpegControl(args.ffmpeg, args.ffmpeg_sha256, directory, args.quality)
+            require_scratch_space(directory, budget)
+            step = FFmpegControl(args.ffmpeg, args.ffmpeg_sha256, directory,
+                                 quality=args.quality, scratch_limit=budget)
             report["cases"][name] = run_chain(pattern(name), step)
             step.verify_unchanged()
+            report["cases"][name]["scratch_budget_bytes"] = budget
+            report["cases"][name]["scratch_peak_bytes"] = step.scratch.peak
             report["cases"][name]["fresh_process_decoder_repeat_sha256"] = step.decoder_repeat_checks
     # Serialize and validate the complete document before touching the
     # destination; a nonfinite value or encoding error must never leave a
@@ -340,5 +487,5 @@ def main():
 if __name__ == "__main__":
     try:
         main()
-    except (ValueError, OSError, RuntimeError, subprocess.TimeoutExpired):
+    except (ValueError, OSError, RuntimeError):
         raise SystemExit("Control failed; no qualification result claimed.") from None
