@@ -752,6 +752,12 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_test(NAME encoder_cuda_session_packets COMMAND test_encoder_cuda_session)
             set_tests_properties(encoder_cuda_session_packets PROPERTIES
                 LABELS "cuda;gpu-required;encoder;session" RUN_SERIAL TRUE TIMEOUT 1800)
+            add_executable(test_encoder_cuda_native_planes tests/test_encoder_cuda_native_planes.cpp)
+            target_link_libraries(test_encoder_cuda_native_planes PRIVATE
+                hypercine_standalone CUDA::cudart)
+            add_test(NAME encoder_cuda_native_planes COMMAND test_encoder_cuda_native_planes)
+            set_tests_properties(encoder_cuda_native_planes PROPERTIES
+                LABELS "cuda;gpu-required;encoder;native-planes" RUN_SERIAL TRUE TIMEOUT 300)
             # Measurement only: canonical profile refusal remains in force.
             add_executable(test_encoder_cuda_profile_matrix tests/test_encoder_cuda_profile_matrix.cpp)
             target_include_directories(test_encoder_cuda_profile_matrix PRIVATE
