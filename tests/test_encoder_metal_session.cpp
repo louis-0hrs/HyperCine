@@ -35,7 +35,8 @@ void Equal(const FilmScan3Frame& a, const FilmScan3Frame& b, bool hashes) {
             "unified Metal session tables differ");
     Require(a.state.frame_index==b.state.frame_index &&
             a.state.fs_rate_limiter==b.state.fs_rate_limiter &&
-            a.state.previous_sample_bytes==b.state.previous_sample_bytes,
+            a.state.previous_sample_bytes==b.state.previous_sample_bytes &&
+            a.state.fs_overbitrate==b.state.fs_overbitrate,
             "unified Metal session rate/frame state differs");
     if (hashes) Require(FilmScan3FullCoefficientHashesEqual(a,b), "30 coefficient hashes differ");
     else Require(a.coefficient_hash==FilmScan3CoefficientHash::DiagnosticOff &&
