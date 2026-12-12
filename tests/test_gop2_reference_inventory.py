@@ -6,6 +6,7 @@
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -143,10 +144,19 @@ class InventoryTests(unittest.TestCase):
                 with self.assertRaises(ValueError):
                     module.inventory(root)
 
+    @unittest.skipIf(os.name == "nt", "Windows denies renaming a directory "
+                     "that contains a handle opened without delete sharing, "
+                     "so the pinned-snapshot swap cannot be expressed")
     def test_recorded_bytes_come_from_one_pinned_snapshot(self):
         # A pre-repair walk re-resolved the classified name by pathname, so
         # this swap would have recorded the replacement bytes. Both read paths
         # are hooked so the control discriminates repaired and old code.
+        # The swap happens while the manifest handle is open, which only POSIX
+        # permits; Windows pins the handle with FILE_SHARE_READ|FILE_SHARE_WRITE
+        # only (tools/p6_output_paths.py), so the rename fails with WinError 5.
+        # The bounded-read limits are still covered on Windows by
+        # test_refuse_growth_after_the_size_check and
+        # test_refuse_truncation_after_the_size_check above.
         with tempfile.TemporaryDirectory() as temp:
             corpus = Path(temp) / 'corpus'
             corpus.mkdir()
