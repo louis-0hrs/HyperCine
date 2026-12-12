@@ -3,16 +3,138 @@
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Negative integrity/path tests; synthetic bytes never qualify an SDK oracle."""
+import contextlib
+import hashlib
 import importlib.util
+import inspect
 import json
 from pathlib import Path
+import sys
 import tempfile
 import unittest
+from unittest import mock
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
 spec = importlib.util.spec_from_file_location(
-    'gop2_inventory', Path(__file__).resolve().parents[1] / 'tools/gop2_reference_inventory.py')
+    'gop2_inventory', ROOT / 'tools' / 'gop2_reference_inventory.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+
+
+class ReadProbe:
+    """Real file descriptor with deterministic producer changes."""
+    def __init__(self, source, before_first=None, after_eof=None):
+        self.source = source
+        self.before_first = before_first
+        self.after_eof = after_eof
+        self.requests = []
+        self.returned = 0
+
+    def fileno(self):
+        return self.source.fileno()
+
+    def read(self, size=-1):
+        if not isinstance(size, int) or size < 0:
+            raise AssertionError('unbounded payload read')
+        self.requests.append(size)
+        if self.before_first is not None:
+            callback, self.before_first = self.before_first, None
+            callback()
+        result = self.source.read(size)
+        self.returned += len(result)
+        if not result and self.after_eof is not None:
+            callback, self.after_eof = self.after_eof, None
+            callback()
+        return result
+
+
+@contextlib.contextmanager
+def probe_reads(name, **options):
+    original = module.Directory.file
+    probes = []
+
+    @contextlib.contextmanager
+    def controlled(directory, filename, create=False):
+        with original(directory, filename, create=create) as source:
+            if filename == name and not create:
+                probe = ReadProbe(source, **options)
+                probes.append(probe)
+                yield probe
+            else:
+                yield source
+    with mock.patch.object(module.Directory, 'file', controlled):
+        yield probes
+
+
+class ManifestSnapshotTests(unittest.TestCase):
+    """Synthetic manifests exercise discovery reads, never SDK qualification."""
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='gop2-manifest-read-')
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+        self.path = self.root / 'manifest.json'
+
+    def test_oversized_manifest_refused_before_parsing(self):
+        self.path.write_bytes(b'{"claim":"FIELDPLUS","artifacts":[]}')
+        limit = self.path.stat().st_size - 1
+        with mock.patch.object(module, 'MAX_MANIFEST_BYTES', limit), \
+                mock.patch.object(module.json, 'loads') as parse:
+            with self.assertRaisesRegex(ValueError, 'read budget'):
+                module.inventory(self.root)
+        parse.assert_not_called()
+
+    def test_manifest_within_the_budget_is_still_inventoried(self):
+        payload = json.dumps({'claim': 'FIELDPLUS', 'artifacts': []}).encode()
+        self.path.write_bytes(payload)
+        with mock.patch.object(module, 'MAX_MANIFEST_BYTES', len(payload)):
+            result = module.inventory(self.root)
+        self.assertEqual(result['gop2_manifest_candidates'], ['manifest.json'])
+        self.assertEqual(result['manifests'][0]['sha256'], hashlib.sha256(payload).hexdigest())
+
+    def test_growth_after_the_size_check_refused_before_parsing(self):
+        payload = json.dumps({'claim': 'FIELDPLUS'}).encode()
+        self.path.write_bytes(payload)
+
+        def grow():
+            with self.path.open('ab') as writer:
+                writer.write(b' ' * 100)
+        with probe_reads(self.path.name, before_first=grow) as probes, \
+                mock.patch.object(module.json, 'loads') as parse:
+            with self.assertRaisesRegex(ValueError, 'grew beyond'):
+                module.inventory(self.root)
+        parse.assert_not_called()
+        self.assertEqual(probes[0].returned, len(payload) + 1)
+        self.assertEqual(probes[0].requests, [len(payload), 1])
+
+    def test_digest_and_parse_share_one_recorded_snapshot(self):
+        payload = b'{"claim":"FIELDPLUS","artifacts":[]}'
+        replacement = b'{"claim":"2FRAME","artifacts":[]}'
+        self.path.write_bytes(payload)
+        with probe_reads(self.path.name,
+                         after_eof=lambda: self.path.write_bytes(replacement)):
+            result = module.inventory(self.root)
+        row = result['manifests'][0]
+        self.assertEqual(row['sha256'], hashlib.sha256(payload).hexdigest())
+        self.assertEqual(row['byte_length'], len(payload))
+        self.assertEqual(row['gop2_candidate'], True)
+        self.assertEqual(self.path.read_bytes(), replacement)
+
+    def test_unparseable_manifest_keeps_a_per_file_status(self):
+        (self.root / 'manifest.json').write_bytes(b'{"claim":"FIELDPLUS"}')
+        (self.root / 'second.json').write_bytes(b'{"claim":"2FRAME"}')
+        with mock.patch.object(module.json, 'loads', side_effect=RecursionError()):
+            result = module.inventory(self.root)
+        self.assertEqual(sorted(result['unparsed_manifests']),
+                         ['manifest.json', 'second.json'])
+        self.assertEqual(result['gop2_manifest_candidates'], [])
+
+    def test_inventory_never_reopens_a_classified_name_by_path(self):
+        source = inspect.getsource(module.inventory)
+        self.assertIn('Directory.open', source)
+        self.assertIn('directory.read', source)
+        self.assertNotIn('read_bytes', source)
+        self.assertNotIn('read_text', source)
 
 
 class InventoryTests(unittest.TestCase):
