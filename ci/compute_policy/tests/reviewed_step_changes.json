@@ -1,6 +1,6 @@
 {
   "license": "MIT OR Apache-2.0",
-  "reason": "Exact whole-step inverses for merged changes and the reviewed #461/#468/#465 integration, in source chronology; no baseline hashes replaced.",
+  "reason": "Exact whole-step inverses for merged changes and the reviewed #461/#468/#465 integration, followed by the #466 current-main compile companion; no baseline hashes replaced.",
   "changes": [
     {
       "pr": 391,
@@ -601,6 +601,94 @@
         "run": "if [[ \"$EXPECTED_SYSTEM\" == Linux && \"$ASAN_OPTIONS\" == detect_leaks=1:halt_on_error=1 ]]; then\n  python ci/check_leak_runtime.py\nfi\npython ci/test_standalone_gate.py\npython ci/ci_performance.py measure --output build/ci-test-timing.json --label standalone-tests \\\n  --junit build/standalone-results.xml -- \\\n  python ci/run_standalone.py --system \"$EXPECTED_SYSTEM\" --machine \"$EXPECTED_MACHINE\"\n"
       },
       "index_after": 10
+    },
+    {
+      "pr": 466,
+      "source": "be069bf3b80ff5af7d92934476fa611308db505a",
+      "scope": "Bounded compile/inventory companion from published head 745c4469d47a7ec0b74f604c7518e810f0dac862, re-expressed after current main 7131fb16f328c559b1d6a7cac81180604bbc4db0; no native execution or Action-pin changes.",
+      "workflow": "ci-cuda-build.yml",
+      "job": "cuda-build",
+      "before": null,
+      "after": {
+        "name": "Configure SDK-free CUDA encoder compile gate",
+        "timeout-minutes": 5,
+        "run": "cmake -S . -B build-cuda-standalone -G Ninja \\\n  -DCMAKE_BUILD_TYPE=Release \\\n  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \\\n  -DCMAKE_CUDA_COMPILER=\"${CUDA_HOME}/bin/nvcc\" \\\n  -DCMAKE_CUDA_ARCHITECTURES=86 \\\n  -DHYPERCINE_BUILD_UPSTREAM=OFF \\\n  -DHYPERCINE_ENABLE_CUDA=ON \\\n  -DHYPERCINE_BUILD_TESTS=ON \\\n  -DHYPERCINE_BUILD_BENCHMARKS=OFF \\\n  -DHYPERCINE_BUILD_STANDALONE=ON \\\n  -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=OFF \\\n  -DHYPERCINE_ENABLE_METAL=OFF \\\n  -DHYPERCINE_ENABLE_VULKAN=OFF\n"
+      },
+      "index_after": 8
+    },
+    {
+      "pr": 466,
+      "source": "be069bf3b80ff5af7d92934476fa611308db505a",
+      "scope": "Bounded compile/inventory companion from published head 745c4469d47a7ec0b74f604c7518e810f0dac862, re-expressed after current main 7131fb16f328c559b1d6a7cac81180604bbc4db0; no native execution or Action-pin changes.",
+      "workflow": "ci-cuda-build.yml",
+      "job": "cuda-build",
+      "before": null,
+      "after": {
+        "name": "Compile the three standalone CUDA encoder targets",
+        "timeout-minutes": 10,
+        "run": "set -o pipefail\ncmake --build build-cuda-standalone --parallel 2 --target \\\n  test_encoder_cuda_session test_encoder_cuda_native_planes \\\n  test_encoder_cuda_profile_matrix 2>&1 | tee standalone-build.log\n"
+      },
+      "index_after": 9
+    },
+    {
+      "pr": 466,
+      "source": "be069bf3b80ff5af7d92934476fa611308db505a",
+      "scope": "Bounded compile/inventory companion from published head 745c4469d47a7ec0b74f604c7518e810f0dac862, re-expressed after current main 7131fb16f328c559b1d6a7cac81180604bbc4db0; no native execution or Action-pin changes.",
+      "workflow": "ci-cuda-build.yml",
+      "job": "cuda-build",
+      "before": null,
+      "after": {
+        "name": "Require standalone CUDA encoder inventory",
+        "timeout-minutes": 2,
+        "run": "set -o pipefail\nctest --test-dir build-cuda-standalone -C Release --show-only=json-v1 \\\n  > build-cuda-standalone/registered-tests.json\npython3 ci/check_cuda_standalone_inventory.py \\\n  --build-dir build-cuda-standalone \\\n  --inventory build-cuda-standalone/registered-tests.json \\\n  | tee standalone-inventory.json\n"
+      },
+      "index_after": 10
+    },
+    {
+      "pr": 466,
+      "source": "be069bf3b80ff5af7d92934476fa611308db505a",
+      "scope": "Bounded compile/inventory companion from published head 745c4469d47a7ec0b74f604c7518e810f0dac862, re-expressed after current main 7131fb16f328c559b1d6a7cac81180604bbc4db0; no native execution or Action-pin changes.",
+      "workflow": "ci-cuda-build.yml",
+      "job": "cuda-build",
+      "before": {
+        "name": "Preserve build log",
+        "if": "always()",
+        "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "with": {
+          "name": "cuda-build-log",
+          "path": "build.log",
+          "if-no-files-found": "warn",
+          "retention-days": 7
+        }
+      },
+      "after": {
+        "name": "Preserve build log",
+        "if": "always()",
+        "uses": "actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02",
+        "with": {
+          "name": "cuda-build-log",
+          "path": "build.log\nstandalone-build.log\nstandalone-inventory.json\n",
+          "if-no-files-found": "warn",
+          "retention-days": 7
+        }
+      },
+      "index_after": 12
+    },
+    {
+      "pr": 466,
+      "source": "be069bf3b80ff5af7d92934476fa611308db505a",
+      "scope": "Bounded compile/inventory companion from published head 745c4469d47a7ec0b74f604c7518e810f0dac862, re-expressed after current main 7131fb16f328c559b1d6a7cac81180604bbc4db0; no native execution or Action-pin changes.",
+      "workflow": "ci-cuda-build.yml",
+      "job": "inventory-gate-selftest",
+      "before": {
+        "name": "Run the negative controls for the inventory gate",
+        "run": "set -o pipefail\npython3 ci/test_cuda_build_inventory.py 2>&1 | tee inventory-gate-selftest.log\n"
+      },
+      "after": {
+        "name": "Run the negative controls for the inventory gate",
+        "run": "set -o pipefail\npython3 ci/test_cuda_build_inventory.py 2>&1 | tee inventory-gate-selftest.log\npython3 ci/test_cuda_standalone_inventory.py 2>&1 | tee -a inventory-gate-selftest.log\npython3 -O ci/test_cuda_standalone_inventory.py 2>&1 | tee -a inventory-gate-selftest.log\n"
+      },
+      "index_after": 2
     }
   ]
 }

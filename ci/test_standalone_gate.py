@@ -276,6 +276,16 @@ class StandaloneGateTests(unittest.TestCase):
         self.assertIn('RUN_SERIAL TRUE', properties)
         self.assertNotIn('SKIP_RETURN_CODE', properties)
 
+    def test_cuda_native_planes_gate_is_gpu_required_and_guarded(self):
+        cmake = (Path(__file__).resolve().parent.parent / 'CMakeLists.txt').read_text()
+        block = cmake.split('# Issue #259 step 2: the same capability-gated session', 1)[1].split('endif()', 1)[0]
+        registration = 'add_test(NAME encoder_cuda_native_planes COMMAND test_encoder_cuda_native_planes)'
+        self.assertIn(registration, block)
+        properties = block.split('set_tests_properties(encoder_cuda_native_planes', 1)[1].split(')', 1)[0]
+        self.assertIn('gpu-required', properties)
+        self.assertIn('RUN_SERIAL TRUE', properties)
+        self.assertNotIn('SKIP_RETURN_CODE', properties)
+
     def test_metal_enabled_requires_all_existing_metal_gates(self):
         cache = {'HYPERCINE_ENABLE_METAL': 'ON'}
         required = required_tests(cache)

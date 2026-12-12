@@ -130,6 +130,46 @@ jobs:
           python3 ci/check_cuda_build_inventory.py \
             --build-dir build-cuda --log build.log
 
+      - name: Configure SDK-free CUDA encoder compile gate
+        timeout-minutes: 5
+        # The upstream build above excludes the standalone frontend. Keep both
+        # configurations: this one only compiles the three #466 encoder targets.
+        run: |
+          cmake -S . -B build-cuda-standalone -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_CUDA_COMPILER="${CUDA_HOME}/bin/nvcc" \
+            -DCMAKE_CUDA_ARCHITECTURES=86 \
+            -DHYPERCINE_BUILD_UPSTREAM=OFF \
+            -DHYPERCINE_ENABLE_CUDA=ON \
+            -DHYPERCINE_BUILD_TESTS=ON \
+            -DHYPERCINE_BUILD_BENCHMARKS=OFF \
+            -DHYPERCINE_BUILD_STANDALONE=ON \
+            -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=OFF \
+            -DHYPERCINE_ENABLE_METAL=OFF \
+            -DHYPERCINE_ENABLE_VULKAN=OFF
+
+      - name: Compile the three standalone CUDA encoder targets
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          cmake --build build-cuda-standalone --parallel 2 --target \
+            test_encoder_cuda_session test_encoder_cuda_native_planes \
+            test_encoder_cuda_profile_matrix 2>&1 | tee standalone-build.log
+
+      - name: Require standalone CUDA encoder inventory
+        timeout-minutes: 2
+        # Show-only reads actual registrations without executing GPU tests.
+        # Keep raw paths local; the checker emits only a portable receipt.
+        run: |
+          set -o pipefail
+          ctest --test-dir build-cuda-standalone -C Release --show-only=json-v1 \
+            > build-cuda-standalone/registered-tests.json
+          python3 ci/check_cuda_standalone_inventory.py \
+            --build-dir build-cuda-standalone \
+            --inventory build-cuda-standalone/registered-tests.json \
+            | tee standalone-inventory.json
+
       - name: Report build inventory
         if: always()
         # These numbers are published, so each one is taken from the artefact
@@ -156,7 +196,10 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cuda-build-log
-          path: build.log
+          path: |
+            build.log
+            standalone-build.log
+            standalone-inventory.json
           if-no-files-found: warn
           retention-days: 7
 
@@ -181,6 +224,8 @@ jobs:
         run: |
           set -o pipefail
           python3 ci/test_cuda_build_inventory.py 2>&1 | tee inventory-gate-selftest.log
+          python3 ci/test_cuda_standalone_inventory.py 2>&1 | tee -a inventory-gate-selftest.log
+          python3 -O ci/test_cuda_standalone_inventory.py 2>&1 | tee -a inventory-gate-selftest.log
 
       - name: Preserve selftest log
         if: always()
