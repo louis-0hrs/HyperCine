@@ -189,6 +189,14 @@ def pattern(name):
                 value = 512
             elif name == "ramp":
                 value = low + ((x * 13 + y * 7 + channel * 29) % (high - low + 1))
+            elif name == "edges":
+                # A hard step at half width with one isolated impulse on
+                # each side of it: a maximum sample in the low half and a
+                # minimum sample in the high half, so both polarities of
+                # lone-sample response are measurable next to the edge.
+                half = width // 2
+                value = high if ((x >= half and (x, y) != (half + 3, 11))
+                                 or (x, y) == (half - 3, 5)) else low
             elif name == "checker":
                 value = high if (x + y) % 2 else low
             elif name == "noise":
@@ -292,7 +300,7 @@ def main():
     parser.add_argument("--ffmpeg", required=True)
     parser.add_argument("--ffmpeg-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--case", choices=("flat", "ramp", "checker", "noise"), default="ramp")
+    parser.add_argument("--case", choices=("flat", "ramp", "edges", "checker", "noise"), default="ramp")
     parser.add_argument("--quality", choices=tuple(QUALITY_LEVELS), default="film3")
     args = parser.parse_args()
     if args.output.exists():
