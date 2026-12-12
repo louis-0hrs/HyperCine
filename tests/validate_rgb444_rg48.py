@@ -14,6 +14,24 @@ import tempfile
 
 PINS = Path(__file__).parent / 'reference_rgb444' / 'rg48_f1_pins.json'
 
+# One retained F1 source frame is the largest admitted artifact. The pinned
+# byte_length admits an extent; it is not a read bound for an open descriptor.
+ARTIFACT_LIMIT = 16 * 1024 * 1024
+READ_CHUNK = 64 * 1024
+
+
+def read_extent(source, declared, name):
+    """Return exactly the admitted extent from one open binary stream."""
+    payload = bytearray()
+    while len(payload) < declared:
+        block = source.read(min(READ_CHUNK, declared - len(payload)))
+        if not block:
+            raise ValueError('artifact ended before declared byte length: ' + name)
+        payload += block
+    if source.read(1):
+        raise ValueError('artifact grew beyond declared byte length: ' + name)
+    return bytes(payload)
+
 
 def checked_artifact(root, record):
     relative = PurePosixPath(record['path'])
@@ -23,10 +41,17 @@ def checked_artifact(root, record):
     path = root.joinpath(*relative.parts)
     if not path.resolve().is_relative_to(root.resolve()):
         raise ValueError('artifact escapes corpus root')
-    if path.stat().st_size != record['byte_length']:
-        raise ValueError('artifact byte length mismatch: ' + record['path'])
-    data = path.read_bytes()
-    if len(data) != record['byte_length'] or hashlib.sha256(data).hexdigest() != record['sha256']:
+    declared = record['byte_length']
+    # Admission precedes the open: a record outside the admitted extent is
+    # rejected without touching the filesystem.
+    if type(declared) is not int or not 0 < declared <= ARTIFACT_LIMIT:
+        raise ValueError('artifact byte length outside the admitted extent: '
+                         + record['path'])
+    # The record pins caller-supplied evidence, so the digest has to cover the
+    # bytes this read returned. Never re-read the file without a bound.
+    with path.open('rb') as source:
+        data = read_extent(source, declared, record['path'])
+    if hashlib.sha256(data).hexdigest() != record['sha256']:
         raise ValueError('artifact SHA-256 mismatch: ' + record['path'])
     return path, data
 
@@ -60,9 +85,10 @@ def replay(root, probe, pins):
             subprocess.run([str(probe), '--export', str(w), str(h), str(pitch),
                             str(source_path), str(output)], check=True,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=60)
-            raw = output.read_bytes()
-        if len(raw) != w*h*6:
-            raise ValueError('imported plane extent differs')
+            # The probe's fresh output is test-produced data, not retained
+            # external evidence: its extent comes from the admitted geometry.
+            with output.open('rb') as stream:
+                raw = read_extent(stream, w*h*6, 'imported plane')
         words = array.array('H')
         words.frombytes(source)
         actual = array.array('H')

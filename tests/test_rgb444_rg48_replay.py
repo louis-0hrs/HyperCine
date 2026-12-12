@@ -6,6 +6,7 @@
 import contextlib
 import copy
 import hashlib
+import inspect
 import io
 from pathlib import Path
 import struct
@@ -13,7 +14,10 @@ import sys
 import tempfile
 import unittest
 from unittest import mock
-from validate_rgb444_rg48 import checked_artifact, replay
+
+import validate_rgb444_rg48
+from validate_rgb444_rg48 import (ARTIFACT_LIMIT, checked_artifact, read_extent,
+                                  replay)
 
 PROBE = None
 
@@ -77,6 +81,65 @@ class ReplayTests(unittest.TestCase):
                     'validate_rgb444_rg48.subprocess.run', side_effect=fake_run):
                 with self.assertRaises(ValueError):
                     self.run_replay()
+
+    def test_artifact_shorter_or_longer_than_its_record_is_refused(self):
+        # The pinned record is external evidence: the extent actually present
+        # must match it in both directions, not be reported after the read.
+        path = self.root/'source.bin'
+        original = path.read_bytes()
+        for raw in (original[:-1], original + b'\xee'):
+            with self.subTest(length=len(raw)):
+                path.write_bytes(raw)
+                with mock.patch('validate_rgb444_rg48.subprocess.run') as run:
+                    with self.assertRaises(ValueError):
+                        self.run_replay()
+                    run.assert_not_called()
+            path.write_bytes(original)
+
+    def test_regrown_artifact_is_refused_on_the_next_call(self):
+        # A verified read is not cached: a later replacement is re-admitted.
+        checked_artifact(self.root, self.case['artifacts']['source.bin'])
+        path = self.root/'source.bin'
+        path.write_bytes(path.read_bytes() + b'\xee')
+        with self.assertRaises(ValueError):
+            checked_artifact(self.root, self.case['artifacts']['source.bin'])
+
+    def test_record_outside_admitted_extent_is_refused_before_open(self):
+        # The missing name proves admission precedes the filesystem access.
+        for length in (0, -1, True, ARTIFACT_LIMIT + 1):
+            record = dict(self.case['artifacts']['source.bin'],
+                          path='missing.bin', byte_length=length)
+            with self.subTest(length=length), self.assertRaises(ValueError):
+                checked_artifact(self.root, record)
+
+    def test_digest_binds_the_returned_extent(self):
+        record = self.case['artifacts']['source.bin']
+        path, data = checked_artifact(self.root, record)
+        self.assertEqual(path, self.root/'source.bin')
+        self.assertEqual(data, (self.root/'source.bin').read_bytes())
+        self.assertEqual(len(data), record['byte_length'])
+        self.assertEqual(hashlib.sha256(data).hexdigest(), record['sha256'])
+        self.assertEqual(checked_artifact(self.root, record)[1], data)
+
+    def test_read_extent_accumulates_short_reads(self):
+        class OneByteReads(io.BytesIO):
+            def read(self, size=-1):
+                return super().read(1 if size is None or size < 0 else min(1, size))
+        self.assertEqual(read_extent(OneByteReads(b'abcdef'), 6, 'fixture'), b'abcdef')
+
+    def test_reader_never_loads_a_file_without_a_bound(self):
+        # The bounded extents are the only reads, so a later edit that
+        # re-introduces read_bytes() cannot keep this suite green.
+        source = inspect.getsource(validate_rgb444_rg48)
+        self.assertNotIn('read_bytes()', source)
+        self.assertIn("data = read_extent(source, declared, record['path'])", source)
+        self.assertIn("raw = read_extent(stream, w*h*6, 'imported plane')", source)
+
+    def test_read_extent_refuses_truncation_and_trailing_bytes(self):
+        self.assertEqual(read_extent(io.BytesIO(b'abcd'), 4, 'fixture'), b'abcd')
+        for raw in (b'', b'abc', b'abcde'):
+            with self.subTest(raw=raw), self.assertRaises(ValueError):
+                read_extent(io.BytesIO(raw), 4, 'fixture')
 
     def test_relative_artifact_domain(self):
         for path in ('../outside', '/outside', 'C:/outside', 'folder\\outside'):
