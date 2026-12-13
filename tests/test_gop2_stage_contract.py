@@ -3,7 +3,9 @@
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Fail-closed stage-contract tests; no private corpus or native pass is inferred."""
+import ast
 import copy
+import io
 import json
 from pathlib import Path
 import sys
@@ -13,6 +15,91 @@ ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'tools'))
 import gop2_stage_contract as contract
 import prepare_gop2_stage_sdk as observer
+
+TOOL = ROOT / 'tools/gop2_stage_contract.py'
+VALIDATORS = ('validate_observations', 'validate_comparison', 'validate_binding')
+
+
+def binding_fixture(indices):
+    index = copy.deepcopy(indices[0])
+    observations = copy.deepcopy(index['observations'])
+    report = {'schema': 'hypercine.gop2.stage_comparison/1', 'candidate_sha': contract.CANDIDATE,
+              'width': 1920, 'height': 1080, 'compared': 90, 'mismatched': 0,
+              'pre_inverse_band_comparisons': 84, 'signed_plane_comparisons': 6,
+              'unique_pre_inverse_band_oracles': 51,
+              'comparisons': [{k: v for k, v in item.items() if k not in ('actual', 'expected')}
+                              for item in index['comparisons']]}
+    return index, observations, report, {'geometry': [1920, 1080]}
+
+
+def refusal_sites():
+    """Literal refusals in the three validators, with their exact statement text.
+
+    A removal control can only be registered for a one-line literal `raise`,
+    so a statement split over several lines fails here instead of hiding.
+    """
+    source = TOOL.read_text(encoding='utf-8')
+    found = {}
+    for node in ast.parse(source).body:
+        if not isinstance(node, ast.FunctionDef) or node.name not in VALIDATORS:
+            continue
+        for child in ast.walk(node):
+            if not isinstance(child, ast.Raise) or not isinstance(child.exc, ast.Call):
+                continue
+            call = child.exc
+            if not isinstance(call.func, ast.Name) or call.func.id != 'ValueError':
+                continue
+            message = call.args[0] if len(call.args) == 1 else None
+            if not isinstance(message, ast.Constant) or type(message.value) is not str:
+                raise AssertionError('a validator refusal is not a literal message')
+            statement = ast.get_source_segment(source, child)
+            if child.lineno != child.end_lineno or statement.strip() != (
+                    'raise ValueError(%r)' % message.value):
+                raise AssertionError('refusal statement must stay one literal line: '
+                                     + message.value)
+            found[message.value] = statement
+    return found
+
+
+def mutated_source(message):
+    """Remove exactly one registered check from an in-memory copy of the tool."""
+    source = TOOL.read_text(encoding='utf-8')
+    statement = 'raise ValueError(%r)' % message
+    if source.count(statement) != 1:
+        raise AssertionError('refusal is not unique: ' + message)
+    lines = source.splitlines(keepends=True)
+    for number, line in enumerate(lines, 1):
+        if line.strip() == statement:
+            lines[number - 1] = line[:len(line) - len(line.lstrip())] + 'pass\n'
+            break
+    else:
+        raise AssertionError('refusal statement not found: ' + message)
+    return ''.join(lines)
+
+
+def run_stage_contract_tests(name=None):
+    loader = unittest.defaultTestLoader
+    suite = unittest.TestSuite()
+    for cls in (StageContractTests, StageContractRefusalTests):
+        if name is None:
+            suite.addTest(loader.loadTestsFromTestCase(cls))
+        elif hasattr(cls, name):
+            suite.addTest(cls(name))
+    result = unittest.TextTestRunner(stream=io.StringIO(), verbosity=0).run(suite)
+    return len(result.failures) + len(result.errors), result.testsRun
+
+
+def swap_mutant(message):
+    """Execute one removal in memory and return the callables to restore."""
+    source = mutated_source(message)
+    namespace = {'__name__': 'gop2_stage_contract_mutant', '__file__': str(TOOL)}
+    exec(compile(source, str(TOOL), 'exec'), namespace)
+    saved = {}
+    for name, value in namespace.items():
+        if callable(value) and name in contract.__dict__:
+            saved[name] = contract.__dict__[name]
+            setattr(contract, name, value)
+    return saved
 
 
 class StageContractTests(unittest.TestCase):
@@ -76,15 +163,7 @@ class StageContractTests(unittest.TestCase):
             observer.prepare(ROOT, ROOT / 'upstream/private-observer-forbidden')
 
     def binding_fixture(self):
-        index = copy.deepcopy(self.indices[0])
-        observations = copy.deepcopy(index['observations'])
-        report = {'schema': 'hypercine.gop2.stage_comparison/1', 'candidate_sha': contract.CANDIDATE,
-                  'width': 1920, 'height': 1080, 'compared': 90, 'mismatched': 0,
-                  'pre_inverse_band_comparisons': 84, 'signed_plane_comparisons': 6,
-                  'unique_pre_inverse_band_oracles': 51,
-                  'comparisons': [{k: v for k, v in item.items() if k not in ('actual', 'expected')}
-                                  for item in index['comparisons']]}
-        return index, observations, report, {'geometry': [1920, 1080]}
+        return binding_fixture(self.indices)
 
     def test_actual_stage_binding_control(self):
         contract.validate_binding(*self.binding_fixture())
@@ -189,6 +268,191 @@ class StageContractTests(unittest.TestCase):
                     item['stage']['capture_point'] = 'after_output_clipping'
             with self.subTest(family=family), self.assertRaises(ValueError):
                 contract.validate_binding(*values)
+
+
+class StageContractRefusalTests(unittest.TestCase):
+    """Exact refusal controls for checks a bare assertRaises(ValueError) cannot see.
+
+    A wrong refusal raised for a different reason also satisfies assertRaises,
+    so each control here pins the refusal message that must be produced.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        cls.indices = [json.loads((ROOT / 'docs/validation' /
+            f'gop2_issue189_phaseb_{g}_2026-10-19.json').read_text())
+            for g in ('1920x1080', '3840x2160')]
+
+    def refused(self, message, function, *values):
+        with self.assertRaises(ValueError) as caught:
+            function(*values)
+        self.assertEqual(str(caught.exception), message)
+
+    def observations(self):
+        return copy.deepcopy(self.indices[0]['observations'])
+
+    def report(self):
+        return copy.deepcopy(binding_fixture(self.indices)[2])
+
+    def test_refuse_unknown_observer_contract(self):
+        for field, value in (('schema', 'hypercine.gop2.original_stages/0'),
+                             ('observer_version', 3), ('observer_version', True)):
+            observations = self.observations()
+            observations[field] = value
+            with self.subTest(field=field, value=value):
+                self.refused('unknown original stage observer',
+                             contract.validate_observations, observations)
+
+    def test_refuse_unsupported_geometry(self):
+        for size in ((1920, 2160), (1920.0, 1080), (1920, 1080.0), (0, 0)):
+            observations = self.observations()
+            observations['width'], observations['height'] = size
+            with self.subTest(size=size):
+                self.refused('unsupported geometry', contract.validate_observations, observations)
+
+    def test_refuse_non_integer_stage_identity(self):
+        for family in ('pre_inverse_bands', 'signed_planes'):
+            for field in ('width', 'height', 'pitch', 'channel'):
+                observations = self.observations()
+                observations[family][0][field] = float(observations[family][0][field])
+                with self.subTest(family=family, field=field):
+                    self.refused('stage numeric identity type invalid',
+                                 contract.validate_observations, observations)
+
+    def test_refuse_relabelled_signed_plane_identity(self):
+        for identifier in ('signed_frame0_ch1.i16le', 'signed_frame1_ch0.i16le',
+                           'signed_frame0_ch0.i16le '):
+            observations = self.observations()
+            observations['signed_planes'][0]['id'] = identifier
+            with self.subTest(identifier=identifier):
+                self.refused('signed-plane identity invalid',
+                             contract.validate_observations, observations)
+
+    def test_refuse_signed_plane_geometry(self):
+        for field, value in (('width', 960), ('height', 540)):
+            observations = self.observations()
+            plane = observations['signed_planes'][0]
+            plane[field] = value
+            # Keep the pitch self-consistent; the geometry rule must be the one that fires.
+            plane['pitch'] = plane['width'] * 2
+            with self.subTest(field=field):
+                self.refused('signed-plane geometry invalid',
+                             contract.validate_observations, observations)
+
+    def test_refuse_relabelled_pre_inverse_band_identity(self):
+        for identifier in ('pre_ch0_band1.i16le', 'pre_ch0_band0.i16be', 'pre_ch1_band0.i16le'):
+            observations = self.observations()
+            observations['pre_inverse_bands'][0]['id'] = identifier
+            with self.subTest(identifier=identifier):
+                self.refused('pre-inverse band identity invalid',
+                             contract.validate_observations, observations)
+
+    def test_refuse_unknown_stage_candidate(self):
+        for field, value in (('schema', 'hypercine.gop2.stage_comparison/0'),
+                             ('candidate_sha', '0' * 40)):
+            report = self.report()
+            report[field] = value
+            with self.subTest(field=field):
+                self.refused('unknown stage candidate', contract.validate_comparison, report)
+
+    def test_refuse_non_integer_comparison_identity(self):
+        report = self.report()
+        report['compared'] = 90.0
+        with self.subTest(field='compared'):
+            self.refused('comparison identity types invalid', contract.validate_comparison, report)
+        for field, value in (('frame_index', 0.0), ('frame_index', True)):
+            report = self.report()
+            report['comparisons'][0][field] = value
+            with self.subTest(field=field, value=value):
+                self.refused('comparison identity types invalid',
+                             contract.validate_comparison, report)
+
+    def test_refuse_inconsistent_new_stage_totals(self):
+        for field, value in (('pre_inverse_band_comparisons', 83), ('signed_plane_comparisons', 5),
+                             ('unique_pre_inverse_band_oracles', 50)):
+            report = self.report()
+            report[field] = value
+            with self.subTest(field=field):
+                self.refused('new-stage totals invalid', contract.validate_comparison, report)
+
+    def test_refuse_stage_report_index_total_disagreement(self):
+        for value in (1, True, 0.0):
+            index, observations, report, manifest = binding_fixture(self.indices)
+            index['mismatched'] = value
+            with self.subTest(value=value):
+                self.refused('stage report/index totals differ',
+                             contract.validate_binding, index, observations, report, manifest)
+
+    def test_refuse_comparison_referencing_unknown_stage(self):
+        index, observations, report, manifest = binding_fixture(self.indices)
+        index['comparisons'][0]['reference_id'] = 'pre_ch0_band99.i16le'
+        self.refused('comparison references unknown stage',
+                     contract.validate_binding, index, observations, report, manifest)
+
+
+class StageContractRemovalTests(unittest.TestCase):
+    """Every refusal in the three validators has a registered, observed removal."""
+
+    REMOVALS = {
+        'unknown original stage observer': 'test_refuse_unknown_observer_contract',
+        'unsupported geometry': 'test_refuse_unsupported_geometry',
+        'original SDK neutrality/stability/control incomplete':
+            'test_alternate_sdk_path_must_have_default_output_control',
+        'pre-inverse original matrix incomplete or duplicated':
+            'test_missing_or_duplicate_original_bands_fail',
+        'signed original matrix incomplete or duplicated':
+            'test_missing_signed_plane_or_wrong_storage_fails',
+        'stage numeric identity type invalid': 'test_refuse_non_integer_stage_identity',
+        'stage dimensions/pitch invalid': 'test_missing_signed_plane_or_wrong_storage_fails',
+        'signed-plane capture boundary invalid': 'test_reject_relabelled_capture_points',
+        'signed-plane identity invalid': 'test_refuse_relabelled_signed_plane_identity',
+        'signed-plane geometry invalid': 'test_refuse_signed_plane_geometry',
+        'pre-inverse capture boundary invalid': 'test_reject_relabelled_capture_points',
+        'pre-inverse band identity invalid': 'test_refuse_relabelled_pre_inverse_band_identity',
+        'unknown stage candidate': 'test_refuse_unknown_stage_candidate',
+        'comparison identity types invalid': 'test_refuse_non_integer_comparison_identity',
+        'new-stage comparison matrix incomplete or duplicated':
+            'test_comparison_matrix_cannot_drop_or_duplicate_cases',
+        'new-stage totals invalid': 'test_refuse_inconsistent_new_stage_totals',
+        'stage evidence producer/geometry/observation binding differs':
+            'test_reject_relabelled_candidate_or_geometry',
+        'stage report/index totals differ': 'test_refuse_stage_report_index_total_disagreement',
+        'original stage byte length differs from declared rows':
+            'test_reject_stage_length_detached_from_declared_rows',
+        'original stage representation differs': 'test_reject_relabelled_original_representation',
+        'original stage provenance differs':
+            'test_reject_detached_observation_and_source_provenance',
+        'comparison references unknown stage': 'test_refuse_comparison_referencing_unknown_stage',
+        'comparison byte length differs from reference rows':
+            'test_reject_comparison_lengths_detached_from_reference_rows',
+        'comparison report/index fields disagree':
+            'test_reject_resealed_false_equal_or_report_disagreement',
+        'stage comparison equality/storage claims inconsistent':
+            'test_reject_resealed_false_equal_or_report_disagreement',
+    }
+
+    def test_every_validator_refusal_is_registered(self):
+        discovered = refusal_sites()
+        self.assertEqual(len(discovered), len(set(discovered)))
+        self.assertEqual(sorted(discovered), sorted(self.REMOVALS))
+        available = {name for cls in (StageContractTests, StageContractRefusalTests)
+                     for name in dir(cls) if name.startswith('test_')}
+        self.assertEqual(sorted(set(self.REMOVALS.values()) - available), [])
+
+    def test_every_registered_removal_is_caught(self):
+        baseline, count = run_stage_contract_tests()
+        self.assertEqual(baseline, 0, 'unmutated stage-contract module is not green')
+        for message, control in sorted(self.REMOVALS.items()):
+            saved = swap_mutant(message)
+            try:
+                red, count = run_stage_contract_tests(control)
+            finally:
+                for name, value in saved.items():
+                    setattr(contract, name, value)
+            with self.subTest(refusal=message, control=control):
+                self.assertEqual(count, 1, control + ' did not run exactly once')
+                self.assertGreaterEqual(red, 1, 'removal was not noticed by ' + control)
+        self.assertEqual(run_stage_contract_tests()[0], 0, 'mutants were not restored')
 
 
 if __name__ == '__main__':
