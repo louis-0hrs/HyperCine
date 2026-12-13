@@ -61,6 +61,23 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/SAFETY_CONTINUATION_20261112.md',
     'docs/SDK_GOLDENS_REFRESH_46.md',
 })
+# C/C++ sources that state the reference commit as current identity. They
+# compile it into binaries or write it into generated evidence, so a rotated
+# verifier pin leaves them emitting the old identity; the tracked-markdown scan
+# cannot see a compiled literal. Each carrier is named here and checked for the
+# commit it states, and an unregistered ninth source fails the discovery rule.
+COMPILED_PIN_CARRIERS = {
+    'benchmarks/benchmark_codec.cpp': (FROZEN_UPSTREAM_BASELINE,),
+    'src/core/standalone_codebook.h': (FROZEN_UPSTREAM_BASELINE,),
+    'tests/windows_reference_process.cpp': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/format_corpus_export.cpp': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/format_corpus_probe.cpp': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/gop2_reference_export.cpp': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/gop2_stage_extract.cpp': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/reference_corpus_export.cpp': (FROZEN_UPSTREAM_BASELINE,),
+}
+COMPILED_PIN_EXTENSIONS = ('.c', '.cc', '.cpp', '.cxx', '.cu', '.cuh',
+                           '.h', '.hpp')
 HEX40 = re.compile(r'\b[0-9a-f]{40}\b')
 
 
@@ -93,6 +110,24 @@ def unregistered_carriers(root):
         if (not name.endswith('.md') or name.startswith('upstream/')
                 or name in DOCUMENTED_PINS or name in RECEIPT_DOCUMENTS
                 or name.startswith(RECEIPT_PREFIXES)):
+            continue
+        tokens = set(HEX40.findall((root / name).read_text(encoding='utf-8')))
+        if tokens & {FROZEN_UPSTREAM_TREE, FROZEN_UPSTREAM_BASELINE}:
+            carriers.append(name)
+    return carriers
+
+
+def unregistered_compiled_carriers(root):
+    """C/C++ sources that quote a reference pin without being classified above."""
+    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
+                             capture_output=True, check=True).stdout
+    carriers = []
+    for raw in listing.split(b'\0'):
+        if not raw:
+            continue
+        name = raw.decode('utf-8')
+        if (not name.endswith(COMPILED_PIN_EXTENSIONS)
+                or name.startswith('upstream/') or name in COMPILED_PIN_CARRIERS):
             continue
         tokens = set(HEX40.findall((root / name).read_text(encoding='utf-8')))
         if tokens & {FROZEN_UPSTREAM_TREE, FROZEN_UPSTREAM_BASELINE}:
@@ -412,6 +447,50 @@ class DocumentedPinTests(unittest.TestCase):
         root = Path(__file__).resolve().parents[1]
         self.assertEqual(unregistered_carriers(root), [],
                          'register the new document or classify it as a receipt')
+
+
+class CompiledPinTests(unittest.TestCase):
+    """A compiled state of the reference pin must not survive its rotation.
+
+    The documented-pin control reads tracked markdown. These carriers compile
+    or write the same commit into binaries and generated evidence, where a
+    rotated verifier pin leaves the old identity behind unseen.
+    """
+
+    def setUp(self):
+        self.root = Path(__file__).resolve().parents[1]
+
+    def carrier_text(self, name):
+        return (self.root / name).read_text(encoding='utf-8')
+
+    def test_every_compiled_carrier_states_the_verifier_baseline(self):
+        missing = ['%s: %s' % (name, pin)
+                   for name, pins in COMPILED_PIN_CARRIERS.items()
+                   for pin in missing_pins(self.carrier_text(name), pins)]
+        self.assertEqual(missing, [], 'compiled reference pin is stale')
+
+    def test_a_compiled_rotation_is_reported(self):
+        # The registry is only discriminating if a rotation in any named
+        # source's own literal is reported, so rotate it in the carrier.
+        for name, pins in COMPILED_PIN_CARRIERS.items():
+            text = self.carrier_text(name)
+            self.assertEqual(missing_pins(text, pins), [], name)
+            for pin in pins:
+                rotated = text.replace(pin, '0' * 40)
+                self.assertEqual(missing_pins(rotated, pins), [pin], name)
+
+    def test_a_rotated_verifier_baseline_reports_every_carrier(self):
+        # The threat this class exists for: the verifier moves to a new commit
+        # and the compiled evidence keeps emitting the old one.
+        rotated = '0' * 40
+        reported = sorted(name for name, pins in COMPILED_PIN_CARRIERS.items()
+                          if missing_pins(self.carrier_text(name), (rotated,)))
+        self.assertEqual(reported, sorted(COMPILED_PIN_CARRIERS),
+                         'a compiled carrier ignored the rotated baseline')
+
+    def test_a_new_compiled_carrier_must_be_registered(self):
+        self.assertEqual(unregistered_compiled_carriers(self.root), [],
+                         'register the new source or stop compiling the pin')
 
 
 if __name__ == '__main__':
