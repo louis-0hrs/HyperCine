@@ -180,6 +180,21 @@ runs must succeed separately; a mutation harness success means mutations caught.
 A removed check proves that one refusal is noticed, not that the accepted
 structure is normatively correct.
 
+Measured on Windows x86_64, CPython 3.12.10, MSVC 19.44, CPU-only. On the
+pre-registration tree, deleting the `CLI_ARGUMENTS` raise leaves the whole
+29-test inspector suite green; on this tree the same mutant fails
+`test_argument_error_refusal_code` and
+`test_cli_arguments_refused_with_existing_files`, and with an existing sample
+and context it returns a report with exit 3 and verdict `UNQUALIFIED` instead of
+refusing with exit 2, echoing no argument text. Deleting the `UNKNOWN_FRAMING`
+raise was already noticed by `test_framing`, but that site had no registered
+removal either. The registry scan is red for a new unregistered `require` and
+for a call spanning lines, and green on the unchanged source. Focused suites:
+31/31 contract tests and 58/58 mutations. Strict serial SDK-free Release
+standalone gate with external decode required: 181 registered, 181 passed, 0
+failed, 0 skipped, 2155.57 s, one parallel job; `scalar_original_stage_replay`
+is `NOT_RUN` because no original scalar oracle root was configured.
+
 The SDK-free CTest registration includes all six entries: inspector contract,
 inspector mutation, and synthetic ledger, each in normal and optimized Python.
 The strict standalone inventory requires all six. To select only these checks
