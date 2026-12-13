@@ -60,15 +60,18 @@ CUDA_TESTS = (
 UPSTREAM_TESTS = ('decoder_sdk_dump',)
 UPSTREAM_TEST_NAMES = ('decoder_differential_yu64_unpack',)
 
-# Floors, not equalities: adding targets must never fail the gate. They are
-# measured, not estimated, on the Linux CUDA-ON configuration
-# (ubuntu-24.04, GCC, nvcc 12.4, CMake 3.31, Release) with the exact flags the
-# workflow passes:
+# Floors, not equalities: adding targets must never fail the gate. The compile
+# floors retain the historical Linux CUDA-ON measurement (ubuntu-24.04, GCC,
+# nvcc 12.4, CMake 3.31, Release) with the workflow's flags:
 #
 #   compiled objects        129   (45 C + 78 CXX + 6 CUDA, from the build log)
 #   compiled TUs            126   (unique source files in compile_commands.json)
-#   registered CTest tests   32   (ctest -N, Linux CUDA-ON; includes issue #11's
-#                                  decoder_sdk_dump registration)
+#
+# The registered-test floor is re-measured separately at 108 in hosted run
+# 49175285760 (GCC 13.3, CUDA 12.8.93, test merge 5318691), including issue #11's
+# decoder_sdk_dump registration. That run measured 108 registrations while
+# executing the earlier floor of 32; it supplies the count for the new floor,
+# not execution evidence for the changed 108-floor checker.
 #
 # The previous revision documented "167 TUs / 22 tests". Neither number
 # described the configuration: 167 counted every Ninja edge including links and
@@ -79,7 +82,7 @@ UPSTREAM_TEST_NAMES = ('decoder_differential_yu64_unpack',)
 # total so a future format change fails loudly instead of undercounting again.
 MIN_COMPILED_OBJECTS = 129
 MIN_COMPILED_TUS = 126
-MIN_REGISTERED_TESTS = 32
+MIN_REGISTERED_TESTS = 108
 
 # ctest -N prints `  Test #10: name` and `  Test  #1: name`: the number is
 # right-aligned, so single-digit ids carry an extra space.
