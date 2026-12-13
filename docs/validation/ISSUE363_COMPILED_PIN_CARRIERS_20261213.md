@@ -171,6 +171,46 @@ disposable worktree:
 | unregistered ninth carrier staged | **FAILED (failures=1)** | **FAILED (failures=1)** |
 | one carrier literal rotated in its own text | missing-pin control fails | **FAILED (failures=3)** |
 
-Correction head and its gate/hosted receipts are recorded in the follow-up
-commit, which changes no source beyond this document. This remains test-only:
-no C/C++, workflow, CMake, corpus or frozen `upstream/` change.
+The correction head and its gate/hosted receipts are recorded below.
+
+## Actually run on the correction head `7057150`
+
+This commit adds only this receipt, so the tested tree is `bce03e2` of the
+previous commit.
+
+| Run | Result |
+| --- | --- |
+| `CompiledPinTests`, normal Python 3.12.10 | 4 tests, OK (1.591 s) |
+| `CompiledPinTests`, `-B -O` | 4 tests, OK (0.813 s) |
+| full `ci/test_upstream_immutable.py`, normal | **36 tests, 2 host-gated skips, OK** (91.00 s) |
+| full module, `-B -O` | 36 tests, 2 skips, OK (89.01 s) |
+| strict standalone gate `ci/run_standalone.py`, Release, serial, `HYPERCINE_BUILD_UPSTREAM=OFF` | **181 registered / 181 passed / 0 failed**, exit 0, 1978.91 s; `upstream_immutable` 7.15 s, `upstream_immutable_guardrails` 90.97 s of its 120 s deadline |
+| `git status --porcelain upstream/` | empty |
+
+The replacement changes no registered CTest entry: the new method runs inside
+the existing `upstream_immutable_guardrails` entry, so the count stays 181.
+
+Hosted `pull_request` jobs on this head (`7057150`). The test merge `9fc869a`
+has parents `0e8e580` (the base) and `7057150`, and its tree `bce03e2` is
+**identical** to the head tree, so these counts describe the head tree itself:
+
+| Job | Measured in the job log |
+| --- | --- |
+| Standalone, Windows MSVC x64 Release | **181/181**, 0 failed, 7m42s |
+| Standalone, Linux x64 Release | **181/181**, 0 failed, 4m32s |
+| Standalone, Linux x64 ASan+UBSan | **181/181**, 0 failed, 11m57s; LeakSanitizer not qualified |
+| CPU-only, Windows MSVC | **105 passed**, 0 failed, 5m51s |
+| CUDA-ON full build (Linux, no GPU) | pass, 5m04s — compile only, no GPU execution |
+| CUDA-ON inventory gate (negative controls) | pass, 7 s |
+| Publication privacy (all new commits) | pass, 40 s and 30 s |
+| Installed privacy hooks (Windows) | pass, 2m47s on `pull_request`; the push-triggered sibling skipped by its workflow's own path filter |
+
+The two skips are the same pre-existing host-gated cases as on the earlier
+head. The local gate is a serial CPU run on this host; it is not a GPU, macOS
+or codec result.
+
+This remains test-only: no C/C++, workflow, CMake, corpus or frozen `upstream/`
+change.
+
+Next action: independent exact-head review of `7057150` together with #517 and
+#513. No merge, Ready transition or release from this lane.
