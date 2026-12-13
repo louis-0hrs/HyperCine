@@ -151,24 +151,29 @@ python3 -B tests/test_vc5_inspect.py -v
 python3 -B tests/test_vc5_inspect_mutations.py -v
 ```
 
-29 contract tests cover structure positives, malformed framing/header/chunks,
+31 contract tests cover structure positives, malformed framing/header/chunks,
 PatternWidth context, both prescale interpretations, dialect claims, parts,
 reference false-PASS controls, strict context fields and identities, budgets,
-privacy and finite CLI.
+privacy and finite CLI. Argument errors are refused even when the input and
+context files exist, because the other CLI cases pass missing files and a parser
+that silently accepted an invalid argument would still exit 2 through the later
+file error.
 Review regressions include unsupported-body UNQUALIFIED, resource BLOCKED,
 known-dialect retention, real CLI unknown/malformed/private/oversized arguments,
 sanitized in-process parser behavior, working help, and a duplicated context key
 that must be refused rather than resolved last-wins. A chunk is structurally
 parsed only after the required header tags are present, so an incomplete header
 is reported ahead of an unparseable chunk.
-The 56 backward mutations include blanket-FAIL promotion and restoring default
-argparse argument echo. Among them, **every** `require(...)` check of the
-inspector is removed exactly once: 38 sites, including both `MISSING_HEADER`
-and both `INPUT_BUDGET` sites.
+The 58 backward mutations include blanket-FAIL promotion and restoring default
+argparse argument echo. Among them, **every** check of the inspector is removed
+at least once: 40 sites, 38 `require(...)` calls and 2 direct `raise
+Refusal(...)` refusals, including both `MISSING_HEADER` and both `INPUT_BUDGET`
+sites. The `required` removal reaches both `MISSING_HEADER` sites at once, and
+the remaining removals target one site each.
 `test_every_inspector_check_is_registered` compares the codes the tool refuses
-with the codes the registry removes, so a new check that no mutation reaches,
-or a call that spans lines and hides from the scan, fails instead of passing
-silently.
+with the codes the registry removes across both site kinds, so a new check that
+no mutation reaches, or a call that spans lines and hides from the scan, fails
+instead of passing silently.
 The mutation suite compiles individual mutants **in memory**, never changing
 owner source; each mapped regression test must fail for its mutant. Baseline
 runs must succeed separately; a mutation harness success means mutations caught.

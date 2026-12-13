@@ -287,6 +287,27 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(json.loads(output.getvalue())['error'], 'INSPECTION_REFUSED')
         self.assertLess(len(output.getvalue()+errors.getvalue()), 256)
 
+    def test_argument_error_refusal_code(self):
+        parser = v.SafeArgumentParser(prog='vc5_inspect', allow_abbrev=False)
+        with self.assertRaisesRegex(v.Refusal, '^CLI_ARGUMENTS$'):
+            parser.error('--PRIVATE_ARGUMENT_SENTINEL')
+
+    def test_cli_arguments_refused_with_existing_files(self):
+        # The other CLI cases pass missing files, so a parser that silently
+        # accepts an invalid argument still exits 2 through a later file error;
+        # real inputs leave the argument refusal as the only refusal.
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; b = Path(directory)/'context'
+            a.write_bytes(stream()); b.write_text(json.dumps(context()))
+            real = ['--input', str(a), '--context', str(b)]
+            for extra in (['--PRIVATE_ARGUMENT_SENTINEL'], ['extra']):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = v.main(real + extra)
+                self.assertEqual(code, 2, extra)
+                self.assertEqual(json.loads(output.getvalue())['error'], 'INSPECTION_REFUSED')
+                self.assertNotIn('PRIVATE_ARGUMENT_SENTINEL', output.getvalue())
+
     def test_cli_help(self):
         r = subprocess.run([sys.executable, str(TOOL), '--help'], capture_output=True, timeout=5)
         self.assertEqual(r.returncode, 0)

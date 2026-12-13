@@ -75,17 +75,25 @@ MUTATIONS = [
  ('header_before_chunks', "                require(REQUIRED <= fields.keys(), 'MISSING_HEADER')", '                pass', 'test_header_checked_before_chunk_structure'),
  ('read_budget', "require(len(content) <= limit, 'INPUT_BUDGET')", 'pass', 'test_nonregular_and_bounded_file'),
  ('duplicate_json_key', "require(k not in result, 'DUPLICATE_JSON_KEY')", 'pass', 'test_duplicate_context_key'),
+
+ # The two direct raise sites are checks too: the registry scans both, and a
+ # silently accepted invalid argument must not exit 2 through a later file error.
+ ('unknown_framing', "raise Refusal('UNKNOWN_FRAMING')", 'pass', 'test_framing'),
+ ('argument_error', "raise Refusal('CLI_ARGUMENTS')", 'pass', 'test_cli_arguments_refused_with_existing_files'),
 ]
 
 
 class MutationTests(unittest.TestCase):
+    CHECK = r"(?:require\(.*, |raise Refusal\()'([A-Z0-9_]+)'\)"
+
     def test_every_inspector_check_is_registered(self):
         source = t.TOOL.read_text()
-        codes = re.findall(r"require\(.*, '([A-Z0-9_]+)'\)\r?$", source, re.MULTILINE)
+        codes = re.findall(self.CHECK + r"\r?$", source, re.MULTILINE)
         # A call spanning lines would be invisible to the scan above, so count it.
-        self.assertEqual(source.count('require(') - 1, len(codes), 'a require call spans lines')
+        self.assertEqual(source.count('require(') - 1 + source.count("raise Refusal('"),
+                         len(codes), 'a require or raise call spans lines')
         registered = [code for _, before, _, _ in MUTATIONS
-                      for code in re.findall(r"require\(.*, '([A-Z0-9_]+)'\)", before)]
+                      for code in re.findall(self.CHECK, before)]
         self.assertEqual(sorted(codes), sorted(registered))
 
     def test_backward_mutations(self):
