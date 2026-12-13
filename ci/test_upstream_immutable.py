@@ -78,12 +78,42 @@ COMPILED_PIN_CARRIERS = {
 }
 COMPILED_PIN_EXTENSIONS = ('.c', '.cc', '.cpp', '.cxx', '.cu', '.cuh',
                            '.h', '.hpp')
+# Tracked Python sources that state a reference pin. They assert or emit the
+# identity from code, so neither the tracked-markdown scan nor the compiled
+# registry can see them. Whether a source checks the pin or writes it into
+# generated evidence, a stale value is wrong, so each must state the current
+# pins it is registered with; a newly quoted pin must be classified too.
+PYTHON_PIN_CARRIERS = {
+    'ci/build_rca159_evidence.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tests/decoder_differential/compare.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tests/test_windows_reference_process.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tests/validate_windows_reference_process.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/gop2_reference_inventory.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/inspect_issue321_origin.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/prepare_gop2_stage_sdk.py': (FROZEN_UPSTREAM_BASELINE,
+                                       FROZEN_UPSTREAM_TREE),
+    'tools/sdk_gap_corpus.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/verify_windows_sdk_corpus.py': (FROZEN_UPSTREAM_BASELINE,),
+}
+# The verifier module and this control define and compare the pins; they are
+# the source of truth the registered carriers are held to, not registrations.
+# DocumentedPinTests holds the verifier docstring to FROZEN_UPSTREAM_BASELINE
+# and its tree constant is what verify_upstream enforces.
+PYTHON_PIN_SOURCES = ('ci/check_upstream_immutable.py',
+                      'ci/test_upstream_immutable.py')
 HEX40 = re.compile(r'\b[0-9a-f]{40}\b')
 
 
 def missing_pins(text, pins):
     tokens = set(HEX40.findall(text))
     return [pin for pin in pins if pin not in tokens]
+
+
+def quoted_reference_pins(text):
+    """Reference pins a source states, in registry order."""
+    tokens = set(HEX40.findall(text))
+    return tuple(pin for pin in (FROZEN_UPSTREAM_BASELINE, FROZEN_UPSTREAM_TREE)
+                 if pin in tokens)
 
 
 def documented_baseline_mismatches(docstring, expected):
@@ -128,6 +158,24 @@ def unregistered_compiled_carriers(root):
         name = raw.decode('utf-8')
         if (not name.endswith(COMPILED_PIN_EXTENSIONS)
                 or name.startswith('upstream/') or name in COMPILED_PIN_CARRIERS):
+            continue
+        tokens = set(HEX40.findall((root / name).read_text(encoding='utf-8')))
+        if tokens & {FROZEN_UPSTREAM_TREE, FROZEN_UPSTREAM_BASELINE}:
+            carriers.append(name)
+    return carriers
+
+
+def unregistered_python_carriers(root):
+    """Python sources that quote a reference pin without being classified above."""
+    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
+                             capture_output=True, check=True).stdout
+    carriers = []
+    for raw in listing.split(b'\0'):
+        if not raw:
+            continue
+        name = raw.decode('utf-8')
+        if (not name.endswith('.py') or name.startswith('upstream/')
+                or name in PYTHON_PIN_CARRIERS or name in PYTHON_PIN_SOURCES):
             continue
         tokens = set(HEX40.findall((root / name).read_text(encoding='utf-8')))
         if tokens & {FROZEN_UPSTREAM_TREE, FROZEN_UPSTREAM_BASELINE}:
@@ -491,6 +539,40 @@ class CompiledPinTests(unittest.TestCase):
     def test_a_new_compiled_carrier_must_be_registered(self):
         self.assertEqual(unregistered_compiled_carriers(self.root), [],
                          'register the new source or stop compiling the pin')
+
+
+class PythonPinTests(unittest.TestCase):
+    """A Python state of the reference pin must not survive its rotation.
+
+    The documented-pin control reads tracked markdown and the compiled control
+    reads C/C++ sources; neither sees a Python module that asserts or emits the
+    same commit into generated evidence. Whether a source checks the pin or
+    writes it, a stale value is wrong, so every registered source must state
+    exactly the reference pins it is classified with.
+    """
+
+    def setUp(self):
+        self.root = Path(__file__).resolve().parents[1]
+
+    def carrier_text(self, name):
+        return (self.root / name).read_text(encoding='utf-8')
+
+    def test_every_python_carrier_states_the_reference_pins(self):
+        tested = [(name, quoted_reference_pins(self.carrier_text(name)))
+                  for name in sorted(PYTHON_PIN_CARRIERS)]
+        self.assertEqual(tested, sorted(PYTHON_PIN_CARRIERS.items()),
+                         'python reference pin is stale or unclassified')
+
+    def test_a_python_rotation_is_reported(self):
+        for name, pins in PYTHON_PIN_CARRIERS.items():
+            text = self.carrier_text(name)
+            for pin in pins:
+                rotated = text.replace(pin, '0' * 40)
+                self.assertEqual(missing_pins(rotated, (pin,)), [pin], name)
+
+    def test_a_new_python_carrier_must_be_registered(self):
+        self.assertEqual(unregistered_python_carriers(self.root), [],
+                         'register the new source or stop quoting the pin')
 
 
 if __name__ == '__main__':
