@@ -8,9 +8,12 @@ import hashlib
 import importlib.util
 import inspect
 import json
+import os
 from pathlib import Path
+import subprocess
 import sys
 import tempfile
+import textwrap
 import unittest
 from unittest import mock
 
@@ -135,6 +138,132 @@ class ManifestSnapshotTests(unittest.TestCase):
         self.assertIn('directory.read', source)
         self.assertNotIn('read_bytes', source)
         self.assertNotIn('read_text', source)
+
+
+class DirectoryLifetimeProbe:
+    """Wrap the reviewed pinned directories and count the live ones."""
+    original = module.Directory
+    live = 0
+    peak = 0
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.closed = False
+        type(self).live += 1
+        type(self).peak = max(type(self).peak, type(self).live)
+
+    @classmethod
+    def open(cls, value):
+        return cls(cls.original.open(value))
+
+    @classmethod
+    def reset(cls):
+        cls.live = 0
+        cls.peak = 0
+
+    def child(self, name, create=False):
+        return type(self)(self.directory.child(name, create=create))
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            type(self).live -= 1
+            self.directory.close()
+
+    def __getattr__(self, attribute):
+        return getattr(self.directory, attribute)
+
+
+class InventoryLifetimeTests(unittest.TestCase):
+    """Synthetic corpora exercise the walk's pinned-directory lifetime only."""
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='gop2-inventory-walk-')
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+
+    def inventory(self):
+        DirectoryLifetimeProbe.reset()
+        with mock.patch.object(module, 'Directory', DirectoryLifetimeProbe):
+            return module.inventory(self.root)
+
+    def test_flat_corpus_holds_only_the_current_path(self):
+        for index in range(256):
+            child = self.root / f'd{index:03d}'
+            child.mkdir()
+            (child / 'manifest.json').write_bytes(b'{}')
+        result = self.inventory()
+        self.assertEqual(result['file_count'], 256)
+        self.assertEqual(len(result['manifests']), 256)
+        # One live directory per level of the current path, never per sibling.
+        self.assertEqual(DirectoryLifetimeProbe.peak, 2)
+        self.assertEqual(DirectoryLifetimeProbe.live, 0)
+
+    def test_nested_chain_pins_each_ancestor(self):
+        current = self.root
+        for depth in range(5):
+            current = current / f'level{depth}'
+            current.mkdir()
+            (current / 'manifest.json').write_bytes(b'{}')
+        result = self.inventory()
+        self.assertEqual(len(result['manifests']), 5)
+        self.assertEqual(DirectoryLifetimeProbe.peak, 6)
+        self.assertEqual(DirectoryLifetimeProbe.live, 0)
+
+    def test_record_order_matches_the_previous_traversal(self):
+        (self.root / 'm.json').write_bytes(b'{}')
+        (self.root / 'a.json').write_bytes(b'{}')
+        for name in ('b', 'c'):
+            (self.root / name).mkdir()
+            (self.root / name / 'x.json').write_bytes(b'{}')
+        result = self.inventory()
+        self.assertEqual([row['id'] for row in result['manifests']],
+                         ['a.json', 'm.json', 'c/x.json', 'b/x.json'])
+
+    def test_rejected_leaf_closes_every_pinned_directory(self):
+        current = self.root
+        for depth in range(4):
+            current = current / f'level{depth}'
+            current.mkdir()
+            (current / 'manifest.json').write_bytes(b'{}')
+        (current / 'too-large.json').write_bytes(b'{}')
+        with mock.patch.object(module, 'MAX_MANIFEST_BYTES', 1):
+            with self.assertRaisesRegex(ValueError, 'read budget'):
+                self.inventory()
+        self.assertEqual(DirectoryLifetimeProbe.live, 0)
+
+    def test_depth_budget_refuses_a_deeper_corpus(self):
+        (self.root / 'a').mkdir()
+        (self.root / 'a' / 'b').mkdir()
+        with mock.patch.object(module, 'MAX_INVENTORY_DEPTH', 1):
+            with self.assertRaisesRegex(ValueError, 'depth budget'):
+                self.inventory()
+        self.assertEqual(DirectoryLifetimeProbe.live, 0)
+
+    @unittest.skipIf(os.name == 'nt',
+                     'the descriptor limit is a POSIX resource')
+    def test_wide_corpus_completes_under_a_small_descriptor_limit(self):
+        for index in range(256):
+            child = self.root / f'd{index:03d}'
+            child.mkdir()
+            (child / 'manifest.json').write_bytes(b'{}')
+        script = textwrap.dedent('''
+            import importlib.util
+            import resource
+            import sys
+            tools, root = sys.argv[1], sys.argv[2]
+            sys.path.insert(0, tools)
+            spec = importlib.util.spec_from_file_location(
+                'gop2_inventory_limit', tools + '/gop2_reference_inventory.py')
+            inventory_module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(inventory_module)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+            print(len(inventory_module.inventory(root)['manifests']))
+        ''')
+        completed = subprocess.run([sys.executable, '-I', '-c', script,
+                                    str(ROOT / 'tools'), str(self.root)],
+                                   capture_output=True, text=True, timeout=300)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.strip(), '256')
 
 
 class InventoryTests(unittest.TestCase):

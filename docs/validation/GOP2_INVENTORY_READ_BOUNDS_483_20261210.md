@@ -46,6 +46,32 @@ source-confirmed:
   now refused on every host instead of only being unusable on Windows. That is a
   fail-closed spelling check, not a corpus content change.
 
+## Pinned-directory lifetime
+
+The first pinned walk kept every `Directory.child()` alive until the whole
+traversal ended. That is a per-directory descriptor or Windows handle for the
+whole corpus, so a wide corpus exhausts the process limit even when every
+manifest is tiny. The walk is now a frame stack over the current path only:
+
+- A directory's names are classified once; its own records are kept and its
+  child directories are remembered by name, still in sorted order.
+- Child directories are then opened one at a time in reverse sorted order and
+  visited depth-first, which is the record order of the previous traversal.
+- A completed child is closed before its next sibling is opened, so the live
+  pinned count is one per level of the current path, not one per corpus entry.
+- `MAX_INVENTORY_DEPTH = 64` is this tool's nesting budget, not a format limit;
+  a deeper tree is refused with `ValueError` before the frame stack can grow
+  without bound.
+- Every remaining frame is closed on the error paths, including a refused
+  oversized leaf.
+
+A child is opened no-follow through its still-pinned parent, so an ancestor
+cannot be replaced under the walk. Between a child's classification and its
+descent the entry itself could in principle be swapped for a different real
+directory on Windows; that window exists in the previous walk as well, no link
+or junction is followed, and POSIX resolves the child through the pinned parent
+descriptor.
+
 ## Executed controls
 
 Synthetic temporary trees only; no private corpus, SDK, GPU or network access.
@@ -61,6 +87,24 @@ Synthetic temporary trees only; no private corpus, SDK, GPU or network access.
 | Full strict serial CTest, external decode required, base `a627ca3` | **173/173 PASS**, 0 failed, 1946.67 s |
 | Same strict CTest after forward-integrating `main` `7131fb1` | **179/179 PASS**, 0 failed, 1920.24 s |
 | Synthetic CLI runs | clean inventory exit 2; 5 MiB manifest and a junction each exit 1 with the generic message and no stdout |
+
+## Pinned-directory lifetime controls
+
+Lane: Windows x86_64 CPU/Python, 2026-12-13, on Draft #487's head, synthetic
+temporary trees only.
+
+| Control | Result |
+| --- | --- |
+| `InventoryLifetimeTests` (flat 256 siblings, nested chain, record order, refused leaf, depth budget, POSIX descriptor limit) | 5 PASS and 1 POSIX-only SKIP, in normal and optimized Python |
+| Full `test_gop2_reference_inventory.py` module with the new walk | **32/32 (1 skip)**, 125.53 s normal and 124.28 s optimized; consumer `test_gop2_stage_contract.py` 17/17 |
+| Live pinned directories on 256 sibling directories | **2** (root plus the current child); the retained-all mutant measures **257** and fails that assertion |
+| Live pinned directories on a five-level chain | **6**, so the ancestors of the current path stay pinned |
+| Live pinned directories after a refused oversized leaf | **0**, on every frame stack |
+| Record set and order, previous walk versus this walk on one mixed tree | identical JSON, including the empty directory and `b/deep/d.json` |
+| `MAX_INVENTORY_DEPTH = 1` against a two-level tree | `ValueError` depth budget; no live directory afterwards |
+| POSIX `RLIMIT_NOFILE` of 64 over 256 siblings | **SKIP on this Windows host**, so the descriptor arm has no execution here and is not a pass |
+| Synthetic CLI runs with the new walk | clean inventory exit 2; oversized manifest exit 1 with the generic message and no stdout |
+| Deep-tree CLI run above 64 levels | not executable here: the Windows path length limit refuses the tree before the walk, so the depth budget is covered only by the patched in-process control |
 
 ## Boundaries
 
