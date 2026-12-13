@@ -3,6 +3,7 @@
 """Backward mutations never modify the live source/worktree."""
 import importlib.util
 import io
+import json
 from pathlib import Path
 import re
 import types
@@ -100,6 +101,17 @@ MUTATIONS = [
 class MutationTests(unittest.TestCase):
     CHECK = r"(?:require\(.*, |raise Refusal\()'([A-Z0-9_]+)'\)"
 
+    @staticmethod
+    def json_parsing_recurses():
+        """True where deep JSON nesting overflows the interpreter's recursion."""
+        try:
+            json.loads('['*10000, object_pairs_hook=dict)
+        except RecursionError:
+            return True
+        except ValueError:
+            return False
+        return False
+
     def test_every_inspector_check_is_registered(self):
         source = t.TOOL.read_text()
         codes = re.findall(self.CHECK + r"\r?$", source, re.MULTILINE)
@@ -113,6 +125,7 @@ class MutationTests(unittest.TestCase):
     def test_backward_mutations(self):
         original = t.v
         source = t.TOOL.read_text()
+        recursive = self.json_parsing_recurses()
         try:
             for name, before, after, test in MUTATIONS:
                 with self.subTest(mutation=name):
@@ -122,6 +135,12 @@ class MutationTests(unittest.TestCase):
                     exec(compile(source.replace(before, after), '<in-memory-mutant>', 'exec'), module.__dict__)
                     t.v = module
                     result = unittest.TextTestRunner(stream=io.StringIO()).run(t.InspectorTests(test))
+                    if name == 'recursion' and not recursive:
+                        # An interpreter whose JSON parser is iterative never
+                        # raises the exception this clause catches, so removing
+                        # it cannot be observed. Report that, never a catch.
+                        print('SKIP '+name)
+                        continue
                     self.assertFalse(result.wasSuccessful(), name+' survived')
                     print('CAUGHT '+name)
         finally:

@@ -184,6 +184,10 @@ class, the coverage reason, both exit mappings, the refusal report's verdict and
 the `RecursionError` exception. They need in-process tests, because a mutant is
 never written to the tool file and every subprocess CLI test keeps loading the
 real one.
+The `RecursionError` removal is only observable where deep JSON nesting
+overflows the interpreter's recursion. CPython 3.15.2 parses the same input
+without raising it, so the harness probes the parser once and reports that one
+removal as `SKIP` there instead of counting it as caught; a skip is not a pass.
 `test_every_inspector_check_is_registered` compares the codes the tool refuses
 with the codes the registry removes across both site kinds, so a new refusal
 check that no mutation reaches, or a call that spans lines and hides from the
@@ -214,7 +218,8 @@ has no reachable input, since context validation refuses the wrong types first.
 Swapping the unknown-dialect comparison value is **not** equivalent: another
 non-matching string makes a resource-refused unknown dialect FAIL, which
 `test_unknown_dialect_is_not_a_claim_failure` catches.
-Focused suites: 40/40 contract tests and 68/68 mutations.
+Focused suites: 40/40 contract tests and 68/68 mutations on CPython 3.12
+(67 caught and one skipped where the JSON parser is iterative).
 Strict serial SDK-free Release standalone gate with external decode required:
 181 registered, 181 passed, 0 failed, 0 skipped, 2124.55 s, one parallel job;
 `scalar_original_stage_replay` is `NOT_RUN` because no original scalar oracle
