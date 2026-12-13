@@ -637,15 +637,22 @@ class DescendantWitness:
     PARENT_GUARD = 2
     OBSERVATION_WINDOW = 10
 
-    def __init__(self, *, inherit_capture=False):
+    def __init__(self, *, inherit_capture=False, answer_delay=0,
+                 run_timeout=None):
         self.inherit_capture = inherit_capture
+        # The descendant answers the readiness challenge after this delay, so
+        # a control can hold readiness past a short poll while the fixture's
+        # own channel deadline still bounds the wait.
+        self.answer_delay = answer_delay
+        # The one deadline this fixture reports for its whole channel.
+        self.run_timeout = self.RUN_TIMEOUT if run_timeout is None else run_timeout
         self.temp = tempfile.TemporaryDirectory()
         self.marker = Path(self.temp.name) / 'ready'
         self.listener = socket.socket()
         try:
             self.listener.bind(('127.0.0.1', 0))
             self.listener.listen(1)
-            self.listener.settimeout(self.RUN_TIMEOUT)
+            self.listener.settimeout(self.run_timeout)
         except BaseException:
             self.listener.close()
             self.temp.cleanup()
@@ -669,7 +676,7 @@ class DescendantWitness:
         try:
             self.stop_listener.bind(('127.0.0.1', 0))
             self.stop_listener.listen(1)
-            self.stop_listener.settimeout(self.RUN_TIMEOUT)
+            self.stop_listener.settimeout(self.run_timeout)
         except BaseException:
             self.stop_listener.close()
             self.listener.close()
@@ -803,7 +810,7 @@ def _report(suffix):
         # Closing a listening socket from another thread need not interrupt
         # accept() on every platform. Keep the original admission deadline,
         # but observe cleanup's closing flag within its shorter join budget.
-        deadline = time.monotonic() + self.RUN_TIMEOUT
+        deadline = time.monotonic() + self.run_timeout
         while not self.closing:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -824,7 +831,7 @@ def _report(suffix):
                     return
                 self.connection = connection
                 self.accepted.set()
-            deadline = self.started + self.RUN_TIMEOUT
+            deadline = self.started + self.run_timeout
             if self.receive(self.connection, 5, deadline) != b'READY':
                 raise AssertionError('descendant readiness missing')
             self.connection.sendall(b'P')
@@ -834,6 +841,23 @@ def _report(suffix):
             self.connection.sendall(b'G')
         except Exception:
             self.readiness_error = 'descendant readiness handshake failed'
+
+    def wait_for_readiness(self, test):
+        """Wait on the readiness handshake itself, not a separate short poll.
+
+        The handshake thread ends when it accepted the descendant, read its
+        READY, answered the challenge and released it, or when this fixture's
+        own channel deadline expired. Joining it is the causal wait, so a
+        descendant that started is never reported as a launch failure because
+        an unrelated poll deadline passed first; an expired channel still
+        fails and names the handshake, never a silent pass.
+        """
+        self.thread.join(self.run_timeout + 1)
+        if self.readiness_error is not None:
+            test.fail('descendant readiness handshake failed')
+        if self.thread.is_alive():
+            test.fail('descendant readiness handshake incomplete')
+        test.assertTrue(self.ready, 'descendant never became ready')
 
     def command(self, *, hold_on_stop=False):
         # Child stdout/stderr are closed capture pipes. The socket is its only
@@ -847,6 +871,7 @@ def _report(suffix):
 _report('.pid')
 s = socket.create_connection(('127.0.0.1', %d), timeout=5)
 s.settimeout(30)
+time.sleep(%r)
 s.sendall(b'READY')
 if s.recv(1) != b'P': sys.exit(2)
 s.sendall(b'A')
@@ -873,7 +898,7 @@ while True:
         %s
     else:
         sys.exit(5)
-''' % (self.listener.getsockname()[1], str(self.marker),
+''' % (self.listener.getsockname()[1], self.answer_delay, str(self.marker),
        's.close(); time.sleep(3)' if hold_on_stop else 'sys.exit(0)'))
         flags = ['-B'] + (['-O'] if sys.flags.optimize else [])
         # The parent owns its own private stop channel, so a fixture can stop
@@ -927,9 +952,9 @@ sys.stdout.write('ready')
                     connection.close()
                     return
                 self.parent_connection = connection
-                connection.settimeout(self.RUN_TIMEOUT)
+                connection.settimeout(self.run_timeout)
             self.parent_alive = self.receive(
-                connection, 1, time.monotonic() + self.RUN_TIMEOUT) == b'P'
+                connection, 1, time.monotonic() + self.run_timeout) == b'P'
         except (OSError, AssertionError):
             pass
 
@@ -1403,8 +1428,7 @@ time.sleep(10)
             stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         self.addCleanup(parent.wait, 10)
         self.addCleanup(parent.kill)
-        self.assertTrue(DescendantWitness.wait_until(lambda: witness.ready),
-                        'descendant never became ready')
+        witness.wait_for_readiness(self)
         pid = witness.reported_pid('.pid')
         if pid is not None:
             self.addCleanup(self.wait_for_reported_exit, pid,
@@ -1450,6 +1474,29 @@ time.sleep(10)
             with self.assertRaisesRegex(
                     AssertionError, 'descendant never reported its own identity'):
                 witness.stop_descendant(self)
+
+    @requires_process_identity
+    def test_readiness_after_a_short_poll_is_accepted(self):
+        # The descendant answers the challenge 3 s after it was launched:
+        # beyond the fixture's former second-long poll, inside the deadline
+        # this fixture reports. The handshake itself decides that it started,
+        # so time spent before the answer is not a launch failure.
+        with DescendantWitness(answer_delay=3, run_timeout=20) as witness:
+            self.start_witness_parent(witness, hold_after_ready=True)
+            self.assertTrue(witness.ready, 'readiness not reported')
+            witness.stop_parent(self)
+            self.assertIsNotNone(witness.parent_pid, 'parent identity not reported')
+
+    @requires_process_identity
+    def test_readiness_past_the_channel_deadline_names_the_stage(self):
+        # The same wait must not turn an expired channel into a pass. Delay
+        # the answer beyond the channel deadline explicitly, so the control
+        # does not depend on interpreter startup taking more than 50 ms.
+        # The failure must name the handshake stage rather than a bare poll.
+        with DescendantWitness(answer_delay=.2, run_timeout=.05) as witness:
+            with self.assertRaisesRegex(
+                    AssertionError, 'descendant readiness handshake failed'):
+                self.start_witness_parent(witness)
 
     @requires_process_identity
     def test_instance_token_never_names_another_instance(self):

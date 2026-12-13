@@ -601,6 +601,21 @@
         "run": "if [[ \"$EXPECTED_SYSTEM\" == Linux && \"$ASAN_OPTIONS\" == detect_leaks=1:halt_on_error=1 ]]; then\n  python ci/check_leak_runtime.py\nfi\npython ci/test_standalone_gate.py\npython ci/ci_performance.py measure --output build/ci-test-timing.json --label standalone-tests \\\n  --junit build/standalone-results.xml -- \\\n  python ci/run_standalone.py --system \"$EXPECTED_SYSTEM\" --machine \"$EXPECTED_MACHINE\"\n"
       },
       "index_after": 10
+    },
+    {
+      "pr": 303,
+      "source": "9e03829d1defafaf4d38c089fb54256ee20bba65",
+      "workflow": "ci-cpu.yml",
+      "job": "cpu-only-windows-msvc",
+      "before": null,
+      "after": {
+        "name": "Set up Python",
+        "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "with": {
+          "python-version": "3.12"
+        }
+      },
+      "index_after": 1
     }
   ]
 }

@@ -495,6 +495,42 @@ class HostedDedupIntegration(unittest.TestCase):
                                                 "privacy-guard.yml",
                                                 "publication-privacy")))
 
+    def test_r16_workflow_level_concurrency_on_the_required_check(self) -> None:
+        """Cancelling a superseded push run would skip the commit it audits."""
+        mutant = docs()
+        mutant["privacy-guard.yml"]["concurrency"] = {
+            "group": "privacy-${{ github.ref }}",
+            "cancel-in-progress": True,
+        }
+        self.assertNotIn("R16", rules(wem.check_contract(docs())))
+        self.assertIn("R16", rules(wem.check_contract(mutant)))
+
+    def test_r16_required_check_scope_stays_r1s_control(self) -> None:
+        """Dropping the required job's push scope is R1's finding, not R16's."""
+        mutant = docs()
+        mutant["privacy-guard.yml"]["on"]["push"]["branches"] = ["main"]
+        found = rules(wem.check_contract(mutant))
+        self.assertIn("R1", found)
+        self.assertNotIn("R16", found)
+
+    def test_r16_duplicate_compute_job_on_one_head(self) -> None:
+        """A branch push and its PR must not execute the same build twice."""
+        mutant = docs()
+        mutant["ci-cpu.yml"]["on"]["push"]["branches"] = ["**"]
+        findings = wem.check_contract(mutant)
+        self.assertEqual(["R16"], sorted(rules(findings)))
+        self.assertEqual(
+            [
+                "ci-cpu.yml:cpu-only-windows-msvc runs twice for one head"
+                " (feature branch push with open pr and pr with source"
+                " changes on feature/x)",
+                "ci-cpu.yml:cpu-only-windows-msvc runs twice for one head"
+                " (feature branch push with open pr and pr with docs only"
+                " on feature/x)",
+            ],
+            [f.detail for f in findings],
+        )
+
     def test_main_and_tag_keep_existing_compute_coverage(self) -> None:
         """Dedup feature pushes without silently dropping main or tag gates."""
         expected = {
