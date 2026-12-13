@@ -128,6 +128,56 @@ and cycling transforms, wrong channels/range, missing or unstable decoders, and
 the accidental reuse of `x[0]`. Test the actual chained inputs, not just the final
 score. Include HyperCine, qualified GoPro and mixed CFHD chains where available.
 
+### Read TV-range excursions separately from PSNR
+
+The [bounded FFmpeg control](validation/ISSUE383_FFMPEG_GENERATION_CONTROL.md)
+reports `cases.<pattern>.rows[].component_extrema` separately for Y, U and V.
+`below_tv_min` and `above_tv_max` count samples strictly outside the declared
+10-bit TV interval: 64–940 for Y and 64–960 for U/V, inclusive. `at_zero` and
+`at_1023` count the storage rails, not the TV limits. The counters neither clamp
+samples nor prove that clipping occurred. PSNR uses a peak of 1023 and cannot
+indicate which side of a range limit the samples landed on. If an older report
+lacks these fields, treat them as unmeasured, not zero.
+
+From the checkout root, bind `HYPERCINE_FFMPEG` to a trusted local executable
+and `HYPERCINE_FFMPEG_SHA256` to its independently verified digest. Run this
+POSIX shell example with scratch space outside the checkout:
+
+```sh
+(
+  set -eu
+  scratch=$(mktemp -d)
+  for quality in film1 film2; do
+    python3 -B tools/measure_cfhd_generations.py \
+      --ffmpeg "$HYPERCINE_FFMPEG" --ffmpeg-sha256 "$HYPERCINE_FFMPEG_SHA256" \
+      --case checker --quality "$quality" --output "$scratch/$quality.json"
+  done
+  python3 -B - "$scratch" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+for quality in ("film1", "film2"):
+    report = json.loads((Path(sys.argv[1]) / (quality + ".json")).read_bytes())
+    first = report["cases"]["checker"]["rows"][0]
+    print(quality, "generation 1 luma PSNR:", first["versus_original"]["Y"]["psnr_db"])
+    for component in ("Y", "U", "V"):
+        fields = first["component_extrema"][component]
+        print(component, {key: fields[key] for key in (
+            "below_tv_min", "above_tv_max", "at_zero", "at_1023",
+        )})
+PY
+)
+```
+
+Each invocation runs all 50 generations; the example prints only the first
+row. In the [#501 control](https://github.com/louis-0hrs/HyperCine/pull/501),
+both first-generation luma PSNR values rounded to 50.6551 dB and neither had
+luma rail hits, but `film1` had 4,096 luma samples below 64 and 4,096 above
+940, while `film2` had none. Treat those counts as build- and case-specific,
+not universal presets or acceptance thresholds. This measures a synthetic
+FFmpeg chain, not HyperCine quality, GoPro interoperability or VC-5 conformance.
+
 ## Run the synthetic VC-5 evidence check
 
 The [partial inspector and synthetic packet guide](validation/VC5_INSPECTOR_303.md)
