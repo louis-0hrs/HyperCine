@@ -151,7 +151,7 @@ python3 -B tests/test_vc5_inspect.py -v
 python3 -B tests/test_vc5_inspect_mutations.py -v
 ```
 
-31 contract tests cover structure positives, malformed framing/header/chunks,
+40 contract tests cover structure positives, malformed framing/header/chunks,
 PatternWidth context, both prescale interpretations, dialect claims, parts,
 reference false-PASS controls, strict context fields and identities, budgets,
 privacy and finite CLI. Argument errors are refused even when the input and
@@ -164,16 +164,31 @@ sanitized in-process parser behavior, working help, and a duplicated context key
 that must be refused rather than resolved last-wins. A chunk is structurally
 parsed only after the required header tags are present, so an incomplete header
 is reported ahead of an unparseable chunk.
-The 58 backward mutations include blanket-FAIL promotion and restoring default
-argparse argument echo. Among them, **every** check of the inspector is removed
-at least once: 40 sites, 38 `require(...)` calls and 2 direct `raise
+Evidence-identity regressions keep a resource-refused unknown dialect BLOCKED, do
+not overwrite a demonstrated syntax-failure reason with a claim mismatch, name
+legacy framing as its own dialect on the refusal path, and assert the per-part
+ledger edition, the requested encoder/decoder acceptance class and the
+partial-syntax coverage reason. The in-process CLI regressions assert the
+verdict-to-exit mapping (FAIL 1, BLOCKED 2, UNQUALIFIED 3), the `BLOCKED` verdict
+of a generic refusal report, and a deeply nested context refused within the
+16 KiB bound instead of escaping as a traceback.
+The 68 backward mutations include blanket-FAIL promotion and restoring default
+argparse argument echo. Among them, **every** refusal check of the inspector is
+removed at least once: 40 sites, 38 `require(...)` calls and 2 direct `raise
 Refusal(...)` refusals, including both `MISSING_HEADER` and both `INPUT_BUDGET`
 sites. The `required` removal reaches both `MISSING_HEADER` sites at once, and
-the remaining removals target one site each.
+the remaining removals target one site each. Ten further removals target checks
+that are not refusals: the unknown-dialect and already-FAIL guards of the
+mismatch predicate, the legacy dialect name, the ledger edition, the acceptance
+class, the coverage reason, both exit mappings, the refusal report's verdict and
+the `RecursionError` exception. They need in-process tests, because a mutant is
+never written to the tool file and every subprocess CLI test keeps loading the
+real one.
 `test_every_inspector_check_is_registered` compares the codes the tool refuses
-with the codes the registry removes across both site kinds, so a new check that
-no mutation reaches, or a call that spans lines and hides from the scan, fails
-instead of passing silently.
+with the codes the registry removes across both site kinds, so a new refusal
+check that no mutation reaches, or a call that spans lines and hides from the
+scan, fails instead of passing silently. That registry does not cover the
+non-refusal checks above; their coverage is the mutation table itself.
 The mutation suite compiles individual mutants **in memory**, never changing
 owner source; each mapped regression test must fail for its mutant. Baseline
 runs must succeed separately; a mutation harness success means mutations caught.
@@ -189,11 +204,19 @@ and context it returns a report with exit 3 and verdict `UNQUALIFIED` instead of
 refusing with exit 2, echoing no argument text. Deleting the `UNKNOWN_FRAMING`
 raise was already noticed by `test_framing`, but that site had no registered
 removal either. The registry scan is red for a new unregistered `require` and
-for a call spanning lines, and green on the unchanged source. Focused suites:
-31/31 contract tests and 58/58 mutations. Strict serial SDK-free Release
-standalone gate with external decode required: 181 registered, 181 passed, 0
-failed, 0 skipped, 2155.57 s, one parallel job; `scalar_original_stage_replay`
-is `NOT_RUN` because no original scalar oracle root was configured.
+for a call spanning lines, and green on the unchanged source.
+Before the ten non-refusal removals were registered, each mutant could be
+applied with the whole suite green; after them, each fails exactly its mapped
+test. Two measured survivors are deliberately **not** registered or counted:
+report `reason` equals `checks[0]['reason']` because the first check always
+carries the verdict status, and removing `TypeError` from the exception tuple
+has no reachable input, since context validation refuses the wrong types first.
+Replacing the unknown-dialect comparison value with another non-matching string
+is likewise equivalent. Focused suites: 40/40 contract tests and 68/68 mutations.
+Strict serial SDK-free Release standalone gate with external decode required:
+181 registered, 181 passed, 0 failed, 0 skipped, 2124.55 s, one parallel job;
+`scalar_original_stage_replay` is `NOT_RUN` because no original scalar oracle
+root was configured.
 
 The SDK-free CTest registration includes all six entries: inspector contract,
 inspector mutation, and synthetic ledger, each in normal and optimized Python.

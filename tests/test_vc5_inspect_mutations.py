@@ -80,6 +80,20 @@ MUTATIONS = [
  # silently accepted invalid argument must not exit 2 through a later file error.
  ('unknown_framing', "raise Refusal('UNKNOWN_FRAMING')", 'pass', 'test_framing'),
  ('argument_error', "raise Refusal('CLI_ARGUMENTS')", 'pass', 'test_cli_arguments_refused_with_existing_files'),
+
+ # Evidence classification and CLI contract. The registry above covers refusal
+ # sites; these checks are not refusals, and the CLI exit mapping is only
+ # observable in process because a mutant is never written to the tool file.
+ ('unknown_dialect', " and syntax['dialect'] != 'unknown'", '', 'test_unknown_dialect_is_not_a_claim_failure'),
+ ('mismatch_after_failure', "if mismatch and syntax['status'] != 'FAIL':", 'if mismatch:', 'test_claim_mismatch_keeps_demonstrated_reason'),
+ ('legacy_refusal_dialect', "else 'legacy-cfhd' if data[:4] == bytes.fromhex('00010009') else 'unknown'", "else 'unknown'", 'test_legacy_dialect_named_on_refusal_path'),
+ ('ledger_edition', "'edition': EDITIONS[p]", "'edition': '2017'", 'test_edition_ledger_matches_inventory'),
+ ('acceptance_class', "'VC5_BITSTREAM_CONFORMANCE' if context['acceptance_claim'] == 'encoder' else 'VC5_DECODER_CONFORMANCE'", "'VC5_DECODER_CONFORMANCE'", 'test_acceptance_class_names_claim'),
+ ('coverage_reason', "'reason': 'PARTIAL_SYNTAX_ONLY' if p in (1, 3) else 'NOT_IMPLEMENTED'", "'reason': 'NOT_IMPLEMENTED'", 'test_coverage_reason_distinguishes_implemented_parts'),
+ ('exit_fail', "return 1 if report['verdict'] == 'FAIL' else", "return 1 if report['verdict'] == 'BLOCKED' else", 'test_exit_code_matches_verdict'),
+ ('exit_blocked', "else 2 if report['verdict'] == 'BLOCKED' else 3", "else 2 if report['verdict'] == 'FAIL' else 3", 'test_exit_code_matches_verdict'),
+ ('refusal_verdict', '"error":"INSPECTION_REFUSED","verdict":"BLOCKED"', '"error":"INSPECTION_REFUSED","verdict":"PASS"', 'test_refusal_report_verdict_is_blocked'),
+ ('recursion', "except (OSError, ValueError, TypeError, RecursionError):", "except (OSError, ValueError, TypeError):", 'test_deeply_nested_context_is_refused'),
 ]
 
 

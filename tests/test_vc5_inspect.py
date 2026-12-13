@@ -249,6 +249,80 @@ class InspectorTests(unittest.TestCase):
             self.assertEqual(r['syntax']['dialect'], 'vc5')
             self.assertEqual((r['verdict'], r['reason']), ('FAIL', reason))
 
+    def test_unknown_dialect_is_not_a_claim_failure(self):
+        # Unrecognised framing refused for its size stays BLOCKED: an unknown
+        # dialect under a concrete claim is not a demonstrated claim failure.
+        r = v.evidence(b'NOPE' + bytes(v.MAX_BYTES), context())
+        self.assertEqual((r['syntax']['dialect'], r['verdict'], r['reason']),
+                         ('unknown', 'BLOCKED', 'INPUT_BUDGET'))
+
+    def test_claim_mismatch_keeps_demonstrated_reason(self):
+        # A claim mismatch must not overwrite the reason of a syntax failure
+        # that was already demonstrated.
+        c = context(); c['claim'] = 'legacy-cfhd'
+        r = v.evidence(stream(pair(20, 1)), c)
+        self.assertEqual((r['verdict'], r['reason']), ('FAIL', 'DUPLICATE_HEADER'))
+
+    def test_legacy_dialect_named_on_refusal_path(self):
+        # Legacy framing refused for its size still reports its own dialect
+        # instead of an invented unknown one.
+        c = context(); c['claim'] = 'identify'
+        r = v.evidence(bytes.fromhex('00010009') + bytes(v.MAX_BYTES), c)
+        self.assertEqual((r['syntax']['dialect'], r['verdict'], r['reason']),
+                         ('legacy-cfhd', 'BLOCKED', 'INPUT_BUDGET'))
+
+    def test_edition_ledger_matches_inventory(self):
+        r = v.evidence(stream(), context())
+        self.assertEqual({x['part']: x['edition'] for x in r['coverage']},
+                         {1: '2017', 3: '2015', 4: '2015', 5: '2015', 6: '2015', 7: '2022', 10: '2017'})
+
+    def test_acceptance_class_names_claim(self):
+        for claim, expected in (('encoder', 'VC5_BITSTREAM_CONFORMANCE'),
+                                ('decoder', 'VC5_DECODER_CONFORMANCE')):
+            c = context(); c['acceptance_claim'] = claim
+            r = v.evidence(stream(), c)
+            self.assertEqual([x['class'] for x in r['claim_classes']], [expected])
+
+    def test_coverage_reason_distinguishes_implemented_parts(self):
+        r = v.evidence(stream(), context())
+        reasons = {x['part']: x['reason'] for x in r['coverage']}
+        self.assertEqual((reasons[1], reasons[3], reasons[7]),
+                         ('PARTIAL_SYNTAX_ONLY', 'PARTIAL_SYNTAX_ONLY', 'NOT_IMPLEMENTED'))
+
+    def test_exit_code_matches_verdict(self):
+        # In process: the mutation harness cannot mutate the file that a CLI
+        # subprocess would load, so only this test can notice the mapping.
+        cases = [(stream(pair(20, 1)), context(), 1),
+                 (stream(), dict(context(), runtime_parts=[]), 2),
+                 (stream()+pair(62, 1), context(), 3)]
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; b = Path(directory)/'context'
+            for data, c, expected in cases:
+                a.write_bytes(data); b.write_text(json.dumps(c))
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = v.main(['--input', str(a), '--context', str(b)])
+                self.assertEqual(code, expected)
+
+    def test_refusal_report_verdict_is_blocked(self):
+        output = io.StringIO()
+        with contextlib.redirect_stdout(output):
+            code = v.main(['--input', 'sample', '--context', 'context', '--PRIVATE_ARGUMENT_SENTINEL'])
+        self.assertEqual(code, 2)
+        report = json.loads(output.getvalue())
+        self.assertEqual((report['error'], report['verdict']), ('INSPECTION_REFUSED', 'BLOCKED'))
+
+    def test_deeply_nested_context_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; b = Path(directory)/'context'
+            a.write_bytes(stream()); b.write_text('['*10000)
+            output, errors = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(output), contextlib.redirect_stderr(errors):
+                code = v.main(['--input', str(a), '--context', str(b)])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(output.getvalue())['error'], 'INSPECTION_REFUSED')
+            self.assertEqual(errors.getvalue(), '')
+
     def test_cli_refusal_classification(self):
         r = self.cli(stream()+pair(62, 1), context())
         self.assertEqual(r.returncode, 3)
