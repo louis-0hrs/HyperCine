@@ -228,10 +228,13 @@ non-matching string makes a resource-refused unknown dialect FAIL, which
 Focused suites: 40/40 contract tests and 68/68 mutations, all 68 caught, on
 CPython 3.12.13; the same suites on CPython 3.15.0b2 are 40/40 and 67 caught
 with the recursion removal skipped.
-Strict serial SDK-free Release standalone gate with external decode required:
-181 registered, 181 passed, 0 failed, 0 skipped, 2124.55 s, one parallel job;
-`scalar_original_stage_replay` is `NOT_RUN` because no original scalar oracle
-root was configured.
+Strict serial SDK-free Release standalone gate with external decode required,
+run in a separate worktree on tree `b3826c9` so that no other session could
+edit the tree under it: 181 registered, 181 passed, 0 failed, 0 skipped,
+2127.12 s, one parallel job; `scalar_original_stage_replay` is `NOT_RUN`
+because no original scalar oracle root was configured. That tree differs from
+this commit only by the workflow pin and this receipt, neither of which is a
+CTest input.
 
 The SDK-free CTest registration includes all six entries: inspector contract,
 inspector mutation, and synthetic ledger, each in normal and optimized Python.
