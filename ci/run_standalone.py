@@ -59,6 +59,7 @@ REQUIRED = {
     'wavelet_simd_exact', 'wavelet_simd_packets',
     'wavelet_cpu_bounds',
     'cpu_isa_selection', 'gop2_reference_inventory_integrity', 'gop2_original_stage_contract',
+    'gop2_stage_seal_contract',
     'filmscan3_api', 'filmscan3_fixture_integrity',
     'profile_enter_contract', 'p6_writer_trace_contract', 'p6_writer_trace_optimized',
     'p6_output_ownership_contract', 'p6_output_ownership_optimized',
