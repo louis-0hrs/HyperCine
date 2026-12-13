@@ -371,6 +371,15 @@ class StandaloneGateTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
                 registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
+    def test_rgba4444_identity_registration_is_mandatory(self):
+        # #18: losing the identity gate would let a three-plane packet be
+        # labelled RGBA_4444 from the tag alone, with the decoder's downgrade
+        # asserted nowhere.
+        name = 'rgba4444_family_identity'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
     def test_both_geometry_checks_must_be_registered(self):
         for name in ('extreme_geometry_c0_arithmetic', 'extreme_geometry_c0_report'):
             self.assertIn(name, REQUIRED)

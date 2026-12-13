@@ -274,7 +274,10 @@ if(HYPERCINE_BUILD_TESTS)
     add_subdirectory(tests/geometry_extreme)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        # #364: the fixed-input 1080p reader must stay within its pin in both modes.
         add_test(NAME independent_ffmpeg_1080_contract COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_observe_ffmpeg_1080.py")
+        add_test(NAME independent_ffmpeg_1080_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_observe_ffmpeg_1080.py")
         # Corpus-free Windows provenance/origin/toolchain adversarial controls (#321).
         add_test(NAME issue321_provenance_contract COMMAND "${Python3_EXECUTABLE}" -B
@@ -1070,6 +1073,9 @@ if(HYPERCINE_BUILD_STANDALONE)
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_original_descale_review.py")
         add_test(NAME gop2_original_stage_contract
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gop2_stage_contract.py")
+        # Seal/verify refusals on a synthetic tree; no private corpus is read.
+        add_test(NAME gop2_stage_seal_contract
+            COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gop2_stage_seal.py")
         add_test(NAME gop2_reference_inventory_integrity
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_gop2_reference_inventory.py")
         add_test(NAME windows_reference_inputs COMMAND "${Python3_EXECUTABLE}"
@@ -1099,6 +1105,11 @@ if(HYPERCINE_BUILD_STANDALONE)
         # it is not an encoder, transform or decode claim.
         add_test(NAME rgb444_band_contract COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_band_contract.py")
+        # Issue #18: the corpus-free RGBA4444 family identity. The decoder
+        # downgrades an RGBA tag that declares three channels, so the identity
+        # must be a tested rule rather than an assumption in the probe.
+        add_test(NAME rgba4444_family_identity COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_identity.py")
         # Issue #37: the format-specific p12 band table pinned from the corpus.
         # Synthetic cases always run; the corpus comparison runs when the private
         # F1 root is configured through HYPERCINE_RGB444_F1_ROOT.

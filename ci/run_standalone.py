@@ -21,6 +21,9 @@ REQUIRED = {
     'p7_plane_contract', 'p7_json_contract', 'p7_public_sdk_fixture',
     'upstream_immutable', 'upstream_immutable_guardrails',
     'dialect_capability_proof',
+    # #364: lose either 1080p reader registration and the growth control would
+    # disappear without the standalone gate noticing.
+    'independent_ffmpeg_1080_contract', 'independent_ffmpeg_1080_optimized',
     'compat_qualification_matrix', 'compat_qualification_matrix_optimized',
     'compat_qualification_committed_matrix',
     'ffmpeg_oracle_process_contract', 'ffmpeg_oracle_process_contract_optimized',
@@ -44,6 +47,10 @@ REQUIRED = {
     # was missing; losing its registration would silently return the family to a
     # p10-shaped transform with a p12 table on top.
     'rgb444_p12_transform_contract',
+    # #18: the RGBA4444 family identity. Losing it would let a three-plane
+    # packet be labelled RGBA_4444 from the tag alone, with the decoder's
+    # downgrade untested.
+    'rgba4444_family_identity',
     'reference_decode_contract',
     'quality_state_unit', 'standalone_gate_guardrails',
     'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',
@@ -59,6 +66,7 @@ REQUIRED = {
     'wavelet_simd_exact', 'wavelet_simd_packets',
     'wavelet_cpu_bounds',
     'cpu_isa_selection', 'gop2_reference_inventory_integrity', 'gop2_original_stage_contract',
+    'gop2_stage_seal_contract',
     'filmscan3_api', 'filmscan3_fixture_integrity',
     'profile_enter_contract', 'p6_writer_trace_contract', 'p6_writer_trace_optimized',
     'p6_output_ownership_contract', 'p6_output_ownership_optimized',
