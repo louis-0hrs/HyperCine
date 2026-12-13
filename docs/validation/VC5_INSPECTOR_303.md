@@ -211,7 +211,7 @@ removal either. The registry scan is red for a new unregistered `require` and
 for a call spanning lines, and green on the unchanged source.
 Before the ten non-refusal removals were registered, each mutant could be
 applied with the whole suite green; after them, each fails exactly its mapped
-test. Two measured survivors are deliberately **not** registered or counted:
+test on CPython 3.12, where all ten checks are reachable. Two measured survivors are deliberately **not** registered or counted:
 report `reason` equals `checks[0]['reason']` because the first check always
 carries the verdict status, and removing `TypeError` from the exception tuple
 has no reachable input, since context validation refuses the wrong types first.
