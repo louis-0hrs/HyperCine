@@ -112,6 +112,29 @@ class ReplayTests(unittest.TestCase):
             with self.subTest(length=length), self.assertRaises(ValueError):
                 checked_artifact(self.root, record)
 
+    def test_admitted_extent_boundary_is_inclusive(self):
+        # Exactly the admitted extent is still evidence, so a record that
+        # declares ARTIFACT_LIMIT has to be read in full; one byte more is
+        # refused before any open. The sparse file keeps the fixture small.
+        path = self.root/'limit.bin'
+        with path.open('wb') as stream:
+            stream.truncate(ARTIFACT_LIMIT)
+        digest = hashlib.sha256()
+        with path.open('rb') as stream:
+            for block in iter(lambda: stream.read(1 << 20), b''):
+                digest.update(block)
+        record = {'path': 'limit.bin', 'byte_length': ARTIFACT_LIMIT,
+                  'sha256': digest.hexdigest()}
+        granted, data = checked_artifact(self.root, record)
+        self.assertEqual(granted, path)
+        self.assertEqual(len(data), ARTIFACT_LIMIT)
+        self.assertEqual(hashlib.sha256(data).hexdigest(), record['sha256'])
+        with mock.patch.object(Path, 'open') as opened:
+            with self.assertRaises(ValueError):
+                checked_artifact(self.root, dict(record,
+                                                 byte_length=ARTIFACT_LIMIT + 1))
+            opened.assert_not_called()
+
     def test_digest_binds_the_returned_extent(self):
         record = self.case['artifacts']['source.bin']
         path, data = checked_artifact(self.root, record)
