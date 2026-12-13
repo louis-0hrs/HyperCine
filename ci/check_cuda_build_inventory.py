@@ -67,7 +67,8 @@ UPSTREAM_TEST_NAMES = ('decoder_differential_yu64_unpack',)
 #
 #   compiled objects        129   (45 C + 78 CXX + 6 CUDA, from the build log)
 #   compiled TUs            126   (unique source files in compile_commands.json)
-#   registered CTest tests   32   (ctest -N, Linux CUDA-ON; includes issue #11's
+#   registered CTest tests  108   (ctest -N, Linux CUDA-ON, hosted run
+#                                  49175285760; includes issue #11's
 #                                  decoder_sdk_dump registration)
 #
 # The previous revision documented "167 TUs / 22 tests". Neither number
@@ -79,7 +80,7 @@ UPSTREAM_TEST_NAMES = ('decoder_differential_yu64_unpack',)
 # total so a future format change fails loudly instead of undercounting again.
 MIN_COMPILED_OBJECTS = 129
 MIN_COMPILED_TUS = 126
-MIN_REGISTERED_TESTS = 32
+MIN_REGISTERED_TESTS = 108
 
 # ctest -N prints `  Test #10: name` and `  Test  #1: name`: the number is
 # right-aligned, so single-digit ids carry an extra space.

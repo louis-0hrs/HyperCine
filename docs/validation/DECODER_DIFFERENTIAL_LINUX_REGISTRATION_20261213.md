@@ -15,8 +15,9 @@ corpus, VC-5, GoPro or performance result is claimed.
 - `ci/check_cuda_build_inventory.py`: the Linux upstream-enabled build (the
   CUDA-ON job) must build `tests/decoder_sdk_dump` and register its test, so
   re-narrowing the registration cannot leave that build green with the tool
-  gone. The registered-test floor rises from 31 to 32.
-- `ci/test_cuda_build_inventory.py`: synthetic baseline updated to 32
+  gone. The registered-test floor was re-measured on the hosted Linux build
+  from the stale 31 to **108**.
+- `ci/test_cuda_build_inventory.py`: synthetic baseline updated to 108
   registered tests, with separate negative controls for a missing executable
   and a missing registration.
 - `tests/decoder_differential/README.md`: documents the Unix registration,
@@ -38,9 +39,27 @@ corpus, VC-5, GoPro or performance result is claimed.
   under `-O`: 10 tests OK.
 - `git diff --check`: clean.
 
+## Hosted Linux evidence (run 49175285760)
+
+The job logged `source_sha=53186913205d5647b0363483ccc5b6914c90aef3`,
+GitHub's `pull_request` test merge. It compiled and linked the new target:
+
+```
+[136/214] Building CXX object tests/CMakeFiles/decoder_sdk_dump.dir/decoder_differential/sdk_dump.cpp.o
+[185/214] Linking CXX executable tests/decoder_sdk_dump
+PASS: CUDA-ON build inventory complete (11 benchmark executables, 8 test
+executables, 156 objects compiled, 149 translation units registered,
+108 CTest tests registered, 0 error lines)
+```
+
+The two jobs, `Linux GCC (CUDA-ON full build, no GPU)` and
+`CUDA-ON inventory gate (negative controls)`, completed with conclusion
+`success`. That is Linux compile/link plus the gate's registration check, not
+a Linux CTest execution.
+
 ## Negative controls (synthetic build tree)
 
-- Complete synthetic tree (32 registered tests): gate exits 0.
+- Complete synthetic tree (108 registered tests): gate exits 0.
 - Remove `tests/decoder_sdk_dump` while its registration remains: gate exits
   1, naming `tests/decoder_sdk_dump` and `never built`.
 - Remove only the `decoder_differential_yu64_unpack` registration while the
@@ -51,9 +70,10 @@ corpus, VC-5, GoPro or performance result is claimed.
 
 ## Not measured, and limits
 
-- Linux compile/link and CTest execution: **NOT_RUN** on this host. The
-  hosted Linux CUDA-ON job is the compile/link check; native Linux CTest
-  execution of the new registration remains open until a Linux host runs it.
+- Linux compile/link: measured in the hosted CUDA-ON job above. Native Linux
+  CTest execution of the new registration is still **NOT_RUN**: the CUDA-ON
+  job lists the tests but does not execute CTest, and no Linux host ran
+  `decoder_differential_yu64_unpack` in this slice.
 - CMake's `UNIX` is also true on macOS; no macOS build was run.
 - The differential comparison still needs `HYPERCINE_GOLDEN_DIR` and a real
   dump executable on the audit host. This registration does not produce a

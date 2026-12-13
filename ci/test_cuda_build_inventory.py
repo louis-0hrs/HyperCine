@@ -64,10 +64,15 @@ OTHER_TESTS = (
     'test_transform_wavelet',
     'test_yuy2_stability',
 )
+# The synthetic tree models the measured Linux CUDA-ON inventory: 108 registered
+# tests in hosted run 49175285760. Names beyond the real ones only pad the
+# count; the gate checks only the names it must see.
+OTHER_TESTS = OTHER_TESTS + tuple(
+    'synthetic_registered_{:03d}'.format(index) for index in range(76))
 
 
 def other_tests():
-    """The 25 registered tests outside CUDA_TESTS (32 total)."""
+    """The 100 registered tests outside CUDA_TESTS (108 total)."""
     return OTHER_TESTS + UPSTREAM_TEST_NAMES
 
 
@@ -163,7 +168,7 @@ class InventoryGateTests(unittest.TestCase):
     def test_complete_tree_passes(self):
         code, out = self.run_gate()
         self.assertEqual(code, 0, out)
-        self.assertIn("32 CTest tests registered", out)
+        self.assertIn("108 CTest tests registered", out)
 
     # -- one removed artefact at a time --------------------------------------
     def test_deregistered_test_fails_even_when_executable_exists(self):
@@ -175,7 +180,7 @@ class InventoryGateTests(unittest.TestCase):
         code, out = self.run_gate()
         self.assertEqual(code, 1, out)
         self.assertIn("has no CTest registration", out)
-        self.assertIn("expected at least 32", out)
+        self.assertIn("expected at least 108", out)
 
     def test_missing_test_executable_fails(self):
         (self.root / "tests" / "test_phase2d").unlink()
