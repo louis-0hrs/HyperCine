@@ -95,9 +95,10 @@ temporary trees only.
 
 | Control | Result |
 | --- | --- |
-| `InventoryLifetimeTests` (flat 256 siblings, nested chain, record order, refused leaf, depth budget, POSIX descriptor limit) | 5 PASS and 1 POSIX-only SKIP, in normal and optimized Python |
-| Full `test_gop2_reference_inventory.py` module with the new walk | **32/32 (1 skip)**, 125.53 s normal and 124.28 s optimized; consumer `test_gop2_stage_contract.py` 17/17 |
+| `InventoryLifetimeTests` (flat 256 siblings, nested chain, record order, refused leaf, depth budget, Windows handle count, POSIX descriptor limit) | 6 PASS and 1 POSIX-only SKIP, in normal and optimized Python |
+| Full `test_gop2_reference_inventory.py` module with the new walk | **33/33 (1 skip)**, 146.48 s normal and 144.49 s optimized; consumer `test_gop2_stage_contract.py` 17/17 |
 | Live pinned directories on 256 sibling directories | **2** (root plus the current child); the retained-all mutant measures **257** and fails that assertion |
+| Live Windows handles above the pre-walk count on the same corpus | **8** (the root chain plus one child); the retained-all mutant measures **263** and fails the 32-handle bound |
 | Live pinned directories on a five-level chain | **6**, so the ancestors of the current path stay pinned |
 | Live pinned directories after a refused oversized leaf | **0**, on every frame stack |
 | Record set and order, previous walk versus this walk on one mixed tree | identical JSON, including the empty directory and `b/deep/d.json` |

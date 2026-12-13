@@ -140,17 +140,42 @@ class ManifestSnapshotTests(unittest.TestCase):
         self.assertNotIn('read_text', source)
 
 
+if os.name == 'nt':
+    import ctypes
+
+    _kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    _kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    _kernel32.GetProcessHandleCount.argtypes = [ctypes.c_void_p,
+                                                ctypes.POINTER(ctypes.c_ulong)]
+    _kernel32.GetProcessHandleCount.restype = ctypes.c_bool
+
+    def process_handles():
+        """Live Windows handles of this process, including our pinned ones."""
+        count = ctypes.c_ulong()
+        if not _kernel32.GetProcessHandleCount(_kernel32.GetCurrentProcess(),
+                                               ctypes.byref(count)):
+            raise OSError('cannot read the process handle count')
+        return count.value
+else:
+    def process_handles():
+        return 0
+
+
 class DirectoryLifetimeProbe:
-    """Wrap the reviewed pinned directories and count the live ones."""
+    """Wrap the reviewed pinned directories and count them while live."""
     original = module.Directory
     live = 0
     peak = 0
+    handle_growth = 0
+    baseline_handles = 0
 
     def __init__(self, directory):
         self.directory = directory
         self.closed = False
         type(self).live += 1
         type(self).peak = max(type(self).peak, type(self).live)
+        grown = process_handles() - type(self).baseline_handles
+        type(self).handle_growth = max(type(self).handle_growth, grown)
 
     @classmethod
     def open(cls, value):
@@ -160,6 +185,8 @@ class DirectoryLifetimeProbe:
     def reset(cls):
         cls.live = 0
         cls.peak = 0
+        cls.handle_growth = 0
+        cls.baseline_handles = process_handles()
 
     def child(self, name, create=False):
         return type(self)(self.directory.child(name, create=create))
@@ -238,6 +265,18 @@ class InventoryLifetimeTests(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'depth budget'):
                 self.inventory()
         self.assertEqual(DirectoryLifetimeProbe.live, 0)
+
+    @unittest.skipIf(os.name != 'nt',
+                     'the process handle count is a Windows API')
+    def test_wide_corpus_holds_a_bounded_handle_count(self):
+        for index in range(256):
+            child = self.root / f'd{index:03d}'
+            child.mkdir()
+            (child / 'manifest.json').write_bytes(b'{}')
+        result = self.inventory()
+        self.assertEqual(len(result['manifests']), 256)
+        self.assertGreater(DirectoryLifetimeProbe.handle_growth, 0)
+        self.assertLessEqual(DirectoryLifetimeProbe.handle_growth, 32)
 
     @unittest.skipIf(os.name == 'nt',
                      'the descriptor limit is a POSIX resource')
