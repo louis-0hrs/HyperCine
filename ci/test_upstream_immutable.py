@@ -25,6 +25,8 @@ verify_upstream = checker.verify_upstream
 # Original SDK commit whose root tree is FROZEN_UPSTREAM_TREE. The verifier's
 # docstring names it and the documents below quote it; this is the commit
 # identity the documentation must keep, not a second independent tree pin.
+# test_documented_baseline_matches_the_verifier_commit requires that copy in
+# the verifier docstring to agree with this one.
 FROZEN_UPSTREAM_BASELINE = '11574d0295771edccadd17af14af74a539f924c7'
 # Every maintained document that states the reference identity as current
 # project context. A rotation cannot be found by scanning for the right value,
@@ -65,6 +67,18 @@ HEX40 = re.compile(r'\b[0-9a-f]{40}\b')
 def missing_pins(text, pins):
     tokens = set(HEX40.findall(text))
     return [pin for pin in pins if pin not in tokens]
+
+
+def documented_baseline_mismatches(docstring, expected):
+    """Commits the verifier docstring names, unless they are exactly `expected`.
+
+    FROZEN_UPSTREAM_BASELINE restates the commit identity the verifier's
+    docstring names. Rotating either copy alone would leave the documented
+    carriers checked against a stale commit while the verifier names the new one,
+    so a disagreement is reported rather than settled in either direction.
+    """
+    tokens = HEX40.findall(docstring or '')
+    return [] if tokens == [expected] else tokens or ['no documented commit']
 
 
 def unregistered_carriers(root):
@@ -350,6 +364,28 @@ class FrozenUpstreamTests(unittest.TestCase):
 
 class DocumentedPinTests(unittest.TestCase):
     """A rotated reference pin must not survive silently in the documentation."""
+
+    def test_documented_baseline_matches_the_verifier_commit(self):
+        self.assertEqual(
+            documented_baseline_mismatches(checker.__doc__, FROZEN_UPSTREAM_BASELINE),
+            [], 'the documented baseline disagrees with the verifier docstring')
+
+    def test_a_rotation_of_either_copy_is_reported(self):
+        # The two copies are only useful if one can be rotated without the
+        # other: a new commit in the docstring and an old constant would make
+        # the documents pass while the verifier names a different SDK commit.
+        rotated_docstring = (checker.__doc__ or '').replace(
+            FROZEN_UPSTREAM_BASELINE, '0' * 40)
+        self.assertEqual(
+            documented_baseline_mismatches(rotated_docstring, FROZEN_UPSTREAM_BASELINE),
+            ['0' * 40])
+        self.assertEqual(documented_baseline_mismatches(checker.__doc__, '1' * 40),
+                         [FROZEN_UPSTREAM_BASELINE])
+        self.assertEqual(documented_baseline_mismatches(
+            'commits %s and %s' % (FROZEN_UPSTREAM_BASELINE, '2' * 40),
+            FROZEN_UPSTREAM_BASELINE), [FROZEN_UPSTREAM_BASELINE, '2' * 40])
+        self.assertEqual(documented_baseline_mismatches(None, FROZEN_UPSTREAM_BASELINE),
+                         ['no documented commit'])
 
     def test_every_carrier_states_the_verifier_pins(self):
         root = Path(__file__).resolve().parents[1]
