@@ -39,10 +39,11 @@ corpus, VC-5, GoPro or performance result is claimed.
   under `-O`: 10 tests OK.
 - `git diff --check`: clean.
 
-## Hosted Linux evidence (run 49175285760)
+## Hosted Linux evidence (run 49177904620)
 
-The job logged `source_sha=53186913205d5647b0363483ccc5b6914c90aef3`,
-GitHub's `pull_request` test merge. It compiled and linked the new target:
+The job logged `source_sha=2634cf91e31b37134fc0539ea1a6e8dd69bdbc21`,
+GitHub's `pull_request` test merge at this branch head. It compiled and linked
+the new target:
 
 ```
 [136/214] Building CXX object tests/CMakeFiles/decoder_sdk_dump.dir/decoder_differential/sdk_dump.cpp.o
@@ -55,7 +56,8 @@ executables, 156 objects compiled, 149 translation units registered,
 The two jobs, `Linux GCC (CUDA-ON full build, no GPU)` and
 `CUDA-ON inventory gate (negative controls)`, completed with conclusion
 `success`. That is Linux compile/link plus the gate's registration check, not
-a Linux CTest execution.
+a Linux CTest execution. The earlier run 49175285760 at the first push's test
+merge `53186913` measured the same 108 and is historical.
 
 ## Negative controls (synthetic build tree)
 
