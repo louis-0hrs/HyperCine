@@ -211,8 +211,10 @@ test. Two measured survivors are deliberately **not** registered or counted:
 report `reason` equals `checks[0]['reason']` because the first check always
 carries the verdict status, and removing `TypeError` from the exception tuple
 has no reachable input, since context validation refuses the wrong types first.
-Replacing the unknown-dialect comparison value with another non-matching string
-is likewise equivalent. Focused suites: 40/40 contract tests and 68/68 mutations.
+Swapping the unknown-dialect comparison value is **not** equivalent: another
+non-matching string makes a resource-refused unknown dialect FAIL, which
+`test_unknown_dialect_is_not_a_claim_failure` catches.
+Focused suites: 40/40 contract tests and 68/68 mutations.
 Strict serial SDK-free Release standalone gate with external decode required:
 181 registered, 181 passed, 0 failed, 0 skipped, 2124.55 s, one parallel job;
 `scalar_original_stage_replay` is `NOT_RUN` because no original scalar oracle
