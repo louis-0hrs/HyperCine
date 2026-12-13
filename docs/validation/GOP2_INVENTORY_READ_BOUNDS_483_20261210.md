@@ -148,3 +148,42 @@ GoPro/CFHD interoperability claim or any VC-5 conformance row. Frozen
 CI/release policy are unchanged.
 The bounded-read changes here apply to `inventory()` only. The separate
 `seal()` and `digest()` paths in the same module are outside this repair.
+
+## Retained #508 controls and classification contract
+
+This test-only follow-up uses integration snapshot
+`a4650920cce0760e6144b15db3155c944c02694b` as its baseline. Its tree
+`74edfd8359e827afc200525faf7d72354c96216e` is also published in
+[#530](https://github.com/louis-0hrs/HyperCine/pull/530) at source head
+`43c081860947156946ce46914abd7aeefcbd8abf`.
+It preserves four useful controls from [#508](https://github.com/louis-0hrs/HyperCine/pull/508),
+source head `d594229caf8c0d199b85a64283234ae6785161ca`, adapted to the shared
+`ReadProbe` helper. It imports no history or runtime implementation from that
+Draft; the pinned traversal, lifetime and enumeration-cleanup repair is unchanged.
+
+- An actual **4,194,304-byte** JSON manifest is admitted, with the exact returned
+  length, SHA-256 and discovery classification. The policy constant is not patched.
+- Truncation after descriptor size inspection is refused with the exact short-read
+  reason before JSON parsing. The existing growth control remains unchanged.
+- An empty manifest retains its zero-byte digest and `INVALID_JSON` record.
+- During one deterministic read callback, POSIX permits renaming the temporary
+  root while the open descriptor still supplies its original bytes. Windows must
+  refuse that rename while pinned and permit the identical rename after inventory
+  returns. Both branches retain the original digest and discovery result.
+
+The [submitted review](https://github.com/louis-0hrs/HyperCine/pull/508#pullrequestreview-6316068746)
+also requires a control for the documented leaf-identity boundary. A fifth test
+supplies classification metadata from a distinct, same-size ordinary fixture.
+The inventory record must describe the bytes actually consumed, including their
+digest and discovery classification; it does not claim that those bytes identify
+the previously classified leaf. This uses a static metadata stub. The existing
+256-sibling controls now also verify each two-byte manifest digest, including in
+the subprocess with a 64-descriptor limit, as requested by the same review.
+
+Focused Linux x86_64 / CPython 3.12.16 result: **40 tests run, 39 passed and one
+Windows handle-count skip** in both modes (1.323 s normal, 1.100 s optimized).
+All five added tests, the POSIX rename branch, the descriptor-limit arm and both
+enumeration-cleanup controls executed. The Windows rename/refusal/release branch
+and actual Windows handle measurement are **NOT_RUN** on this host. Full combined
+CTest and current hosted acceptance for this follow-up remain pending; historical
+results above are not reassigned to the changed test tree.
