@@ -4,6 +4,7 @@
 import importlib.util
 import io
 from pathlib import Path
+import re
 import types
 import unittest
 
@@ -50,10 +51,43 @@ MUTATIONS = [
  ('output_budget', "require(len(json.dumps(report)) <= MAX_OUTPUT, 'OUTPUT_BUDGET')", 'pass', 'test_budgets'),
  ('boolean', 'type(value) is int', 'isinstance(value, int)', 'test_strict_context_types'),
  ('coverage_false_pass', "row('coverage', 'UNQUALIFIED'", "row('coverage', 'PASS'", 'test_coverage_and_claims'),
+
+ # The removals below complete the set: every require(...) site in the inspector
+ # has a mutation that deletes it, including both MISSING_HEADER and both
+ # INPUT_BUDGET sites. test_every_inspector_check_is_registered enforces that.
+ ('context_fields', "require(type(c) is dict and set(c) == {'claim', 'acceptance_claim', 'parts', 'build_parts', 'runtime_parts', 'source', 'decoder'}, 'CONTEXT_FIELDS')", 'pass', 'test_strict_context_contract'),
+ ('claim', "require(c['claim'] in ('vc5', 'legacy-cfhd', 'identify'), 'CLAIM')", 'pass', 'test_strict_context_contract'),
+ ('acceptance_claim', "require(c['acceptance_claim'] in ('encoder', 'decoder'), 'ACCEPTANCE_CLAIM')", 'pass', 'test_strict_context_contract'),
+ ('parts_contract', "require(type(v) is list and len(v) <= len(PARTS) and all(integer(x, 1, 10) and x in PARTS for x in v) and len(set(v)) == len(v), 'PARTS')", 'pass', 'test_strict_context_types'),
+ ('part1_required', "require(1 in c['parts'], 'PART1_REQUIRED')", 'pass', 'test_strict_context_types'),
+ ('source_fields', "require(type(s) is dict and set(s) == {'commit', 'tree', 'dirty', 'build_sha256', 'executable_sha256'}, 'SOURCE_FIELDS')", 'pass', 'test_strict_context_types'),
+ ('source_identity', "require(identity(s['commit'], 40) and identity(s['tree'], 40) and type(s['dirty']) is bool and identity(s['build_sha256'], 64) and identity(s['executable_sha256'], 64), 'SOURCE_IDENTITY')", 'pass', 'test_strict_context_contract'),
+ ('decoder_fields', "require(type(d) is dict and set(d) == {'state', 'qualified', 'executable_sha256', 'version_id', 'configuration_sha256', 'warnings', 'errors', 'exit_code', 'pixel_format', 'output_sha256', 'materials_available', 'inventory_complete', 'pixels_equal'}, 'DECODER_FIELDS')", 'pass', 'test_strict_context_contract'),
+ ('decoder_state', "require(d['state'] in ('not_run', 'completed', 'unavailable') and type(d['qualified']) is bool, 'DECODER_STATE')", 'pass', 'test_strict_context_types'),
+ ('decoder_boolean', "require(type(d[k]) is bool, 'DECODER_BOOLEAN')", 'pass', 'test_strict_context_contract'),
+ ('decoder_counts', "require(integer(d['warnings'], 0, 1000000) and integer(d['errors'], 0, 1000000), 'DECODER_COUNTS')", 'pass', 'test_strict_context_types'),
+ ('decoder_exit', "require(d['exit_code'] is None or integer(d['exit_code'], -255, 255), 'DECODER_EXIT')", 'pass', 'test_strict_context_types'),
+ ('pixel_format', "require(d['pixel_format'] in ('unknown', 'rg48', 'b64a', 'byr4', 'nv12', 'yuv422p10le'), 'PIXEL_FORMAT')", 'pass', 'test_strict_context_types'),
+ ('decoder_identity', "require(d[k] is None or identity(d[k], 64), 'DECODER_IDENTITY')", 'pass', 'test_strict_context_types'),
+ ('decoder_version', "require(d['version_id'] is None or (isinstance(d['version_id'], str) and re.fullmatch('[A-Za-z0-9_.-]{1,64}', d['version_id']) is not None), 'DECODER_VERSION')", 'pass', 'test_strict_context_contract'),
+ ('completed_identity', "require(d['exit_code'] is not None and all(d[k] is not None for k in ('executable_sha256', 'configuration_sha256', 'output_sha256', 'version_id')) and d['pixel_format'] != 'unknown', 'COMPLETED_IDENTITY')", 'pass', 'test_strict_context_contract'),
+ ('empty_input', "require(len(data) >= 4, 'TRUNCATED_FRAMING')", 'pass', 'test_framing'),
+ ('header_before_chunks', "                require(REQUIRED <= fields.keys(), 'MISSING_HEADER')", '                pass', 'test_header_checked_before_chunk_structure'),
+ ('read_budget', "require(len(content) <= limit, 'INPUT_BUDGET')", 'pass', 'test_nonregular_and_bounded_file'),
+ ('duplicate_json_key', "require(k not in result, 'DUPLICATE_JSON_KEY')", 'pass', 'test_duplicate_context_key'),
 ]
 
 
 class MutationTests(unittest.TestCase):
+    def test_every_inspector_check_is_registered(self):
+        source = t.TOOL.read_text()
+        codes = re.findall(r"require\(.*, '([A-Z0-9_]+)'\)\r?$", source, re.MULTILINE)
+        # A call spanning lines would be invisible to the scan above, so count it.
+        self.assertEqual(source.count('require(') - 1, len(codes), 'a require call spans lines')
+        registered = [code for _, before, _, _ in MUTATIONS
+                      for code in re.findall(r"require\(.*, '([A-Z0-9_]+)'\)", before)]
+        self.assertEqual(sorted(codes), sorted(registered))
+
     def test_backward_mutations(self):
         original = t.v
         source = t.TOOL.read_text()

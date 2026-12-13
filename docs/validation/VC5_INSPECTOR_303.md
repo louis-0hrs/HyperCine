@@ -151,16 +151,29 @@ python3 -B tests/test_vc5_inspect.py -v
 python3 -B tests/test_vc5_inspect_mutations.py -v
 ```
 
-25 contract tests cover structure positives, malformed framing/header/chunks,
+29 contract tests cover structure positives, malformed framing/header/chunks,
 PatternWidth context, both prescale interpretations, dialect claims, parts,
-reference false-PASS controls, strict types, budgets, privacy and finite CLI.
+reference false-PASS controls, strict context fields and identities, budgets,
+privacy and finite CLI.
 Review regressions include unsupported-body UNQUALIFIED, resource BLOCKED,
 known-dialect retention, real CLI unknown/malformed/private/oversized arguments,
-sanitized in-process parser behavior and working help. The 36 backward mutations
-include blanket-FAIL promotion and restoring default argparse argument echo.
+sanitized in-process parser behavior, working help, and a duplicated context key
+that must be refused rather than resolved last-wins. A chunk is structurally
+parsed only after the required header tags are present, so an incomplete header
+is reported ahead of an unparseable chunk.
+The 56 backward mutations include blanket-FAIL promotion and restoring default
+argparse argument echo. Among them, **every** `require(...)` check of the
+inspector is removed exactly once: 38 sites, including both `MISSING_HEADER`
+and both `INPUT_BUDGET` sites.
+`test_every_inspector_check_is_registered` compares the codes the tool refuses
+with the codes the registry removes, so a new check that no mutation reaches,
+or a call that spans lines and hides from the scan, fails instead of passing
+silently.
 The mutation suite compiles individual mutants **in memory**, never changing
 owner source; each mapped regression test must fail for its mutant. Baseline
 runs must succeed separately; a mutation harness success means mutations caught.
+A removed check proves that one refusal is noticed, not that the accepted
+structure is normatively correct.
 
 The SDK-free CTest registration includes all six entries: inspector contract,
 inspector mutation, and synthetic ledger, each in normal and optimized Python.

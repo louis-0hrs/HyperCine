@@ -66,6 +66,10 @@ class InspectorTests(unittest.TestCase):
         self.refusal(b'VC-5', 'MISSING_HEADER')
         self.refusal(stream(chunk=b''), 'MISSING_BODY')
 
+    def test_header_checked_before_chunk_structure(self):
+        # An incomplete header must be reported before an unparseable chunk.
+        self.refusal(b'VC-5'+pair(20, 1)+pair(0x6000, 2)+b'abcd', 'MISSING_HEADER')
+
     def test_header_legality(self):
         self.refusal(stream(pair(999, 1)), 'HEADER_TAG')
         self.refusal(stream(pair(20, 1)), 'DUPLICATE_HEADER')
@@ -139,6 +143,41 @@ class InspectorTests(unittest.TestCase):
             c = context(); c['decoder'][key] = value
             with self.assertRaises(v.Refusal): v.evidence(stream(), c)
 
+    def test_strict_context_contract(self):
+        def expect(code, mutate):
+            c = context()
+            mutate(c)
+            with self.assertRaisesRegex(v.Refusal, '^'+code+'$'):
+                v.evidence(stream(), c)
+
+        def put(field, value):
+            return lambda c: c.__setitem__(field, value)
+
+        def local(field, value):
+            return lambda c: c['decoder'].__setitem__(field, value)
+
+        def source(field, value):
+            return lambda c: c['source'].__setitem__(field, value)
+
+        expect('CONTEXT_FIELDS', put('unexpected', True))
+        for field in ('claim', 'acceptance_claim', 'parts', 'source', 'decoder'):
+            expect('CONTEXT_FIELDS', lambda c, f=field: c.pop(f))
+        expect('CLAIM', put('claim', 'VC-5'))
+        expect('ACCEPTANCE_CLAIM', put('acceptance_claim', 'both'))
+        expect('DECODER_FIELDS', local('unexpected', 1))
+        expect('DECODER_FIELDS', lambda c: c['decoder'].pop('pixels_equal'))
+        for field, value in (('commit', 'a'*39), ('commit', 'g'*40), ('tree', 'B'*40), ('dirty', 1),
+                             ('build_sha256', 'c'*63), ('executable_sha256', 'd'*63)):
+            expect('SOURCE_IDENTITY', source(field, value))
+        for field in ('materials_available', 'inventory_complete', 'pixels_equal'):
+            expect('DECODER_BOOLEAN', local(field, 1))
+            expect('DECODER_BOOLEAN', local(field, 0))
+        for value in ('has space', 'x'*65, ''):
+            expect('DECODER_VERSION', local('version_id', value))
+        for field in ('exit_code', 'executable_sha256', 'configuration_sha256', 'output_sha256', 'version_id'):
+            expect('COMPLETED_IDENTITY', local(field, None))
+        expect('COMPLETED_IDENTITY', local('pixel_format', 'unknown'))
+
     def test_budgets(self):
         self.refusal(bytes(v.MAX_BYTES+1), 'INPUT_BUDGET')
         self.refusal(stream(chunk=pair(0x4000, 0)*v.MAX_SEGMENTS), 'SEGMENT_BUDGET')
@@ -163,6 +202,20 @@ class InspectorTests(unittest.TestCase):
         self.assertEqual(self.cli(b'bad!', context()).returncode, 1)
         self.assertEqual(self.cli(stream(), '{"claim":1,"claim":2}').returncode, 2)
         self.assertEqual(self.cli(stream(), '['*1000).returncode, 2)
+
+    def test_duplicate_context_key(self):
+        # A duplicated key in an otherwise valid context must be refused, not
+        # resolved last-wins into an accepted report. In process, because the
+        # mutation harness replaces the parsing hook rather than the tool file.
+        duplicated = json.dumps(context())[:-1] + ', "claim": "identify"}'
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; b = Path(directory)/'context'
+            a.write_bytes(stream()); b.write_text(duplicated)
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = v.main(['--input', str(a), '--context', str(b)])
+        self.assertEqual(code, 2)
+        self.assertEqual(json.loads(output.getvalue())['error'], 'INSPECTION_REFUSED')
 
     def test_privacy(self):
         sentinel = 'DO_NOT_ECHO_PRIVATE_SENTINEL'
