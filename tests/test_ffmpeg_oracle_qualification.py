@@ -540,6 +540,13 @@ class DescendantLivenessTest(unittest.TestCase):
                     state = stat.read_text().rsplit(')', 1)[1].split()[0]
                 except FileNotFoundError:
                     return
+                except ProcessLookupError:
+                    # ESRCH: the kernel released the pid between the open and
+                    # the read. That is the task already gone -- strictly more
+                    # evidence of exit than an unreaped Z. Reaping happens at a
+                    # moment a loaded runner can land inside this window, and a
+                    # still-running process would have returned a live state.
+                    return
                 if state in ('Z', 'X'):  # exited, possibly not yet reaped by the OS
                     return
                 if time.monotonic() >= deadline:
