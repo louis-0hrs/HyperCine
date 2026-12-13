@@ -188,6 +188,13 @@ The `RecursionError` removal is only observable where deep JSON nesting
 overflows the interpreter's recursion. CPython 3.15.2 parses the same input
 without raising it, so the harness probes the parser once and reports that one
 removal as `SKIP` there instead of counting it as caught; a skip is not a pass.
+The CPU Reference CI Windows job pins CPython 3.12 like the other workflows, so
+the counted set stays reachable on the hosted job too. It had been left on the
+image default, which had moved to 3.15.2; there the removal is an equivalent
+mutant, because 3.15.0b2 still parses 10 000 and 16 384 nesting (the whole
+16384-byte context budget) and only recurses at 100 000, so no admissible
+context reaches the clause. The probe stays for a local interpreter of that
+kind; the pin is what keeps the hosted result from drifting again.
 `test_every_inspector_check_is_registered` compares the codes the tool refuses
 with the codes the registry removes across both site kinds, so a new refusal
 check that no mutation reaches, or a call that spans lines and hides from the
@@ -218,8 +225,9 @@ has no reachable input, since context validation refuses the wrong types first.
 Swapping the unknown-dialect comparison value is **not** equivalent: another
 non-matching string makes a resource-refused unknown dialect FAIL, which
 `test_unknown_dialect_is_not_a_claim_failure` catches.
-Focused suites: 40/40 contract tests and 68/68 mutations on CPython 3.12
-(67 caught and one skipped where the JSON parser is iterative).
+Focused suites: 40/40 contract tests and 68/68 mutations, all 68 caught, on
+CPython 3.12.13; the same suites on CPython 3.15.0b2 are 40/40 and 67 caught
+with the recursion removal skipped.
 Strict serial SDK-free Release standalone gate with external decode required:
 181 registered, 181 passed, 0 failed, 0 skipped, 2124.55 s, one parallel job;
 `scalar_original_stage_replay` is `NOT_RUN` because no original scalar oracle
