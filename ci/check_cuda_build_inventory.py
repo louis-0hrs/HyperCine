@@ -53,6 +53,12 @@ CUDA_TESTS = (
     'test_entropy_capacity', 'test_entropy_parallel', 'test_hybrid_roundtrip',
     'test_phase2a', 'test_phase2b', 'test_phase2c', 'test_phase2d',
 )
+# Not CUDA-gated, but this configuration is the only Linux upstream-enabled
+# build. Issue #11 needs this executable and its CTest registration on Linux;
+# re-narrowing the registration to Windows would otherwise leave the build
+# green while the dump tool silently disappeared from every Linux runner.
+UPSTREAM_TESTS = ('decoder_sdk_dump',)
+UPSTREAM_TEST_NAMES = ('decoder_differential_yu64_unpack',)
 
 # Floors, not equalities: adding targets must never fail the gate. They are
 # measured, not estimated, on the Linux CUDA-ON configuration
@@ -61,7 +67,8 @@ CUDA_TESTS = (
 #
 #   compiled objects        129   (45 C + 78 CXX + 6 CUDA, from the build log)
 #   compiled TUs            126   (unique source files in compile_commands.json)
-#   registered CTest tests   31   (ctest -N, Linux CUDA-ON)
+#   registered CTest tests   32   (ctest -N, Linux CUDA-ON; includes issue #11's
+#                                  decoder_sdk_dump registration)
 #
 # The previous revision documented "167 TUs / 22 tests". Neither number
 # described the configuration: 167 counted every Ninja edge including links and
@@ -72,7 +79,7 @@ CUDA_TESTS = (
 # total so a future format change fails loudly instead of undercounting again.
 MIN_COMPILED_OBJECTS = 129
 MIN_COMPILED_TUS = 126
-MIN_REGISTERED_TESTS = 31
+MIN_REGISTERED_TESTS = 32
 
 # ctest -N prints `  Test #10: name` and `  Test  #1: name`: the number is
 # right-aligned, so single-digit ids carry an extra space.
@@ -171,7 +178,7 @@ def main():
     for name in CUDA_BENCHMARKS + ALWAYS_BENCHMARKS:
         if not built_executable(args.build_dir, 'benchmarks', name):
             missing.append('benchmarks/' + name)
-    for name in CUDA_TESTS:
+    for name in CUDA_TESTS + UPSTREAM_TESTS:
         if not built_executable(args.build_dir, 'tests', name):
             missing.append('tests/' + name)
     if missing:
@@ -179,7 +186,8 @@ def main():
             'configured-target inventory is incomplete: {} of {} expected '
             'executables were never built: {}'.format(
                 len(missing),
-                len(CUDA_BENCHMARKS) + len(ALWAYS_BENCHMARKS) + len(CUDA_TESTS),
+                len(CUDA_BENCHMARKS) + len(ALWAYS_BENCHMARKS) +
+                len(CUDA_TESTS) + len(UPSTREAM_TESTS),
                 ', '.join(missing)))
 
     # 2) Build log: errors, and the number of objects actually compiled.
@@ -223,6 +231,11 @@ def main():
                 failures.append(
                     'CUDA test {} has no CTest registration: its executable '
                     'may exist, but nothing would run it'.format(name))
+        for name in UPSTREAM_TEST_NAMES:
+            if name not in names:
+                failures.append(
+                    'upstream test {} has no CTest registration: its executable '
+                    'may exist, but nothing would run it'.format(name))
 
     # 4) Compiled translation units, independent of the log.
     tus, error = compiled_tus(args.build_dir)
@@ -245,7 +258,7 @@ def main():
           'compiled, {} translation units registered, {} CTest tests '
           'registered, 0 error lines)'.format(
               len(CUDA_BENCHMARKS) + len(ALWAYS_BENCHMARKS),
-              len(CUDA_TESTS), compiled, tus, total))
+              len(CUDA_TESTS) + len(UPSTREAM_TESTS), compiled, tus, total))
     return 0
 
 
