@@ -56,6 +56,36 @@ class OutputSafety(unittest.TestCase):
                 self.skipTest("Windows directory symlink privilege is unavailable")
             raise
 
+    def snapshot(self, directory):
+        return {path.relative_to(directory).as_posix(): self.digest(path)
+                for path in sorted(directory.rglob("*")) if path.is_file()}
+
+    def foreign_staging_evidence(self):
+        """Evidence of an interrupted run this process does not own."""
+        stage = self.root / ".hypercine-incomplete-999-0"
+        (stage / "nested").mkdir(parents=True)
+        (stage / "frame_0000.cfhd").write_bytes(b"prior interrupted frame")
+        (stage / "nested" / "trace.json").write_bytes(b"prior incomplete trace")
+        return stage, self.snapshot(stage)
+
+    def test_foreign_staging_evidence_survives_a_published_run(self):
+        stage, before = self.foreign_staging_evidence()
+        result = self.invoke(self.output, self.input)
+        self.assertEqual(result.returncode, 0, result.stderr.decode(errors="replace"))
+        self.assertTrue(stage.is_dir(), "unowned staging directory was removed")
+        self.assertEqual(self.snapshot(stage), before, "previous staging evidence changed")
+        self.assertEqual(sorted(p.name for p in self.output.iterdir()),
+                         ["frame_0000.cfhd", "trace.json"])
+        self.assertEqual(len(json.loads((self.output / "trace.json").read_text())["frames"]), 1)
+        self.assertEqual(self.digest(self.input), self.input_hash)
+
+    def test_foreign_staging_evidence_survives_a_refused_run(self):
+        stage, before = self.foreign_staging_evidence()
+        self.refused(self.invoke(self.output, self.inputs / "missing.bgra"))
+        self.assertTrue(stage.is_dir(), "unowned staging directory was removed")
+        self.assertEqual(self.snapshot(stage), before, "previous staging evidence changed")
+        self.assertFalse(self.output.exists(), "refused request published a run")
+
     def test_existing_trace_survives_invalid_first_input(self):
         self.output.mkdir()
         sentinel = self.output / "trace.json"
