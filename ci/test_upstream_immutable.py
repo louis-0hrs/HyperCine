@@ -23,14 +23,24 @@ FROZEN_UPSTREAM_TREE = checker.FROZEN_UPSTREAM_TREE
 verify_upstream = checker.verify_upstream
 
 # Original SDK commit whose root tree is FROZEN_UPSTREAM_TREE. The verifier's
-# docstring names it and the documents below quote it; this is the commit
-# identity the documentation must keep, not a second independent tree pin.
+# docstring names it; it is the commit identity the documentation must keep,
+# not a second independent tree pin.
 FROZEN_UPSTREAM_BASELINE = '11574d0295771edccadd17af14af74a539f924c7'
+# Current provenance and design statements that state the pin as the value in
+# force, including the document that defines the baseline. Dated receipts,
+# dated host tables and generated JSON evidence record what was checked then,
+# are not rewritten when the pin moves, and are deliberately absent here.
 DOCUMENTED_PINS = {
     'README.md': (FROZEN_UPSTREAM_BASELINE,),
+    'AGENTS.md': (FROZEN_UPSTREAM_BASELINE,),
+    'THIRD_PARTY_NOTICES.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/UPSTREAM.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/NEXT_INVERSE_STAGE_144.md': (FROZEN_UPSTREAM_TREE,
+                                      FROZEN_UPSTREAM_BASELINE),
+    'docs/SCALAR_INVERSE_STAGE_144.md': (FROZEN_UPSTREAM_TREE,
+                                        FROZEN_UPSTREAM_BASELINE),
     'docs/validation/frozen_reference_gates_363.md': (FROZEN_UPSTREAM_TREE,
-                                                    FROZEN_UPSTREAM_BASELINE),
-    'docs/SCALAR_INVERSE_STAGE_144.md': (FROZEN_UPSTREAM_TREE, FROZEN_UPSTREAM_BASELINE),
+                                                     FROZEN_UPSTREAM_BASELINE),
 }
 HEX40 = re.compile(r'\b[0-9a-f]{40}\b')
 
@@ -313,14 +323,18 @@ class DocumentedPinTests(unittest.TestCase):
         self.assertEqual(missing, [], 'documented reference pin is stale')
 
     def test_a_rotated_pin_is_reported_missing(self):
-        # The check above is only discriminating if one rotated token in one
-        # document is reported and the untouched text is not.
-        text = 'frozen tree `%s`, root of `%s`\n' % (FROZEN_UPSTREAM_TREE,
-                                                    FROZEN_UPSTREAM_BASELINE)
-        self.assertEqual(missing_pins(text, DOCUMENTED_PINS['README.md']), [])
-        rotated = text.replace(FROZEN_UPSTREAM_BASELINE, '0' * 40)
-        self.assertEqual(missing_pins(rotated, DOCUMENTED_PINS['README.md']),
-                         [FROZEN_UPSTREAM_BASELINE])
+        # The check above is only discriminating if every listed pin in every
+        # listed document is reported when rotated and the untouched text is
+        # not. One document's pin alone would not cover the other entries.
+        for name, pins in DOCUMENTED_PINS.items():
+            with self.subTest(document=name):
+                text = 'frozen tree `%s`, root of `%s`\n' % (FROZEN_UPSTREAM_TREE,
+                                                            FROZEN_UPSTREAM_BASELINE)
+                self.assertEqual(missing_pins(text, pins), [])
+                for pin in pins:
+                    rotated = text.replace(pin, '0' * 40)
+                    self.assertEqual(missing_pins(rotated, pins), [pin],
+                                     '%s: rotated pin was not reported' % name)
 
 
 if __name__ == '__main__':
