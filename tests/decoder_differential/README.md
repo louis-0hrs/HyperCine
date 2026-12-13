@@ -15,6 +15,15 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
+`decoder_sdk_dump` and its synthetic self-test are registered on both Windows
+and Unix-like hosts, not Windows only. On Linux, configurations with
+`HYPERCINE_BUILD_TESTS=ON` that build the frozen SDK archive (including the
+CUDA-ON build job, which compiles without
+executing CUDA) also build and link the dump executable, and CTest runs
+`decoder_differential_yu64_unpack` wherever the archive configuration runs
+CTest. The self-test unpacks synthetic planes and needs no corpus; the
+comparison below still needs the private corpus.
+
 Configure `HYPERCINE_GOLDEN_DIR` locally to the six-quality corpus root from
 #24. Set `FFMPEG` and `FFPROBE` locally to the executable paths. Run:
 
