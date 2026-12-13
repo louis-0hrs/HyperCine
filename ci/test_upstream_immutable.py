@@ -26,18 +26,64 @@ verify_upstream = checker.verify_upstream
 # docstring names it and the documents below quote it; this is the commit
 # identity the documentation must keep, not a second independent tree pin.
 FROZEN_UPSTREAM_BASELINE = '11574d0295771edccadd17af14af74a539f924c7'
+# Every maintained document that states the reference identity as current
+# project context. A rotation cannot be found by scanning for the right value,
+# so each carrier is named here and checked for the pins it quotes.
 DOCUMENTED_PINS = {
     'README.md': (FROZEN_UPSTREAM_BASELINE,),
+    'AGENTS.md': (FROZEN_UPSTREAM_BASELINE,),
+    'THIRD_PARTY_NOTICES.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/CUDA_PHASE1.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/EXTREME_RESOLUTION_17K_FEASIBILITY.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/FFMPEG_VS_GOPRO_DECODER.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/NEXT_INVERSE_STAGE_144.md': (FROZEN_UPSTREAM_TREE,
+                                       FROZEN_UPSTREAM_BASELINE),
+    'docs/REFERENCE_BASELINE.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/REFERENCE_CINEFORM_FORMAT_F1.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/REFERENCE_CINEFORM_FORMAT_F2.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/REFERENCE_CINEFORM_FORMAT_MATRIX.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/SCALAR_INVERSE_STAGE_144.md': (FROZEN_UPSTREAM_TREE,
+                                        FROZEN_UPSTREAM_BASELINE),
+    'docs/SMALL_CHROMA_ORACLE.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/UPSTREAM.md': (FROZEN_UPSTREAM_BASELINE,),
     'docs/validation/frozen_reference_gates_363.md': (FROZEN_UPSTREAM_TREE,
-                                                    FROZEN_UPSTREAM_BASELINE),
-    'docs/SCALAR_INVERSE_STAGE_144.md': (FROZEN_UPSTREAM_TREE, FROZEN_UPSTREAM_BASELINE),
+                                                     FROZEN_UPSTREAM_BASELINE),
 }
+# Receipts record the identity a run actually used; they are frozen evidence,
+# not current statements, so they keep the value they were written with instead
+# of being updated when the pin moves.
+RECEIPT_PREFIXES = ('benchmarks/', 'docs/evidence/', 'docs/validation/', 'tests/')
+RECEIPT_DOCUMENTS = frozenset({
+    'docs/FUNDAMENTAL_SAFETY_AUDIT_20261111.md',
+    'docs/ISSUE321_WINDOWS_CORPUS_VERIFICATION.md',
+    'docs/SAFETY_CONTINUATION_20261112.md',
+    'docs/SDK_GOLDENS_REFRESH_46.md',
+})
 HEX40 = re.compile(r'\b[0-9a-f]{40}\b')
 
 
 def missing_pins(text, pins):
     tokens = set(HEX40.findall(text))
     return [pin for pin in pins if pin not in tokens]
+
+
+def unregistered_carriers(root):
+    """Markdown that quotes a reference pin without being classified above."""
+    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
+                             capture_output=True, check=True).stdout
+    carriers = []
+    for raw in listing.split(b'\0'):
+        if not raw:
+            continue
+        name = raw.decode('utf-8')
+        if (not name.endswith('.md') or name.startswith('upstream/')
+                or name in DOCUMENTED_PINS or name in RECEIPT_DOCUMENTS
+                or name.startswith(RECEIPT_PREFIXES)):
+            continue
+        tokens = set(HEX40.findall((root / name).read_text(encoding='utf-8')))
+        if tokens & {FROZEN_UPSTREAM_TREE, FROZEN_UPSTREAM_BASELINE}:
+            carriers.append(name)
+    return carriers
 
 
 class FrozenUpstreamTests(unittest.TestCase):
@@ -305,22 +351,31 @@ class FrozenUpstreamTests(unittest.TestCase):
 class DocumentedPinTests(unittest.TestCase):
     """A rotated reference pin must not survive silently in the documentation."""
 
-    def test_documents_carry_the_verifier_pins(self):
+    def test_every_carrier_states_the_verifier_pins(self):
         root = Path(__file__).resolve().parents[1]
         missing = ['%s: %s' % (name, pin)
                    for name, pins in DOCUMENTED_PINS.items()
                    for pin in missing_pins((root / name).read_text(encoding='utf-8'), pins)]
         self.assertEqual(missing, [], 'documented reference pin is stale')
 
-    def test_a_rotated_pin_is_reported_missing(self):
-        # The check above is only discriminating if one rotated token in one
-        # document is reported and the untouched text is not.
-        text = 'frozen tree `%s`, root of `%s`\n' % (FROZEN_UPSTREAM_TREE,
-                                                    FROZEN_UPSTREAM_BASELINE)
-        self.assertEqual(missing_pins(text, DOCUMENTED_PINS['README.md']), [])
-        rotated = text.replace(FROZEN_UPSTREAM_BASELINE, '0' * 40)
-        self.assertEqual(missing_pins(rotated, DOCUMENTED_PINS['README.md']),
-                         [FROZEN_UPSTREAM_BASELINE])
+    def test_a_rotation_in_each_carrier_is_reported(self):
+        # The list is only discriminating if a rotation in any named document's
+        # own text is reported, so rotate the pin in the document itself rather
+        # than in a synthetic copy of one line.
+        root = Path(__file__).resolve().parents[1]
+        for name, pins in DOCUMENTED_PINS.items():
+            text = (root / name).read_text(encoding='utf-8')
+            self.assertEqual(missing_pins(text, pins), [], name)
+            for pin in pins:
+                rotated = text.replace(pin, '0' * 40)
+                self.assertEqual(missing_pins(rotated, pins), [pin], name)
+
+    def test_a_new_carrier_must_be_registered(self):
+        # An unregistered document that quotes the pin is how the earlier
+        # three-document list went stale; adding one must fail until named.
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(unregistered_carriers(root), [],
+                         'register the new document or classify it as a receipt')
 
 
 if __name__ == '__main__':
