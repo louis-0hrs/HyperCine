@@ -17,6 +17,9 @@ that integration tree; it is not an own-base result and it does not accept
 `INVENTORY_CLASS_TRACE_374_20261212.md` and
 `INVENTORY_CLASS_BLOB_IDENTITY_374_20261212.md`.
 
+Later independent reviews are linked, with their original platform and run
+boundaries, in [the dated review addendum](INVENTORY_CLASS_REVIEW_ADDENDUM_374_20261213.md).
+
 ## Exact identities
 
 | Item | Value |
