@@ -1,7 +1,10 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 HyperCine Contributors.
 # Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE.
-"""Partial syntax evidence only; never a VC-5 conformance oracle."""
+"""Partial syntax evidence only; never a VC-5 conformance oracle.
+
+A recorded report is re-derived from its input and context, not trusted.
+"""
 import argparse
 import hashlib
 import json
@@ -195,14 +198,41 @@ def unique_object(pairs):
     return result
 
 
+def verify_report(document, data, context):
+    """Re-derive a recorded report; a claim it carries is never trusted."""
+    require(type(document) is dict, 'REPORT_OBJECT')
+    try:
+        encoded = json.dumps(document, sort_keys=True, separators=(',', ':'))
+    except (TypeError, ValueError, RecursionError):
+        raise Refusal('REPORT_BUDGET') from None
+    require(len(encoded) <= MAX_OUTPUT, 'REPORT_BUDGET')
+    require(document == evidence(data, context), 'REPORT_REDERIVATION_MISMATCH')
+    return {'status': 'VERIFIED', 'reason': 'REPORT_REDERIVED'}
+
+
 def main(argv=None):
     parser = SafeArgumentParser(prog='vc5_inspect', description=__doc__, allow_abbrev=False)
-    parser.add_argument('--input', required=True)
-    parser.add_argument('--context', required=True)
+    parser.add_argument('--input')
+    parser.add_argument('--context')
+    parser.add_argument('--verify-report')
     try:
         args = parser.parse_args(argv)
+        require(args.input is not None and args.context is not None, 'CLI_ARGUMENTS')
         context = json.loads(read_bounded(args.context, 16384), object_pairs_hook=unique_object)
-        report = evidence(read_bounded(args.input, MAX_BYTES), context)
+        validate_context(context)
+        data = read_bounded(args.input, MAX_BYTES)
+        if args.verify_report is not None:
+            try:
+                content = read_bounded(args.verify_report, MAX_OUTPUT)
+                document = json.loads(content, object_pairs_hook=unique_object)
+                result = verify_report(document, data, context)
+            except Refusal as exc:
+                print(json.dumps({'error': 'REPORT_REJECTED', 'reason': str(exc)},
+                                 separators=(',', ':')))
+                return 1
+            print(json.dumps(result, sort_keys=True, separators=(',', ':')))
+            return 0
+        report = evidence(data, context)
         print(json.dumps(report, sort_keys=True, separators=(',', ':')))
         return 1 if report['verdict'] == 'FAIL' else 2 if report['verdict'] == 'BLOCKED' else 3
     except (OSError, ValueError, TypeError, RecursionError):
