@@ -4,6 +4,7 @@
   "tracking_issue": 371,
   "slice": "S1",
   "base_commit": "6a3924844fa2455bc271f6e6ddffca64faf7b366",
+  "source_sha256_basis": "Windows worktree bytes at base_commit with CRLF line endings",
   "source_sha256": {
     "CMakeLists.txt": "4e3692d68c6ec608006ece8d081f1c29c4344acce49be4c30382d97ff5b4b1c0",
     "ci/run_standalone.py": "283a6d502f8d078d593b05afd9ad5544acfb71ef496726716ede565d7973f5fe",
@@ -50,5 +51,5 @@
     "The 120-frame manifest replay, the Windows-SDK oracle and macOS are NOT_RUN.",
     "The marker is a gate re-baseline on a second host, not a re-measurement of the Linux record, and no codec, performance or conformance claim follows."
   ],
-  "measurement": "The registered and passed counts are ci/run_standalone.py's own registration check and JUnit report; the gate refuses a missing, duplicate or skipped test and verifies the frozen upstream tree before running. The raw log stays outside Git; only its SHA-256 is recorded."
+  "measurement": "The Windows run at base_commit predates #506. The registered and passed counts are ci/run_standalone.py's own registration check and JUnit report; the gate refuses a missing, duplicate or skipped test and verifies the frozen upstream tree before running. The raw log stays outside Git; only its SHA-256 is recorded."
 }

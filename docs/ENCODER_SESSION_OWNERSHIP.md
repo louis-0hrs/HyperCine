@@ -49,12 +49,14 @@ The source becomes **inactive**, and `active()` reports `false`.
 | `state()` | Default frame/rate state; transferred diagnostic identity cleared | No public state accessor |
 | `session_quality()` / `coefficient_hashing()` | Default FilmScan3 / hashing enabled, with no active session | Policies are represented by the default config |
 | `SetSessionQuality` | Throws `std::logic_error` | No such setter |
+| `FrontendAccess::SetDiagnosticSerial` / `SetHashSession` | Throws `std::logic_error` before re-stamping the identity | Not applicable |
 | `SetCoefficientHashing` / `Reset` | No-op; cannot reactivate the encoder | `Reset` is a no-op and `noexcept` |
 | `config()` / `selection()` | Not applicable | Default config, empty frontend and refused selection |
 | Move assignment from an active owner | Installs the transferred session | Installs its config, selection and encoder together |
 | Move from another inactive owner | Remains inactive | Remains inactive |
 
-The internal frontend-injection seam also refuses an inactive encoder. A
+The internal frontend-injection seam and the internal diagnostic-identity
+setters also refuse an inactive encoder. A
 fresh session must be constructed before ownership can be assigned back into
 the old owner. A session's diagnostic identity continues at its destination;
 constructing a separate replacement session creates a new identity when its
@@ -120,17 +122,18 @@ outside Git and its hash is recorded with the source fingerprints in
 
 ## Recorded Windows qualification (2026-12-12, base `6a39248`)
 
-Current `main` passes the same strict standalone gate on this MSVC x86_64 lane:
-**181/181 CTests, zero failure/error/skip**, with real FFmpeg/ffprobe required
-and serial CTest. The counts are the gate runner's own registration check and
-its JUnit report, not a plain `ctest` invocation: the runner refuses a missing,
-duplicate or skipped test and verifies the frozen `upstream/` tree before it
-runs. All nine implementation/build/test fingerprints matched before and after,
-so the run measured the committed bytes. The log is retained outside Git; its
-SHA-256, the wall time and the exact command are in
+The Windows MSVC x86_64 run at `6a39248`, before #506, passed the strict
+standalone gate: **181/181 CTests, zero failure/error/skip**, with real
+FFmpeg/ffprobe required and serial CTest. The counts come from the runner's
+registration check and JUnit report. The runner refuses a missing, duplicate
+or skipped test and verifies the frozen `upstream/` tree before running.
+All nine fingerprints matched before and after the run. They are SHA-256
+digests of the Windows worktree bytes at that base, including CRLF line
+endings. The log is retained outside Git; its SHA-256, the wall time and the
+exact command are in
 [`ENCODER_OWNERSHIP_371_20261212.json`](validation/ENCODER_OWNERSHIP_371_20261212.json).
 
-Those 181 registrations are current `main`, 53 more than the 128 the 2026-11-12
+The 181 registrations at `6a39248` are 53 more than the 128 the 2026-11-12
 record counted at base `dca0c07`. This slice adds no test, registration, gate
 or source line, and it does not investigate that delta; the two records are
 separate host runs at separate bases, and neither count describes the other's.
