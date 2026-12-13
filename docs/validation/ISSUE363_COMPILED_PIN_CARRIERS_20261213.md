@@ -62,9 +62,12 @@ list stale.
   registered carrier to state the verifier's commit;
 - `test_a_compiled_rotation_is_reported` rotates the pin in each carrier's
   **own** text and requires the report, so the registry is discriminating;
-- `test_a_rotated_verifier_baseline_reports_every_carrier` applies a rotated
-  baseline and requires **every** carrier to be reported — the exact threat:
-  the verifier moves and the compiled evidence keeps emitting the old commit;
+- `test_every_compiled_carrier_states_exactly_its_registered_pins` requires
+  each registered carrier's whole quoted reference-pin tuple to equal its
+  registration, so a dropped **and** an unregistered extra pin are rejected.
+  Added 2026-12-13; it replaces the earlier
+  `test_a_rotated_verifier_baseline_reports_every_carrier`, which could not
+  fail for the threat it named (see the correction at the end);
 - `test_a_new_compiled_carrier_must_be_registered` fails on an unregistered
   ninth source.
 
@@ -139,3 +142,35 @@ path in any row above.
 
 Independent exact-head review of this stacked Draft at `d4d3968` together with
 #517 and #513. No merge, Ready transition or release from this lane.
+
+## Correction 2026-12-13 — the third control was non-discriminating
+
+The exact-head review of `d4d3968` measured that
+`test_a_rotated_verifier_baseline_reports_every_carrier` compared every
+carrier against `'0' * 40`, a value no carrier contains, so "every carrier is
+reported" held by construction and its only failing input was the rotation
+constant that `test_a_compiled_rotation_is_reported` already applies. The
+"exact threat" sentence in *What is now true* is therefore withdrawn: the
+verifier-movement threat is carried by the missing-pin control together with
+the documented-pin agreement, not by that third test.
+
+Reproduced in a disposable detached worktree at `18be926` before the repair:
+adding the frozen tree `837528ef…` to the registered carrier
+`src/core/standalone_codebook.h` left all four controls **OK (4 tests)**.
+
+The replacement, `test_every_compiled_carrier_states_exactly_its_registered_pins`,
+compares each carrier's whole quoted reference-pin tuple with its
+registration, so an unregistered extra pin fails as well as a dropped one,
+without constructing a rotation constant. Rows measured in the same
+disposable worktree:
+
+| Mutation | Old control | Replacement |
+| --- | --- | --- |
+| none | **OK (4 tests)** | **OK (4 tests)** |
+| registered carrier also quotes the frozen tree | **OK (4 tests)** | **FAILED (failures=1)** |
+| unregistered ninth carrier staged | **FAILED (failures=1)** | **FAILED (failures=1)** |
+| one carrier literal rotated in its own text | missing-pin control fails | **FAILED (failures=3)** |
+
+Correction head and its gate/hosted receipts are recorded in the follow-up
+commit, which changes no source beyond this document. This remains test-only:
+no C/C++, workflow, CMake, corpus or frozen `upstream/` change.

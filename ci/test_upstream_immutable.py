@@ -86,6 +86,20 @@ def missing_pins(text, pins):
     return [pin for pin in pins if pin not in tokens]
 
 
+def quoted_reference_pins(text):
+    """Reference pins a compiled carrier states, in registry order.
+
+    `missing_pins` only answers whether a registered pin is absent, so a
+    carrier that keeps its pin and also states another reference pin passes
+    both that check and the unregistered-file scan. Comparing the whole
+    quoted tuple with the registered one rejects a dropped and an extra pin
+    instead of matching one constructed rotation constant.
+    """
+    tokens = set(HEX40.findall(text))
+    return tuple(pin for pin in (FROZEN_UPSTREAM_BASELINE, FROZEN_UPSTREAM_TREE)
+                 if pin in tokens)
+
+
 def documented_baseline_mismatches(docstring, expected):
     """Commits the verifier docstring names, unless they are exactly `expected`.
 
@@ -479,14 +493,16 @@ class CompiledPinTests(unittest.TestCase):
                 rotated = text.replace(pin, '0' * 40)
                 self.assertEqual(missing_pins(rotated, pins), [pin], name)
 
-    def test_a_rotated_verifier_baseline_reports_every_carrier(self):
-        # The threat this class exists for: the verifier moves to a new commit
-        # and the compiled evidence keeps emitting the old one.
-        rotated = '0' * 40
-        reported = sorted(name for name, pins in COMPILED_PIN_CARRIERS.items()
-                          if missing_pins(self.carrier_text(name), (rotated,)))
-        self.assertEqual(reported, sorted(COMPILED_PIN_CARRIERS),
-                         'a compiled carrier ignored the rotated baseline')
+    def test_every_compiled_carrier_states_exactly_its_registered_pins(self):
+        # A registered carrier may not also state a reference pin it is not
+        # classified with: that passes the missing-pin control above and the
+        # unregistered-file scan, because the file itself is registered.
+        mismatched = ['%s: %s != %s' % (name, quoted, tuple(pins))
+                      for name, pins in sorted(COMPILED_PIN_CARRIERS.items())
+                      for quoted in [quoted_reference_pins(self.carrier_text(name))]
+                      if quoted != tuple(pins)]
+        self.assertEqual(mismatched, [],
+                         'compiled carrier pin set is stale or unclassified')
 
     def test_a_new_compiled_carrier_must_be_registered(self):
         self.assertEqual(unregistered_compiled_carriers(self.root), [],
