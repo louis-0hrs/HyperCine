@@ -138,3 +138,71 @@ SHA-256 `2343a5efae40590de81cc87b275fce382cc59565f3ae4689f21cc83f48218205`), so 
 earlier `BLOCKED_REFERENCE` state no longer applies to that corpus. It does not contain
 phase3b2a decoder intermediate dumps, which is why this run is a sanitizer/safety proof
 rather than a golden parity proof.
+
+## Re-qualification at PR #12 head `b11b3da` (2026-12-13)
+
+The head moved after the qualification above: `1d78fc1` → `1c34eab` → `7ed4a82` → `b11b3da`
+(`integration(decoder): fail-closed CUDA submission and #52 candidate for #16`). The delta
+touches real CUDA source (`src/cuda/decode_phase2e_pipeline.cu`, fail-closed submission
+path), so the older per-SHA numbers are **not** carried over. This section is a fresh,
+GPU-instrumented run at exactly `b11b3da4c6be4cc7005cf634162e3bd1b662f387`.
+
+### Build and baseline at this head
+
+- Persistent lane worktree on `origin/decode-phase3b2a`, `HEAD` = `b11b3da4c`, clean tree,
+  `upstream/` unchanged, nothing force-pushed.
+- Configure: `cmake -S . -B build-san -G Ninja -DCMAKE_BUILD_TYPE=Release
+  -DHYPERCINE_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DHYPERCINE_BUILD_TESTS=ON
+  -DHYPERCINE_BUILD_BENCHMARKS=OFF` → exit 0. No portability patch was needed any
+  more: the six Linux fixes listed above are already in the branch. `TMPDIR` had to be
+  moved out of `/tmp` (its 24 GB tmpfs was full, nvcc's `cicc`/`ptxas` stage failed with
+  `Auf dem Gerät ist kein Speicherplatz mehr verfügbar`); with a lane-local `TMPDIR` the
+  CUDA compiler ID probed cleanly.
+- `cmake --build build-san --parallel 24` → exit 0, 214 targets.
+- `ctest -N` → **44** registered tests in this configure state.
+- Targeted baseline `ctest -R 'test_decode_phase3b2a|test_decode_phase3b1_acceptance'` →
+  **8/8 passed, exit 0**; `test_decode_phase3b1_acceptance --matrix` 21.62 s,
+  `test_decode_phase3b2a_mixed_stress` 23.40 s.
+
+### Instrumented runs
+
+| Tool | Target and mode | Exit | Summary from the sanitizer log |
+| --- | --- | --- | --- |
+| `memcheck --leak-check full` | `test_decode_phase3b1_acceptance --matrix` | 0 | `ERROR SUMMARY: 0 errors`, `LEAK SUMMARY: 0 bytes leaked in 0 allocations` |
+| `racecheck` | `test_decode_phase3b1_acceptance --sanitizer` | 0 | `RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)` |
+
+Both runs printed `Phase 3B-1 acceptance --matrix PASS` / `--sanitizer PASS` and reported
+`4456` `"status":"PASS"` case rows in `correctness.json`, so the workload is the real
+decoder path (frozen 64×64 and 1080p progressive/interlaced/GOP-1/GOP-2, mixed GOP-1 +
+FIELDPLUS corpus, FIELDPLUS frame 0/1, slot reuse and 1/2/4/auto slot modes, two and four
+concurrent instances, stream wait, held/delayed release, failed-ticket independence, drain,
+and the malformed/truncated/oversized rejection cases). Overhead was ~14× the plain run
+(21.62 s → ~5 min), which is what instrumented execution costs here.
+
+### Negative control (required, otherwise "0 errors" proves nothing)
+
+Own probe kernel with a deliberate `p[threadIdx.x + 4] = threadIdx.x` on a 4-element device
+allocation, run through the same binary wrapper:
+
+- `compute-sanitizer --tool memcheck --print-session-details --error-exitcode 99` →
+  **exit 99**, `ERROR SUMMARY: 2 errors`, `Invalid __global__ write of size 4 bytes at
+  oob(int *)+0x60 in <probe>.cu:2`.
+- The same log carries the session block (`Process ID`, `System OS: Linux`,
+  `CUDA version: 12.4`, `Display Driver version: 550.163.01`), so the tool demonstrably
+  attached and instrumented on this host.
+
+### Open at this head
+
+- `initcheck` and `synccheck` were **not** re-run at `b11b3da` in this lane; the 12/12
+  matrix listed above belongs to the older SHAs.
+- No 1080p/4K GOP-2 **golden** intermediate comparison, and no throughput claim
+  (`HYPERCINE_BUILD_BENCHMARKS=OFF`).
+- Windows and macOS have not run this head — `Louis-Mac` and the Windows node are offline,
+  and the Windows sanitizer attach on this branch was never available, so those columns
+  stay **UNVERIFIED**, not green.
+- PR #12 stays **Draft**.
+
+Artifacts: `benchmarks/results/decode_phase3b2a_head_b11b3da_linux_sanitizer/`
+(`meta.json`, `summary.tsv`, `memcheck_acceptance_sanitizer.txt`,
+`racecheck_acceptance_sanitizer.txt`, `negative_control_memcheck.txt`,
+`ctest_targeted.txt`, `configure.txt`).

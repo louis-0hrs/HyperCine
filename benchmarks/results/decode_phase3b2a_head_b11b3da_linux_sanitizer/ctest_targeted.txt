@@ -1,0 +1,22 @@
+Internal ctest changing into directory: /home/louis/work/HyperCine-38-slot-20261213/build-san
+Test project /home/louis/work/HyperCine-38-slot-20261213/build-san
+    Start  1: test_decode_phase3b2a_parser
+1/8 Test  #1: test_decode_phase3b2a_parser ..............   Passed    0.00 sec
+    Start  2: test_decode_phase3b2a_api
+2/8 Test  #2: test_decode_phase3b2a_api .................   Passed    0.48 sec
+    Start  3: test_decode_phase3b2a_reconstruction
+3/8 Test  #3: test_decode_phase3b2a_reconstruction ......   Passed    4.45 sec
+    Start  4: test_decode_phase3b2a_failclosed
+4/8 Test  #4: test_decode_phase3b2a_failclosed ..........   Passed    1.48 sec
+    Start  5: test_decode_phase3b2a_temporal
+5/8 Test  #5: test_decode_phase3b2a_temporal ............   Passed    0.31 sec
+    Start  6: test_decode_phase3b2a_upstream_temporal
+6/8 Test  #6: test_decode_phase3b2a_upstream_temporal ...   Passed    0.00 sec
+    Start 17: test_decode_phase3b1_acceptance
+7/8 Test #17: test_decode_phase3b1_acceptance ...........   Passed   21.62 sec
+    Start 18: test_decode_phase3b2a_mixed_stress
+8/8 Test #18: test_decode_phase3b2a_mixed_stress ........   Passed   23.40 sec
+
+100% tests passed, 0 tests failed out of 8
+
+Total Test time (real) =  51.75 sec

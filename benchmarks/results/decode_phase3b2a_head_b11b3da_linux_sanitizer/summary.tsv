@@ -1,0 +1,4 @@
+tool	target	exit	summary
+memcheck --leak-check full	test_decode_phase3b1_acceptance --matrix	0	ERROR SUMMARY: 0 errors / LEAK SUMMARY: 0 bytes leaked in 0 allocations
+racecheck	test_decode_phase3b1_acceptance --sanitizer	0	RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)
+memcheck --leak-check full	negative control (deliberate OOB write in own probe kernel)	99	ERROR SUMMARY: 2 errors / Invalid __global__ write of size 4 bytes
