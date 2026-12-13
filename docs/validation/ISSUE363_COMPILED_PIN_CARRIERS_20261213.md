@@ -86,7 +86,9 @@ was not modified.
 | tracked `docs/probe_unregistered_363.cpp` quoting the pin added and staged | **FAILED (failures=1)**, removed again → **OK** |
 | review's four-source list, `tests/windows_reference_process.cpp` rotated, explicit-literal tests only | **OK (2 tests)** — the gap this control closes |
 
-## Actually run on this head
+## Actually run on the tested head `d4d3968`
+
+This commit adds only this receipt, so the tested tree is the previous commit's.
 
 | Run | Result |
 | --- | --- |
@@ -94,12 +96,32 @@ was not modified.
 | `CompiledPinTests`, `-B -O` | 4 tests, OK (0.673 s) |
 | full `ci/test_upstream_immutable.py`, normal | **36 tests, 2 host-gated skips, OK** (88.98 s) |
 | full module, `-B -O` | 36 tests, 2 skips, OK (88.22 s) |
-| strict standalone gate `ci/run_standalone.py` on this head | pending — recorded in the follow-up commit |
+| strict standalone gate `ci/run_standalone.py`, Release, serial | **181 registered / 181 passed / 0 failed**, 1977.23 s; `upstream_immutable` 7.35 s, `upstream_immutable_guardrails` 89.53 s of its 120 s deadline |
+| `git status --porcelain upstream/` | empty |
+
+Hosted `pull_request` jobs on this head (`d4d3968`). The test merge `601c3dd`
+has parents `0e8e580` (the base) and `d4d3968`, and its tree is `d702725`,
+**identical** to the head tree, so these counts describe the head tree itself:
+
+| Job | Measured in the job log |
+| --- | --- |
+| Standalone, Windows MSVC x64 Release | **181/181**, 0 failed, 374.91 s |
+| Standalone, Linux x64 Release | **181/181**, 0 failed, 169.49 s |
+| Standalone, Linux x64 ASan+UBSan | **181/181**, 0 failed, 445.02 s; LeakSanitizer not qualified |
+| CPU-only, Windows MSVC | **105 passed**, 281.89 s |
+| CUDA-ON full build (Linux, no GPU) | pass, 4m51s — compile only, no GPU execution |
+| CUDA-ON inventory gate (negative controls) | pass, 12 s |
+| Publication privacy (all new commits) | pass, 28 s and 29 s |
+| Installed privacy hooks (Windows) | pass, 1m52s on `pull_request`; the push-triggered sibling skipped by its workflow's own path filter |
 
 The two skips are the pre-existing host-gated cases (POSIX mode bits and the
 case-variant filesystem), unchanged by this control. The registered CTest
 count does not change: the new methods run inside the existing
 `upstream_immutable_guardrails` entry.
+
+Local host: Windows 11 Pro `10.0.26100`, x86_64, CPython 3.12.10,
+CMake/CTest 3.31.12, Ninja 1.13.2, MSVC `14.44.35207`, FFmpeg 9.0.2; no GPU
+path in any row above.
 
 ## Limits
 
@@ -108,11 +130,12 @@ count does not change: the new methods run inside the existing
   that still needs the original SDK repository and remains **NOT_RUN**.
 - The eleven Python carriers are measured but not covered here.
 - Residual findings 3 and 4 of the `S4` review are untouched.
-- No hosted CI, native GPU, macOS, codec, pixel, GoPro/SMPTE VC-5 or
-  conformance result is claimed by this receipt.
+- The hosted rows are CPU results from the `pull_request` test merge, not
+  native GPU, macOS, codec, pixel, GoPro/SMPTE VC-5 or conformance evidence.
+- `scalar_original_stage_replay` stays **NOT_RUN**: no original scalar
+  corpus is configured on this host.
 
 ## Next action
 
-Strict serial standalone gate on this head, then independent exact-head review
-of this stacked Draft together with #517 and #513. No merge, Ready transition
-or release from this lane.
+Independent exact-head review of this stacked Draft at `d4d3968` together with
+#517 and #513. No merge, Ready transition or release from this lane.
