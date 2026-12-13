@@ -129,7 +129,9 @@ opaque four-byte chunk. The JSON schema `hypercine.vc5-synthetic-ledger/1` recor
 its byte count, SHA-256, structural expectations and both prescale interpretations.
 It distinguishes the commit and committed tree from the SHA-256 inventory of six
 working files; the `dirty` flag is for the checkout, not just those six files.
-On another checkout, the provenance fields can differ even when the packet is
+It includes non-ignored untracked files even when normal `git status` output
+hides them, and does not count ignored files. On another checkout, the
+provenance fields can differ even when the packet is
 byte-identical.
 
 The ledger is **not** an inspector context file or an inspector verdict. The

@@ -268,12 +268,20 @@ class QualityStateCorpusReplay(unittest.TestCase):
 
     def test_well_formed_probe_mismatch_still_fails_replay(self):
         manifest = make_manifest("1080p-16f")
-        result = probe_state(manifest["frames"][0])
-        result["scale"] = [2, *result["scale"][1:]]
-        with patch.object(corpus, "run_probe", return_value=json.dumps(result)) as probe:
-            with self.assertRaises(ValueError):
-                self.replay(manifest)
-            self.assertEqual(probe.call_count, 1)
+        valid = probe_state(manifest["frames"][0])
+        changes = [
+            ("limiter", (valid["limiter"] + 1) % 8),
+            ("quant", [2, *valid["quant"][1:]]),
+            ("scale", [2, *valid["scale"][1:]]),
+        ]
+        for field, value in changes:
+            with self.subTest(field=field):
+                result = dict(valid)
+                result[field] = value
+                with patch.object(corpus, "run_probe", return_value=json.dumps(result)) as probe:
+                    with self.assertRaisesRegex(ValueError, "first mismatch"):
+                        self.replay(manifest)
+                    self.assertEqual(probe.call_count, 1)
 
 
 if __name__ == "__main__":

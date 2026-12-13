@@ -49,12 +49,14 @@ The source becomes **inactive**, and `active()` reports `false`.
 | `state()` | Default frame/rate state; transferred diagnostic identity cleared | No public state accessor |
 | `session_quality()` / `coefficient_hashing()` | Default FilmScan3 / hashing enabled, with no active session | Policies are represented by the default config |
 | `SetSessionQuality` | Throws `std::logic_error` | No such setter |
+| `FrontendAccess::SetDiagnosticSerial` / `SetHashSession` | Throws `std::logic_error` before re-stamping the identity | Not applicable |
 | `SetCoefficientHashing` / `Reset` | No-op; cannot reactivate the encoder | `Reset` is a no-op and `noexcept` |
 | `config()` / `selection()` | Not applicable | Default config, empty frontend and refused selection |
 | Move assignment from an active owner | Installs the transferred session | Installs its config, selection and encoder together |
 | Move from another inactive owner | Remains inactive | Remains inactive |
 
-The internal frontend-injection seam also refuses an inactive encoder. A
+The internal frontend-injection seam and the internal diagnostic-identity
+setters also refuse an inactive encoder. A
 fresh session must be constructed before ownership can be assigned back into
 the old owner. A session's diagnostic identity continues at its destination;
 constructing a separate replacement session creates a new identity when its

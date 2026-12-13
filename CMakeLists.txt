@@ -188,6 +188,13 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_windows_sdk_snapshots.py")
     set_tests_properties(windows_sdk_corpus_contract windows_sdk_snapshot_contract
         windows_sdk_snapshot_optimized PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
+    # #364: the SDK gap generator must consume from the snapshot it verified.
+    add_test(NAME sdk_gap_corpus_snapshot_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_sdk_gap_corpus_snapshot.py")
+    add_test(NAME sdk_gap_corpus_snapshot_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_sdk_gap_corpus_snapshot.py")
+    set_tests_properties(sdk_gap_corpus_snapshot_contract sdk_gap_corpus_snapshot_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
     add_test(NAME qualification_report_contract
         COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/ci/test_summarize_qualification.py")
     set_tests_properties(qualification_report_contract PROPERTIES LABELS "validation;reference-oracle")
@@ -613,6 +620,20 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(rgb444_p12_prescale_audit PROPERTIES
                 LABELS "rgb444;prescale" TIMEOUT 120)
         endif()
+        # Issue #364: both RGB444 tools read the --avi container through one
+        # bounded read from an opened parent. A replaced, grown or non-regular
+        # sample is refused before it is buffered, and the pinned digest still
+        # decides whether the bytes are the sample the audit knows.
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME rgb444_sample_read_bounds
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rgb444_sample_bounds.py")
+            add_test(NAME rgb444_sample_read_bounds_optimized
+                COMMAND "${Python3_EXECUTABLE}" -B -O
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rgb444_sample_bounds.py")
+            set_tests_properties(rgb444_sample_read_bounds rgb444_sample_read_bounds_optimized
+                PROPERTIES LABELS "rgb444;input-safety;negative-control" TIMEOUT 180)
+        endif()
         # The Quality-only mode returns before this block; require the same
         # shared arithmetic unit suite in normal SDK-free Standalone builds.
         add_executable(test_quality_state tests/test_quality_state.cpp)
@@ -1009,12 +1030,29 @@ if(HYPERCINE_BUILD_STANDALONE)
             -O "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_geometry_reference_p10.py")
         add_test(NAME filmscan3_geometry_validation COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_geometry_validation.py")
+        # #364: the geometry gate reads each input at an admitted extent instead
+        # of trusting a prior stat, so a regression in the reader fails here and
+        # not only in a full native encode job. Normal and optimized.
+        add_test(NAME filmscan3_geometry_bounds COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_geometry_bounds.py")
+        add_test(NAME filmscan3_geometry_bounds_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_geometry_bounds.py")
+        set_tests_properties(filmscan3_geometry_bounds filmscan3_geometry_bounds_optimized
+            PROPERTIES LABELS "cpu;validation;bounded-read" TIMEOUT 60)
         add_test(NAME filmscan3_report_provenance COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_report_provenance.py")
         add_test(NAME filmscan3_report_provenance_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_report_provenance.py")
         set_tests_properties(filmscan3_report_provenance filmscan3_report_provenance_optimized
             PROPERTIES LABELS "validation;report-provenance" TIMEOUT 30)
+        # #364: the generated-build-tree archive scan must stay within its
+        # extent in both modes, so -O cannot drop a read control.
+        add_test(NAME upstream_off_archive_scan COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_upstream_off_archive_scan.py")
+        add_test(NAME upstream_off_archive_scan_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_upstream_off_archive_scan.py")
+        set_tests_properties(upstream_off_archive_scan upstream_off_archive_scan_optimized
+            PROPERTIES LABELS "validation;bounded-read" TIMEOUT 30)
         # Optional private F1 original-artifact replay. Not a default pixel-oracle claim.
         add_test(NAME rgb444_rg48_replay_contract COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_rgb444_rg48_replay.py"
