@@ -82,6 +82,34 @@ class Baseline(unittest.TestCase):
                 mutant['ci-cuda-build.yml']['on'][trigger]['paths'].remove('cmake/**')
                 self.assertIn('R15', rules(wem.check_contract(mutant)))
 
+    def test_upstream_only_edits_schedule_both_cuda_jobs(self) -> None:
+        for event in wem.scenarios():
+            if event.name != 'pull_request' and event.label != 'main push':
+                continue
+            for path in ('upstream/CMakeLists.txt', 'upstream/Codec/allocator.c'):
+                with self.subTest(event=event.label, path=path):
+                    rows = wem.plan(BASE, wem.replace(event, changed=[path]))
+                    self.assertEqual({'cuda-build', 'inventory-gate-selftest'},
+                                     {row.job_id for row in rows
+                                      if row.workflow == 'ci-cuda-build.yml'})
+
+    def test_losing_either_upstream_trigger_is_detected(self) -> None:
+        event_labels = {
+            'push': ('main push',),
+            'pull_request': ('pr with source changes', 'pr with docs only', 'fork pull request'),
+        }
+        for trigger, labels in event_labels.items():
+            with self.subTest(trigger=trigger):
+                mutant = docs()
+                mutant['ci-cuda-build.yml']['on'][trigger]['paths'].remove('upstream/**')
+                self.assertEqual(
+                    {f'{label}: {path} omits CUDA job {job}'
+                     for label in labels
+                     for path in ('upstream/CMakeLists.txt', 'upstream/Codec/allocator.c')
+                     for job in ('cuda-build', 'inventory-gate-selftest')},
+                    {f.detail for f in wem.check_contract(mutant) if f.rule == 'R17'},
+                )
+
     def test_unrelated_paths_do_not_schedule_cuda(self) -> None:
         for event in wem.scenarios():
             if event.name != 'pull_request' and event.label != 'main push':
