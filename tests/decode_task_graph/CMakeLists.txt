@@ -53,7 +53,17 @@ if(HYPERCINE_BUILD_TESTS)
         # itself. Losing this registration would silently restore that gap.
         add_test(NAME spatial_descale_contract
             COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract.py")
-        set_tests_properties(spatial_descale_contract PROPERTIES TIMEOUT 60 LABELS "scheduler;validation")
+        add_test(NAME spatial_descale_contract_optimized
+            COMMAND "${Python3_EXECUTABLE}" -B -O "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract.py")
+        # Each rule also has to be load-bearing in the shipped oracle, not only
+        # distinguishable from a same-author alternative rule.
+        add_test(NAME spatial_descale_contract_mutations
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract_mutations.py")
+        add_test(NAME spatial_descale_contract_mutations_optimized
+            COMMAND "${Python3_EXECUTABLE}" -B -O "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract_mutations.py")
+        set_tests_properties(spatial_descale_contract spatial_descale_contract_optimized
+            spatial_descale_contract_mutations spatial_descale_contract_mutations_optimized
+            PROPERTIES TIMEOUT 60 LABELS "scheduler;validation")
     endif()
     if(Python3_Interpreter_FOUND)
         add_test(NAME rca160_public_evidence

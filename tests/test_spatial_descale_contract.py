@@ -207,6 +207,15 @@ class DocumentedContract(unittest.TestCase):
         high = [0, 0, 32767, 0]
         self.assertEqual(horizontal_point(low, high, 2), 32767)
 
+    def test_positive_overflow_stays_in_the_int16_lane(self):
+        # L[i-1]=32767 and L[i+1]=-32768 give a difference of 65535, so the
+        # +4 rounding term saturates. Clamping it is worth 2 here (8190
+        # rather than 8192); the wide tail path would give 16384.
+        low = [0, 32767, 0, -32768, 0]
+        self.assertEqual(horizontal_point(low, [0] * 5, 2), 8190)
+        self.assertEqual(horizontal_point(low, [0] * 5, 2,
+                                          Rules(interior='wide')), 16384)
+
     def test_scale0_short_tail_wrap_is_the_other_sign(self):
         wrapped = sat(low16(32767 + 32767) << 1)
         self.assertEqual(wrapped, -4)
