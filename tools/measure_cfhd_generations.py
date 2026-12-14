@@ -53,8 +53,9 @@ def scratch_generation_bytes(generation, counts=COUNTS):
 
     A generation keeps its input frame (written here), its encoded AVI and its
     decoded frame; both files come from a bounded child that may legitimately
-    add one sentinel byte beyond its own limit. Generation 1 also keeps four
-    decoder repeat frames. These are planned bytes for this control, not a
+    add one sentinel byte beyond its own limit. Generation 1 also keeps its
+    four fresh-process decoder repeat frames and the two outputs of the
+    same-process pair. These are planned bytes for this control, not a
     filesystem quota and not a bound on what a child writes before the
     post-child accounting observes it.
     """
@@ -63,7 +64,7 @@ def scratch_generation_bytes(generation, counts=COUNTS):
     frame_bytes = 2 * sum(_validated_plane_counts(counts))
     planned = 2 * frame_bytes + 2 * _BOUNDED_READ_SENTINEL_BYTES + _MAX_AVI_BYTES
     if generation == 1:
-        planned += 4 * (frame_bytes + _BOUNDED_READ_SENTINEL_BYTES)
+        planned += 6 * (frame_bytes + _BOUNDED_READ_SENTINEL_BYTES)
     return planned
 
 
@@ -356,6 +357,7 @@ class FFmpegControl:
         # read. This is bounded defense in depth, not a hostile sandbox.
         self.pinned = Directory.open(self.directory)
         self.decoder_repeat_checks = []
+        self.persistent_session_repeat_checks = []
         # Default to the documented completed 50-generation plan; a caller may
         # pass a stricter limit, never a looser one than its own experiment.
         self.scratch = ScratchLedger(
@@ -385,6 +387,29 @@ class FFmpegControl:
         raw = self._read_child_output(output.name, FRAME_BYTES + 1)
         unpack_frame(raw)
         return raw
+
+    def decode_pair(self, encoded, first, second):
+        """Decode one immutable packet twice inside a single child process.
+
+        Two separate decoder instances share process-global state, which is
+        the persistent-session companion of the fresh-process repeats. It is
+        not one decoder session fed two frames and not an adaptive sequence.
+        """
+        self.command(["-threads", "1", "-i", str(encoded), "-threads", "1", "-i", str(encoded),
+                      "-map", "0:v:0", "-frames:v", "1", "-pix_fmt", "+yuv422p10le",
+                      "-c:v", "rawvideo", "-threads", "1", "-f", "rawvideo",
+                      "-fs", str(FRAME_BYTES + 1), str(first),
+                      "-map", "1:v:0", "-frames:v", "1", "-pix_fmt", "+yuv422p10le",
+                      "-c:v", "rawvideo", "-threads", "1", "-f", "rawvideo",
+                      "-fs", str(FRAME_BYTES + 1), str(second)])
+        # Account what the pair child actually wrote before opening either
+        # expected output, so an unexpected entry is refused, not read.
+        self.scratch.settle()
+        frames = (self._read_child_output(first.name, FRAME_BYTES + 1),
+                  self._read_child_output(second.name, FRAME_BYTES + 1))
+        for frame in frames:
+            unpack_frame(frame)
+        return frames
 
     def __call__(self, raw, generation):
         unpack_frame(raw)
@@ -421,10 +446,18 @@ class FFmpegControl:
                     raise RuntimeError("unstable decoder; control is unqualified")
                 hashes.append(sha256(repeated))
             self.decoder_repeat_checks = hashes
+            pair = self.decode_pair(encoded, self.directory / "persistent-0.raw",
+                                    self.directory / "persistent-1.raw")
+            if any(frame != output for frame in pair):
+                raise RuntimeError("unstable decoder; control is unqualified")
+            self.persistent_session_repeat_checks = [sha256(frame) for frame in pair]
         return output, {"avi_sha256": sha256(data), "avi_bytes": len(data),
                         "encoder_quality_option": self.quality,
                         "sdk_quality_level": QUALITY_LEVELS[self.quality],
-                        "quant_prescale_state": "NOT_MEASURED"}
+                        "quant_prescale_state": "NOT_MEASURED",
+                        "worker_configuration": {"encode_threads": 1, "decode_threads": 1,
+                                                 "fresh_process_decoder_repeats": 4,
+                                                 "persistent_process_decoder_instances": 2}}
 
     def verify_unchanged(self):
         if _executable_sha256(self.exe) != self.pin:
@@ -465,9 +498,14 @@ def main():
         "width": WIDTH, "height": HEIGHT, "pixel_format": "yuv422p10le", "range": "tv",
         "matrix": "bt709", "chroma_location": "left", "seed": "0x1337BEEF", "checkpoints": CHECKPOINTS,
         "encoder_quality_option": args.quality, "sdk_quality_level": QUALITY_LEVELS[args.quality],
+        "worker_configuration": {"encode_threads": 1, "decode_threads": 1,
+                                 "fresh_process_decoder_repeats": 4,
+                                 "persistent_process_decoder_instances": 2},
         "limits": ["FFmpeg encoder/decoder only; no HyperCine or GoPro result", "no normative VC-5 qualification",
-                   "fresh single-frame sessions; no persistent-session/adaptive-sequence proof",
+                   "fresh single-frame encodes plus one two-instance same-process decode; no adaptive-sequence or "
+                   "multi-frame sequence-state proof",
                    "one fixed quality option per run; actual quant/prescale tables NOT_MEASURED",
+                   "one worker per encode/decode; a one-worker setting or majority output is not an independent oracle",
                    "repeatability is not independent pixel correctness", "binary pinned; dynamic-library hashes not recorded",
                    "no RGB conversion requested; no coefficient-domain instrumentation",
                    "scratch budget is a fail-closed admission plan for this control, not a filesystem quota"],
@@ -484,6 +522,8 @@ def main():
             report["cases"][name]["scratch_budget_bytes"] = budget
             report["cases"][name]["scratch_peak_bytes"] = step.scratch.peak
             report["cases"][name]["fresh_process_decoder_repeat_sha256"] = step.decoder_repeat_checks
+            report["cases"][name]["persistent_session_decoder_repeat_sha256"] = \
+                step.persistent_session_repeat_checks
     # Serialize and validate the complete document before touching the
     # destination; a nonfinite value or encoding error must never leave a
     # partial file at the final path.

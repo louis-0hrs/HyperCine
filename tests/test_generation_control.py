@@ -298,14 +298,16 @@ class FFmpegFailureControls(unittest.TestCase):
                     return original_read(directory, name, maximum)
 
                 def process(argv, *, timeout, stdout_limit, discard_stdout, reject_any_stderr):
-                    target = Path(argv[-1])
-                    if target == encoded:
+                    targets = [Path(arg) for arg in argv if arg.endswith(".raw")]
+                    if "-quality" in argv:
                         self.assertEqual(argv[argv.index("-fs") + 1], str(limit))
-                        target.write_bytes(avi)
+                        encoded.write_bytes(avi)
                     else:
                         if size == limit:
                             self.assertEqual(reads, [limit + 1])
-                        target.write_bytes(flat)
+                    for target in targets:
+                        if not target.name.endswith("-input.raw"):
+                            target.write_bytes(flat)
                     return b""
 
                 with mock.patch.object(m.Directory, "read", observe_read), \
@@ -316,7 +318,7 @@ class FFmpegFailureControls(unittest.TestCase):
                         self.assertEqual(output, flat)
                         self.assertEqual(evidence["avi_bytes"], limit)
                         self.assertEqual(evidence["avi_sha256"], m.sha256(avi))
-                        self.assertEqual(invoked.call_count, 6)
+                        self.assertEqual(invoked.call_count, 7)
                     else:
                         with self.assertRaisesRegex(RuntimeError, "encoded file exceeds experiment bound"):
                             control(flat, 1)
@@ -331,13 +333,14 @@ class FFmpegFailureControls(unittest.TestCase):
         frames = iter(frames)
 
         def process(argv, *, timeout, stdout_limit, discard_stdout, reject_any_stderr):
-            target = Path(argv[-1])
-            if target == encoded:
-                target.write_bytes(b"synthetic AVI")
-            else:
-                self.assertEqual(Path(argv[argv.index("-i") + 1]), encoded)
-                self.assertEqual(encoded.read_bytes(), b"synthetic AVI")
-                target.write_bytes(next(frames))
+            if "-quality" in argv:
+                encoded.write_bytes(b"synthetic AVI")
+                return None
+            self.assertEqual(Path(argv[argv.index("-i") + 1]), encoded)
+            self.assertEqual(encoded.read_bytes(), b"synthetic AVI")
+            for arg in argv:
+                if arg.endswith(".raw") and not arg.endswith("-input.raw"):
+                    Path(arg).write_bytes(next(frames))
             return None
 
         return control, mock.patch.object(compat_process, "run_bounded", side_effect=process)
@@ -346,22 +349,38 @@ class FFmpegFailureControls(unittest.TestCase):
         flat = m.pattern("flat")
         with tempfile.TemporaryDirectory() as directory:
             control, process = self.run_decoder_repeat_control(
-                Path(directory), [flat] * 4 + [m.pattern("ramp")])
+                Path(directory), [flat] * 4 + [m.pattern("ramp")] * 3)
             # Model equal report digests; no real hash collision is needed.
             with process as invoked, mock.patch.object(m, "sha256", return_value="0" * 64):
                 with self.assertRaisesRegex(RuntimeError, "unstable decoder; control is unqualified"):
                     control(flat, 1)
             self.assertEqual(invoked.call_count, 6)  # One encode, five decodes.
             self.assertEqual(control.decoder_repeat_checks, [])
+            self.assertEqual(control.persistent_session_repeat_checks, [])
 
-    def test_fresh_decoder_repeats_keep_all_five_stable_evidence_digests(self):
+    def test_fresh_and_persistent_repeats_keep_their_stable_evidence_digests(self):
         flat = m.pattern("flat")
         with tempfile.TemporaryDirectory() as directory:
-            control, process = self.run_decoder_repeat_control(Path(directory), [flat] * 5)
+            control, process = self.run_decoder_repeat_control(Path(directory), [flat] * 7)
             with process as invoked:
                 observed, _ = control(flat, 1)
-            self.assertEqual(invoked.call_count, 6)
+            self.assertEqual(invoked.call_count, 7)
             self.assertEqual(observed, flat)
+            self.assertEqual(control.decoder_repeat_checks, [m.sha256(flat)] * 5)
+            self.assertEqual(control.persistent_session_repeat_checks, [m.sha256(flat)] * 2)
+
+    def test_persistent_session_pair_mismatch_is_unqualified(self):
+        flat = m.pattern("flat")
+        # The last two frames are the two decoder instances of the same
+        # process; the second of them differs, so the pair is unqualified.
+        with tempfile.TemporaryDirectory() as directory:
+            control, process = self.run_decoder_repeat_control(
+                Path(directory), [flat] * 6 + [m.pattern("ramp")])
+            with process as invoked:
+                with self.assertRaisesRegex(RuntimeError, "unstable decoder; control is unqualified"):
+                    control(flat, 1)
+            self.assertEqual(invoked.call_count, 7)
+            self.assertEqual(control.persistent_session_repeat_checks, [])
             self.assertEqual(control.decoder_repeat_checks, [m.sha256(flat)] * 5)
 
     def test_executable_pin_reads_in_bounded_chunks_before_and_after(self):
@@ -456,12 +475,13 @@ class FFmpegFailureControls(unittest.TestCase):
             encoded = root / "g01.avi"
 
             def process(argv, **kwargs):
-                target = Path(argv[-1])
-                if target == encoded:
+                if "-quality" in argv:
                     self.assertEqual(argv[argv.index("-quality") + 1], "medium")
-                    target.write_bytes(b"synthetic AVI")
-                else:
-                    target.write_bytes(flat)
+                    encoded.write_bytes(b"synthetic AVI")
+                    return None
+                for arg in argv:
+                    if arg.endswith(".raw") and not arg.endswith("-input.raw"):
+                        Path(arg).write_bytes(flat)
                 return None
 
             with mock.patch.object(compat_process, "run_bounded", side_effect=process) as invoked:
@@ -469,7 +489,8 @@ class FFmpegFailureControls(unittest.TestCase):
             self.assertEqual(output, flat)
             self.assertEqual(evidence["encoder_quality_option"], "medium")
             self.assertEqual(evidence["sdk_quality_level"], "MEDIUM")
-            self.assertEqual(invoked.call_count, 6)
+            self.assertEqual(evidence["worker_configuration"]["decode_threads"], 1)
+            self.assertEqual(invoked.call_count, 7)
 
     def test_nonzero_exit_or_stderr_is_not_success(self):
         # Run the real command wrapper, injecting the supervisor's failure.
@@ -619,9 +640,12 @@ class ScratchAdmissionControls(unittest.TestCase):
 
     def process(self, calls, flat, spill_at=0, spill_bytes=0):
         def run(argv, **kwargs):
-            target = Path(argv[-1])
-            calls.append(target)
-            target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else flat)
+            targets = [Path(arg) for arg in argv
+                       if (arg.endswith(".avi") and "-quality" in argv)
+                       or (arg.endswith(".raw") and not arg.endswith("-input.raw"))]
+            calls.append(targets[0])
+            for target in targets:
+                target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else flat)
             if len(calls) == spill_at:
                 (self.scratch / "spill.raw").write_bytes(b"\0" * spill_bytes)
         return run
@@ -629,15 +653,16 @@ class ScratchAdmissionControls(unittest.TestCase):
     def test_plan_is_the_documented_logical_budget_plus_the_sentinel_headroom(self):
         frame = len(m.pattern("flat"))
         self.assertEqual(m._BOUNDED_READ_SENTINEL_BYTES, 1)
-        # One generation: input, AVI, output and four repeats, with two read
-        # sentinels in the generation and one in each repeat read.
+        # One generation: input, AVI, output, four fresh-process repeats and
+        # the two outputs of the same-process pair, with two read sentinels in
+        # the generation and one in each repeat read.
         self.assertEqual(m.scratch_generation_bytes(1),
-                         2 * frame + 1_048_576 + 2 + 4 * (frame + 1))
-        # Documented logical 53.25 MiB chain (104 frames and 50 AVI) plus
-        # 104 bytes of read-sentinel headroom.
-        self.assertEqual(m.scratch_budget_bytes(50) - 104,
-                         104 * frame + 50 * 1_048_576)
-        self.assertEqual(m.scratch_budget_bytes(50), 55_836_776)
+                         2 * frame + 1_048_576 + 2 + 6 * (frame + 1))
+        # Documented logical chain (106 frames and 50 AVI) plus 106 bytes of
+        # read-sentinel headroom.
+        self.assertEqual(m.scratch_budget_bytes(50) - 106,
+                         106 * frame + 50 * 1_048_576)
+        self.assertEqual(m.scratch_budget_bytes(50), 55_902_314)
         for generations in (0, 51, True, "50"):
             with self.subTest(generations=generations), self.assertRaises(ValueError):
                 m.scratch_budget_bytes(generations)
@@ -659,16 +684,18 @@ class ScratchAdmissionControls(unittest.TestCase):
                                   side_effect=record):
             output, _ = control(flat, 1)
         self.assertEqual(output, flat)
-        # One encode and five decodes; every settle follows its own child.
-        self.assertEqual(len(calls), 6)
-        self.assertEqual(process.call_count, 6)
+        # One encode, the primary decode, four fresh repeats and the
+        # same-process pair; every settle follows its own child.
+        self.assertEqual(len(calls), 7)
+        self.assertEqual(process.call_count, 7)
         for call in process.call_args_list:
             self.assertEqual(call.kwargs, dict(timeout=8, stdout_limit=4096,
                                                discard_stdout=True, reject_any_stderr=True))
-        self.assertEqual(settled, [1, 2, 3, 4, 5, 6])
+        self.assertEqual(settled, [1, 2, 3, 4, 5, 6, 7])
         self.assertEqual(control.scratch.peak,
-                         6 * len(flat) + len(b"synthetic AVI"))
+                         8 * len(flat) + len(b"synthetic AVI"))
         self.assertEqual(control.decoder_repeat_checks, [m.sha256(flat)] * 5)
+        self.assertEqual(control.persistent_session_repeat_checks, [m.sha256(flat)] * 2)
 
     def test_side_file_overshoot_stops_before_the_next_child(self):
         flat = m.pattern("flat")
@@ -765,6 +792,9 @@ class ScratchAdmissionMutations(unittest.TestCase):
     SETTLE = ("        self.scratch.settle()\n"
               "        raw = self._read_child_output(output.name, FRAME_BYTES + 1)\n")
     NO_SETTLE = "        raw = self._read_child_output(output.name, FRAME_BYTES + 1)\n"
+    PAIR_SETTLE = ("        self.scratch.settle()\n"
+                   "        frames = (self._read_child_output(first.name, FRAME_BYTES + 1),\n")
+    PAIR_NO_SETTLE = "        frames = (self._read_child_output(first.name, FRAME_BYTES + 1),\n"
     REFUSE = ("            if not stat.S_ISREG(info.st_mode):\n"
               "                raise RuntimeError(\"unexpected scratch entry; control refused\")\n")
 
@@ -807,9 +837,12 @@ class ScratchAdmissionMutations(unittest.TestCase):
         calls = []
 
         def run(argv, *, timeout, stdout_limit, discard_stdout, reject_any_stderr):
-            target = Path(argv[-1])
-            calls.append(target)
-            target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else self.flat)
+            targets = [Path(arg) for arg in argv
+                       if (arg.endswith(".avi") and "-quality" in argv)
+                       or (arg.endswith(".raw") and not arg.endswith("-input.raw"))]
+            calls.append(targets[0])
+            for target in targets:
+                target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else self.flat)
             if len(calls) == spill_at:
                 (self.scratch / "spill.raw").write_bytes(b"\0" * (self.limit + 1))
 
@@ -823,10 +856,11 @@ class ScratchAdmissionMutations(unittest.TestCase):
     def test_removed_per_child_settle_lets_the_decoder_overshoot_run_on(self):
         self.assertEqual(self.arm(m, 2),
                          ("scratch budget exceeded; chain aborted", 2))
-        mutant = self.mutant([(self.SETTLE, self.NO_SETTLE)])
-        # Without the per-child settle the overshoot is never observed: all six
-        # children run and the chain reports success.
-        self.assertEqual(self.arm(mutant, 2), (None, 6))
+        mutant = self.mutant([(self.SETTLE, self.NO_SETTLE),
+                              (self.PAIR_SETTLE, self.PAIR_NO_SETTLE)])
+        # Without any per-child settle the overshoot is never observed: all
+        # seven children run and the chain reports success.
+        self.assertEqual(self.arm(mutant, 2), (None, 7))
 
     def test_skipped_unexpected_entries_measure_the_link_target(self):
         big = 2 * 1024 * 1024
@@ -844,6 +878,37 @@ class ScratchAdmissionMutations(unittest.TestCase):
         # target once instead of refusing the link entry.
         skipped = mutant.ScratchLedger(links, 2 * big)
         self.assertEqual(skipped.settle(), big)
+
+    def test_removed_pair_comparison_accepts_a_mismatching_pair(self):
+        check = ('            if any(frame != output for frame in pair):\n'
+                 '                raise RuntimeError("unstable decoder; control is unqualified")\n')
+        mutant = self.mutant([(check, "")])
+        ramp = m.pattern("ramp")
+        frames = iter([self.flat] * 6 + [ramp])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable = root / "synthetic-ffmpeg.bin"
+            executable.write_bytes(b"non-executable identity fixture")
+            digest = mutant.sha256(executable.read_bytes())
+            encoded = root / "g01.avi"
+
+            def process(argv, **kwargs):
+                if "-quality" in argv:
+                    encoded.write_bytes(b"synthetic AVI")
+                    return None
+                for arg in argv:
+                    if arg.endswith(".raw") and not arg.endswith("-input.raw"):
+                        Path(arg).write_bytes(next(frames))
+                return None
+
+            control = mutant.FFmpegControl(executable, digest, root)
+            with mock.patch.object(compat_process, "run_bounded", side_effect=process):
+                output, _ = control(self.flat, 1)
+        # The production check refuses this pair; the mutant records the two
+        # unequal digests instead of rejecting them.
+        self.assertEqual(output, self.flat)
+        self.assertEqual(control.persistent_session_repeat_checks,
+                         [mutant.sha256(self.flat), mutant.sha256(ramp)])
 
 
 class ExpectedOutputOrdering(unittest.TestCase):
@@ -1295,9 +1360,12 @@ class PublicationControls(unittest.TestCase):
             def run_chain(argv, **kwargs):
                 # Every synthetic child writes bytes its own caller accepts:
                 # a small AVI for the encoder, one valid frame for a decoder.
-                target = Path(argv[-1])
-                children.append(target.name)
-                target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else frame)
+                targets = [Path(arg) for arg in argv
+                           if (arg.endswith(".avi") and "-quality" in argv)
+                           or (arg.endswith(".raw") and not arg.endswith("-input.raw"))]
+                children.append(targets[0].name)
+                for target in targets:
+                    target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else frame)
                 return None
 
             published = []
@@ -1316,9 +1384,10 @@ class PublicationControls(unittest.TestCase):
                             runpy.run_path(m.__file__, run_name="__main__")
             self.assertEqual(str(raised.exception),
                              "Control failed; no qualification result claimed.")
-            # The complete chain ran, the injection was reached exactly once,
-            # and no final receipt remains.
-            self.assertEqual(len(children), 104)
+            # The complete chain ran (50 encodes, 50 primary decodes, four
+            # fresh repeats and the same-process pair), the injection was
+            # reached exactly once, and no final receipt remains.
+            self.assertEqual(len(children), 105)
             self.assertEqual(published, [receipt.name])
             self.assertFalse(receipt.exists())
             self.assertEqual(stdout.getvalue(), "")
@@ -1338,9 +1407,12 @@ class PublicationControls(unittest.TestCase):
             children = []
 
             def run_chain(argv, **kwargs):
-                target = Path(argv[-1])
-                children.append(target.name)
-                target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else frame)
+                targets = [Path(arg) for arg in argv
+                           if (arg.endswith(".avi") and "-quality" in argv)
+                           or (arg.endswith(".raw") and not arg.endswith("-input.raw"))]
+                children.append(targets[0].name)
+                for target in targets:
+                    target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else frame)
                 return None
 
             stdout, stderr = io.StringIO(), io.StringIO()
@@ -1349,12 +1421,18 @@ class PublicationControls(unittest.TestCase):
                 with mock.patch.object(sys, "argv", argv):
                     with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
                         runpy.run_path(m.__file__, run_name="__main__")
-            self.assertEqual(len(children), 104)
+            self.assertEqual(len(children), 105)
             self.assertEqual(stderr.getvalue(), "")
             self.assertEqual(stdout.getvalue(),
                              "FFmpeg CFHD control completed; not a codec conformance verdict.\n")
             report = json.loads(receipt.read_text(encoding="utf-8"))
             self.assertEqual(report["status"], "CONTROL_ONLY")
+            self.assertEqual(report["worker_configuration"]["encode_threads"], 1)
+            self.assertEqual(report["worker_configuration"]["persistent_process_decoder_instances"], 2)
+            case = report["cases"]["flat"]
+            self.assertEqual(case["persistent_session_decoder_repeat_sha256"],
+                             [m.sha256(frame)] * 2)
+            self.assertEqual(len(case["fresh_process_decoder_repeat_sha256"]), 5)
             self.assertEqual(report["cases"]["flat"]["generations"], 50)
 
 

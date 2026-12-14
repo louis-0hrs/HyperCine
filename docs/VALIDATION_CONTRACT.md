@@ -139,6 +139,21 @@ samples nor prove that clipping occurred. PSNR uses a peak of 1023 and cannot
 indicate which side of a range limit the samples landed on. If an older report
 lacks these fields, treat them as unmeasured, not zero.
 
+### Read decoder repeatability separately from PSNR
+
+The bounded FFmpeg control records
+`cases.<pattern>.fresh_process_decoder_repeat_sha256` (the primary decode plus
+four fresh-process decodes of the same immutable encoded packet) and
+`cases.<pattern>.persistent_session_decoder_repeat_sha256` (two decoder
+instances of that packet inside one child process). `worker_configuration`
+records the one-worker encode/decode setting and both repeat counts. Equal
+digests mean those decodes returned the same bytes; a differing digest, a
+missing field or a missing tool makes the row UNQUALIFIED rather than a HyperCine
+loss or a PASS. Repeat agreement is not pixel correctness, one worker or a
+majority result is not an independent oracle, and two decoder instances in one
+process are not an adaptive sequence. Older reports without these fields are
+unmeasured, not zero.
+
 From the checkout root, bind `HYPERCINE_FFMPEG` to a trusted local executable
 and `HYPERCINE_FFMPEG_SHA256` to its independently verified digest. Run this
 POSIX shell example with scratch space outside the checkout:
