@@ -264,6 +264,34 @@ class BoundedDocumentTests(unittest.TestCase):
         self.assertEqual(str(raised.exception),
                          'stage comparison is not a readable regular file')
 
+    def test_document_replaced_before_the_open_is_refused(self):
+        # Deterministic fault injection for the window between the pre-open
+        # stat and the descriptor open. O_NOFOLLOW does not exist on Windows,
+        # so without an identity check a path replaced in that window is
+        # followed and its bytes are admitted under the admitted name.
+        import os
+        path = self.root / 'admitted.json'
+        path.write_bytes(b'{"schema": "hypercine.gop2.stage_comparison/1"}')
+        replacement = self.root / 'replacement.json'
+        replacement.write_bytes(
+            b'{"schema": "hypercine.gop2.stage_comparison/1", "replaced": true}')
+        real_open = os.open
+
+        def swapping_open(target, flags, *args, **kwargs):
+            os.unlink(target)
+            with open(target, 'wb') as stream:
+                stream.write(replacement.read_bytes())
+            return real_open(target, flags, *args, **kwargs)
+
+        os.open = swapping_open
+        try:
+            with self.assertRaises(ValueError) as raised:
+                contract.bound_document(path, 'stage comparison')
+        finally:
+            os.open = real_open
+        self.assertEqual(str(raised.exception),
+                         'stage comparison changed while it was being admitted')
+
     @unittest.skipIf(sys.platform == 'win32', 'POSIX FIFO only')
     def test_fifo_is_refused_without_blocking(self):
         import os

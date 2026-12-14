@@ -37,7 +37,8 @@ def bounded_bytes(path, name, limit):
         # Refuse a non-regular path before opening it: opening a FIFO without a
         # writer blocks, and a pre-open stat keeps the ceiling check independent
         # of the descriptor the read actually uses.
-        if not stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode):
+        admitted = os.stat(path, follow_symlinks=False)
+        if not stat.S_ISREG(admitted.st_mode):
             raise ValueError('%s is not a readable regular file' % name)
         descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) |
                              getattr(os, 'O_BINARY', 0))
@@ -47,6 +48,12 @@ def bounded_bytes(path, name, limit):
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
             raise ValueError('%s is not a readable regular file' % name)
+        # The descriptor must be the file that was admitted. O_NOFOLLOW is
+        # unavailable on Windows, so a path replaced between the two calls
+        # would otherwise be followed and its bytes admitted under the
+        # admitted name.
+        if (info.st_dev, info.st_ino) != (admitted.st_dev, admitted.st_ino):
+            raise ValueError('%s changed while it was being admitted' % name)
         if info.st_size > limit:
             raise ValueError('%s exceeds its %d-byte extent' % (name, limit))
         data = b''
