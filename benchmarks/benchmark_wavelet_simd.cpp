@@ -39,7 +39,7 @@ template<class F> void Measure(const char* stage,int isa,int w,int h,int workers
     const double avg=std::accumulate(times.begin(),times.end(),0.0)/times.size();
     std::cout<<"{\"stage\":\""<<stage<<"\",\"isa\":"<<isa<<",\"width\":"<<w<<",\"height\":"<<h
         <<",\"workers\":"<<workers<<",\"frames\":"<<frames<<",\"warmups\":3,\"avg_ms\":"<<avg
-        <<",\"min_ms\":"<<times.front()<<",\"max_ms\":"<<times.back()<<",\"median_ms\":"<<times[times.size()/2]
+        <<",\"min_ms\":"<<times.front()<<",\"max_ms\":"<<times.back()<<",\"median_ms\":"<<(times[(times.size()-1)/2]+times[times.size()/2])/2
         <<",\"p95_ms\":"<<times[(times.size()*95+99)/100-1]<<",\"fps\":"<<1000/avg
         <<",\"megapixels_per_sec\":"<<double(w)*h/(1000*avg)<<",\"peak_process_bytes\":"<<PeakMemory()<<"}\n";
 }
@@ -82,12 +82,25 @@ int main(int argc,char** argv) { try {
             });
         }
     }
-    // Complete FS3 sessions via test-only frontend injection, separately from
+    // Complete FS3 sessions via explicit opt-in or test injection, separately from
     // isolated stages. Production dispatch remains scalar.
     AlignedVector<uint8_t> bgra(1920*1080*4);
     for (std::size_t i=0;i<bgra.size();++i) bgra[i]=static_cast<uint8_t>((i/4+i/(1920*4))%256);
     for (auto isa:{CpuIsa::Scalar,CpuIsa::Avx2,CpuIsa::Avx512}) {
         if (!WaveletSimdAvailable(isa)) continue;
+#ifdef HYPERCINE_ENABLE_AVX_SESSIONS
+        const auto policy = isa == CpuIsa::Avx2 ? WaveletIsa::Avx2 :
+                            isa == CpuIsa::Avx512 ? WaveletIsa::Avx512 : WaveletIsa::Scalar;
+        for (bool hash : {true, false}) {
+            FilmScan3Encoder encoder(FilmScan3Geometry{}, policy);
+            encoder.SetCoefficientHashing(hash);
+            Measure(hash ? "fs3_session_hash_on" : "fs3_session_hash_off", int(isa), 1920, 1080, 1, 16, [&] {
+                const auto packet = encoder.Encode(bgra.data(), bgra.size(), 1920*4);
+                const auto expected = hash ? FilmScan3CoefficientHash::Full : FilmScan3CoefficientHash::DiagnosticOff;
+                if (packet.sample.empty() || packet.coefficient_hash != expected) std::terminate();
+            });
+        }
+#else
         FilmScan3Encoder encoder;
         if (isa!=CpuIsa::Scalar) hypercine::standalone::detail::FrontendAccess::Use(encoder,
             std::make_shared<hypercine_test::SimdFrontend>(isa));
@@ -95,6 +108,7 @@ int main(int argc,char** argv) { try {
             const auto packet=encoder.Encode(bgra.data(),bgra.size(),1920*4);
             if (packet.sample.empty()) std::terminate();
         });
+#endif
     }
     return 0;
 } catch(const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; } }

@@ -2,7 +2,41 @@
 
 Copyright (c) 2026 HyperCine Contributors. Dual-licensed under MIT OR Apache-2.0.
 
-Current integration qualification (main `a267db4`, 2026-10-27):
+## Explicit standalone sessions
+
+The experimental session option defaults to OFF. With it enabled, pass
+WaveletIsa::Avx2 or WaveletIsa::Avx512 to the FilmScan3Encoder geometry
+constructor or ForwardLevel. The legacy default and Auto keep their previous
+behaviour. Both AVX choices require compiled kernels, matching hardware and
+OS register support. Unavailable requests throw std::invalid_argument.
+A refused filter propagates a transform error before the encoder advances
+its rate state. The production CPU registry stays unchanged.
+
+~~~sh
+cmake -S . -B build -DHYPERCINE_BUILD_STANDALONE=ON -DHYPERCINE_BUILD_UPSTREAM=OFF -DHYPERCINE_ENABLE_AVX_SESSIONS=ON -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=ON
+cmake --build build --config Release --parallel
+ctest --test-dir build -C Release --output-on-failure
+build/Release/benchmark_wavelet_simd 1
+~~~
+
+The explicit session path uses all 27 filters per frame, including the
+prescale-2 horizontal filter on individually rounded taps. The lowpass still
+rounds the original pair sum. The packet test retains the independent
+injected frontend and frozen first packet. It also checks thread-local
+dispatch, signed samples, six profiles with native planes, diagnostic modes,
+reset, forced refusal and state equality. With the option OFF or the kernels
+unavailable, the same test requires the explicit requests to fail.
+
+The opt-in benchmark reports separate fs3_session_hash_on and
+fs3_session_hash_off rows for each available ISA. Each row starts a fresh
+single-worker session and includes the writer and packet lifetime. The
+default build retains the test-injection measurements. Stage worker counts
+only affect raw filters. For a build without x86 kernels set
+HYPERCINE_BUILD_X86_WAVELET_SIMD=OFF.
+
+## Historical isolated-kernel evidence
+
+Integration qualification (main `a267db4`, 2026-10-27):
 [native Windows SIMD report](validation/WINDOWS_SIMD_INTEGRATION_20261027.md).
 The earlier measurements below retain their original source/platform scope.
 

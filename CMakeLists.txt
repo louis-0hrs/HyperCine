@@ -424,6 +424,11 @@ if(HYPERCINE_BUILD_STANDALONE)
     # The six-profile quality mathematics lives in one shared SDK-free library
     # (#29). The encoder consumes it instead of keeping a second table set.
     target_link_libraries(hypercine_standalone PRIVATE hypercine_quality_state)
+    option(HYPERCINE_ENABLE_AVX_SESSIONS "Allow explicit experimental x86 wavelet sessions" OFF)
+    if(HYPERCINE_ENABLE_AVX_SESSIONS)
+        target_link_libraries(hypercine_standalone PRIVATE hypercine_wavelet_simd)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_ENABLE_AVX_SESSIONS=1)
+    endif()
     # Issue #37: the RGB444 p12 transformation stage. Separate from the p10 YUV
     # writer on purpose: the family differs before quantisation (three full-
     # resolution channels, and a prescale table whose 12-bit form declares one
@@ -441,6 +446,9 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(benchmark_wavelet_simd benchmarks/benchmark_wavelet_simd.cpp)
         target_link_libraries(benchmark_wavelet_simd PRIVATE
             hypercine_wavelet_simd hypercine_standalone Threads::Threads)
+        if(HYPERCINE_ENABLE_AVX_SESSIONS)
+            target_compile_definitions(benchmark_wavelet_simd PRIVATE HYPERCINE_ENABLE_AVX_SESSIONS=1)
+        endif()
         if(WIN32)
             target_link_libraries(benchmark_wavelet_simd PRIVATE psapi)
         endif()
@@ -538,7 +546,12 @@ if(HYPERCINE_BUILD_STANDALONE)
     if(HYPERCINE_BUILD_TESTS)
         enable_testing()
         add_executable(test_wavelet_simd_packets tests/test_wavelet_simd_packets.cpp)
-        target_link_libraries(test_wavelet_simd_packets PRIVATE hypercine_wavelet_simd hypercine_standalone)
+        find_package(Threads REQUIRED)
+        target_link_libraries(test_wavelet_simd_packets PRIVATE
+            hypercine_wavelet_simd hypercine_standalone Threads::Threads)
+        if(HYPERCINE_ENABLE_AVX_SESSIONS)
+            target_compile_definitions(test_wavelet_simd_packets PRIVATE HYPERCINE_ENABLE_AVX_SESSIONS=1)
+        endif()
         add_test(NAME wavelet_simd_packets COMMAND test_wavelet_simd_packets
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/macos-filmscan3/flat.cfhd")
         # This branch returns before add_subdirectory(tests), so the SDK-free
