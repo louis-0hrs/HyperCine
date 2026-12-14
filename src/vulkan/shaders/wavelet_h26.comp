@@ -32,7 +32,7 @@ layout(push_constant) uniform Push {
     uint src_stride;
     uint low_stride;
     uint high_stride;
-    uint _pad0;
+    uint prescale;    // 0 for L1/L3, 2 for L2
 } pc;
 
 int floor_div8(int v) {
@@ -43,8 +43,19 @@ int sat16(int v) {
     return clamp(v, -32768, 32767);
 }
 
-int at(uint row, int x) {
+// Prescale 2 rounds towards positive infinity. GLSL signed division
+// truncates towards zero, so negative multiples and residues need no bias.
+int scaled(int v) {
+    if (pc.prescale == 0u) return v;
+    return v >= 0 ? (v + 3) / 4 : v / 4;
+}
+
+int raw(uint row, int x) {
     return src.s[int(row * pc.src_stride) + x];
+}
+
+int at(uint row, int x) {
+    return scaled(raw(row, x));
 }
 
 void main() {
@@ -57,7 +68,9 @@ void main() {
     int x = int(c) * 2;
     uint row = y;
 
-    int low_sum = at(row, x) + at(row, x + 1);
+    // Round the full 32-bit pair sum once. Only highpass taps are
+    // prescaled individually, including at the two boundaries.
+    int low_sum = scaled(raw(row, x) + raw(row, x + 1));
     low.l[int(y * pc.low_stride) + int(c)] = sat16(low_sum);
 
     int hp;
