@@ -194,3 +194,104 @@ for anyone re-deriving a backend from the CPU reference:
 Per-dispatch descriptor sets and command buffers are freed so the pools are
 reused across the long parity run (otherwise the pool exhausts after 16
 dispatches).
+
+## P2: resident buffers and batching (issue #420, after #545)
+
+The P1 slice above allocates, uploads, dispatches, waits and downloads per call.
+This slice adds an opt-in resident session: one device-local allocation per
+geometry, and the whole color -> L1 horizontal -> L1 vertical chain for every
+frame recorded into **one** command buffer with **one** queue submit and **one**
+queue wait. No stage arithmetic is reimplemented; the existing
+`color_cg709.comp`, `wavelet_h26.comp` and `wavelet_v26.comp` shaders run
+unchanged, and every sample is still compared with the SDK-free CPU reference.
+
+| Path | Role |
+|------|------|
+| `include/hypercine/vulkan_frontend.h` | portable `ResidentConfig` / `ResidentStats` / `HostDeviceCounters`, `VulkanFrontend::ResidentSession` |
+| `src/vulkan/vulkan_frontend.cpp` | device-local allocation, staging copies, batched recording, counters |
+| `tests/test_vulkan_resident.cpp` | CPU parity, input-domain accounting, resource refusals, measurement |
+
+### API and honesty rules
+
+- A session fixes `width` (even, >= 128), `height` (multiple of 8, >= 24) and
+  `frames` (1..64) at construction. It refuses, with a precise reason and
+  before allocating, a geometry over 8,294,400 pixels, a single buffer over the
+  device's `maxStorageBufferRange`, or a device/staging total over the relevant
+  heap. It never falls back to CPU and never silently resizes.
+- `InputDomain::HostUploaded` copies each frame from the staging buffer into
+  device-local memory inside the batch. `InputDomain::DeviceResident` performs no
+  upload in the batch: the one-time `SeedResidentInput()` copy is a real submit
+  and is counted separately.
+- `ResidentStats` distinguishes `host_write_bytes` (host writes into the staging
+  buffer), `host_transfer_bytes` (explicit host->device copies) and
+  `host_read_bytes` (diagnostic read-back after the wait). `device_bytes` is the
+  sum of the real `VkMemoryRequirements` sizes. `device_local` is true only when
+  the chosen memory type is `DEVICE_LOCAL` **and not** host-visible, so llvmpipe
+  reports false instead of claiming device-local storage.
+- Diagnostic hashing (`download_color`, `download_bands`) is recorded in the same
+  submission, so its cost appears in the batch timing instead of being hidden.
+
+### Measured results
+
+Host: NVIDIA A2, Vulkan 1.3.277, driver 550.163.1, `device_local=true`,
+`maxStorageBufferRange` 4,294,967,295. Counter-check: llvmpipe (LLVM 19.1.7),
+Vulkan 1.4.305, `device_local=false`, `maxStorageBufferRange` 134,217,728.
+1080p is 1920x1088; every run below is from one real output, nothing estimated.
+
+```
+NVIDIA A2, 8 frames, 1920x1088
+  P1 today                  wall 5815.198 ms  fps   1.376  dispatches 32  submits 32  waits 32
+                            host_copies 104  upload 200,540,160 B  download 133,693,440 B
+  resident host-uploaded  off  setup  80.100 ms  batch 113.301 ms  batch_fps  70.609  e2e  41.365 fps
+                            dispatches 32  submits 1  waits 1  host_copies 16
+                            host_writes 66,846,720 B  transfers_in_batch 66,846,720 B  reads 0
+  resident device-resident off  setup  93.678 ms  batch   4.800 ms  batch_fps 1666.562  e2e  81.236 fps
+                            dispatches 32  submits 1  waits 1  host_copies 16
+                            host_writes 66,846,720 B  transfers_in_batch 0  reads 0
+  resident host-uploaded  on   setup  59.315 ms  batch  84.385 ms  hash 2635.040 ms  e2e  2.879 fps
+  resident device-resident on   setup 101.976 ms  batch  84.566 ms  hash 2641.757 ms  e2e  2.829 fps
+  device_bytes 334,233,600  staging_bytes 267,386,880 (both domains, all rows)
+```
+
+```
+llvmpipe, 8 frames, 1920x1088
+  P1 today                  wall  674.626 ms  fps  11.858  submits 32  waits 32  host_copies 104
+  resident host-uploaded  off  setup 120.202 ms  batch 191.698 ms  e2e 25.649 fps  transfers_in_batch 66,846,720 B
+  resident device-resident off  setup 164.604 ms  batch 127.208 ms  e2e 27.415 fps  transfers_in_batch 0
+  resident host-uploaded  on   setup 101.608 ms  batch 392.274 ms  hash 101.755 ms  e2e 13.431 fps
+  resident device-resident on   setup 165.191 ms  batch 278.892 ms  hash 102.670 ms  e2e 14.632 fps
+```
+
+Reading these numbers honestly:
+
+- Batching cuts 32 submits/32 waits to 1/1, and P1's 104 per-frame host copies
+  to 16 for eight frames. The GPU window of the device-resident batch is 4.28 ms
+  (32 dispatches), but end to end is 81.2 fps because the one-time seed and the
+  diagnostic read-back dominate. **No zero-copy claim is derived**: the batch's
+  `host_transfer_bytes` is 0 only once the input is already resident, and the
+  seed that put it there is counted.
+- Diagnostic hashing costs 2.64 s per eight frames on the A2 and 0.10 s on
+  llvmpipe (the harness narrows int32 device values to int16 host values sample
+  by sample), so hashing-on FPS is reported separately and is not the product
+  throughput. The parity hash (`d2bd17f0c83aeed8`) matches the CPU reference
+  frames; the hashing-off hash is from the same buffers before read-back.
+- Refusals are real: on llvmpipe a 4096x2024 session needs 5 frames to exceed
+  the 128 MiB storage range and is refused; on the A2 the same request would
+  need 130 frames, beyond the 64-frame cap, and is reported **NOT_REACHABLE**
+  rather than claimed as exercised.
+
+### Negative control
+
+Breaking the checked input-domain guarantee locally (making `RunBatch` copy from
+the staging buffer for a `DeviceResident` session) turns the suite red with
+`device-resident batch transferred 50,135,040 bytes from the host` for 1080p and
+`1,572,864` for 256x256 (`RESULT: FAIL (5 problems)`, exit 1). Restoring the
+guard returns the same run to `RESULT: PASS`, exit 0.
+
+### Still not claimed
+
+Validation layers are not installed on this host (`VkLayer_KHORIZON_validation`
+absent), so shader validation remains NOT_RUN. Only NVIDIA and llvmpipe were
+executed: no AMD, no other vendor, no vendor diversity. Product qualification,
+FFmpeg/GoPro interoperability (#381), 4K/8K Vulkan promotion and the six-profile
+packet contract of #545 are untouched; #545's stages are not modified here.
