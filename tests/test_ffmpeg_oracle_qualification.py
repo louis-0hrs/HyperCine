@@ -538,7 +538,16 @@ class DescendantLivenessTest(unittest.TestCase):
                 try:
                     stat = Path('/proc') / str(pid) / 'stat'
                     state = stat.read_text().rsplit(')', 1)[1].split()[0]
-                except FileNotFoundError:
+                except (OSError, IndexError):
+                    # The descendant is gone, so its exit is the observation
+                    # and not a missing-probe failure. The entry can be
+                    # listed and then lose its task: the kernel answers
+                    # ESRCH (ProcessLookupError) when the pid resolved but
+                    # the task disappeared before its stat was generated,
+                    # and a stat caught mid-exit can have no state field.
+                    # Either way the process object is lost, which is the
+                    # one observed exit, exactly as the shared
+                    # observe_process_exit probe treats it.
                     return
                 if state in ('Z', 'X'):  # exited, possibly not yet reaped by the OS
                     return
