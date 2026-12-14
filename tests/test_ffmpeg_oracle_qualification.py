@@ -533,18 +533,24 @@ class DescendantLivenessTest(unittest.TestCase):
             finally:
                 kernel.CloseHandle(handle)
         else:
-            deadline = time.monotonic() + 1.5
-            while True:
-                try:
-                    stat = Path('/proc') / str(pid) / 'stat'
-                    state = stat.read_text().rsplit(')', 1)[1].split()[0]
-                except FileNotFoundError:
-                    return
-                if state in ('Z', 'X'):  # exited, possibly not yet reaped by the OS
-                    return
-                if time.monotonic() >= deadline:
-                    self.fail('started descendant is still running after cleanup')
-                time.sleep(0.02)
+            self.wait_for_linux_descendant_exit(pid, time.monotonic() + 1.5)
+
+    def linux_process_state(self, pid):
+        # procfs answers ESRCH (ProcessLookupError) for a task that has already
+        # exited and drops the entry (FileNotFoundError) once it is reaped.
+        try:
+            stat = Path('/proc') / str(pid) / 'stat'
+            return stat.read_text().rsplit(')', 1)[1].split()[0]
+        except (FileNotFoundError, ProcessLookupError):
+            return 'exited'
+
+    def wait_for_linux_descendant_exit(self, pid, deadline):
+        while True:
+            if self.linux_process_state(pid) in ('exited', 'Z', 'X'):
+                return
+            if time.monotonic() >= deadline:
+                self.fail('started descendant is still running after cleanup')
+            time.sleep(0.02)
 
     def check_cleanup(self, overflow):
         descendant = r"""
@@ -587,6 +593,52 @@ time.sleep(15)
 
     def test_started_descendant_is_dead_after_stderr_abort(self):
         self.check_cleanup(overflow=True)
+
+
+class DescendantProcessStateTest(unittest.TestCase):
+    """Injected /proc answers for the Linux liveness arm.
+
+    The real arm needs Linux procfs; these controls pin each answer the arm has
+    to distinguish without depending on this host's platform.
+    """
+
+    def probe(self, pid=4242):
+        return DescendantLivenessTest().linux_process_state(pid)
+
+    def test_vanished_proc_entry_is_exited(self):
+        with mock.patch.object(Path, 'read_text',
+                               side_effect=FileNotFoundError(2, 'No such file or directory')):
+            self.assertEqual(self.probe(), 'exited')
+
+    def test_dead_task_errno_is_exited(self):
+        # procfs returns ESRCH for a task that exists as an entry but has exited.
+        with mock.patch.object(Path, 'read_text',
+                               side_effect=ProcessLookupError(3, 'No such process')):
+            self.assertEqual(self.probe(), 'exited')
+
+    def test_live_task_is_not_reported_as_exited(self):
+        with mock.patch.object(Path, 'read_text',
+                               return_value='4242 (python) S 1 4242 4242 0 -1 4194560'):
+            self.assertNotIn(self.probe(), ('exited', 'Z', 'X'))
+
+    def test_unrelated_error_is_not_containment(self):
+        with mock.patch.object(Path, 'read_text',
+                               side_effect=PermissionError(13, 'Permission denied')):
+            with self.assertRaises(PermissionError):
+                self.probe()
+
+    def test_exited_process_ends_the_wait(self):
+        with mock.patch.object(Path, 'read_text',
+                               side_effect=ProcessLookupError(3, 'No such process')):
+            DescendantLivenessTest().wait_for_linux_descendant_exit(
+                4242, time.monotonic() + 5)
+
+    def test_live_process_still_fails_the_wait(self):
+        with mock.patch.object(Path, 'read_text',
+                               return_value='4242 (python) S 1 4242 4242 0 -1 4194560'):
+            with self.assertRaises(AssertionError):
+                DescendantLivenessTest().wait_for_linux_descendant_exit(
+                    4242, time.monotonic() - 1)
 
 
 if __name__ == '__main__':
