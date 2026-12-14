@@ -23,7 +23,9 @@
 #include <vector>
 
 namespace hypercine {
+namespace standalone { struct Plane; struct WaveletLevel; }
 namespace vulkan {
+enum class InverseMode;
 
 // Human-readable report of the selected physical device and the runtime ICD.
 struct DeviceInfo {
@@ -57,6 +59,11 @@ bool IsAvailable();
 class VulkanFrontend {
 public:
     VulkanFrontend();
+    // Optional physical-device enumeration index for reproducible hardware runs.
+    // UINT32_MAX uses the default preference. Other indices never fall back.
+    explicit VulkanFrontend(uint32_t physical_device_index);
+    bool is_hardware_gpu() const noexcept;
+    uint64_t completed_dispatches() const noexcept;
     ~VulkanFrontend();
     VulkanFrontend(const VulkanFrontend&) = delete;
     VulkanFrontend& operator=(const VulkanFrontend&) = delete;
@@ -100,6 +107,9 @@ private:
     struct Impl;
     Impl* impl_;
     DeviceInfo info_;
+
+    friend standalone::Plane InverseSpatial26(VulkanFrontend&, const standalone::WaveletLevel&,
+                                               InverseMode);
 };
 
 }} // namespace hypercine::vulkan

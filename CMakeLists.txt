@@ -470,6 +470,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         set(VULKAN_SHADER_DIR "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan/shaders")
         set(VULKAN_GEN_DIR "${CMAKE_CURRENT_BINARY_DIR}/generated")
         set(VULKAN_SHADER_SOURCES
+            "${VULKAN_SHADER_DIR}/inverse_spatial26.comp"
             "${VULKAN_SHADER_DIR}/color_cg709.comp"
             "${VULKAN_SHADER_DIR}/wavelet_h26.comp"
             "${VULKAN_SHADER_DIR}/wavelet_v26.comp")
@@ -816,6 +817,13 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_filmscan3_cpu_parity PROPERTIES
                 LABELS "vulkan;gpu-required"
                 SKIP_RETURN_CODE 77)
+
+            add_executable(test_vulkan_inverse_spatial tests/test_vulkan_inverse_spatial.cpp)
+            target_link_libraries(test_vulkan_inverse_spatial PRIVATE
+                hypercine_standalone hypercine_decode_spatial_attachment)
+            add_test(NAME vulkan_inverse_spatial COMMAND test_vulkan_inverse_spatial)
+            set_tests_properties(vulkan_inverse_spatial PROPERTIES
+                LABELS "vulkan;decoder" SKIP_RETURN_CODE 77)
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
