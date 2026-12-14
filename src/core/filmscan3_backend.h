@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #pragma once
 #include "hypercine/filmscan3.h"
+#include "../cpu/quantize.h"
 #include <memory>
 #include <string>
 #include <stdexcept>
@@ -45,6 +46,9 @@ struct Frontend {
     // The base implementation refuses, so a backend without a native planes
     // path cannot silently treat BGRA storage as 10-bit planes.
     virtual FrontendFrame TransformPlanes(const Planes&, bool audit=false);
+    // A session binds its host quantizer before any packet is prepared.
+    // The writer retrieves it once per frame, outside the band loop.
+    virtual BlockQuantizer Quantizer() const noexcept { return QuantizeFilmScan3Block; }
     virtual bool ProfileHost() const { return false; }
     virtual void RecordHostTiming(const HostTiming&) {}
 };
@@ -91,16 +95,18 @@ std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend, FilmScan3Geometry);
 // original frontend identity for native timing and fault-injection helpers.
 // Only the encoder's private shared_ptr holds this internal adapter; the adapter
 // needs no additional public fields. A later declaration change fails before Transform.
-std::shared_ptr<Frontend> BindFrontend(std::shared_ptr<Frontend>);
+std::shared_ptr<Frontend> BindFrontend(std::shared_ptr<Frontend>,
+    hypercine::detail::CpuIsa quantization = hypercine::detail::CpuIsa::Auto);
 struct FrontendAccess {
-    static void Use(FilmScan3Encoder& encoder, std::shared_ptr<Frontend> frontend) {
+    static void Use(FilmScan3Encoder& encoder, std::shared_ptr<Frontend> frontend,
+                    hypercine::detail::CpuIsa quantization = hypercine::detail::CpuIsa::Auto) {
         if (!encoder.active_) throw std::logic_error("moved-from FilmScan3 encoder is inactive");
         // Injecting is a session-binding operation, not a way to change the
         // session geometry. The declaration is validated on its own first, so a
         // frontend that answers with an impossible shape cannot be installed even
         // into a fresh encoder; then a width/height change against an already
         // bound session is refused while the original frontend stays in place.
-        auto candidate=BindFrontend(std::move(frontend));
+        auto candidate=BindFrontend(std::move(frontend),quantization);
         const FilmScan3Geometry declared=candidate->Geometry();
         if (encoder.frontend_) {
             const FilmScan3Geometry bound=encoder.frontend_->Geometry();
