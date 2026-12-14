@@ -2,6 +2,7 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "hypercine/wavelet.h"
+#include "../src/cpu/wavelet_cpu_bounds.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -70,6 +71,49 @@ HyperCineStatus Inverse2D(Buffers& b, int width=3, int height=3,
     return HyperCine_InverseSpatial2D_CPU(b.input.data(), ll, b.input.data(), lh,
         b.input.data(), hl, b.input.data(), hh, width, height,
         b.output[0].data(), destination_stride);
+}
+void ExactGeometryBounds() {
+    using hypercine::cpu_wavelet_detail::CpuPlaneExtentFits;
+    using hypercine::cpu_wavelet_detail::CpuScaledPlaneExtentFits;
+
+    // Same limit the production guards use, derived here from the target's
+    // integer and pointer ranges rather than read back from the helper.
+    constexpr auto pointer_limit = static_cast<std::size_t>(
+        (std::numeric_limits<std::ptrdiff_t>::max)()) / sizeof(int16_t);
+    constexpr auto element_limit = pointer_limit < static_cast<std::size_t>(int_max)
+        ? pointer_limit : static_cast<std::size_t>(int_max);
+    const int cap = static_cast<int>(element_limit);
+
+    // Unscaled plane extent: the last row start at cap is accepted, one more
+    // stride step is not.
+    Require(CpuPlaneExtentFits(3, 2, cap - 3), "plane extent cap must be accepted");
+    Require(!CpuPlaneExtentFits(3, 2, cap - 2), "plane extent cap + 1 must overflow");
+
+    // Inverse horizontal doubles columns, inverse vertical doubles rows and the
+    // 2D inverse doubles both. Each cap is formed in std::size_t, not int.
+    Require(CpuScaledPlaneExtentFits(3, 2, cap - 6, 2, 1),
+            "doubled column extent cap must be accepted");
+    Require(!CpuScaledPlaneExtentFits(3, 2, cap - 5, 2, 1),
+            "doubled column extent cap + 1 must overflow");
+    Require(CpuScaledPlaneExtentFits(3, 2, (cap - 3) / 3, 1, 2),
+            "doubled row extent cap must be accepted");
+    Require(!CpuScaledPlaneExtentFits(3, 2, (cap - 3) / 3 + 1, 1, 2),
+            "doubled row extent cap + 1 must overflow");
+    Require(CpuScaledPlaneExtentFits(3, 6, (cap - 6) / 11, 2, 2),
+            "doubled 2D extent cap must be accepted");
+    Require(!CpuScaledPlaneExtentFits(3, 6, (cap - 6) / 11 + 1, 2, 2),
+            "doubled 2D extent cap + 1 must overflow");
+
+    // A doubled dimension outside int is rejected without ever forming the
+    // doubled value as a signed int (the original UBSan overflow).
+    const int doubling_cap = int_max / 2 + 1;
+    Require(!CpuScaledPlaneExtentFits(doubling_cap, 2, 4, 2, 1),
+            "column doubling cap must be rejected");
+    Require(!CpuScaledPlaneExtentFits(2, doubling_cap, 4, 1, 2),
+            "row doubling cap must be rejected");
+    Require(!CpuScaledPlaneExtentFits(2, 2, int_max, 2, 2),
+            "unrepresentable doubled stride must be rejected");
+    std::puts("PASS: exact scaled extent caps accepted; caps + 1 and doubling overflow rejected");
 }
 void InvalidCalls() {
     Buffers b;
@@ -190,6 +234,7 @@ void operator delete(void* memory,std::size_t) noexcept { ::operator delete(memo
 int main() {
     try {
         InvalidCalls();
+        ExactGeometryBounds();
         ValidCalls();
         AllocationFailures();
         std::printf("PASS: %d rejected calls before allocation/stores, six valid padded transforms, "
