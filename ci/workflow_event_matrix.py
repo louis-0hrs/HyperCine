@@ -905,6 +905,17 @@ def check_contract(docs: dict[str, dict[str, Any]]) -> list[Finding]:
                 if not _by(toolchain_plan, "ci-cuda-build.yml", job):
                     violation("R15", f"{event.label}: {path} omits CUDA job {job}")
 
+    # R17: upstream-only edits must also exercise both CUDA gates. Check a
+    # root-level SDK file and a nested source so a narrowed glob cannot hide either.
+    for event in events:
+        if event.name != "pull_request" and event.label != "main push":
+            continue
+        for path in ("upstream/CMakeLists.txt", "upstream/Codec/allocator.c"):
+            sdk_plan = plan(docs, replace(event, changed=[path]))
+            for job in ("cuda-build", "inventory-gate-selftest"):
+                if not _by(sdk_plan, "ci-cuda-build.yml", job):
+                    violation("R17", f"{event.label}: {path} omits CUDA job {job}")
+
     # R16: the required privacy job is the only thing one head may run twice,
     # and its workflow must stay free of a workflow-level `concurrency:`.
     # Cancelling a superseded push run is how an intermediate commit loses its
@@ -1066,7 +1077,7 @@ def main(argv: list[str] | None = None) -> int:
             checked = sum(len(plan(docs, event)) for event in scenarios())
             print(
                 f"OK: {len(docs)} workflows, {len(scenarios())} events, "
-                f"{checked} job instances, 16 rules"
+                f"{checked} job instances, 17 rules"
             )
     return 1 if findings else 0
 
