@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "filmscan3_backend.h"
 #include "encoder_session_config.h"
+#include "../cpu/cg709.h"
 namespace hypercine { namespace standalone { namespace detail {
 FrontendFrame WaveletPyramid(Frontend& frontend, Planes color, bool audit) {
     FrontendFrame out;
@@ -87,10 +88,12 @@ class Cpu final : public Frontend {
     // request becomes session-owned, and that is resolved once at construction.
     WaveletIsa requested_;
     WaveletIsa resolved_;
+    const Cg709Converter convert_;
 public:
-    explicit Cpu(FilmScan3Geometry geometry = {}, WaveletIsa isa = WaveletIsa::Auto)
+    explicit Cpu(FilmScan3Geometry geometry = {}, WaveletIsa isa = WaveletIsa::Auto,
+                 Cg709Converter convert = ConvertFilmScan3Bgra)
         : geometry_(geometry), requested_(isa),
-          resolved_(isa == WaveletIsa::Auto ? WaveletIsa::Auto : ResolveWaveletIsa(isa)) {}
+          resolved_(isa == WaveletIsa::Auto ? WaveletIsa::Auto : ResolveWaveletIsa(isa)), convert_(convert) {}
     FrontendBackend Backend() const noexcept override { return FrontendBackend::Cpu; }
     FilmScan3Geometry Geometry() const noexcept override { return geometry_; }
     WaveletIsa Isa() const noexcept override {
@@ -98,7 +101,7 @@ public:
     }
 private:
     Planes Convert(const uint8_t* p,std::size_t n,int w,int h,std::size_t s) override {
-        return ConvertFilmScan3Bgra(p,n,w,h,s);
+        return convert_(p,n,w,h,s);
     }
     WaveletLevel Forward(const Plane& p,int s) override {
         return requested_ == WaveletIsa::Auto ? ForwardLevel(p,s) : ForwardLevel(p,s,resolved_);
@@ -125,6 +128,11 @@ std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry) {
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry, WaveletIsa isa) {
     ValidateFilmScan3Geometry(geometry);
     return std::make_shared<Cpu>(geometry, isa);
+}
+std::shared_ptr<Frontend> CpuFrontendWithCg709(FilmScan3Geometry geometry, WaveletIsa wavelet,
+                                               hypercine::detail::CpuIsa color) {
+    ValidateFilmScan3Geometry(geometry);
+    return std::make_shared<Cpu>(geometry,wavelet,SelectCg709(color));
 }
 std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend backend, FilmScan3Geometry geometry) {
     ValidateFilmScan3Geometry(geometry);

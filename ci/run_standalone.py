@@ -83,7 +83,7 @@ REQUIRED = {
     'filmscan3_4k_gate_contract',
     # #383: losing the native planes entry would silently return the generation
     # measurement lane to an 8-bit BGRA re-entry.
-    'filmscan3_planes_domain',
+    'filmscan3_planes_domain', 'filmscan3_cg709_simd',
     # #259: loss of the capability/budget/ISA gates must fail the CI inventory.
     'encoder_capability_contract', 'filmscan3_geometry_budget',
     'wavelet_isa_session_policy', 'wavelet_isa_parallel_sessions',
