@@ -1201,14 +1201,16 @@ class ProcessControls(unittest.TestCase):
         self.assertLess(peak, 1024 * 1024)
 
     def test_discard_stdout_still_requires_descendant_pipe_eof(self):
-        with tempfile.TemporaryDirectory() as temp:
-            sentinel = Path(temp) / 'escaped'
-            child = "import time,pathlib;time.sleep(1.0);pathlib.Path(%r).write_text('escaped')" % str(sentinel)
-            parent = "import subprocess,sys;subprocess.Popen([sys.executable,'-c',%r]);print('ready')" % child
+        # Discard mode may drop the captured bytes, not the containment. The
+        # descendant keeps the inherited capture pipe open after the parent
+        # exits, so the bounded deadline expires. Readiness and termination
+        # come from the independent socket; a sentinel observed only after a
+        # fixed sleep cannot show that a child was scheduled at all.
+        with DescendantWitness(inherit_capture=True) as witness:
             with self.assertRaisesRegex(ValueError, '^tool timeout$'):
-                self.run_tool(parent, timeout=0.3, stdout_limit=4096, discard_stdout=True)
-            time.sleep(1.2)
-            self.assertFalse(sentinel.exists(), 'discard mode lost descendant containment')
+                run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT,
+                            stdout_limit=4096, discard_stdout=True)
+            witness.assert_contained(self)
 
     def test_malformed_json(self):
         with self.assertRaises(json.JSONDecodeError):
@@ -1278,15 +1280,21 @@ class ProcessControls(unittest.TestCase):
             spec = importlib.util.spec_from_file_location('compat_process_omission', path)
             mutant = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mutant)
-            for inherit_capture in (False, True):
-                with self.subTest(inherit_capture=inherit_capture), \
+            for inherit_capture, discard_stdout in ((False, False), (True, False),
+                                                   (True, True)):
+                with self.subTest(inherit_capture=inherit_capture,
+                                  discard_stdout=discard_stdout), \
                      DescendantWitness(inherit_capture=inherit_capture) as witness:
                     try:
                         if inherit_capture:
                             # The surviving descendant keeps the inherited
-                            # capture pipe open, so the run itself times out.
+                            # capture pipe open, so the run itself times out;
+                            # discarded stdout changes neither that deadline
+                            # nor the survival this fixture witnesses.
                             with self.assertRaisesRegex(ValueError, '^tool timeout$'):
-                                mutant.run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT)
+                                mutant.run_bounded(witness.command(),
+                                                   timeout=witness.RUN_TIMEOUT,
+                                                   discard_stdout=discard_stdout)
                         else:
                             self.assertEqual(mutant.run_bounded(witness.command(),
                                                                 timeout=witness.RUN_TIMEOUT), b'ready')
