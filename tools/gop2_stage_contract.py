@@ -51,8 +51,13 @@ def bounded_bytes(path, name, limit):
         # The descriptor must be the file that was admitted. O_NOFOLLOW is
         # unavailable on Windows, so a path replaced between the two calls
         # would otherwise be followed and its bytes admitted under the
-        # admitted name.
-        if (info.st_dev, info.st_ino) != (admitted.st_dev, admitted.st_ino):
+        # admitted name. The inode number alone does not name the admitted
+        # file: a recycling filesystem hands the unlinked-and-recreated
+        # replacement the same number, so the extent and both timestamps are
+        # compared too.
+        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
+                info.st_ctime_ns) != (admitted.st_dev, admitted.st_ino,
+                admitted.st_size, admitted.st_mtime_ns, admitted.st_ctime_ns):
             raise ValueError('%s changed while it was being admitted' % name)
         if info.st_size > limit:
             raise ValueError('%s exceeds its %d-byte extent' % (name, limit))
