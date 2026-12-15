@@ -1012,6 +1012,12 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_filmscan3_memory tests/test_filmscan3_memory.cpp)
         target_link_libraries(test_filmscan3_memory PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_memory COMMAND test_filmscan3_memory)
+        # #45 S2: S1 workspace admission before any factory/allocation.
+        add_executable(test_filmscan3_memory_admission tests/test_filmscan3_memory_admission.cpp)
+        target_link_libraries(test_filmscan3_memory_admission PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_memory_admission COMMAND test_filmscan3_memory_admission)
+        set_tests_properties(filmscan3_memory_admission PROPERTIES
+            LABELS "cpu;validation;memory" TIMEOUT 60)
 
         add_test(NAME filmscan3_fixture_integrity COMMAND "${CMAKE_COMMAND}"
             "-DROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/verify_filmscan3_fixtures.cmake")
