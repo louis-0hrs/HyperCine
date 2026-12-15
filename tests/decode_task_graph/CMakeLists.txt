@@ -48,6 +48,22 @@ if(HYPERCINE_BUILD_TESTS)
                     --probe $<TARGET_FILE:replay_original_s3_144> --golden-dir "${HYPERCINE_S3_ORIGINAL_ROOT}")
             set_tests_properties(s3_original_stage_144 PROPERTIES TIMEOUT 300 LABELS "scheduler;original-stage")
         endif()
+        # #144 slice 1: the documented descale rules are executable before any
+        # C++ unit exists, so a later implementation cannot be graded against
+        # itself. Losing this registration would silently restore that gap.
+        add_test(NAME spatial_descale_contract
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract.py")
+        add_test(NAME spatial_descale_contract_optimized
+            COMMAND "${Python3_EXECUTABLE}" -B -O "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract.py")
+        # Each rule also has to be load-bearing in the shipped oracle, not only
+        # distinguishable from a same-author alternative rule.
+        add_test(NAME spatial_descale_contract_mutations
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract_mutations.py")
+        add_test(NAME spatial_descale_contract_mutations_optimized
+            COMMAND "${Python3_EXECUTABLE}" -B -O "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract_mutations.py")
+        set_tests_properties(spatial_descale_contract spatial_descale_contract_optimized
+            spatial_descale_contract_mutations spatial_descale_contract_mutations_optimized
+            PROPERTIES TIMEOUT 60 LABELS "scheduler;validation")
     endif()
     if(Python3_Interpreter_FOUND)
         add_test(NAME rca160_public_evidence
