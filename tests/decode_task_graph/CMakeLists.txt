@@ -190,4 +190,29 @@ if(HYPERCINE_BUILD_TESTS)
             TIMEOUT 120
             PASS_REGULAR_EXPRESSION "SCHEDULER-160-S3 PASS")
     endforeach()
+
+    # #144 slice 2: the private Descale2 unit, graded by the slice-1 rules.
+    # Synthetic only; no decoder profile, SDK or GPU dependency. C++ tests, so
+    # they stay outside the Python-interpreter guard.
+    add_library(hypercine_descale_research STATIC
+        ../../src/cpu/decode_spatial_descale.cpp)
+    target_include_directories(hypercine_descale_research PUBLIC ../../src/cpu PRIVATE ../../src/core)
+    target_compile_features(hypercine_descale_research PUBLIC cxx_std_17)
+    set_target_properties(hypercine_descale_research PROPERTIES CXX_EXTENSIONS OFF)
+    add_executable(test_decode_spatial_descale ../test_decode_spatial_descale.cpp)
+    target_link_libraries(test_decode_spatial_descale
+        PRIVATE hypercine_descale_research hypercine_decode_spatial_attachment
+                hypercine_decode_task_graph)
+    foreach(mode arithmetic rejection cancellation)
+        add_test(NAME spatial_descale_${mode}
+                 COMMAND test_decode_spatial_descale ${mode})
+        set_tests_properties(spatial_descale_${mode} PROPERTIES
+            TIMEOUT 120 LABELS "scheduler;validation")
+    endforeach()
+    foreach(workers 1 2 4 16)
+        add_test(NAME spatial_descale_graph_workers_${workers}
+                 COMMAND test_decode_spatial_descale ${workers})
+        set_tests_properties(spatial_descale_graph_workers_${workers} PROPERTIES
+            TIMEOUT 120 LABELS "scheduler;validation")
+    endforeach()
 endif()

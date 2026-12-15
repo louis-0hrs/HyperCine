@@ -872,6 +872,19 @@ class StandaloneGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, name):
                     registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
+    def test_descale_unit_registrations_are_mandatory(self):
+        # #144 slice 2: the C++ unit's arithmetic, rejection and cancellation
+        # gates and its graph callbacks. Dropping any registration would let
+        # the unit lose a worker width or a rejection gate without noticing.
+        names = ('spatial_descale_arithmetic', 'spatial_descale_rejection',
+                 'spatial_descale_cancellation')
+        names += tuple('spatial_descale_graph_workers_' + str(w) for w in (1, 2, 4, 16))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
     def test_both_geometry_checks_must_be_registered(self):
         for name in ('extreme_geometry_c0_arithmetic', 'extreme_geometry_c0_report'):
             self.assertIn(name, REQUIRED)
