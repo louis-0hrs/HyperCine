@@ -144,15 +144,18 @@ lacks these fields, treat them as unmeasured, not zero.
 The bounded FFmpeg control records
 `cases.<pattern>.fresh_process_decoder_repeat_sha256` (the primary decode plus
 four fresh-process decodes of the same immutable encoded packet) and
-`cases.<pattern>.persistent_session_decoder_repeat_sha256` (two decoder
-instances of that packet inside one child process). `worker_configuration`
-records the one-worker encode/decode setting and both repeat counts. Equal
-digests mean those decodes returned the same bytes; a differing digest, a
-missing field or a missing tool makes the row UNQUALIFIED rather than a HyperCine
-loss or a PASS. Repeat agreement is not pixel correctness, one worker or a
-majority result is not an independent oracle, and two decoder instances in one
-process are not an adaptive sequence. Older reports without these fields are
-unmeasured, not zero.
+`cases.<pattern>.same_process_decoder_repeat_sha256` (two decoder
+instances in one FFmpeg process). Both checks use generation 1 only.
+The root `worker_configuration` gives totals for the run. Each row reports
+the extra work in that generation, with both counts zero after generation 1.
+Thread counts record requested settings. The runner compares decoded bytes
+before recording hashes. A mismatch disqualifies the control.
+
+The earlier draft called the second list
+`persistent_session_decoder_repeat_sha256`. That name also referred to two
+separate instances. Reusing an SDK decoder handle remains untested
+(`sdk_session_reuse` is `NOT_RUN`). Treat absent evidence as unmeasured.
+Repeat agreement alone cannot establish pixel correctness.
 
 From the checkout root, bind `HYPERCINE_FFMPEG` to a trusted local executable
 and `HYPERCINE_FFMPEG_SHA256` to its independently verified digest. Run this
