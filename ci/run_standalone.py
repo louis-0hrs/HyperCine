@@ -125,6 +125,11 @@ REQUIRED |= {'standalone_external_' + size for size in
 
 REQUIRED |= {'scalar_inverse_arithmetic', 'scalar_inverse_rejection', 'scalar_inverse_vectors',
              'scalar_inverse_replay_contract', 'original_descale_review_contract'} | {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #144 slice 2: the Descale2 unit and its graph callbacks. Losing any of these
+# registrations would let a broken or dropped unit stay green in the inventory.
+REQUIRED |= {'spatial_descale_arithmetic', 'spatial_descale_rejection',
+             'spatial_descale_cancellation'} | {
+    'spatial_descale_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
 
 
 def ctest_parallel_jobs(value):
