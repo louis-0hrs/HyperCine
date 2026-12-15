@@ -112,6 +112,15 @@ After each mutation the file was restored and `sha256sum src/core/filmscan3_enco
 matched the pre-mutation `3a9cf2562eaf2e211fd2c55c9d324c7b6dbe5c4cddcd21d673985a5e351a00a9`;
 `git status --porcelain src/ upstream/` was empty.
 
+The first local gate shared its build directory with another local run, so the
+whole gate was repeated on this published commit `3c34397` in a separate worktree
+with its own build directory and the same configure. That isolated serial run
+gave **185 registered, 185 passed, 0 failed, 0 skipped in 2491.65 s**, with
+`filmscan3_writer_chunk_cap` passing inside it in 3.16 s; the three mutation
+results reproduced there unchanged (`checks=45 failures=16` exit 1 twice,
+`checks=78 failures=0` exit 0 for the survivor), with the same source hash after
+every restore and a clean `git status`.
+
 Registered as `filmscan3_writer_chunk_cap` and added to the strict standalone
 gate's required inventory, so losing the registration fails the gate rather
 than silently removing the measurement.
