@@ -32,6 +32,7 @@ namespace {
 using hypercine::standalone::FilmScan3Encoder;
 using hypercine::standalone::FilmScan3Frame;
 using hypercine::standalone::FilmScan3Geometry;
+using hypercine::standalone::FilmScan3SampleCapacity;
 using hypercine::standalone::kMaxPlaneElements;
 
 // Wire sample chunk key and its 24-bit word count.
@@ -50,11 +51,9 @@ void Check(bool ok, const std::string& what) {
     }
 }
 
-// The writer's own geometric capacity for an admitted frame. Evaluated in
-// 64-bit so the comparison with the wire cap is the arithmetic, not a wrap.
-std::uint64_t GeometricCapacity(std::uint64_t pixels) {
-    return 8 * pixels + 16384;
-}
+// The writer's geometric capacity is the production helper; the crossover
+// below is derived from its 8-bytes-per-pixel formula and stays a literal so
+// a change to that formula breaks the crossover assertion.
 
 // Smallest pixel count whose geometric capacity exceeds the wire cap:
 // 8*p+16384 > (2^24-1)*4  =>  p > 8,386,559.5.
@@ -174,9 +173,9 @@ int main() {
 
     // The geometric capacity, not the wire cap, is the smaller ceiling for
     // every admitted frame: the crossover is above the pixel budget.
-    Check(GeometricCapacity(kCapacityCrossoverPixels - 1) <= kWireContentLimit,
+    Check(FilmScan3SampleCapacity(kCapacityCrossoverPixels - 1) <= kWireContentLimit,
           "capacity at crossover-1 fits the wire cap");
-    Check(GeometricCapacity(kCapacityCrossoverPixels) > kWireContentLimit,
+    Check(FilmScan3SampleCapacity(kCapacityCrossoverPixels) > kWireContentLimit,
           "crossover is the first pixel count above the wire cap");
     Check(kCapacityCrossoverPixels > kMaxPlaneElements,
           "crossover is above the admitted pixel budget");
@@ -210,7 +209,7 @@ int main() {
         const std::uint64_t pixels =
             static_cast<std::uint64_t>(g.width) * static_cast<std::uint64_t>(g.height);
         Check(pixels <= kMaxPlaneElements, "geometry inside the pixel budget");
-        const std::uint64_t capacity = GeometricCapacity(pixels);
+        const std::uint64_t capacity = FilmScan3SampleCapacity(pixels);
         Check(capacity <= kWireContentLimit,
               "geometric capacity is below the wire cap at admitted geometry");
         // The 4K frame is the expensive one; the two patterns that bound it
