@@ -509,6 +509,52 @@ def instance_token(pid):
     return 'linux:%s:%s' % (boot_token(), fields[19])
 
 
+def linux_process_fields(pid):
+    """Read the field list of a Linux process entry.
+
+    ENOENT (the entry was reaped) and ESRCH (the pid resolved and the task
+    then disappeared before its stat was generated) both mean the process
+    object is gone, so they are reported as no fields. Every other read
+    failure is an unknown answer and so is a malformed or truncated entry:
+    those raise instead of answering, so no caller can read an unreadable
+    entry as a termination it cannot prove.
+    """
+    entry = Path('/proc') / str(pid) / 'stat'
+    try:
+        text = entry.read_text(encoding='utf-8', errors='replace')
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    parts = text.rsplit(')', 1)
+    fields = parts[1].split() if len(parts) == 2 else []
+    # A valid entry always carries its start time, so a shorter list proves
+    # neither liveness nor termination.
+    if len(fields) < 20:
+        raise ValueError('unparsable /proc/%d/stat entry' % pid)
+    return fields
+
+
+def wait_for_linux_process_exit(pid, deadline, identity=None):
+    """Report whether the Linux process entry ``pid`` names has exited."""
+    while True:
+        fields = linux_process_fields(pid)
+        # Losing the process object is the one observed exit.
+        if fields is None:
+            return True
+        # The entry is re-read every pass, so a token that changed proves
+        # the identifier was handed to another process: the started child
+        # owns the number no longer and has exited.
+        if identity and (
+                'linux:%s:%s' % (boot_token(), fields[19]) != identity):
+            return True
+        # An exited child can briefly remain an unreaped zombie: that state
+        # is an exit even while its entry is listed.
+        if fields[0] in ('Z', 'X'):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+
+
 def observe_process_exit(pid, seconds, *, identity=None):
     """Report whether the started process that owns ``pid`` has exited.
 
@@ -524,6 +570,8 @@ def observe_process_exit(pid, seconds, *, identity=None):
     stranger's end. Without the token only the number is left, so every
     assertion that promises a process exit passes one. An expired window is
     never an exit, and losing the process object is the one observed exit.
+    An unreadable or malformed entry is neither: it refuses to answer
+    rather than reporting a termination it cannot prove.
     """
     deadline = time.monotonic() + seconds
     if sys.platform == 'win32':
@@ -558,27 +606,7 @@ def observe_process_exit(pid, seconds, *, identity=None):
         finally:
             kernel.CloseHandle(handle)
     if Path('/proc/self').is_dir():
-        entry = Path('/proc') / str(pid) / 'stat'
-        while True:
-            try:
-                # An exited child can briefly remain an unreaped zombie:
-                # that state is an exit even while its entry is listed.
-                fields = entry.read_text(encoding='utf-8', errors='replace').rsplit(
-                    ')', 1)[1].split()
-                state = fields[0]
-            except (OSError, IndexError):
-                return True
-            # The entry is re-read every pass, so a token that changed
-            # proves the identifier was handed to another process: the
-            # started child owns the number no longer and has exited.
-            if identity and (len(fields) < 20 or
-                             'linux:%s:%s' % (boot_token(), fields[19]) != identity):
-                return True
-            if state in ('Z', 'X'):
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.02)
+        return wait_for_linux_process_exit(pid, deadline, identity)
     if sys.platform == 'darwin':
         while True:
             current = instance_token(pid)
@@ -1604,6 +1632,131 @@ time.sleep(10)
             with self.assertRaisesRegex(ValueError, '^tool timeout$'):
                 run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT)
             witness.assert_contained(self)
+
+
+class ProcessExitObservationControls(unittest.TestCase):
+    """Injected /proc answers for the Linux process-exit observation.
+
+    The real arm needs procfs and a real unreadable entry to answer each of
+    these cases; these controls pin every answer it has to distinguish
+    without depending on this host's platform or on a fault it cannot create.
+    """
+
+    # The fields after the command name, start time (index 19) last.
+    LIVE = 'S 1 4242 4242 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 4242'
+    # One complete entry exactly as procfs reports it.
+    ENTRY = '4242 (python) ' + LIVE
+
+    def read_entry(self, call=linux_process_fields, *, answer=None, error=None):
+        """Read one entry through ``call`` with an injected /proc answer."""
+        with mock.patch.object(Path, 'read_text', return_value=answer,
+                               side_effect=error):
+            return call(4242)
+
+    def observe(self, wait=wait_for_linux_process_exit, module=None, *,
+                fields=None, identity=None, seconds=0.05):
+        """Run the wait loop with an injected entry reader."""
+        module = sys.modules[__name__] if module is None else module
+
+        def read(pid):
+            return fields
+
+        with mock.patch.object(module, 'linux_process_fields', read), \
+                mock.patch.object(module, 'boot_token', return_value='BOOT'):
+            return wait(4242, time.monotonic() + seconds, identity)
+
+    def test_missing_entry_is_the_exit(self):
+        self.assertIsNone(self.read_entry(
+            error=FileNotFoundError(2, 'No such file or directory')))
+
+    def test_reaped_task_is_the_exit(self):
+        self.assertIsNone(self.read_entry(
+            error=ProcessLookupError(3, 'No such process')))
+
+    def test_unreadable_entry_is_not_an_exit(self):
+        # EACCES is an unknown answer: it must not read as a termination.
+        with self.assertRaises(PermissionError):
+            self.read_entry(error=PermissionError(13, 'Permission denied'))
+
+    def test_io_failure_is_not_an_exit(self):
+        with self.assertRaises(OSError):
+            self.read_entry(error=OSError(errno.EIO, 'Input/output error'))
+
+    def test_unparsable_entry_is_not_an_exit(self):
+        with self.assertRaisesRegex(ValueError, 'unparsable'):
+            self.read_entry(answer='4242 python S 1 4242')
+
+    def test_short_entry_is_not_an_exit(self):
+        with self.assertRaisesRegex(ValueError, 'unparsable'):
+            self.read_entry(answer='4242 (python) S 1 4242')
+
+    def test_complete_entry_keeps_its_state_and_start_time(self):
+        fields = self.read_entry(answer=self.ENTRY)
+        self.assertEqual(fields[0], 'S')
+        self.assertEqual(fields[19], '4242')
+
+    def test_live_entry_keeps_running(self):
+        self.assertFalse(self.observe(fields=self.LIVE.split()))
+
+    def test_zombie_entry_is_the_exit(self):
+        self.assertTrue(self.observe(fields=self.LIVE.replace('S ', 'Z ', 1).split()))
+
+    def test_reaped_zombie_state_is_the_exit(self):
+        self.assertTrue(self.observe(fields=self.LIVE.replace('S ', 'X ', 1).split()))
+
+    def test_changed_start_time_is_the_exit(self):
+        self.assertTrue(self.observe(fields=self.LIVE.split(),
+                                    identity='linux:BOOT:1'))
+
+    def test_matching_start_time_keeps_running(self):
+        self.assertFalse(self.observe(fields=self.LIVE.split(),
+                                     identity='linux:BOOT:4242'))
+
+    def test_lost_process_object_is_the_exit(self):
+        self.assertTrue(self.observe(fields=None))
+
+    def mutant(self, old, new):
+        source = Path(__file__).read_text(encoding='utf-8')
+        self.assertEqual(source.count(old), 1, 'mutation target changed')
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / 'compat_qualification_mutant.py'
+        path.write_text(source.replace(old, new), encoding='utf-8')
+        spec = importlib.util.spec_from_file_location(
+            'compat_qualification_mutant', path)
+        mutant = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mutant)
+        return mutant
+
+    def test_broad_catch_mutant_is_not_accepted(self):
+        # Reverting the two kernel exit errnos to every OSError/IndexError
+        # makes an unreadable entry answer "exited" instead of refusing.
+        mutant = self.mutant('except (FileNotFoundError, '
+                             'ProcessLookupError):',
+                             'except (OSError, IndexError):')
+        with self.assertRaises(AssertionError):
+            with self.assertRaises(PermissionError):
+                self.read_entry(mutant.linux_process_fields,
+                                error=PermissionError(13, 'Permission denied'))
+        with mock.patch.object(Path, 'read_text',
+                               side_effect=PermissionError(13, 'Permission denied')):
+            self.assertTrue(mutant.wait_for_linux_process_exit(
+                4242, time.monotonic() + 0.05))
+
+    def test_short_fields_mutant_is_not_accepted(self):
+        # Reporting a truncated entry as no entry makes a malformed read
+        # the observed exit instead of a refusal.
+        mutant = self.mutant(
+            'raise ValueError(' + repr('unparsable /proc/%d/stat entry')
+            + ' % pid)', 'return None')
+        with self.assertRaises(AssertionError):
+            with self.assertRaisesRegex(ValueError, 'unparsable'):
+                self.read_entry(mutant.linux_process_fields,
+                                answer='4242 (python) S 1 4242')
+        with mock.patch.object(Path, 'read_text',
+                               return_value='4242 (python) S 1 4242'):
+            self.assertTrue(mutant.wait_for_linux_process_exit(
+                4242, time.monotonic() + 0.05))
 
 
 class WindowsCleanupModelControls(unittest.TestCase):
