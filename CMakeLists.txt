@@ -1008,6 +1008,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_filmscan3_geometry_budget tests/test_filmscan3_geometry_budget.cpp)
         target_link_libraries(test_filmscan3_geometry_budget PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_geometry_budget COMMAND test_filmscan3_geometry_budget)
+        # Issue #48 S3: the enclosing sample chunk of the real writer, read from
+        # the bytes it emits, not from a model of its size tag.
+        add_executable(test_filmscan3_writer_chunk_cap tests/test_filmscan3_writer_chunk_cap.cpp)
+        target_link_libraries(test_filmscan3_writer_chunk_cap PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_writer_chunk_cap COMMAND test_filmscan3_writer_chunk_cap)
+        set_tests_properties(filmscan3_writer_chunk_cap PROPERTIES
+            LABELS "geometry;chunk-cap" TIMEOUT 300)
 
         add_test(NAME filmscan3_fixture_integrity COMMAND "${CMAKE_COMMAND}"
             "-DROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/verify_filmscan3_fixtures.cmake")
