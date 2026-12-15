@@ -104,6 +104,15 @@ function(hypercine_register_sdk_free_contracts)
 
     find_package(Python3 REQUIRED COMPONENTS Interpreter)
     hypercine_register_quality_state_corpus_contracts()
+    # Issue #23 slice L2: the committed Windows corpus manifests are validated
+    # as data on Linux without a golden archive, encoder, or Windows binary.
+    # 128x128 frames remain NOT_ORACLE. Registered here so the standalone build,
+    # which returns before add_subdirectory(tests), runs the same contract.
+    add_test(NAME filmscan3_corpus_manifest
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_filmscan3_corpus_manifest.py")
+    set_tests_properties(filmscan3_corpus_manifest PROPERTIES
+        LABELS "reference-oracle" TIMEOUT 120)
     include("${PROJECT_SOURCE_DIR}/cmake/vc5_contract_inventory.cmake")
     hypercine_require_vc5_contract_files("${PROJECT_SOURCE_DIR}")
     add_test(NAME test_vc5_inspect COMMAND "${Python3_EXECUTABLE}" -B
