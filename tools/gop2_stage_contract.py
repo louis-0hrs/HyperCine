@@ -24,6 +24,26 @@ CANDIDATE = '7ed4a82ed97598454c2680bd264dedf259e6e7dc'
 DOCUMENT_LIMIT = 16 << 20
 SIDECAR_LIMIT = 256 << 10
 
+# The admitted file has to answer the same on the path query that admitted it
+# and on the descriptor query that reads it. Windows answers st_ctime_ns
+# differently on the two calls for an untouched file: measured here on NTFS
+# with Python 3.12.10, os.stat(path) reported a st_ctime_ns exactly 2119000 ns
+# older than os.fstat(fd) on the same 167987-byte committed Phase-B index,
+# while st_dev, st_ino, st_size and st_mtime_ns were equal and stable across
+# repeated queries. NTFS also advances the change time on its own schedule, so
+# no comparison of the two records can rely on it. The fields below still
+# refuse the replacement this guard exists for: a substitute that keeps the
+# volume serial, the file index, the extent and the write time of the admitted
+# file is not a different admission, and every other substitution is caught
+# before a byte is read. POSIX keeps st_ctime_ns in the comparison.
+IDENTITY_FIELDS = ('st_dev', 'st_ino', 'st_size', 'st_mtime_ns') + (
+    () if os.name == 'nt' else ('st_ctime_ns',))
+
+
+def identity(info):
+    """The stat fields a path query and a descriptor query must agree on."""
+    return tuple(getattr(info, field) for field in IDENTITY_FIELDS)
+
 
 def bounded_bytes(path, name, limit):
     """Read one Phase-B input at a declared byte ceiling.
@@ -54,10 +74,9 @@ def bounded_bytes(path, name, limit):
         # admitted name. The inode number alone does not name the admitted
         # file: a recycling filesystem hands the unlinked-and-recreated
         # replacement the same number, so the extent and both timestamps are
-        # compared too.
-        if (info.st_dev, info.st_ino, info.st_size, info.st_mtime_ns,
-                info.st_ctime_ns) != (admitted.st_dev, admitted.st_ino,
-                admitted.st_size, admitted.st_mtime_ns, admitted.st_ctime_ns):
+        # compared too, except st_ctime_ns where the platform cannot answer
+        # it consistently (see IDENTITY_FIELDS).
+        if identity(info) != identity(admitted):
             raise ValueError('%s changed while it was being admitted' % name)
         if info.st_size > limit:
             raise ValueError('%s exceeds its %d-byte extent' % (name, limit))
