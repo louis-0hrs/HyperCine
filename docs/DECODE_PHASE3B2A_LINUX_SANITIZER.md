@@ -191,10 +191,51 @@ allocation, run through the same binary wrapper:
   `CUDA version: 12.4`, `Display Driver version: 550.163.01`), so the tool demonstrably
   attached and instrumented on this host.
 
+### S1 — `initcheck` and `synccheck` closed at `b11b3da` (2026-12-15)
+
+The two missing columns were run at the same code head on 2026-12-15, in a detached
+lane worktree on `b11b3da4c6be4cc7005cf634162e3bd1b662f387` (`c4a5e91` differs only in
+`docs/` and this results directory, no `src/`/`tests/` delta). Build state:
+configure with `-DCMAKE_CUDA_ARCHITECTURES=86` → exit 0, 214 targets, exit 0,
+`ctest -N` → **44** registered tests. A2 idle before the runs (14 MiB used, 0 %).
+
+The existing `memcheck` and `racecheck` runs above were not repeated.
+
+| Tool | `test_decode_phase3b1_acceptance --sanitizer` | `test_decode_phase3b2a_reconstruction` | `test_decode_phase3b2a_temporal` |
+| --- | --- | --- | --- |
+| `initcheck` | exit 0, `ERROR SUMMARY: 0 errors` | exit 0, `ERROR SUMMARY: 0 errors` | exit 0, `ERROR SUMMARY: 0 errors` |
+| `synccheck` | exit 0, `ERROR SUMMARY: 0 errors` | exit 0, `ERROR SUMMARY: 0 errors` | exit 0, `ERROR SUMMARY: 0 errors` |
+
+All six runs used `--error-exitcode 99 --print-session-details --log-file <file>`, so each
+log carries the session block (`Process ID`, `System OS: Linux`, `CUDA version: 12.4`,
+`Display Driver version: 550.163.01`, target application line). No suppression file and no
+`--launch-skip`/`--launch-count`. The `acceptance` target was invoked as
+`test_decode_phase3b1_acceptance <repo-root> <evidence-dir> --sanitizer` — the three-argument
+form is what its `main` requires; a bare `--sanitizer` exits 255 with the usage text and
+was the first, discarded attempt.
+
+### In-tree controls at `b11b3da` (2026-12-15)
+
+- `sanitizer_launch_control --violate` under `memcheck --leak-check full` → **exit 99**,
+  `ERROR SUMMARY: 34 errors`, `LEAK SUMMARY: 128 bytes leaked in 1 allocations`,
+  `Invalid __global__ write of size 4 bytes`, `1 bytes after the nearest allocation … of size
+  128 bytes`. The 32 threads of the probe kernel each write past the 32-int allocation, the
+  leaked 128 bytes are that allocation (the launch aborts before the free).
+- `sanitizer_launch_control --clean` → exit 0, `ERROR SUMMARY: 0 errors`.
+- `sanitizer_launch_control --violate` with
+  `--kernel-name kns=sanitizer_control_clean` → exit 0, `ERROR SUMMARY: 0 errors`: the
+  filter excludes the out-of-bounds kernel, so a zero is not a blind pass.
+
+**Still not claimed:** there is no standalone error injector for `initcheck`/`synccheck`.
+Their zero counts rest on the session block in the log plus the `memcheck` out-of-bounds
+proof, not on an independent injection per tool.
+
 ### Open at this head
 
-- `initcheck` and `synccheck` were **not** re-run at `b11b3da` in this lane; the 12/12
-  matrix listed above belongs to the older SHAs.
+- ~~`initcheck` and `synccheck` were **not** re-run at `b11b3da` in this lane; the 12/12
+  matrix listed above belongs to the older SHAs.~~ Closed on 2026-12-15: the six
+  `initcheck`/`synccheck` runs above are bound to `b11b3da`, so the head has 8 evidence
+  cells (memcheck/racecheck from the earlier lane, initcheck/synccheck from this one).
 - No 1080p/4K GOP-2 **golden** intermediate comparison, and no throughput claim
   (`HYPERCINE_BUILD_BENCHMARKS=OFF`).
 - Windows and macOS have not run this head — `Louis-Mac` and the Windows node are offline,
@@ -205,4 +246,8 @@ allocation, run through the same binary wrapper:
 Artifacts: `benchmarks/results/decode_phase3b2a_head_b11b3da_linux_sanitizer/`
 (`meta.json`, `summary.tsv`, `memcheck_acceptance_sanitizer.txt`,
 `racecheck_acceptance_sanitizer.txt`, `negative_control_memcheck.txt`,
+`initcheck_acceptance_sanitizer.txt`, `initcheck_reconstruction.txt`,
+`initcheck_temporal_minimal.txt`, `synccheck_acceptance_sanitizer.txt`,
+`synccheck_reconstruction.txt`, `synccheck_temporal_minimal.txt`,
+`control_violate_memcheck.txt`, `control_clean.txt`, `control_kernel_filter.txt`,
 `ctest_targeted.txt`, `configure.txt`).
