@@ -754,7 +754,8 @@ if(HYPERCINE_BUILD_STANDALONE)
         # fails here instead of surviving as prose. Test-only: this file
         # implements no session, geometry or profile rule of its own.
         add_executable(test_backend_capability_matrix
-            tests/encoder_capability/test_backend_capability_matrix.cpp)
+            tests/encoder_capability/test_backend_capability_matrix.cpp
+            tests/encoder_capability/backend_capability_matrix_rows.h)
         target_include_directories(test_backend_capability_matrix PRIVATE
             "${CMAKE_CURRENT_SOURCE_DIR}/include"
             "${CMAKE_CURRENT_SOURCE_DIR}/src")
