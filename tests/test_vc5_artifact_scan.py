@@ -250,7 +250,7 @@ class ArtifactScanTests(unittest.TestCase):
             output = io.StringIO()
             with contextlib.redirect_stdout(output):
                 code = s.main(['--root', str(root), '--context', str(context_file)])
-            self.assertEqual(code, 0)
+            self.assertEqual(code, 1)
             text = output.getvalue()
             self.assertNotIn(sentinel, text)
             self.assertNotIn(str(temp), text)
@@ -274,6 +274,236 @@ class ArtifactScanTests(unittest.TestCase):
                 code = s.main(['--root', str(root), '--unknown', sentinel])
             self.assertEqual(code, 2)
             self.assertNotIn(sentinel, output.getvalue())
+
+    def test_verdict_priority_and_exit_code(self):
+        def rows(*verdicts):
+            return [{'ordinal': index, 'dialect': 'vc5', 'verdict': verdict,
+                     'reason': 'REASON_' + verdict}
+                    for index, verdict in enumerate(verdicts, 1)]
+
+        for verdicts, expected in (
+                (('UNQUALIFIED', 'FAIL'), 'FAIL'),
+                (('UNQUALIFIED', 'BLOCKED'), 'BLOCKED'),
+                (('NOT_APPLICABLE', 'UNQUALIFIED'), 'UNQUALIFIED'),
+                (('NOT_APPLICABLE',), 'NOT_APPLICABLE')):
+            with self.subTest(verdicts=verdicts):
+                given = rows(*verdicts)
+                report = s.build_report(given)
+                self.assertEqual(report['schema'], 'hypercine.vc5-artifact-scan/1')
+                self.assertEqual(report['artifacts'], given)
+                self.assertEqual(report['verdict'], expected)
+                self.assertEqual(report['reason'], 'REASON_' + expected)
+                self.assertEqual(report['counts']['artifacts'], len(given))
+                for field in ('dialect', 'verdict', 'reason'):
+                    observed = [row[field] for row in given]
+                    self.assertEqual(report['counts'][field],
+                                     {key: observed.count(key) for key in set(observed)})
+        report = s.build_report(rows('PASS'))
+        self.assertEqual((report['verdict'], report['reason']),
+                         ('BLOCKED', 'NO_QUALIFIED_EVIDENCE'))
+        self.assertNotEqual(report['verdict'], 'PASS')
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            root = temp / 'root'
+            root.mkdir()
+            context_file = temp / 'ctx'
+
+            def run(payload, claim):
+                c = context()
+                c['claim'] = claim
+                c['decoder'].update(payload)
+                context_file.write_text(json.dumps(c))
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = s.main(['--root', str(root), '--context', str(context_file)])
+                return code, json.loads(output.getvalue())
+
+            (root / 'a').write_bytes(LEGACY)
+            code, report = run({}, 'vc5')
+            self.assertEqual(code, 1)
+            self.assertEqual((report['verdict'], report['reason']),
+                             ('FAIL', 'DIALECT_CLAIM_MISMATCH'))
+            (root / 'a').write_bytes(SYNTHETIC)
+            code, report = run({'state': 'not_run', 'exit_code': None}, 'vc5')
+            self.assertEqual(code, 2)
+            self.assertEqual(report['verdict'], 'BLOCKED')
+            code, report = run({}, 'vc5')
+            self.assertEqual(code, 3)
+            self.assertEqual(report['verdict'], 'UNQUALIFIED')
+            (root / 'a').write_bytes(LEGACY)
+            code, report = run({}, 'legacy-cfhd')
+            self.assertEqual(code, 3)
+            self.assertEqual((report['verdict'], report['reason']),
+                             ('NOT_APPLICABLE', 'LEGACY_DIALECT_NO_VC5_CLAIM'))
+            with contextlib.redirect_stdout(io.StringIO()):
+                with self.assertRaises(SystemExit) as caught:
+                    s.main(['--help'])
+            self.assertEqual(caught.exception.code, 0)
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            root = temp / 'root'
+            root.mkdir()
+            (root / 'a_synthetic').write_bytes(SYNTHETIC)
+            (root / 'b_legacy').write_bytes(LEGACY)
+            context_file = temp / 'ctx'
+            context_file.write_text(json.dumps(context()))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = s.main(['--root', str(root), '--context', str(context_file)])
+            report = json.loads(output.getvalue())
+            self.assertEqual([row['verdict'] for row in report['artifacts']],
+                             ['UNQUALIFIED', 'FAIL'])
+            self.assertEqual(code, 1)
+            self.assertEqual((report['verdict'], report['reason']),
+                             ('FAIL', 'DIALECT_CLAIM_MISMATCH'))
+
+    def test_empty_scan_is_blocked_not_pass(self):
+        report = s.build_report([])
+        self.assertEqual(report['schema'], 'hypercine.vc5-artifact-scan/1')
+        self.assertEqual(report['artifacts'], [])
+        self.assertEqual(report['counts'],
+                         {'artifacts': 0, 'dialect': {}, 'verdict': {}, 'reason': {}})
+        self.assertEqual((report['verdict'], report['reason']),
+                         ('BLOCKED', 'EMPTY_SCAN'))
+        self.assertNotEqual(report['verdict'], 'PASS')
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            root = temp / 'root'
+            root.mkdir()
+            context_file = temp / 'ctx'
+            context_file.write_text(json.dumps(context()))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = s.main(['--root', str(root), '--context', str(context_file)])
+            self.assertEqual(code, 2)
+            self.assertEqual(output.getvalue(), '{"error":"SCAN_REFUSED"}\n')
+            self.assertEqual(json.loads(output.getvalue()),
+                             {'error': 'SCAN_REFUSED'})
+
+    def test_report_is_private_and_bounded(self):
+        sentinel_name = 'DO_NOT_ECHO_FILENAME_SENTINEL'
+        sentinel_content = 'DO_NOT_ECHO_CONTENT_SENTINEL'
+        sentinel_version = 'DO_NOT_ECHO_DECODER_SENTINEL'
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            root = temp / 'root'
+            root.mkdir()
+            (root / sentinel_name).write_bytes(sentinel_content.encode())
+            c = context()
+            c['decoder']['version_id'] = sentinel_version
+            context_file = temp / 'ctx'
+            context_file.write_text(json.dumps(c))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = s.main(['--root', str(root), '--context', str(context_file)])
+            text = output.getvalue()
+            report = json.loads(text)
+            compact = json.dumps(report, sort_keys=True, separators=(',', ':'))
+            self.assertEqual(code, 1)
+            self.assertEqual(set(report),
+                             {'schema', 'artifacts', 'counts', 'verdict', 'reason'})
+            self.assertEqual(text.strip(), compact)
+            self.assertLessEqual(len(compact), s.MAX_REPORT)
+            for marker in (sentinel_name, sentinel_content, sentinel_version,
+                           str(root), str(context_file), str(temp)):
+                self.assertNotIn(marker, text)
+            with mock.patch.object(s, 'MAX_REPORT', 1):
+                with self.assertRaisesRegex(s.Refusal, '^OUTPUT_BUDGET$'):
+                    s.scan_artifacts(str(root), c)
+            with mock.patch.object(s, 'MAX_REPORT', 1):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = s.main(['--root', str(root), '--context', str(context_file)])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(output.getvalue()),
+                             {'error': 'SCAN_REFUSED'})
+            self.assertNotIn(sentinel_name, output.getvalue())
+            self.assertNotIn(str(root), output.getvalue())
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            root = temp / 'root'
+            root.mkdir()
+            for index in range(s.MAX_ARTIFACTS + 1):
+                (root / ('f%03d' % index)).write_bytes(b'x')
+            with self.assertRaisesRegex(s.Refusal, '^ARTIFACT_BUDGET$'):
+                s.scan_artifacts(str(root), context())
+            context_file = temp / 'ctx'
+            context_file.write_text(json.dumps(context()))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = s.main(['--root', str(root), '--context', str(context_file)])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(output.getvalue()),
+                             {'error': 'SCAN_REFUSED'})
+            self.assertNotIn('artifacts', json.loads(output.getvalue()))
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            root = temp / 'root\nDO_NOT_ECHO_ROOT_NEWLINE'
+            root.mkdir()
+            (root / 'line1\nline2').write_bytes(LEGACY)
+            context_file = temp / 'ctx'
+            context_file.write_text(json.dumps(context()))
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = s.main(['--root', str(root), '--context', str(context_file)])
+            text = output.getvalue()
+            report = json.loads(text)
+            self.assertEqual(code, 1)
+            self.assertEqual(report['artifacts'][0]['bytes'], len(LEGACY))
+            self.assertEqual(text.strip(),
+                             json.dumps(report, sort_keys=True, separators=(',', ':')))
+            self.assertEqual(text.count('\n'), 1)
+            self.assertNotIn('line1', text)
+            self.assertNotIn('DO_NOT_ECHO_ROOT_NEWLINE', text)
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            root = temp / 'root'
+            root.mkdir()
+            (root / 'a').write_bytes(LEGACY)
+            deep = temp / 'deep'
+            deep.write_text('[' * 2000 + ']' * 2000)
+            self.assertLessEqual(deep.stat().st_size, s.MAX_CONTEXT_BYTES)
+            try:
+                json.loads(s.vc5_inspect.read_bounded(str(deep), s.MAX_CONTEXT_BYTES),
+                           object_pairs_hook=s.vc5_inspect.unique_object)
+            except RecursionError:
+                pass
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = s.main(['--root', str(root), '--context', str(deep)])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(output.getvalue()),
+                             {'error': 'SCAN_REFUSED'})
+            self.assertNotIn('Traceback', output.getvalue())
+            with mock.patch.object(s.json, 'loads', side_effect=RecursionError):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = s.main(['--root', str(root), '--context', str(deep)])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(output.getvalue()),
+                             {'error': 'SCAN_REFUSED'})
+            self.assertNotIn('Traceback', output.getvalue())
+
+    def test_duplicate_scan_context_keys_are_refused(self):
+        sentinel = 'DO_NOT_ECHO_DUPLICATE_SENTINEL'
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            root = temp / 'root'
+            root.mkdir()
+            (root / 'a').write_bytes(LEGACY)
+            context_file = temp / 'ctx'
+            context_file.write_text('{"claim":"vc5","claim":"' + sentinel + '",' +
+                                    json.dumps(context())[1:])
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                code = s.main(['--root', str(root), '--context', str(context_file)])
+            self.assertEqual(code, 2)
+            self.assertEqual(output.getvalue(), '{"error":"SCAN_REFUSED"}\n')
+            self.assertEqual(json.loads(output.getvalue()),
+                             {'error': 'SCAN_REFUSED'})
+            self.assertNotIn(sentinel, output.getvalue())
+            self.assertNotIn(str(context_file), output.getvalue())
+            self.assertNotIn(str(root), output.getvalue())
 
 
 MUTATIONS = [

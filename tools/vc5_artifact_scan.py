@@ -21,10 +21,39 @@ MAX_PATH_BYTES = 4096
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_CONTEXT_BYTES = 16384
+MAX_REPORT = 32768
+SCHEMA = 'hypercine.vc5-artifact-scan/1'
+PRIORITY = ('FAIL', 'BLOCKED', 'UNQUALIFIED', 'NOT_APPLICABLE')
+EXIT_CODES = {'FAIL': 1, 'BLOCKED': 2, 'UNQUALIFIED': 3, 'NOT_APPLICABLE': 3}
 
 
 def require_regular(info):
     require(stat.S_ISREG(info.st_mode), 'NONREGULAR_ENTRY')
+
+
+def build_report(rows):
+    rows = list(rows)
+    counts = {'artifacts': len(rows), 'dialect': {}, 'verdict': {}, 'reason': {}}
+    for row in rows:
+        for field in ('dialect', 'verdict', 'reason'):
+            value = row[field]
+            counts[field][value] = counts[field].get(value, 0) + 1
+    if not rows:
+        verdict, reason = 'BLOCKED', 'EMPTY_SCAN'
+    else:
+        verdict = next((x for x in PRIORITY
+                        if any(row['verdict'] == x for row in rows)), None)
+        if verdict is None:
+            verdict, reason = 'BLOCKED', 'NO_QUALIFIED_EVIDENCE'
+        else:
+            reason = next(row['reason']
+                          for row in sorted(rows, key=lambda row: row['ordinal'])
+                          if row['verdict'] == verdict)
+    report = {'schema': SCHEMA, 'artifacts': rows, 'counts': counts,
+              'verdict': verdict, 'reason': reason}
+    require(len(json.dumps(report, sort_keys=True, separators=(',', ':'))) <= MAX_REPORT,
+            'OUTPUT_BUDGET')
+    return report
 
 
 def scan_artifacts(root, context):
@@ -81,7 +110,7 @@ def scan_artifacts(root, context):
                      'syntax': {'status': evidence['syntax']['status'],
                                 'reason': evidence['syntax']['reason']},
                      'verdict': evidence['verdict'], 'reason': evidence['reason']})
-    return {'artifacts': rows}
+    return build_report(rows)
 
 
 def main(argv=None):
@@ -94,7 +123,7 @@ def main(argv=None):
                              object_pairs_hook=vc5_inspect.unique_object)
         report = scan_artifacts(args.root, context)
         print(json.dumps(report, sort_keys=True, separators=(',', ':')))
-        return 0
+        return EXIT_CODES[report['verdict']]
     except (OSError, ValueError, TypeError, RecursionError):
         print('{"error":"SCAN_REFUSED"}')
         return 2
