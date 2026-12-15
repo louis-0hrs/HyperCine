@@ -747,6 +747,24 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME encoder_profile_session_matrix COMMAND test_encoder_profile_sessions)
         set_tests_properties(encoder_profile_session_matrix PROPERTIES
             LABELS "cpu;encoder;session;profile" TIMEOUT 300)
+        # Issue #34 slice S1: the backend capability matrix is executable
+        # documentation. The rows are declared in
+        # docs/architecture/BACKEND_CAPABILITY_MATRIX.md and every one of them is
+        # run through the real session query, so a row the library contradicts
+        # fails here instead of surviving as prose. Test-only: this file
+        # implements no session, geometry or profile rule of its own.
+        add_executable(test_backend_capability_matrix
+            tests/encoder_capability/test_backend_capability_matrix.cpp)
+        target_include_directories(test_backend_capability_matrix PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(test_backend_capability_matrix PRIVATE
+            "HYPERCINE_CAPABILITY_MATRIX_DOC=\"${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/BACKEND_CAPABILITY_MATRIX.md\"")
+        target_link_libraries(test_backend_capability_matrix PRIVATE hypercine_standalone)
+        add_test(NAME backend_capability_matrix COMMAND test_backend_capability_matrix)
+        set_tests_properties(backend_capability_matrix PROPERTIES
+            LABELS "cpu;capability;matrix" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "CAPABILITY-MATRIX PASS")
         if(HYPERCINE_ENABLE_CUDA)
             # Issue #259 step 2: the same capability-gated session, now with the
             # existing internal CUDA frontend. GPU-required, no skip exit: a host
