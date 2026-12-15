@@ -1,7 +1,7 @@
 # Copyright (c) 2026 HyperCine Contributors.
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
-"""Every documented descale rule must be load-bearing in the shipped oracle.
+"""Exercise the mapped rule removals in the shipped descale oracle.
 
 The oracle in `test_spatial_descale_contract.py` picks an alternative rule
 through `Rules` to prove that its own *vectors* distinguish that rule. That
@@ -52,7 +52,11 @@ MUTATIONS = (
     ('post',
      'post = last - (last % 8)',
      'post = width',
-     'DocumentedContract', 'test_pinned_post_leaves_the_tail_wide'),
+     'DocumentedContract', 'test_pinned_post_column'),
+    ('tail_dispatch',
+     "return horizontal_point(low, high, column, Rules(interior='wide'))",
+     'return horizontal_point(low, high, column)',
+     'DocumentedContract', 'test_horizontal_dispatch_at_fast_tail_boundary'),
     ('anchor',
      'anchor = len(lowlow) - rules.anchor',
      'anchor = len(lowlow) - 2',
@@ -66,7 +70,7 @@ MUTATIONS = (
     ('right_border',
      'return sat(even << 1), sat(odd << 1)',
      'return sat(even), sat(odd)',
-     'DocumentedContract', 'test_tail_and_right_border_restore_scale_once'),
+     'DocumentedContract', 'test_right_border_restores_scale_once'),
 )
 
 

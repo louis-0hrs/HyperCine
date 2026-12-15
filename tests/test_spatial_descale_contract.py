@@ -72,15 +72,16 @@ def restore_scale(value, rules):
 
 
 def horizontal_point(low, high, column, rules=SOURCE):
-    """One interior output sample of the horizontal descale stage.
+    """Even output sample (2 * column) of the horizontal descale stage.
 
-    The fast loop keeps every intermediate in saturated int16 lanes
-    (:1843-1911); the scalar tail and the generic path compute in wide ints
-    (:2074-2116) and only saturate at the store.
+    The aligned P4 fast loop shifts the packed input before subtracting,
+    giving L[i+1] - L[i-1] in the even lane (:1844-1879, :1956-1988).
+    The scalar tail instead computes L[i-1] - L[i+1] in wide ints and
+    saturates at the store (:2080-2095).
     """
     before, after = low[column - 1], low[column + 1]
     if rules.interior == 'saturated':
-        value = sat(before - after)
+        value = sat(after - before)
         value = sat(value + rules.rounding) >> rules.shift
         value = sat(value + low[column])
         value = sat(value + high[column])
@@ -122,6 +123,22 @@ def post_column(width, rules=SOURCE):
     if rules.post == 'width':
         return width
     raise ValueError(rules.post)
+
+
+def horizontal_even_at(low, high, column):
+    """Dispatch an interior coefficient column of the aligned P4 row.
+
+    The fast loop leaves a computed pair for post_column, stores it,
+    and advances to post_column + 1 for the scalar tail (:2037-2075).
+    """
+    width = len(low)
+    if width < 16 or width % 8 or len(high) != width:
+        raise ValueError('expected matching bands of width >= 16, divisible by 8')
+    if not 1 <= column < width - 1:
+        raise ValueError('expected an interior coefficient column')
+    if column <= post_column(width):
+        return horizontal_point(low, high, column)
+    return horizontal_point(low, high, column, Rules(interior='wide'))
 
 
 def vertical_interior_pair(lowlow, highlow, row, rules=SOURCE):
@@ -203,18 +220,28 @@ MUTATIONS = (
 
 class DocumentedContract(unittest.TestCase):
     def test_published_tail_counterexample_is_positive(self):
-        low = [0, 0, 32767, 0]
-        high = [0, 0, 32767, 0]
-        self.assertEqual(horizontal_point(low, high, 2), 32767)
+        low = [0] * 16
+        high = [0] * 16
+        low[9] = high[9] = 32767
+        # Both formulas saturate here; the next test distinguishes dispatch.
+        self.assertEqual(horizontal_even_at(low, high, 9), 32767)
+
+    def test_horizontal_dispatch_at_fast_tail_boundary(self):
+        high = [0] * 16
+
+        fast = [0] * 16
+        fast[7], fast[9] = INT16_MIN, INT16_MAX
+        self.assertEqual(horizontal_even_at(fast, high, 8), 8190)
+
+        tail = [0] * 16
+        tail[8], tail[10] = INT16_MAX, INT16_MIN
+        self.assertEqual(horizontal_even_at(tail, high, 9), 16384)
 
     def test_positive_overflow_stays_in_the_int16_lane(self):
-        # L[i-1]=32767 and L[i+1]=-32768 give a difference of 65535, so the
-        # +4 rounding term saturates. Clamping it is worth 2 here (8190
-        # rather than 8192); the wide tail path would give 16384.
-        low = [0, 32767, 0, -32768, 0]
+        # The fast even lane subtracts L[i-1] from L[i+1]. The +4 must
+        # saturate too: removing that clamp gives 8192 instead of 8190.
+        low = [0, INT16_MIN, 0, INT16_MAX, 0]
         self.assertEqual(horizontal_point(low, [0] * 5, 2), 8190)
-        self.assertEqual(horizontal_point(low, [0] * 5, 2,
-                                          Rules(interior='wide')), 16384)
 
     def test_scale0_short_tail_wrap_is_the_other_sign(self):
         wrapped = sat(low16(32767 + 32767) << 1)
@@ -231,7 +258,7 @@ class DocumentedContract(unittest.TestCase):
     def test_left_border_and_interior_do_not_share_a_rule(self):
         self.assertNotEqual(border_point(SOURCE), limit_point(SOURCE))
 
-    def test_tail_and_right_border_restore_scale_once(self):
+    def test_right_border_restores_scale_once(self):
         self.assertEqual(right_border_points([0] * 5, [0, 0, 0, 0, 1000]),
                          (2000, -2000))
         # The border saturates once at the store, it does not wrap to W.
@@ -246,7 +273,7 @@ class DocumentedContract(unittest.TestCase):
         self.assertNotEqual(source, vertical_interior_pair(
             RAMP_LOW, RAMP_HIGH, len(RAMP_LOW) - 3))
 
-    def test_pinned_post_leaves_the_tail_wide(self):
+    def test_pinned_post_column(self):
         self.assertEqual(post_column(16), 8)
         self.assertEqual(post_column(24), 16)
         self.assertEqual(post_column(9), 0)
