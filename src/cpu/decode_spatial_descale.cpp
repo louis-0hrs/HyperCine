@@ -136,18 +136,18 @@ void horizontal_row(SignedPlaneView low, SignedPlaneView high,
     for (std::uint32_t x = post + 1; x < last; ++x) {
         const auto e = std::int64_t(floor_shift(L(x - 1) - L(x + 1) + 4, 3))
                        + L(x) + H(x);
-        out[2 * x] = saturate(e << 1);
+        out[2 * x] = saturate(e * 2);
         const auto o = std::int64_t(floor_shift(L(x + 1) - L(x - 1) + 4, 3))
                        + L(x) - H(x);
-        out[2 * x + 1] = saturate(o << 1);
+        out[2 * x + 1] = saturate(o * 2);
     }
     {
         const auto e = floor_shift(5 * L(last) + 4 * L(last - 1) - L(last - 2) + 4, 3)
                        + H(last);
         const auto o = floor_shift(11 * L(last) - 4 * L(last - 1) + L(last - 2) + 4, 3)
                        - H(last);
-        out[2 * last] = saturate(e << 1);
-        out[2 * last + 1] = saturate(o << 1);
+        out[2 * last] = saturate(e * 2);
+        out[2 * last + 1] = saturate(o * 2);
     }
     std::fill(out + 2 * std::size_t(width), out + row_pitch_samples, std::int16_t{0});
 }
