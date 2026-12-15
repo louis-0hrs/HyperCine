@@ -47,6 +47,8 @@ REQUIRED = {
     # was missing; losing its registration would silently return the family to a
     # p10-shaped transform with a p12 table on top.
     'rgb444_p12_transform_contract',
+    # #17 S2: the synthetic p12 synthesis reference pins only hashes/lengths.
+    'rgb444_p12_reference',
     # #18: the RGBA4444 family identity. Losing it would let a three-plane
     # packet be labelled RGBA_4444 from the tag alone, with the decoder's
     # downgrade untested.

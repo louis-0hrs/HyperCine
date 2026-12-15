@@ -371,6 +371,14 @@ class StandaloneGateTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
                 registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
+    def test_rgb444_p12_reference_registration_is_mandatory(self):
+        # #17 S2: losing the synthetic reference would let the pinned hashes,
+        # geometry and G/R/B source mapping vanish from the standalone gate.
+        name = 'rgb444_p12_reference'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
     def test_rgba4444_identity_registration_is_mandatory(self):
         # #18: losing the identity gate would let a three-plane packet be
         # labelled RGBA_4444 from the tag alone, with the decoder's downgrade
