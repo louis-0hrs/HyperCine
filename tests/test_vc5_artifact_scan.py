@@ -16,9 +16,17 @@ from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOL = ROOT / 'tools' / 'vc5_artifact_scan.py'
+INSPECTOR_TOOL = ROOT / 'tools' / 'vc5_inspect.py'
+PACKET_TOOL = ROOT / 'tools' / 'vc5_synthetic_packet.py'
 spec = importlib.util.spec_from_file_location('vc5_artifact_scan', TOOL)
 s = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(s)
+spec = importlib.util.spec_from_file_location('vc5_synthetic_packet', PACKET_TOOL)
+packets = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(packets)
+LEGACY = bytes.fromhex('00010009') + bytes(12)
+SYNTHETIC = packets.packet()
+UNKNOWN = b'NOPE' + bytes(12)
 
 
 def context():
@@ -48,6 +56,60 @@ def symlinks_available():
 class ArtifactScanTests(unittest.TestCase):
     def scan(self, root):
         return s.scan_artifacts(str(root), context())
+
+    def row_for(self, data, claim='vc5'):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'artifact.cfhd').write_bytes(data)
+            c = context()
+            c['claim'] = claim
+            return s.scan_artifacts(str(root), c)['artifacts'][0]
+
+    def test_legacy_bytes_under_vc5_claim_fail(self):
+        row = self.row_for(LEGACY, 'vc5')
+        self.assertEqual(row['dialect'], 'legacy-cfhd')
+        self.assertEqual(row['claim'], 'vc5')
+        self.assertEqual(row['acceptance_claim'], 'encoder')
+        self.assertEqual(row['syntax'], {'status': 'FAIL',
+                                         'reason': 'DIALECT_CLAIM_MISMATCH'})
+        self.assertEqual((row['verdict'], row['reason']),
+                         ('FAIL', 'DIALECT_CLAIM_MISMATCH'))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'artifact.cfhd').write_bytes(LEGACY)
+            c = context()
+            c['dialect'] = 'legacy-cfhd'
+            with self.assertRaisesRegex(s.Refusal, '^CONTEXT_FIELDS$'):
+                s.scan_artifacts(str(root), c)
+
+    def test_legacy_claim_not_applicable(self):
+        for claim in ('legacy-cfhd', 'identify'):
+            with self.subTest(claim=claim):
+                row = self.row_for(LEGACY, claim)
+                self.assertEqual(row['dialect'], 'legacy-cfhd')
+                self.assertEqual(row['claim'], claim)
+                self.assertEqual(row['syntax'], {'status': 'NOT_APPLICABLE',
+                                                 'reason': 'LEGACY_FRAMING_ONLY'})
+                self.assertEqual(row['verdict'], 'NOT_APPLICABLE')
+                self.assertEqual(row['reason'], 'LEGACY_DIALECT_NO_VC5_CLAIM')
+
+    def test_synthetic_vc5_stays_unqualified(self):
+        row = self.row_for(SYNTHETIC, 'vc5')
+        self.assertEqual(row['dialect'], 'vc5')
+        self.assertEqual(row['claim'], 'vc5')
+        self.assertEqual(row['syntax'], {'status': 'PASS',
+                                         'reason': 'PARTIAL_STRUCTURE_ONLY'})
+        self.assertEqual((row['verdict'], row['reason']),
+                         ('UNQUALIFIED', 'RECORDED_EXTERNAL_ASSERTION_NOT_REPLAYED'))
+        self.assertNotEqual(row['verdict'], 'PASS')
+
+    def test_unknown_framing_fails(self):
+        row = self.row_for(UNKNOWN, 'vc5')
+        self.assertEqual(row['dialect'], 'unknown')
+        self.assertEqual(row['syntax'], {'status': 'FAIL',
+                                         'reason': 'UNKNOWN_FRAMING'})
+        self.assertEqual((row['verdict'], row['reason']),
+                         ('FAIL', 'UNKNOWN_FRAMING'))
 
     def fdopen_spy(self):
         calls = []
@@ -238,6 +300,21 @@ MUTATIONS = [
      'pass', 'test_input_changed_refused'),
 ]
 
+INSPECTOR_MUTATIONS = [
+    ('mismatch_dialect',
+     "mismatch = claim != 'identify' and syntax['dialect'] != 'unknown' and claim != syntax['dialect']",
+     "mismatch = claim != 'identify' and syntax['dialect'] != 'unknown' and claim != 'vc5'",
+     'test_legacy_bytes_under_vc5_claim_fail'),
+    ('mismatch_guard',
+     "if mismatch and syntax['status'] != 'FAIL':",
+     'if False:',
+     'test_legacy_bytes_under_vc5_claim_fail'),
+    ('syntax_pass_promotion',
+     "'verdict': verdict, 'reason': next(c['reason'] for c in checks if c['status'] == verdict)",
+     "'verdict': 'PASS' if syntax['status'] == 'PASS' else verdict, 'reason': 'PARTIAL_STRUCTURE_ONLY' if syntax['status'] == 'PASS' else next(c['reason'] for c in checks if c['status'] == verdict)",
+     'test_synthetic_vc5_stays_unqualified'),
+]
+
 
 def mutation_span(source, before):
     if not before:
@@ -276,14 +353,21 @@ class ControlResult(unittest.TestResult):
         super().addSubTest(test, subtest, err)
 
 
-def run_control(module, name):
+def run_control(module, name, inspector=None):
     original = globals()['s']
+    target = module if module is not None else original
+    prior = None
+    if inspector is not None:
+        prior = target.vc5_inspect
+        target.vc5_inspect = inspector
     try:
-        globals()['s'] = module
+        globals()['s'] = target
         result = ControlResult()
         ArtifactScanTests(name).run(result)
         return result
     finally:
+        if inspector is not None:
+            target.vc5_inspect = prior
         globals()['s'] = original
 
 
@@ -305,6 +389,29 @@ class MutationTests(unittest.TestCase):
         module.__file__ = str(TOOL)
         exec(compile(source, '<in-memory-mutant>', 'exec'), module.__dict__)
         return module
+
+    @staticmethod
+    def inspector_module(source):
+        module = types.ModuleType('vc5_inspect')
+        module.__file__ = str(INSPECTOR_TOOL)
+        exec(compile(source, '<in-memory-inspector-mutant>', 'exec'), module.__dict__)
+        return module
+
+    def test_inspector_bindings(self):
+        source = INSPECTOR_TOOL.read_text()
+        self.assertEqual(len({name for name, _, _, _ in INSPECTOR_MUTATIONS}),
+                         len(INSPECTOR_MUTATIONS))
+        for _, before, _, _ in INSPECTOR_MUTATIONS:
+            mutation_span(source, before)
+        for name, before, after, test in INSPECTOR_MUTATIONS:
+            with self.subTest(mutation=name):
+                result = run_control(s, test)
+                self.assertEqual(result.testsRun, 1, name)
+                self.assertFalse(result.failures or result.errors or result.skipped
+                                 or result.expectedFailures or result.unexpectedSuccesses,
+                                 name)
+                require_caught(run_control(
+                    s, test, self.inspector_module(mutate(source, before, after))), name)
 
     def test_backward_mutations(self):
         source = TOOL.read_text()

@@ -72,8 +72,15 @@ def scan_artifacts(root, context):
         finally:
             os.close(descriptor)
         total += len(data)
+        evidence = vc5_inspect.evidence(data, context)
         rows.append({'ordinal': ordinal, 'bytes': len(data),
-                     'sha256': hashlib.sha256(data).hexdigest()})
+                     'sha256': hashlib.sha256(data).hexdigest(),
+                     'dialect': evidence['syntax']['dialect'],
+                     'claim': context['claim'],
+                     'acceptance_claim': context['acceptance_claim'],
+                     'syntax': {'status': evidence['syntax']['status'],
+                                'reason': evidence['syntax']['reason']},
+                     'verdict': evidence['verdict'], 'reason': evidence['reason']})
     return {'artifacts': rows}
 
 
