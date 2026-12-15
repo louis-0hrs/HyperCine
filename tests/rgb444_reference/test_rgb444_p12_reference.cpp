@@ -493,6 +493,15 @@ void CheckRejections() {
 
 // --- JSON report -------------------------------------------------------------
 
+// The committed report is a text pin. A Windows checkout with core.autocrlf
+// rewrites its LF line endings to CRLF, while the generated report always uses
+// LF; the hashes and all other content stay identical. Compare content rather
+// than checkout line endings so the pin does not depend on Git's configuration.
+std::string NormalizeLineEndings(std::string text) {
+    text.erase(std::remove(text.begin(), text.end(), '\r'), text.end());
+    return text;
+}
+
 std::string BuildReport(const std::vector<FixtureResult>& results) {
     std::ostringstream out;
     out << "{\n";
@@ -568,7 +577,7 @@ int main(int argc, char** argv) {
         }
         if (argc == 2) {
             const std::string expected = ReadFile(argv[1]);
-            Require(report == expected,
+            Require(NormalizeLineEndings(report) == NormalizeLineEndings(expected),
                     "reference model report drifted from the committed hash pins");
         } else if (argc != 1) {
             throw std::invalid_argument("usage: test_rgb444_p12_reference [--emit-report path | report]");
