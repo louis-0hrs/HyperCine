@@ -1431,6 +1431,17 @@ class PublicationControls(unittest.TestCase):
                 workers = row["step_evidence"]["worker_configuration"]
                 self.assertEqual(workers["fresh_process_decoder_repeats"], 4 if generation == 1 else 0)
                 self.assertEqual(workers["same_process_decoder_instances"], 2 if generation == 1 else 0)
+            # The root totals are what the report publishes for the run;
+            # bind them to the measured generation-1 count and to the
+            # per-row accounting rather than to the shared helper only.
+            root_workers = report["worker_configuration"]
+            self.assertIn("fresh_process_decoder_repeats", root_workers)
+            self.assertEqual(root_workers["fresh_process_decoder_repeats"], 4)
+            self.assertEqual(
+                sum(row["step_evidence"]["worker_configuration"]
+                    ["fresh_process_decoder_repeats"]
+                    for row in report["cases"]["flat"]["rows"]),
+                root_workers["fresh_process_decoder_repeats"])
             self.assertEqual(report["sdk_session_reuse"], "NOT_RUN")
             self.assertEqual(report["worker_configuration"]["thread_counts"], "REQUESTED")
             self.assertEqual(report["worker_configuration"]["encode_threads"], 1)
