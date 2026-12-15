@@ -102,13 +102,13 @@ def verify_telemetry(live, partial, failed, missing):
             "per-counter unavailability reason")
     require(failed["available"] is True, "initialized provider with failing counters")
     require(missing["available"] is False, "absent provider is not available")
-    for case in (failed, missing):
+    for case, expected_reason in ((failed, "no_successful_samples"),
+                                  (missing, "provider_unavailable")):
         for key in ("hardware_gpu_utilization_pct_mean", "graphics_clock_mhz_mean",
                     "mem_clock_mhz_mean", "temperature_c_start", "temperature_c_end",
                     "power_w_mean", "throttle_reasons_bitmask", "throttle_reasons_str"):
             require(case[key] is None, "unavailable counter must be null: " + key)
-        require(case["counter_status"]["throttle"]["unavailable_reason"] ==
-                "no_successful_samples" if case is failed else "provider_unavailable",
+        require(case["counter_status"]["throttle"]["unavailable_reason"] == expected_reason,
                 "counter status must distinguish no-sample from no-provider")
 
 
@@ -174,6 +174,12 @@ def negative_controls(cases):
     silent_provider[3]["phase3a"]["nvml_telemetry"]["available"] = True
     expect_rejected(silent_provider, "absent provider reported as available")
 
+    wrong_missing_reason = copy.deepcopy(cases)
+    wrong_missing_reason[3]["phase3a"]["nvml_telemetry"]["counter_status"]["throttle"][
+        "unavailable_reason"] = "no_successful_samples"
+    expect_rejected(wrong_missing_reason,
+                    "absent provider reported with the no-sample reason")
+
     zero_as_missing = copy.deepcopy(cases)
     zero_as_missing[0]["phase3a"]["nvml_telemetry"]["hardware_gpu_utilization_pct_mean"] = None
     expect_rejected(zero_as_missing, "measured zero reported as unavailable")
@@ -193,8 +199,9 @@ def main():
     print("8 real-writer memory records PASS: signed/zero/null deltas kept distinct from "
           "the unchanged slot estimate")
     negative_controls(cases)
-    print("8 negative controls PASS: duplicate, missing, sign-flipped, estimate-as-measured, "
-          "removed field, silent provider, zero-as-missing, erased counter")
+    print("9 negative controls PASS: duplicate, missing, sign-flipped, estimate-as-measured, "
+          "removed field, silent provider, wrong missing-provider reason, zero-as-missing, "
+          "erased counter")
     return 0
 
 

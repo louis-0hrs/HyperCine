@@ -161,12 +161,12 @@ int main() {
         Check(!acc.Finish(false).nvml_available, "absent provider");
         detail::NvmlSample first;
         first.gpu_util = 0; first.mem_util = 0; first.gclk = 1000;
-        first.mclk = 4000; first.temp = 50; first.power_w = 0; first.throttle = 0;
+        first.mclk = 4000; first.temp = 50; first.power_w = 0; first.throttle = 4;
         acc.Add(first);
         acc.Add({}); // failed poll must not bias mean, extrema or endpoints
         detail::NvmlSample last;
         last.gpu_util = 100; last.mem_util = 80; last.gclk = 1500;
-        last.temp = 70; last.power_w = 200; last.throttle = 4;
+        last.temp = 70; last.power_w = 200; last.throttle = 8;
         acc.Add(last);
         auto mixed = acc.Finish(true);
         Check(mixed.sample_count == 3 && mixed.utilization_sample_count == 2, "success denominator");
@@ -174,7 +174,9 @@ int main() {
         Check(mixed.graphics_clock_mhz_min == 1000 && mixed.graphics_clock_mhz_mean == 1250, "clock extrema/mean");
         Check(mixed.mem_clock_mhz_mean == 4000 && mixed.mem_clock_sample_count == 1, "independent clock failures");
         Check(mixed.temperature_c_start == 50 && mixed.temperature_c_end == 70 && mixed.temperature_c_max == 70, "temperature endpoints");
-        Check(mixed.power_w_mean == 100 && mixed.power_w_max == 200 && mixed.throttle_reasons_bitmask == 4, "zero readings and throttle union");
+        Check(mixed.power_w_mean == 100 && mixed.power_w_max == 200 &&
+              mixed.throttle_sample_count == 2 && mixed.throttle_reasons_bitmask == 12,
+              "zero readings and throttle union of distinct nonzero masks");
         detail::NvmlAccumulator long_run;
 #if defined(__linux__) && !defined(_WIN32)
         const long long rss_before_polls = ProcessRssBytes();
