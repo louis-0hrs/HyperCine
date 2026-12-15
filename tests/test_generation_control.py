@@ -356,9 +356,9 @@ class FFmpegFailureControls(unittest.TestCase):
                     control(flat, 1)
             self.assertEqual(invoked.call_count, 6)  # One encode, five decodes.
             self.assertEqual(control.decoder_repeat_checks, [])
-            self.assertEqual(control.persistent_session_repeat_checks, [])
+            self.assertEqual(control.same_process_repeat_checks, [])
 
-    def test_fresh_and_persistent_repeats_keep_their_stable_evidence_digests(self):
+    def test_fresh_and_same_process_repeats_keep_their_stable_evidence_digests(self):
         flat = m.pattern("flat")
         with tempfile.TemporaryDirectory() as directory:
             control, process = self.run_decoder_repeat_control(Path(directory), [flat] * 7)
@@ -367,9 +367,9 @@ class FFmpegFailureControls(unittest.TestCase):
             self.assertEqual(invoked.call_count, 7)
             self.assertEqual(observed, flat)
             self.assertEqual(control.decoder_repeat_checks, [m.sha256(flat)] * 5)
-            self.assertEqual(control.persistent_session_repeat_checks, [m.sha256(flat)] * 2)
+            self.assertEqual(control.same_process_repeat_checks, [m.sha256(flat)] * 2)
 
-    def test_persistent_session_pair_mismatch_is_unqualified(self):
+    def test_same_process_pair_mismatch_is_unqualified(self):
         flat = m.pattern("flat")
         # The last two frames are the two decoder instances of the same
         # process; the second of them differs, so the pair is unqualified.
@@ -380,7 +380,7 @@ class FFmpegFailureControls(unittest.TestCase):
                 with self.assertRaisesRegex(RuntimeError, "unstable decoder; control is unqualified"):
                     control(flat, 1)
             self.assertEqual(invoked.call_count, 7)
-            self.assertEqual(control.persistent_session_repeat_checks, [])
+            self.assertEqual(control.same_process_repeat_checks, [])
             self.assertEqual(control.decoder_repeat_checks, [m.sha256(flat)] * 5)
 
     def test_executable_pin_reads_in_bounded_chunks_before_and_after(self):
@@ -695,7 +695,7 @@ class ScratchAdmissionControls(unittest.TestCase):
         self.assertEqual(control.scratch.peak,
                          8 * len(flat) + len(b"synthetic AVI"))
         self.assertEqual(control.decoder_repeat_checks, [m.sha256(flat)] * 5)
-        self.assertEqual(control.persistent_session_repeat_checks, [m.sha256(flat)] * 2)
+        self.assertEqual(control.same_process_repeat_checks, [m.sha256(flat)] * 2)
 
     def test_side_file_overshoot_stops_before_the_next_child(self):
         flat = m.pattern("flat")
@@ -907,7 +907,7 @@ class ScratchAdmissionMutations(unittest.TestCase):
         # The production check refuses this pair; the mutant records the two
         # unequal digests instead of rejecting them.
         self.assertEqual(output, self.flat)
-        self.assertEqual(control.persistent_session_repeat_checks,
+        self.assertEqual(control.same_process_repeat_checks,
                          [mutant.sha256(self.flat), mutant.sha256(ramp)])
 
 
@@ -1427,10 +1427,27 @@ class PublicationControls(unittest.TestCase):
                              "FFmpeg CFHD control completed; not a codec conformance verdict.\n")
             report = json.loads(receipt.read_text(encoding="utf-8"))
             self.assertEqual(report["status"], "CONTROL_ONLY")
+            for generation, row in enumerate(report["cases"]["flat"]["rows"], 1):
+                workers = row["step_evidence"]["worker_configuration"]
+                self.assertEqual(workers["fresh_process_decoder_repeats"], 4 if generation == 1 else 0)
+                self.assertEqual(workers["same_process_decoder_instances"], 2 if generation == 1 else 0)
+            # The root totals are what the report publishes for the run;
+            # bind them to the measured generation-1 count and to the
+            # per-row accounting rather than to the shared helper only.
+            root_workers = report["worker_configuration"]
+            self.assertIn("fresh_process_decoder_repeats", root_workers)
+            self.assertEqual(root_workers["fresh_process_decoder_repeats"], 4)
+            self.assertEqual(
+                sum(row["step_evidence"]["worker_configuration"]
+                    ["fresh_process_decoder_repeats"]
+                    for row in report["cases"]["flat"]["rows"]),
+                root_workers["fresh_process_decoder_repeats"])
+            self.assertEqual(report["sdk_session_reuse"], "NOT_RUN")
+            self.assertEqual(report["worker_configuration"]["thread_counts"], "REQUESTED")
             self.assertEqual(report["worker_configuration"]["encode_threads"], 1)
-            self.assertEqual(report["worker_configuration"]["persistent_process_decoder_instances"], 2)
+            self.assertEqual(report["worker_configuration"]["same_process_decoder_instances"], 2)
             case = report["cases"]["flat"]
-            self.assertEqual(case["persistent_session_decoder_repeat_sha256"],
+            self.assertEqual(case["same_process_decoder_repeat_sha256"],
                              [m.sha256(frame)] * 2)
             self.assertEqual(len(case["fresh_process_decoder_repeat_sha256"]), 5)
             self.assertEqual(report["cases"]["flat"]["generations"], 50)

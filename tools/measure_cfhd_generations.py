@@ -340,6 +340,13 @@ def require_scratch_space(directory, budget):
     return usage.free
 
 
+def worker_configuration(repeat):
+    """Report requested FFmpeg settings and the extra work for this scope."""
+    return {"thread_counts": "REQUESTED", "encode_threads": 1, "decode_threads": 1,
+            "fresh_process_decoder_repeats": 4 if repeat else 0,
+            "same_process_decoder_instances": 2 if repeat else 0}
+
+
 class FFmpegControl:
     """Fixed trusted-binary experiment; not a hostile subprocess sandbox."""
     def __init__(self, executable, expected_sha256, directory, quality="film3",
@@ -357,7 +364,7 @@ class FFmpegControl:
         # read. This is bounded defense in depth, not a hostile sandbox.
         self.pinned = Directory.open(self.directory)
         self.decoder_repeat_checks = []
-        self.persistent_session_repeat_checks = []
+        self.same_process_repeat_checks = []
         # Default to the documented completed 50-generation plan; a caller may
         # pass a stricter limit, never a looser one than its own experiment.
         self.scratch = ScratchLedger(
@@ -391,9 +398,8 @@ class FFmpegControl:
     def decode_pair(self, encoded, first, second):
         """Decode one immutable packet twice inside a single child process.
 
-        Two separate decoder instances share process-global state, which is
-        the persistent-session companion of the fresh-process repeats. It is
-        not one decoder session fed two frames and not an adaptive sequence.
+        Each input uses its own decoder instance. This measures agreement
+        within a process and leaves decoder handle reuse untested.
         """
         self.command(["-threads", "1", "-i", str(encoded), "-threads", "1", "-i", str(encoded),
                       "-map", "0:v:0", "-frames:v", "1", "-pix_fmt", "+yuv422p10le",
@@ -450,14 +456,12 @@ class FFmpegControl:
                                     self.directory / "persistent-1.raw")
             if any(frame != output for frame in pair):
                 raise RuntimeError("unstable decoder; control is unqualified")
-            self.persistent_session_repeat_checks = [sha256(frame) for frame in pair]
+            self.same_process_repeat_checks = [sha256(frame) for frame in pair]
         return output, {"avi_sha256": sha256(data), "avi_bytes": len(data),
                         "encoder_quality_option": self.quality,
                         "sdk_quality_level": QUALITY_LEVELS[self.quality],
                         "quant_prescale_state": "NOT_MEASURED",
-                        "worker_configuration": {"encode_threads": 1, "decode_threads": 1,
-                                                 "fresh_process_decoder_repeats": 4,
-                                                 "persistent_process_decoder_instances": 2}}
+                        "worker_configuration": worker_configuration(repeat=generation == 1)}
 
     def verify_unchanged(self):
         if _executable_sha256(self.exe) != self.pin:
@@ -498,14 +502,13 @@ def main():
         "width": WIDTH, "height": HEIGHT, "pixel_format": "yuv422p10le", "range": "tv",
         "matrix": "bt709", "chroma_location": "left", "seed": "0x1337BEEF", "checkpoints": CHECKPOINTS,
         "encoder_quality_option": args.quality, "sdk_quality_level": QUALITY_LEVELS[args.quality],
-        "worker_configuration": {"encode_threads": 1, "decode_threads": 1,
-                                 "fresh_process_decoder_repeats": 4,
-                                 "persistent_process_decoder_instances": 2},
+        "worker_configuration": worker_configuration(repeat=True),
+        "sdk_session_reuse": "NOT_RUN",
         "limits": ["FFmpeg encoder/decoder only; no HyperCine or GoPro result", "no normative VC-5 qualification",
                    "fresh single-frame encodes plus one two-instance same-process decode; no adaptive-sequence or "
                    "multi-frame sequence-state proof",
                    "one fixed quality option per run; actual quant/prescale tables NOT_MEASURED",
-                   "one worker per encode/decode; a one-worker setting or majority output is not an independent oracle",
+                   "one thread requested per encode/decode; a one-worker setting or majority output is not an independent oracle",
                    "repeatability is not independent pixel correctness", "binary pinned; dynamic-library hashes not recorded",
                    "no RGB conversion requested; no coefficient-domain instrumentation",
                    "scratch budget is a fail-closed admission plan for this control, not a filesystem quota"],
@@ -522,8 +525,8 @@ def main():
             report["cases"][name]["scratch_budget_bytes"] = budget
             report["cases"][name]["scratch_peak_bytes"] = step.scratch.peak
             report["cases"][name]["fresh_process_decoder_repeat_sha256"] = step.decoder_repeat_checks
-            report["cases"][name]["persistent_session_decoder_repeat_sha256"] = \
-                step.persistent_session_repeat_checks
+            report["cases"][name]["same_process_decoder_repeat_sha256"] = \
+                step.same_process_repeat_checks
     # Serialize and validate the complete document before touching the
     # destination; a nonfinite value or encoding error must never leave a
     # partial file at the final path.
