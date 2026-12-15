@@ -28,6 +28,9 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#if defined(_WIN32)
+#include <malloc.h>
+#endif
 #include <cstring>
 #include <limits>
 #include <memory>
@@ -86,11 +89,24 @@ struct AlignedAllocator {
     T* allocate(std::size_t count) {
         const std::size_t bytes =
             ((count * sizeof(T) + Alignment - 1) / Alignment) * Alignment;
+        // MSVC has no std::aligned_alloc (no C11 Annex K), and this test is
+        // built by the Windows CI jobs. One place keeps the platform
+        // difference and the matching free path together.
+#if defined(_WIN32)
+        void* memory = _aligned_malloc(bytes ? bytes : 1, Alignment);
+#else
         void* memory = std::aligned_alloc(Alignment, bytes);
+#endif
         if (!memory) throw std::bad_alloc();
         return static_cast<T*>(memory);
     }
-    void deallocate(T* pointer, std::size_t) noexcept { std::free(pointer); }
+    void deallocate(T* pointer, std::size_t) noexcept {
+#if defined(_WIN32)
+        _aligned_free(pointer);
+#else
+        std::free(pointer);
+#endif
+    }
     template<class U> bool operator==(const AlignedAllocator<U, Alignment>&) const {
         return true;
     }
