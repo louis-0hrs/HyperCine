@@ -407,9 +407,9 @@ static std::string ActiveComputeDeviceIdentity() {
 #ifdef _WIN32
     int device = -1;
     if (cudaGetDevice(&device) != cudaSuccess || device < 0) return std::string();
-    cudaUUID_t uuid{};
-    if (cudaDeviceGetUuid(&uuid, device) != cudaSuccess) return std::string();
-    const unsigned char* b = reinterpret_cast<const unsigned char*>(&uuid);
+    cudaDeviceProp properties{};
+    if (cudaGetDeviceProperties(&properties, device) != cudaSuccess) return std::string();
+    const unsigned char* b = reinterpret_cast<const unsigned char*>(&properties.uuid);
     char text[64] = {};
     std::snprintf(text, sizeof(text),
                   "GPU-%02x%02x%02x%02x-%02x%02x-%02x%02x-%02x%02x-%02x%02x%02x%02x%02x%02x",
