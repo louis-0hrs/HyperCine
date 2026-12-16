@@ -9,7 +9,7 @@
 ========= Target application:     $REPO_ROOT/build-san/tests/sanitizer_launch_control --violate
 ========= CUDA version:           12.4
 ========= Display Driver version: 550.163.01
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (0,0,0) in block (0,0,0)
@@ -32,7 +32,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (1,0,0) in block (0,0,0)
@@ -55,7 +55,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (2,0,0) in block (0,0,0)
@@ -78,7 +78,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (3,0,0) in block (0,0,0)
@@ -101,7 +101,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (4,0,0) in block (0,0,0)
@@ -124,7 +124,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (5,0,0) in block (0,0,0)
@@ -147,7 +147,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (6,0,0) in block (0,0,0)
@@ -170,7 +170,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (7,0,0) in block (0,0,0)
@@ -193,7 +193,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (8,0,0) in block (0,0,0)
@@ -216,7 +216,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (9,0,0) in block (0,0,0)
@@ -239,7 +239,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (10,0,0) in block (0,0,0)
@@ -262,7 +262,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (11,0,0) in block (0,0,0)
@@ -285,7 +285,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (12,0,0) in block (0,0,0)
@@ -308,7 +308,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (13,0,0) in block (0,0,0)
@@ -331,7 +331,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (14,0,0) in block (0,0,0)
@@ -354,7 +354,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (15,0,0) in block (0,0,0)
@@ -377,7 +377,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (16,0,0) in block (0,0,0)
@@ -400,7 +400,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (17,0,0) in block (0,0,0)
@@ -423,7 +423,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (18,0,0) in block (0,0,0)
@@ -446,7 +446,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (19,0,0) in block (0,0,0)
@@ -469,7 +469,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (20,0,0) in block (0,0,0)
@@ -492,7 +492,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (21,0,0) in block (0,0,0)
@@ -515,7 +515,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (22,0,0) in block (0,0,0)
@@ -538,7 +538,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (23,0,0) in block (0,0,0)
@@ -561,7 +561,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (24,0,0) in block (0,0,0)
@@ -584,7 +584,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (25,0,0) in block (0,0,0)
@@ -607,7 +607,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (26,0,0) in block (0,0,0)
@@ -630,7 +630,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (27,0,0) in block (0,0,0)
@@ -653,7 +653,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (28,0,0) in block (0,0,0)
@@ -676,7 +676,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (29,0,0) in block (0,0,0)
@@ -699,7 +699,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (30,0,0) in block (0,0,0)
@@ -722,7 +722,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Invalid __global__ write of size 4 bytes
 =========     at sanitizer_control_out_of_bounds(int *)+0x70
 =========     by thread (31,0,0) in block (0,0,0)
@@ -745,7 +745,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Program hit cudaErrorLaunchFailure (error 719) due to "unspecified launch failure" on CUDA API call to cudaDeviceSynchronize.
 =========     Saved host backtrace up to driver entry point at error
 =========     Host Frame: [0x446a65]
@@ -760,7 +760,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Leaked 128 bytes at 0x7f883be00000
 =========     Saved host backtrace up to driver entry point at allocation time
 =========     Host Frame: [0x29220e]
@@ -779,7 +779,7 @@
 =========                in /lib/x86_64-linux-gnu/libc.so.6
 =========     Host Frame:_start [0xaf40]
 =========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
-========= 
+=========
 ========= Target application returned an error
 ========= LEAK SUMMARY: 128 bytes leaked in 1 allocations
 ========= ERROR SUMMARY: 34 errors

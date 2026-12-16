@@ -20,7 +20,7 @@ windows-side decoder result stayed unproven. This report covers the Linux side.
 | GPU | NVIDIA A2, compute capability 8.6, driver 550.163.01 |
 | CUDA | toolkit 12.4.131 (`/usr/bin/nvcc`) |
 | Compute Sanitizer | 2024.1.1.0 (build 34043715) |
-| Host | Debian 13, kernel 6.12.100+deb13-amd64, GCC 14.2.0 |
+| Host | Debian 13, kernel 6.12.107+deb13-amd64, GCC 14.2.0 |
 | Build | `cmake -S . -B build-linux-cuda -G Ninja -DCMAKE_BUILD_TYPE=Release -DHYPERCINE_BUILD_UPSTREAM=ON -DHYPERCINE_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=86 -DHYPERCINE_BUILD_TESTS=ON -DHYPERCINE_BUILD_BENCHMARKS=OFF` |
 
 No driver, kernel, CUDA or system package was installed or modified.

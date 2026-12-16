@@ -9,5 +9,5 @@
 ========= Target application:     $REPO_ROOT/build-san/tests/test_decode_phase3b1_acceptance $REPO_ROOT $REPO_ROOT/tmp-lane/ev-synccheck --sanitizer
 ========= CUDA version:           12.4
 ========= Display Driver version: 550.163.01
-========= 
+=========
 ========= ERROR SUMMARY: 0 errors

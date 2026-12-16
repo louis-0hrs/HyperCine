@@ -9,5 +9,5 @@
 ========= Target application:     $REPO_ROOT/build-san/tests/sanitizer_launch_control --clean
 ========= CUDA version:           12.4
 ========= Display Driver version: 550.163.01
-========= 
+=========
 ========= ERROR SUMMARY: 0 errors
