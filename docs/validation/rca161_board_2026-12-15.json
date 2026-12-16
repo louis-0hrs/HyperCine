@@ -41,5 +41,19 @@
       "value": false,
       "evidence": "tests/rca160/verify_evidence.py:125"
     }
+  ],
+  "hash_domains": [
+    {
+      "id": "modal_frame_sha256_image_only",
+      "domain": "image-only",
+      "value": "c5e0e052be84a807a899d0501fa73f93bbe9d67e0f1c9e5cfdef97a3ffee54a0",
+      "evidence": "docs/validation/RCA159_BAND0_WITNESS.md:117"
+    },
+    {
+      "id": "modal_frame_sha256_image_plus_64_0xCD",
+      "domain": "image + 64 × 0xCD",
+      "value": "12ed7b2b8d1b06d87fa693db6ac72474ece13632c2d8ffe6981a52f52e1480fd",
+      "evidence": "docs/validation/RCA159_BAND0_WITNESS.md:118"
+    }
   ]
 }
