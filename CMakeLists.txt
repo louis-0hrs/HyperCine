@@ -416,6 +416,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         src/cpu/filmscan3_frontend.cpp
         src/core/filmscan3_encoder.cpp
         src/core/filmscan3_backend.cpp
+        src/core/filmscan3_memory.cpp
         src/core/quality_profile_bridge.cpp
         src/core/encoder_capability.cpp
         src/core/encoder_backend_selection.cpp
@@ -1012,6 +1013,9 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_filmscan3_geometry_budget tests/test_filmscan3_geometry_budget.cpp)
         target_link_libraries(test_filmscan3_geometry_budget PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_geometry_budget COMMAND test_filmscan3_geometry_budget)
+        add_executable(test_filmscan3_memory tests/test_filmscan3_memory.cpp)
+        target_link_libraries(test_filmscan3_memory PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_memory COMMAND test_filmscan3_memory)
 
         add_test(NAME filmscan3_fixture_integrity COMMAND "${CMAKE_COMMAND}"
             "-DROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/verify_filmscan3_fixtures.cmake")

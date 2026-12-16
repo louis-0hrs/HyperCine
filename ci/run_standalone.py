@@ -49,6 +49,12 @@ REQUIRED = {
     'rgb444_p12_transform_contract',
     # #17 S2: the synthetic p12 synthesis reference pins only hashes/lengths.
     'rgb444_p12_reference',
+    # #144: the descale contract oracle and its rule-removal harness. The
+    # second is what proves the first is not a same-author comparison: losing
+    # either registration returns slice 2 to grading itself.
+    'spatial_descale_contract', 'spatial_descale_contract_optimized',
+    'spatial_descale_contract_mutations',
+    'spatial_descale_contract_mutations_optimized',
     # #18: the RGBA4444 family identity. Losing it would let a three-plane
     # packet be labelled RGBA_4444 from the tag alone, with the decoder's
     # downgrade untested.

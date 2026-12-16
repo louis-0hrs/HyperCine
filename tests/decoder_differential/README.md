@@ -19,7 +19,12 @@ ctest --test-dir build -C Release --output-on-failure
 ```
 
 On **Linux** (Ninja, C/C++ toolchain and Python 3), build the frozen SDK
-archive and dump tool with the GPU backends and standalone encoder disabled:
+archive and dump tool with the GPU backends and standalone encoder disabled.
+Run CTest with a writable temporary directory outside any Git working tree.
+If the system default or an inherited `TMPDIR` is inside a checkout, export
+`TMPDIR` pointing to an absolute, writable directory outside all checkouts
+before running CTest. The full suite includes an upstream-immutability check
+that needs temporary directories Git does not recognize as repositories.
 
 ```sh
 cmake -S . -B build/decoder-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
@@ -32,10 +37,12 @@ ctest --test-dir build/decoder-sdk -R '^decoder_differential_(metrics|yu64_unpac
 ctest --test-dir build/decoder-sdk --output-on-failure
 ```
 
-Expect two tests in the filtered run: `decoder_differential_metrics` requires
-Python 3 and checks the comparison logic; `decoder_differential_yu64_unpack`
-requires the SDK archive and checks the dump tool on synthetic planes. Neither
-needs FFmpeg or a corpus. An SDK-free build does not provide `decoder_sdk_dump`.
+Expect two tests in the filtered run **with the SDK-enabled build above**:
+`decoder_differential_metrics` requires Python 3 and checks the comparison
+logic; `decoder_differential_yu64_unpack` requires the SDK archive and checks
+the dump tool on synthetic planes. Neither needs FFmpeg or a corpus. An SDK-free
+build can run the metrics test, but does not provide `decoder_sdk_dump` or the
+YU64 unpack test.
 The Linux CUDA-ON inventory job builds the tool and checks its registration;
 that inventory check is not execution of the self-test.
 
@@ -48,13 +55,19 @@ set `FFMPEG` and `FFPROBE` to their executable paths. On Windows (PowerShell):
 python tests/decoder_differential/compare.py --corpus "$env:HYPERCINE_GOLDEN_DIR" --sdk-dump build/tests/Release/decoder_sdk_dump.exe --ffmpeg "$env:FFMPEG" --ffprobe "$env:FFPROBE" --work build/decoder-differential --output build/decoder-differential-report.json
 ```
 
-On Linux (using the Ninja build above):
+On Linux (using the Ninja build above), check that all three variables are
+non-empty before calling the comparison tool:
 
 ```sh
-python3 tests/decoder_differential/compare.py \
-  --corpus "$HYPERCINE_GOLDEN_DIR" --sdk-dump build/decoder-sdk/tests/decoder_sdk_dump \
-  --ffmpeg "$FFMPEG" --ffprobe "$FFPROBE" \
-  --work build/decoder-sdk/decoder-differential --output build/decoder-sdk/decoder-differential-report.json
+(
+  : "${HYPERCINE_GOLDEN_DIR:?set the private corpus root}"
+  : "${FFMPEG:?set the FFmpeg executable path}"
+  : "${FFPROBE:?set the FFprobe executable path}"
+  python3 tests/decoder_differential/compare.py \
+    --corpus "$HYPERCINE_GOLDEN_DIR" --sdk-dump build/decoder-sdk/tests/decoder_sdk_dump \
+    --ffmpeg "$FFMPEG" --ffprobe "$FFPROBE" \
+    --work build/decoder-sdk/decoder-differential --output build/decoder-sdk/decoder-differential-report.json
+)
 ```
 
 The corpus may use either the current tiered layout
