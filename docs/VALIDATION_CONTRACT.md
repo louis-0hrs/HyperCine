@@ -164,9 +164,24 @@ Scratch plans, scratch budgets, frame byte sizes and `-fs` bounds use the
 format-specific plane counts: 49,152 bytes per `gbrp12le` frame and 65,536
 bytes per `gbrap12le` frame.
 
-This remains a Linux FFmpeg control only. No Bayer format is listed by the
-pinned `cfhd` encoder and none is admitted; GPU/CUDA/Metal/Vulkan, Windows,
-macOS, 1080p/4K, private corpus, HyperCine/GoPro results and normative VC-5
+### Read 12-bit GBR(A) checker and edges separately from the other patterns
+
+For `gbrp12le` and `gbrap12le`, the `checker` and `edges` patterns are
+admitted with the same full 12-bit `0..4095` domain. `checker` sets every
+sample of every plane — `G`, `B`, `R` and, for `gbrap12le`, the separate `A` —
+to `0` or `4095` on an even `(x + y)` grid. `edges` is a half-width step at
+`x == width / 2`: the low half holds `0` except one isolated `4095` sample at
+`(width / 2 - 3, 5)`, and the high half holds `4095` except one isolated `0`
+sample at `(width / 2 + 3, 11)`. For `gbrap12le` the fourth plane carries
+the same pattern; it is not a flat `2048` component. A `4095` sample is the
+storage rail, not a TV-range limit: `below_tv_min` and `above_tv_max` remain
+absent from every GBR(A) report. `gbrp`, `gbrap` and other 8-bit aliases still
+admit neither pattern.
+
+This remains an FFmpeg-only control; the measured host and pinned FFmpeg build
+are recorded in each receipt. No Bayer format is listed by the
+pinned `cfhd` encoder and none is admitted; GPU/CUDA/Metal/Vulkan, 1080p/4K,
+private corpus, HyperCine/GoPro results and normative VC-5
 qualification stay out of scope and unmeasured.
 
 ### Read decoder repeatability separately from PSNR

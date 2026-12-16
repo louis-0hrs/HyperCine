@@ -394,9 +394,15 @@ class RGBPixelFormatControls(unittest.TestCase):
 
     def test_rgb_patterns_seed_and_names(self):
         for name in ("edges", "checker"):
-            with self.subTest(name=name), self.assertRaisesRegex(
-                    ValueError, "pattern not admitted for this pixel format"):
-                m.pattern(name, "gbrp12le")
+            for pixel_format, plane_count in (("gbrp12le", 3), ("gbrap12le", 4)):
+                with self.subTest(name=name, pixel_format=pixel_format):
+                    self.assertEqual(len(m.pattern(name, pixel_format)),
+                                     2 * m.WIDTH * m.HEIGHT * plane_count)
+        for pixel_format in ("gbrp", "gbrap"):
+            for name in ("edges", "checker"):
+                with self.subTest(name=name, pixel_format=pixel_format):
+                    with self.assertRaisesRegex(ValueError, "unadmitted pixel format"):
+                        m.pattern(name, pixel_format)
         with self.assertRaisesRegex(ValueError, "pattern not admitted for this pixel format"):
             m.pattern("alpha-ramp", "gbrp12le")
         with self.assertRaisesRegex(ValueError, "pattern not admitted for this pixel format"):
@@ -415,6 +421,107 @@ class RGBPixelFormatControls(unittest.TestCase):
         for index in (0, 1, 127, 128, 4112, 8191):
             x, y = index % m.WIDTH, index // m.WIDTH
             self.assertEqual(alpha[3][index], (17 * x + 31 * y) % 4096)
+
+    def test_rgb_checker_pattern_is_admitted_for_every_plane(self):
+        for pixel_format, plane_count in (("gbrp12le", 3), ("gbrap12le", 4)):
+            with self.subTest(pixel_format=pixel_format):
+                raw = m.pattern("checker", pixel_format)
+                self.assertEqual(raw, m.pattern("checker", pixel_format))
+                planes = m.unpack_frame(raw, pixel_format=pixel_format)
+                self.assertEqual(len(planes), plane_count)
+                for plane in planes:
+                    self.assertEqual(set(plane), {0, 4095})
+                    self.assertEqual(plane.count(0), 4096)
+                    self.assertEqual(plane.count(4095), 4096)
+                    for index in (0, 1, m.WIDTH, m.WIDTH + 1, len(plane) - 1):
+                        x, y = index % m.WIDTH, index // m.WIDTH
+                        self.assertEqual(plane[index], 4095 if (x + y) % 2 else 0)
+                # Alpha is a patterned fourth component, not flat 2048.
+                self.assertEqual(planes[-1], planes[0])
+
+    def test_rgb_edges_pattern_is_admitted_for_every_plane(self):
+        half = m.WIDTH // 2
+        for pixel_format, plane_count in (("gbrp12le", 3), ("gbrap12le", 4)):
+            with self.subTest(pixel_format=pixel_format):
+                raw = m.pattern("edges", pixel_format)
+                self.assertEqual(raw, m.pattern("edges", pixel_format))
+                planes = m.unpack_frame(raw, pixel_format=pixel_format)
+                self.assertEqual(len(planes), plane_count)
+                for plane in planes:
+                    at = lambda x, y: plane[y * m.WIDTH + x]
+                    self.assertEqual(set(plane), {0, 4095})
+                    self.assertEqual(plane.count(4095), (m.WIDTH - half) * m.HEIGHT)
+                    for y in range(m.HEIGHT):
+                        for x in range(half):
+                            if (x, y) != (half - 3, 5):
+                                self.assertEqual(at(x, y), 0)
+                        for x in range(half, m.WIDTH):
+                            if (x, y) != (half + 3, 11):
+                                self.assertEqual(at(x, y), 4095)
+                    for x, y, own, other in ((half - 3, 5, 4095, 0),
+                                             (half + 3, 11, 0, 4095)):
+                        self.assertEqual(at(x, y), own)
+                        self.assertEqual((at(x - 1, y), at(x + 1, y),
+                                          at(x, y - 1), at(x, y + 1)),
+                                         (other,) * 4)
+                # Alpha carries the same half-width step and impulses.
+                self.assertEqual(planes[-1], planes[0])
+
+    def test_rgb_checker_edges_cli_publish_format_aware_reports(self):
+        for name in ("checker", "edges"):
+            for pixel_format, expected_names in (
+                    ("gbrp12le", ["G", "B", "R"]),
+                    ("gbrap12le", ["G", "B", "R", "A"])):
+                with self.subTest(name=name, pixel_format=pixel_format):
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        executable = root / "synthetic-ffmpeg.bin"
+                        executable.write_bytes(b"non-executable identity fixture")
+                        digest = m.sha256(executable.read_bytes())
+                        receipt = root / ("%s-%s.json" % (pixel_format, name))
+                        argv = [m.__file__, "--ffmpeg", str(executable),
+                                "--ffmpeg-sha256", digest, "--output", str(receipt),
+                                "--case", name, "--pixel-format", pixel_format]
+                        frame = m.pattern(name, pixel_format)
+                        children = []
+
+                        def run(argv, **kwargs):
+                            targets = [Path(arg) for arg in argv
+                                       if (arg.endswith(".avi") and "-quality" in argv)
+                                       or (arg.endswith(".raw") and not arg.endswith("-input.raw"))]
+                            children.append(targets[0].name)
+                            for target in targets:
+                                target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else frame)
+                            return None
+
+                        stdout, stderr = io.StringIO(), io.StringIO()
+                        with mock.patch.object(compat_process, "run_bounded", side_effect=run):
+                            with mock.patch.object(sys, "argv", argv):
+                                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                                    runpy.run_path(m.__file__, run_name="__main__")
+                        self.assertEqual(stderr.getvalue(), "")
+                        self.assertEqual(len(children), 105)
+                        report = json.loads(receipt.read_text(encoding="utf-8"))
+                        self.assertEqual(report["pixel_format"], pixel_format)
+                        case = report["cases"][name]
+                        self.assertEqual(case["generations"], 50)
+                        self.assertEqual(len(case["rows"]), 50)
+                        row = case["rows"][0]
+                        self.assertEqual(list(row["versus_original"]), expected_names)
+                        self.assertEqual(list(row["component_extrema"]), expected_names)
+                        for component in expected_names:
+                            extrema = row["component_extrema"][component]
+                            self.assertEqual(list(extrema),
+                                             ["min", "max", "at_zero", "at_4095"])
+                            self.assertEqual((extrema["min"], extrema["max"]), (0, 4095))
+                            self.assertEqual(row["versus_original"][component]["psnr_db"],
+                                             "Infinity")
+                        self.assertEqual(case["fresh_process_decoder_repeat_sha256"],
+                                         [m.sha256(frame)] * 5)
+                        self.assertEqual(case["same_process_decoder_repeat_sha256"],
+                                         [m.sha256(frame)] * 2)
+                        self.assertEqual(case["scratch_budget_bytes"],
+                                         m.scratch_budget_bytes(50, pixel_format=pixel_format))
 
     def test_rgb_control_requests_format_and_generation_one_repeats(self):
         flat = m.pattern("ramp", "gbrp12le")
@@ -530,6 +637,12 @@ class RGBPixelFormatMutations(unittest.TestCase):
     DOMAIN = ("    if any(v > sample_max for v in values):\n"
               "        raise ValueError(\"sample outside admitted sample domain\")\n")
     PLANES = '        "planes": ("G", "B", "R", "A"),\n'
+    RGB_PLANES = '        "planes": ("G", "B", "R"),\n'
+    RGB_PATTERNS = '        "patterns": ("flat", "ramp", "edges", "checker", "noise"),\n'
+    RGBA_PATTERNS = '        "patterns": ("flat", "ramp", "edges", "checker", "alpha-ramp"),\n'
+    CHECKER = ('            elif name == "checker":\n'
+               '                value = high if (x + y) % 2 else low\n')
+    CHAIN = '        output, evidence = step(previous, generation)\n'
     PEAK = ('        "psnr_db": "Infinity" if mse == 0 '
             'else 10 * math.log10(sample_max ** 2 / mse),\n')
 
@@ -584,6 +697,103 @@ class RGBPixelFormatMutations(unittest.TestCase):
                                'else 10 * math.log10(1023 ** 2 / mse),\n')])
         self.assertNotAlmostEqual(mutant.plane_metrics(reference, observed, 4095)["psnr_db"],
                                   production)
+
+    def test_removed_rgb_checker_edges_admission_is_refused(self):
+        for pixel_format in ("gbrp12le", "gbrap12le"):
+            for name in ("checker", "edges"):
+                self.assertIsInstance(m.pattern(name, pixel_format), bytes)
+        mutant = self.mutant([
+            (self.RGB_PATTERNS, '        "patterns": ("flat", "ramp", "noise"),\n'),
+            (self.RGBA_PATTERNS,
+             '        "patterns": ("flat", "ramp", "alpha-ramp"),\n')])
+        for pixel_format in ("gbrp12le", "gbrap12le"):
+            for name in ("checker", "edges"):
+                with self.subTest(pixel_format=pixel_format, name=name):
+                    with self.assertRaisesRegex(
+                            ValueError, "pattern not admitted for this pixel format"):
+                        mutant.pattern(name, pixel_format)
+        # Removing only the new admission leaves the other patterns admitted.
+        self.assertEqual(mutant.pattern("noise", "gbrp12le"),
+                         m.pattern("noise", "gbrp12le"))
+        self.assertEqual(mutant.pattern("alpha-ramp", "gbrap12le"),
+                         m.pattern("alpha-ramp", "gbrap12le"))
+
+    def test_gbrap12le_checker_keeps_alpha_as_its_own_patterned_plane(self):
+        raw = m.pattern("checker", "gbrap12le")
+        planes = m.unpack_frame(raw, pixel_format="gbrap12le")
+        self.assertEqual([set(plane) for plane in planes], [{0, 4095}] * 4)
+        self.assertEqual(planes[3], planes[0])
+        # Flattening only A keeps the four plane counts and the checker on
+        # G/B/R but erases the pattern on the alpha component.
+        flat_alpha = self.mutant([(
+            self.CHECKER,
+            '            elif name == "checker":\n'
+            '                value = flat if channel == 3 else (high if (x + y) % 2 else low)\n')])
+        mutant_planes = flat_alpha.unpack_frame(
+            flat_alpha.pattern("checker", "gbrap12le"), pixel_format="gbrap12le")
+        self.assertEqual(len(mutant_planes), 4)
+        self.assertEqual([set(plane) for plane in mutant_planes[:3]], [{0, 4095}] * 3)
+        self.assertEqual(set(mutant_planes[3]), {2048})
+        # An A->R alias loses the A component and reports one alpha change on R.
+        reference = rgb_pack([0, 4095] * 8, RGBA_COUNTS)
+        observed = bytearray(reference)
+        struct.pack_into("<H", observed, 15 * 2, 4094)
+        production = m.compare_frames(reference, bytes(observed),
+                                      RGBA_COUNTS, "gbrap12le")
+        self.assertEqual(list(production), ["G", "B", "R", "A"])
+        self.assertEqual(production["A"]["changed_samples"], 1)
+        for name in ("G", "B", "R"):
+            self.assertEqual(production[name]["changed_samples"], 0)
+        aliased = self.mutant([(self.PLANES, '        "planes": ("G", "B", "R", "R"),\n')])
+        aliased_result = aliased.compare_frames(reference, bytes(observed),
+                                                RGBA_COUNTS, "gbrap12le")
+        self.assertEqual(list(aliased_result), ["G", "B", "R"])
+        self.assertNotIn("A", aliased_result)
+        self.assertEqual(aliased_result["R"]["changed_samples"], 1)
+
+    def test_gb_plane_name_swap_in_checker_changes_the_report(self):
+        reference = rgb_pack([0] * 4 + [4095] * 4 + [2048] * 4, RGB_COUNTS)
+        observed = rgb_pack([4095] * 4 + [4095] * 4 + [2048] * 4, RGB_COUNTS)
+        production = m.compare_frames(reference, observed, RGB_COUNTS, "gbrp12le")
+        self.assertEqual(list(production), ["G", "B", "R"])
+        self.assertEqual(production["G"]["changed_samples"], 4)
+        self.assertEqual(production["B"]["changed_samples"], 0)
+        mutant = self.mutant([(self.RGB_PLANES, '        "planes": ("B", "G", "R"),\n')])
+        swapped = mutant.compare_frames(reference, observed, RGB_COUNTS, "gbrp12le")
+        self.assertEqual(list(swapped), ["B", "G", "R"])
+        self.assertEqual(swapped["B"]["changed_samples"], 4)
+        self.assertEqual(swapped["G"]["changed_samples"], 0)
+
+    def test_rgb_checker_chain_reuses_the_previous_result_not_the_source(self):
+        source = m.pattern("checker", "gbrp12le")
+        source_planes = m.unpack_frame(source, pixel_format="gbrp12le")
+        inverted = struct.pack("<%dH" % sum(len(plane) for plane in source_planes),
+                               *(4095 - v for plane in source_planes for v in plane))
+        received = []
+
+        def step(raw, generation):
+            received.append(raw)
+            planes = m.unpack_frame(raw, pixel_format="gbrp12le")
+            return struct.pack("<%dH" % sum(len(plane) for plane in planes),
+                               *(4095 - v for plane in planes for v in plane)), {}
+
+        report = m.run_chain(source, step, 3, pixel_format="gbrp12le")
+        self.assertEqual(received, [source, inverted, source])
+        self.assertFalse(report["rows"][1]["equals_first"])
+        self.assertFalse(report["no_extra_loss_in_measured_generations"])
+        mutant = self.mutant([(self.CHAIN,
+                               '        output, evidence = step(source, generation)\n')])
+        mutant_received = []
+
+        def mutant_step(raw, generation):
+            mutant_received.append(raw)
+            return step(raw, generation)
+
+        mutant_report = mutant.run_chain(source, mutant_step, 3, pixel_format="gbrp12le")
+        self.assertEqual(mutant_received, [source, source, source])
+        self.assertTrue(mutant_report["rows"][1]["equals_first"])
+        self.assertEqual(mutant_report["rows"][0]["output_sha256"],
+                         mutant_report["rows"][1]["output_sha256"])
 
 
 class FFmpegFailureControls(unittest.TestCase):
