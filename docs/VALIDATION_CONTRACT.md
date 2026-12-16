@@ -139,6 +139,36 @@ samples nor prove that clipping occurred. PSNR uses a peak of 1023 and cannot
 indicate which side of a range limit the samples landed on. If an older report
 lacks these fields, treat them as unmeasured, not zero.
 
+### Read 12-bit GBR(A) separately from the YUV path
+
+The bounded FFmpeg control accepts `--pixel-format` with the unchanged default
+`yuv422p10le` and the native 12-bit `gbrp12le` / `gbrap12le` layouts. Those two
+are admitted only by their exact names; `gbrp`, `gbrap`, 8-bit or other
+spellings are refused before any encoder or decoder process starts.
+
+For `gbrp12le` the report names its three components in stored order as
+`G`, `B`, `R`; `gbrap12le` adds `A` as a fourth component. They are never
+reported as `Y`, `U`, `V`. Alpha is measured as its own component at every
+generation and quality level; no claim is made that alpha is lossless. The
+12-bit sample domain is `0..4095`, enforced on the source and on every decoded
+frame, and PSNR uses a peak of 4095. `component_extrema` for a GBR(A) report
+contains `min`, `max`, `at_zero` and `at_4095`; TV-range counters such as
+`below_tv_min` and `above_tv_max` are YUV-only and are absent from an RGB
+report.
+
+No color flags are passed for a GBR(A) frame. The control records the actual
+metadata state reported by `ffprobe` for the measured AVIs (`color_range`,
+`color_space`, `color_primaries`, `color_transfer` as `unknown`;
+`chroma_location` as `unspecified`) rather than claiming requested flags.
+Scratch plans, scratch budgets, frame byte sizes and `-fs` bounds use the
+format-specific plane counts: 49,152 bytes per `gbrp12le` frame and 65,536
+bytes per `gbrap12le` frame.
+
+This remains a Linux FFmpeg control only. No Bayer format is listed by the
+pinned `cfhd` encoder and none is admitted; GPU/CUDA/Metal/Vulkan, Windows,
+macOS, 1080p/4K, private corpus, HyperCine/GoPro results and normative VC-5
+qualification stay out of scope and unmeasured.
+
 ### Read decoder repeatability separately from PSNR
 
 The bounded FFmpeg control records
