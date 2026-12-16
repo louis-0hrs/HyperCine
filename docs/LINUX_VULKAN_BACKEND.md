@@ -178,24 +178,44 @@ The completion policy is the whole contract:
 
 | Completion | What may be destroyed | Accounting |
 |---|---|---|
-| `Complete` | everything, innermost first (reverse creation order) | `disposed` |
-| `DeviceLost` | the device and the instance only; children were invalidated with the device and are never passed to a destroy call | `lost` |
-| `Unknown` | nothing, no driver call at all — the bundle is retained on purpose (deferred disposal) | `abandoned` |
+| `Complete` | every object, child-first in explicit dependency order; tracked mappings are removed before any buffer or memory release | `disposed` |
+| `DeviceLost` | explicit dependency-ordered child-first cleanup, including tracked mappings; caller-side release stays refused during unwinding | `disposed`; no implicit `lost` children |
+| `Unknown` | nothing — no unmap and no driver call at all; the bundle is retained on purpose (deferred disposal) | `abandoned` |
 
-`vkQueueWaitIdle` is retried once. If the retry fails, the *actual* `VkResult`
-decides: only `VK_ERROR_DEVICE_LOST` takes the device-loss path, every other
-failure quarantines the session without claiming loss or completion. Both
-terminal states refuse further work and are never reused: the entry guard reads
-the ledger completion, so a session whose device was lost can no longer be
-handed a request, and the refusal names device loss rather than an unresolved
-wait. Device loss is also terminal in the other direction — a later `settle(Complete)`
-(the teardown idle observation) cannot demote it back to a usable session.
-Teardown makes one
-last idle observation: if it succeeds the retained bundle is released normally,
-otherwise it stays retained and counted. The device destroy entry point is
-acquired immediately after `vkCreateDevice`, and the instance is owned by an RAII
-guard before `new Impl()` can throw, so no early failure leaves a live device or
-instance behind.
+The explicit order is not reverse creation order: command buffer before command
+pool, descriptor set before descriptor pool, pipeline before pipeline layout,
+pipeline layout/descriptor set layout/shader module before device, every buffer
+before its device memory, query/descriptor/command pools before device, and
+device before instance. A missing destroy entry point or a non-success
+`vkFreeDescriptorSets` stops cleanup before any parent; the affected object and
+everything not yet released are counted as `abandoned`, never as `disposed` or
+`lost`. Pooling or freeing a buffer whose memory is still mapped is prevented:
+`vkMapMemory` registers the mapping with the ledger, and `unmap` is called
+exactly once before buffer/memory release in both `Complete` and confirmed
+`DeviceLost`. A missing unmap entry point retains the bundle instead of freeing
+it.
+
+`vkQueueWaitIdle` is retried once. First diagnosis stays in `first_error`; a
+separate monotonic completion observer is shared by `run()` and `teardown()`.
+`DeviceLost` beats `Unknown` and `Complete` and is never weakened, so a
+non-loss first wait followed by `VK_ERROR_DEVICE_LOST` on the retry is
+`DeviceLost`, not `Unknown`. Teardown's last idle observation is not discarded
+either: a teardown `VK_ERROR_DEVICE_LOST` takes the ordered lost cleanup, a
+successful retry closes a retained `Unknown` bundle, and any other failure keeps
+it retained with no driver call. A bare `Complete` observation does not reopen
+`Unknown`; only a successful retry does. Both terminal states refuse further
+work and are never reused, and the refusal names device loss rather than an
+unresolved wait. Device loss is also terminal in the other direction — a later
+`settle(Complete)` cannot demote it back to a usable session. Abandonment is
+sticky after teardown, so a later idle observation cannot revive a retained
+bundle. Teardown makes one last idle observation: if it succeeds the retained
+bundle is released normally, otherwise it stays retained and counted. The device
+destroy entry point is acquired immediately after `vkCreateDevice`, and the
+instance is owned by an RAII guard before `new Impl()` can throw, so no early
+failure leaves a live device or instance behind. Ledger capacity is reserved
+before the first session child is created, so a later allocation cannot lose a
+successfully created handle; a failed reservation creates no device child and
+releases the already created instance through that guard.
 
 ### Fault controls
 
@@ -203,27 +223,32 @@ instance behind.
 stage and asserts, for each: the request throws, no caller output was written,
 the fault actually fired, and `created - destroyed` returns to its baseline. The
 one exception is `vkQueueWaitIdle`, where a single reported failure is retried by
-design and the request must still succeed with correct output. Two further arms
-inject the driver's own `VK_ERROR_DEVICE_LOST` answer at submit and at wait
-(`fail_next_result`): the first request throws, writes nothing and names device
-loss, the next request is refused before any driver object is created, teardown
-disposes only the device, the instance and the construction probe, and a freshly
-constructed session still does real work.
-
-```
-device: NVIDIA A2 (discrete-gpu, software=0)
-fault cases: 83, failures: 0
-RESULT: PASS
-```
+design and the request must still succeed with correct output. Three further
+arms inject the driver's own `VK_ERROR_DEVICE_LOST` answer: at submit, at wait,
+and as `[non-loss, DEVICE_LOST]` across the first wait and its retry
+(`fail_next_result` plus `fail_retry_result`). The first request throws, writes
+nothing and names device loss; the next request is refused before any driver
+object is created; teardown explicitly disposes all nineteen session objects in
+dependency order plus the construction probe, so the expected count is twenty
+disposals with zero `lost` and zero `abandoned` when entry points are
+available; and a freshly constructed session still does real work. A final arm
+injects a failed ledger reservation (`Stage::ReserveLedger`): the frontend is
+unavailable, no device child is created, both probe instances are released, and
+nothing is retained. The binary prints its exact case count for each host run;
+it requires a Vulkan device and otherwise skips with exit code 77. A host with no
+Vulkan device therefore records SKIP, not PASS, for these arms.
 
 `tests/test_vulkan_lifetime.cpp` covers the arms that must never be provoked on a
 live driver — a double wait failure and its teardown retry, device loss at submit
-and at wait, persistent unknown completion, a missing device destroy entry point
-and a partial constructor — through a recording fake `Sink`. It needs no Vulkan
-loader, so it cannot silently skip where the behaviour matters.
+and at wait, persistent unknown completion, sticky abandonment, a missing device
+destroy entry point, a failed `vkFreeDescriptorSets`, a missing unmap entry
+point, ledger-owned mappings, ordered cleanup for `Complete` and `DeviceLost`, and
+the production completion/pair/teardown observers — through a recording fake
+`Sink`. It needs no Vulkan loader, so it cannot silently skip where the behaviour
+matters.
 
 ```
-lifetime cases: 24, failures: 0
+lifetime cases: 71, failures: 0
 RESULT: PASS
 ```
 

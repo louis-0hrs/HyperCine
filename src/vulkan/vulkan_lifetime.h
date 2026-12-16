@@ -23,22 +23,31 @@
 // injecting a loss into a real driver and then destroying pending work.
 //
 // Completion policy (Vulkan spec, device loss):
-//   * Complete    -- every object is released, children before their parents.
-//   * DeviceLost  -- the device and its children are invalid; only the device
-//                    and the instance may be destroyed, children are not
-//                    touched. Counted as `lost`, never as `disposed`. Loss is
-//                    terminal: no later observation turns it back into a
-//                    usable session, and no caller-side release is allowed.
+//   * Complete    -- every object is released child-first in dependency order;
+//                    tracked mappings are removed before any buffer or memory
+//                    release. Counted as `disposed`.
+//   * DeviceLost  -- the device and its children are invalid and every child
+//                    applicable to explicit cleanup must still be destroyed
+//                    before its parent. Teardown performs that explicit
+//                    dependency-ordered cleanup; loss is terminal for
+//                    admission and caller-side ownership. Counted as
+//                    `disposed`, never as `lost`.
 //   * Unknown     -- completion could not be established and the driver was not
-//                    lost. Nothing is destroyed and nothing is reused: the whole
-//                    device-level bundle is retained and counted as
-//                    `abandoned`. Destroying a device with live explicit
-//                    children, or freeing a buffer whose work may be running,
-//                    would be the very violation this ledger exists to prevent.
+//                    lost. Nothing is unmapped or destroyed and nothing is
+//                    reused: the whole device-level bundle is retained and
+//                    counted as `abandoned`. Destroying a device with live
+//                    explicit children, or freeing a buffer whose work may be
+//                    running, would be the very violation this ledger exists
+//                    to prevent.
+// A missing destroy entry point or a failed free/release call stops cleanup:
+// the affected object and every not-yet-released object are retained and
+// counted as `abandoned`, never as `disposed` or `lost`. Abandonment is
+// sticky: a later idle observation does not reopen it.
 
 #ifndef HYPERCINE_VULKAN_LIFETIME_H
 #define HYPERCINE_VULKAN_LIFETIME_H
 
+#include <cstddef>
 #include <cstdint>
 #include <vector>
 
@@ -46,8 +55,9 @@ namespace hypercine {
 namespace vulkan {
 namespace lifetime {
 
-// Ordered from the outermost parent to the innermost child. drain() releases in
-// reverse creation order, so reverse-recording already yields child-first.
+// Ordered from the outermost parent to the innermost child. The explicit
+// dependency order in drain() is not reverse creation order: a buffer recorded
+// before its memory must still be destroyed before that memory.
 enum class Kind : int {
     Instance = 0,
     Device,
@@ -75,25 +85,79 @@ enum class Completion : int {
 
 const char* completion_name(Completion c);
 
+// Maps a driver wait answer to the completion it establishes. Zero is
+// Complete, -4 (VK_ERROR_DEVICE_LOST) is DeviceLost, anything else is Unknown.
+// This module stays Vulkan-header-free, so the value is passed numerically.
+Completion completion_from_result(std::int32_t result);
+
+// Maximum live objects in one frontend session: the instance, device, three
+// pools, four buffers with their memories, the four-object pipeline bundle and
+// the per-dispatch descriptor set and command buffer.
+constexpr std::size_t kSessionCapacity = 19;
+
+// What Sink reports back for one destroy/free or unmap call.
+struct SinkReply {
+    bool entry_point = false; // the driver entry point exists
+    bool executed = false;    // the call actually ran and succeeded
+};
+
 // The driver calls the ledger is allowed to make. The frontend implements this
 // over real Vulkan; the test implements it over a recording fake.
 class Sink {
 public:
     virtual ~Sink() = default;
-    virtual void dispose(Kind kind, std::uint64_t handle) = 0;
+
+    // Issue one destroy/free. `executed` is true only when the driver call ran
+    // and returned success.
+    virtual SinkReply dispose(Kind kind, std::uint64_t handle) = 0;
+
+    // Remove a mapping recorded by map_memory(). `executed` is false when the
+    // entry point is unavailable; a mapping without an unmap is retained.
+    virtual SinkReply unmap(std::uint64_t memory) = 0;
+};
+
+// Monotonic completion observation shared by run() and teardown(). DeviceLost
+// beats Unknown and Complete and is never weakened. A bare Complete observation
+// does not reopen Unknown; only a successful retry (observe_result(0)) does.
+class CompletionObserver {
+public:
+    Completion observe(Completion outcome);
+    Completion observe_result(std::int32_t result);
+    Completion completion() const { return state_; }
+
+private:
+    Completion state_ = Completion::Complete;
 };
 
 struct Totals {
     std::uint64_t recorded = 0;   // creations handed to the ledger
     std::uint64_t disposed = 0;   // destroy calls that actually reached the sink
-    std::uint64_t lost = 0;       // implicitly invalidated by a lost device
+    std::uint64_t lost = 0;       // retained for compatibility; explicit
+                                  // cleanup reports children as disposed or
+                                  // unavailable cleanup as abandoned
     std::uint64_t abandoned = 0;  // deliberately retained: completion unknown
+                                  // or cleanup unavailable
 };
 
 class Ledger {
 public:
+    struct Entry {
+        Kind kind;
+        std::uint64_t handle;
+        bool mapped = false;
+    };
+
+    // Reserve storage before the first session child is created, so record()
+    // does not allocate after this succeeds. Returns false when the reservation
+    // itself fails.
+    bool reserve(std::size_t capacity);
+
     // A successful creation. The handle is now owned by the ledger.
     void record(Kind kind, std::uint64_t handle);
+
+    // A successful vkMapMemory. The ledger removes this mapping exactly once
+    // through Sink::unmap before releasing a buffer or its device memory.
+    void map_memory(std::uint64_t memory);
 
     // Dispose one object if the current completion state permits it.
     // Returns true when the object left the ledger (disposed). Returns false
@@ -102,11 +166,13 @@ public:
     bool release(Sink& sink, Kind kind, std::uint64_t handle);
 
     // Record the completion state of the session. Idempotent for Complete;
-    // DeviceLost and Unknown are terminal until Complete is recorded after a
-    // successful retry.
+    // DeviceLost and Unknown are terminal until a successful retry establishes
+    // Complete. Abandonment is sticky.
     void settle(Completion outcome);
 
-    // Dispose everything still live, innermost first.
+    // Remove tracked mappings and dispose everything still live, child-first
+    // in explicit dependency order. Used for Complete and confirmed DeviceLost
+    // alike.
     Totals drain(Sink& sink);
 
     // No disposal path exists at all (for example the device destroy entry
@@ -115,30 +181,48 @@ public:
     Totals abandon_all();
 
     // May a caller-side release happen right now? Only a session whose
-    // completion was established may dispose. A lost device is deliberately not
-    // "disposable": the only destruction still legal there is device-then-
-    // instance inside drain(), so a caller must not think its handle was freed.
-    bool disposable() const { return state_ == State::Normal; }
+    // completion was established and whose cleanup has not failed may dispose.
+    // A lost device is deliberately not "disposable": a caller must not think
+    // its handle was freed while the ledger still owns it.
+    bool disposable() const { return state_ == State::Normal && !blocked_; }
     Completion completion() const;
     std::uint64_t live() const { return static_cast<std::uint64_t>(entries_.size()); }
     const Totals& totals() const { return totals_; }
 
     // Live handles in creation order. Read-only view for diagnostics.
-    const std::vector<std::pair<Kind, std::uint64_t>>& entries() const { return entries_; }
+    const std::vector<Entry>& entries() const { return entries_; }
 
 private:
     enum class State { Normal, Lost, Quarantined };
 
+    bool flush_mappings(Sink& sink);
+    void abandon_entries();
     bool remove(Kind kind, std::uint64_t handle);
-    static bool is_spec_cleanup_kind(Kind k) {
-        return k == Kind::Device || k == Kind::Instance;
-    }
+    static int dependency_order(Kind k);
 
-    std::vector<std::pair<Kind, std::uint64_t>> entries_;
+    std::vector<Entry> entries_;
     State state_ = State::Normal;
     bool lost_reported_ = false;
+    bool blocked_ = false;
+    bool abandoned_sticky_ = false;
     Totals totals_;
 };
+
+// Route one observed driver result through the shared observer into the ledger.
+// This is the production helper used by run() and teardown().
+Completion observe_result(Ledger& ledger, CompletionObserver& observer, std::int32_t result);
+
+// Production helper for a failed wait pair: the first non-loss failure and the
+// retry's answer are combined so a second-wait DeviceLost is not lost behind the
+// first diagnosis.
+Completion observe_failed_pair_result(Ledger& ledger, CompletionObserver& observer,
+                                      std::int32_t first, std::int32_t second);
+
+// Production helper for the teardown idle observation: a successful retry
+// closes Unknown, DeviceLost is never discarded, and any other failure keeps
+// Unknown.
+Completion observe_teardown_result(Ledger& ledger, CompletionObserver& observer,
+                                   std::int32_t result);
 
 } // namespace lifetime
 } // namespace vulkan

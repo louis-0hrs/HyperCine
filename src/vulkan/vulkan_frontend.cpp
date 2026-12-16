@@ -57,6 +57,10 @@ std::atomic<int> g_fail_stage{static_cast<int>(detail::Stage::None)};
 // Result an armed fault reports when the frontend is allowed to simulate the
 // driver's answer instead of throwing before the call (see fail_next_result).
 std::atomic<int32_t> g_fail_result{0};
+// Retry-only fault for a second wait after a reported failure (see
+// fail_retry_result). Consumed once, like g_fail_stage.
+std::atomic<int> g_fail_retry_stage{static_cast<int>(detail::Stage::None)};
+std::atomic<int32_t> g_fail_retry_result{0};
 std::atomic<uint64_t> g_objects_created{0};
 std::atomic<uint64_t> g_objects_destroyed{0};
 std::atomic<uint64_t> g_faults_fired{0};
@@ -121,6 +125,15 @@ bool take_fault(detail::Stage s, int32_t* injected = nullptr) {
     if (g_fail_stage.load(std::memory_order_relaxed) != expected) return false;
     if (!g_fail_stage.compare_exchange_strong(expected, static_cast<int>(detail::Stage::None))) return false;
     if (injected) *injected = g_fail_result.load(std::memory_order_relaxed);
+    g_faults_fired.fetch_add(1, std::memory_order_relaxed);
+    return true;
+}
+
+bool take_retry_fault(detail::Stage s, int32_t* injected = nullptr) {
+    int expected = static_cast<int>(s);
+    if (g_fail_retry_stage.load(std::memory_order_relaxed) != expected) return false;
+    if (!g_fail_retry_stage.compare_exchange_strong(expected, static_cast<int>(detail::Stage::None))) return false;
+    if (injected) *injected = g_fail_retry_result.load(std::memory_order_relaxed);
     g_faults_fired.fetch_add(1, std::memory_order_relaxed);
     return true;
 }
@@ -371,11 +384,21 @@ struct VulkanFrontend::Impl : lifetime::Sink {
     // that may still be executing (#419).
     lifetime::Ledger ledger;
 
+    // Completion observation is separate from first_error: first_error keeps
+    // the first diagnosis, while the observer combines run()'s second wait and
+    // teardown's last idle observation monotonically.
+    lifetime::CompletionObserver completion_observer;
+
     // First error observed by this session, preserved across the teardown path.
     int32_t first_error = 0;
     bool device_lost_reported = false;
     std::uint64_t reported_abandoned = 0;
     std::uint64_t reported_lost = 0;
+
+    // Route one wait/retry answer through the shared observer into the ledger.
+    void observe_completion_result(int32_t result) {
+        lifetime::observe_result(ledger, completion_observer, result);
+    }
 
     // Refuse work on a session that can no longer complete any. The two terminal
     // states are not the same thing to a caller -- a lost device is a driver-level
@@ -384,12 +407,15 @@ struct VulkanFrontend::Impl : lifetime::Sink {
     void require_usable() const {
         switch (ledger.completion()) {
             case lifetime::Completion::Complete:
-                return;
+                if (ledger.disposable()) return;
+                throw std::runtime_error(
+                    "Vulkan session is unusable after a failed resource cleanup; construct a new "
+                    "frontend");
             case lifetime::Completion::DeviceLost:
                 throw std::runtime_error(
                     "Vulkan session is unusable after VK_ERROR_DEVICE_LOST: the device is lost, "
-                    "no further work is admitted and teardown destroys only the device and the "
-                    "instance; construct a new frontend");
+                    "no further work is admitted and teardown performs an explicit "
+                    "dependency-ordered child-first cleanup; construct a new frontend");
             default:
                 throw std::runtime_error(
                     "Vulkan session is unusable after an unresolved wait; construct a new frontend");
@@ -455,84 +481,83 @@ struct VulkanFrontend::Impl : lifetime::Sink {
 
     // The single place a driver destroy is issued. Reached only through
     // Ledger::release/drain, i.e. only when the completion state allows it.
-    void dispose(lifetime::Kind kind, std::uint64_t h) override {
-        auto done = [&]() { g_objects_destroyed.fetch_add(1, std::memory_order_relaxed); };
+    // The reply reports whether the entry point exists and whether the call
+    // actually ran and succeeded; the ledger counts anything else as retained.
+    lifetime::SinkReply dispose(lifetime::Kind kind, std::uint64_t h) override {
+        auto done = [&]() -> lifetime::SinkReply {
+            g_objects_destroyed.fetch_add(1, std::memory_order_relaxed);
+            return {true, true};
+        };
         switch (kind) {
             case lifetime::Kind::Instance:
-                if (!g_api.vkDestroyInstance) break;
+                if (!g_api.vkDestroyInstance) return {false, false};
                 g_api.vkDestroyInstance(handle_from<VkInstance>(h), nullptr);
-                done();
-                return;
+                return done();
             case lifetime::Kind::Device:
-                if (!vkDestroyDevice) break;
+                if (!vkDestroyDevice) return {false, false};
                 vkDestroyDevice(handle_from<VkDevice>(h), nullptr);
-                done();
-                return;
+                return done();
             case lifetime::Kind::CommandPool:
-                if (!vkDestroyCommandPool) break;
+                if (!vkDestroyCommandPool) return {false, false};
                 vkDestroyCommandPool(device, handle_from<VkCommandPool>(h), nullptr);
-                done();
-                return;
+                return done();
             case lifetime::Kind::DescriptorPool:
-                if (!vkDestroyDescriptorPool) break;
+                if (!vkDestroyDescriptorPool) return {false, false};
                 vkDestroyDescriptorPool(device, handle_from<VkDescriptorPool>(h), nullptr);
-                done();
-                return;
+                return done();
             case lifetime::Kind::QueryPool:
-                if (!vkDestroyQueryPool) break;
+                if (!vkDestroyQueryPool) return {false, false};
                 vkDestroyQueryPool(device, handle_from<VkQueryPool>(h), nullptr);
-                done();
-                return;
+                return done();
             case lifetime::Kind::ShaderModule:
-                if (!vkDestroyShaderModule) break;
+                if (!vkDestroyShaderModule) return {false, false};
                 vkDestroyShaderModule(device, handle_from<VkShaderModule>(h), nullptr);
-                done();
-                return;
+                return done();
             case lifetime::Kind::DescriptorSetLayout:
-                if (!vkDestroyDescriptorSetLayout) break;
+                if (!vkDestroyDescriptorSetLayout) return {false, false};
                 vkDestroyDescriptorSetLayout(device, handle_from<VkDescriptorSetLayout>(h), nullptr);
-                done();
-                return;
+                return done();
             case lifetime::Kind::PipelineLayout:
-                if (!vkDestroyPipelineLayout) break;
+                if (!vkDestroyPipelineLayout) return {false, false};
                 vkDestroyPipelineLayout(device, handle_from<VkPipelineLayout>(h), nullptr);
-                done();
-                return;
+                return done();
             case lifetime::Kind::Pipeline:
-                if (!vkDestroyPipeline) break;
+                if (!vkDestroyPipeline) return {false, false};
                 vkDestroyPipeline(device, handle_from<VkPipeline>(h), nullptr);
-                done();
-                return;
+                return done();
             case lifetime::Kind::Buffer:
-                if (!vkDestroyBuffer) break;
+                if (!vkDestroyBuffer) return {false, false};
                 vkDestroyBuffer(device, handle_from<VkBuffer>(h), nullptr);
-                done();
-                return;
+                return done();
             case lifetime::Kind::DeviceMemory:
-                if (!vkFreeMemory) break;
+                if (!vkFreeMemory) return {false, false};
                 vkFreeMemory(device, handle_from<VkDeviceMemory>(h), nullptr);
-                done();
-                return;
+                return done();
             case lifetime::Kind::DescriptorSet: {
-                if (!vkFreeDescriptorSets) break;
+                if (!vkFreeDescriptorSets) return {false, false};
                 VkDescriptorSet set = handle_from<VkDescriptorSet>(h);
-                vkFreeDescriptorSets(device, desc_pool, 1, &set);
-                done();
-                return;
+                if (vkFreeDescriptorSets(device, desc_pool, 1, &set) != VK_SUCCESS)
+                    return {true, false};
+                return done();
             }
             case lifetime::Kind::CommandBuffer: {
-                if (!vkFreeCommandBuffers) break;
+                if (!vkFreeCommandBuffers) return {false, false};
                 VkCommandBuffer cb = handle_from<VkCommandBuffer>(h);
                 vkFreeCommandBuffers(device, cmd_pool, 1, &cb);
-                done();
-                return;
+                return done();
             }
             default:
-                break;
+                return {false, false};
         }
-        // No entry point for this object: it cannot be released, so it is
-        // counted as retained rather than silently dropped.
-        g_objects_abandoned.fetch_add(1, std::memory_order_relaxed);
+    }
+
+    // The single place a tracked mapping is removed. Reached only through the
+    // ledger before a buffer or memory is released under Complete and
+    // confirmed DeviceLost. A missing entry point is reported as retained.
+    lifetime::SinkReply unmap(std::uint64_t h) override {
+        if (!vkUnmapMemory || device == VK_NULL_HANDLE) return {false, false};
+        vkUnmapMemory(device, handle_from<VkDeviceMemory>(h));
+        return {true, true};
     }
 
     template <typename T>
@@ -607,20 +632,17 @@ struct VulkanFrontend::Impl : lifetime::Sink {
             destroy(b);
             throw std::runtime_error("vkMapMemory failed");
         }
+        // The mapping belongs to the memory and is now tracked by the ledger.
+        // Release and drain remove it exactly once before buffer/memory release.
+        ledger.map_memory(handle_bits(b.memory));
         return b;
     }
 
     void destroy(Buffer& b) {
-        // Host unmap is a pure host operation, but not while the memory's fate is
-        // unknown or the device is gone: under a quarantined or lost session the
-        // mapping is left alone (disposable() is false in both terminal states).
-        if (b.mapped) {
-            if (ledger.disposable() && b.memory) vkUnmapMemory(device, b.memory);
-            b.mapped = nullptr;
-        }
-        // release() refuses while a submission may be pending; in that case the
-        // ledger keeps ownership and this handle is dropped here. Nulling in both
-        // branches is the point: the caller cannot free it a second time.
+        // Ownership, including the memory mapping, stays in the ledger. Releasing
+        // a buffer or its memory removes the tracked mapping through the sink
+        // before the destroy/free call; under an unknown completion or a lost
+        // device release() refuses and nothing is unmapped.
         if (b.buffer) {
             ledger.release(*this, lifetime::Kind::Buffer, handle_bits(b.buffer));
             b.buffer = VK_NULL_HANDLE;
@@ -629,6 +651,7 @@ struct VulkanFrontend::Impl : lifetime::Sink {
             ledger.release(*this, lifetime::Kind::DeviceMemory, handle_bits(b.memory));
             b.memory = VK_NULL_HANDLE;
         }
+        b.mapped = nullptr;
     }
 
     struct Pipeline {
@@ -729,19 +752,26 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         if (r != 0 && first_error == 0) first_error = r;
     }
 
-    // Completion failed twice. The real result decides the disposal contract; a
-    // non-device-lost failure is never reinterpreted as loss or as success.
-    [[noreturn]] void throw_after_failed_completion(int32_t result) {
-        if (result == static_cast<int32_t>(VK_ERROR_DEVICE_LOST)) {
-            ledger.settle(lifetime::Completion::DeviceLost);
-            device_lost_reported = true;
-            throw std::runtime_error(
-                "vkQueueWaitIdle reported VK_ERROR_DEVICE_LOST; the device is lost, the session "
-                "cannot be reused, and teardown destroys only the device and the instance");
-        }
-        ledger.settle(lifetime::Completion::Unknown);
+    [[noreturn]] void throw_device_lost() {
+        device_lost_reported = true;
         throw std::runtime_error(
-            "vkQueueWaitIdle failed twice with " + vk_result_text(result) +
+            "vkQueueWaitIdle reported VK_ERROR_DEVICE_LOST; the device is lost, the session "
+            "cannot be reused, and teardown performs an explicit dependency-ordered child-first "
+            "cleanup");
+    }
+
+    // Completion failed twice. The completion observer keeps the strongest
+    // observation of the pair: a non-loss first result followed by
+    // VK_ERROR_DEVICE_LOST is DeviceLost, not Unknown. first_error stays the
+    // first diagnostic value.
+    [[noreturn]] void throw_after_failed_completion(int32_t first, int32_t second) {
+        lifetime::observe_failed_pair_result(ledger, completion_observer, first, second);
+        if (completion_observer.completion() == lifetime::Completion::DeviceLost) {
+            throw_device_lost();
+        }
+        throw std::runtime_error(
+            "vkQueueWaitIdle failed twice with " + vk_result_text(first) + " then " +
+            vk_result_text(second) +
             "; completion is unknown, so the session is quarantined: nothing is freed, no further "
             "dispatch is admitted, and the device-level bundle is retained. Construct a new frontend.");
     }
@@ -856,16 +886,17 @@ struct VulkanFrontend::Impl : lifetime::Sink {
             if (submit == VK_ERROR_DEVICE_LOST) {
                 // Nothing is known to be in flight after a failed submit, but a
                 // lost device invalidates every child object with it.
-                ledger.settle(lifetime::Completion::DeviceLost);
+                observe_completion_result(static_cast<int32_t>(submit));
                 device_lost_reported = true;
             }
             throw std::runtime_error("vkQueueSubmit failed: " + vk_result_text(static_cast<int32_t>(submit)));
         }
 
         // An injected fault here models "the wait reported failure", not "the
-        // call was skipped": the retry below performs the real wait. An injected
-        // result reports that failure with the driver's own answer, which is how
-        // a real VK_ERROR_DEVICE_LOST is modelled; zero keeps the old behaviour.
+        // call was skipped": the retry below performs the real wait unless a
+        // retry fault is armed. An injected result reports that failure with
+        // the driver's own answer, which is how a real VK_ERROR_DEVICE_LOST is
+        // modelled; zero keeps the old behaviour.
         int32_t injected_wait = 0;
         bool wait_reported_failure = take_fault(detail::Stage::QueueWaitIdle, &injected_wait);
         VkResult wait_result = VK_SUCCESS;
@@ -880,19 +911,25 @@ struct VulkanFrontend::Impl : lifetime::Sink {
             // Device loss is permanent: a subsequent "success" must not be read
             // as the work having completed.
             if (wait_result == VK_ERROR_DEVICE_LOST) {
-                throw_after_failed_completion(static_cast<int32_t>(wait_result));
+                observe_completion_result(static_cast<int32_t>(wait_result));
+                throw_device_lost();
             }
             // One reported failure is not proof that the work is still running,
             // so it is retried once before the session is declared unusable.
-            const VkResult second = vkQueueWaitIdle(queue);
+            int32_t injected_retry = 0;
+            VkResult second = VK_SUCCESS;
+            if (take_retry_fault(detail::Stage::QueueWaitIdle, &injected_retry)) {
+                second = static_cast<VkResult>(injected_retry);
+            } else {
+                second = vkQueueWaitIdle(queue);
+            }
             if (second != VK_SUCCESS) {
                 note_error(static_cast<int32_t>(second));
-                // The actual VkResult decides what may happen next. An unknown
-                // failure is not treated as device loss, and neither is turned
-                // into "the work finished".
-                throw_after_failed_completion(
-                    wait_result != VK_SUCCESS ? static_cast<int32_t>(wait_result)
-                                              : static_cast<int32_t>(second));
+                // Both wait results feed the completion observer: a non-loss
+                // first failure followed by VK_ERROR_DEVICE_LOST is DeviceLost,
+                // and the first diagnosis stays in first_error.
+                throw_after_failed_completion(static_cast<int32_t>(wait_result),
+                                               static_cast<int32_t>(second));
             }
         }
 
@@ -1045,14 +1082,16 @@ struct VulkanFrontend::Impl : lifetime::Sink {
             queue != VK_NULL_HANDLE) {
             // Deferred disposal: the bundle was retained because completion could
             // not be established. One more idle observation is the only thing
-            // that can make the release legal.
-            if (vkQueueWaitIdle(queue) == VK_SUCCESS) {
-                ledger.settle(lifetime::Completion::Complete);
-            }
+            // that can make the release legal; it feeds the shared completion
+            // observer so a teardown device loss is not discarded.
+            lifetime::observe_teardown_result(
+                ledger, completion_observer,
+                static_cast<int32_t>(vkQueueWaitIdle(queue)));
         }
-        // While the ledger is still quarantined or the device is lost, drain()
-        // performs no child destruction: nothing that may still be executing is
-        // freed, and the device is never destroyed with live explicit children.
+        // While the ledger is still quarantined (unknown completion), drain()
+        // performs no driver call and retains the whole bundle. A confirmed
+        // device loss and a complete session both perform the explicit
+        // dependency-ordered child-first cleanup.
         ledger.drain(*this);
         publish_totals();
         queue = VK_NULL_HANDLE;
@@ -1085,6 +1124,7 @@ namespace detail {
 const char* stage_name(Stage s) {
     switch (s) {
         case Stage::None: return "none";
+        case Stage::ReserveLedger: return "ledger-reserve";
         case Stage::CreateBuffer: return "vkCreateBuffer";
         case Stage::AllocateMemory: return "vkAllocateMemory";
         case Stage::BindBufferMemory: return "vkBindBufferMemory";
@@ -1113,6 +1153,11 @@ void fail_next_result(Stage s, int32_t result) {
     g_fail_stage.store(static_cast<int>(s), std::memory_order_relaxed);
 }
 
+void fail_retry_result(Stage s, int32_t result) {
+    g_fail_retry_result.store(result, std::memory_order_relaxed);
+    g_fail_retry_stage.store(static_cast<int>(s), std::memory_order_relaxed);
+}
+
 Counters counters() {
     Counters c;
     c.created = g_objects_created.load(std::memory_order_relaxed);
@@ -1131,6 +1176,8 @@ void reset_counters() {
     g_objects_lost.store(0, std::memory_order_relaxed);
     g_fail_stage.store(static_cast<int>(Stage::None), std::memory_order_relaxed);
     g_fail_result.store(0, std::memory_order_relaxed);
+    g_fail_retry_stage.store(static_cast<int>(Stage::None), std::memory_order_relaxed);
+    g_fail_retry_result.store(0, std::memory_order_relaxed);
 }
 
 } // namespace detail
@@ -1160,6 +1207,14 @@ VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
     try {
         impl_ = new Impl();
         impl_->instance = b.instance;
+        // Reserve ledger capacity before the first session child exists, so no
+        // successfully created handle can be lost to a later allocation. If the
+        // reservation fails, no device child is created and the already created
+        // instance is released through the InstanceOwner guard above.
+        if (take_fault(detail::Stage::ReserveLedger) ||
+            !impl_->ledger.reserve(lifetime::kSessionCapacity)) {
+            throw std::runtime_error("Vulkan session ledger capacity unavailable");
+        }
         // The instance was already counted by open_instance; the ledger takes
         // ownership without counting it a second time.
         impl_->adopt(lifetime::Kind::Instance, handle_bits(b.instance));

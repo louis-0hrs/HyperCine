@@ -25,6 +25,7 @@ namespace detail {
 // Ordered so a test can sweep every stage and name the one that failed.
 enum class Stage : int {
     None = 0,
+    ReserveLedger,
     CreateBuffer,
     AllocateMemory,
     BindBufferMemory,
@@ -53,6 +54,11 @@ void fail_next(Stage s);
 // failure above cannot express: VK_ERROR_DEVICE_LOST. A zero result behaves like
 // fail_next: the call is not made and the frontend throws its injected error.
 void fail_next_result(Stage s, int32_t result);
+
+// Make the retry of a failed wait report `result` instead of calling the
+// driver. A second failure pair such as [non-loss, VK_ERROR_DEVICE_LOST] needs
+// this to carry the second wait's answer into the completions decision.
+void fail_retry_result(Stage s, int32_t result);
 
 // Number of live driver objects the frontend owns. created - destroyed must be
 // zero after a successful teardown and after a failed construction.
