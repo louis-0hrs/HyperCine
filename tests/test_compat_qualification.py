@@ -2443,6 +2443,41 @@ class IndependentReviewControls(unittest.TestCase):
  def test_unsupported_direction_refused(self):
   self.matrix['rows'][0]['direction']='hypercine-packet-to-hypercine-decoder'
   with self.assertRaisesRegex(ValueError,'unmeasured compatibility direction'):cq.validate_matrix(self.matrix,self.root)
+ def legacy_external(self):
+  a,p=cq.inventory(self.root);identity=cq.bound_decoder('ffmpeg-cfhd','ffmpeg version 9.0.2-essentials_build-www.gyan.dev','e'*64)
+  m=cq.build_matrix(a,p,{'windows-oracle/control.cfhd':(identity,OTHER)})
+  row=next(r for r in m['rows'] if r['id']=='legacy-gopro-packet-ffmpeg-control')
+  return m,row,p
+ def test_legacy_external_row_and_replay(self):
+  m,row,p=self.legacy_external()
+  self.assertEqual(len(m['rows']),6)
+  self.assertEqual(row['direction'],'legacy-gopro-packet-to-external-decoder')
+  self.assertEqual(row['status'],cq.STATUS_DIFFERENCE)
+  self.assertEqual(len(row['comparisons']),1)
+  item=row['comparisons'][0]
+  self.assertEqual(item['basis'],cq.BASIS_LOCAL)
+  self.assertEqual(item['decoder']['id'],'ffmpeg-cfhd')
+  self.assertEqual(item['capture']['artifact'],'local/ffmpeg-cfhd/control.p10')
+  self.assertEqual(item['against']['artifact'],'standalone/canonical.input-p10')
+  self.assertEqual(item['metrics'],cq.diff_metrics(OTHER,p['standalone/canonical.input-p10'],32768))
+  out=cq.validate_matrix(m,self.root);index=[r['id'] for r in m['rows']].index(row['id'])
+  v=out['verification']['rows'][index]
+  self.assertEqual(v['historical_status'],'MEASURED_DIFFERENCE')
+  self.assertEqual(v['replay_qualification'],'NOT_OBSERVABLE')
+  self.assertEqual(v['replay_status'],'NOT_REPLAY_QUALIFIED')
+  self.assertEqual(v['comparisons'],['NOT_REPLAY_QUALIFIED'])
+  self.assertEqual(out['rows'][index]['status'],'NOT_OBSERVABLE')
+  self.assertEqual(m['rows'][3]['direction'],'legacy-gopro-packet-to-gopro-sdk-decoder')
+ def test_legacy_external_wrong_bindings_refused(self):
+  m,_,_=self.legacy_external();cq.validate_matrix(m,self.root)
+  cases=[('direction',lambda r:r.__setitem__('direction','legacy-gopro-packet-to-gopro-sdk-decoder'),'packet linkage mismatch'),
+         ('capture',lambda r:r['comparisons'][0]['capture'].__setitem__('artifact','standalone/canonical.p10'),'local capture packet linkage mismatch'),
+         ('source',lambda r:r['comparisons'][0]['against'].__setitem__('artifact','windows-oracle/control.sdk-p10'),'packet linkage mismatch'),
+         ('status',lambda r:r.__setitem__('status','QUALIFIED_IDENTITY'),'status contradicts')]
+  for name,mutate,reason in cases:
+   broken=copy.deepcopy(m);mutate(next(r for r in broken['rows'] if r['id']=='legacy-gopro-packet-ffmpeg-control'))
+   with self.subTest(name=name),self.assertRaisesRegex(ValueError,reason):cq.validate_matrix(broken,self.root)
+  self.assertEqual(self.legacy_external()[1]['status'],cq.STATUS_DIFFERENCE)
  def test_packet_manifest_commit_relabel_refused(self):
   self.matrix['rows'][0]['packet']['source_commit']='1'*40
   with self.assertRaisesRegex(ValueError,'packet source commit mismatch'):cq.validate_matrix(self.matrix,self.root)
