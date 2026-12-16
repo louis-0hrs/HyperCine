@@ -249,7 +249,9 @@ class SyntheticLedgerTests(unittest.TestCase):
             source_root = Path(temp) / "source"
             guarded_files = ("tests/test_vc5_inspect.py", "tests/test_vc5_inspect_mutations.py",
                              "tests/test_vc5_synthetic_ledger.py", "tools/vc5_inspect.py",
-                             "tools/vc5_synthetic_packet.py")
+                             "tools/vc5_synthetic_packet.py", "tools/vc5_artifact_scan.py",
+                             "tests/test_vc5_artifact_scan.py",
+                             "tests/test_vc5_artifact_scan_mutations.py")
             for name in guarded_files:
                 target = source_root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -260,13 +262,16 @@ class SyntheticLedgerTests(unittest.TestCase):
                               encoding="utf-8")
             good = subprocess.run(["cmake", "-P", str(driver)], capture_output=True, text=True, timeout=10)
             self.assertEqual(good.returncode, 0, good.stderr)
-            for missing in ("tests/test_vc5_synthetic_ledger.py", "tools/vc5_synthetic_packet.py"):
+            for missing in ("tests/test_vc5_synthetic_ledger.py", "tools/vc5_synthetic_packet.py",
+                            "tools/vc5_artifact_scan.py", "tests/test_vc5_artifact_scan.py",
+                            "tests/test_vc5_artifact_scan_mutations.py"):
                 target = source_root / missing
                 target.unlink()
                 with self.subTest(missing=missing):
                     refusal = subprocess.run(["cmake", "-P", str(driver)], capture_output=True, text=True, timeout=10)
                     self.assertNotEqual(refusal.returncode, 0)
-                    self.assertIn("Required VC-5 contract source missing: " + missing, refusal.stderr)
+                    self.assertIn("Required VC-5 contract source missing: " + missing,
+                                  " ".join(refusal.stderr.split()))
                 target.write_text("fixture\n", encoding="utf-8")
 
     def test_named_source_mutants_are_caught(self):

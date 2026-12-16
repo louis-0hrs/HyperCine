@@ -282,3 +282,92 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^test
 A local run establishes only the tested host and configuration. Qualified
 references, complete normative semantics/payloads and decoded-pixel equality
 remain separate open gates. No existing gate is replaced.
+
+## Artifact scan
+
+`tools/vc5_artifact_scan.py` performs a bounded deterministic directory walk
+over already-written artifacts and reuses the partial inspector evidence for
+each regular file. `scan_artifacts(root, context)` validates the caller's
+strict context, refuses a missing or non-directory root, sorts entry names by
+`os.fsencode` for a deterministic ordinal, and stops before reading when the
+entry count exceeds `MAX_ARTIFACTS` (256), a path exceeds `MAX_PATH_BYTES`
+(4096 bytes), an entry is not a regular file or is a symbolic link, or the
+tree is empty. It opens each entry read-only with the platform's available
+no-follow, nonblocking and binary flags, rechecks the descriptor with
+`fstat`, limits each file to `MAX_FILE_BYTES` (4 MiB) and the whole tree to
+`MAX_TOTAL_BYTES` (64 MiB), reads at most `size + 1` bytes and refuses a
+file whose bytes changed length (`INPUT_CHANGED`). The CLI context is bounded
+to `MAX_CONTEXT_BYTES` (16 KiB) and duplicate JSON keys are refused. Refusals
+never echo paths, content, decoder version text, argument text or context.
+
+The report schema is `hypercine.vc5-artifact-scan/1`. Each artifact row records
+only `ordinal`, `bytes`, `sha256`, the inspector-derived `dialect`, `claim`,
+`acceptance_claim`, `syntax` (`status` and `reason`), `verdict` and `reason`.
+The observed-only `counts` object tallies `artifacts` plus the observed
+`dialect`, `verdict` and `reason` values; it does not count unobserved rows.
+Top-level verdict precedence is `FAIL > BLOCKED > UNQUALIFIED > NOT_APPLICABLE`,
+and its `reason` comes from the first row in ordinal order carrying that
+verdict. `PASS` is never a top-level verdict: a scan whose only rows are
+`PASS` reports `BLOCKED`/`NO_QUALIFIED_EVIDENCE`, and zero rows report
+`BLOCKED`/`EMPTY_SCAN`. The report is bounded by `MAX_REPORT` (32 KiB) and
+emitted as compact sorted JSON. Exit codes are `1` for `FAIL`, `2` for
+`BLOCKED` and `3` for `UNQUALIFIED`/`NOT_APPLICABLE`; `0` is used only for
+`--help`. A CLI refusal prints the fixed JSON `{"error":"SCAN_REFUSED"}` and
+exits `2`.
+
+The scan is **partial and non-oracle**, never a conformance `PASS`: it does
+not decode, does not check legacy CFHD payload structure, does not compare
+pixels, and does not execute a decoder or qualified reference runner. The
+existing standalone S4 encoder binding is the only encoder integration: the
+`hypercine_encode_smoke flat` output (128x128, 3444 bytes, prefix
+`00 01 00 09`) is scanned as legacy framing (`claim: vc5` gives
+`FAIL`/`DIALECT_CLAIM_MISMATCH`; `claim: legacy-cfhd` gives
+`NOT_APPLICABLE`), never as VC-5 `PASS`. `tests/test_vc5_artifact_scan_encoder.py`
+is not in the strict contract inventory; its two CTests remain governed by the
+standalone encoder-target guard.
+
+The SDK-free contract function registers four scanner CTests
+(`test_vc5_artifact_scan`, `..._optimized`, `..._mutations`,
+`..._mutations_optimized`) with the `validation;vc5-structure` label and a
+30 s timeout (45 s for the mutation pair). The strict contract inventory now
+requires eight files: the five inspector/ledger files plus
+`tools/vc5_artifact_scan.py`, `tests/test_vc5_artifact_scan.py` and
+`tests/test_vc5_artifact_scan_mutations.py`. The strict standalone mandatory
+list includes those four names plus the two S4 encoder names; removing a
+required source file fails a fresh configure, and removing a mandatory name
+fails the standalone gate mirror. The synthetic-ledger fixture that exercises
+`hypercine_require_vc5_contract_files` now seeds all eight required files and
+normalizes CMake line wrapping in its refusal message; the ledger generator and
+inspector behavior are unchanged.
+
+The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
+`require(...)` removals (every literal refusal site once, checked by AST span)
+and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
+precedence, exit mapping and duplicate-key parsing. Each mutant is compiled in
+memory only and must fail exactly its mapped contract test at a control
+assertion; crashes, empty runs, skips and assertions raised inside mutant code
+are rejected as invalid evidence. The harness also rejects duplicate names,
+duplicate or missing refusal sites, a new unregistered `require` site,
+ambiguous targets and duplicate semantic targets. The existing inline scanner
+tests remain unchanged except for a host portability guard: the newline-root
+privacy subcase runs only where the host filesystem permits newline path
+components (POSIX), and the symbolic-link controls run only where symlinks can
+be created. On Windows the newline subcase is not executed rather than
+failing the whole suite, and symlink controls run when the host allows them.
+
+Run the scanner contract, its mutation suite and the focused CTest selection:
+
+```sh
+python3 -B tests/test_vc5_artifact_scan.py -v
+python3 -B tests/test_vc5_artifact_scan_mutations.py -v
+python3 -B -O tests/test_vc5_artifact_scan.py -v
+python3 -B -O tests/test_vc5_artifact_scan_mutations.py -v
+ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^test_vc5_artifact_scan'
+ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^test_vc5_(inspect|synthetic_ledger)'
+```
+
+The scanner contract and mutation suite each run in normal and optimized
+Python, and the focused scanner CTest selection covers both new scanner pairs
+plus the two S4 encoder CTests. A local run establishes only the tested host,
+filesystem and configuration; complete normative semantics, decoded pixels and
+qualified reference evidence remain separate open gates.

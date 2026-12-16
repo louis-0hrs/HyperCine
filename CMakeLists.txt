@@ -124,6 +124,19 @@ function(hypercine_register_sdk_free_contracts)
         PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
     set_tests_properties(test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
         PROPERTIES TIMEOUT 120)
+    add_test(NAME test_vc5_artifact_scan COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan.py")
+    add_test(NAME test_vc5_artifact_scan_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan.py")
+    add_test(NAME test_vc5_artifact_scan_mutations COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan_mutations.py")
+    add_test(NAME test_vc5_artifact_scan_mutations_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan_mutations.py")
+    set_tests_properties(test_vc5_artifact_scan test_vc5_artifact_scan_optimized
+        test_vc5_artifact_scan_mutations test_vc5_artifact_scan_mutations_optimized
+        PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
+    set_tests_properties(test_vc5_artifact_scan_mutations
+        test_vc5_artifact_scan_mutations_optimized PROPERTIES TIMEOUT 45)
     # #381: the oracle subprocess and privacy controls are mandatory in both
     # Python modes; actual Debian identity remains host-dependent, never fake PASS.
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/tests/test_ffmpeg_oracle_qualification.py" OR
