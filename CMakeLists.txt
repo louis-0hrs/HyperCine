@@ -544,6 +544,30 @@ if(HYPERCINE_BUILD_STANDALONE)
         # This branch returns before add_subdirectory(tests), so the SDK-free
         # contracts must be registered here as well.
         hypercine_register_sdk_free_contracts()
+        # Issue #303 S4: bind the real standalone encoder artifact to the
+        # real scanner. These two CTests live only in the standalone test
+        # block; the regular build returns before add_subdirectory(tests).
+        # No SKIP_RETURN_CODE and no skip-as-pass: a missing target or a
+        # missing encoder argument fails instead of hiding the tests.
+        # The guard is fail-closed so renaming/removing the target cannot
+        # silently drop the encoder scan. Measured on this lane: encoder
+        # writes 3444 bytes with prefix 00 01 00 09 (flat, 128x128).
+        if(TARGET hypercine_encode_smoke)
+            add_test(NAME test_vc5_artifact_scan_encoder
+                COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan_encoder.py"
+                $<TARGET_FILE:hypercine_encode_smoke>)
+            add_test(NAME test_vc5_artifact_scan_encoder_optimized
+                COMMAND "${Python3_EXECUTABLE}" -B -O
+                "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan_encoder.py"
+                $<TARGET_FILE:hypercine_encode_smoke>)
+            set_tests_properties(test_vc5_artifact_scan_encoder
+                test_vc5_artifact_scan_encoder_optimized
+                PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
+        else()
+            message(FATAL_ERROR
+                "Required VC-5 artifact-scan encoder target hypercine_encode_smoke is missing")
+        endif()
         # Issue #70: NEON proof. Registered from the SDK-free block so it runs in
         # the configuration CI actually uses.
         #
