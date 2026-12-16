@@ -6,7 +6,9 @@ import contextlib
 import hashlib
 import io
 import json
+import math
 import os
+import random
 import runpy
 from pathlib import Path
 import stat
@@ -32,6 +34,10 @@ COUNTS = (4, 2, 2)
 
 def pack(values):
     return struct.pack("<8H", *values)
+
+
+def u16(values):
+    return struct.pack("<" + "H" * len(values), *values)
 
 
 def mapped(fn):
@@ -790,11 +796,11 @@ class ScratchAdmissionMutations(unittest.TestCase):
     """Disposable copies of the control module; production is untouched."""
 
     SETTLE = ("        self.scratch.settle()\n"
-              "        raw = self._read_child_output(output.name, FRAME_BYTES + 1)\n")
-    NO_SETTLE = "        raw = self._read_child_output(output.name, FRAME_BYTES + 1)\n"
+              "        raw = self._read_child_output(output.name, self.frame_bytes + 1)\n")
+    NO_SETTLE = "        raw = self._read_child_output(output.name, self.frame_bytes + 1)\n"
     PAIR_SETTLE = ("        self.scratch.settle()\n"
-                   "        frames = (self._read_child_output(first.name, FRAME_BYTES + 1),\n")
-    PAIR_NO_SETTLE = "        frames = (self._read_child_output(first.name, FRAME_BYTES + 1),\n"
+                   "        frames = (self._read_child_output(first.name, self.frame_bytes + 1),\n")
+    PAIR_NO_SETTLE = "        frames = (self._read_child_output(first.name, self.frame_bytes + 1),\n"
     REFUSE = ("            if not stat.S_ISREG(info.st_mode):\n"
               "                raise RuntimeError(\"unexpected scratch entry; control refused\")\n")
 
@@ -1019,9 +1025,9 @@ class ExpectedOutputOrdering(unittest.TestCase):
         # and reads the link target, which production refuses by type first.
         replacements = [
             ("        self.scratch.settle()\n"
-             "        raw = self._read_child_output(output.name, FRAME_BYTES + 1)\n",
+             "        raw = self._read_child_output(output.name, self.frame_bytes + 1)\n",
              "        with output.open(\"rb\") as handle:\n"
-             "            raw = handle.read(FRAME_BYTES + 1)\n"
+             "            raw = handle.read(self.frame_bytes + 1)\n"
              "        self.scratch.settle()\n"),
             ("        self.scratch.settle()\n"
              "        data = self._read_child_output(encoded.name, _MAX_AVI_BYTES + 1)\n",
@@ -1451,7 +1457,772 @@ class PublicationControls(unittest.TestCase):
                              [m.sha256(frame)] * 2)
             self.assertEqual(len(case["fresh_process_decoder_repeat_sha256"]), 5)
             self.assertEqual(report["cases"]["flat"]["generations"], 50)
+            # Default YUV report fields and TV-range counters stay unchanged.
+            self.assertEqual(report["pixel_format"], "yuv422p10le")
+            self.assertEqual(report["range"], "tv")
+            self.assertEqual(report["matrix"], "bt709")
+            self.assertEqual(report["chroma_location"], "left")
+            self.assertIn("no RGB conversion requested", " ".join(report["limits"]))
+            self.assertEqual(case["scratch_budget_bytes"], m.scratch_budget_bytes(50))
+            self.assertEqual(case["scratch_peak_bytes"],
+                             106 * len(frame) + 50 * len(b"synthetic AVI"))
+            for generation, row in enumerate(case["rows"], 1):
+                self.assertEqual(tuple(row["versus_original"]), ("Y", "U", "V"))
+                self.assertEqual(tuple(row["component_extrema"]), ("Y", "U", "V"))
+                for component in ("Y", "U", "V"):
+                    self.assertEqual(
+                        set(row["component_extrema"][component]),
+                        {"min", "max", "at_zero", "at_1023",
+                         "below_tv_min", "above_tv_max"})
+                    self.assertNotIn("at_4095",
+                                     row["component_extrema"][component])
 
+
+class RGBFormatControls(unittest.TestCase):
+    """Native 12-bit RGB(A) paths beside the unchanged YUV422p10le default."""
+
+    def fixture(self, root):
+        executable = root / "synthetic-ffmpeg.bin"
+        executable.write_bytes(b"non-executable identity fixture")
+        return executable, m.sha256(executable.read_bytes())
+
+    def test_admitted_formats_components_and_default_are_exact(self):
+        self.assertEqual(m.DEFAULT_PIXEL_FORMAT, "yuv422p10le")
+        self.assertEqual(tuple(m.PIXEL_FORMATS),
+                         ("yuv422p10le", "gbrp12le", "gbrap12le"))
+        expected = {
+            "yuv422p10le": (("Y", "U", "V"), (8192, 4096, 4096), 10, 1023),
+            "gbrp12le": (("G", "B", "R"), (8192, 8192, 8192), 12, 4095),
+            "gbrap12le": (("G", "B", "R", "A"), (8192, 8192, 8192, 8192), 12, 4095),
+        }
+        for name, (components, counts, bits, peak) in expected.items():
+            with self.subTest(pixel_format=name):
+                fmt = m.PIXEL_FORMATS[name]
+                self.assertEqual(fmt["components"], components)
+                self.assertEqual(fmt["counts"], counts)
+                self.assertEqual(fmt["bits"], bits)
+                self.assertEqual(fmt["peak"], peak)
+        self.assertEqual(m.FRAME_BYTES, 32768)
+        self.assertEqual(2 * sum(m.PIXEL_FORMATS["gbrp12le"]["counts"]), 49152)
+        self.assertEqual(2 * sum(m.PIXEL_FORMATS["gbrap12le"]["counts"]), 65536)
+
+    def test_rgb_ramp_and_alpha_ramp_match_documented_vectors(self):
+        gbr = m.pattern("ramp", "gbrp12le")
+        self.assertEqual(len(gbr), 3 * 8192 * 2)
+        planes = m.unpack_frame(gbr, pixel_format="gbrp12le")
+        self.assertEqual(len(planes), 3)
+        for channel, plane in enumerate(planes):
+            with self.subTest(component=("G", "B", "R")[channel]):
+                expected = tuple((13 * (i % m.WIDTH) + 7 * (i // m.WIDTH)
+                                  + 29 * channel) % 4096 for i in range(8192))
+                self.assertEqual(plane, expected)
+        gbra = m.pattern("ramp", "gbrap12le")
+        self.assertEqual(len(gbra), 4 * 8192 * 2)
+        planes = m.unpack_frame(gbra, pixel_format="gbrap12le")
+        self.assertEqual(len(planes), 4)
+        for channel in range(3):
+            self.assertEqual(set(planes[channel]), {2048})
+        self.assertEqual(planes[3],
+                         tuple((17 * (i % m.WIDTH) + 31 * (i // m.WIDTH)) % 4096
+                               for i in range(8192)))
+
+    def test_rgb_noise_flat_edges_and_checker_are_deterministic(self):
+        rng = random.Random(0x1337BEEF)
+        expected = [rng.randrange(0, 4096) for _ in range(8192 * 3)]
+        planes = m.unpack_frame(m.pattern("noise", "gbrp12le"),
+                                pixel_format="gbrp12le")
+        self.assertEqual([v for plane in planes for v in plane], expected)
+        self.assertEqual(m.pattern("noise", "gbrp12le"),
+                         m.pattern("noise", "gbrp12le"))
+        self.assertNotEqual(len(set(expected)), 1)
+        flat = m.unpack_frame(m.pattern("flat", "gbrp12le"),
+                              pixel_format="gbrp12le")
+        self.assertTrue(all(v == 2048 for plane in flat for v in plane))
+        flat = m.unpack_frame(m.pattern("flat", "gbrap12le"),
+                              pixel_format="gbrap12le")
+        self.assertTrue(all(v == 2048 for plane in flat for v in plane))
+        edges = m.unpack_frame(m.pattern("edges", "gbrp12le"),
+                               pixel_format="gbrp12le")
+        checker = m.unpack_frame(m.pattern("checker", "gbrp12le"),
+                                 pixel_format="gbrp12le")
+        for plane in edges + checker:
+            self.assertEqual(set(plane), {0, 4095})
+        for name in ("flat", "ramp", "edges", "checker", "noise"):
+            with self.subTest(pattern=name):
+                self.assertEqual(m.pattern(name, "gbrp12le"),
+                                 m.pattern(name, "gbrp12le"))
+                self.assertEqual(m.pattern(name, "gbrap12le"),
+                                 m.pattern(name, "gbrap12le"))
+
+    def test_compare_frames_uses_rgb_names_peak_4095_and_separate_alpha(self):
+        source = u16([0, 100, 300])
+        observed = u16([1, 100, 300])
+        report = m.compare_frames(source, observed, (1, 1, 1), "gbrp12le")
+        self.assertEqual(tuple(report), ("G", "B", "R"))
+        self.assertEqual(report["G"]["changed_samples"], 1)
+        self.assertEqual(report["G"]["max_abs_error"], 1)
+        self.assertAlmostEqual(report["G"]["psnr_db"], 10 * math.log10(4095 ** 2))
+        self.assertEqual(report["B"]["psnr_db"], "Infinity")
+        self.assertEqual(report["B"]["mse"], 0)
+        source = u16([10, 20, 30, 40])
+        observed = u16([10, 20, 30, 50])
+        report = m.compare_frames(source, observed, (1, 1, 1, 1), "gbrap12le")
+        self.assertEqual(tuple(report), ("G", "B", "R", "A"))
+        self.assertEqual(report["A"]["changed_samples"], 1)
+        self.assertEqual(report["A"]["max_abs_error"], 10)
+        self.assertAlmostEqual(report["A"]["psnr_db"], 10 * math.log10(4095 ** 2 / 100))
+        for component in ("G", "B", "R"):
+            self.assertEqual(report[component]["psnr_db"], "Infinity")
+        # The same RGB bytes compared with the old peak or names would differ.
+        self.assertNotAlmostEqual(report["A"]["psnr_db"],
+                                  10 * math.log10(1023 ** 2 / 100))
+
+    def test_rgb_extrema_omit_tv_counters_while_yuv_keeps_them(self):
+        source = u16([0, 4095, 100, 100, 200, 200])
+        report = m.run_chain(source, lambda raw, n: (raw, {}), 2, (2, 2, 2), "gbrp12le")
+        row = report["rows"][0]
+        self.assertEqual(tuple(row["versus_original"]), ("G", "B", "R"))
+        self.assertEqual(tuple(row["component_extrema"]), ("G", "B", "R"))
+        for component in ("G", "B", "R"):
+            self.assertEqual(set(row["component_extrema"][component]),
+                             {"min", "max", "at_zero", "at_4095"})
+        self.assertEqual(row["component_extrema"]["G"],
+                         {"min": 0, "max": 4095, "at_zero": 1, "at_4095": 1})
+        yuv = m.run_chain(pack(range(8)), mapped(lambda v: v), 1, COUNTS)
+        extrema = yuv["rows"][0]["component_extrema"]
+        self.assertEqual(tuple(extrema), ("Y", "U", "V"))
+        for component in ("Y", "U", "V"):
+            self.assertEqual(set(extrema[component]),
+                             {"min", "max", "at_zero", "at_1023",
+                              "below_tv_min", "above_tv_max"})
+        self.assertNotIn("at_4095", extrema["Y"])
+
+    def test_alpha_drift_is_measured_separately_from_rgb(self):
+        source = u16([2048, 2048, 2048, 2048, 2048, 2048, 100, 200])
+
+        def step(raw, generation):
+            values = list(struct.unpack("<8H", raw))
+            if generation == 2:
+                values[6] += 5
+                values[7] += 5
+            return u16(values), {}
+
+        report = m.run_chain(source, step, 2, (2, 2, 2, 2), "gbrap12le")
+        first, second = report["rows"]
+        for component in ("G", "B", "R"):
+            with self.subTest(component=component):
+                self.assertEqual(first["versus_original"][component]["changed_samples"], 0)
+                self.assertEqual(first["versus_original"][component]["psnr_db"], "Infinity")
+                self.assertEqual(second["versus_previous"][component]["changed_samples"], 0)
+                self.assertEqual(second["versus_previous"][component]["psnr_db"], "Infinity")
+        self.assertEqual(first["versus_original"]["A"]["changed_samples"], 0)
+        self.assertEqual(second["versus_previous"]["A"]["changed_samples"], 2)
+        self.assertEqual(second["versus_previous"]["A"]["max_abs_error"], 5)
+        self.assertEqual(second["versus_original"]["A"]["changed_samples"], 2)
+        self.assertEqual(second["component_extrema"]["A"]["min"], 105)
+        self.assertEqual(second["component_extrema"]["A"]["max"], 205)
+        self.assertFalse(report["no_extra_loss_in_measured_generations"])
+
+    def test_rgb_quantization_and_rounding_separate_later_loss(self):
+        source = u16([65, 66, 69, 70] + [2048] * 8)
+
+        def step(raw, generation):
+            values = list(struct.unpack("<12H", raw))
+            if generation == 1:
+                values = [v // 2 * 2 for v in values]
+            else:
+                values = [(v + 2) // 4 * 4 for v in values]
+            return u16(values), {}
+
+        report = m.run_chain(source, step, 3, (4, 4, 4), "gbrp12le")
+        first, second, third = report["rows"]
+        self.assertFalse(report["initial_lossless"])
+        self.assertFalse(report["no_extra_loss_in_measured_generations"])
+        self.assertEqual(report["observed_final_stable_since_generation"], 2)
+        self.assertEqual(first["versus_original"]["G"]["signed_bias"], -0.5)
+        self.assertEqual(second["versus_first"]["G"]["signed_bias"], 1)
+        self.assertEqual(second["versus_previous"]["G"]["changed_samples"], 2)
+        self.assertEqual(third["versus_previous"]["G"]["mse"], 0)
+        self.assertEqual(third["versus_first"]["G"]["mse"], 2)
+        self.assertAlmostEqual(first["versus_original"]["G"]["psnr_db"],
+                               10 * math.log10(4095 ** 2 / 0.5))
+        for component in ("B", "R"):
+            self.assertEqual(first["versus_original"][component]["psnr_db"], "Infinity")
+
+    def test_rgb_drift_chains_the_previous_decoded_frame(self):
+        source = u16([10, 20, 30])
+        received = []
+
+        def step(raw, generation):
+            values = list(struct.unpack("<3H", raw))
+            received.append(values[0])
+            return u16([v + 1 for v in values]), {}
+
+        report = m.run_chain(source, step, 5, (1, 1, 1), "gbrp12le")
+        self.assertEqual(received, [10, 11, 12, 13, 14])
+        self.assertFalse(report["no_extra_loss_in_measured_generations"])
+        self.assertEqual(report["rows"][-1]["versus_first"]["G"]["max_abs_error"], 4)
+        self.assertIsNone(report["observed_final_stable_since_generation"])
+
+    def test_rgb_history_budget_uses_format_frame_bytes(self):
+        source = u16([10] * 6)
+        step = mock.Mock(side_effect=lambda raw, _: (raw, {}))
+        with mock.patch.object(m, "_MAX_RETAINED_HISTORY_BYTES", 2 * len(source), create=True):
+            m.run_chain(source, step, 1, (2, 2, 2), "gbrp12le")
+            self.assertEqual(step.call_count, 1)
+            with self.assertRaisesRegex(ValueError, "retained frame history exceeds byte budget"):
+                m.run_chain(source, step, 2, (2, 2, 2), "gbrp12le")
+            self.assertEqual(step.call_count, 1)
+            with self.assertRaisesRegex(ValueError, "retained frame history exceeds byte budget"):
+                m.run_chain(source, step, 1, (4, 4, 4, 4), "gbrap12le")
+
+    def test_unadmitted_pixel_formats_are_refused_before_process(self):
+        bad_formats = ("gbrp", "gbrap", "GBRP12LE", "GBRAP12LE", "gbrp12",
+                       "gbrp10le", "gbrap10le", "yuv422p10le+", "yuv422p10le ",
+                       "yuv420p", "rgb48le", "", None, 3, True)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable, digest = self.fixture(root)
+            for pixel_format in bad_formats:
+                with self.subTest(pixel_format=pixel_format):
+                    with mock.patch.object(compat_process, "run_bounded") as process:
+                        with self.assertRaisesRegex(ValueError, "unadmitted pixel format"):
+                            m.FFmpegControl(executable, digest, root,
+                                            pixel_format=pixel_format)
+                        process.assert_not_called()
+                    with self.assertRaisesRegex(ValueError, "unadmitted pixel format"):
+                        m.pattern("flat", pixel_format=pixel_format)
+                    with self.assertRaisesRegex(ValueError, "unadmitted pixel format"):
+                        m.unpack_frame(pack(range(8)), pixel_format=pixel_format)
+                    with self.assertRaisesRegex(ValueError, "unadmitted pixel format"):
+                        m.compare_frames(pack(range(8)), pack(range(8)),
+                                         pixel_format=pixel_format)
+                    with self.assertRaisesRegex(ValueError, "unadmitted pixel format"):
+                        m.run_chain(pack(range(8)), mock.Mock(), 1,
+                                    pixel_format=pixel_format)
+                    with self.assertRaisesRegex(ValueError, "unadmitted pixel format"):
+                        m.scratch_generation_bytes(1, pixel_format=pixel_format)
+                    with self.assertRaisesRegex(ValueError, "unadmitted pixel format"):
+                        m.scratch_budget_bytes(50, pixel_format=pixel_format)
+
+    def test_wrong_rgb_plane_counts_are_refused_before_unpack(self):
+        gbr = u16(range(12))
+        gbra = u16(range(16))
+        bad_gbr = (None, True, 3, "RGB", {0: 4, 1: 4, 2: 4}, (4, 4),
+                   (4, 4, 4, 4), (4, 4, 5), (4, 0, 4), (4, -1, 4),
+                   (4, True, 4), (4, 4.0, 4), [4, 4, 5])
+        for counts in bad_gbr:
+            with self.subTest(pixel_format="gbrp12le", counts=counts):
+                with self.assertRaisesRegex(ValueError, "invalid RGB plane counts"):
+                    m.unpack_frame(gbr, counts, "gbrp12le")
+        bad_gbra = (None, (4, 4, 4), (4, 4, 4, 5), (4, 0, 4, 4),
+                    (4, 4, 4, -1), (4, 4, 4, True), (4, 4, 4, 4.0))
+        for counts in bad_gbra:
+            with self.subTest(pixel_format="gbrap12le", counts=counts):
+                with self.assertRaisesRegex(ValueError, "invalid RGB plane counts"):
+                    m.unpack_frame(gbra, counts, "gbrap12le")
+        with self.assertRaisesRegex(ValueError, "invalid 4:2:2 plane counts"):
+            m.unpack_frame(pack(range(8)), (4, 4, 4), "yuv422p10le")
+        self.assertEqual(m._validated_plane_counts([4, 4, 4], "gbrp12le"), (4, 4, 4))
+        self.assertEqual(m._validated_plane_counts([4, 4, 4, 4], "gbrap12le"),
+                         (4, 4, 4, 4))
+
+    def test_rgb_sample_domain_and_frame_length_are_enforced(self):
+        valid = u16([0, 4095, 2048, 2048, 2048, 2048])
+        self.assertEqual(len(m.unpack_frame(valid, (2, 2, 2), "gbrp12le")), 3)
+        for raw in (u16([0, 4096, 0, 0, 0, 0]),
+                    u16([0, 65535, 0, 0, 0, 0]),
+                    struct.pack("<6h", -1, 0, 0, 0, 0, 0)):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(ValueError, "sample outside 12-bit domain"):
+                    m.unpack_frame(raw, (2, 2, 2), "gbrp12le")
+        with self.assertRaisesRegex(ValueError, "sample outside 12-bit domain"):
+            m.unpack_frame(u16([0, 0, 0, 4096]), (1, 1, 1, 1), "gbrap12le")
+        self.assertEqual(len(m.unpack_frame(u16([0, 4095, 2048, 100]),
+                                           (1, 1, 1, 1), "gbrap12le")), 4)
+        with self.assertRaisesRegex(ValueError, "sample outside 10-bit domain"):
+            m.unpack_frame(pack([1024] * 8), COUNTS)
+        m.unpack_frame(pack([1023] * 8), COUNTS)
+        with self.assertRaisesRegex(ValueError, "invalid frame length"):
+            m.unpack_frame(u16(range(5)), (2, 2, 2), "gbrp12le")
+        with self.assertRaisesRegex(ValueError, "invalid frame length"):
+            m.unpack_frame(m.pattern("flat", "gbrp12le"),
+                           (8192, 8192, 8192, 8192), "gbrap12le")
+
+    def test_scratch_and_byte_sizes_are_format_specific(self):
+        yuv, gbr, gbrap = 32768, 49152, 65536
+        self.assertEqual(m.scratch_generation_bytes(1), 8 * yuv + 1048576 + 8)
+        self.assertEqual(m.scratch_generation_bytes(1, pixel_format="gbrp12le"),
+                         8 * gbr + 1048576 + 8)
+        self.assertEqual(m.scratch_generation_bytes(1, pixel_format="gbrap12le"),
+                         8 * gbrap + 1048576 + 8)
+        self.assertEqual(m.scratch_budget_bytes(50), 55_902_314)
+        self.assertEqual(m.scratch_budget_bytes(50, pixel_format="gbrp12le"),
+                         57_639_018)
+        self.assertEqual(m.scratch_budget_bytes(50, pixel_format="gbrap12le"),
+                         59_375_722)
+        self.assertEqual(m.scratch_budget_bytes(50) - 106,
+                         106 * yuv + 50 * 1048576)
+        self.assertEqual(m.scratch_budget_bytes(50, pixel_format="gbrp12le") - 106,
+                         106 * gbr + 50 * 1048576)
+        self.assertEqual(m.scratch_budget_bytes(50, pixel_format="gbrap12le") - 106,
+                         106 * gbrap + 50 * 1048576)
+        for name in ("yuv422p10le", "gbrp12le", "gbrap12le"):
+            with self.assertRaisesRegex(ValueError, "invalid .* plane counts"):
+                m.scratch_generation_bytes(1, None, name)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scratch = root / "scratch"
+            scratch.mkdir()
+            executable, digest = self.fixture(root)
+            for name in ("yuv422p10le", "gbrp12le", "gbrap12le"):
+                with self.subTest(pixel_format=name):
+                    control = m.FFmpegControl(executable, digest, scratch,
+                                              pixel_format=name)
+                    self.assertEqual(control.scratch.limit,
+                                     m.scratch_budget_bytes(50, pixel_format=name))
+
+    def test_four_plane_frame_needs_its_own_scratch_generation_budget(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scratch = root / "scratch"
+            scratch.mkdir()
+            executable, digest = self.fixture(root)
+            frame = m.pattern("flat", "gbrap12le")
+            control = m.FFmpegControl(
+                executable, digest, scratch, pixel_format="gbrap12le",
+                scratch_limit=m.scratch_generation_bytes(1, pixel_format="gbrp12le"))
+            with mock.patch.object(compat_process, "run_bounded") as process:
+                with self.assertRaisesRegex(RuntimeError,
+                                            "scratch budget would be exceeded; control refused"):
+                    control(frame, 1)
+            process.assert_not_called()
+
+    def test_real_cli_refuses_unadmitted_pixel_format_before_process(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            executable, digest = self.fixture(root)
+            for pixel_format in ("gbrp", "gbrap", "GBRP12LE", "yuv422p10le+"):
+                with self.subTest(pixel_format=pixel_format):
+                    receipt = root / ("receipt-%s.json" % abs(hash(pixel_format)))
+                    args = [sys.executable, "-B"]
+                    if sys.flags.optimize:
+                        args.append("-O")
+                    args += [m.__file__, "--ffmpeg", str(executable),
+                             "--ffmpeg-sha256", digest, "--output", str(receipt),
+                             "--pixel-format", pixel_format]
+                    result = subprocess.run(args, stdout=subprocess.PIPE,
+                                            stderr=subprocess.PIPE, timeout=10)
+                    self.assertNotEqual(result.returncode, 0)
+                    self.assertEqual(result.stdout, b"")
+                    self.assertFalse(receipt.exists())
+                    self.assertNotIn(str(root).encode("utf-8"), result.stderr)
+
+    def run_control(self, pixel_format, quality="film3"):
+        frame = m.pattern("flat", pixel_format)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scratch = root / "scratch"
+            scratch.mkdir()
+            executable, digest = self.fixture(root)
+            control = m.FFmpegControl(executable, digest, scratch,
+                                      quality=quality, pixel_format=pixel_format)
+            calls = []
+
+            def process(argv, *, timeout, stdout_limit, discard_stdout, reject_any_stderr):
+                calls.append(argv)
+                targets = [Path(arg) for arg in argv
+                           if arg.endswith(".avi") and "-quality" in argv]
+                if targets:
+                    self.assertEqual(len(targets), 1)
+                    targets[0].write_bytes(b"synthetic AVI")
+                else:
+                    for arg in argv:
+                        if arg.endswith(".raw") and not arg.endswith("-input.raw"):
+                            Path(arg).write_bytes(frame)
+                return None
+
+            with mock.patch.object(compat_process, "run_bounded",
+                                   side_effect=process) as invoked:
+                output, evidence = control(frame, 1)
+            return (control, output, evidence, calls, frame, invoked.call_count)
+
+    def test_rgb_control_commands_and_repeats_are_format_specific(self):
+        for pixel_format, frame_bytes, codec_fmt in (
+                ("gbrp12le", 49152, "+gbrp12le"),
+                ("gbrap12le", 65536, "+gbrap12le")):
+            with self.subTest(pixel_format=pixel_format):
+                (control, output, evidence, calls, frame,
+                 invocations) = self.run_control(pixel_format, quality="medium")
+                self.assertEqual(output, frame)
+                self.assertEqual(len(frame), frame_bytes)
+                self.assertEqual(control.frame_bytes, frame_bytes)
+                self.assertEqual(control.counts,
+                                 m.PIXEL_FORMATS[pixel_format]["counts"])
+                self.assertEqual(len(calls), 7)
+                self.assertEqual(invocations, 7)
+                encoder, decoder = calls[0], calls[1]
+                self.assertEqual(encoder[encoder.index("-pixel_format") + 1],
+                                 pixel_format)
+                self.assertEqual(encoder[encoder.index("-pix_fmt") + 1],
+                                 codec_fmt)
+                self.assertEqual(encoder[encoder.index("-quality") + 1], "medium")
+                self.assertEqual(encoder[encoder.index("-fs") + 1],
+                                 str(1024 * 1024))
+                for forbidden in ("-color_range", "-colorspace", "-color_primaries",
+                                  "-color_trc", "-chroma_sample_location"):
+                    self.assertNotIn(forbidden, encoder)
+                    self.assertNotIn(forbidden, decoder)
+                self.assertEqual(decoder[decoder.index("-pix_fmt") + 1], codec_fmt)
+                self.assertEqual(decoder[decoder.index("-fs") + 1],
+                                 str(frame_bytes + 1))
+                for repeat in calls[2:6]:
+                    self.assertEqual(repeat[repeat.index("-pix_fmt") + 1], codec_fmt)
+                    self.assertEqual(repeat[repeat.index("-fs") + 1],
+                                     str(frame_bytes + 1))
+                pair = calls[6]
+                self.assertEqual([pair[i + 1] for i, arg in enumerate(pair)
+                                  if arg == "-pix_fmt"], [codec_fmt, codec_fmt])
+                self.assertEqual([pair[i + 1] for i, arg in enumerate(pair)
+                                  if arg == "-fs"],
+                                 [str(frame_bytes + 1), str(frame_bytes + 1)])
+                self.assertEqual(evidence["encoder_quality_option"], "medium")
+                self.assertEqual(evidence["sdk_quality_level"], "MEDIUM")
+                self.assertEqual(
+                    evidence["worker_configuration"]["fresh_process_decoder_repeats"], 4)
+                self.assertEqual(
+                    evidence["worker_configuration"]["same_process_decoder_instances"], 2)
+                self.assertEqual(control.decoder_repeat_checks,
+                                 [m.sha256(frame)] * 5)
+                self.assertEqual(control.same_process_repeat_checks,
+                                 [m.sha256(frame)] * 2)
+                self.assertEqual(control.scratch.peak,
+                                 8 * frame_bytes + len(b"synthetic AVI"))
+
+    def run_cli(self, root, pixel_format, case="ramp"):
+        executable, digest = self.fixture(root)
+        receipt = root / "receipt.json"
+        argv = [m.__file__, "--ffmpeg", str(executable),
+                "--ffmpeg-sha256", digest, "--output", str(receipt),
+                "--case", case]
+        if pixel_format is not None:
+            argv += ["--pixel-format", pixel_format]
+        actual_format = pixel_format or m.DEFAULT_PIXEL_FORMAT
+        frame = m.pattern(case, actual_format)
+        children = []
+
+        def run_chain(argv, **kwargs):
+            targets = [Path(arg) for arg in argv
+                       if (arg.endswith(".avi") and "-quality" in argv)
+                       or (arg.endswith(".raw") and not arg.endswith("-input.raw"))]
+            children.append(targets[0].name)
+            for target in targets:
+                target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else frame)
+            return None
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(compat_process, "run_bounded", side_effect=run_chain), \
+                mock.patch.object(sys, "argv", argv):
+            with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                runpy.run_path(m.__file__, run_name="__main__")
+        return receipt, children, stdout, stderr, frame
+
+    def test_rgb_cli_report_fields_and_alpha_components(self):
+        for pixel_format, components in (
+                ("gbrp12le", ("G", "B", "R")),
+                ("gbrap12le", ("G", "B", "R", "A"))):
+            with self.subTest(pixel_format=pixel_format), \
+                    tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                receipt, children, stdout, stderr, frame = self.run_cli(
+                    root, pixel_format)
+                self.assertTrue(receipt.exists())
+                self.assertEqual(stderr.getvalue(), "")
+                self.assertEqual(stdout.getvalue(),
+                                 "FFmpeg CFHD control completed; not a codec conformance verdict.\n")
+                self.assertEqual(len(children), 105)
+                report = json.loads(receipt.read_text(encoding="utf-8"))
+                self.assertEqual(report["pixel_format"], pixel_format)
+                self.assertEqual(report["range"], "unknown")
+                self.assertEqual(report["matrix"], "unknown")
+                self.assertEqual(report["chroma_location"], "unspecified")
+                self.assertEqual(report["status"], "CONTROL_ONLY")
+                limits = " ".join(report["limits"])
+                self.assertIn("Bayer", limits)
+                self.assertNotIn("no RGB conversion requested", limits)
+                if pixel_format == "gbrap12le":
+                    self.assertIn("alpha", limits.lower())
+                case = report["cases"]["ramp"]
+                self.assertEqual(case["generations"], 50)
+                self.assertEqual(case["scratch_budget_bytes"],
+                                 m.scratch_budget_bytes(50, pixel_format=pixel_format))
+                self.assertEqual(case["scratch_peak_bytes"],
+                                 106 * len(frame) + 50 * len(b"synthetic AVI"))
+                self.assertEqual(case["fresh_process_decoder_repeat_sha256"],
+                                 [m.sha256(frame)] * 5)
+                self.assertEqual(case["same_process_decoder_repeat_sha256"],
+                                 [m.sha256(frame)] * 2)
+                root_workers = report["worker_configuration"]
+                self.assertEqual(root_workers["fresh_process_decoder_repeats"], 4)
+                self.assertEqual(root_workers["same_process_decoder_instances"], 2)
+                for generation, row in enumerate(case["rows"], 1):
+                    with self.subTest(pixel_format=pixel_format,
+                                      generation=generation):
+                        self.assertEqual(tuple(row["versus_original"]), components)
+                        self.assertEqual(tuple(row["component_extrema"]), components)
+                        for component in components:
+                            self.assertEqual(
+                                set(row["component_extrema"][component]),
+                                {"min", "max", "at_zero", "at_4095"})
+                            self.assertNotIn("below_tv_min",
+                                             row["component_extrema"][component])
+                            self.assertNotIn("above_tv_max",
+                                             row["component_extrema"][component])
+                            self.assertNotIn("at_1023",
+                                             row["component_extrema"][component])
+                        workers = row["step_evidence"]["worker_configuration"]
+                        self.assertEqual(
+                            workers["fresh_process_decoder_repeats"],
+                            4 if generation == 1 else 0)
+                        self.assertEqual(
+                            workers["same_process_decoder_instances"],
+                            2 if generation == 1 else 0)
+                        self.assertTrue(row["equals_previous"])
+                        self.assertEqual(row["earlier_equal_generation"], 0)
+
+class RGBFormatMutations(unittest.TestCase):
+    """Disposable copies of the control module; production is untouched."""
+
+    def mutant(self, replacements):
+        source = Path(m.__file__).read_text(encoding="utf-8")
+        for old, new in replacements:
+            self.assertIn(old, source)
+            source = source.replace(old, new)
+        home = Path(tempfile.mkdtemp(prefix="rgb-mutant-module-"))
+        self.addCleanup(lambda: __import__("shutil").rmtree(home))
+        path = home / "mutant_rgb_control.py"
+        path.write_text(source, encoding="utf-8")
+        tools = str(Path(m.__file__).resolve().parent)
+        spec = importlib.util.spec_from_file_location("mutant_rgb_control", path)
+        module = importlib.util.module_from_spec(spec)
+        sys.path.insert(0, tools)
+        try:
+            spec.loader.exec_module(module)
+        finally:
+            sys.path.remove(tools)
+        return module
+
+    def test_aliasing_alpha_to_r_hides_alpha_drift(self):
+        old = ('    return {name: plane_metrics(x, y, fmt["peak"])\n'
+               '            for name, x, y in zip(fmt["components"], a, b)}\n')
+        new = ('    metrics = {name: plane_metrics(x, y, fmt["peak"])\n'
+               '               for name, x, y in zip(fmt["components"], a, b)}\n'
+               '    if "A" in metrics:\n'
+               '        metrics["A"] = metrics["R"]\n'
+               '    return metrics\n')
+        mutant = self.mutant([(old, new)])
+        source = u16([10, 20, 30, 40])
+        observed = u16([10, 20, 30, 50])
+        production = m.compare_frames(source, observed, (1, 1, 1, 1), "gbrap12le")
+        altered = mutant.compare_frames(source, observed, (1, 1, 1, 1), "gbrap12le")
+        self.assertEqual(production["A"]["changed_samples"], 1)
+        self.assertEqual(production["A"]["max_abs_error"], 10)
+        self.assertEqual(altered["A"]["changed_samples"], 0)
+        self.assertEqual(altered["A"]["psnr_db"], "Infinity")
+
+    def test_swapped_rgb_component_order_changes_report_names(self):
+        old = '        "components": ("G", "B", "R"), "counts": RGB_COUNTS,'
+        new = '        "components": ("B", "G", "R"), "counts": RGB_COUNTS,'
+        mutant = self.mutant([(old, new)])
+        self.assertEqual(m.PIXEL_FORMATS["gbrp12le"]["components"], ("G", "B", "R"))
+        self.assertEqual(mutant.PIXEL_FORMATS["gbrp12le"]["components"],
+                         ("B", "G", "R"))
+        source = u16([0, 100, 200])
+        observed = u16([1, 100, 300])
+        self.assertEqual(tuple(m.compare_frames(source, observed, (1, 1, 1), "gbrp12le")),
+                         ("G", "B", "R"))
+        self.assertEqual(tuple(mutant.compare_frames(source, observed, (1, 1, 1), "gbrp12le")),
+                         ("B", "G", "R"))
+
+    def test_peak_1023_for_rgb_changes_psnr_and_rejects_4095(self):
+        old = '        "bits": 12, "peak": 4095, "tv_ranges": None,\n'
+        new = '        "bits": 12, "peak": 1023, "tv_ranges": None,\n'
+        mutant = self.mutant([(old, new)])
+        source = u16([0, 100, 200])
+        observed = u16([1, 100, 200])
+        production = m.compare_frames(source, observed, (1, 1, 1), "gbrp12le")["G"]
+        altered = mutant.compare_frames(source, observed, (1, 1, 1), "gbrp12le")["G"]
+        self.assertAlmostEqual(production["psnr_db"], 10 * math.log10(4095 ** 2))
+        self.assertAlmostEqual(altered["psnr_db"], 10 * math.log10(1023 ** 2))
+        with self.assertRaisesRegex(ValueError, "sample outside 12-bit domain"):
+            mutant.unpack_frame(u16([2048, 0, 0]), (1, 1, 1), "gbrp12le")
+        m.unpack_frame(u16([2048, 0, 0]), (1, 1, 1), "gbrp12le")
+
+    def test_yuv_tv_ranges_for_rgb_emit_tv_counters_and_color_args(self):
+        old = '        "bits": 12, "peak": 4095, "tv_ranges": None,\n'
+        new = '        "bits": 12, "peak": 4095, "tv_ranges": TV_RANGES,\n'
+        mutant = self.mutant([(old, new)])
+        source = u16([0, 4095, 100, 100, 200, 200])
+        report = mutant.run_chain(source, lambda raw, n: (raw, {}), 1,
+                                  (2, 2, 2), "gbrp12le")
+        extrema = report["rows"][0]["component_extrema"]["G"]
+        self.assertEqual(set(extrema),
+                         {"min", "max", "at_zero", "at_1023",
+                          "below_tv_min", "above_tv_max"})
+        production = m.run_chain(source, lambda raw, n: (raw, {}), 1,
+                                 (2, 2, 2), "gbrp12le")
+        self.assertEqual(set(production["rows"][0]["component_extrema"]["G"]),
+                         {"min", "max", "at_zero", "at_4095"})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scratch = root / "scratch"
+            scratch.mkdir()
+            executable = root / "synthetic-ffmpeg.bin"
+            executable.write_bytes(b"non-executable identity fixture")
+            digest = mutant.sha256(executable.read_bytes())
+            control = mutant.FFmpegControl(executable, digest, scratch,
+                                           pixel_format="gbrp12le")
+            self.assertEqual(mutant.FFmpegControl(executable, digest, scratch,
+                                                 pixel_format="gbrp12le")._color_args(),
+                             ["-color_range", "tv", "-colorspace", "bt709",
+                              "-color_primaries", "bt709", "-color_trc", "bt709",
+                              "-chroma_sample_location", "left"])
+            self.assertEqual(control.pixel_format, "gbrp12le")
+
+    def test_reusing_original_source_instead_of_predecessor_is_detected(self):
+        old = '        output, evidence = step(previous, generation)\n'
+        new = '        output, evidence = step(source, generation)\n'
+        mutant = self.mutant([(old, new)])
+        source = u16([10, 10, 20, 20, 30, 30])
+        received = []
+
+        def step(raw, generation):
+            values = list(struct.unpack("<6H", raw))
+            received.append(values[0])
+            return u16([v + 1 for v in values]), {}
+
+        m.run_chain(source, step, 3, (2, 2, 2), "gbrp12le")
+        self.assertEqual(received, [10, 11, 12])
+        received.clear()
+        mutant.run_chain(source, step, 3, (2, 2, 2), "gbrp12le")
+        self.assertEqual(received, [10, 10, 10])
+
+    def test_zeroed_alpha_metrics_hide_alpha_drift(self):
+        old = ('    return {name: plane_metrics(x, y, fmt["peak"])\n'
+               '            for name, x, y in zip(fmt["components"], a, b)}\n')
+        new = ('    metrics = {name: plane_metrics(x, y, fmt["peak"])\n'
+               '               for name, x, y in zip(fmt["components"], a, b)}\n'
+               '    if "A" in metrics:\n'
+               '        metrics["A"] = {"changed_samples": 0, "max_abs_error": 0,\n'
+               '                        "signed_bias": 0, "mse": 0, "psnr_db": "Infinity"}\n'
+               '    return metrics\n')
+        mutant = self.mutant([(old, new)])
+        source = u16([2048, 2048, 2048, 2048, 2048, 2048, 100, 200])
+
+        def step(raw, generation):
+            values = list(struct.unpack("<8H", raw))
+            if generation == 2:
+                values[6] += 5
+                values[7] += 5
+            return u16(values), {}
+
+        report = mutant.run_chain(source, step, 2, (2, 2, 2, 2), "gbrap12le")
+        altered = report["rows"][1]["versus_previous"]["A"]
+        self.assertEqual(altered["changed_samples"], 0)
+        self.assertEqual(altered["psnr_db"], "Infinity")
+        production = m.run_chain(source, step, 2, (2, 2, 2, 2), "gbrap12le")
+        self.assertEqual(production["rows"][1]["versus_previous"]["A"]["changed_samples"], 2)
+
+    def test_yuv_frame_bytes_for_four_plane_decode_is_refused(self):
+        old = '        self.frame_bytes = 2 * sum(self.counts)\n'
+        new = '        self.frame_bytes = FRAME_BYTES\n'
+        mutant = self.mutant([(old, new)])
+        frame = m.pattern("flat", "gbrap12le")
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scratch = root / "scratch"
+            scratch.mkdir()
+            executable = root / "synthetic-ffmpeg.bin"
+            executable.write_bytes(b"non-executable identity fixture")
+            digest = m.sha256(executable.read_bytes())
+            control = mutant.FFmpegControl(executable, digest, scratch,
+                                           pixel_format="gbrap12le")
+            self.assertEqual(control.frame_bytes, m.FRAME_BYTES)
+            self.assertNotEqual(control.frame_bytes, len(frame))
+
+            def process(argv, *, timeout, stdout_limit, discard_stdout, reject_any_stderr):
+                targets = [Path(arg) for arg in argv
+                           if arg.endswith(".avi") and "-quality" in argv]
+                if targets:
+                    targets[0].write_bytes(b"synthetic AVI")
+                else:
+                    for arg in argv:
+                        if arg.endswith(".raw") and not arg.endswith("-input.raw"):
+                            Path(arg).write_bytes(frame)
+                return None
+
+            with mock.patch.object(compat_process, "run_bounded", side_effect=process):
+                with self.assertRaises(ValueError):
+                    control(frame, 1)
+            production = m.FFmpegControl(executable, digest, scratch,
+                                         pixel_format="gbrap12le")
+            with mock.patch.object(compat_process, "run_bounded", side_effect=process):
+                output, _ = production(frame, 1)
+            self.assertEqual(output, frame)
+
+    def test_yuv_scratch_budget_for_rgb_control_is_shorter(self):
+        old = '            scratch_budget_bytes(50, pixel_format=self.pixel_format)\n'
+        new = '            scratch_budget_bytes(50)\n'
+        mutant = self.mutant([(old, new)])
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            scratch = root / "scratch"
+            scratch.mkdir()
+            executable = root / "synthetic-ffmpeg.bin"
+            executable.write_bytes(b"non-executable identity fixture")
+            digest = m.sha256(executable.read_bytes())
+            control = mutant.FFmpegControl(executable, digest, scratch,
+                                           pixel_format="gbrap12le")
+        self.assertEqual(control.scratch.limit, m.scratch_budget_bytes(50))
+        self.assertNotEqual(control.scratch.limit,
+                            m.scratch_budget_bytes(50, pixel_format="gbrap12le"))
+
+    def test_removing_sample_domain_check_accepts_out_of_range_samples(self):
+        old = ('    if any(v > fmt["peak"] for v in values):\n'
+               '        raise ValueError("sample outside %d-bit domain" % fmt["bits"])\n')
+        mutant = self.mutant([(old, "")])
+        valid = u16([0, 4095, 2048, 100, 200, 300])
+        m.unpack_frame(valid, (2, 2, 2), "gbrp12le")
+        for raw in (u16([4096, 0, 0, 0, 0, 0]),
+                    u16([65535, 0, 0, 0, 0, 0]),
+                    struct.pack("<6h", -1, 0, 0, 0, 0, 0)):
+            with self.subTest(raw=raw):
+                with self.assertRaisesRegex(ValueError, "sample outside 12-bit domain"):
+                    m.unpack_frame(raw, (2, 2, 2), "gbrp12le")
+                self.assertEqual(
+                    len(mutant.unpack_frame(raw, (2, 2, 2), "gbrp12le")), 3)
+
+    def test_accepting_eight_bit_format_names_aliases_to_twelve_bit(self):
+        old = ('def _validated_pixel_format(pixel_format):\n'
+               '    # Reject anything but the exact admitted name before any process starts.\n'
+               '    if type(pixel_format) is not str or pixel_format not in PIXEL_FORMATS:\n'
+               '        raise ValueError("unadmitted pixel format")\n'
+               '    return pixel_format\n')
+        new = ('def _validated_pixel_format(pixel_format):\n'
+               '    if pixel_format == "gbrp":\n'
+               '        return "gbrp12le"\n'
+               '    if pixel_format == "gbrap":\n'
+               '        return "gbrap12le"\n'
+               '    if type(pixel_format) is not str or pixel_format not in PIXEL_FORMATS:\n'
+               '        raise ValueError("unadmitted pixel format")\n'
+               '    return pixel_format\n')
+        mutant = self.mutant([(old, new)])
+        for name in ("gbrp", "gbrap"):
+            with self.subTest(pixel_format=name):
+                with self.assertRaisesRegex(ValueError, "unadmitted pixel format"):
+                    m._validated_pixel_format(name)
+                self.assertEqual(mutant._validated_pixel_format(name),
+                                 name + "12le")
 
 if __name__ == "__main__":
     unittest.main()

@@ -131,13 +131,50 @@ score. Include HyperCine, qualified GoPro and mixed CFHD chains where available.
 ### Read TV-range excursions separately from PSNR
 
 The [bounded FFmpeg control](validation/ISSUE383_FFMPEG_GENERATION_CONTROL.md)
-reports `cases.<pattern>.rows[].component_extrema` separately for Y, U and V.
-`below_tv_min` and `above_tv_max` count samples strictly outside the declared
-10-bit TV interval: 64–940 for Y and 64–960 for U/V, inclusive. `at_zero` and
-`at_1023` count the storage rails, not the TV limits. The counters neither clamp
-samples nor prove that clipping occurred. PSNR uses a peak of 1023 and cannot
-indicate which side of a range limit the samples landed on. If an older report
-lacks these fields, treat them as unmeasured, not zero.
+reports `cases.<pattern>.rows[].component_extrema` separately for Y, U and V when
+the `yuv422p10le` path is selected. `below_tv_min` and `above_tv_max` count
+samples strictly outside the declared 10-bit TV interval: 64–940 for Y and
+64–960 for U/V, inclusive. `at_zero` and `at_1023` count the storage rails, not
+the TV limits. The counters neither clamp samples nor prove that clipping
+occurred. PSNR uses a peak of 1023 and cannot indicate which side of a range
+limit the samples landed on. If an older report lacks these fields, treat them as
+unmeasured, not zero.
+
+### Read RGB(A) 12-bit results separately from YUV
+
+`--pixel-format` admits only the exact names `yuv422p10le` (default), `gbrp12le`
+and `gbrap12le`. Eight-bit `gbrp`/`gbrap` names are refused rather than aliased,
+and no Bayer format is admitted by this control. The default report fields,
+sample domain, PSNR peak and TV-range counters above stay unchanged for
+`yuv422p10le`.
+
+For `gbrp12le` and `gbrap12le`, each plane is full resolution and stored in
+memory order: `component_extrema` and every comparison object are keyed `G`, `B`,
+`R` and, for `gbrap12le`, `A` separately. Never read these as Y/U/V. The sample
+domain is 0–4095, PSNR uses peak 4095, and an out-of-domain sample is refused.
+RGB(A) reports only `min`, `max`, `at_zero` and `at_4095` in
+`component_extrema`; they contain no `below_tv_min`, `above_tv_max` or `at_1023`
+YUV fields. Alpha is measured as its own component at every generation and
+quality; agreement in `G`/`B`/`R` does not establish alpha losslessness.
+
+`range`, `matrix` and `chroma_location` in an RGB(A) report are
+`unknown`/`unknown`/`unspecified`: the bounded CFHD AVI probe reports those
+metadata values, and this control requests no YUV color or chroma-siting tags for
+RGB(A). Frame byte sizes, decoder `-fs` bounds, the retained frame history budget
+and the scratch plan all use the selected format's plane count. The
+generation-1-only decoder repeat totals (four fresh-process repeats and two
+same-process instances) are the same, with zero extra repeats in later rows.
+
+```sh
+(
+  set -eu
+  scratch=$(mktemp -d)
+  python3 -B tools/measure_cfhd_generations.py \
+    --ffmpeg "$HYPERCINE_FFMPEG" --ffmpeg-sha256 "$HYPERCINE_FFMPEG_SHA256" \
+    --pixel-format gbrap12le --case ramp --quality film3 \
+    --output "$scratch/gbrap12le-film3.json"
+)
+```
 
 ### Read decoder repeatability separately from PSNR
 
