@@ -1,0 +1,13 @@
+========= COMPUTE-SANITIZER
+========= Process ID:             2156187
+========= Created:                2026-Dec-15 23:23:46
+========= System OS:              Linux
+========= OS build:               #1 SMP PREEMPT_DYNAMIC Debian 6.12.107-1 (2026-08-29)
+========= System CPU:             AMD EPYC 7601 32-Core Processor
+========= CPU architecture:       x86_64
+========= Computer Name:          Openclaw
+========= Target application:     $REPO_ROOT/build-san/tests/sanitizer_launch_control --violate
+========= CUDA version:           12.4
+========= Display Driver version: 550.163.01
+=========
+========= ERROR SUMMARY: 0 errors

@@ -1,5 +1,5 @@
-Internal ctest changing into directory: /home/louis/work/HyperCine-38-slot-20261213/build-san
-Test project /home/louis/work/HyperCine-38-slot-20261213/build-san
+Internal ctest changing into directory: $REPO_ROOT/build-san
+Test project $REPO_ROOT/build-san
     Start  1: test_decode_phase3b2a_parser
 1/8 Test  #1: test_decode_phase3b2a_parser ..............   Passed    0.00 sec
     Start  2: test_decode_phase3b2a_api

@@ -1,0 +1,785 @@
+========= COMPUTE-SANITIZER
+========= Process ID:             2156152
+========= Created:                2026-Dec-15 23:23:45
+========= System OS:              Linux
+========= OS build:               #1 SMP PREEMPT_DYNAMIC Debian 6.12.107-1 (2026-08-29)
+========= System CPU:             AMD EPYC 7601 32-Core Processor
+========= CPU architecture:       x86_64
+========= Computer Name:          Openclaw
+========= Target application:     $REPO_ROOT/build-san/tests/sanitizer_launch_control --violate
+========= CUDA version:           12.4
+========= Display Driver version: 550.163.01
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (0,0,0) in block (0,0,0)
+=========     Address 0x7f883be00080 is out of bounds
+=========     and is 1 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (1,0,0) in block (0,0,0)
+=========     Address 0x7f883be00084 is out of bounds
+=========     and is 5 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (2,0,0) in block (0,0,0)
+=========     Address 0x7f883be00088 is out of bounds
+=========     and is 9 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (3,0,0) in block (0,0,0)
+=========     Address 0x7f883be0008c is out of bounds
+=========     and is 13 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (4,0,0) in block (0,0,0)
+=========     Address 0x7f883be00090 is out of bounds
+=========     and is 17 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (5,0,0) in block (0,0,0)
+=========     Address 0x7f883be00094 is out of bounds
+=========     and is 21 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (6,0,0) in block (0,0,0)
+=========     Address 0x7f883be00098 is out of bounds
+=========     and is 25 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (7,0,0) in block (0,0,0)
+=========     Address 0x7f883be0009c is out of bounds
+=========     and is 29 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (8,0,0) in block (0,0,0)
+=========     Address 0x7f883be000a0 is out of bounds
+=========     and is 33 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (9,0,0) in block (0,0,0)
+=========     Address 0x7f883be000a4 is out of bounds
+=========     and is 37 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (10,0,0) in block (0,0,0)
+=========     Address 0x7f883be000a8 is out of bounds
+=========     and is 41 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (11,0,0) in block (0,0,0)
+=========     Address 0x7f883be000ac is out of bounds
+=========     and is 45 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (12,0,0) in block (0,0,0)
+=========     Address 0x7f883be000b0 is out of bounds
+=========     and is 49 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (13,0,0) in block (0,0,0)
+=========     Address 0x7f883be000b4 is out of bounds
+=========     and is 53 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (14,0,0) in block (0,0,0)
+=========     Address 0x7f883be000b8 is out of bounds
+=========     and is 57 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (15,0,0) in block (0,0,0)
+=========     Address 0x7f883be000bc is out of bounds
+=========     and is 61 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (16,0,0) in block (0,0,0)
+=========     Address 0x7f883be000c0 is out of bounds
+=========     and is 65 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (17,0,0) in block (0,0,0)
+=========     Address 0x7f883be000c4 is out of bounds
+=========     and is 69 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (18,0,0) in block (0,0,0)
+=========     Address 0x7f883be000c8 is out of bounds
+=========     and is 73 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (19,0,0) in block (0,0,0)
+=========     Address 0x7f883be000cc is out of bounds
+=========     and is 77 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (20,0,0) in block (0,0,0)
+=========     Address 0x7f883be000d0 is out of bounds
+=========     and is 81 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (21,0,0) in block (0,0,0)
+=========     Address 0x7f883be000d4 is out of bounds
+=========     and is 85 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (22,0,0) in block (0,0,0)
+=========     Address 0x7f883be000d8 is out of bounds
+=========     and is 89 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (23,0,0) in block (0,0,0)
+=========     Address 0x7f883be000dc is out of bounds
+=========     and is 93 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (24,0,0) in block (0,0,0)
+=========     Address 0x7f883be000e0 is out of bounds
+=========     and is 97 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (25,0,0) in block (0,0,0)
+=========     Address 0x7f883be000e4 is out of bounds
+=========     and is 101 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (26,0,0) in block (0,0,0)
+=========     Address 0x7f883be000e8 is out of bounds
+=========     and is 105 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (27,0,0) in block (0,0,0)
+=========     Address 0x7f883be000ec is out of bounds
+=========     and is 109 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (28,0,0) in block (0,0,0)
+=========     Address 0x7f883be000f0 is out of bounds
+=========     and is 113 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (29,0,0) in block (0,0,0)
+=========     Address 0x7f883be000f4 is out of bounds
+=========     and is 117 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (30,0,0) in block (0,0,0)
+=========     Address 0x7f883be000f8 is out of bounds
+=========     and is 121 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Invalid __global__ write of size 4 bytes
+=========     at sanitizer_control_out_of_bounds(int *)+0x70
+=========     by thread (31,0,0) in block (0,0,0)
+=========     Address 0x7f883be000fc is out of bounds
+=========     and is 125 bytes after the nearest allocation at 0x7f883be00000 of size 128 bytes
+=========     Saved host backtrace up to driver entry point at kernel launch time
+=========     Host Frame: [0x2f285f]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_4d8b33a106dceb3c07a56e26de61f2d53bb62a68 [0x10a0d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaLaunchKernel [0x7414d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:__device_stub__Z31sanitizer_control_out_of_boundsPi(int*) [0xb27c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad8c]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Program hit cudaErrorLaunchFailure (error 719) due to "unspecified launch failure" on CUDA API call to cudaDeviceSynchronize.
+=========     Saved host backtrace up to driver entry point at error
+=========     Host Frame: [0x446a65]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:cudaDeviceSynchronize [0x4a1c3]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xad1d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Leaked 128 bytes at 0x7f883be00000
+=========     Saved host backtrace up to driver entry point at allocation time
+=========     Host Frame: [0x29220e]
+=========                in /lib/x86_64-linux-gnu/libcuda.so.1
+=========     Host Frame:libcudart_static_5382377d5c772c9d197c0cda9fd9742ee6ad893c [0x46e4d]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:libcudart_static_f74e2f2bcf2cf49bd1a61332e1d15bd1e748f9cf [0x11ad2]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:cudaMalloc [0x563a4]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame:main [0xaac6]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========     Host Frame: [0x29ca7]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:__libc_start_main [0x29d64]
+=========                in /lib/x86_64-linux-gnu/libc.so.6
+=========     Host Frame:_start [0xaf40]
+=========                in $REPO_ROOT/build-san/tests/sanitizer_launch_control
+=========
+========= Target application returned an error
+========= LEAK SUMMARY: 128 bytes leaked in 1 allocations
+========= ERROR SUMMARY: 34 errors

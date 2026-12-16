@@ -2,3 +2,12 @@ tool	target	exit	summary
 memcheck --leak-check full	test_decode_phase3b1_acceptance --matrix	0	ERROR SUMMARY: 0 errors / LEAK SUMMARY: 0 bytes leaked in 0 allocations
 racecheck	test_decode_phase3b1_acceptance --sanitizer	0	RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)
 memcheck --leak-check full	negative control (deliberate OOB write in own probe kernel)	99	ERROR SUMMARY: 2 errors / Invalid __global__ write of size 4 bytes
+initcheck	test_decode_phase3b1_acceptance --sanitizer	0	ERROR SUMMARY: 0 errors
+initcheck	test_decode_phase3b2a_reconstruction	0	ERROR SUMMARY: 0 errors
+initcheck	test_decode_phase3b2a_temporal	0	ERROR SUMMARY: 0 errors
+synccheck	test_decode_phase3b1_acceptance --sanitizer	0	ERROR SUMMARY: 0 errors
+synccheck	test_decode_phase3b2a_reconstruction	0	ERROR SUMMARY: 0 errors
+synccheck	test_decode_phase3b2a_temporal	0	ERROR SUMMARY: 0 errors
+memcheck --leak-check full	sanitizer_launch_control --violate (in-tree probe kernel)	99	ERROR SUMMARY: 34 errors / Invalid __global__ write of size 4 bytes (1 byte past a 128-byte allocation)
+memcheck --leak-check full	sanitizer_launch_control --clean	0	ERROR SUMMARY: 0 errors
+memcheck --leak-check full	sanitizer_launch_control --violate with --kernel-name kns=sanitizer_control_clean	0	ERROR SUMMARY: 0 errors

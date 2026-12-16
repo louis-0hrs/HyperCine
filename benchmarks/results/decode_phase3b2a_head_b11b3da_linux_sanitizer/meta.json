@@ -30,10 +30,26 @@
   "sanitizer": {
     "memcheck_acceptance_matrix": {"exit": 0, "errors": 0, "leaked_bytes": 0, "pass_rows": 4456},
     "racecheck_acceptance_sanitizer": {"exit": 0, "hazards": 0, "warnings": 0},
-    "negative_control": {"exit": 99, "errors": 2, "case": "own probe kernel with a deliberate out-of-bounds global write; reported as Invalid __global__ write of size 4 bytes"}
+    "negative_control": {"exit": 99, "errors": 2, "case": "own probe kernel with a deliberate out-of-bounds global write; reported as Invalid __global__ write of size 4 bytes"},
+    "initcheck": {
+      "acceptance_sanitizer": {"exit": 0, "errors": 0},
+      "reconstruction": {"exit": 0, "errors": 0},
+      "temporal_minimal": {"exit": 0, "errors": 0}
+    },
+    "synccheck": {
+      "acceptance_sanitizer": {"exit": 0, "errors": 0},
+      "reconstruction": {"exit": 0, "errors": 0},
+      "temporal_minimal": {"exit": 0, "errors": 0}
+    },
+    "in_tree_controls": {
+      "sanitizer_launch_control_violate": {"exit": 99, "errors": 34, "bytes_leaked": 128, "case": "in-tree probe kernel writes element 32 of a 32-int allocation; reported as Invalid __global__ write of size 4 bytes, 1 byte past a 128-byte allocation"},
+      "sanitizer_launch_control_clean": {"exit": 0, "errors": 0},
+      "kernel_name_filter": {"exit": 0, "errors": 0, "flags": "--kernel-name kns=sanitizer_control_clean over --violate", "note": "the filter excludes the out-of-bounds kernel; this shows the memcheck 0 is not a blind pass"}
+    },
+    "s1_note": "initcheck and synccheck were run on 2026-12-15 at the same code head; memcheck and racecheck are the earlier runs and were not repeated"
   },
   "not_claimed": [
-    "no initcheck/synccheck re-run at this head in this lane",
+    "no standalone error injector for initcheck/synccheck (their 0 reports rest on the session block plus the memcheck OOB proof, not on an independent injection per tool)",
     "no 1080p/4K GOP-2 golden intermediate comparison",
     "no Windows or macOS result (nodes offline)",
     "no throughput claim"

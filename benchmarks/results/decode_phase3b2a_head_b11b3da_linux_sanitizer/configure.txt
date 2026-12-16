@@ -34,4 +34,4 @@ CMake Deprecation Warning at upstream/CMakeLists.txt:2 (cmake_minimum_required):
 -- Could NOT find OpenMP (missing: OpenMP_CUDA_FOUND) (found version "4.5")
 -- Configuring done (11.6s)
 -- Generating done (0.1s)
--- Build files have been written to: /home/louis/work/HyperCine-38-slot-20261213/build-san
+-- Build files have been written to: $REPO_ROOT/build-san
