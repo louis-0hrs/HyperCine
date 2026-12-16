@@ -30,17 +30,16 @@ original-SDK pixel fixture; #14 is CLOSED and alone does not release P7.B;
 | `tests/macos_decode_portability/test_json_contract.py` | 99 lines, blob `89a77d4dbfcd67959650feadbeae9f9d8c072311` |
 
 The AVI, fixture, `json-review.md` and readiness document are byte-identical
-since #83: `git diff --exit-code 7520246 HEAD -- docs/validation/macos-decode-p7 docs/MACOS_DECODER_READINESS_P7.md upstream/Example/videos/CFHDsample422.AVI`
+since #83: `git diff --exit-code 7520246 HEAD -- docs/validation/macos-decode-p7/public-sdk-fixture.json docs/validation/macos-decode-p7/json-review.md docs/MACOS_DECODER_READINESS_P7.md upstream/Example/videos/CFHDsample422.AVI`
 exits 0. `7520246403f406194aa9f9325eb967b76bfbb2a7` is the #83 receipt commit
-(`test(decoder): integrate P7.A independent public FFmpeg reference audit (#83)`,
-merged as PR #83 at `9203c54137179c83d934f61190c10161392d077f`;
-`json-review.md:6` names source head
-`fd844fd058e0d79d4eabd39769e453c65ea78ba3`).
+(`test(decoder): integrate P7.A independent public FFmpeg reference audit (#83)`),
+landed on `main` as that commit; `json-review.md:6` names source head
+`fd844fd058e0d79d4eabd39769e453c65ea78ba3`.
 
-The only change since #83 is #392, commit
+Within these paths, the only change since #83 is #392, commit
 `5df6cfed9b31c93679076213b1bd9e0fba3695be` (2026-11-15,
 `test(p7): integrate public FFmpeg decoder audit into standalone gate`).
-`git diff --stat 7520246..HEAD -- docs/validation/macos-decode-p7 tests/macos_decode_portability docs/MACOS_DECODER_READINESS_P7.md`
+`git diff --stat 7520246..c3ab59cb -- docs/validation/macos-decode-p7 tests/macos_decode_portability docs/MACOS_DECODER_READINESS_P7.md`
 reports 3 files, 23 insertions, 5 deletions, all under
 `tests/macos_decode_portability/`; the fixture and prose documents did not
 change:
@@ -55,8 +54,10 @@ change:
 - `tests/macos_decode_portability/test_json_contract.py:71-81` adds two JSON
   negative controls (deep nesting and sanitized recursion failure).
 
-These test edits are the complete delta from the #83 audit and must not be
-silently overwritten or presented as P7.B work.
+These test edits are the complete delta from the #83 audit inside these paths
+and must not be silently overwritten or presented as P7.B work. The same #392
+commit also touched `CMakeLists.txt`, `ci/run_standalone.py` and
+`ci/test_standalone_gate.py`, outside the path scope above.
 
 ## Fixture facts verified from the manifest
 
