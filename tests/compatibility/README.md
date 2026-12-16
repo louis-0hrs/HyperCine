@@ -159,8 +159,10 @@ never writes into the fixture directories.
   once, bounded, and binds length and SHA-256 from the committed manifest.
 - A new row needs a real artifact plus a real comparison. Rows without evidence
   are `NOT_OBSERVABLE`, and features without a case go to `backlog`.
-- Comparison linkage is direction-bound: the same legacy control packet cannot
-  present an SDK-direction comparison set as the external-decoder row or the
-  reverse, and a `QUALIFIED_IDENTITY` status over differing metrics is refused.
+- Row ID, direction and comparison set are bound together: each legacy row
+  keeps its own direction and comparison set, so the same legacy control
+  packet cannot present an SDK-direction comparison set as the
+  external-decoder row or the reverse. A `QUALIFIED_IDENTITY` status over
+  differing metrics is refused.
 - Do not widen `admitted_scope` to make a row qualify. The loader rejects an
   identity claim outside the admitted geometry, format, scan or GOP.

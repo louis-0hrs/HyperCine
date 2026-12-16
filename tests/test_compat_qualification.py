@@ -2478,6 +2478,24 @@ class IndependentReviewControls(unittest.TestCase):
    broken=copy.deepcopy(m);mutate(next(r for r in broken['rows'] if r['id']=='legacy-gopro-packet-ffmpeg-control'))
    with self.subTest(name=name),self.assertRaisesRegex(ValueError,reason):cq.validate_matrix(broken,self.root)
   self.assertEqual(self.legacy_external()[1]['status'],cq.STATUS_DIFFERENCE)
+ def test_legacy_external_row_id_swap_refused(self):
+  m,_,_=self.legacy_external()
+  broken=copy.deepcopy(m)
+  broken['rows'][4]['direction']=broken['rows'][3]['direction']
+  broken['rows'][4]['comparisons']=copy.deepcopy(broken['rows'][3]['comparisons'])
+  broken['rows'][4]['status']=cq.derive_status(broken['rows'][4]['comparisons'])
+  with self.assertRaisesRegex(ValueError,'row id direction mismatch'):
+   cq.validate_matrix(broken,self.root)
+  self.assertEqual(self.legacy_external()[1]['direction'],'legacy-gopro-packet-to-external-decoder')
+ def test_legacy_sdk_row_id_swap_refused(self):
+  m,_,_=self.legacy_external()
+  broken=copy.deepcopy(m)
+  broken['rows'][3]['direction']=broken['rows'][4]['direction']
+  broken['rows'][3]['comparisons']=copy.deepcopy(broken['rows'][4]['comparisons'])
+  broken['rows'][3]['status']=cq.derive_status(broken['rows'][3]['comparisons'])
+  with self.assertRaisesRegex(ValueError,'row id direction mismatch'):
+   cq.validate_matrix(broken,self.root)
+  self.assertEqual(self.legacy_external()[0]['rows'][3]['direction'],'legacy-gopro-packet-to-gopro-sdk-decoder')
  def test_packet_manifest_commit_relabel_refused(self):
   self.matrix['rows'][0]['packet']['source_commit']='1'*40
   with self.assertRaisesRegex(ValueError,'packet source commit mismatch'):cq.validate_matrix(self.matrix,self.root)

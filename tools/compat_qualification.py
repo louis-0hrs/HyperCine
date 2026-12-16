@@ -71,6 +71,29 @@ BASIS_COMMITTED = 'committed_artifacts'
 BASIS_LOCAL = 'local_decoder'
 BASES = (BASIS_COMMITTED, BASIS_LOCAL)
 
+# The two legacy-control rows share one packet. Bind each row id to its own
+# direction and comparison set so those fields cannot be swapped between them.
+ROW_BINDINGS = {
+    'legacy-gopro-packet-control': {
+        'packet': 'windows-oracle/control.cfhd',
+        'direction': 'legacy-gopro-packet-to-gopro-sdk-decoder',
+        'comparisons': frozenset((
+            (BASIS_COMMITTED, 'windows-oracle/control.sdk-p10',
+             'standalone/canonical.input-p10'),
+            (BASIS_LOCAL, 'local/ffmpeg-cfhd/control.p10',
+             'windows-oracle/control.sdk-p10'),
+        )),
+    },
+    'legacy-gopro-packet-ffmpeg-control': {
+        'packet': 'windows-oracle/control.cfhd',
+        'direction': 'legacy-gopro-packet-to-external-decoder',
+        'comparisons': frozenset((
+            (BASIS_LOCAL, 'local/ffmpeg-cfhd/control.p10',
+             'standalone/canonical.input-p10'),
+        )),
+    },
+}
+
 COMPARISON_KEYS = ('basis', 'decoder', 'capture', 'against', 'metrics', 'verdict')
 METRIC_KEYS = ('psnr_db', 'max_error', 'mismatches', 'samples')
 DECODER_KEYS = ('id', 'version', 'binary_sha256')
@@ -521,6 +544,7 @@ def validate_matrix(matrix, fixtures=None):
         if fixtures is not None:
             _reverify_packet(row, fixtures)
             _reverify_comparisons(row, *verified)
+        _validate_row_binding(row)
     _validate_backlog(matrix.get('backlog'))
     # Return a verification report, never promote unavailable historical captures.
     result = copy.deepcopy(matrix)
@@ -686,6 +710,24 @@ def _reverify_comparisons(row, artifacts, payloads):
                     'comparison metrics mismatch')
             decoder = 'gopro-sdk-decoder' if item['capture']['artifact'].endswith('.sdk-p10') else 'ffmpeg-cfhd'
             require(item['decoder']['id'] == decoder, 'capture decoder role mismatch')
+
+
+def _validate_row_binding(row):
+    """Bind a legacy row id to its packet, direction and comparison set."""
+    binding = ROW_BINDINGS.get(row['id'])
+    if binding is None:
+        if row['packet']['artifact'] == 'windows-oracle/control.cfhd':
+            raise ValueError('row id not bound to legacy packet')
+        return
+    require(row['packet']['artifact'] == binding['packet'], 'row id packet mismatch')
+    require(row['direction'] == binding['direction'], 'row id direction mismatch')
+    seen = set()
+    for item in row['comparisons']:
+        signature = (item['basis'], item['capture']['artifact'],
+                     item['against']['artifact'])
+        require(signature in binding['comparisons'], 'row id comparison set mismatch')
+        require(signature not in seen, 'duplicate comparison in row')
+        seen.add(signature)
 
 
 def _validate_backlog(backlog):
