@@ -1,0 +1,45 @@
+{
+  "schema": "hypercine.rca161.decision-board.v1",
+  "issue": 161,
+  "slice": "N2",
+  "base_commit": "aaf8292250cdb62da7822db1c375884367999d02",
+  "base_tree": "7f20d445fe23b0dcebbca6485150175954925eee",
+  "n1_anchor": {
+    "pull_request": 580,
+    "branch": "test/issue161-worker-anchor-20261215",
+    "head": "a2d89987b0ba30176b552fe459885c8c4cd15f81",
+    "tree": "f8305d0c5fb38bb200b7ad04b9b8786bb74f70d0"
+  },
+  "rows": [
+    {
+      "id": "calls",
+      "value": 124,
+      "evidence": "tests/rca160/verify_evidence.py:123"
+    },
+    {
+      "id": "status",
+      "value": "RECORDED_LEDGER_AUDIT_PASS",
+      "evidence": "tests/rca160/verify_evidence.py:123"
+    },
+    {
+      "id": "historical_verdict",
+      "value": "ROOT_CAUSE_CONFIRMED",
+      "evidence": "docs/SDK_RCA_ALL_CHANNELS_2026-10-28.md:9"
+    },
+    {
+      "id": "decoder_replayed",
+      "value": false,
+      "evidence": "tests/rca160/verify_evidence.py:124"
+    },
+    {
+      "id": "raw_coefficient_differences_recomputed",
+      "value": false,
+      "evidence": "tests/rca160/verify_evidence.py:125"
+    },
+    {
+      "id": "original_sdk_fixed",
+      "value": false,
+      "evidence": "tests/rca160/verify_evidence.py:125"
+    }
+  ]
+}
