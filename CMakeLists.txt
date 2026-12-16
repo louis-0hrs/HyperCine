@@ -235,6 +235,11 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_rca160_ledger_audit
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_rca160_ledger_audit.py")
     set_tests_properties(test_rca160_ledger_audit PROPERTIES LABELS "validation;recorded-ledger")
+    # #161 decision board (slice N2). Binds every board row and its evidence
+    # line to the unchanged recorded-ledger audit; no decode or GPU.
+    add_test(NAME test_rca161_board_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_board_contract.py")
+    set_tests_properties(test_rca161_board_contract PROPERTIES LABELS "validation")
     # #161 worker-path anchor contract. Pins the single TAG_CPU_MAX parse site
     # and the capabilities -> entropy pool -> threading chain in the frozen
     # tree; mutates scratch copies to prove each claim can fail. No decode.
