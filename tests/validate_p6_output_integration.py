@@ -279,7 +279,12 @@ def main():
         require(not reports[losers[0]].exists(),
                 "refused concurrent shared-work run published a report")
         verify_report(reports[winners[0]])
-        expected_run = {key: value for key, value in first_hashes.items() if key != "report.json"}
+        # The direct run keeps report.json in work, and its POSIX publish keeps
+        # a second hard link in a random .p6-report-* directory there too. The
+        # profile tree is the complete run created under the shared destination.
+        expected_run = {key: value for key, value in first_hashes.items()
+                        if key.startswith("filmscan3/")}
+        require(expected_run, "single retained run did not contain the measured profile")
         require(snapshot(shared_work) == expected_run,
                 "concurrent shared-work run bytes differ from the single retained run")
 
