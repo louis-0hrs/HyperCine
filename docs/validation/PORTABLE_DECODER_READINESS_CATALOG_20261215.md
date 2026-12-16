@@ -85,7 +85,7 @@ akzeptiert nur `GraphProfile::Synthetic`; jeder andere Profilwert wird in
 
 | Baustein | Pfad:Zeile | Inhalt | Beleg |
 | --- | --- | --- | --- |
-| Graph-Validierung | `decode_task_graph.h:345-354`; `decode_task_graph.cpp:69-78` | Topologie, doppelte Keys/Kanten, Zyklen, Profil; wirft vor Worker-Start | [M] + [Q] `DECODE_TASK_GRAPH_147.md:22-28` |
+| Graph-Validierung | `decode_task_graph.h:345-354`; `decode_task_graph.cpp:26-67,69-78` | Topologie, doppelte Keys/Kanten, Zyklen, Profil; wirft vor Worker-Start | [M] + [Q] `DECODE_TASK_GRAPH_147.md:22-28` |
 | S2-Completion | `decode_task_graph.h:227-266` | `TaskSpec::published`-Prädikat; Completion nur mit gültiger `BufferVersion` dieser Generation | [M] |
 | Publikation | `decode_task_graph.h:140-167`; `decode_task_graph.cpp:166-180` | `TaskContext::publish()` kopiert in graph-eigenen Speicher; Version-Release-Store nach Kopie | [M] |
 | Typisierte Plane-Publikation | `decode_task_graph.h:204-212`; `decode_task_graph.cpp:221-259` | `publish_plane()` prüft Extent/Identität/Budget vor der Kopie | [M] |
@@ -157,7 +157,7 @@ ein partieller Output bei Cancel/Exception nicht publiziert wird
 - `decode_s3_plane` (`:133-142`),
 - `scheduler_t4_plane_144_workers_{1,2,4,8}` (`:147-155`).
 
-Die aktuelle volle Suite registriert 188 Tests [M]. Die Scheduler-/Plane-Auswahl
+Die volle Suite am oben gepinnten Basisstand registriert 188 Tests [M]. Die Scheduler-/Plane-Auswahl
 oben läuft 9/9 PASS [M]. Die getrennte Portabilitäts-Unit-Suite läuft 10 Tests
 OK [M]. Der 147-Doku zufolge registrierte die **graph-only**-Konfiguration in
 einem früheren PR-#504-Lauf 31 Tests [Q]
