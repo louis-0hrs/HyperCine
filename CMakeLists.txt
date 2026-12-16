@@ -657,6 +657,10 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(rgb444_p12_quality_table PROPERTIES TIMEOUT 30)
         # Independent original RGB444 PlaneView bad_alloc rollback/recovery contract.
         add_subdirectory(tests/rgb444_boundary)
+        # Issue #17 S2: research-only scalar reference from synthetic quantized
+        # bands to p12 source pixels. It binds the measured B_QUANT/B_SCALE table
+        # and the p12 prescale sequence, and pins only hashes, lengths and offsets.
+        add_subdirectory(tests/rgb444_reference)
         add_executable(test_filmscan3_backend tests/test_filmscan3_backend.cpp)
         target_link_libraries(test_filmscan3_backend PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_backend_selection COMMAND test_filmscan3_backend)

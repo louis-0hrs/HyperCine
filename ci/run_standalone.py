@@ -47,6 +47,8 @@ REQUIRED = {
     # was missing; losing its registration would silently return the family to a
     # p10-shaped transform with a p12 table on top.
     'rgb444_p12_transform_contract',
+    # #17 S2: the synthetic p12 synthesis reference pins only hashes/lengths.
+    'rgb444_p12_reference',
     # #144: the descale contract oracle and its rule-removal harness. The
     # second is what proves the first is not a same-author comparison: losing
     # either registration returns slice 2 to grading itself.
