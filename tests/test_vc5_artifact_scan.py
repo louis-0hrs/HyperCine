@@ -53,6 +53,15 @@ def symlinks_available():
         return False
 
 
+def newline_paths_available():
+    try:
+        with tempfile.TemporaryDirectory() as directory:
+            (Path(directory) / 'line1\nline2').write_bytes(b'x')
+        return True
+    except OSError:
+        return False
+
+
 class ArtifactScanTests(unittest.TestCase):
     def scan(self, root):
         return s.scan_artifacts(str(root), context())
@@ -436,25 +445,26 @@ class ArtifactScanTests(unittest.TestCase):
             self.assertEqual(json.loads(output.getvalue()),
                              {'error': 'SCAN_REFUSED'})
             self.assertNotIn('artifacts', json.loads(output.getvalue()))
-        with tempfile.TemporaryDirectory() as directory:
-            temp = Path(directory)
-            root = temp / 'root\nDO_NOT_ECHO_ROOT_NEWLINE'
-            root.mkdir()
-            (root / 'line1\nline2').write_bytes(LEGACY)
-            context_file = temp / 'ctx'
-            context_file.write_text(json.dumps(context()))
-            output = io.StringIO()
-            with contextlib.redirect_stdout(output):
-                code = s.main(['--root', str(root), '--context', str(context_file)])
-            text = output.getvalue()
-            report = json.loads(text)
-            self.assertEqual(code, 1)
-            self.assertEqual(report['artifacts'][0]['bytes'], len(LEGACY))
-            self.assertEqual(text.strip(),
-                             json.dumps(report, sort_keys=True, separators=(',', ':')))
-            self.assertEqual(text.count('\n'), 1)
-            self.assertNotIn('line1', text)
-            self.assertNotIn('DO_NOT_ECHO_ROOT_NEWLINE', text)
+        if newline_paths_available():
+            with tempfile.TemporaryDirectory() as directory:
+                temp = Path(directory)
+                root = temp / 'root\nDO_NOT_ECHO_ROOT_NEWLINE'
+                root.mkdir()
+                (root / 'line1\nline2').write_bytes(LEGACY)
+                context_file = temp / 'ctx'
+                context_file.write_text(json.dumps(context()))
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = s.main(['--root', str(root), '--context', str(context_file)])
+                text = output.getvalue()
+                report = json.loads(text)
+                self.assertEqual(code, 1)
+                self.assertEqual(report['artifacts'][0]['bytes'], len(LEGACY))
+                self.assertEqual(text.strip(),
+                                 json.dumps(report, sort_keys=True, separators=(',', ':')))
+                self.assertEqual(text.count('\n'), 1)
+                self.assertNotIn('line1', text)
+                self.assertNotIn('DO_NOT_ECHO_ROOT_NEWLINE', text)
         with tempfile.TemporaryDirectory() as directory:
             temp = Path(directory)
             root = temp / 'root'

@@ -112,6 +112,14 @@ class StandaloneGateTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
                 registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
+    def test_vc5_artifact_scan_registrations_are_mandatory(self):
+        for name in ('test_vc5_artifact_scan', 'test_vc5_artifact_scan_optimized',
+                     'test_vc5_artifact_scan_mutations', 'test_vc5_artifact_scan_mutations_optimized',
+                     'test_vc5_artifact_scan_encoder', 'test_vc5_artifact_scan_encoder_optimized'):
+            self.assertIn(name, REQUIRED)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
     def test_dialect_capability_proof_registration_is_required(self):
         name = 'dialect_capability_proof'
         self.assertIn(name, REQUIRED)
