@@ -4,6 +4,7 @@
 """Regression checks for false-green CI results, independent of a codec build."""
 import copy
 from pathlib import Path, PureWindowsPath, PurePosixPath
+import shutil
 import tempfile
 import hashlib
 import json
@@ -174,6 +175,86 @@ class Vc5CommandBindingTests(unittest.TestCase):
         self.assertIn("cache['_Python3_EXECUTABLE'], build)", line)
         self.assertLess(call, source.index("(build / 'registered-tests.json').write_text"))
         self.assertLess(call, source.index('ctest_execution_command(ctest, parallel_jobs, junit)'))
+
+
+class Vc5InventoryTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+
+    @staticmethod
+    def vc5_document(root):
+        encoder = root / 'build' / 'hypercine_encode_smoke'
+        return Vc5CommandBindingTests.vc5_document(root, '/test/python', encoder)
+
+    def source_copy(self, temp):
+        source = Path(temp) / 'source'
+        for entry in runner.vc5_inventory_entries(self.root, 'cmake'):
+            relative = Path(entry).relative_to(self.root)
+            target = source / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.root / relative, target)
+        guard = source / 'cmake' / 'vc5_contract_inventory.cmake'
+        guard.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.root / 'cmake' / 'vc5_contract_inventory.cmake', guard)
+        return source
+
+    def test_command_closure_equals_inventory(self):
+        document = self.vc5_document(self.root)
+        test_files = runner.vc5_command_test_files(document, self.root)
+        closure = runner.vc5_contract_closure(test_files, self.root)
+        inventory = set(runner.vc5_inventory_entries(self.root, 'cmake'))
+        self.assertEqual(len(test_files), 6)
+        self.assertTrue(test_files <= inventory)
+        self.assertTrue(all(Path(path).parent == self.root / 'tests' for path in test_files))
+        self.assertEqual(len(closure), 9)
+        self.assertEqual(closure, inventory)
+        runner.validate_vc5_inventory(document, self.root, 'cmake')
+
+    def test_inventory_entry_removed_or_added_refused(self):
+        names = [Path(entry).relative_to(self.root).as_posix()
+                 for entry in runner.vc5_inventory_entries(self.root, 'cmake')]
+        self.assertEqual(len(names), 9)
+        cases = [(name, 'removed') for name in names]
+        cases += [('tests/test_vc5_extra.py', 'added'),
+                  ('tests/test_vc5_unknown.py', 'unknown')]
+        for name, label in cases:
+            with self.subTest(name=name, label=label), tempfile.TemporaryDirectory() as temp:
+                source = self.source_copy(temp)
+                guard = source / 'cmake' / 'vc5_contract_inventory.cmake'
+                text = guard.read_text(encoding='utf-8')
+                if label == 'removed':
+                    self.assertEqual(text.count(name), 1)
+                    changed = text.replace(name, ' ')
+                else:
+                    changed = text.replace('set(HYPERCINE_VC5_CONTRACT_FILES',
+                                           'set(HYPERCINE_VC5_CONTRACT_FILES ' + name, 1)
+                guard.write_text(changed, encoding='utf-8')
+                document = self.vc5_document(source)
+                with self.assertRaisesRegex(ValueError, name.replace('.', r'\.')):
+                    runner.validate_vc5_inventory(document, source, 'cmake')
+
+    def test_command_pointing_at_uninventoried_test_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = self.source_copy(temp)
+            document = self.vc5_document(source)
+            target = document['tests'][0]
+            self.assertEqual(target['name'], 'test_vc5_inspect')
+            target['command'][2] = str(source / 'tests' / 'test_vc5_extra.py')
+            with self.assertRaisesRegex(ValueError, 'tests/test_vc5_extra.py'):
+                runner.validate_vc5_inventory(document, source, 'cmake')
+
+    def test_inventory_comes_from_single_cmake_source(self):
+        ledger = (self.root / 'tests' / 'test_vc5_synthetic_ledger.py').read_text(encoding='utf-8')
+        self.assertNotIn('guarded_files', ledger)
+        self.assertIn('vc5_inventory_entries', ledger)
+        for name in ('tests/test_vc5_inspect.py', 'tests/test_vc5_inspect_mutations.py',
+                     'tests/test_vc5_artifact_scan.py',
+                     'tests/test_vc5_artifact_scan_mutations.py',
+                     'tests/test_vc5_artifact_scan_encoder.py'):
+            self.assertNotIn(name, ledger, name)
+        first = runner.vc5_inventory_entries(self.root, 'cmake')
+        second = runner.vc5_inventory_entries(self.root, 'cmake')
+        self.assertEqual(len(first), 9)
+        self.assertEqual(first, second)
 
 
 class SanitizerParallelPilotTests(unittest.TestCase):

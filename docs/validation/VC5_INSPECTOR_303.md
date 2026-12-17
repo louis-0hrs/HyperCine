@@ -273,9 +273,11 @@ combined CTest and hosted results are recorded by the integration PR.
 The SDK-free CTest registration includes all twelve entries: inspector contract,
 inspector mutation, synthetic ledger, artifact scan, scanner mutation and
 encoder artifact scan, each in normal and optimized Python. The strict
-standalone inventory requires all twelve. To select only the inspector and
-synthetic-ledger checks from an already configured build (not a substitute for
-the full suite):
+standalone inventory requires all twelve. Its nine-file source list comes from
+`HYPERCINE_VC5_CONTRACT_FILES` in `cmake/vc5_contract_inventory.cmake` alone
+and is bound to the six test files named by these twelve commands plus the
+three tool modules. To select only the inspector and synthetic-ledger checks
+from an already configured build (not a substitute for the full suite):
 
 ```sh
 ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^test_vc5_(inspect|synthetic_ledger)'
@@ -352,6 +354,17 @@ is hardcoded. A missing or duplicate entry or a wrong option, file, label,
 timeout or encoder target raises a `ValueError` naming the test. The standalone
 gate mirror file now covers all twelve names, and removing a mandatory name
 fails both the runner inventory and the gate mirror.
+
+The CMake module is the only file list: `HYPERCINE_VC5_CONTRACT_FILES` in
+`cmake/vc5_contract_inventory.cmake` names the nine contract files, and the
+synthetic-ledger fixture reads them through a `cmake -P` query instead of
+keeping a second tuple. `validate_vc5_inventory` derives the six test files
+from the exact commands of the twelve mandatory names, takes their transitive
+`tests/`/`tools/` reference closure (six test files plus three tool modules)
+and requires exact set equality with the CMake list in both directions. A
+removed, added or unknown list entry, or a command pointing at an
+uninventoried test, aborts the gate with a `ValueError` naming the file before
+the CTest run.
 
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
