@@ -525,7 +525,7 @@ REQUIRED_COMMAND_SPECS = {
     'rgb444_frame_storage': (('{target:test_rgb444_frame}', 'storage',), ('cpu', 'rgb444',), 60),
     'rgb444_p12_quality_pin': (('{python}', '{source}/tests/reference_formats/test_rgb444_p12_quality.py',), ('p12', 'rgb444', 'validation',), 120),
     'rgb444_p12_quality_table': (('{target:test_rgb444_p12_quality}',), ('cpu', 'p12', 'quality', 'rgb444',), 30),
-    'rgb444_p12_reference': (('{target:test_rgb444_p12_reference}', '{source}/benchmarks/results/issue17_rgb444_p12_reference_model.json',), ('cpu', 'rgb444', 'reference',), 300),
+    'rgb444_p12_reference': (('{target:tests/rgb444_reference/test_rgb444_p12_reference}', '{source}/benchmarks/results/issue17_rgb444_p12_reference_model.json',), ('cpu', 'rgb444', 'reference',), 300),
     'rgb444_p12_transform_contract': (('{target:test_rgb444_transform}',), ('cpu', 'rgb444', 'transform',), 300),
     'rgb444_packet_probe': (('{python}', '{source}/tests/reference_formats/test_rgb444_probe.py',), ('rgb444', 'validation',), 60),
     'rgb444_rg48_allocation_failure': (('{target:test_rgb444_rg48_allocation}',), ('cpu', 'negative-control', 'rgb444',), 20),
