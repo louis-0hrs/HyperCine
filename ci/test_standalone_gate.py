@@ -4,6 +4,7 @@
 """Regression checks for false-green CI results, independent of a codec build."""
 import copy
 from pathlib import Path, PureWindowsPath, PurePosixPath
+import re
 import shutil
 import tempfile
 import hashlib
@@ -364,6 +365,168 @@ class GateSelfBindingTests(unittest.TestCase):
             self.assertIn('"${PROJECT_SOURCE_DIR}/' + filename + '"', guard)
         self.assertIn('if(NOT EXISTS "${guard_file}" OR IS_DIRECTORY "${guard_file}")', guard)
         self.assertIn('message(FATAL_ERROR "Required standalone gate source missing: ${guard_file}")', guard)
+
+
+class RequiredCommandBindingTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+
+    @staticmethod
+    def platforms():
+        return (
+            (PurePosixPath, PurePosixPath('/Work/Project'), '/test/python',
+             PurePosixPath('/Work/Build'),
+             {'ffmpeg': PurePosixPath('/Tools/ffmpeg/bin/ffmpeg'),
+              'ffprobe': PurePosixPath('/Tools/ffmpeg/bin/ffprobe'),
+              'cmake': PurePosixPath('/Tools/cmake/bin/cmake')}),
+            (PureWindowsPath, PureWindowsPath('C:/Work/Project'), 'C:/Python/python.exe',
+             PureWindowsPath('C:/Work/Build'),
+             {'ffmpeg': PureWindowsPath('C:/Tools/ffmpeg/bin/ffmpeg.exe'),
+              'ffprobe': PureWindowsPath('C:/Tools/ffmpeg/bin/ffprobe.exe'),
+              'cmake': PureWindowsPath('C:/Tools/cmake/bin/cmake.exe')}),
+        )
+
+    @staticmethod
+    def required_document(path_class, root, python, build, tools):
+        expected = runner.required_expected_commands(root, python, build, path_class, tools)
+        tests = [{'name': name, 'command': list(spec['command']),
+                  'properties': [{'name': 'LABELS', 'value': list(spec['labels'])},
+                                 {'name': 'TIMEOUT', 'value': float(spec['timeout'])}]}
+                 for name, spec in expected.items()]
+        for name, (labels, timeout) in runner.COMPAT_COMMAND_PROPERTIES.items():
+            tests.append({'name': name, 'command': ['true'],
+                          'properties': [{'name': 'LABELS', 'value': list(labels)},
+                                         {'name': 'TIMEOUT', 'value': float(timeout)}]})
+        return {'tests': tests}
+
+    @staticmethod
+    def entry(document, name):
+        matches = [test for test in document['tests'] if test['name'] == name]
+        if len(matches) != 1:
+            raise AssertionError(name)
+        return matches[0]
+
+    @staticmethod
+    def property(entry, name):
+        for prop in entry['properties']:
+            if prop['name'] == name:
+                return prop
+        raise AssertionError(name)
+
+    def test_required_commands_and_properties_are_bound(self):
+        for path_class, root, python, build, tools in self.platforms():
+            with self.subTest(path_class=path_class.__name__):
+                document = self.required_document(path_class, root, python, build, tools)
+                document['tests'].append({'name': 'unrelated_contract', 'command': ['true']})
+                runner.validate_required_commands(document, root, python, build, path_class, tools)
+                if path_class is PureWindowsPath:
+                    upper_tools = {key: path_class(str(value).upper())
+                                   for key, value in tools.items()}
+                    runner.validate_required_commands(document, r'c:\work\PROJECT',
+                                                      r'c:\python\PYTHON.EXE', r'c:\work\build',
+                                                      path_class, upper_tools)
+                else:
+                    with self.assertRaises(ValueError):
+                        runner.validate_required_commands(document, PurePosixPath('/work/project'),
+                                                          python, build, path_class, tools)
+
+    def test_required_command_binding_mutations_are_rejected(self):
+        # Representative names cover every mutation class and each command
+        # shape (Python options, source files, build targets, embedded
+        # -D paths and the compatibility label/timeout pair).
+        names = (
+            'cuda_output_dir_platform_contract', 'test_compare_sdk_oracle_optimized',
+            'filmscan3_geometry_reference_p10', 'filmscan3_fixture_integrity',
+            'filmscan3_autonomous_manifest', 'standalone_oracle_fixtures',
+            'cpu_isa_selection', 'rgb444_rg48_allocation_failure',
+            'windows_reference_report_artifact', 'qualification_report_contract',
+        ) + tuple(runner.COMPAT_COMMAND_PROPERTIES)
+        for path_class, root, python, build, tools in self.platforms():
+            document = self.required_document(path_class, root, python, build, tools)
+            templates = {name: spec[0] for name, spec in runner.REQUIRED_COMMAND_SPECS.items()}
+
+            def check(name, label, mutate):
+                changed = {'tests': [copy.deepcopy(self.entry(document, name))
+                                     if test['name'] == name else test
+                                     for test in document['tests']]}
+                mutate(changed)
+                with self.subTest(path_class=path_class.__name__, name=name,
+                                  label=label), \
+                     self.assertRaisesRegex(ValueError, re.escape(name)):
+                    runner.validate_required_commands(changed, root, python, build,
+                                                      path_class, tools)
+
+            for name in names:
+                entry = self.entry(document, name)
+                for index, template in enumerate(templates.get(name, ())):
+                    if template in ('-B', '-O'):
+                        def wrong_option(changed, index=index, name=name):
+                            entry = self.entry(changed, name)
+                            token = entry['command'][index]
+                            entry['command'][index] = '-O' if token == '-B' else '-B'
+                        check(name, 'option', wrong_option)
+                    if '{target:' in template:
+                        def wrong_target(changed, index=index, name=name):
+                            entry = self.entry(changed, name)
+                            entry['command'][index] = re.sub(
+                                r'([^/\\=]+?)(\.exe)?$',
+                                lambda match: 'other' + (match.group(2) or ''),
+                                entry['command'][index])
+                        check(name, 'target', wrong_target)
+                    if '{source}/' in template and re.search(r'\.[A-Za-z0-9]+$', template):
+                        def wrong_file(changed, index=index, name=name):
+                            entry = self.entry(changed, name)
+                            entry['command'][index] = re.sub(
+                                r'([^/\\]+?)(\.[A-Za-z0-9]+)$', r'other\2',
+                                entry['command'][index])
+                        check(name, 'file', wrong_file)
+                labels = list(self.property(entry, 'LABELS')['value'])
+                timeout = self.property(entry, 'TIMEOUT')['value']
+                for label, value in (
+                        ('labels-missing', labels[1:]),
+                        ('labels-extra', labels + ['extra']),
+                        ('labels-unknown', ['unknown-label'] + labels[1:])):
+                    check(name, label, lambda changed, value=value, name=name:
+                          self.property(self.entry(changed, name), 'LABELS').__setitem__('value', value))
+                for label, value in (
+                        ('timeout-int', int(timeout) + 1),
+                        ('timeout-float', timeout + 0.5),
+                        ('timeout-bool', True),
+                        ('timeout-string', str(int(timeout)))):
+                    check(name, label, lambda changed, value=value, name=name:
+                          self.property(self.entry(changed, name), 'TIMEOUT').__setitem__('value', value))
+                check(name, 'duplicate', lambda changed, name=name: changed['tests'].append(
+                    copy.deepcopy(self.entry(changed, name))))
+                def missing(changed, name=name):
+                    changed['tests'].remove(self.entry(changed, name))
+                check(name, 'missing', missing)
+
+    def test_required_command_coverage_and_runner_order(self):
+        already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
+                   | set(runner.COMPAT_COMMAND_PROPERTIES))
+        remaining = set(runner.REQUIRED) - already
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 135)
+        self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
+        # The four Git-fixture contracts measured 103-295 s on Windows, so
+        # their ceiling is 900 s rather than the 60 s static tier.
+        for name in ('test_rca160_all_channel_contract', 'original_descale_review_contract',
+                     'gop2_reference_inventory_integrity', 'gop2_stage_seal_contract'):
+            self.assertEqual(runner.REQUIRED_COMMAND_SPECS[name][2], 900)
+        path_class, root, python, build, tools = self.platforms()[0]
+        document = self.required_document(path_class, root, python, build, tools)
+        with patch.object(runner, 'REQUIRED', runner.REQUIRED | {'unbound_required_contract'}):
+            with self.assertRaisesRegex(ValueError, 'unbound_required_contract'):
+                runner.validate_required_commands(document, root, python, build,
+                                                  path_class, tools)
+        source = (Path(__file__).resolve().parent / 'run_standalone.py').read_text(encoding='utf-8')
+        call = source.index('validate_required_commands(document, Path')
+        self.assertLess(source.index('validate_gate_guardrails(document, Path'), call)
+        self.assertLess(call, source.index("(build / 'registered-tests.json').write_text"))
+        self.assertLess(call, source.index('ctest_execution_command(ctest, parallel_jobs, junit)'))
+        segment = source[call:source.index("if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT')", call)]
+        for key in ("cache['_Python3_EXECUTABLE']", "cache['HYPERCINE_FFMPEG_EXECUTABLE']",
+                    "cache['HYPERCINE_FFPROBE_EXECUTABLE']",
+                    "cache.get('CMAKE_COMMAND', 'cmake')"):
+            self.assertIn(key, segment)
 
 
 class SanitizerParallelPilotTests(unittest.TestCase):
