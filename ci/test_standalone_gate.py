@@ -908,6 +908,18 @@ class StandaloneGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, name):
                     registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
+    def test_chain_cancellation_registrations_are_mandatory(self):
+        # #144 slice 5: two-stage chain cancellation and first-error precedence
+        # at all four worker widths. Dropping a registration would let the
+        # between-stage refusal or the worker join go green untested.
+        names = tuple('scheduler_t6_chain_144_workers_' + str(w)
+                      for w in (1, 2, 4, 16))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
     def test_both_geometry_checks_must_be_registered(self):
         for name in ('extreme_geometry_c0_arithmetic', 'extreme_geometry_c0_report'):
             self.assertIn(name, REQUIRED)
