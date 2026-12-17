@@ -6,6 +6,7 @@ import copy
 from pathlib import Path, PureWindowsPath, PurePosixPath
 import re
 import shutil
+import sys
 import tempfile
 import hashlib
 import json
@@ -13,8 +14,10 @@ import subprocess
 import unittest
 from unittest.mock import patch
 if __package__:
+    from . import check_required_command_sources as source_guard
     from . import run_standalone as runner
 else:
+    import check_required_command_sources as source_guard
     import run_standalone as runner
 
 REQUIRED = runner.REQUIRED
@@ -397,6 +400,114 @@ class UpstreamVerifierGuardTests(unittest.TestCase):
         self.assertIn('from check_upstream_immutable import verify_upstream', runner_source)
         for name in ('upstream_immutable', 'upstream_immutable_guardrails'):
             self.assertIn(name, REQUIRED)
+
+
+class RequiredCommandSourceGuardTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+    legacy_guarded_sources = frozenset((
+        'ci/check_upstream_immutable.py',
+        'ci/test_upstream_immutable.py',
+        'docs/validation/metal-packet-capture-381-20261118.json',
+        'tests/test_ffmpeg_oracle_qualification.py',
+        'tests/test_metal_packet_capture.py',
+        'tools/metal_packet_capture.py',
+    ))
+    representative_sources = (
+        'ci/test_cuda_host_compiler.py',
+        'docs/validation/extreme-geometry-c0.json',
+        'tests/fixtures/macos-filmscan3/manifest.json',
+        'tests/test_cuda_output_dir_platform.py',
+    )
+
+    def test_required_command_source_paths_are_complete(self):
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 135)
+        paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
+        self.assertEqual(len(paths), 64)
+        self.assertEqual(len(set(paths)), 64)
+        self.assertEqual(paths, tuple(sorted(paths)))
+        self.assertEqual(sum(path.endswith('.py') for path in paths), 60)
+        self.assertEqual(sum(path.endswith('.json') for path in paths), 4)
+        self.assertNotIn('..', paths)
+        self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in paths))
+        self.assertIn('docs/validation/extreme-geometry-c0.json', paths)
+        self.assertIn('docs/validation/macos-decode-p7/public-sdk-fixture.json', paths)
+        for path in paths:
+            self.assertTrue((self.root / path).is_file(), path)
+        guarded = set(self.legacy_guarded_sources)
+        self.assertEqual(len(guarded), 6)
+        self.assertTrue(guarded <= set(paths))
+        self.assertEqual(len(set(paths) - guarded), 58)
+        for path_class in (PurePosixPath, PureWindowsPath):
+            with self.subTest(path_class=path_class.__name__):
+                self.assertEqual(
+                    source_guard.required_command_source_paths(
+                        runner.REQUIRED_COMMAND_SPECS, path_class),
+                    paths)
+        self.assertEqual(source_guard.check_required_command_sources(self.root), 64)
+        result = subprocess.run(
+            [sys.executable, '-B',
+             str(self.root / 'ci' / 'check_required_command_sources.py'), str(self.root)],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(), 'Required standalone command sources: 64')
+        self.assertEqual(result.stderr, '')
+
+    def test_missing_or_directory_command_source_is_refused(self):
+        paths = source_guard.required_command_source_paths()
+        self.assertEqual(len(paths), 64)
+        for relative in self.representative_sources:
+            self.assertIn(relative, paths)
+        helper = self.root / 'ci' / 'check_required_command_sources.py'
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            for relative in paths:
+                target = tree.joinpath(*relative.split('/'))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text('placeholder\n', encoding='utf-8')
+            self.assertEqual(source_guard.check_required_command_sources(tree), 64)
+            for relative in paths:
+                target = tree.joinpath(*relative.split('/'))
+                expected = 'Required standalone command source missing: ' + relative
+                target.unlink()
+                with self.subTest(missing=relative), self.assertRaises(ValueError) as caught:
+                    source_guard.check_required_command_sources(tree)
+                self.assertEqual(str(caught.exception), expected)
+                if relative in self.representative_sources:
+                    target.mkdir()
+                    with self.subTest(directory=relative), self.assertRaises(ValueError) as caught:
+                        source_guard.check_required_command_sources(tree)
+                    self.assertEqual(str(caught.exception), expected)
+                    result = subprocess.run(
+                        [sys.executable, '-B', str(helper), str(tree)],
+                        capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, '')
+                    self.assertEqual(result.stderr.strip(), expected)
+                    self.assertNotIn(str(tree), result.stderr)
+                    target.rmdir()
+                target.write_text('placeholder\n', encoding='utf-8')
+
+    def test_cmake_runs_the_command_source_guard_before_ctest(self):
+        cmake = (self.root / 'CMakeLists.txt').read_text(encoding='utf-8')
+        self.assertEqual(cmake.count('# Issue #303 S12:'), 1)
+        guard = cmake.split('# Issue #303 S12:', 1)[1]
+        self.assertLess(cmake.index('# Issue #303 S11:'), cmake.index('# Issue #303 S12:'))
+        self.assertLess(cmake.index('# Issue #303 S12:'),
+                        cmake.index('add_test(NAME rgb444_packet_probe'))
+        guard = guard.split('add_test(NAME rgb444_packet_probe', 1)[0]
+        self.assertIn('execute_process(', guard)
+        self.assertIn('COMMAND "${Python3_EXECUTABLE}" -B', guard)
+        self.assertIn('"${PROJECT_SOURCE_DIR}/ci/check_required_command_sources.py"', guard)
+        self.assertIn('"${PROJECT_SOURCE_DIR}"', guard)
+        self.assertIn('if(NOT required_command_sources_result STREQUAL "0")', guard)
+        self.assertIn('message(FATAL_ERROR "${required_command_sources_error}")', guard)
+        self.assertNotIn('add_test(', guard)
+        self.assertNotIn('check_required_command_sources', runner.REQUIRED)
+        self.assertNotIn('check_required_command_sources', runner.REQUIRED_COMMAND_SPECS)
+        helper = (self.root / 'ci' / 'check_required_command_sources.py').read_text(encoding='utf-8')
+        self.assertIn('from .run_standalone import REQUIRED_COMMAND_SPECS', helper)
+        self.assertIn('from run_standalone import REQUIRED_COMMAND_SPECS', helper)
+        self.assertNotIn('subprocess', helper)
 
 
 class RequiredCommandBindingTests(unittest.TestCase):
