@@ -251,7 +251,8 @@ class SyntheticLedgerTests(unittest.TestCase):
                              "tests/test_vc5_synthetic_ledger.py", "tools/vc5_inspect.py",
                              "tools/vc5_synthetic_packet.py", "tools/vc5_artifact_scan.py",
                              "tests/test_vc5_artifact_scan.py",
-                             "tests/test_vc5_artifact_scan_mutations.py")
+                             "tests/test_vc5_artifact_scan_mutations.py",
+                             "tests/test_vc5_artifact_scan_encoder.py")
             for name in guarded_files:
                 target = source_root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
@@ -264,7 +265,8 @@ class SyntheticLedgerTests(unittest.TestCase):
             self.assertEqual(good.returncode, 0, good.stderr)
             for missing in ("tests/test_vc5_synthetic_ledger.py", "tools/vc5_synthetic_packet.py",
                             "tools/vc5_artifact_scan.py", "tests/test_vc5_artifact_scan.py",
-                            "tests/test_vc5_artifact_scan_mutations.py"):
+                            "tests/test_vc5_artifact_scan_mutations.py",
+                            "tests/test_vc5_artifact_scan_encoder.py"):
                 target = source_root / missing
                 target.unlink()
                 with self.subTest(missing=missing):

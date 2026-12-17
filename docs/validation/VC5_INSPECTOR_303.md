@@ -270,10 +270,12 @@ The production inspector and its refusal rules are unchanged. The Python 3.12
 workflow pin and its exact indexed frozen-step inverse remain paired; current
 combined CTest and hosted results are recorded by the integration PR.
 
-The SDK-free CTest registration includes all six entries: inspector contract,
-inspector mutation, and synthetic ledger, each in normal and optimized Python.
-The strict standalone inventory requires all six. To select only these checks
-from an already configured build (not a substitute for the full suite):
+The SDK-free CTest registration includes all twelve entries: inspector contract,
+inspector mutation, synthetic ledger, artifact scan, scanner mutation and
+encoder artifact scan, each in normal and optimized Python. The strict
+standalone inventory requires all twelve. To select only the inspector and
+synthetic-ledger checks from an already configured build (not a substitute for
+the full suite):
 
 ```sh
 ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^test_vc5_(inspect|synthetic_ledger)'
@@ -323,22 +325,33 @@ existing standalone S4 encoder binding is the only encoder integration: the
 `00 01 00 09`) is scanned as legacy framing (`claim: vc5` gives
 `FAIL`/`DIALECT_CLAIM_MISMATCH`; `claim: legacy-cfhd` gives
 `NOT_APPLICABLE`), never as VC-5 `PASS`. `tests/test_vc5_artifact_scan_encoder.py`
-is not in the strict contract inventory; its two CTests remain governed by the
-standalone encoder-target guard.
+is in the strict contract inventory, and its two CTests are bound by the same
+standalone command/label/timeout validator as the other ten VC-5 names.
 
 The SDK-free contract function registers four scanner CTests
 (`test_vc5_artifact_scan`, `..._optimized`, `..._mutations`,
 `..._mutations_optimized`) with the `validation;vc5-structure` label and a
-30 s timeout (45 s for the mutation pair). The strict contract inventory now
-requires eight files: the five inspector/ledger files plus
-`tools/vc5_artifact_scan.py`, `tests/test_vc5_artifact_scan.py` and
-`tests/test_vc5_artifact_scan_mutations.py`. The strict standalone mandatory
-list includes those four names plus the two S4 encoder names; removing a
-required source file fails a fresh configure, and removing a mandatory name
-fails the standalone gate mirror. The synthetic-ledger fixture that exercises
-`hypercine_require_vc5_contract_files` now seeds all eight required files and
+30 s timeout (45 s for the mutation pair). The strict contract inventory
+requires nine files: the five inspector/ledger files plus
+`tools/vc5_artifact_scan.py`, `tests/test_vc5_artifact_scan.py`,
+`tests/test_vc5_artifact_scan_mutations.py` and
+`tests/test_vc5_artifact_scan_encoder.py`. Removing a required source file
+fails a fresh configure. The synthetic-ledger fixture that exercises
+`hypercine_require_vc5_contract_files` now seeds all nine required files and
 normalizes CMake line wrapping in its refusal message; the ledger generator and
 inspector behavior are unchanged.
+
+The standalone mandatory list contains all twelve VC-5 names (the ten
+inspector/ledger/scanner names plus the two S4 encoder names), and
+`validate_vc5_commands` binds each name to exactly one CTest entry: the exact
+command array, the `{validation, vc5-structure}` label set and the numeric
+timeout (30 s, 120 s for the ledger pair, 45 s for the mutation pair). The
+encoder target is derived from the resolved build directory and compared through
+the path class, `.exe` included on Windows, so no host-specific absolute path
+is hardcoded. A missing or duplicate entry or a wrong option, file, label,
+timeout or encoder target raises a `ValueError` naming the test. The standalone
+gate mirror file now covers all twelve names, and removing a mandatory name
+fails both the runner inventory and the gate mirror.
 
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
@@ -355,13 +368,15 @@ components (POSIX), and the symbolic-link controls run only where symlinks can
 be created. On Windows the newline subcase is not executed rather than
 failing the whole suite, and symlink controls run when the host allows them.
 
-Run the scanner contract, its mutation suite and the focused CTest selection:
+Run the scanner contract, its mutation suite, the gate mirror and the focused
+CTest selection:
 
 ```sh
 python3 -B tests/test_vc5_artifact_scan.py -v
 python3 -B tests/test_vc5_artifact_scan_mutations.py -v
 python3 -B -O tests/test_vc5_artifact_scan.py -v
 python3 -B -O tests/test_vc5_artifact_scan_mutations.py -v
+python3 -B ci/test_standalone_gate.py -v
 ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^test_vc5_artifact_scan'
 ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^test_vc5_(inspect|synthetic_ledger)'
 ```
