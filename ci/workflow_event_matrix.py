@@ -917,11 +917,14 @@ def check_contract(docs: dict[str, dict[str, Any]]) -> list[Finding]:
                     violation("R17", f"{event.label}: {path} omits CUDA job {job}")
 
     # R16: the required privacy job is the only thing one head may run twice,
-    # and its workflow must stay free of a workflow-level `concurrency:`.
-    # Cancelling a superseded push run is how an intermediate commit loses its
-    # only scan: the surviving run starts at `github.event.before`, which is
-    # newer than the cancelled commit's range. Whether the required job is
-    # scheduled at all is R1's control, not this one.
+    # and its workflow and job must stay free of `concurrency:`. The Windows
+    # unit-hook job may cancel superseded PR or main-push runs; it inspects no
+    # history. Cancelling a superseded push run of `publication-privacy` is
+    # how an intermediate commit loses its only scan: the surviving run starts
+    # at `github.event.before`, which is newer than the cancelled commit's
+    # range. That job-level check is independent of the workflow-level one.
+    # Whether the required job is scheduled at all is R1's control, not this
+    # one.
     required_key = (PRIVACY_WORKFLOW, PRIVACY_JOB)
     head_pairs = [
         (push_event, pr_event)
@@ -946,6 +949,13 @@ def check_contract(docs: dict[str, dict[str, Any]]) -> list[Finding]:
         violation(
             "R16",
             f"{PRIVACY_WORKFLOW} declares workflow-level concurrency;"
+            " a superseded push run would skip its commit range",
+        )
+    privacy_job = (privacy_doc.get("jobs") or {}).get(PRIVACY_JOB)
+    if isinstance(privacy_job, dict) and privacy_job.get("concurrency"):
+        violation(
+            "R16",
+            f"{PRIVACY_WORKFLOW}:{PRIVACY_JOB} declares job-level concurrency;"
             " a superseded push run would skip its commit range",
         )
 

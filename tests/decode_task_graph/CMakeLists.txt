@@ -170,4 +170,24 @@ if(HYPERCINE_BUILD_TESTS)
             TIMEOUT 120
             PASS_REGULAR_EXPRESSION "SCHEDULER-T5 PASS")
     endforeach()
+
+    # #160 S3: synthetic premature band read. The existing publish seam holds a
+    # band-0 publish_plane() after its payload record and before the version
+    # release-store. A consumer without a band-0 completion requirement reads
+    # the stale pre-existing plane; declaring band 0 as an input and waiting
+    # removes the stale read. The broken-requirement arm restores it as the
+    # induced positive control. Test-only; no decoder, SDK, corpus or upstream.
+    add_executable(test_scheduler_premature_read_160
+        test_scheduler_premature_read_160.cpp)
+    target_compile_definitions(test_scheduler_premature_read_160 PRIVATE
+        HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK=1)
+    target_link_libraries(test_scheduler_premature_read_160
+        PRIVATE hypercine_decode_task_graph)
+    foreach(workers 2 4 16)
+        add_test(NAME scheduler_premature_read_160_workers_${workers}
+                 COMMAND test_scheduler_premature_read_160 ${workers})
+        set_tests_properties(scheduler_premature_read_160_workers_${workers} PROPERTIES
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "SCHEDULER-160-S3 PASS")
+    endforeach()
 endif()

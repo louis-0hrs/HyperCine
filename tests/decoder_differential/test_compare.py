@@ -79,6 +79,34 @@ class MetricsTest(unittest.TestCase):
                 self.assertEqual(sum(m['samples'] for m in bins.values()), plane['samples'])
                 self.assertEqual(sum(m['mismatches'] for m in bins.values()), plane['mismatches'])
 
+    def test_narrow_yuv422_border_counts_each_sample_once(self):
+        w, h = 14, 20
+        samples = [0] * (w*h*2)
+        mid = h//2
+        samples[mid*w + 6] = 1
+        samples[w*h + mid*(w//2) + 3] = 1
+        samples[w*h + w*h//2 + mid*(w//2) + 3] = 1
+        raw = struct.pack(f'<{len(samples)}H', *samples)
+        planes = compare(raw, bytes(len(raw)), w, h)
+        for name, count in (('Y', w*h), ('Cb', w*h//2), ('Cr', w*h//2)):
+            with self.subTest(plane=name):
+                border = planes[name]['groups']['border']
+                self.assertEqual(border['border']['samples'], count)
+                self.assertEqual(border['border']['mismatches'], 1)
+                self.assertEqual(border['interior']['samples'], 0)
+
+    def test_narrow_bgra_border_counts_each_sample_once(self):
+        w, h = 14, 20
+        raw = bytearray(w*h*4)
+        i = ((h//2)*w + 6)*4
+        raw[i:i+4] = bytes([1, 2, 3, 4])
+        for name, plane in compare_bgra(raw, bytes(len(raw)), w, h).items():
+            with self.subTest(channel=name):
+                border = plane['groups']['border']
+                self.assertEqual(border['border']['samples'], w*h)
+                self.assertEqual(border['border']['mismatches'], 1)
+                self.assertEqual(border['interior']['samples'], 0)
+
     def test_basic_detail_is_exhaustive_and_reports_omission(self):
         w, h = 8, 4
         a = [512]*(w*h*2)
