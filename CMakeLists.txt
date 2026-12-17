@@ -245,6 +245,12 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_rca161_domain_literals_contract
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_domain_literals.py")
     set_tests_properties(test_rca161_domain_literals_contract PROPERTIES LABELS "validation")
+    # #161 blocked matrix (slice N4). Keeps the private-corpus replay blocked
+    # in every environment and binds the recorded arm rates to their sources;
+    # mutates scratch copies to prove each claim can fail. No decode or GPU.
+    add_test(NAME test_rca161_blocked_matrix_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_blocked_matrix.py")
+    set_tests_properties(test_rca161_blocked_matrix_contract PROPERTIES LABELS "validation")
     # #161 worker-path anchor contract. Pins the single TAG_CPU_MAX parse site
     # and the capabilities -> entropy pool -> threading chain in the frozen
     # tree; mutates scratch copies to prove each claim can fail. No decode.

@@ -55,5 +55,80 @@
       "value": "12ed7b2b8d1b06d87fa693db6ac72474ece13632c2d8ffe6981a52f52e1480fd",
       "evidence": "docs/validation/RCA159_BAND0_WITNESS.md:118"
     }
-  ]
+  ],
+  "blocked_matrix": {
+    "replay": {
+      "id": "private_corpus_replay",
+      "status": "BLOCKED_MISSING_PRIVATE_CORPUS",
+      "reason": "private corpus and private instrumentation are not bound for replay",
+      "capabilities": {
+        "decoder_replayed": false,
+        "raw_coefficient_differences_recomputed": false,
+        "original_sdk_fixed": false
+      }
+    },
+    "gate_120": {
+      "issue": 120,
+      "status": "REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED"
+    },
+    "arm_rates": {
+      "meaning": "observed arm rates, not defect frequencies; no pooled significance",
+      "rows": [
+        {
+          "id": "windows_O",
+          "platform": "windows",
+          "arm": "O",
+          "divergent": 4,
+          "processes": 120,
+          "rate": "4/120",
+          "evidence": "docs/validation/GOP2_PHASEB_MACOS_REPRESENTATION_REVIEW.md:43"
+        },
+        {
+          "id": "windows_B",
+          "platform": "windows",
+          "arm": "B",
+          "divergent": 0,
+          "processes": 120,
+          "rate": "0/120",
+          "evidence": "docs/validation/GOP2_PHASEB_MACOS_REPRESENTATION_REVIEW.md:43"
+        },
+        {
+          "id": "windows_AP",
+          "platform": "windows",
+          "arm": "A′",
+          "divergent": 1,
+          "processes": 120,
+          "rate": "1/120",
+          "evidence": "docs/validation/GOP2_PHASEB_MACOS_REPRESENTATION_REVIEW.md:43"
+        },
+        {
+          "id": "linux_A",
+          "platform": "linux",
+          "arm": "A",
+          "divergent": 25,
+          "processes": 120,
+          "rate": "25/120",
+          "evidence": "issue 161 body: 2026-10-19 authoritative decision"
+        },
+        {
+          "id": "linux_B",
+          "platform": "linux",
+          "arm": "B",
+          "divergent": 0,
+          "processes": 120,
+          "rate": "0/120",
+          "evidence": "issue 161 body: 2026-10-19 authoritative decision"
+        },
+        {
+          "id": "linux_AP",
+          "platform": "linux",
+          "arm": "A′",
+          "divergent": 30,
+          "processes": 120,
+          "rate": "30/120",
+          "evidence": "issue 161 body: 2026-10-19 authoritative decision"
+        }
+      ]
+    }
+  }
 }
