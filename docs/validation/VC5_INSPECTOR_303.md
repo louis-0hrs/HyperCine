@@ -408,6 +408,18 @@ it. CTest totals remain 194 overall, 12 `test_vc5*` and 6
 `test_vc5_artifact_scan*`, and the standalone gate mirror now covers 64
 checks. No conformance claim is made.
 
+The self-binding guard also requires both upstream verifier sources at
+configuration time: `CMakeLists.txt` fails when
+`ci/check_upstream_immutable.py` or `ci/test_upstream_immutable.py` is
+missing or a directory (`Required standalone upstream verifier source
+missing: <file>`). These are the module `ci/run_standalone.py` imports
+`verify_upstream` from at startup and the two tests `upstream_immutable` and
+`upstream_immutable_guardrails` in `REQUIRED`, so deleting a verifier cannot
+stay invisible until the gate run. This guard is separate from the nine-file
+VC-5 contract inventory and from the 151/151 binding; the CTest totals stay
+194 overall, 12 `test_vc5*` and 6 `test_vc5_artifact_scan*`, and the
+standalone gate mirror now covers 65 checks. No conformance claim is made.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
