@@ -4,12 +4,15 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Run the complete standalone gate; missing or skipped tests are failures."""
 import argparse
+import ast
 import json
 import os
 from pathlib import Path
 import platform
+import re
 import subprocess
 import sys
+import tempfile
 import xml.etree.ElementTree as ET
 if __package__:
     from .check_upstream_immutable import verify_upstream
@@ -213,33 +216,47 @@ def validate_compat_commands(document, source, python, path_class=Path):
             raise ValueError('invalid compatibility CTest command: ' + name)
 
 
-def validate_vc5_commands(document, source, python, build, path_class=Path):
-    """Bind the 12 mandatory VC-5 names to their CTest commands and properties."""
+VC5_TEST_SPECS = {
+    'test_vc5_inspect': ('test_vc5_inspect.py', False, 30),
+    'test_vc5_inspect_optimized': ('test_vc5_inspect.py', True, 30),
+    'test_vc5_inspect_mutations': ('test_vc5_inspect_mutations.py', False, 30),
+    'test_vc5_inspect_mutations_optimized': ('test_vc5_inspect_mutations.py', True, 30),
+    'test_vc5_synthetic_ledger': ('test_vc5_synthetic_ledger.py', False, 120),
+    'test_vc5_synthetic_ledger_optimized': ('test_vc5_synthetic_ledger.py', True, 120),
+    'test_vc5_artifact_scan': ('test_vc5_artifact_scan.py', False, 30),
+    'test_vc5_artifact_scan_optimized': ('test_vc5_artifact_scan.py', True, 30),
+    'test_vc5_artifact_scan_mutations': ('test_vc5_artifact_scan_mutations.py', False, 45),
+    'test_vc5_artifact_scan_mutations_optimized': ('test_vc5_artifact_scan_mutations.py', True, 45),
+    'test_vc5_artifact_scan_encoder': ('test_vc5_artifact_scan_encoder.py', False, 30),
+    'test_vc5_artifact_scan_encoder_optimized': ('test_vc5_artifact_scan_encoder.py', True, 30),
+}
+VC5_CONTRACT_REFERENCE = re.compile(r'^(?:tests|tools)/[A-Za-z0-9_.-]+\.py$')
+
+
+def vc5_expected_commands(source, python, build, path_class=Path):
+    """Build the 12 mandatory VC-5 CTest commands from one shared definition."""
     source, build = path_class(source), path_class(build)
     python = str(python)
     # Only Windows path classes carry a drive letter; the smoke target then has .exe.
     windows = bool(path_class('C:/build').drive)
     encoder = str(build / ('hypercine_encode_smoke.exe' if windows else 'hypercine_encode_smoke'))
-    expected = {
-        'test_vc5_inspect': ('test_vc5_inspect.py', False, 30),
-        'test_vc5_inspect_optimized': ('test_vc5_inspect.py', True, 30),
-        'test_vc5_inspect_mutations': ('test_vc5_inspect_mutations.py', False, 30),
-        'test_vc5_inspect_mutations_optimized': ('test_vc5_inspect_mutations.py', True, 30),
-        'test_vc5_synthetic_ledger': ('test_vc5_synthetic_ledger.py', False, 120),
-        'test_vc5_synthetic_ledger_optimized': ('test_vc5_synthetic_ledger.py', True, 120),
-        'test_vc5_artifact_scan': ('test_vc5_artifact_scan.py', False, 30),
-        'test_vc5_artifact_scan_optimized': ('test_vc5_artifact_scan.py', True, 30),
-        'test_vc5_artifact_scan_mutations': ('test_vc5_artifact_scan_mutations.py', False, 45),
-        'test_vc5_artifact_scan_mutations_optimized': ('test_vc5_artifact_scan_mutations.py', True, 45),
-        'test_vc5_artifact_scan_encoder': ('test_vc5_artifact_scan_encoder.py', False, 30),
-        'test_vc5_artifact_scan_encoder_optimized': ('test_vc5_artifact_scan_encoder.py', True, 30),
-    }
-    for name, (filename, optimized, timeout) in expected.items():
+    expected = {}
+    for name, (filename, optimized, timeout) in VC5_TEST_SPECS.items():
         command = [python, '-B'] + (['-O'] if optimized else []) + [str(source / 'tests' / filename)]
         path_positions = {0, len(command) - 1}
         if name.startswith('test_vc5_artifact_scan_encoder'):
             command.append(encoder)
             path_positions |= {len(command) - 2, len(command) - 1}
+        expected[name] = {'command': command, 'path_positions': path_positions,
+                          'labels': ['validation', 'vc5-structure'], 'timeout': timeout}
+    return expected
+
+
+def validate_vc5_commands(document, source, python, build, path_class=Path):
+    """Bind the 12 mandatory VC-5 names to their CTest commands and properties."""
+    for name, expected in vc5_expected_commands(source, python, build, path_class).items():
+        command = expected['command']
+        path_positions = expected['path_positions']
         matches = [test for test in document['tests'] if test.get('name') == name]
         if len(matches) != 1:
             raise ValueError('missing/duplicate VC-5 CTest registration: ' + name)
@@ -254,11 +271,148 @@ def validate_vc5_commands(document, source, python, build, path_class=Path):
         labels = properties.get('LABELS')
         if (not isinstance(labels, list) or len(labels) != 2
                 or any(not isinstance(label, str) for label in labels)
-                or set(labels) != {'validation', 'vc5-structure'}):
+                or set(labels) != set(expected['labels'])):
             raise ValueError('invalid VC-5 CTest labels: ' + name)
         value = properties.get('TIMEOUT')
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != timeout:
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != expected['timeout']:
             raise ValueError('invalid VC-5 CTest timeout: ' + name)
+
+
+def vc5_inventory_entries(source, cmake, path_class=Path):
+    """Read the single nine-file VC-5 contract list from its CMake module."""
+    source = path_class(source)
+    guard = source / 'cmake' / 'vc5_contract_inventory.cmake'
+    driver = ('include("' + guard.as_posix() + '")\n'
+              'foreach(entry IN LISTS HYPERCINE_VC5_CONTRACT_FILES)\n'
+              '    message("${entry}")\n'
+              'endforeach()\n')
+    with tempfile.TemporaryDirectory() as temp:
+        script = Path(temp) / 'vc5_contract_inventory.cmake'
+        script.write_text(driver, encoding='utf-8')
+        try:
+            result = subprocess.run([str(cmake), '-P', str(script)],
+                                    capture_output=True, text=True, timeout=30)
+        except (OSError, subprocess.TimeoutExpired) as error:
+            raise ValueError('VC-5 contract inventory unavailable') from error
+    entries = [line.strip() for line in (result.stdout + '\n' + result.stderr).splitlines()
+               if line.strip()]
+    if result.returncode != 0 or not entries:
+        raise ValueError('VC-5 contract inventory unavailable')
+    paths = [path_class(source / entry) for entry in entries]
+    if len(set(paths)) != len(paths):
+        raise ValueError('VC-5 contract inventory unavailable')
+    return paths
+
+
+def vc5_relative_reference(text):
+    if not isinstance(text, str):
+        return None
+    text = text.replace('\\', '/')
+    return text if VC5_CONTRACT_REFERENCE.match(text) else None
+
+
+def vc5_path_references(text, current, path_class=Path):
+    """Collect tests/ and tools/ references from one Python source file."""
+    references = set()
+    for node in ast.walk(ast.parse(text)):
+        if isinstance(node, ast.Constant) and isinstance(node.value, str):
+            reference = vc5_relative_reference(node.value)
+            if reference:
+                references.add(reference)
+        elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Attribute)
+              and node.func.attr == 'with_name' and node.args
+              and isinstance(node.args[0], ast.Constant)
+              and isinstance(node.args[0].value, str)):
+            reference = vc5_relative_reference(
+                (path_class(current).parent / node.args[0].value).as_posix())
+            if reference:
+                references.add(reference)
+        elif isinstance(node, ast.BinOp) and isinstance(node.op, ast.Div):
+            parts = []
+            tail = node
+            while isinstance(tail, ast.BinOp) and isinstance(tail.op, ast.Div):
+                right = tail.right
+                if isinstance(right, ast.Constant) and isinstance(right.value, str):
+                    parts.insert(0, right.value.replace('\\', '/'))
+                    tail = tail.left
+                else:
+                    break
+            if parts:
+                reference = vc5_relative_reference('/'.join(parts))
+                if reference:
+                    references.add(reference)
+    return references
+
+
+def vc5_command_test_files(document, source, path_class=Path):
+    """Derive the unique test files named by the 12 mandatory VC-5 commands."""
+    source = path_class(source)
+    tests = source / 'tests'
+    files = set()
+    for test in document.get('tests', []):
+        if test.get('name') not in VC5_TEST_SPECS:
+            continue
+        command = test.get('command')
+        if not isinstance(command, list):
+            continue
+        for argument in command:
+            if not isinstance(argument, str):
+                continue
+            try:
+                relative = path_class(argument).relative_to(tests)
+            except ValueError:
+                continue
+            if len(relative.parts) == 1 and relative.suffix == '.py':
+                files.add(path_class(tests / relative))
+    return files
+
+
+def vc5_contract_closure(test_files, source, path_class=Path):
+    """Transitive tests/ and tools/ closure of the derived VC-5 test files."""
+    source = path_class(source)
+    root = Path(str(source))
+    pending = []
+    closure = set()
+    for target in test_files:
+        try:
+            relative = path_class(target).relative_to(source).as_posix()
+        except ValueError:
+            continue
+        if vc5_relative_reference(relative):
+            pending.append(relative)
+    while pending:
+        relative = pending.pop(0)
+        absolute = path_class(source / relative)
+        if absolute in closure:
+            continue
+        closure.add(absolute)
+        try:
+            text = (root / relative).read_text(encoding='utf-8')
+            references = vc5_path_references(text, relative, path_class)
+        except OSError as error:
+            raise ValueError('VC-5 contract inventory mismatch: ' + relative) from error
+        except (SyntaxError, UnicodeError) as error:
+            raise ValueError('VC-5 contract inventory unavailable') from error
+        for reference in sorted(references):
+            if path_class(source / reference) not in closure:
+                pending.append(reference)
+    return closure
+
+
+def validate_vc5_inventory(document, source, cmake, path_class=Path):
+    """Bind the single VC-5 file inventory to the closure of the mandatory commands."""
+    source = path_class(source)
+    test_files = vc5_command_test_files(document, source, path_class)
+    closure = vc5_contract_closure(test_files, source, path_class)
+    try:
+        inventory = {path_class(entry).relative_to(source).as_posix()
+                     for entry in vc5_inventory_entries(source, cmake, path_class)}
+    except ValueError:
+        raise ValueError('VC-5 contract inventory unavailable') from None
+    closure_names = {path_class(path).relative_to(source).as_posix() for path in closure}
+    difference = sorted(closure_names ^ inventory)
+    if difference:
+        raise ValueError('VC-5 contract inventory mismatch: ' + ', '.join(difference))
 
 
 def completed_tests(path, registered):
@@ -315,6 +469,8 @@ def main():
     registered = registered_tests(document, required_tests(cache))
     validate_compat_commands(document, Path(__file__).resolve().parents[1], cache['_Python3_EXECUTABLE'])
     validate_vc5_commands(document, Path(__file__).resolve().parents[1], cache['_Python3_EXECUTABLE'], build)
+    validate_vc5_inventory(document, Path(__file__).resolve().parents[1],
+                           cache.get('CMAKE_COMMAND', 'cmake'))
     if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT') and 'scalar_inverse_original_six_pairs' not in registered:
         raise ValueError('requested original scalar replay not registered')
     (build / 'registered-tests.json').write_text(json.dumps(document, indent=2) + '\n')
