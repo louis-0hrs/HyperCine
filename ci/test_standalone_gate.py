@@ -2,6 +2,7 @@
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Regression checks for false-green CI results, independent of a codec build."""
+import copy
 from pathlib import Path, PureWindowsPath, PurePosixPath
 import tempfile
 import hashlib
@@ -72,6 +73,109 @@ class CompatibilityCommandTests(unittest.TestCase):
                 runner.validate_compat_commands({'tests': [t for t in document['tests'] if t is not item]}, root, python)
 
 
+class Vc5CommandBindingTests(unittest.TestCase):
+    def platforms(self):
+        return (
+            (PurePosixPath, PurePosixPath('/Work/Project'), '/test/python',
+             PurePosixPath('/Work/Build')),
+            (PureWindowsPath, PureWindowsPath('C:/Work/Project'), 'C:/Python/python.exe',
+             PureWindowsPath(r'C:\Work\Build')),
+        )
+
+    @staticmethod
+    def vc5_document(root, python, encoder):
+        def command(filename, optimized, *extra):
+            return ([python, '-B'] + (['-O'] if optimized else [])
+                    + [str(root / 'tests' / filename)] + list(extra))
+        specs = {
+            'test_vc5_inspect': (command('test_vc5_inspect.py', False), 30),
+            'test_vc5_inspect_optimized': (command('test_vc5_inspect.py', True), 30),
+            'test_vc5_inspect_mutations': (command('test_vc5_inspect_mutations.py', False), 30),
+            'test_vc5_inspect_mutations_optimized': (command('test_vc5_inspect_mutations.py', True), 30),
+            'test_vc5_synthetic_ledger': (command('test_vc5_synthetic_ledger.py', False), 120),
+            'test_vc5_synthetic_ledger_optimized': (command('test_vc5_synthetic_ledger.py', True), 120),
+            'test_vc5_artifact_scan': (command('test_vc5_artifact_scan.py', False), 30),
+            'test_vc5_artifact_scan_optimized': (command('test_vc5_artifact_scan.py', True), 30),
+            'test_vc5_artifact_scan_mutations': (command('test_vc5_artifact_scan_mutations.py', False), 45),
+            'test_vc5_artifact_scan_mutations_optimized': (command('test_vc5_artifact_scan_mutations.py', True), 45),
+            'test_vc5_artifact_scan_encoder': (command('test_vc5_artifact_scan_encoder.py', False, str(encoder)), 30),
+            'test_vc5_artifact_scan_encoder_optimized': (command('test_vc5_artifact_scan_encoder.py', True, str(encoder)), 30),
+        }
+        return {'tests': [{'name': name, 'command': line,
+                           'properties': [{'name': 'LABELS',
+                                           'value': ['validation', 'vc5-structure']},
+                                          {'name': 'TIMEOUT', 'value': float(timeout)}]}
+                          for name, (line, timeout) in specs.items()]}
+
+    def test_vc5_commands_and_properties_are_bound(self):
+        for path_class, root, python, build in self.platforms():
+            name = 'hypercine_encode_smoke.exe' if path_class is PureWindowsPath else 'hypercine_encode_smoke'
+            encoder = path_class(build) / name
+            with self.subTest(path_class=path_class.__name__):
+                document = self.vc5_document(root, python, encoder)
+                # An unrelated CTest entry must not matter to the VC-5 binding.
+                document['tests'].append({'name': 'unrelated_contract', 'command': ['true']})
+                runner.validate_vc5_commands(document, root, python, build, path_class)
+                # Windows identity ignores case and separators; POSIX keeps both.
+                if path_class is PureWindowsPath:
+                    runner.validate_vc5_commands(document, r'c:\work\PROJECT',
+                        r'c:\python\PYTHON.EXE', r'c:\work\build', path_class)
+                else:
+                    with self.assertRaises(ValueError):
+                        runner.validate_vc5_commands(document, PurePosixPath('/work/project'),
+                                                     python, build, path_class)
+
+    def test_vc5_command_binding_mutations_are_rejected(self):
+        for path_class, root, python, build in self.platforms():
+            name = 'hypercine_encode_smoke.exe' if path_class is PureWindowsPath else 'hypercine_encode_smoke'
+            encoder = path_class(build) / name
+            document = self.vc5_document(root, python, encoder)
+            for index, test in enumerate(document['tests']):
+                entry_name = test['name']
+                optimized = entry_name.endswith('_optimized')
+                encoder_entry = entry_name.startswith('test_vc5_artifact_scan_encoder')
+                file_position = 3 if optimized else 2
+                option_positions = (1, 2) if optimized else (1,)
+
+                def check(label, mutate):
+                    changed = copy.deepcopy(document)
+                    mutate(changed['tests'])
+                    with self.subTest(name=entry_name, label=label), \
+                         self.assertRaisesRegex(ValueError, entry_name):
+                        runner.validate_vc5_commands(changed, root, python, build, path_class)
+
+                for position in option_positions:
+                    def wrong_option(tests, position=position):
+                        token = tests[index]['command'][position]
+                        tests[index]['command'][position] = '-O' if token == '-B' else '-B'
+                    check('option', wrong_option)
+                check('file', lambda tests: tests[index]['command'].__setitem__(
+                    file_position, str(path_class(tests[index]['command'][file_position]).with_name('test_wrong.py'))))
+                for labels in (['validation'], ['validation', 'unknown-label'],
+                               ['validation', 'vc5-structure', 'extra']):
+                    check('label', lambda tests, labels=labels: tests[index]['properties'][0].__setitem__('value', labels))
+                timeout = test['properties'][1]['value']
+                check('timeout-int', lambda tests: tests[index]['properties'][1].__setitem__('value', int(timeout) + 1))
+                check('timeout-float', lambda tests: tests[index]['properties'][1].__setitem__('value', timeout + 0.5))
+                if encoder_entry:
+                    target = path_class(test['command'][-1])
+                    check('encoder-name', lambda tests: tests[index]['command'].__setitem__(
+                        len(tests[index]['command']) - 1, str(target.with_name('other' + target.suffix))))
+                    check('encoder-directory', lambda tests: tests[index]['command'].__setitem__(
+                        len(tests[index]['command']) - 1,
+                        str(target.parent.parent / 'Other' / target.name)))
+                check('duplicate', lambda tests: tests.append(copy.deepcopy(tests[index])))
+                check('missing', lambda tests: tests.pop(index))
+
+    def test_runner_calls_vc5_binding_before_ctest(self):
+        source = (Path(__file__).resolve().parent / 'run_standalone.py').read_text()
+        call = source.index('validate_vc5_commands(document, Path')
+        line = source[call:source.index('\n', call)]
+        self.assertIn("cache['_Python3_EXECUTABLE'], build)", line)
+        self.assertLess(call, source.index("(build / 'registered-tests.json').write_text"))
+        self.assertLess(call, source.index('ctest_execution_command(ctest, parallel_jobs, junit)'))
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
@@ -116,6 +220,12 @@ class StandaloneGateTests(unittest.TestCase):
         for name in ('test_vc5_artifact_scan', 'test_vc5_artifact_scan_optimized',
                      'test_vc5_artifact_scan_mutations', 'test_vc5_artifact_scan_mutations_optimized',
                      'test_vc5_artifact_scan_encoder', 'test_vc5_artifact_scan_encoder_optimized'):
+            self.assertIn(name, REQUIRED)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_vc5_synthetic_ledger_registrations_are_mandatory(self):
+        for name in ('test_vc5_synthetic_ledger', 'test_vc5_synthetic_ledger_optimized'):
             self.assertIn(name, REQUIRED)
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
                 registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})

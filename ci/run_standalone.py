@@ -213,6 +213,54 @@ def validate_compat_commands(document, source, python, path_class=Path):
             raise ValueError('invalid compatibility CTest command: ' + name)
 
 
+def validate_vc5_commands(document, source, python, build, path_class=Path):
+    """Bind the 12 mandatory VC-5 names to their CTest commands and properties."""
+    source, build = path_class(source), path_class(build)
+    python = str(python)
+    # Only Windows path classes carry a drive letter; the smoke target then has .exe.
+    windows = bool(path_class('C:/build').drive)
+    encoder = str(build / ('hypercine_encode_smoke.exe' if windows else 'hypercine_encode_smoke'))
+    expected = {
+        'test_vc5_inspect': ('test_vc5_inspect.py', False, 30),
+        'test_vc5_inspect_optimized': ('test_vc5_inspect.py', True, 30),
+        'test_vc5_inspect_mutations': ('test_vc5_inspect_mutations.py', False, 30),
+        'test_vc5_inspect_mutations_optimized': ('test_vc5_inspect_mutations.py', True, 30),
+        'test_vc5_synthetic_ledger': ('test_vc5_synthetic_ledger.py', False, 120),
+        'test_vc5_synthetic_ledger_optimized': ('test_vc5_synthetic_ledger.py', True, 120),
+        'test_vc5_artifact_scan': ('test_vc5_artifact_scan.py', False, 30),
+        'test_vc5_artifact_scan_optimized': ('test_vc5_artifact_scan.py', True, 30),
+        'test_vc5_artifact_scan_mutations': ('test_vc5_artifact_scan_mutations.py', False, 45),
+        'test_vc5_artifact_scan_mutations_optimized': ('test_vc5_artifact_scan_mutations.py', True, 45),
+        'test_vc5_artifact_scan_encoder': ('test_vc5_artifact_scan_encoder.py', False, 30),
+        'test_vc5_artifact_scan_encoder_optimized': ('test_vc5_artifact_scan_encoder.py', True, 30),
+    }
+    for name, (filename, optimized, timeout) in expected.items():
+        command = [python, '-B'] + (['-O'] if optimized else []) + [str(source / 'tests' / filename)]
+        path_positions = {0, len(command) - 1}
+        if name.startswith('test_vc5_artifact_scan_encoder'):
+            command.append(encoder)
+            path_positions |= {len(command) - 2, len(command) - 1}
+        matches = [test for test in document['tests'] if test.get('name') == name]
+        if len(matches) != 1:
+            raise ValueError('missing/duplicate VC-5 CTest registration: ' + name)
+        actual = matches[0].get('command')
+        if (not isinstance(actual, list) or len(actual) != len(command)
+                or any(not isinstance(got, str) or
+                       (path_class(got) != path_class(want) if i in path_positions else got != want)
+                       for i, (got, want) in enumerate(zip(actual, command)))):
+            raise ValueError('invalid VC-5 CTest command: ' + name)
+        properties = {prop.get('name'): prop.get('value')
+                      for prop in matches[0].get('properties', [])}
+        labels = properties.get('LABELS')
+        if (not isinstance(labels, list) or len(labels) != 2
+                or any(not isinstance(label, str) for label in labels)
+                or set(labels) != {'validation', 'vc5-structure'}):
+            raise ValueError('invalid VC-5 CTest labels: ' + name)
+        value = properties.get('TIMEOUT')
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != timeout:
+            raise ValueError('invalid VC-5 CTest timeout: ' + name)
+
+
 def completed_tests(path, registered):
     root = ET.parse(path).getroot()
     cases = list(root.iter('testcase'))
@@ -266,6 +314,7 @@ def main():
     document = json.loads(subprocess.check_output(ctest + ['--show-only=json-v1'], text=True))
     registered = registered_tests(document, required_tests(cache))
     validate_compat_commands(document, Path(__file__).resolve().parents[1], cache['_Python3_EXECUTABLE'])
+    validate_vc5_commands(document, Path(__file__).resolve().parents[1], cache['_Python3_EXECUTABLE'], build)
     if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT') and 'scalar_inverse_original_six_pairs' not in registered:
         raise ValueError('requested original scalar replay not registered')
     (build / 'registered-tests.json').write_text(json.dumps(document, indent=2) + '\n')
