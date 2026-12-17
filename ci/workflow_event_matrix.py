@@ -905,6 +905,60 @@ def check_contract(docs: dict[str, dict[str, Any]]) -> list[Finding]:
                 if not _by(toolchain_plan, "ci-cuda-build.yml", job):
                     violation("R15", f"{event.label}: {path} omits CUDA job {job}")
 
+    # R17: upstream-only edits must also exercise both CUDA gates. Check a
+    # root-level SDK file and a nested source so a narrowed glob cannot hide either.
+    for event in events:
+        if event.name != "pull_request" and event.label != "main push":
+            continue
+        for path in ("upstream/CMakeLists.txt", "upstream/Codec/allocator.c"):
+            sdk_plan = plan(docs, replace(event, changed=[path]))
+            for job in ("cuda-build", "inventory-gate-selftest"):
+                if not _by(sdk_plan, "ci-cuda-build.yml", job):
+                    violation("R17", f"{event.label}: {path} omits CUDA job {job}")
+
+    # R16: the required privacy job is the only thing one head may run twice,
+    # and its workflow and job must stay free of `concurrency:`. The Windows
+    # unit-hook job may cancel superseded PR or main-push runs; it inspects no
+    # history. Cancelling a superseded push run of `publication-privacy` is
+    # how an intermediate commit loses its only scan: the surviving run starts
+    # at `github.event.before`, which is newer than the cancelled commit's
+    # range. That job-level check is independent of the workflow-level one.
+    # Whether the required job is scheduled at all is R1's control, not this
+    # one.
+    required_key = (PRIVACY_WORKFLOW, PRIVACY_JOB)
+    head_pairs = [
+        (push_event, pr_event)
+        for push_event in events
+        if push_event.name == "push" and push_event.ref_type == "branch"
+        for pr_event in events
+        if pr_event.name == "pull_request"
+        and (push_event.ref_name, push_event.pr_number)
+        == (pr_event.ref_name, pr_event.pr_number)
+    ]
+    for push_event, pr_event in head_pairs:
+        push_keys = {(item.workflow, item.job_id) for item in plans[push_event.label]}
+        pr_keys = {(item.workflow, item.job_id) for item in plans[pr_event.label]}
+        for workflow, job_id in sorted((push_keys & pr_keys) - {required_key}):
+            violation(
+                "R16",
+                f"{workflow}:{job_id} runs twice for one head"
+                f" ({push_event.label} and {pr_event.label} on {push_event.ref_name})",
+            )
+    privacy_doc = docs.get(PRIVACY_WORKFLOW) or {}
+    if privacy_doc.get("concurrency"):
+        violation(
+            "R16",
+            f"{PRIVACY_WORKFLOW} declares workflow-level concurrency;"
+            " a superseded push run would skip its commit range",
+        )
+    privacy_job = (privacy_doc.get("jobs") or {}).get(PRIVACY_JOB)
+    if isinstance(privacy_job, dict) and privacy_job.get("concurrency"):
+        violation(
+            "R16",
+            f"{PRIVACY_WORKFLOW}:{PRIVACY_JOB} declares job-level concurrency;"
+            " a superseded push run would skip its commit range",
+        )
+
     # R10: each workflow's concurrency group is stable per (workflow, PR) and
     # distinct across PRs. Missing concurrency is reported, not failed: trigger
     # trimming is tracked separately in #350.
@@ -1033,7 +1087,7 @@ def main(argv: list[str] | None = None) -> int:
             checked = sum(len(plan(docs, event)) for event in scenarios())
             print(
                 f"OK: {len(docs)} workflows, {len(scenarios())} events, "
-                f"{checked} job instances, 15 rules"
+                f"{checked} job instances, 17 rules"
             )
     return 1 if findings else 0
 

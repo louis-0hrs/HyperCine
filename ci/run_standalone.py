@@ -21,6 +21,9 @@ REQUIRED = {
     'p7_plane_contract', 'p7_json_contract', 'p7_public_sdk_fixture',
     'upstream_immutable', 'upstream_immutable_guardrails',
     'dialect_capability_proof',
+    # #364: lose either 1080p reader registration and the growth control would
+    # disappear without the standalone gate noticing.
+    'independent_ffmpeg_1080_contract', 'independent_ffmpeg_1080_optimized',
     'compat_qualification_matrix', 'compat_qualification_matrix_optimized',
     'compat_qualification_committed_matrix',
     'ffmpeg_oracle_process_contract', 'ffmpeg_oracle_process_contract_optimized',
@@ -44,8 +47,21 @@ REQUIRED = {
     # was missing; losing its registration would silently return the family to a
     # p10-shaped transform with a p12 table on top.
     'rgb444_p12_transform_contract',
+    # #17 S2: the synthetic p12 synthesis reference pins only hashes/lengths.
+    'rgb444_p12_reference',
+    # #144: the descale contract oracle and its rule-removal harness. The
+    # second is what proves the first is not a same-author comparison: losing
+    # either registration returns slice 2 to grading itself.
+    'spatial_descale_contract', 'spatial_descale_contract_optimized',
+    'spatial_descale_contract_mutations',
+    'spatial_descale_contract_mutations_optimized',
+    # #18: the RGBA4444 family identity. Losing it would let a three-plane
+    # packet be labelled RGBA_4444 from the tag alone, with the decoder's
+    # downgrade untested.
+    'rgba4444_family_identity',
     'reference_decode_contract',
     'quality_state_unit', 'standalone_gate_guardrails',
+    'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',
     'optimized_standalone_acceptance',
     'filmscan3_backend_selection', 'entropy_bitexact',
     'encoder_backend_selection_contract', 'encoder_backend_session_packets',
@@ -58,6 +74,7 @@ REQUIRED = {
     'wavelet_simd_exact', 'wavelet_simd_packets',
     'wavelet_cpu_bounds',
     'cpu_isa_selection', 'gop2_reference_inventory_integrity', 'gop2_original_stage_contract',
+    'gop2_stage_seal_contract',
     'filmscan3_api', 'filmscan3_fixture_integrity',
     'profile_enter_contract', 'p6_writer_trace_contract', 'p6_writer_trace_optimized',
     'p6_output_ownership_contract', 'p6_output_ownership_optimized',
@@ -66,6 +83,11 @@ REQUIRED = {
     'filmscan3_cli_4k_ffmpeg_gate',
     'filmscan3_geometry', 'filmscan3_geometry_external_decode',
     'filmscan3_geometry_validation', 'filmscan3_geometry_reference_p10',
+    'filmscan3_geometry_bounds', 'filmscan3_geometry_bounds_optimized',
+    'filmscan3_report_provenance', 'filmscan3_report_provenance_optimized',
+    # #364: lose either bounded archive scan and the growth probe would
+    # disappear from the standalone gate without the inventory noticing.
+    'upstream_off_archive_scan', 'upstream_off_archive_scan_optimized',
     'filmscan3_4k_gate_contract',
     # #383: losing the native planes entry would silently return the generation
     # measurement lane to an 8-bit BGRA re-entry.
@@ -86,6 +108,8 @@ REQUIRED = {
     'windows_reference_process_contract',
     'windows_sdk_corpus_contract', 'windows_sdk_snapshot_contract',
     'windows_sdk_snapshot_optimized',
+    # #364: the SDK gap generator must consume from the snapshot it verified.
+    'sdk_gap_corpus_snapshot_contract', 'sdk_gap_corpus_snapshot_optimized',
     # Toolchain contract: the CUDA host-compiler guard must stay registered, or
     # the split-toolchain refusal can be dropped without any gate noticing.
     'test_cuda_host_compiler_contract',
