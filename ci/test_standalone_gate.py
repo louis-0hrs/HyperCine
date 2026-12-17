@@ -367,6 +367,38 @@ class GateSelfBindingTests(unittest.TestCase):
         self.assertIn('message(FATAL_ERROR "Required standalone gate source missing: ${guard_file}")', guard)
 
 
+class UpstreamVerifierGuardTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+
+    def test_upstream_verifier_source_guard_is_fail_closed(self):
+        cmake = (self.root / 'CMakeLists.txt').read_text(encoding='utf-8')
+        self.assertEqual(len(re.findall(r'add_test\(NAME upstream_immutable\s', cmake)), 1)
+        self.assertEqual(cmake.count('add_test(NAME upstream_immutable_guardrails'), 1)
+        registration = cmake.split('add_test(NAME upstream_immutable', 1)[1]
+        registration = registration.split('add_test(NAME upstream_immutable_guardrails', 1)[0]
+        self.assertIn('COMMAND "${Python3_EXECUTABLE}" -B', registration)
+        self.assertIn('"${PROJECT_SOURCE_DIR}/ci/check_upstream_immutable.py"', registration)
+        guardrails = cmake.split('add_test(NAME upstream_immutable_guardrails', 1)[1]
+        guardrails = guardrails.split('set_tests_properties(upstream_immutable', 1)[0]
+        self.assertIn('COMMAND "${Python3_EXECUTABLE}" -B', guardrails)
+        self.assertIn('"${PROJECT_SOURCE_DIR}/ci/test_upstream_immutable.py"', guardrails)
+        properties = cmake.split('set_tests_properties(upstream_immutable upstream_immutable_guardrails', 1)[1]
+        properties = properties.split(')', 1)[0]
+        self.assertIn('LABELS "validation;reference-oracle"', properties)
+        self.assertIn('TIMEOUT 120', properties)
+        guard = cmake.split('# Issue #303 S11:', 1)[1].split('add_test(NAME rgb444_packet_probe', 1)[0]
+        for filename in ('ci/check_upstream_immutable.py', 'ci/test_upstream_immutable.py'):
+            self.assertIn('"${PROJECT_SOURCE_DIR}/' + filename + '"', guard)
+        self.assertIn('if(NOT EXISTS "${guard_file}" OR IS_DIRECTORY "${guard_file}")', guard)
+        self.assertIn('message(FATAL_ERROR "Required standalone upstream verifier source missing: ${guard_file}")', guard)
+        self.assertNotIn('add_test(', guard)
+        runner_source = (Path(__file__).resolve().parent / 'run_standalone.py').read_text(encoding='utf-8')
+        self.assertIn('from .check_upstream_immutable import verify_upstream', runner_source)
+        self.assertIn('from check_upstream_immutable import verify_upstream', runner_source)
+        for name in ('upstream_immutable', 'upstream_immutable_guardrails'):
+            self.assertIn(name, REQUIRED)
+
+
 class RequiredCommandBindingTests(unittest.TestCase):
     root = Path(__file__).resolve().parent.parent
 

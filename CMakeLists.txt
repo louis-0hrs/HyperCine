@@ -1151,6 +1151,16 @@ if(HYPERCINE_BUILD_STANDALONE)
             "${CMAKE_CURRENT_SOURCE_DIR}/ci/test_standalone_gate.py")
         set_tests_properties(standalone_gate_guardrails PROPERTIES
             LABELS "validation;gate-integrity" TIMEOUT 60)
+        # Issue #303 S11: the upstream verifier sources the runner imports
+        # and the gate requires must also fail configuration when missing;
+        # a deleted verifier is not left to fail only when the gate runs.
+        foreach(guard_file IN ITEMS
+                "${PROJECT_SOURCE_DIR}/ci/check_upstream_immutable.py"
+                "${PROJECT_SOURCE_DIR}/ci/test_upstream_immutable.py")
+            if(NOT EXISTS "${guard_file}" OR IS_DIRECTORY "${guard_file}")
+                message(FATAL_ERROR "Required standalone upstream verifier source missing: ${guard_file}")
+            endif()
+        endforeach()
         add_test(NAME rgb444_packet_probe COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_probe.py")
         # Issue #37: the measured band contract of original RGB444 packets. This
