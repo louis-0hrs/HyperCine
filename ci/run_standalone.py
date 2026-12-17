@@ -137,6 +137,9 @@ REQUIRED |= {'temporal_attachment_144_workers_' + str(w) for w in (1, 2, 4, 16)}
 # worker width would let the two-stage ceiling or the refusal stay green
 # untested.
 REQUIRED |= {'scheduler_generation_budget_144_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #144 slice 5: cancellation and first-error precedence across a two-stage
+# chain. Losing a worker width would let a chain ordering stay green untested.
+REQUIRED |= {'scheduler_t6_chain_144_workers_' + str(w) for w in (1, 2, 4, 16)}
 
 
 def ctest_parallel_jobs(value):

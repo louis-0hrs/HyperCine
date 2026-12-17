@@ -232,4 +232,19 @@ if(HYPERCINE_BUILD_TESTS)
             TIMEOUT 180 LABELS "scheduler;validation"
             PASS_REGULAR_EXPRESSION "SCHEDULER-GENERATION-BUDGET PASS")
     endforeach()
+
+    # #144 slice 5: cancellation and first-error precedence across a chain of
+    # two stages. T5 covers one stage; this covers cancel between stages, a
+    # failed producer that published, sticky first error and the worker join.
+    # Losing any worker width would leave a chain ordering untested.
+    add_executable(test_scheduler_t6_chain_144 test_scheduler_t6_chain_144.cpp)
+    target_link_libraries(test_scheduler_t6_chain_144
+        PRIVATE hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_t6_chain_144_workers_${workers}
+                 COMMAND test_scheduler_t6_chain_144 ${workers})
+        set_tests_properties(scheduler_t6_chain_144_workers_${workers} PROPERTIES
+            TIMEOUT 120 LABELS "scheduler;validation"
+            PASS_REGULAR_EXPRESSION "SCHEDULER-T6 PASS")
+    endforeach()
 endif()
