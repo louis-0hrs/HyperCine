@@ -779,6 +779,24 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(backend_capability_selection PROPERTIES
             LABELS "cpu;capability;selection" TIMEOUT 120
             PASS_REGULAR_EXPRESSION "CAPABILITY-SELECTION PASS")
+        # Issue #34 slice S2.3: negative axes and no silent replacement. The
+        # geometry-envelope, pixel-budget, present-Vulkan and native-GPU refusal
+        # rows run through SelectBackend with counted factories, and a present
+        # GPU with allow_cpu_scalar_fallback must never become a CPU fallback.
+        # Test-only: no production admission or selection rule changes.
+        add_executable(test_backend_capability_refusals
+            tests/encoder_capability/test_backend_capability_refusals.cpp
+            tests/encoder_capability/backend_capability_matrix_rows.h)
+        target_include_directories(test_backend_capability_refusals PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(test_backend_capability_refusals PRIVATE
+            "HYPERCINE_CAPABILITY_MATRIX_DOC=\"${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/BACKEND_CAPABILITY_MATRIX.md\"")
+        target_link_libraries(test_backend_capability_refusals PRIVATE hypercine_standalone)
+        add_test(NAME backend_capability_refusals COMMAND test_backend_capability_refusals)
+        set_tests_properties(backend_capability_refusals PROPERTIES
+            LABELS "cpu;capability;refusals" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "CAPABILITY-REFUSALS PASS")
         if(HYPERCINE_ENABLE_CUDA)
             # Issue #259 step 2: the same capability-gated session, now with the
             # existing internal CUDA frontend. GPU-required, no skip exit: a host
