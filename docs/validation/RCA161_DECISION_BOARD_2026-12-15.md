@@ -25,3 +25,37 @@ sentinel-extended digests are different byte domains and are never equal.
 |---|---|---|---|
 | modal_frame_sha256_image_only | c5e0e052be84a807a899d0501fa73f93bbe9d67e0f1c9e5cfdef97a3ffee54a0 | image-only | docs/validation/RCA159_BAND0_WITNESS.md:117 |
 | modal_frame_sha256_image_plus_64_0xCD | 12ed7b2b8d1b06d87fa693db6ac72474ece13632c2d8ffe6981a52f52e1480fd | image + 64 × 0xCD | docs/validation/RCA159_BAND0_WITNESS.md:118 |
+
+## Blocked matrix
+
+The private replay is **not** authorized. With `HYPERCINE_GOLDEN_DIR` unset or
+empty the replay row is `BLOCKED_MISSING_PRIVATE_CORPUS`; an empty directory,
+a set variable or `RCA161_ALLOW_REPLAY=1` never turns that row into `PASS`.
+Issue #120 stays `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
+
+| blocked item | status |
+|---|---|
+| private_corpus_replay | BLOCKED_MISSING_PRIVATE_CORPUS |
+| gate_120 | REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED |
+
+| capability | value |
+|---|---|
+| decoder_replayed | false |
+| raw_coefficient_differences_recomputed | false |
+| original_sdk_fixed | false |
+
+## Arm rates
+
+Observed arm rates, not defect frequencies; no pooled significance. The counts
+are transcribed from the recorded #161 record (2026-10-19 authoritative
+decision) and `docs/validation/GOP2_PHASEB_MACOS_REPRESENTATION_REVIEW.md:43`;
+they are not new measurements and no defect frequency is claimed.
+
+| platform | arm | divergent | processes | rate | source |
+|---|---|---:|---:|---|---|
+| windows | O | 4 | 120 | 4/120 | docs/validation/GOP2_PHASEB_MACOS_REPRESENTATION_REVIEW.md:43 |
+| windows | B | 0 | 120 | 0/120 | docs/validation/GOP2_PHASEB_MACOS_REPRESENTATION_REVIEW.md:43 |
+| windows | A′ | 1 | 120 | 1/120 | docs/validation/GOP2_PHASEB_MACOS_REPRESENTATION_REVIEW.md:43 |
+| linux | A | 25 | 120 | 25/120 | issue 161 body: 2026-10-19 authoritative decision |
+| linux | B | 0 | 120 | 0/120 | issue 161 body: 2026-10-19 authoritative decision |
+| linux | A′ | 30 | 120 | 30/120 | issue 161 body: 2026-10-19 authoritative decision |
