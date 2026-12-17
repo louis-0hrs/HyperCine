@@ -254,7 +254,8 @@ def vc5_expected_commands(source, python, build, path_class=Path):
 
 def validate_vc5_commands(document, source, python, build, path_class=Path):
     """Bind the 12 mandatory VC-5 names to their CTest commands and properties."""
-    for name, expected in vc5_expected_commands(source, python, build, path_class).items():
+    expected_commands = vc5_expected_commands(source, python, build, path_class)
+    for name, expected in expected_commands.items():
         command = expected['command']
         path_positions = expected['path_positions']
         matches = [test for test in document['tests'] if test.get('name') == name]
@@ -276,6 +277,11 @@ def validate_vc5_commands(document, source, python, build, path_class=Path):
         value = properties.get('TIMEOUT')
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value != expected['timeout']:
             raise ValueError('invalid VC-5 CTest timeout: ' + name)
+    registered_vc5 = {test['name'] for test in document['tests']
+                      if test['name'].startswith('test_vc5')}
+    unexpected = sorted(registered_vc5 - set(expected_commands))
+    if unexpected:
+        raise ValueError('unexpected VC-5 CTest registration: ' + ', '.join(unexpected))
 
 
 def vc5_inventory_entries(source, cmake, path_class=Path):
