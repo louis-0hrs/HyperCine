@@ -38,9 +38,11 @@ and not a second inverse.
   `GraphLimits::generation_budget_bytes` is honored. A larger value is clamped
   to the ceiling. Over budget is rejected before the copy, with no waiter wake
   and no charge. Untyped `publish()` does not spend the budget.
-- **T4-KEY.** Only Y/V/U, wavelet5 bands 0..3, or the wavelet4 lowpass
-  (level 4, band 0) may publish a plane. The channel and band are the node
-  key, not a tag the caller passes in.
+- **T4-KEY.** Only Y/V/U, wavelet5 or wavelet4 bands 0..3, or the wavelet2
+  lowpass (level 2, band 0) may publish a plane. Slice 1 admitted only the
+  wavelet5 bands and the wavelet4 band 0; slice 3 of #144 adds the four
+  wavelet4 temporal inputs and the wavelet2 output. The channel and band are
+  the node key, not a tag the caller passes in.
 - **T4-STALE.** `input_plane()` named with another generation returns an empty
   view and does not expose this generation's bytes. `cancel()` of another
   generation does not stop this one.

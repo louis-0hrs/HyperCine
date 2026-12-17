@@ -10,7 +10,10 @@ add_library(hypercine_decode_spatial_attachment STATIC
     ../../src/core/decode_s3_consumer.cpp
     ../../src/cpu/decode_spatial_scalar.cpp)
 target_include_directories(hypercine_decode_spatial_attachment PRIVATE ../../src/cpu)
-target_link_libraries(hypercine_decode_spatial_attachment PUBLIC hypercine_decode_task_graph)
+# #144 slice 3: MakeTemporalLowpassTask reuses the slice-2 descale unit, so
+# the attachment library carries that dependency for every test that links it.
+target_link_libraries(hypercine_decode_spatial_attachment PUBLIC
+    hypercine_decode_task_graph hypercine_descale_research)
 target_compile_features(hypercine_decode_spatial_attachment PUBLIC cxx_std_17)
 # Fault-injection seam used only by the T1/T2 gate below (see decode_task_graph.h).
 # It is a compile-time switch: a build without this definition has no seam.
@@ -194,5 +197,21 @@ if(HYPERCINE_BUILD_TESTS)
                  COMMAND test_decode_spatial_descale ${workers})
         set_tests_properties(spatial_descale_graph_workers_${workers} PROPERTIES
             TIMEOUT 120 LABELS "scheduler;validation")
+    endforeach()
+
+    # #144 slice 3: the temporal attachment (wavelet4 bands 0..3 -> wavelet2
+    # band 0) over the graph-owned plane publication. It reuses the slice-2
+    # descale unit; losing any worker width would leave the fourth edge or a
+    # mutant untested.
+    add_executable(test_temporal_attachment_144 test_temporal_attachment_144.cpp)
+    target_include_directories(test_temporal_attachment_144 PRIVATE ../../src/cpu)
+    target_link_libraries(test_temporal_attachment_144
+        PRIVATE hypercine_descale_research hypercine_decode_spatial_attachment
+                hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME temporal_attachment_144_workers_${workers}
+                 COMMAND test_temporal_attachment_144 ${workers})
+        set_tests_properties(temporal_attachment_144_workers_${workers} PROPERTIES
+            TIMEOUT 120 LABELS "scheduler;s3")
     endforeach()
 endif()
