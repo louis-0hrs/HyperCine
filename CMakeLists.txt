@@ -1133,8 +1133,20 @@ if(HYPERCINE_BUILD_STANDALONE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_sample.py")
         add_test(NAME optimized_standalone_acceptance COMMAND "${Python3_EXECUTABLE}" -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_optimized_standalone_acceptance.py")
-        add_test(NAME standalone_gate_guardrails COMMAND "${Python3_EXECUTABLE}"
+        # Issue #303 S9: the mandatory gate binds its own source files. A
+        # missing runner or gate file must fail configuration, not stay
+        # invisible until CTest finally tries to run the registration.
+        foreach(guard_file IN ITEMS
+                "${PROJECT_SOURCE_DIR}/ci/run_standalone.py"
+                "${PROJECT_SOURCE_DIR}/ci/test_standalone_gate.py")
+            if(NOT EXISTS "${guard_file}" OR IS_DIRECTORY "${guard_file}")
+                message(FATAL_ERROR "Required standalone gate source missing: ${guard_file}")
+            endif()
+        endforeach()
+        add_test(NAME standalone_gate_guardrails COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/ci/test_standalone_gate.py")
+        set_tests_properties(standalone_gate_guardrails PROPERTIES
+            LABELS "validation;gate-integrity" TIMEOUT 60)
         add_test(NAME rgb444_packet_probe COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_probe.py")
         # Issue #37: the measured band contract of original RGB444 packets. This

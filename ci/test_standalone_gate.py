@@ -291,6 +291,81 @@ class Vc5InventoryTests(unittest.TestCase):
         self.assertEqual(first, second)
 
 
+class GateSelfBindingTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+
+    @staticmethod
+    def gate_document(path_class, root, python):
+        return {'tests': [{
+            'name': 'standalone_gate_guardrails',
+            'command': [str(python), '-B',
+                        str(path_class(root) / 'ci' / 'test_standalone_gate.py')],
+            'properties': [{'name': 'LABELS', 'value': ['validation', 'gate-integrity']},
+                           {'name': 'TIMEOUT', 'value': 60}]}]}
+
+    def test_gate_guardrails_command_and_properties_are_bound(self):
+        name = 'standalone_gate_guardrails'
+        for path_class, root, python in (
+                (PurePosixPath, PurePosixPath('/Work/Project'), '/test/python'),
+                (PureWindowsPath, PureWindowsPath('C:/Work/Project'), 'C:/Python/python.exe')):
+            with self.subTest(path_class=path_class.__name__):
+                document = self.gate_document(path_class, root, python)
+                document['tests'].append({'name': 'unrelated_contract', 'command': ['true']})
+                runner.validate_gate_guardrails(document, root, python, path_class)
+                if path_class is PureWindowsPath:
+                    runner.validate_gate_guardrails(document, r'c:\work\PROJECT',
+                                                   r'c:\python\PYTHON.EXE', path_class)
+                else:
+                    with self.assertRaises(ValueError):
+                        runner.validate_gate_guardrails(document, PurePosixPath('/work/project'),
+                                                       python, path_class)
+                mutations = {
+                    'option': lambda tests: tests[0]['command'].__setitem__(1, '-O'),
+                    'file': lambda tests: tests[0]['command'].__setitem__(
+                        2, str(path_class(root) / 'ci' / 'test_other.py')),
+                    'labels-missing': lambda tests: tests[0]['properties'][0].__setitem__(
+                        'value', ['validation']),
+                    'labels-extra': lambda tests: tests[0]['properties'][0].__setitem__(
+                        'value', ['validation', 'gate-integrity', 'extra']),
+                    'labels-unknown': lambda tests: tests[0]['properties'][0].__setitem__(
+                        'value', ['validation', 'unknown-label']),
+                    'timeout-int': lambda tests: tests[0]['properties'][1].__setitem__('value', 61),
+                    'timeout-float': lambda tests: tests[0]['properties'][1].__setitem__('value', 60.5),
+                    'duplicate': lambda tests: tests.append(copy.deepcopy(tests[0])),
+                    'missing': lambda tests: tests.pop(0),
+                }
+                for label, mutate in mutations.items():
+                    changed = copy.deepcopy(document)
+                    mutate(changed['tests'])
+                    with self.subTest(path_class=path_class.__name__, label=label), \
+                         self.assertRaisesRegex(ValueError, name):
+                        runner.validate_gate_guardrails(changed, root, python, path_class)
+
+    def test_gate_source_presence_guard_is_fail_closed(self):
+        runner_source = (Path(__file__).resolve().parent / 'run_standalone.py').read_text(encoding='utf-8')
+        call = runner_source.index('validate_gate_guardrails(document, Path')
+        line = runner_source[call:runner_source.index('\n', call)]
+        self.assertIn("cache['_Python3_EXECUTABLE'])", line)
+        self.assertLess(runner_source.index('validate_vc5_commands(document, Path'), call)
+        self.assertLess(runner_source.index('validate_vc5_inventory(document, Path'), call)
+        self.assertLess(call, runner_source.index("(build / 'registered-tests.json').write_text"))
+        self.assertLess(call, runner_source.index('ctest_execution_command(ctest, parallel_jobs, junit)'))
+        cmake = (self.root / 'CMakeLists.txt').read_text(encoding='utf-8')
+        self.assertEqual(cmake.count('add_test(NAME standalone_gate_guardrails '), 1)
+        registration = cmake.split('add_test(NAME standalone_gate_guardrails', 1)[1]
+        registration = registration.split('set_tests_properties(standalone_gate_guardrails', 1)[0]
+        self.assertIn('COMMAND "${Python3_EXECUTABLE}" -B', registration)
+        self.assertIn('"${CMAKE_CURRENT_SOURCE_DIR}/ci/test_standalone_gate.py"', registration)
+        properties = cmake.split('set_tests_properties(standalone_gate_guardrails', 1)[1].split(')', 1)[0]
+        self.assertIn('LABELS "validation;gate-integrity"', properties)
+        self.assertIn('TIMEOUT 60', properties)
+        guard = cmake.split('# Issue #303 S9:', 1)[1].split('add_test(NAME standalone_gate_guardrails', 1)[0]
+        for filename in ('ci/run_standalone.py', 'ci/test_standalone_gate.py'):
+            self.assertIn('"${PROJECT_SOURCE_DIR}/' + filename + '"', guard)
+        self.assertIn('if(NOT EXISTS "${guard_file}" OR IS_DIRECTORY "${guard_file}")', guard)
+        self.assertIn('message(FATAL_ERROR "Required standalone gate source missing: ${guard_file}")', guard)
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)

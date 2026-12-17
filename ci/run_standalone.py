@@ -421,6 +421,34 @@ def validate_vc5_inventory(document, source, cmake, path_class=Path):
         raise ValueError('VC-5 contract inventory mismatch: ' + ', '.join(difference))
 
 
+def validate_gate_guardrails(document, source, python, path_class=Path):
+    """Bind the mandatory gate registration to its own runner and test file."""
+    source = path_class(source)
+    python = str(python)
+    name = 'standalone_gate_guardrails'
+    command = [python, '-B', str(source / 'ci' / 'test_standalone_gate.py')]
+    matches = [test for test in document['tests'] if test.get('name') == name]
+    if len(matches) != 1:
+        raise ValueError('missing/duplicate mandatory gate CTest registration: ' + name)
+    actual = matches[0].get('command')
+    path_positions = {0, len(command) - 1}
+    if (not isinstance(actual, list) or len(actual) != len(command)
+            or any(not isinstance(got, str) or
+                   (path_class(got) != path_class(want) if i in path_positions else got != want)
+                   for i, (got, want) in enumerate(zip(actual, command)))):
+        raise ValueError('invalid mandatory gate CTest command: ' + name)
+    properties = {prop.get('name'): prop.get('value')
+                  for prop in matches[0].get('properties', [])}
+    labels = properties.get('LABELS')
+    if (not isinstance(labels, list) or len(labels) != 2
+            or any(not isinstance(label, str) for label in labels)
+            or set(labels) != {'validation', 'gate-integrity'}):
+        raise ValueError('invalid mandatory gate CTest labels: ' + name)
+    value = properties.get('TIMEOUT')
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != 60:
+        raise ValueError('invalid mandatory gate CTest timeout: ' + name)
+
+
 def completed_tests(path, registered):
     root = ET.parse(path).getroot()
     cases = list(root.iter('testcase'))
@@ -477,6 +505,7 @@ def main():
     validate_vc5_commands(document, Path(__file__).resolve().parents[1], cache['_Python3_EXECUTABLE'], build)
     validate_vc5_inventory(document, Path(__file__).resolve().parents[1],
                            cache.get('CMAKE_COMMAND', 'cmake'))
+    validate_gate_guardrails(document, Path(__file__).resolve().parents[1], cache['_Python3_EXECUTABLE'])
     if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT') and 'scalar_inverse_original_six_pairs' not in registered:
         raise ValueError('requested original scalar replay not registered')
     (build / 'registered-tests.json').write_text(json.dumps(document, indent=2) + '\n')

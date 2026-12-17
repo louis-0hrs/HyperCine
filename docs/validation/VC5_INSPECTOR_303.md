@@ -370,6 +370,18 @@ refused with `unexpected VC-5 CTest registration: <name>`, while unrelated
 CTests remain ignored. The CTest totals stay 194 overall, 12 `test_vc5*` and
 6 `test_vc5_artifact_scan*`.
 
+The mandatory gate binds its own registration: `standalone_gate_guardrails`
+runs `ci/test_standalone_gate.py` with `-B`, labels `validation;gate-integrity`
+and a 60 s timeout, and `validate_gate_guardrails` requires exactly that one
+CTest entry, its exact command, the exact two-label set and a numeric timeout.
+`CMakeLists.txt` fails configuration when `ci/run_standalone.py` or
+`ci/test_standalone_gate.py` is missing or a directory (`Required standalone
+gate source missing: <file>`), so a deleted gate source cannot wait until CTest
+to disappear. The runner calls the validator after the VC-5 inventory check
+and before `registered-tests.json` is written and before CTest. This binding
+is separate from the nine-file VC-5 contract inventory, and the standalone
+gate mirror now covers 61 checks.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
