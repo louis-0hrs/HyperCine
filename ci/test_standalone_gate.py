@@ -885,6 +885,17 @@ class StandaloneGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, name):
                     registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
+    def test_temporal_attachment_registrations_are_mandatory(self):
+        # #144 slice 3: the temporal attachment over graph-owned plane
+        # publication at all four worker widths. Dropping a registration would
+        # let an untested fourth band, crossed band or channel swap pass.
+        names = tuple('temporal_attachment_144_workers_' + str(w) for w in (1, 2, 4, 16))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
     def test_both_geometry_checks_must_be_registered(self):
         for name in ('extreme_geometry_c0_arithmetic', 'extreme_geometry_c0_report'):
             self.assertIn(name, REQUIRED)
