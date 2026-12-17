@@ -1161,6 +1161,18 @@ if(HYPERCINE_BUILD_STANDALONE)
                 message(FATAL_ERROR "Required standalone upstream verifier source missing: ${guard_file}")
             endif()
         endforeach()
+        # Issue #303 S12: every .py/.json source argument of the mandatory
+        # standalone commands must exist when configuring, not only when CTest
+        # runs it; the helper imports the runner, so it follows the S11 guard.
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/ci/check_required_command_sources.py"
+                "${PROJECT_SOURCE_DIR}"
+            RESULT_VARIABLE required_command_sources_result
+            ERROR_VARIABLE required_command_sources_error)
+        if(NOT required_command_sources_result STREQUAL "0")
+            message(FATAL_ERROR "${required_command_sources_error}")
+        endif()
         add_test(NAME rgb444_packet_probe COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_probe.py")
         # Issue #37: the measured band contract of original RGB444 packets. This

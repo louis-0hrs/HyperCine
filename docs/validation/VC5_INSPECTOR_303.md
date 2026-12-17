@@ -420,6 +420,21 @@ VC-5 contract inventory and from the 151/151 binding; the CTest totals stay
 194 overall, 12 `test_vc5*` and 6 `test_vc5_artifact_scan*`, and the
 standalone gate mirror now covers 65 checks. No conformance claim is made.
 
+The configuration-time guard extends to the 64 `.py`/`.json` `{source}`
+arguments of the 135 mandatory commands: `CMakeLists.txt` runs
+`ci/check_required_command_sources.py` with the project source root after
+the S11 verifier guard and fails configuration with `Required standalone
+command source missing: <relative file>` when any of those files is missing
+or replaced by a directory. The helper derives the paths from
+`REQUIRED_COMMAND_SPECS`, collapses `..` segments and reports no absolute
+paths; it reads no build directory, cache or Git state and writes nothing.
+Six of the 64 files were already covered by the S11, FFmpeg and
+compatibility guards, and 58 were not; the helper does not replace those
+guards. It is separate from the nine-file VC-5 contract inventory and from
+the 151/151 binding; the CTest totals stay 194 overall, 12 `test_vc5*` and
+6 `test_vc5_artifact_scan*`, and the standalone gate mirror now covers 68
+checks. No conformance claim is made.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
