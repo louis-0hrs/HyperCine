@@ -766,6 +766,24 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(backend_capability_matrix PROPERTIES
             LABELS "cpu;capability;matrix" TIMEOUT 120
             PASS_REGULAR_EXPRESSION "CAPABILITY-MATRIX PASS")
+        # Issue #34 slice S2.2: every documented matrix row also runs through
+        # SelectBackend with counted test factories. An ADMITTED row must reach
+        # exactly its own factory once; a REFUSED row must reach none and keep
+        # the typed session refusal. Test-only: the selection rules stay in
+        # src/core/encoder_backend_selection.cpp.
+        add_executable(test_backend_capability_selection
+            tests/encoder_capability/test_backend_capability_selection.cpp
+            tests/encoder_capability/backend_capability_matrix_rows.h)
+        target_include_directories(test_backend_capability_selection PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(test_backend_capability_selection PRIVATE
+            "HYPERCINE_CAPABILITY_MATRIX_DOC=\"${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/BACKEND_CAPABILITY_MATRIX.md\"")
+        target_link_libraries(test_backend_capability_selection PRIVATE hypercine_standalone)
+        add_test(NAME backend_capability_selection COMMAND test_backend_capability_selection)
+        set_tests_properties(backend_capability_selection PROPERTIES
+            LABELS "cpu;capability;selection" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "CAPABILITY-SELECTION PASS")
         if(HYPERCINE_ENABLE_CUDA)
             # Issue #259 step 2: the same capability-gated session, now with the
             # existing internal CUDA frontend. GPU-required, no skip exit: a host
