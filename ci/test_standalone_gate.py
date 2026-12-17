@@ -177,6 +177,40 @@ class Vc5CommandBindingTests(unittest.TestCase):
         self.assertLess(call, source.index('ctest_execution_command(ctest, parallel_jobs, junit)'))
 
 
+class Vc5NameInventoryTests(unittest.TestCase):
+    @staticmethod
+    def document_and_encoder(path_class, root, python, build):
+        name = 'hypercine_encode_smoke.exe' if path_class is PureWindowsPath else 'hypercine_encode_smoke'
+        encoder = path_class(build) / name
+        return Vc5CommandBindingTests.vc5_document(root, python, encoder)
+
+    def test_thirteenth_vc5_registration_is_refused(self):
+        for path_class, root, python, build in Vc5CommandBindingTests().platforms():
+            document = self.document_and_encoder(path_class, root, python, build)
+            for extra in ('test_vc5_extra', 'test_vc5_artifact_scan_extra',
+                          'test_vc5_artifact_scan_encoder_extra'):
+                changed = copy.deepcopy(document)
+                changed['tests'].append({'name': extra, 'command': ['true']})
+                with self.subTest(path_class=path_class.__name__, extra=extra), \
+                     self.assertRaisesRegex(ValueError,
+                                            r'^unexpected VC-5 CTest registration: ' + extra + r'$'):
+                    runner.validate_vc5_commands(changed, root, python, build, path_class)
+            missing = copy.deepcopy(document)
+            missing['tests'] = [test for test in missing['tests']
+                                if test['name'] != 'test_vc5_inspect']
+            with self.subTest(path_class=path_class.__name__, missing='test_vc5_inspect'), \
+                 self.assertRaisesRegex(ValueError,
+                                        r'^missing/duplicate VC-5 CTest registration: test_vc5_inspect$'):
+                runner.validate_vc5_commands(missing, root, python, build, path_class)
+
+    def test_unrelated_extra_ctest_is_still_allowed(self):
+        for path_class, root, python, build in Vc5CommandBindingTests().platforms():
+            document = self.document_and_encoder(path_class, root, python, build)
+            document['tests'].append({'name': 'unrelated_contract', 'command': ['true']})
+            with self.subTest(path_class=path_class.__name__):
+                runner.validate_vc5_commands(document, root, python, build, path_class)
+
+
 class Vc5InventoryTests(unittest.TestCase):
     root = Path(__file__).resolve().parent.parent
 

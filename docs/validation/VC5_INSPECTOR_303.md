@@ -364,7 +364,11 @@ from the exact commands of the twelve mandatory names, takes their transitive
 and requires exact set equality with the CMake list in both directions. A
 removed, added or unknown list entry, or a command pointing at an
 uninventoried test, aborts the gate with a `ValueError` naming the file before
-the CTest run.
+the CTest run. The standalone gate also requires the set of VC-5 CTest names to
+be exactly the twelve expected names: a thirteenth `test_vc5*` registration is
+refused with `unexpected VC-5 CTest registration: <name>`, while unrelated
+CTests remain ignored. The CTest totals stay 194 overall, 12 `test_vc5*` and
+6 `test_vc5_artifact_scan*`.
 
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
