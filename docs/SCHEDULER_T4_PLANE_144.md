@@ -33,11 +33,16 @@ and not a second inverse.
 - **T4-EXTENT.** A span that fails the signed-plane check (alignment, geometry,
   stride, or `pitch * height` bytes, capped at 2 MiB) is not a publication.
   Version stays 0. A later legal publish of the same task is still admitted.
-- **T4-BUDGET.** One generation may retain at most 26 MiB of plane copies:
-  3 channels × 4 wavelet5 bands × 2 MiB, plus one 2 MiB lowpass. A tighter
-  `GraphLimits::generation_budget_bytes` is honored. A larger value is clamped
-  to the ceiling. Over budget is rejected before the copy, with no waiter wake
-  and no charge. Untyped `publish()` does not spend the budget.
+- **T4-BUDGET.** One generation may retain at most 54 MiB of owned copies for
+  the two-stage spatial→temporal chain: 3 channels × 4 wavelet5 bands × 2 MiB,
+  plus 3 channels × 4 wavelet4 bands × 2 MiB (the spatial lowpass is one of
+  the temporal inputs), plus 3 channels × 1 wavelet2 lowpass × 2 MiB. The
+  previous 26 MiB ceiling was sized for the spatial stage alone; it refuses a
+  real padded two-stage chain, which retains up to 31,363,203 bytes for all
+  three channels. A tighter `GraphLimits::generation_budget_bytes` is honored.
+  A larger value is clamped to the ceiling. Over budget is rejected before
+  the copy, with no version, no ready transition, no waiter wake and no
+  charge. A plain `publish()` pays the same ceiling as `publish_plane()`.
 - **T4-KEY.** Only Y/V/U, wavelet5 or wavelet4 bands 0..3, or the wavelet2
   lowpass (level 2, band 0) may publish a plane. Slice 1 admitted only the
   wavelet5 bands and the wavelet4 band 0; slice 3 of #144 adds the four

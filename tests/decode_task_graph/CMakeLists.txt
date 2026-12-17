@@ -234,4 +234,22 @@ if(HYPERCINE_BUILD_TESTS)
         set_tests_properties(temporal_attachment_144_workers_${workers} PROPERTIES
             TIMEOUT 120 LABELS "scheduler;s3")
     endforeach()
+
+    # #144 slice 4: the two-stage spatial->temporal generation budget. A real
+    # admitted chain over three channels with padded 2 MiB inputs must fit the
+    # 54 MiB ceiling, and the over-budget plane must be refused before the
+    # copy. Losing any worker width would leave a chain or refusal untested.
+    add_executable(test_scheduler_generation_budget_144
+        test_scheduler_generation_budget_144.cpp)
+    target_include_directories(test_scheduler_generation_budget_144 PRIVATE ../../src/cpu)
+    target_link_libraries(test_scheduler_generation_budget_144
+        PRIVATE hypercine_descale_research hypercine_decode_spatial_attachment
+                hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_generation_budget_144_workers_${workers}
+                 COMMAND test_scheduler_generation_budget_144 ${workers})
+        set_tests_properties(scheduler_generation_budget_144_workers_${workers} PROPERTIES
+            TIMEOUT 180 LABELS "scheduler;validation"
+            PASS_REGULAR_EXPRESSION "SCHEDULER-GENERATION-BUDGET PASS")
+    endforeach()
 endif()

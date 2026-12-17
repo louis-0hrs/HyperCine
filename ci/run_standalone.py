@@ -141,6 +141,10 @@ REQUIRED |= {'spatial_descale_arithmetic', 'spatial_descale_rejection',
 # #144 slice 3: the temporal attachment over graph-owned plane publication.
 # Losing any worker width would let an untested fourth edge stay green.
 REQUIRED |= {'temporal_attachment_144_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #144 slice 4: the two-stage spatial->temporal generation budget. Losing a
+# worker width would let the two-stage ceiling or the refusal stay green
+# untested.
+REQUIRED |= {'scheduler_generation_budget_144_workers_' + str(w) for w in (1, 2, 4, 16)}
 
 
 def ctest_parallel_jobs(value):
