@@ -417,6 +417,18 @@ class StandaloneGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, name):
                     registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
+    def test_generation_budget_registrations_are_mandatory(self):
+        # #144 slice 4: the two-stage spatial->temporal generation budget at
+        # all four worker widths. Dropping a registration would let the
+        # two-stage ceiling or the over-budget refusal go green untested.
+        names = tuple('scheduler_generation_budget_144_workers_' + str(w)
+                      for w in (1, 2, 4, 16))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
     def test_both_geometry_checks_must_be_registered(self):
         for name in ('extreme_geometry_c0_arithmetic', 'extreme_geometry_c0_report'):
             self.assertIn(name, REQUIRED)
