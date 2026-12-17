@@ -130,6 +130,9 @@ REQUIRED |= {'scalar_inverse_arithmetic', 'scalar_inverse_rejection', 'scalar_in
 REQUIRED |= {'spatial_descale_arithmetic', 'spatial_descale_rejection',
              'spatial_descale_cancellation'} | {
     'spatial_descale_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #144 slice 3: the temporal attachment over graph-owned plane publication.
+# Losing any worker width would let an untested fourth edge stay green.
+REQUIRED |= {'temporal_attachment_144_workers_' + str(w) for w in (1, 2, 4, 16)}
 
 
 def ctest_parallel_jobs(value):
