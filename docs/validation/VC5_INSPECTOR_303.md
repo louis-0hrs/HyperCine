@@ -382,6 +382,32 @@ and before `registered-tests.json` is written and before CTest. This binding
 is separate from the nine-file VC-5 contract inventory, and the standalone
 gate mirror now covers 61 checks.
 
+The mandatory-gate binding extends to the remaining 135 standalone REQUIRED
+names: `validate_required_commands` binds each to its exact CTest command,
+label set and numeric timeout (60 s for single-stage targets and static
+contracts, 120 s for subprocess/integration contracts, 300 s for
+encoder/FFmpeg and multi-pattern codec harnesses, and 900 s for the four
+Git-fixture contract tests `test_rca160_all_channel_contract`,
+`original_descale_review_contract`, `gop2_reference_inventory_integrity` and
+`gop2_stage_seal_contract`). The 900 s ceiling is measured: those four spawn
+many git subprocesses and took 229 s, 103 s, 129 s and 295 s on the Windows
+host, so the 60 s static tier timed out in the first strict gate; the
+standalone block and `REQUIRED_COMMAND_SPECS` both carry the 900 s value.
+It also checks the labels
+and timeout of the three compatibility names whose commands stay in
+`validate_compat_commands`. Together with the twelve VC-5 names and
+`standalone_gate_guardrails`, all 151 REQUIRED names are bound. The
+standalone block adds the 77 missing LABELS and 77 missing TIMEOUT
+properties (87 names lacked at least one; 67 lacked both), including the
+directory-scoped registrations in `tests/geometry_extreme`,
+`tests/macos_decode_portability`, `tests/rgb444_boundary` and
+`tests/scalar_inverse_research`. The runner calls the validator after
+`validate_gate_guardrails` and before `registered-tests.json` and CTest;
+a new unbound REQUIRED name fails validation with a `ValueError` naming
+it. CTest totals remain 194 overall, 12 `test_vc5*` and 6
+`test_vc5_artifact_scan*`, and the standalone gate mirror now covers 64
+checks. No conformance claim is made.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason

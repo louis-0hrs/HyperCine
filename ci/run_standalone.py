@@ -449,6 +449,234 @@ def validate_gate_guardrails(document, source, python, path_class=Path):
         raise ValueError('invalid mandatory gate CTest timeout: ' + name)
 
 
+# #303 S10: the 135 mandatory names not bound by the VC-5, compatibility or
+# gate validators. Each entry is (command template, label set, timeout seconds).
+# The map is explicit, not derived from REQUIRED: a new mandatory name must fail
+# validation until its command and properties are bound here.
+REQUIRED_COMMAND_SPECS = {
+    'cpu_isa_selection': (('{target:test_cpu_isa}',), ('cpu', 'isa',), 60),
+    'cuda_output_dir_platform_contract': (('{python}', '-B', '{source}/tests/test_cuda_output_dir_platform.py',), ('cuda', 'no-gpu', 'output-dir', 'platform-required',), 120),
+    'dialect_capability_proof': (('{target:test_dialect_capability_proof}',), ('api', 'cpu',), 60),
+    'encoder_backend_selection_contract': (('{target:test_encoder_backend_selection}', 'contract',), ('cpu', 'encoder', 'session',), 180),
+    'encoder_backend_session_packets': (('{target:test_encoder_backend_selection}', 'packets',), ('cpu', 'encoder', 'session',), 180),
+    'encoder_capability_contract': (('{target:test_encoder_capability}',), ('capability', 'cpu', 'external-decode',), 1800),
+    'encoder_move_ownership': (('{target:test_encoder_ownership}',), ('cpu', 'encoder', 'ownership', 'session',), 120),
+    'encoder_native_planes_normal': (('{target:test_encoder_native_planes_normal}',), ('capability', 'cpu', 'encoder', 'session',), 180),
+    'encoder_native_planes_optimized': (('{target:test_encoder_native_planes_optimized}',), ('capability', 'cpu', 'encoder', 'session',), 180),
+    'encoder_profile_session_matrix': (('{target:test_encoder_profile_sessions}',), ('cpu', 'encoder', 'profile', 'session',), 300),
+    'encoder_wire_request_normal': (('{target:test_encoder_wire_request_normal}',), ('capability', 'cpu', 'encoder', 'session',), 180),
+    'encoder_wire_request_optimized': (('{target:test_encoder_wire_request_optimized}',), ('capability', 'cpu', 'encoder', 'session',), 180),
+    'entropy_bitexact': (('{target:test_entropy_bitexact}',), ('cpu', 'entropy',), 300),
+    'extreme_geometry_c0_arithmetic': (('{python}', '-B', '{source}/tests/geometry_extreme/test_audit.py',), ('geometry', 'validation',), 60),
+    'extreme_geometry_c0_report': (('{python}', '-B', '{source}/tests/geometry_extreme/audit.py', '--verify', '{source}/tests/geometry_extreme/../../docs/validation/extreme-geometry-c0.json',), ('geometry', 'validation',), 60),
+    'ffmpeg_oracle_process_contract': (('{python}', '-B', '{source}/tests/test_ffmpeg_oracle_qualification.py',), ('reference-oracle', 'validation',), 120),
+    'ffmpeg_oracle_process_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_ffmpeg_oracle_qualification.py',), ('reference-oracle', 'validation',), 120),
+    'filmscan3_4k_gate_contract': (('{python}', '-O', '{source}/tests/test_filmscan3_4k_gate.py',), ('filmscan3', 'validation',), 120),
+    'filmscan3_api': (('{target:test_filmscan3}',), ('cpu', 'filmscan3',), 300),
+    'filmscan3_autonomous_manifest': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}',), ('filmscan3', 'reference-oracle', 'validation',), 300),
+    'filmscan3_backend_selection': (('{target:test_filmscan3_backend}',), ('cpu', 'encoder', 'filmscan3',), 120),
+    'filmscan3_cli_4k_ffmpeg_gate': (('{python}', '{source}/tests/validate_filmscan3_4k_ffmpeg.py', '--encoder', '{target:hypercine_encode_filmscan3}', '--frames', '1', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}',), ('cli', 'cpu', 'external-decode', 'output-safety',), 180),
+    'filmscan3_external_decode': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}', '--ffmpeg', '{ffmpeg}',), ('external-decode', 'filmscan3', 'validation',), 300),
+    'filmscan3_fixture_integrity': (('{cmake}', '-DROOT={source}', '-P', '{source}/tests/verify_filmscan3_fixtures.cmake',), ('filmscan3', 'validation',), 60),
+    'filmscan3_geometry': (('{target:test_filmscan3_geometry}',), ('cpu', 'filmscan3', 'geometry',), 300),
+    'filmscan3_geometry_bounds': (('{python}', '-B', '{source}/tests/test_filmscan3_geometry_bounds.py',), ('bounded-read', 'cpu', 'validation',), 60),
+    'filmscan3_geometry_bounds_optimized': (('{python}', '-B', '-O', '{source}/tests/test_filmscan3_geometry_bounds.py',), ('bounded-read', 'cpu', 'validation',), 60),
+    'filmscan3_geometry_budget': (('{target:test_filmscan3_geometry_budget}',), ('cpu', 'filmscan3', 'geometry',), 120),
+    'filmscan3_geometry_external_decode': (('{python}', '{source}/tests/validate_filmscan3_geometry.py', '--encoder', '{target:test_filmscan3_geometry}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--output-dir', '{build}/geometry-p4',), ('external-decode', 'filmscan3', 'geometry', 'validation',), 600),
+    'filmscan3_geometry_reference_p10': (('{python}', '-O', '{source}/tests/test_geometry_reference_p10.py',), ('filmscan3', 'geometry', 'reference-oracle', 'validation',), 120),
+    'filmscan3_geometry_validation': (('{python}', '{source}/tests/test_filmscan3_geometry_validation.py',), ('filmscan3', 'geometry', 'validation',), 120),
+    'filmscan3_output_safety': (('{python}', '{source}/tests/test_filmscan3_output_safety.py', '--encoder', '{target:hypercine_encode_filmscan3}',), ('negative-control', 'output-safety',), 180),
+    'filmscan3_output_transaction': (('{target:test_filmscan3_output_transaction}',), ('negative-control', 'output-safety',), 180),
+    'filmscan3_planes_domain': (('{target:test_filmscan3_planes}',), ('cpu', 'filmscan3', 'planes',), 300),
+    'filmscan3_report_provenance': (('{python}', '-B', '{source}/tests/test_filmscan3_report_provenance.py',), ('report-provenance', 'validation',), 30),
+    'filmscan3_report_provenance_optimized': (('{python}', '-B', '-O', '{source}/tests/test_filmscan3_report_provenance.py',), ('report-provenance', 'validation',), 30),
+    'filmscan3_sequence_manifest': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}', '--sequence',), ('filmscan3', 'reference-oracle', 'validation',), 300),
+    'gop2_original_stage_contract': (('{python}', '-B', '{source}/tests/test_gop2_stage_contract.py',), ('gop2', 'validation',), 60),
+    'gop2_reference_inventory_integrity': (('{python}', '-B', '{source}/tests/test_gop2_reference_inventory.py',), ('gop2', 'validation',), 900),
+    'gop2_stage_seal_contract': (('{python}', '-B', '{source}/tests/test_gop2_stage_seal.py',), ('gop2', 'validation',), 900),
+    'independent_ffmpeg_1080_contract': (('{python}', '-B', '{source}/tests/test_observe_ffmpeg_1080.py',), ('external-decode', 'validation',), 120),
+    'independent_ffmpeg_1080_optimized': (('{python}', '-B', '-O', '{source}/tests/test_observe_ffmpeg_1080.py',), ('external-decode', 'validation',), 120),
+    'metal_packet_capture_contract': (('{python}', '-B', '{source}/tests/test_metal_packet_capture.py',), ('contract',), 120),
+    'metal_packet_capture_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_metal_packet_capture.py',), ('contract',), 120),
+    'metal_packet_capture_evidence': (('{python}', '-B', '{source}/tools/metal_packet_capture.py', '--verify', '{source}/docs/validation/metal-packet-capture-381-20261118.json', '--packet', '{source}/tests/fixtures/macos-filmscan3/flat.cfhd', '--manifest', '{source}/tests/fixtures/macos-filmscan3/manifest.json',), ('contract',), 120),
+    'neon_concurrency_contract': (('{target:test_neon_concurrency}',), ('concurrency', 'cpu', 'neon',), 900),
+    'neon_wavelet_bitexact': (('{target:test_neon_wavelet}',), ('cpu', 'neon',), 600),
+    'optimized_standalone_acceptance': (('{python}', '-O', '{source}/tests/test_optimized_standalone_acceptance.py',), ('standalone', 'validation',), 120),
+    'original_descale_review_contract': (('{python}', '-B', '{source}/tests/test_original_descale_review.py',), ('scheduler', 'validation',), 900),
+    'overbitrate_hysteresis_sdk_sequence': (('{target:test_overbitrate_hysteresis}',), ('cpu', 'quality',), 120),
+    'p6_output_cli_integration': (('{python}', '{source}/tests/validate_p6_output_integration.py', '--encoder', '{target:hypercine_encode_filmscan3}',), ('negative-control', 'output-safety',), 180),
+    'p6_output_ownership_contract': (('{python}', '{source}/tests/test_p6_writer_parity.py',), ('negative-control', 'output-safety',), 180),
+    'p6_output_ownership_optimized': (('{python}', '-O', '{source}/tests/test_p6_writer_parity.py',), ('negative-control', 'output-safety',), 180),
+    'p6_writer_trace_contract': (('{python}', '{source}/tests/test_p6_writer_trace.py',), ('output-safety', 'validation',), 120),
+    'p6_writer_trace_optimized': (('{python}', '-O', '{source}/tests/test_p6_writer_trace.py',), ('output-safety', 'validation',), 120),
+    'p7_json_contract': (('{python}', '{source}/tests/macos_decode_portability/test_json_contract.py',), ('p7', 'validation',), 60),
+    'p7_plane_contract': (('{python}', '{source}/tests/macos_decode_portability/test_baseline.py',), ('p7', 'validation',), 60),
+    'p7_public_sdk_fixture': (('{python}', '{source}/tests/macos_decode_portability/baseline.py', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--verify', '{source}/tests/macos_decode_portability/../../docs/validation/macos-decode-p7/public-sdk-fixture.json',), ('external-decode', 'p7', 'validation',), 180),
+    'profile_enter_contract': (('{target:test_profile_enter_contract}',), ('cpu', 'encoder', 'profile',), 120),
+    'qualification_report_contract': (('{python}', '-B', '{source}/ci/test_summarize_qualification.py',), ('reference-oracle', 'validation',), 120),
+    'quality_state_corpus_contract': (('{python}', '-B', '{source}/tests/test_quality_state_corpus.py',), ('oracle-contract', 'quality',), 30),
+    'quality_state_corpus_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_quality_state_corpus.py',), ('oracle-contract', 'quality',), 30),
+    'quality_state_unit': (('{target:test_quality_state}',), ('cpu', 'quality',), 60),
+    'reference_decode_contract': (('{python}', '-B', '{source}/tests/reference_decode/test_contract.py',), ('reference-decoder-contract', 'synthetic',), 120),
+    'rgb444_allocation_failure': (('{target:tests/rgb444_boundary/test_rgb444_allocation}',), ('cpu', 'negative-control', 'rgb444',), 20),
+    'rgb444_frame_rejection': (('{target:test_rgb444_frame}', 'rejection',), ('cpu', 'negative-control', 'rgb444',), 60),
+    'rgb444_frame_storage': (('{target:test_rgb444_frame}', 'storage',), ('cpu', 'rgb444',), 60),
+    'rgb444_p12_quality_pin': (('{python}', '{source}/tests/reference_formats/test_rgb444_p12_quality.py',), ('p12', 'rgb444', 'validation',), 120),
+    'rgb444_p12_quality_table': (('{target:test_rgb444_p12_quality}',), ('cpu', 'p12', 'quality', 'rgb444',), 30),
+    'rgb444_p12_transform_contract': (('{target:test_rgb444_transform}',), ('cpu', 'rgb444', 'transform',), 300),
+    'rgb444_packet_probe': (('{python}', '{source}/tests/reference_formats/test_rgb444_probe.py',), ('rgb444', 'validation',), 60),
+    'rgb444_rg48_allocation_failure': (('{target:test_rgb444_rg48_allocation}',), ('cpu', 'negative-control', 'rgb444',), 20),
+    'rgb444_rg48_import': (('{target:test_rgb444_rg48}', 'import',), ('cpu', 'rg48', 'rgb444',), 60),
+    'rgb444_rg48_rejection': (('{target:test_rgb444_rg48}', 'rejection',), ('cpu', 'negative-control', 'rg48', 'rgb444',), 60),
+    'rgb444_rg48_replay_contract': (('{python}', '{source}/tests/test_rgb444_rg48_replay.py', '--probe', '{target:test_rgb444_rg48}',), ('rg48', 'rgb444', 'validation',), 120),
+    'rgba4444_family_identity': (('{python}', '{source}/tests/reference_formats/test_rgba4444_identity.py',), ('rgba4444', 'validation',), 60),
+    'scalar_inverse_arithmetic': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', 'arithmetic',), ('scheduler', 'validation',), 60),
+    'scalar_inverse_graph_workers_1': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '1',), ('scheduler', 'validation',), 30),
+    'scalar_inverse_graph_workers_16': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '16',), ('scheduler', 'validation',), 30),
+    'scalar_inverse_graph_workers_2': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '2',), ('scheduler', 'validation',), 30),
+    'scalar_inverse_graph_workers_4': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '4',), ('scheduler', 'validation',), 30),
+    'scalar_inverse_rejection': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', 'rejection',), ('scheduler', 'validation',), 60),
+    'scalar_inverse_replay_contract': (('{python}', '{source}/tests/test_scalar_inverse_replay.py', '--probe', '{target:tests/scalar_inverse_research/test_decode_spatial_scalar}',), ('scheduler', 'validation',), 120),
+    'scalar_inverse_vectors': (('{python}', '{source}/tests/reference_scalar_inverse/generate_vectors.py', '--check',), ('scheduler', 'validation',), 120),
+    'sdk_gap_corpus_snapshot_contract': (('{python}', '-B', '{source}/tests/test_sdk_gap_corpus_snapshot.py',), ('reference-oracle', 'validation',), 120),
+    'sdk_gap_corpus_snapshot_optimized': (('{python}', '-B', '-O', '{source}/tests/test_sdk_gap_corpus_snapshot.py',), ('reference-oracle', 'validation',), 120),
+    'spatial_descale_contract': (('{python}', '-B', '{source}/tests/test_spatial_descale_contract.py',), ('scheduler', 'validation',), 60),
+    'spatial_descale_contract_mutations': (('{python}', '-B', '{source}/tests/test_spatial_descale_contract_mutations.py',), ('scheduler', 'validation',), 60),
+    'spatial_descale_contract_mutations_optimized': (('{python}', '-B', '-O', '{source}/tests/test_spatial_descale_contract_mutations.py',), ('scheduler', 'validation',), 60),
+    'spatial_descale_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_spatial_descale_contract.py',), ('scheduler', 'validation',), 60),
+    'standalone_color': (('{target:test_standalone}', 'color',), ('cpu', 'standalone',), 60),
+    'standalone_entropy': (('{target:test_standalone}', 'entropy',), ('cpu', 'standalone',), 60),
+    'standalone_external_128x24': (('{python}', '{source}/tests/validate_standalone.py', '--encoder', '{target:hypercine_encode_smoke}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--width', '128', '--height', '24', '--patterns', 'flat', 'canonical', '--output-dir', '{build}/samples-128x24',), ('external-decode', 'validation',), 300),
+    'standalone_external_128x4096': (('{python}', '{source}/tests/validate_standalone.py', '--encoder', '{target:hypercine_encode_smoke}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--width', '128', '--height', '4096', '--patterns', 'flat', 'canonical', '--output-dir', '{build}/samples-128x4096',), ('external-decode', 'validation',), 300),
+    'standalone_external_1920x1080': (('{python}', '{source}/tests/validate_standalone.py', '--encoder', '{target:hypercine_encode_smoke}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--width', '1920', '--height', '1080', '--patterns', 'flat', 'gradient', 'canonical', 'noise', 'checker', 'edges', 'impulse', '--output-dir', '{build}/samples-1920x1080',), ('external-decode', 'validation',), 300),
+    'standalone_external_2048x1024': (('{python}', '{source}/tests/validate_standalone.py', '--encoder', '{target:hypercine_encode_smoke}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--width', '2048', '--height', '1024', '--patterns', 'flat', 'canonical', '--output-dir', '{build}/samples-2048x1024',), ('external-decode', 'validation',), 300),
+    'standalone_external_256x256': (('{python}', '{source}/tests/validate_standalone.py', '--encoder', '{target:hypercine_encode_smoke}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--width', '256', '--height', '256', '--patterns', 'flat', 'gradient', 'canonical', 'noise', 'checker', 'edges', 'impulse', '--output-dir', '{build}/samples-256x256',), ('external-decode', 'validation',), 300),
+    'standalone_external_384x40': (('{python}', '{source}/tests/validate_standalone.py', '--encoder', '{target:hypercine_encode_smoke}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--width', '384', '--height', '40', '--patterns', 'flat', 'canonical', '--output-dir', '{build}/samples-384x40',), ('external-decode', 'validation',), 300),
+    'standalone_external_4096x24': (('{python}', '{source}/tests/validate_standalone.py', '--encoder', '{target:hypercine_encode_smoke}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--width', '4096', '--height', '24', '--patterns', 'flat', 'canonical', '--output-dir', '{build}/samples-4096x24',), ('external-decode', 'validation',), 300),
+    'standalone_external_decode': (('{python}', '{source}/tests/validate_standalone.py', '--encoder', '{target:hypercine_encode_smoke}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--output-dir', '{build}/samples',), ('external-decode', 'validation',), 300),
+    'standalone_geometry': (('{target:test_standalone}', 'geometry',), ('cpu', 'standalone',), 60),
+    'standalone_oracle_fixtures': (('{cmake}', '-DFIXTURES={source}/tests/fixtures/standalone', '-DENCODER={target:hypercine_encode_smoke}', '-DOUTPUT={build}/oracle-fixture-check', '-P', '{source}/tests/verify_oracle_fixtures.cmake',), ('fixtures', 'validation',), 120),
+    'standalone_oracle_replay_isolation': (('{python}', '-B', '{source}/tests/test_isolated_oracle_replay.py',), ('negative-control', 'reference-oracle', 'validation',), 60),
+    'standalone_quantization': (('{target:test_standalone}', 'quantization',), ('cpu', 'standalone',), 60),
+    'standalone_sample': (('{target:test_standalone}', 'sample',), ('cpu', 'standalone',), 60),
+    'standalone_wavelet': (('{target:test_standalone}', 'wavelet',), ('cpu', 'standalone',), 60),
+    'standalone_windows_oracle_replay': (('{python}', '{source}/tests/run_isolated_oracle_replay.py', '--windows-fixtures', '{source}/tests/fixtures/windows-oracle', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--scratch-parent', '{build}/windows-oracle-replay',), ('external-decode', 'reference-oracle', 'validation',), 300),
+    'test_compare_sdk_oracle': (('{python}', '{source}/tests/test_compare_sdk_oracle.py',), ('reference-oracle',), 120),
+    'test_compare_sdk_oracle_optimized': (('{python}', '-B', '-O', '{source}/tests/test_compare_sdk_oracle.py',), ('reference-oracle',), 120),
+    'test_cuda_host_compiler_contract': (('{python}', '-B', '{source}/tests/../ci/test_cuda_host_compiler.py',), ('toolchain', 'validation',), 900),
+    'test_generation_control': (('{python}', '-B', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 120),
+    'test_generation_control_optimized': (('{python}', '-B', '-O', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 120),
+    'test_rca159_witness_contract': (('{python}', '{source}/tests/test_rca159_witness.py',), ('validation',), 60),
+    'test_rca160_all_channel_contract': (('{python}', '-B', '{source}/tests/test_rca160_all_channel_contract.py',), ('validation',), 900),
+    'test_rca160_ledger_audit': (('{python}', '-B', '{source}/tests/test_rca160_ledger_audit.py',), ('recorded-ledger', 'validation',), 60),
+    'test_reference_release_inventory': (('{python}', '{source}/tests/test_reference_release.py',), ('reference-oracle',), 60),
+    'upstream_immutable': (('{python}', '-B', '{source}/ci/check_upstream_immutable.py', '--repo', '{source}',), ('reference-oracle', 'validation',), 120),
+    'upstream_immutable_guardrails': (('{python}', '-B', '{source}/ci/test_upstream_immutable.py',), ('reference-oracle', 'validation',), 120),
+    'upstream_off_archive_scan': (('{python}', '-B', '{source}/tests/test_upstream_off_archive_scan.py',), ('bounded-read', 'validation',), 30),
+    'upstream_off_archive_scan_optimized': (('{python}', '-B', '-O', '{source}/tests/test_upstream_off_archive_scan.py',), ('bounded-read', 'validation',), 30),
+    'wavelet_cpu_bounds': (('{target:test_wavelet_cpu_bounds}',), ('api', 'cpu', 'memory-safety',), 300),
+    'wavelet_isa_parallel_sessions': (('{target:test_wavelet_isa_parallel_sessions}',), ('concurrency', 'cpu', 'neon',), 900),
+    'wavelet_isa_session_policy': (('{target:test_wavelet_isa_policy}',), ('concurrency', 'cpu', 'neon',), 600),
+    'wavelet_simd_exact': (('{target:test_wavelet_simd}',), ('cpu', 'simd', 'wavelet',), 300),
+    'wavelet_simd_packets': (('{target:test_wavelet_simd_packets}', '{source}/tests/fixtures/macos-filmscan3/flat.cfhd',), ('cpu', 'simd', 'wavelet',), 300),
+    'windows_reference_guardrails': (('{python}', '{source}/tests/test_windows_reference.py',), ('reference-oracle', 'validation',), 120),
+    'windows_reference_inputs': (('{python}', '{source}/tests/validate_windows_reference.py', '--probe', '{target:hypercine_reference_probe}', '--inputs-only', '--output', '{build}/windows-reference-inputs-report.json',), ('reference-oracle', 'validation',), 120),
+    'windows_reference_parser': (('{python}', '{source}/tests/test_reference_sample.py',), ('reference-oracle', 'validation',), 60),
+    'windows_reference_process_contract': (('{python}', '-B', '{source}/tests/test_windows_reference_process.py',), ('reference-oracle', 'validation',), 120),
+    'windows_reference_report_artifact': (('{python}', '-B', '{source}/tests/check_windows_report_artifact.py', '--report', '{build}/windows-reference-inputs-report.json', '--probe', '{target:hypercine_reference_probe}',), ('report-provenance', 'validation',), 30),
+    'windows_reference_report_provenance': (('{python}', '-B', '{source}/tests/test_report_provenance.py',), ('report-provenance', 'validation',), 60),
+    'windows_reference_sdk_coefficients': (('{python}', '{source}/tests/test_reference_sample.py', '--probe', '{target:hypercine_reference_probe}',), ('reference-oracle', 'validation',), 120),
+    'windows_sdk_corpus_contract': (('{python}', '-B', '{source}/tests/test_windows_sdk_corpus.py',), ('reference-oracle', 'validation',), 120),
+    'windows_sdk_snapshot_contract': (('{python}', '-B', '{source}/tests/test_windows_sdk_snapshots.py',), ('reference-oracle', 'validation',), 120),
+    'windows_sdk_snapshot_optimized': (('{python}', '-B', '-O', '{source}/tests/test_windows_sdk_snapshots.py',), ('reference-oracle', 'validation',), 120),
+}
+
+
+COMPAT_COMMAND_PROPERTIES = {
+    'compat_qualification_matrix': (('contract',), 300),
+    'compat_qualification_matrix_optimized': (('contract',), 300),
+    'compat_qualification_committed_matrix': (('contract',), 300),
+}
+
+
+def _required_token(template, source, python, build, path_class, tools):
+    source, build = path_class(source), path_class(build)
+    windows = bool(path_class('C:/build').drive)
+
+    def replace(match):
+        key, argument = match.group(1), match.group(2)
+        if key == 'python':
+            return str(python)
+        if key == 'source':
+            return str(source)
+        if key == 'build':
+            return str(build)
+        if key == 'target':
+            return str(build / (argument + ('.exe' if windows else '')))
+        if key in ('ffmpeg', 'ffprobe', 'cmake') and tools and key in tools:
+            return str(path_class(tools[key]))
+        raise ValueError('required CTest tool unavailable: ' + key)
+
+    return re.sub(r'\{([a-z]+)(?::([^}]+))?\}', replace, template)
+
+
+def required_expected_commands(source, python, build, path_class=Path, tools=None):
+    expected = {}
+    for name, (templates, labels, timeout) in REQUIRED_COMMAND_SPECS.items():
+        command = []
+        path_tokens = []
+        for template in templates:
+            command.append(_required_token(template, source, python, build, path_class, tools))
+            path_tokens.append('{' in template)
+        expected[name] = {'command': command, 'path_tokens': path_tokens,
+                          'labels': labels, 'timeout': timeout}
+    return expected
+
+
+def _validate_required_properties(name, test, labels_expected, timeout_expected):
+    properties = {prop.get('name'): prop.get('value')
+                  for prop in test.get('properties', [])}
+    labels = properties.get('LABELS')
+    if (not isinstance(labels, list) or len(labels) != len(labels_expected)
+            or any(not isinstance(label, str) for label in labels)
+            or set(labels) != set(labels_expected)):
+        raise ValueError('invalid required CTest labels: ' + name)
+    value = properties.get('TIMEOUT')
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != timeout_expected:
+        raise ValueError('invalid required CTest timeout: ' + name)
+
+
+def validate_required_commands(document, source, python, build, path_class=Path, tools=None):
+    """Bind the remaining mandatory names to their CTest commands and properties."""
+    source, build = path_class(source), path_class(build)
+    expected = required_expected_commands(source, python, build, path_class, tools)
+    compat = set(COMPAT_COMMAND_PROPERTIES)
+    remaining = set(REQUIRED) - set(VC5_TEST_SPECS) - {'standalone_gate_guardrails'} - compat
+    extra = sorted(remaining - set(expected))
+    if extra:
+        raise ValueError('unbound REQUIRED CTest registration: ' + ', '.join(extra))
+    stale = sorted(set(expected) - remaining)
+    if stale:
+        raise ValueError('unknown REQUIRED CTest command binding: ' + ', '.join(stale))
+    for name, spec in expected.items():
+        matches = [test for test in document['tests'] if test.get('name') == name]
+        if len(matches) != 1:
+            raise ValueError('missing/duplicate required CTest registration: ' + name)
+        actual = matches[0].get('command')
+        if not isinstance(actual, list) or len(actual) != len(spec['command']):
+            raise ValueError('invalid required CTest command: ' + name)
+        for got, want, path_token in zip(actual, spec['command'], spec['path_tokens']):
+            if not isinstance(got, str) or (path_class(got) != path_class(want)
+                                           if path_token else got != want):
+                raise ValueError('invalid required CTest command: ' + name)
+        _validate_required_properties(name, matches[0], spec['labels'], spec['timeout'])
+    for name, (labels, timeout) in COMPAT_COMMAND_PROPERTIES.items():
+        matches = [test for test in document['tests'] if test.get('name') == name]
+        if len(matches) != 1:
+            raise ValueError('missing/duplicate required CTest registration: ' + name)
+        _validate_required_properties(name, matches[0], labels, timeout)
+
+
 def completed_tests(path, registered):
     root = ET.parse(path).getroot()
     cases = list(root.iter('testcase'))
@@ -506,6 +734,11 @@ def main():
     validate_vc5_inventory(document, Path(__file__).resolve().parents[1],
                            cache.get('CMAKE_COMMAND', 'cmake'))
     validate_gate_guardrails(document, Path(__file__).resolve().parents[1], cache['_Python3_EXECUTABLE'])
+    validate_required_commands(document, Path(__file__).resolve().parents[1],
+                              cache['_Python3_EXECUTABLE'], build,
+                              tools={'ffmpeg': cache['HYPERCINE_FFMPEG_EXECUTABLE'],
+                                     'ffprobe': cache['HYPERCINE_FFPROBE_EXECUTABLE'],
+                                     'cmake': cache.get('CMAKE_COMMAND', 'cmake')})
     if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT') and 'scalar_inverse_original_six_pairs' not in registered:
         raise ValueError('requested original scalar replay not registered')
     (build / 'registered-tests.json').write_text(json.dumps(document, indent=2) + '\n')
