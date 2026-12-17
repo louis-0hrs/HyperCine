@@ -130,5 +130,67 @@
         }
       ]
     }
+  },
+  "gate_claims": {
+    "issues": [
+      {
+        "issue": 120,
+        "claim": "reference gate",
+        "status": "REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED",
+        "evidence": "docs/validation/RCA161_DECISION_BOARD_2026-12-15.md:34"
+      },
+      {
+        "issue": 195,
+        "claim": "reference gate",
+        "status": "DESIGN_ONLY",
+        "evidence": "issue 161 body"
+      },
+      {
+        "issue": 187,
+        "claim": "decoder track",
+        "status": "SEPARATE_MERGED",
+        "evidence": "docs/validation/ISSUE120_187_RELEASE_GATE_20261020.md:147"
+      },
+      {
+        "issue": 2,
+        "claim": "promotion gate",
+        "status": "OPEN",
+        "evidence": "issue 161 body"
+      },
+      {
+        "issue": 13,
+        "claim": "promotion gate",
+        "status": "OPEN",
+        "evidence": "issue 161 body"
+      },
+      {
+        "issue": 16,
+        "claim": "promotion gate",
+        "status": "OPEN",
+        "evidence": "issue 161 body"
+      }
+    ],
+    "lanes": [
+      {
+        "issue": 157,
+        "lane": "windows-ryzen",
+        "plan": "issue 157 comment 7735941725"
+      },
+      {
+        "issue": 158,
+        "lane": "epyc-m4-vm",
+        "plan": "issue 158 comment 7735729241"
+      },
+      {
+        "issue": 159,
+        "lane": "linux-vm",
+        "plan": "issue 159 comment 7677997467"
+      },
+      {
+        "issue": 160,
+        "lane": "inverse-wavelet-race",
+        "plan": "issue 160 comment 7678101047"
+      }
+    ]
   }
 }

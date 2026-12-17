@@ -251,6 +251,12 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_rca161_blocked_matrix_contract
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_blocked_matrix.py")
     set_tests_properties(test_rca161_blocked_matrix_contract PROPERTIES LABELS "validation")
+    # #161 gate boundaries (slice N5). Records #120/#195/#187/#2/#13/#16 and
+    # the separate #157-#160 lanes; rejects forbidden claim tokens and mutates
+    # scratch copies to prove each claim can fail. No decode or GPU.
+    add_test(NAME test_rca161_gate_claims_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_gate_claims.py")
+    set_tests_properties(test_rca161_gate_claims_contract PROPERTIES LABELS "validation")
     # #161 worker-path anchor contract. Pins the single TAG_CPU_MAX parse site
     # and the capabilities -> entropy pool -> threading chain in the frozen
     # tree; mutates scratch copies to prove each claim can fail. No decode.

@@ -1,6 +1,6 @@
 <!-- Copyright (c) 2026 HyperCine Contributors.
      Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE. -->
-# #161 RCA decision board — 2026-12-15 (slice N2)
+# #161 RCA decision board — 2026-12-15 (slices N2–N5)
 
 The recorded-ledger audit remains the single source of truth. The JSON board
 (`rca161_board_2026-12-15.json`) carries only metadata and the rows below; the
@@ -59,3 +59,31 @@ they are not new measurements and no defect frequency is claimed.
 | linux | A | 25 | 120 | 25/120 | issue 161 body: 2026-10-19 authoritative decision |
 | linux | B | 0 | 120 | 0/120 | issue 161 body: 2026-10-19 authoritative decision |
 | linux | A′ | 30 | 120 | 30/120 | issue 161 body: 2026-10-19 authoritative decision |
+
+## Gate boundaries
+
+The board records gate status, not a passed gate. Issue #120 stays
+`REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`, #195 is `DESIGN_ONLY`,
+#187 is a separate merged track, and #2/#13/#16 stay open promotion gates.
+Forbidden claim tokens never appear in this board.
+
+| issue | claim | status | evidence |
+|---|---|---|---|
+| #120 | reference gate | REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED | docs/validation/RCA161_DECISION_BOARD_2026-12-15.md:34 |
+| #195 | reference gate | DESIGN_ONLY | issue 161 body |
+| #187 | decoder track | SEPARATE_MERGED | docs/validation/ISSUE120_187_RELEASE_GATE_20261020.md:147 |
+| #2 | promotion gate | OPEN | issue 161 body |
+| #13 | promotion gate | OPEN | issue 161 body |
+| #16 | promotion gate | OPEN | issue 161 body |
+
+## Separate lanes
+
+#157, #158, #159 and #160 stay separate lanes with their own plans; they are
+not gate results, and no lane's plan makes another lane a gate.
+
+| #issue | lane | plan |
+|---|---|---|
+| #157 | windows-ryzen | issue 157 comment 7735941725 |
+| #158 | epyc-m4-vm | issue 158 comment 7735729241 |
+| #159 | linux-vm | issue 159 comment 7677997467 |
+| #160 | inverse-wavelet-race | issue 160 comment 7678101047 |

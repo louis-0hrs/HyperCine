@@ -59,6 +59,30 @@ EVIDENCE = re.compile(r"([^:]+):([1-9][0-9]*)")
 PRIVATE_PATH = re.compile(
     r"(?<![A-Za-z0-9])[A-Za-z]:[\\/]|\\\\[A-Za-z0-9]"
     r"|/(?:home|Users|mnt|private|var|tmp)/")
+GATE_ISSUE_CLAIMS = {
+    120: ("reference gate",
+          "REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED"),
+    195: ("reference gate", "DESIGN_ONLY"),
+    187: ("decoder track", "SEPARATE_MERGED"),
+    2: ("promotion gate", "OPEN"),
+    13: ("promotion gate", "OPEN"),
+    16: ("promotion gate", "OPEN"),
+}
+SEPARATE_LANES = {
+    157: ("windows-ryzen", "issue 157 comment 7735941725"),
+    158: ("epyc-m4-vm", "issue 158 comment 7735729241"),
+    159: ("linux-vm", "issue 159 comment 7677997467"),
+    160: ("inverse-wavelet-race", "issue 160 comment 7678101047"),
+}
+GATE_CLAIM_ROW_FIELDS = ("issue", "claim", "status", "evidence")
+LANE_ROW_FIELDS = ("issue", "lane", "plan")
+GATE_CLAIM_MD_ROW = re.compile(
+    r"^\|\s*#([0-9]+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$")
+LANE_MD_ROW = re.compile(
+    r"^\|\s*#([0-9]+)\s*\|\s*([^|]+?)\s*\|\s*([^|]+?)\s*\|\s*$")
+FORBIDDEN_CLAIMS = ("gate green", "release ready")
+RESOLVED_120 = re.compile(r"#120\b[^\n]*(?<![A-Z])RESOLVED\b")
+ISSUE_REF = re.compile(r"issue ([1-9][0-9]*) (?:body|comment [1-9][0-9]*)")
 
 
 class BlockedError(ValueError):
@@ -217,6 +241,120 @@ def validate_markdown(markdown, rows, replay, gate):
     require(arms == expected, "markdown/json mismatch")
 
 
+def _check_no_forbidden_claims(text):
+    lowered = text.lower()
+    for token in FORBIDDEN_CLAIMS:
+        require(token not in lowered,
+                "forbidden gate claim: %s" % token)
+    require(RESOLVED_120.search(text) is None,
+            "gate 120 must stay unresolved")
+
+
+def _validate_file_evidence(evidence, message):
+    match = EVIDENCE.fullmatch(evidence) if isinstance(evidence, str) else None
+    if match is None:
+        return False
+    relative, number = match.groups()
+    path = REPO / relative
+    require(not Path(relative).is_absolute()
+            and ".." not in Path(relative).parts and path.is_file()
+            and 1 <= int(number) <= len(
+                path.read_text(encoding="utf-8", errors="replace").splitlines()),
+            message)
+    return True
+
+
+def _is_issue_reference(evidence):
+    return isinstance(evidence, str) and ISSUE_REF.fullmatch(evidence) is not None
+
+
+def parse_gate_markdown(markdown):
+    issues = {}
+    lanes = {}
+    for line in markdown.splitlines():
+        match = GATE_CLAIM_MD_ROW.match(line)
+        if match is not None:
+            issue, claim, status, evidence = (
+                group.strip() for group in match.groups())
+            key = int(issue)
+            require(key not in issues, "gate claims inventory")
+            issues[key] = (claim, status, evidence)
+            continue
+        match = LANE_MD_ROW.match(line)
+        if match is not None:
+            issue, lane, plan = (group.strip() for group in match.groups())
+            key = int(issue)
+            require(key not in lanes, "separate lane inventory")
+            lanes[key] = (lane, plan)
+    return issues, lanes
+
+
+def validate_gate_claims(board, markdown=None, environ=None):
+    claims = board.get("gate_claims")
+    require(isinstance(claims, dict)
+            and set(claims) == {"issues", "lanes"},
+            "gate claims inventory")
+    issues = claims.get("issues")
+    lanes = claims.get("lanes")
+    require(isinstance(issues, list) and isinstance(lanes, list),
+            "gate claims inventory")
+    text = BOARD_MD.read_text(encoding="utf-8") if markdown is None else markdown
+    claims_text = json.dumps(claims, ensure_ascii=False)
+    _check_no_private_paths(claims_text, environ)
+    _check_no_private_paths(text, environ)
+    _check_no_forbidden_claims(claims_text)
+    _check_no_forbidden_claims(text)
+    issue_rows = {}
+    for row in issues:
+        require(isinstance(row, dict)
+                and set(row) == set(GATE_CLAIM_ROW_FIELDS),
+                "gate claim inventory")
+        issue = row.get("issue")
+        require(isinstance(issue, int) and not isinstance(issue, bool)
+                and issue in GATE_ISSUE_CLAIMS and issue not in issue_rows,
+                "gate claim inventory")
+        claim, status = GATE_ISSUE_CLAIMS[issue]
+        require(row.get("claim") == claim, "gate claim inventory")
+        require(row.get("status") == status,
+                "gate claim status mismatch: %s" % issue)
+        evidence = row.get("evidence")
+        message = "gate claim evidence: %s" % issue
+        require(_validate_file_evidence(evidence, message)
+                or _is_issue_reference(evidence), message)
+        issue_rows[issue] = status
+    require(set(issue_rows) == set(GATE_ISSUE_CLAIMS),
+            "gate claim inventory")
+    lane_rows = {}
+    for row in lanes:
+        require(isinstance(row, dict) and set(row) == set(LANE_ROW_FIELDS),
+                "separate lane inventory")
+        issue = row.get("issue")
+        require(isinstance(issue, int) and not isinstance(issue, bool)
+                and issue in SEPARATE_LANES and issue not in lane_rows,
+                "separate lane inventory")
+        lane, plan = SEPARATE_LANES[issue]
+        require(row.get("lane") == lane, "separate lane inventory")
+        require(row.get("plan") == plan, "separate lane plan: %s" % issue)
+        lane_rows[issue] = plan
+    require(set(lane_rows) == set(SEPARATE_LANES),
+            "separate lane inventory")
+    markdown_issues, markdown_lanes = parse_gate_markdown(text)
+    require(set(markdown_issues) == set(issue_rows)
+            and len(markdown_issues) == len(issue_rows),
+            "gate claims markdown/json mismatch")
+    for issue, (claim, status) in GATE_ISSUE_CLAIMS.items():
+        row = next(row for row in issues if row["issue"] == issue)
+        require(markdown_issues[issue] == (claim, status, row["evidence"]),
+                "gate claims markdown/json mismatch")
+    require(set(markdown_lanes) == set(lane_rows)
+            and len(markdown_lanes) == len(lane_rows),
+            "separate lanes markdown/json mismatch")
+    for issue, expected in SEPARATE_LANES.items():
+        require(markdown_lanes[issue] == expected,
+                "separate lanes markdown/json mismatch")
+    return {"issues": issue_rows, "lanes": lane_rows}
+
+
 def validate_board(board, markdown=None, environ=None):
     require(isinstance(board, dict)
             and isinstance(board.get("blocked_matrix"), dict),
@@ -232,11 +370,13 @@ def validate_board(board, markdown=None, environ=None):
     _check_no_private_paths(json_text, environ)
     _check_no_private_paths(text, environ)
     validate_markdown(text, rows, replay, gate)
+    claims = validate_gate_claims(board, text, environ)
     return {
         "status": replay["status"],
         "capabilities": dict(replay["capabilities"]),
         "gate_120": gate["status"],
         "arm_rates": {row["id"]: row["rate"] for row in rows},
+        "gate_claims": claims,
     }
 
 
