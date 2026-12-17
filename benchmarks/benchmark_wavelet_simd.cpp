@@ -146,11 +146,124 @@ struct SessionStageBreakdown {
     uint64_t first_timed_coefficient_hash=0;
 };
 
+struct StripSummary {
+    int strips=1;
+    std::vector<int> boundaries;
+    std::size_t plane_working_set_bytes=0;
+    std::size_t max_strip_working_set_bytes=0;
+    uint64_t output_hash=0;
+};
+
 std::string Hex64(uint64_t value) {
     std::string out(16,'0');
     static const char digits[]="0123456789abcdef";
     for (int i=15;i>=0;--i) { out[static_cast<std::size_t>(i)]=digits[value&0xfu]; value>>=4; }
     return out;
+}
+
+uint64_t Fnv64Update(uint64_t hash,const void* data,std::size_t bytes) {
+    const uint8_t* p=static_cast<const uint8_t*>(data);
+    for (std::size_t i=0;i<bytes;++i) { hash^=p[i]; hash*=1099511628211ULL; }
+    return hash;
+}
+
+// One guard is one 64-byte cache line of int16 samples; strip boundaries use
+// the same cache-line unit in the source and output planes.
+constexpr std::size_t kStripAlignSamples=32;
+constexpr std::size_t kStripGuardSamples=kStripAlignSamples;
+constexpr int16_t kStripCanary=12345;
+
+class StageWorkspace {
+public:
+    StageWorkspace(int width,int height):w_(width),h_(height),
+        src_store_(std::size_t(width)*height+2*kStripGuardSamples,kStripCanary),
+        low_store_(std::size_t(width)*height+2*kStripGuardSamples,kStripCanary),
+        high_store_(std::size_t(width)*height+2*kStripGuardSamples,kStripCanary),
+        src_(src_store_.data()+kStripGuardSamples),
+        low_(low_store_.data()+kStripGuardSamples),
+        high_(high_store_.data()+kStripGuardSamples),
+        output_samples_(std::size_t(width)*height/2) {
+        uint32_t seed=0x1337beefu;
+        for (int y=0;y<h_;++y) for (int x=0;x<w_;++x) {
+            seed=seed*1664525u+1013904223u;
+            src_[std::size_t(y)*w_+x]=static_cast<int16_t>(int(seed>>16)-32768);
+        }
+    }
+    int16_t* src() const { return src_; }
+    int16_t* low() const { return low_; }
+    int16_t* high() const { return high_; }
+    std::size_t samples() const { return std::size_t(w_)*h_; }
+    void ResetOutput() {
+        std::fill(low_,low_+samples(),kStripCanary);
+        std::fill(high_,high_+samples(),kStripCanary);
+    }
+    void CheckCanaries() const {
+        CheckCanaries(src_store_,src_,samples());
+        CheckCanaries(low_store_,low_,output_samples_);
+        CheckCanaries(high_store_,high_,output_samples_);
+    }
+    uint64_t OutputHash() const {
+        uint64_t hash=Fnv64Update(14695981039346656037ULL,low_,output_samples_*sizeof(int16_t));
+        return Fnv64Update(hash,high_,output_samples_*sizeof(int16_t));
+    }
+private:
+    static void CheckCanaries(const AlignedVector<int16_t>& store,const int16_t* active,
+                              std::size_t written) {
+        const std::size_t active_samples=store.size()-2*kStripGuardSamples;
+        if (written>active_samples) throw std::logic_error("stage output exceeds guarded plane");
+        for (std::size_t i=0;i<kStripGuardSamples;++i) {
+            if (store[i]!=kStripCanary || store[store.size()-kStripGuardSamples+i]!=kStripCanary)
+                throw std::logic_error("stage canary changed outside the guarded plane");
+        }
+        const int16_t* begin=store.data()+kStripGuardSamples;
+        for (std::size_t i=written;i<active_samples;++i) {
+            if (begin[i]!=kStripCanary)
+                throw std::logic_error("stage canary changed after the written region");
+        }
+        if (active!=begin) throw std::logic_error("stage plane offset changed");
+    }
+    int w_;
+    int h_;
+    AlignedVector<int16_t> src_store_;
+    AlignedVector<int16_t> low_store_;
+    AlignedVector<int16_t> high_store_;
+    int16_t* src_;
+    int16_t* low_;
+    int16_t* high_;
+    std::size_t output_samples_;
+};
+
+int StripUnitAlignment(int stride,int output_stride) {
+    const int align=static_cast<int>(kStripAlignSamples);
+    for (int unit=1;unit<=align;++unit) {
+        if ((unit*stride)%align==0 && (unit*output_stride)%align==0) return unit;
+    }
+    throw std::logic_error("no cache-line-aligned strip boundary for this stride");
+}
+
+// Boundaries are sample offsets along the strip axis: rows for horizontal
+// stages, columns for vertical stages. Every boundary starts on a 64-byte cache
+// line in the source plane and in the low/high output planes.
+std::vector<int> StripBoundaries(int extent,int strips,bool vertical,int stride,int output_stride) {
+    if (strips<1 || extent<strips) throw std::logic_error("strip count does not fit the stage extent");
+    const int align=static_cast<int>(kStripAlignSamples);
+    const int unit=vertical?align:StripUnitAlignment(stride,output_stride);
+    if ((extent%unit)!=0) throw std::logic_error("strip boundary is not cache-line aligned");
+    const auto aligned=[&](int b) {
+        return vertical ? (b%align)==0
+                        : ((b*stride)%align)==0 && ((b*output_stride)%align)==0;
+    };
+    std::vector<int> bounds;
+    bounds.push_back(0);
+    for (int k=1;k<strips;++k) {
+        const int b=((k*extent)/strips/unit)*unit;
+        if (b<=bounds.back() || b>=extent || !aligned(b))
+            throw std::logic_error("strip boundary is not cache-line aligned");
+        bounds.push_back(b);
+    }
+    if (!aligned(extent)) throw std::logic_error("strip boundary is not cache-line aligned");
+    bounds.push_back(extent);
+    return bounds;
 }
 
 SessionStageSample SnapshotStages(const hypercine_test::SimdFrontend& meter) {
@@ -187,7 +300,7 @@ bool SameSessionFrame(const FilmScan3Frame& a,const FilmScan3Frame& b) {
 
 void PrintRow(const char* stage,int isa,int w,int h,int workers,int frames,
               std::vector<double> times,double busy_median,double busy_max_median,
-              int threads_created,const SessionStageBreakdown* breakdown) {
+              int threads_created,const SessionStageBreakdown* breakdown,const StripSummary* strip) {
     const double avg=std::accumulate(times.begin(),times.end(),0.0)/times.size();
     std::sort(times.begin(),times.end());
     const double median=times[times.size()/2];
@@ -215,12 +328,69 @@ void PrintRow(const char* stage,int isa,int w,int h,int workers,int frames,
             <<",\"first_timed_bytes\":"<<breakdown->first_timed_bytes
             <<",\"first_timed_coefficient_hash\":\""<<Hex64(breakdown->first_timed_coefficient_hash)<<"\"";
     }
+    if (strip) {
+        std::cout<<",\"strips\":"<<strip->strips<<",\"strip_boundaries\":[";
+        for (std::size_t i=0;i<strip->boundaries.size();++i)
+            std::cout<<(i==0?"":",")<<strip->boundaries[i];
+        std::cout<<"]"
+            <<",\"plane_working_set_bytes\":"<<strip->plane_working_set_bytes
+            <<",\"strip_working_set_bytes\":"<<strip->max_strip_working_set_bytes
+            <<",\"strip_output_hash\":\""<<Hex64(strip->output_hash)<<"\""
+            <<",\"strip_reference_match\":1"
+            <<",\"strip_canaries_intact\":1";
+    }
     std::cout<<",\"peak_process_bytes\":"<<hypercine::bench::PeakResidentBytes()<<"}\n";
 }
 
-template<class F> void Measure(const char* stage,int isa,int w,int h,int workers,int frames,F work) {
+void MeasureStage(const char* stage,int isa,int w,int h,int workers,int frames,
+                  int strips,bool vertical) {
+    StageWorkspace ws(w,h);
+    const auto cpu_isa=static_cast<CpuIsa>(isa);
+    const int extent=vertical?w:h;
+    const int stride=vertical?1:w;
+    const int output_stride=vertical?1:w/2;
+    const std::vector<int> boundaries=StripBoundaries(extent,strips,vertical,stride,output_stride);
+    const std::vector<int> reference{0,extent};
+    const AlignedVector<int16_t> source_original(ws.src(),ws.src()+ws.samples());
+    const auto source_unchanged=[&] {
+        if (!std::equal(source_original.begin(),source_original.end(),ws.src()))
+            throw std::logic_error("wavelet stage modified its source plane");
+    };
+    const auto run=[&](int begin,int end) {
+        HyperCineStatus status;
+        if (vertical) {
+            status=ForwardVertical26(cpu_isa,ws.src()+begin,end-begin,h,w,
+                ws.low()+begin,w,ws.high()+begin,w);
+        } else {
+            status=ForwardHorizontal26(cpu_isa,ws.src()+std::size_t(begin)*w,w,end-begin,w,
+                ws.low()+std::size_t(begin)*(w/2),w/2,ws.high()+std::size_t(begin)*(w/2),w/2);
+        }
+        if (status!=HYPERCINE_STATUS_SUCCESS) throw std::logic_error("wavelet stage failed");
+    };
+    const auto run_plan=[&](const std::vector<int>& plan,int worker) {
+        for (std::size_t i=0;i+1<plan.size();++i) {
+            const int length=plan[i+1]-plan[i];
+            const int begin=plan[i]+length*worker/workers;
+            const int end=plan[i]+length*(worker+1)/workers;
+            if (begin<end) run(begin,end);
+        }
+    };
+    // The 1-strip full-plane result is the reference for every strip variant.
+    // It is computed outside all timing on the same ISA and geometry.
+    ws.ResetOutput();
+    for (int worker=0;worker<workers;++worker) run_plan(reference,worker);
+    ws.CheckCanaries();
+    source_unchanged();
+    const uint64_t reference_hash=ws.OutputHash();
+
+    ws.ResetOutput();
     WorkerPool pool(workers);
-    for (int i=0;i<3;++i) pool.Run(work);
+    for (int i=0;i<3;++i) pool.Run([&](int worker) { run_plan(boundaries,worker); });
+    ws.CheckCanaries();
+    source_unchanged();
+    if (ws.OutputHash()!=reference_hash)
+        throw std::logic_error("strip result differs from the single-strip reference");
+
     std::vector<double> times;
     std::vector<double> worker_busy;
     std::vector<double> worker_busy_max;
@@ -229,13 +399,31 @@ template<class F> void Measure(const char* stage,int isa,int w,int h,int workers
     worker_busy_max.reserve(static_cast<std::size_t>(frames));
     for (int i=0;i<frames;++i) {
         const auto start=Clock::now();
-        const WorkerPool::WorkerBusy busy=pool.Run(work);
+        const WorkerPool::WorkerBusy busy=pool.Run([&](int worker) { run_plan(boundaries,worker); });
         times.push_back(std::chrono::duration<double,std::milli>(Clock::now()-start).count());
         worker_busy.push_back(busy.sum_ms);
         worker_busy_max.push_back(busy.max_ms);
+        source_unchanged();
     }
+    ws.CheckCanaries();
+    if (ws.OutputHash()!=reference_hash)
+        throw std::logic_error("strip result differs from the single-strip reference");
+
+    StripSummary summary;
+    summary.strips=strips;
+    summary.boundaries=boundaries;
+    summary.plane_working_set_bytes=std::size_t(w)*h*4u;
+    for (std::size_t i=0;i+1<boundaries.size();++i) {
+        const int length=boundaries[i+1]-boundaries[i];
+        const std::size_t working_set=vertical
+            ? std::size_t(length)*h*4u
+            : std::size_t(length)*w*4u;
+        summary.max_strip_working_set_bytes=
+            std::max(summary.max_strip_working_set_bytes,working_set);
+    }
+    summary.output_hash=ws.OutputHash();
     PrintRow(stage,isa,w,h,workers,frames,std::move(times),Median(worker_busy),
-             Median(worker_busy_max),pool.threads_created(),nullptr);
+             Median(worker_busy_max),pool.threads_created(),nullptr,&summary);
 }
 
 void MeasureSession(const AlignedVector<uint8_t>& bgra,int isa_index) {
@@ -301,37 +489,26 @@ void MeasureSession(const AlignedVector<uint8_t>& bgra,int isa_index) {
     breakdown.first_timed_bytes=first_timed_bytes;
     breakdown.first_timed_coefficient_hash=first_timed_coefficient_hash;
     PrintRow("test_injected_fs3_session",isa_index,w,h,workers,frames,std::move(times),
-             Median(worker_busy),Median(worker_busy_max),pool.threads_created(),&breakdown);
+             Median(worker_busy),Median(worker_busy_max),pool.threads_created(),&breakdown,nullptr);
 }
 }
 int main(int argc,char** argv) { try {
     const int workers=argc>1?std::stoi(argv[1]):1;
-    if (workers<1 || workers>64) return 2;
+    const int strips=argc>2?std::stoi(argv[2]):1;
+    if (workers<1 || workers>64 || strips<1 || strips>8) return 2;
 #ifdef _WIN32
     int regs[4]; char brand[49]={};
     for (int i=0;i<3;++i) { __cpuid(regs,static_cast<int>(0x80000002u+i));std::copy_n(reinterpret_cast<char*>(regs),16,brand+16*i); }
     std::cout<<"CPU: "<<brand<<"; logical_threads="<<std::thread::hardware_concurrency()<<'\n';
 #endif
     std::cout<<"Worker threads are created once per configuration before warmups; timed calls reuse the persistent pool and include dispatch/wait. Clocks/power OS-managed, affinity unpinned.\n";
+    std::cout<<"Stage strips: "<<strips<<" per call along rows (horizontal) or columns (vertical); boundaries are 64-byte cache-line aligned in the source and low/high planes; the full-plane output is hashed and compared with the 1-strip reference.\n";
     for (auto size:{std::pair<int,int>{1920,1080},{3840,2160}}) {
         const int w=size.first,h=size.second;
-        AlignedVector<int16_t> src(std::size_t(w)*h),low(std::size_t(w)*h),high(low.size());
-        uint32_t seed=0x1337beefu;
-        for (auto& v:src) { seed=seed*1664525u+1013904223u;v=static_cast<int16_t>(int(seed>>16)-32768); }
         for (auto isa:{CpuIsa::Scalar,CpuIsa::Avx2,CpuIsa::Avx512}) {
             if (!WaveletSimdAvailable(isa)) continue;
-            for (bool vertical:{false,true}) Measure(vertical?"vertical":"horizontal",int(isa),w,h,workers,31,[&](int worker) {
-                HyperCineStatus status;
-                if (vertical) {
-                    const int begin=w*worker/workers,end=w*(worker+1)/workers;
-                    status=ForwardVertical26(isa,src.data()+begin,end-begin,h,w,low.data()+begin,w,high.data()+begin,w);
-                } else {
-                    const int begin=h*worker/workers,end=h*(worker+1)/workers;
-                    status=ForwardHorizontal26(isa,src.data()+std::size_t(begin)*w,w,end-begin,w,
-                        low.data()+std::size_t(begin)*w/2,w/2,high.data()+std::size_t(begin)*w/2,w/2);
-                }
-                if (status!=HYPERCINE_STATUS_SUCCESS) std::terminate();
-            });
+            for (bool vertical:{false,true})
+                MeasureStage(vertical?"vertical":"horizontal",int(isa),w,h,workers,31,strips,vertical);
         }
     }
     // Complete FS3 sessions via test-only frontend injection, separately from
