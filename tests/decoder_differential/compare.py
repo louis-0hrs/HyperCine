@@ -113,7 +113,8 @@ def compare_plane(a, b, width, height, margins, peak=1023):
         ra, rb = a[start:start+width], b[start:start+width]
         parity[f'0,{y&1}'].update(map(operator.sub, ra[0::2], rb[0::2]))
         parity[f'1,{y&1}'].update(map(operator.sub, ra[1::2], rb[1::2]))
-        if y < my or y >= height-my:
+        # When the horizontal margins meet or overlap, the whole row is border.
+        if width <= 2*mx or y < my or y >= height-my:
             border.update(map(operator.sub, ra, rb))
         else:
             border.update(map(operator.sub, ra[:mx], rb[:mx]))
