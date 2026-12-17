@@ -60,8 +60,9 @@ GPU qualification remains a separate boundary.
    `DeviceLost` beats `Unknown` and `Complete`; a bare `Complete` does not
    reopen `Unknown`; teardown's `VK_ERROR_DEVICE_LOST` is not discarded;
    successful retry closes `Unknown`; abandonment is sticky after teardown.
-5. **Reserved ledger capacity.** Capacity is reserved before the first session
-   child is created. A failed reservation (`Stage::ReserveLedger` or allocation
+5. **Reserved ledger capacity.** Capacity is reserved after the session
+   instance exists and before the first device child (`vkCreateDevice`) is
+   created. A failed reservation (`Stage::ReserveLedger` or allocation
    failure) creates no device child and releases the already created instance
    through the existing instance owner guard. `record()` does not allocate after
    a successful reservation.
