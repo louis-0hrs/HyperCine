@@ -527,6 +527,59 @@ covers 78 checks (75 at S15, 73 at S14, 70 at S13, 49 on main). This
 walk is read-only, runs no subprocess and makes no configuration-time,
 build, conformance or reference claim.
 
+The same read-only gate mirror also binds the content of the 2 `samples`
+and the 9 `sources` declared in
+`tests/fixtures/macos-filmscan3/manifest.json` (2438 committed bytes,
+measured; the manifest and the text sources are normalized from CRLF to LF
+before size and SHA-256 because a Windows checkout with `core.autocrlf=true`
+rewrites their line endings). The two samples are read as binary bytes:
+`flat.cfhd` (185648 bytes, `d75e6af7…`, frame 0, 1920×1080, input
+`760ea8d6…`, expected SDK `229dd7c4…`) and `gradient.cfhd` (315720 bytes,
+`5e8ea478…`, frame 3, 1920×1080, input `b1a98238…`, expected SDK
+`92c69dfe…`); both entries carry exactly the eight fields `file`,
+`frame_index`, `width`, `height`, `byte_length`, `sha256`, `input_sha256`
+and `expected_sdk_normalized_sha256`, are non-empty and not Git-LFS
+pointers, match the manifest and the pinned sizes and digests, and have
+pairwise distinct `sha256`, `input_sha256` and
+`expected_sdk_normalized_sha256` values; the `flat.cfhd` pin is the same
+as the S15 fixture pin (consistency, not an import), and `gradient.cfhd`
+closes the sample content binding left open by S16. The nine sources are
+all present and non-empty, with a recorded drift of 1/9 manifest matches
+and 8/9 mismatches: only `src/core/standalone_codebook.h` matches the
+manifest hash, while `include/hypercine/filmscan3.h`,
+`include/hypercine/standalone.h`, `src/cpu/filmscan3_frontend.cpp`,
+`src/core/filmscan3_encoder.cpp`, `src/cpu/wavelet_cpu.cpp`,
+`src/cpu/standalone_frontend.cpp`, `src/core/standalone_encoder.cpp` and
+`tools/hypercine_encode_filmscan3.cpp` differ at the measured head. The
+nine observed source hashes (and their observed sizes 10528, 8301, 7834,
+18214, 30806, 13928, 8819, 6781 and 11492 bytes, 116703 in total) are a
+receipt, not gate pins for source bytes; the match/mismatch sets are an
+explicit baseline, so correcting a manifest hash or changing the matching
+source turns the check red and needs a deliberate baseline update. With
+the 2 samples and 9 sources this completes content mirroring of 11 of the
+31 manifest declarations (20 `files` via S15, 2 `samples` and 9 `sources`
+via S17; S16 remains path hygiene for all 31 declarations and the five
+fixture paths), raising strictly content-bound fixture files from 23 to
+24. The existing configured CTest `filmscan3_fixture_integrity`
+(`tests/verify_filmscan3_fixtures.cmake:5-15`, `CMakeLists.txt:1036-1037`
+and `tests/CMakeLists.txt:238-239` on WIN32) already checks the 2 samples
+for SHA-256 and size, and `tests/validate_filmscan3.py:254-258` hashes
+8 of the 9 manifest paths plus 3 own paths at runtime into a report
+without manifest comparison; the gate imports none of them and does not
+treat report presence as a manifest match. The 14 local negative cases
+(8 sample mutations and 6 source mutations: missing, empty, traversal,
+absolute, malformed digest and extra field) are refused with messages
+that carry no absolute paths, and no case is skipped on Linux. The S12
+64-path contract, the S13/S14/S15/S16 mirror, the 151/151 binding, the
+nine-file inventory, the 12 `test_vc5*` names and the CTest totals 194
+overall, 12 `test_vc5*` and 6 `test_vc5_artifact_scan*` are unchanged;
+the standalone gate mirror now covers 81 checks (78 at S16, 75 at S15,
+73 at S14, 70 at S13, 52 on main). This walk is read-only, runs no
+subprocess and no Git command, makes no temporary files and makes no
+configuration-time, build, Part-7 metadata, conformance or reference
+claim; Part-7 metadata (`MISSING_COVERAGE`) and a qualified reference run
+(`BLOCKED`) remain open.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
