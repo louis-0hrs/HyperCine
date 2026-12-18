@@ -371,6 +371,14 @@ class StandaloneGateTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
                 registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
+    def test_rgb444_p12_reference_registration_is_mandatory(self):
+        # #17 S2: losing the synthetic reference would let the pinned hashes,
+        # geometry and G/R/B source mapping vanish from the standalone gate.
+        name = 'rgb444_p12_reference'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
     def test_rgba4444_identity_registration_is_mandatory(self):
         # #18: losing the identity gate would let a three-plane packet be
         # labelled RGBA_4444 from the tag alone, with the decoder's downgrade
@@ -379,6 +387,19 @@ class StandaloneGateTests(unittest.TestCase):
         self.assertIn(name, REQUIRED)
         with self.assertRaisesRegex(ValueError, name):
             registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_descale_contract_registrations_are_mandatory(self):
+        # #144: the oracle grades a later C++ unit, and the mutation harness
+        # is what shows its rules are load-bearing instead of compared with a
+        # same-author alternative. Losing either registration would restore
+        # exactly the gap slice 1 exists to close.
+        for name in ('spatial_descale_contract', 'spatial_descale_contract_optimized',
+                     'spatial_descale_contract_mutations',
+                     'spatial_descale_contract_mutations_optimized'):
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
     def test_both_geometry_checks_must_be_registered(self):
         for name in ('extreme_geometry_c0_arithmetic', 'extreme_geometry_c0_report'):

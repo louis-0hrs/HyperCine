@@ -1,12 +1,15 @@
 # Copyright (c) 2026 HyperCine Contributors.
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
+import json
 import math
 import struct
 import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 from compare import (align_bgra_orientation, avi_sequence, compare, compare_bgra, digest,
                      flip_vertical, manifest_root, select_filter, summarize, unpack,
                      unpack_bgra, verified_packet)
@@ -79,6 +82,34 @@ class MetricsTest(unittest.TestCase):
                 self.assertEqual(sum(m['samples'] for m in bins.values()), plane['samples'])
                 self.assertEqual(sum(m['mismatches'] for m in bins.values()), plane['mismatches'])
 
+    def test_narrow_yuv422_border_counts_each_sample_once(self):
+        w, h = 14, 20
+        samples = [0] * (w*h*2)
+        mid = h//2
+        samples[mid*w + 6] = 1
+        samples[w*h + mid*(w//2) + 3] = 1
+        samples[w*h + w*h//2 + mid*(w//2) + 3] = 1
+        raw = struct.pack(f'<{len(samples)}H', *samples)
+        planes = compare(raw, bytes(len(raw)), w, h)
+        for name, count in (('Y', w*h), ('Cb', w*h//2), ('Cr', w*h//2)):
+            with self.subTest(plane=name):
+                border = planes[name]['groups']['border']
+                self.assertEqual(border['border']['samples'], count)
+                self.assertEqual(border['border']['mismatches'], 1)
+                self.assertEqual(border['interior']['samples'], 0)
+
+    def test_narrow_bgra_border_counts_each_sample_once(self):
+        w, h = 14, 20
+        raw = bytearray(w*h*4)
+        i = ((h//2)*w + 6)*4
+        raw[i:i+4] = bytes([1, 2, 3, 4])
+        for name, plane in compare_bgra(raw, bytes(len(raw)), w, h).items():
+            with self.subTest(channel=name):
+                border = plane['groups']['border']
+                self.assertEqual(border['border']['samples'], w*h)
+                self.assertEqual(border['border']['mismatches'], 1)
+                self.assertEqual(border['interior']['samples'], 0)
+
     def test_basic_detail_is_exhaustive_and_reports_omission(self):
         w, h = 8, 4
         a = [512]*(w*h*2)
@@ -146,6 +177,60 @@ class MetricsTest(unittest.TestCase):
     def test_select_filter(self):
         self.assertEqual(select_filter([0, 17, 119]),
                          "select='eq(n\\,0)+eq(n\\,17)+eq(n\\,119)',format=yuv422p10le")
+
+    def test_sequence_attributes_ffmpeg_frames_in_decode_order(self):
+        frames = [dict(frame_order=i, frame_index=i, width=2, height=2, pattern=str(i))
+                  for i in range(3)]
+        raw = [struct.pack('<8H', *([value]*8)) for value in (101, 202, 303)]
+
+        def sdk_dump(command):
+            if command[1] == '--sequence':
+                for index in map(int, command[-1].split(',')):
+                    (command[3]/f'frame_{index:04d}.p10').write_bytes(raw[index])
+            else:
+                index = int(command[1].parent.name.split('_')[1])
+                command[2].write_bytes(raw[index])
+
+        def ffmpeg(_args, _wrapped, output, **_kwargs):
+            # select emits in input order regardless of the predicate's term order.
+            output.write_bytes(raw[0] + raw[2])
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            corpus = root/'corpus'
+            tier = corpus/'filmscan3'/'sequence-120f'
+            artifacts = []
+            for frame in frames:
+                index = frame['frame_index']
+                packet = bytes([index])  # SDK and FFmpeg are stubbed below.
+                frame['sdk_sha256'] = digest(packet)
+                relative = f'frames/filmscan3-sequence-2x2/frame_{index:04d}/sdk.cfhd'
+                path = tier/relative
+                path.parent.mkdir(parents=True)
+                path.write_bytes(packet)
+                artifacts.append(dict(path=relative, byte_length=len(packet), sha256=digest(packet)))
+            manifest = dict(frames=frames, profile=dict(quality='filmscan3'), artifacts=artifacts)
+            (tier/'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+            args = SimpleNamespace(work=root/'work', sdk_dump='sdk_dump')
+            with patch.object(differential, 'run', side_effect=sdk_dump), \
+                    patch.object(differential, 'ffmpeg_raw', side_effect=ffmpeg):
+                report = differential.sequence_arm(corpus, 'filmscan3', 'sequence-120f', [2, 0], args)
+        by_index = {frame['frame_index']: frame for frame in report['frames']}
+        self.assertEqual(set(by_index), {0, 2})
+        for index, frame in by_index.items():
+            with self.subTest(frame=index):
+                self.assertEqual(frame['ffmpeg_sha256'], {'0': digest(raw[index]), '1': digest(raw[index])})
+                self.assertTrue(all(plane['mismatches'] == 0 for plane in frame['planes'].values()))
+        self.assertEqual(report['sampled_indices'], [0, 2])
+        self.assertEqual([frame['frame_index'] for frame in report['frames']], [0, 2])
+
+    def test_sequence_rejects_empty_or_duplicate_selection_before_io(self):
+        for indices in ([], [0, 0]):
+            with self.subTest(indices=indices), patch.object(
+                    differential, 'manifest_root', side_effect=AssertionError('unexpected corpus lookup')) as discover:
+                with self.assertRaisesRegex(ValueError, 'Sequence indices must be nonempty and unique'):
+                    differential.sequence_arm(None, 'filmscan3', 'sequence-120f', indices, None)
+                discover.assert_not_called()
 
     def test_tiered_manifest_discovery(self):
         with tempfile.TemporaryDirectory() as directory:
