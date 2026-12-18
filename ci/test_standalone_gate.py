@@ -2834,6 +2834,531 @@ class RequiredCommandFixtureAttributeBindingTests(unittest.TestCase):
         self.assertEqual(refused, 22)
 
 
+class RequiredCommandReferenceAttributeBindingTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    ATTRIBUTE_FILE = (
+        'tests/.gitattributes',
+        344,
+        'e98dce6b5e4552193761f7532fd06b7de2386097dc5b86c7828be36e313d27f2',
+        6,
+        3,
+        3,
+        9,
+    )
+    RULES = (
+        ('/reference_frame_generator.h', 'text', 'eol=lf'),
+        ('/reference_corpus/manifest.json', 'text', 'eol=lf'),
+        ('/reference_corpus/phase3a_1080p_120_manifest.json', 'text', 'eol=lf'),
+    )
+    TARGETS = {
+        'tests/reference_frame_generator.h': (
+            12041,
+            '14328b642368ad4b2f1667f9cedac44825e401502d12a7d638bcfcedf2b94672',
+        ),
+        'tests/reference_corpus/manifest.json': (
+            684566,
+            '8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f',
+        ),
+        'tests/reference_corpus/phase3a_1080p_120_manifest.json': (
+            1457069,
+            'ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865',
+        ),
+    }
+    UNBOUND = 'tests/reference_corpus/manifest.schema.json'
+    PROVENANCE = 'tests/reference_corpus/import_provenance.json'
+    IMPORT_COMMIT = 'addd8f46ca78a968b9c235baf3f7e3d53d8238f7'
+    GENERATOR_SOURCE_SHA256 = '569dfc35ba063e0cd20a450a866b6d7eec600ee643e051b08784c3a8c1c1697b'
+    ADAPTATIONS = (
+        'Explicit FloorHalf for negative arithmetic shifts in C++17',
+        'Caller generates archetype at index=pattern then restamps sequence index',
+        'Aligned uint32 storage serialized in explicit little-endian BGRA byte order',
+    )
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+
+    @staticmethod
+    def parse_reference_attribute_lines(relative, data):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(data, bytes):
+            raise ValueError('Reference attribute file is not bytes: ' + label)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError('Reference attribute file is not UTF-8: ' + label) from None
+        if not text.endswith('\n'):
+            raise ValueError('Reference attribute file has no final newline: ' + label)
+        lines = text[:-1].split('\n')
+        if len(lines) < 4 or any(not line.startswith('#') for line in lines[:3]):
+            raise ValueError('Reference attribute header drift: ' + label)
+        if any(line.startswith('#') for line in lines[3:]):
+            raise ValueError('Reference attribute header drift: ' + label)
+        rules = []
+        seen = set()
+        for line in lines[3:]:
+            if not line:
+                raise ValueError('Reference attribute file has a blank line: ' + label)
+            tokens = line.split()
+            if len(tokens) != 3:
+                raise ValueError('Reference attribute line drift: ' + label)
+            pattern, text_attr, eol_attr = tokens
+            if (not pattern.startswith('/')
+                    or any(character in pattern for character in '*?[]\\')
+                    or any(character.isspace() for character in pattern)
+                    or '..' in pattern.split('/')):
+                raise ValueError('Reference attribute pattern drift: ' + label)
+            if text_attr != 'text' or eol_attr != 'eol=lf':
+                raise ValueError('Reference attribute directive drift: ' + label)
+            if pattern in seen:
+                raise ValueError('Reference attribute duplicate pattern: ' + label)
+            seen.add(pattern)
+            rules.append((pattern, text_attr, eol_attr))
+        return tuple(rules)
+
+    @classmethod
+    def check_reference_attribute_file(cls, root, relative, byte_length, digest,
+                                       line_count, comment_count, rule_count,
+                                       token_count):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative or relative.startswith('/')
+                or '\\' in relative or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError('Reference attribute path is unsafe: ' + label)
+        target = root.joinpath(*parts)
+        if not target.is_file() or target.is_symlink():
+            raise ValueError('Reference attribute file is missing: ' + relative)
+        raw = target.read_bytes()
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError('Reference attribute file is a Git LFS pointer: ' + relative)
+        data = raw.replace(b'\r\n', b'\n')
+        if not data:
+            raise ValueError('Reference attribute file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError('Reference attribute size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError('Reference attribute digest mismatch: ' + relative)
+        try:
+            decoded = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError('Reference attribute file is not UTF-8: ' + relative) from None
+        lines = decoded[:-1].split('\n') if decoded.endswith('\n') else decoded.split('\n')
+        if len(lines) != line_count:
+            raise ValueError('Reference attribute line count mismatch: ' + relative)
+        if len([line for line in lines if line.startswith('#')]) != comment_count:
+            raise ValueError('Reference attribute comment count mismatch: ' + relative)
+        rules = cls.parse_reference_attribute_lines(relative, data)
+        if len(rules) != rule_count:
+            raise ValueError('Reference attribute rule count mismatch: ' + relative)
+        if sum(len(rule) for rule in rules) != token_count:
+            raise ValueError('Reference attribute token count mismatch: ' + relative)
+        return rules
+
+    @classmethod
+    def check_reference_rules(cls, rules):
+        if not isinstance(rules, (tuple, list)):
+            raise ValueError('Reference attribute rule set drift: not a sequence')
+        normalized = []
+        seen = set()
+        for rule in rules:
+            if not isinstance(rule, (tuple, list)) or len(rule) != 3:
+                raise ValueError('Reference attribute rule shape drift')
+            pattern, text_attr, eol_attr = rule
+            if (not isinstance(pattern, str) or not pattern.startswith('/')
+                    or any(character in pattern for character in '*?[]\\')
+                    or any(character.isspace() for character in pattern)
+                    or '..' in pattern.split('/')):
+                raise ValueError('Reference attribute pattern drift: ' + str(pattern))
+            if text_attr != 'text' or eol_attr != 'eol=lf':
+                raise ValueError('Reference attribute directive drift: ' + str(pattern))
+            if pattern in seen:
+                raise ValueError('Reference attribute duplicate pattern: ' + str(pattern))
+            seen.add(pattern)
+            normalized.append((pattern, text_attr, eol_attr))
+        if tuple(normalized) != cls.RULES:
+            raise ValueError('Reference attribute rules differ')
+        leading = sum(1 for pattern, _text, _eol in normalized
+                      if pattern.startswith('/'))
+        texts = sum(1 for _pattern, text_attr, _eol in normalized
+                    if text_attr == 'text')
+        eols = sum(1 for _pattern, _text, eol_attr in normalized
+                   if eol_attr == 'eol=lf')
+        wildcards = sum(1 for pattern, _text, _eol in normalized
+                        if any(character in pattern for character in '*?[]'))
+        binaries = sum(1 for _pattern, text_attr, _eol in normalized
+                       if text_attr == 'binary')
+        duplicates = len(normalized) - len(seen)
+        tokens = sum(len(rule) for rule in normalized)
+        if (len(normalized), leading, texts, eols, wildcards, binaries,
+                duplicates, tokens) != (3, 3, 3, 3, 0, 0, 0, 9):
+            raise ValueError('Reference attribute rule count drift')
+        return {
+            'rules': len(normalized), 'leading_slash': leading, 'text': texts,
+            'eol_lf': eols, 'wildcard': wildcards, 'binary': binaries,
+            'duplicates': duplicates, 'tokens': tokens,
+        }
+
+    @classmethod
+    def check_reference_targets(cls, root, rules):
+        patterns = tuple(pattern for pattern, _text, _eol in rules)
+        if patterns != tuple(rule[0] for rule in cls.RULES):
+            raise ValueError('Reference attribute target drift: rules')
+        paths = []
+        sizes = []
+        digests = []
+        total_bytes = 0
+        for pattern in patterns:
+            relative = 'tests' + pattern
+            if relative not in cls.TARGETS:
+                raise ValueError('Reference attribute target drift: ' + relative)
+            byte_length, digest = cls.TARGETS[relative]
+            target = root.joinpath(*relative.split('/'))
+            if not target.is_file() or target.is_symlink():
+                raise ValueError('Reference attribute target is missing: ' + relative)
+            raw = target.read_bytes()
+            if raw.startswith(cls.LFS_PREFIX):
+                raise ValueError(
+                    'Reference attribute target is a Git LFS pointer: ' + relative)
+            data = raw.replace(b'\r\n', b'\n')
+            if not data:
+                raise ValueError('Reference attribute target is empty: ' + relative)
+            if len(data) != byte_length:
+                raise ValueError('Reference attribute target size mismatch: ' + relative)
+            actual = hashlib.sha256(data).hexdigest()
+            if actual != digest:
+                raise ValueError('Reference attribute target digest mismatch: ' + relative)
+            paths.append(relative)
+            sizes.append(len(data))
+            digests.append(actual)
+            total_bytes += len(data)
+        if len(paths) != 3 or total_bytes != 2153676:
+            raise ValueError('Reference attribute target totals drift')
+        return {
+            'targets': len(paths), 'bytes': total_bytes,
+            'sizes': tuple(sizes), 'digests': tuple(digests),
+            'paths': tuple(paths),
+        }
+
+    @classmethod
+    def check_reference_scope(cls, root, rules):
+        if not isinstance(rules, (tuple, list)):
+            raise ValueError('Reference attribute scope drift: rules')
+        patterns = tuple(pattern for pattern, _text, _eol in rules)
+        if patterns != tuple(rule[0] for rule in cls.RULES):
+            raise ValueError('Reference attribute scope drift: rules')
+        tests_dir = root.joinpath('tests')
+        corpus = tests_dir.joinpath('reference_corpus')
+        if not corpus.is_dir():
+            raise ValueError('Reference attribute scope drift: corpus directory')
+        entries = [('tests/reference_frame_generator.h',
+                    tests_dir.joinpath('reference_frame_generator.h'))]
+        for entry in sorted(corpus.iterdir(), key=lambda item: item.name):
+            entries.append(('tests/reference_corpus/' + entry.name, entry))
+        files = [(relative, entry) for relative, entry in entries if entry.is_file()]
+        if len(entries) != 6 or len(files) != 6:
+            raise ValueError('Reference attribute scope drift: file count')
+        bound = {'tests' + pattern for pattern in patterns}
+        matched = [relative for relative, _entry in files if relative in bound]
+        outside = [relative for relative, _entry in files if relative not in bound]
+        if len(matched) != 3 or len(outside) != 3:
+            raise ValueError('Reference attribute scope drift: coverage')
+        outside_names = tuple(sorted(PurePosixPath(relative).name
+                                     for relative in outside))
+        if outside_names != ('README.md', 'import_provenance.json',
+                             'manifest.schema.json'):
+            raise ValueError('Reference attribute scope drift: outside')
+        return {
+            'files': len(files), 'bound': len(matched),
+            'outside': len(outside), 'outside_names': outside_names,
+        }
+
+    @classmethod
+    def check_provenance_records(cls, provenance, rules, targets):
+        if not isinstance(provenance, dict):
+            raise ValueError('Reference provenance is not an object')
+        files = provenance.get('files')
+        generator = provenance.get('portable_generator')
+        if not isinstance(files, list) or not isinstance(generator, dict):
+            raise ValueError('Reference provenance records drift')
+        records = []
+        for entry in files:
+            if (not isinstance(entry, dict) or set(entry) != {'path', 'sha256'}
+                    or not isinstance(entry['path'], str)
+                    or not isinstance(entry['sha256'], str)):
+                raise ValueError('Reference provenance file entry drift')
+            records.append((entry['path'], entry['sha256']))
+        if (not isinstance(generator.get('path'), str)
+                or not isinstance(generator.get('sha256'), str)):
+            raise ValueError('Reference provenance generator entry drift')
+        records.append((generator['path'], generator['sha256']))
+        if len(files) != 3 or len(records) != 4:
+            raise ValueError('Reference provenance record count drift')
+        paths = [path for path, _digest in records]
+        digests = [digest for _path, digest in records]
+        if len(set(paths)) != 4 or len(set(digests)) != 4:
+            raise ValueError('Reference provenance record duplication drift')
+        for digest in digests:
+            if re.fullmatch(r'[0-9a-f]{64}', digest) is None:
+                raise ValueError('Reference provenance digest drift')
+        top_level_digests = [
+            value for value in provenance.values()
+            if isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value)
+        ]
+        if top_level_digests != [cls.GENERATOR_SOURCE_SHA256]:
+            raise ValueError('Reference provenance generator source drift')
+        commit = provenance.get('import_commit')
+        if (not isinstance(commit, str)
+                or re.fullmatch(r'[0-9a-f]{40}', commit) is None):
+            raise ValueError('Reference provenance import commit drift')
+        if commit != cls.IMPORT_COMMIT:
+            raise ValueError('Reference provenance import commit drift')
+        adaptations = generator.get('adaptations')
+        if not isinstance(adaptations, list) or len(adaptations) != 3:
+            raise ValueError('Reference provenance adaptations drift')
+        if tuple(adaptations) != cls.ADAPTATIONS:
+            raise ValueError('Reference provenance adaptations drift')
+        rule_paths = {'tests' + pattern for pattern, _text, _eol in rules}
+        if set(paths) != set(cls.TARGETS) | {cls.UNBOUND}:
+            raise ValueError('Reference provenance record paths drift')
+        bound = [(path, digest) for path, digest in records if path in rule_paths]
+        unbound = [(path, digest) for path, digest in records
+                   if path not in rule_paths]
+        if len(bound) != 3 or len(unbound) != 1 or unbound[0][0] != cls.UNBOUND:
+            raise ValueError('Reference provenance binding drift')
+        actual = dict(zip(targets['paths'], targets['digests']))
+        matched = 0
+        for path, digest in bound:
+            if actual.get(path) != digest:
+                raise ValueError('Reference provenance digest mismatch: ' + path)
+            matched += 1
+        if matched != 3:
+            raise ValueError('Reference provenance digest matched drift')
+        return {
+            'records': len(records), 'files': len(files),
+            'portable_generators': len(records) - len(files),
+            'record_digests': len(digests), 'unrecorded_digests': len(top_level_digests),
+            'bound': len(bound), 'unbound': len(unbound), 'matched': matched,
+            'unbound_path': unbound[0][0], 'import_commit': commit,
+            'adaptations': len(adaptations),
+        }
+
+    def test_tests_gitattributes_pins_three_reference_lf_rules(self):
+        self.assertEqual(len(self.RULES), 3)
+        self.assertEqual(len(self.TARGETS), 3)
+        (relative, byte_length, digest, line_count, comment_count,
+         rule_count, token_count) = self.ATTRIBUTE_FILE
+        raw = self.root.joinpath(*relative.split('/')).read_bytes()
+        self.assertTrue(raw)
+        self.assertFalse(raw.startswith(self.LFS_PREFIX))
+        data = raw.replace(b'\r\n', b'\n')
+        self.assertEqual(len(data), byte_length)
+        self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+        rules = self.check_reference_attribute_file(
+            self.root, relative, byte_length, digest, line_count,
+            comment_count, rule_count, token_count)
+        text = data.decode('utf-8')
+        lines = text[:-1].split('\n')
+        comments = tuple(line for line in lines if line.startswith('#'))
+        rule_lines = tuple(line for line in lines if not line.startswith('#'))
+        tokens = tuple(token for line in rule_lines for token in line.split())
+        self.assertEqual(len(comments), 3)
+        self.assertEqual(len(rule_lines), 3)
+        self.assertEqual(len(lines), line_count)
+        self.assertEqual(len(lines), len(comments) + len(rule_lines))
+        self.assertEqual(len(tokens), token_count)
+        self.assertEqual(tuple(tuple(line.split()) for line in rule_lines), self.RULES)
+        self.assertEqual(rules, self.RULES)
+        leading = sum(1 for pattern, _text, _eol in rules if pattern.startswith('/'))
+        texts = sum(1 for _pattern, text_attr, _eol in rules if text_attr == 'text')
+        eols = sum(1 for _pattern, _text, eol_attr in rules if eol_attr == 'eol=lf')
+        wildcards = sum(1 for pattern, _text, _eol in rules
+                        if any(character in pattern for character in '*?[]'))
+        binaries = tokens.count('binary')
+        self.assertEqual((leading, texts, eols, wildcards, binaries), (3, 3, 3, 0, 0))
+        self.assertEqual(len(set(pattern for pattern, _text, _eol in rules)), 3)
+        summary = self.check_reference_rules(rules)
+        self.assertEqual(summary, {
+            'rules': 3, 'leading_slash': 3, 'text': 3, 'eol_lf': 3,
+            'wildcard': 0, 'binary': 0, 'duplicates': 0, 'tokens': 9,
+        })
+        targets = self.check_reference_targets(self.root, rules)
+        self.assertEqual(targets, {
+            'targets': 3, 'bytes': 2153676,
+            'sizes': (12041, 684566, 1457069),
+            'digests': (
+                '14328b642368ad4b2f1667f9cedac44825e401502d12a7d638bcfcedf2b94672',
+                '8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f',
+                'ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865',
+            ),
+            'paths': (
+                'tests/reference_frame_generator.h',
+                'tests/reference_corpus/manifest.json',
+                'tests/reference_corpus/phase3a_1080p_120_manifest.json',
+            ),
+        })
+        scope = self.check_reference_scope(self.root, rules)
+        self.assertEqual(scope, {
+            'files': 6, 'bound': 3, 'outside': 3,
+            'outside_names': ('README.md', 'import_provenance.json',
+                              'manifest.schema.json'),
+        })
+
+    def test_reference_pins_match_import_provenance_records(self):
+        (relative, byte_length, digest, line_count, comment_count,
+         rule_count, token_count) = self.ATTRIBUTE_FILE
+        rules = self.check_reference_attribute_file(
+            self.root, relative, byte_length, digest, line_count,
+            comment_count, rule_count, token_count)
+        self.check_reference_rules(rules)
+        targets = self.check_reference_targets(self.root, rules)
+        provenance_bytes = self.root.joinpath(
+            *self.PROVENANCE.split('/')).read_bytes()
+        self.assertTrue(provenance_bytes)
+        self.assertFalse(provenance_bytes.startswith(self.LFS_PREFIX))
+        provenance = json.loads(
+            provenance_bytes.replace(b'\r\n', b'\n').decode('utf-8'))
+        self.assertEqual(len(provenance['files']), 3)
+        self.assertEqual(provenance['import_commit'], self.IMPORT_COMMIT)
+        self.assertRegex(provenance['import_commit'], r'^[0-9a-f]{40}$')
+        generator = provenance['portable_generator']
+        self.assertEqual(generator['path'], 'tests/reference_frame_generator.h')
+        self.assertEqual(generator['sha256'],
+                         self.TARGETS['tests/reference_frame_generator.h'][1])
+        self.assertEqual(generator['adaptations'], list(self.ADAPTATIONS))
+        self.assertEqual(provenance['generator_source_sha256'],
+                         self.GENERATOR_SOURCE_SHA256)
+        self.assertRegex(provenance['generator_source_sha256'], r'^[0-9a-f]{64}$')
+        pins = {
+            entry['path']: entry['sha256'] for entry in provenance['files']}
+        self.assertEqual(pins, {
+            'tests/reference_corpus/manifest.json':
+                '8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f',
+            'tests/reference_corpus/manifest.schema.json':
+                '1a923ebc709651333987c0f3cb00af3e596391ad5a89b13c08f7bfb7447017a3',
+            'tests/reference_corpus/phase3a_1080p_120_manifest.json':
+                'ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865',
+        })
+        self.assertEqual(targets['sizes'], (12041, 684566, 1457069))
+        self.assertEqual(sum(targets['sizes']), 2153676)
+        for path, pin in pins.items():
+            if path in self.TARGETS:
+                self.assertEqual(pin, dict(zip(targets['paths'],
+                                              targets['digests']))[path])
+        summary = self.check_provenance_records(provenance, rules, targets)
+        self.assertEqual(summary, {
+            'records': 4, 'files': 3, 'portable_generators': 1,
+            'record_digests': 4, 'unrecorded_digests': 1,
+            'bound': 3, 'unbound': 1, 'matched': 3,
+            'unbound_path': 'tests/reference_corpus/manifest.schema.json',
+            'import_commit': self.IMPORT_COMMIT, 'adaptations': 3,
+        })
+
+    def test_reference_attribute_rule_drift_is_refused(self):
+        (relative, byte_length, digest, line_count, comment_count,
+         rule_count, token_count) = self.ATTRIBUTE_FILE
+        base_rules = self.check_reference_attribute_file(
+            self.root, relative, byte_length, digest, line_count,
+            comment_count, rule_count, token_count)
+        original = self.root.joinpath(
+            *relative.split('/')).read_bytes().replace(b'\r\n', b'\n')
+        refused = 0
+
+        def refuse(check, forbidden=None):
+            nonlocal refused
+            with self.subTest(case=refused), self.assertRaises(ValueError) as caught:
+                check()
+            message = str(caught.exception)
+            self.assertTrue(message.startswith('Reference attribute '), message)
+            self.assertNotIn(str(self.root), message)
+            if forbidden is not None:
+                self.assertNotIn(forbidden, message)
+            self.assertNotRegex(message, r'[A-Za-z]:[\\/]')
+            refused += 1
+
+        rule_cases = (
+            tuple(rule for rule in base_rules
+                  if rule[0] != '/reference_frame_generator.h'),
+            tuple(rule for rule in base_rules
+                  if rule[0] != '/reference_corpus/manifest.json'),
+            tuple(rule for rule in base_rules
+                  if rule[0] != '/reference_corpus/phase3a_1080p_120_manifest.json'),
+            base_rules + (('/reference_corpus/manifest.schema.json',
+                           'text', 'eol=lf'),),
+            base_rules + (('/reference_corpus/*.json', 'text', 'eol=lf'),),
+            base_rules + (base_rules[0],),
+            tuple(reversed(base_rules)),
+        )
+        before = refused
+        for candidate in rule_cases:
+            self.assertNotEqual(candidate, base_rules)
+            refuse(lambda candidate=candidate: self.check_reference_rules(candidate))
+        self.assertEqual(refused - before, 7)
+
+        syntax = (
+            original.replace(b'/reference_frame_generator.h text eol=lf\n',
+                             b'/reference_frame_generator.h text\n'),
+            original.replace(b'/reference_corpus/manifest.json text eol=lf\n',
+                             b'/reference_corpus/manifest.json text eol=lf extra\n'),
+            original.replace(b'/reference_corpus/manifest.json text eol=lf\n',
+                             b'reference_corpus/manifest.json text eol=lf\n'),
+            original.replace(b'/reference_corpus/manifest.json text eol=lf\n',
+                             b'/reference_corpus/manifest.json text eol=crlf\n'),
+            original.replace(b'/reference_frame_generator.h text eol=lf\n',
+                             b'/reference_frame_generator.h -text eol=lf\n'),
+        )
+        before = refused
+        for data in syntax:
+            self.assertNotEqual(data, original)
+            refuse(lambda data=data: self.parse_reference_attribute_lines(
+                relative, data))
+        self.assertEqual(refused - before, 5)
+
+        structure = (
+            original.replace(b'/reference_frame_generator.h text eol=lf\n',
+                             b'# extra comment\n/reference_frame_generator.h text eol=lf\n'),
+            original.replace(b'/reference_frame_generator.h text eol=lf\n',
+                             b'\n/reference_frame_generator.h text eol=lf\n'),
+            original[:-1],
+            original.replace(b'# Copyright', b'# Copyr\xffght'),
+        )
+        before = refused
+        for data in structure:
+            self.assertNotEqual(data, original)
+            refuse(lambda data=data: self.parse_reference_attribute_lines(
+                relative, data))
+        self.assertEqual(refused - before, 4)
+
+        swapped = original.replace(b'# Copyright', b'# copyright')
+        self.assertEqual(len(swapped), byte_length)
+        self.assertNotEqual(swapped, original)
+        self.assertEqual(len(original[:-1]), byte_length - 1)
+        before = refused
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_root = Path(temporary)
+            target = temporary_root.joinpath(*relative.split('/'))
+            target.parent.mkdir(parents=True)
+
+            def check_candidate(data=None):
+                if data is not None:
+                    target.write_bytes(data)
+                return self.check_reference_attribute_file(
+                    temporary_root, relative, byte_length, digest,
+                    line_count, comment_count, rule_count, token_count)
+
+            refuse(lambda: check_candidate(), forbidden=str(temporary_root))
+            self.assertFalse(target.exists())
+            for data in (
+                swapped,
+                original[:-1],
+                b'',
+                b'version https://git-lfs.github.com/spec/v1\n',
+            ):
+                refuse(lambda data=data: check_candidate(data),
+                       forbidden=str(temporary_root))
+            restored = check_candidate(original)
+            self.assertEqual(restored, base_rules)
+        self.assertEqual(refused - before, 5)
+        self.assertEqual(refused, 21)
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
