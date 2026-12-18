@@ -738,6 +738,43 @@ command, writes no repository file (all negative cases are in memory or a
 temporary directory only), and makes no content, path-hygiene,
 configuration-time, reference or conformance claim.
 
+The same read-only gate mirror binds the three reference-corpus files that
+the three `tests/.gitattributes` rules leave outside: three regular,
+non-symlink, non-empty UTF-8 files without Git LFS pointers, pinned over
+LF-normalized bytes at 1137/2678/5201 B (9016 B total) and 28/137/33
+lines (198 total) with SHA-256 `fab54828...`/`1526b6e8...`/`2ac4dacd...`
+(`import_provenance.json`, `manifest.schema.json`, `README.md`), so 3/3
+stay outside the three bound rule paths and `tests/reference_corpus`
+holds exactly five files = two bound + three outside (six reference files
+= three bound + three outside). The four `import_provenance.json` records
+(three `files` + one `portable_generator`) match 3/4 actual digests
+(`manifest.json` `8c995f2c...`, `phase3a_1080p_120_manifest.json`
+`ebe40fcf...`, `reference_frame_generator.h` `14328b64...`); the one
+unbound record `tests/reference_corpus/manifest.schema.json` keeps its
+as-imported pin `1a923ebc709651333987c0f3cb00af3e596391ad5a89b13c08f7bfb7447017a3`
+and differs from the evolved schema's actual digest
+`1526b6e80edfec45fb73fdd76dd1197f9b2d3805e69d14aff1a1c2e9849c1de0`
+(evolved for the quality exporter in PR #27); two of the six reference
+files have no provenance record (`import_provenance.json` itself and
+`README.md`). `manifest.schema.json` is the draft 2020-12 schema with
+ten required fields and eleven properties, and `README.md` has 33 lines
+with five headings. The 24 local negative cases (4 path-safety, 6 file
+mutations in a temporary directory, 5 JSON-parser cases and 9 provenance
+cases, including the silent pin adjustment to the evolved digest) are
+refused with messages that carry no absolute paths, and no case is
+skipped on Linux; one accepted JSON object and the restored file are the
+positive controls. S12-S21 stay unchanged; the 151/151 binding, the
+nine-file inventory, the 12 `test_vc5*` names and the CTest totals 194
+overall, 12 `test_vc5*` and 6 `test_vc5_artifact_scan*` remain
+unchanged. The standalone gate mirror now covers 96 checks at this stack
+(93 at S21, 90 at S20, 87 at S19, 84 at S18, 81 at S17, 78 at S16, 75
+at S15, 73 at S14, 70 at S13 and 49 on `1828a46`). This walk is
+read-only, runs no subprocess and no Git command, writes no repository
+file (all negative cases are in memory or a temporary directory only),
+and makes no path-hygiene, configuration-time, reference or conformance
+claim; Part-7 metadata (`MISSING_COVERAGE`) and a qualified reference
+run (`BLOCKED`) remain open.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
