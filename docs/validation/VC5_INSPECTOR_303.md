@@ -435,6 +435,21 @@ the 151/151 binding; the CTest totals stay 194 overall, 12 `test_vc5*` and
 6 `test_vc5_artifact_scan*`, and the standalone gate mirror now covers 68
 checks. No conformance claim is made.
 
+The five remaining `{source}` arguments of the 135 mandatory commands that
+do not end in `.py` or `.json` are pinned only in the test-side gate mirror:
+three files (`tests/verify_filmscan3_fixtures.cmake`,
+`tests/fixtures/macos-filmscan3/flat.cfhd` and
+`tests/verify_oracle_fixtures.cmake`) and two directories
+(`tests/fixtures/standalone` and `tests/fixtures/windows-oracle`). They
+occur across five commands in six source arguments; together with the 64
+`.py`/`.json` arguments they make 69 unique `{source}` paths. The mirror
+derives the paths from `REQUIRED_COMMAND_SPECS`, checks only the existing
+type of each path on its own checkout and the command bindings; it is not
+a configuration-time guard and does not check fixture contents. The
+151/135 binding and the CTest totals stay 194 overall, 12 `test_vc5*` and
+6 `test_vc5_artifact_scan*`, and the standalone gate mirror now covers 70
+checks. No conformance claim is made.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason

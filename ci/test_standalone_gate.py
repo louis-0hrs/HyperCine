@@ -672,6 +672,82 @@ class RequiredCommandBindingTests(unittest.TestCase):
             self.assertIn(key, segment)
 
 
+class RequiredCommandFixtureSourceTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+    fixture_sources = {
+        'tests/fixtures/macos-filmscan3/flat.cfhd':
+            ('metal_packet_capture_evidence', 'wavelet_simd_packets'),
+        'tests/fixtures/standalone': ('standalone_oracle_fixtures',),
+        'tests/fixtures/windows-oracle': ('standalone_windows_oracle_replay',),
+        'tests/verify_filmscan3_fixtures.cmake': ('filmscan3_fixture_integrity',),
+        'tests/verify_oracle_fixtures.cmake': ('standalone_oracle_fixtures',),
+    }
+    fixture_directories = frozenset((
+        'tests/fixtures/standalone',
+        'tests/fixtures/windows-oracle',
+    ))
+
+    @staticmethod
+    def command_source_bindings(specs=None, path_class=PurePosixPath):
+        if specs is None:
+            specs = runner.REQUIRED_COMMAND_SPECS
+        bindings = {}
+        for name, (templates, _labels, _timeout) in specs.items():
+            for template in templates:
+                for match in source_guard.SOURCE_PATTERN.finditer(template):
+                    relative = match.group(1).lstrip('/')
+                    path = source_guard.normalize_command_source(relative, path_class)
+                    bindings.setdefault(path, set()).add(name)
+        return bindings
+
+    def test_five_non_file_command_source_paths_are_present(self):
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 135)
+        bindings = self.command_source_bindings()
+        paths = sorted(bindings)
+        self.assertEqual(len(paths), 69)
+        self.assertNotIn('..', paths)
+        self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in paths))
+        py_json = tuple(path for path in paths if path.endswith(('.py', '.json')))
+        self.assertEqual(len(py_json), 64)
+        self.assertEqual(sum(path.endswith('.py') for path in py_json), 60)
+        self.assertEqual(sum(path.endswith('.json') for path in py_json), 4)
+        self.assertEqual(
+            py_json, source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS))
+        remaining = tuple(path for path in paths if path not in py_json)
+        self.assertEqual(remaining, tuple(sorted(self.fixture_sources)))
+        self.assertEqual(len(remaining), 5)
+        for relative in remaining:
+            target = self.root.joinpath(*relative.split('/'))
+            if relative in self.fixture_directories:
+                self.assertTrue(target.is_dir(), relative)
+                self.assertFalse(target.is_file(), relative)
+            else:
+                self.assertTrue(target.is_file(), relative)
+                self.assertFalse(target.is_dir(), relative)
+        for path_class in (PurePosixPath, PureWindowsPath):
+            with self.subTest(path_class=path_class.__name__):
+                self.assertEqual(
+                    self.command_source_bindings(path_class=path_class), bindings)
+
+    def test_five_fixture_paths_keep_their_command_bindings(self):
+        bindings = self.command_source_bindings()
+        expected = {path: set(names) for path, names in self.fixture_sources.items()}
+        self.assertEqual({path: bindings[path] for path in expected}, expected)
+        commands = set().union(*expected.values())
+        self.assertEqual(len(commands), 5)
+        self.assertTrue(commands <= set(runner.REQUIRED_COMMAND_SPECS))
+        self.assertEqual(sum(len(bindings[path]) for path in expected), 6)
+        occurrences = 0
+        for name in commands:
+            for template in runner.REQUIRED_COMMAND_SPECS[name][0]:
+                for match in source_guard.SOURCE_PATTERN.finditer(template):
+                    relative = match.group(1).lstrip('/')
+                    if source_guard.normalize_command_source(relative) in expected:
+                        occurrences += 1
+        self.assertEqual(occurrences, 6)
+        self.assertFalse(set(expected) & set(source_guard.required_command_source_paths()))
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
