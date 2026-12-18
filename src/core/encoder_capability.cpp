@@ -362,10 +362,9 @@ EncoderCapabilityResult Evaluate(const EncoderSessionConfig& config, const Encod
 
     // Native planes on a GPU backend this revision cannot serve are refused here,
     // before the geometry validator, the profile matrix, any factory and any
-    // allocation. There is no Metal/CUDA/Vulkan planes frontend, and the base
-    // Frontend::TransformPlanes refuses: answering such a request with BGRA
-    // (reinterpreting plane storage) or with the CPU scalar frontend would change
-    // the source domain the caller asked for, so it is a typed refusal instead.
+    // allocation. A direct frontend experiment does not establish a native
+    // GPU session contract. Reinterpreting planes as BGRA or selecting CPU for
+    // a present GPU would bypass the requested source or backend policy.
     //
     // The refusal is unconditional: a GPU-native request never reads a geometry
     // that this revision cannot serve that way. Cheap pre-checks that already ran
@@ -384,7 +383,7 @@ EncoderCapabilityResult Evaluate(const EncoderSessionConfig& config, const Encod
         result.primary = CapabilityReason::ValidButNotImplemented;
         result.detail =
             "native YUV422p10 plane input is implemented for the CPU scalar session only; "
-            "this backend has no planes frontend and BGRA substitution is refused";
+            "this backend has no admitted native session and BGRA substitution is refused";
         result.allocation_permitted = false;
         return result;
     }
