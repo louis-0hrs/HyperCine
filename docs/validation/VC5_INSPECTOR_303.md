@@ -472,6 +472,28 @@ overall, 12 `test_vc5*` and 6 `test_vc5_artifact_scan*`, and the
 standalone gate mirror now covers 73 checks (71 without S13's mirror). No
 conformance claim is made.
 
+The read-only test-side mirror also pins the content of those five fixture
+paths: the three files are non-empty, are not Git-LFS pointers, and match
+their pinned byte sizes (185648 for `flat.cfhd`, 806 for
+`tests/verify_filmscan3_fixtures.cmake` and 2066 for
+`tests/verify_oracle_fixtures.cmake`) and SHA-256 digests, with `flat.cfhd`
+also matching `samples[0]` (`byte_length` 185648 and its `sha256`) in
+`tests/fixtures/macos-filmscan3/manifest.json`. The two fixture directories
+each hold a regular `manifest.json` of 2035 and 1648 bytes that parses as a
+JSON object with a `files` list of 12 and 8 uniquely named entries carrying
+`file`, `bytes` and `sha256`; all 12 + 8 = 20 declared files exist, are not
+empty and match their declared size and SHA-256. Sizes and digests of the
+text files and manifests are taken after normalizing CRLF to LF, because a
+Windows checkout with `core.autocrlf=true` rewrites their line endings while
+the binary fixture files are pinned as-is. This walk is read-only, runs no
+subprocess and no Git command, makes no temporary files and changes no
+configuration-time, build or CTest path; the S12 64-path contract, the S13
+mirror, the S14 guard, the 151/151 binding, the nine-file inventory, the 12
+`test_vc5*` names and the CTest totals 194 overall and 6
+`test_vc5_artifact_scan*` are unchanged, and the standalone gate mirror now
+covers 75 checks (73 at S14, 70 at S13, 51 on main).
+Fixture contents remain outside configuration-time and conformance claims.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
