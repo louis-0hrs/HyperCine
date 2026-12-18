@@ -257,3 +257,31 @@ empty and its blob was byte-identical to before:
 FFmpeg-only control, not HyperCine/GoPro/VC-5 qualification. The quoted PSNR
 and extrema values are measurements for this host, this FFmpeg build and these
 patterns; they are not a general codec claim.
+
+## Follow-up: timeout-only commit and consolidation onto current main
+
+The "Change under test" and "Kernel and scope checks" sections above describe
+the tested code commit `3fa67ac70745b34ce7d2b3843865146ab57c6921` and the
+receipt commit `8a5c10436c0cce4b9b63b7028dbd1666505ffb63`, not a later
+head. A separate follow-up commit
+`6bd428a9f4698301bb76a55e9c21df2a575eea72` (tree
+`a63cfca380b97cc767e918b4f14585a801475e14`, single parent `8a5c104`) changes
+only `CMakeLists.txt`: `TIMEOUT 120` becomes `TIMEOUT 300` for both
+`test_generation_control` and `test_generation_control_optimized` (blob
+`1f546d2933367a6087bc6a9482d08eae336e6323` to
+`d622749026ad6400452f0d2f21b7f56905544d2c`, +1/-1). The statement that no
+CMake file changed holds for `3fa67ac` and `8a5c104`; no test, tool or
+contract byte changed between `3fa67ac` and `6bd428a`, so the measured
+matrix above stays bound to the code commit `3fa67ac`.
+
+The consolidation head merges `6bd428a` onto current `main`
+`1828a469b77b46e8c9a7926b8b00c1eb51a74168` (merge-base
+`4334d3aca9701347be7648d871ff2659557349c8`) without conflicts at merge
+commit `3140e28bb422887cc90b375e06eeb0e375f4a0ff`, tree
+`969185bf66670f0f5f1e0c9e717813495e0d3eb8`, which keeps the 300-second
+timeout and all measured receipts; the only changes against `main` are the ten
+stack files (tests, tool, contract, receipts, CMake timeout, upstream-immutable
+allowlist) and `upstream/` is unchanged. This addendum is the reconciliation
+commit on top of that merge; the exact branch-tip SHA and tree, per-file blob
+bindings and hosted results are recorded in the Draft PR against `main` and
+the #383 handoff.
