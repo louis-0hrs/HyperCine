@@ -3359,6 +3359,629 @@ class RequiredCommandReferenceAttributeBindingTests(unittest.TestCase):
         self.assertEqual(refused, 21)
 
 
+class RequiredCommandReferenceCorpusContentTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    FILES = {
+        'tests/reference_corpus/import_provenance.json': (
+            1137,
+            'fab5482814a29b808dd5e591b57ae46d886ccd2b72cea1f200d95be1469e4aa6',
+            28,
+        ),
+        'tests/reference_corpus/manifest.schema.json': (
+            2678,
+            '1526b6e80edfec45fb73fdd76dd1197f9b2d3805e69d14aff1a1c2e9849c1de0',
+            137,
+        ),
+        'tests/reference_corpus/README.md': (
+            5201,
+            '2ac4dacd01d76e4bc10f4a83fc4f0c47616ca55f23fe193411efbf0f3651927e',
+            33,
+        ),
+    }
+    BOUND_PATTERNS = (
+        '/reference_frame_generator.h',
+        '/reference_corpus/manifest.json',
+        '/reference_corpus/phase3a_1080p_120_manifest.json',
+    )
+    BOUND_FILES = (
+        'tests/reference_frame_generator.h',
+        'tests/reference_corpus/manifest.json',
+        'tests/reference_corpus/phase3a_1080p_120_manifest.json',
+    )
+    CORPUS_FILES = (
+        'tests/reference_corpus/README.md',
+        'tests/reference_corpus/import_provenance.json',
+        'tests/reference_corpus/manifest.json',
+        'tests/reference_corpus/manifest.schema.json',
+        'tests/reference_corpus/phase3a_1080p_120_manifest.json',
+    )
+    OUTSIDE_FILES = (
+        'tests/reference_corpus/README.md',
+        'tests/reference_corpus/import_provenance.json',
+        'tests/reference_corpus/manifest.schema.json',
+    )
+    JSON_FILES = (
+        'tests/reference_corpus/import_provenance.json',
+        'tests/reference_corpus/manifest.schema.json',
+    )
+    GENERATOR = (
+        'tests/reference_frame_generator.h',
+        12041,
+        '14328b642368ad4b2f1667f9cedac44825e401502d12a7d638bcfcedf2b94672',
+        231,
+    )
+    BOUND_TARGETS = {
+        'tests/reference_corpus/manifest.json': (
+            684566,
+            '8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f',
+            1,
+        ),
+        'tests/reference_corpus/phase3a_1080p_120_manifest.json': (
+            1457069,
+            'ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865',
+            1,
+        ),
+    }
+    PROVENANCE_RECORDS = {
+        'tests/reference_corpus/manifest.json':
+            '8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f',
+        'tests/reference_corpus/manifest.schema.json':
+            '1a923ebc709651333987c0f3cb00af3e596391ad5a89b13c08f7bfb7447017a3',
+        'tests/reference_corpus/phase3a_1080p_120_manifest.json':
+            'ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865',
+        'tests/reference_frame_generator.h':
+            '14328b642368ad4b2f1667f9cedac44825e401502d12a7d638bcfcedf2b94672',
+    }
+    UNBOUND = 'tests/reference_corpus/manifest.schema.json'
+    UNBOUND_PIN = (
+        '1a923ebc709651333987c0f3cb00af3e596391ad5a89b13c08f7bfb7447017a3')
+    UNBOUND_ACTUAL = (
+        '1526b6e80edfec45fb73fdd76dd1197f9b2d3805e69d14aff1a1c2e9849c1de0')
+    UNRECORDED = (
+        'tests/reference_corpus/README.md',
+        'tests/reference_corpus/import_provenance.json',
+    )
+    SCHEMA_REQUIRED = (
+        'schema_version', 'generator', 'source_files', 'sdk', 'cuda',
+        'host', 'profile', 'runs', 'frames', 'artifacts',
+    )
+    SCHEMA_PROPERTIES = (
+        'schema_version', 'generator', 'source_files', 'sdk', 'cuda',
+        'host', 'profile', 'runs', 'frames', 'artifacts', 'artifact_bundle',
+    )
+    README_HEADINGS = (
+        '# Windows/CUDA Reference Corpus',
+        '## Build and export (Windows, MSVC, CUDA)',
+        '## File and sample conventions',
+        '## Captured local bundle (2026-10-14)',
+        '## Verification performed',
+    )
+    PROVENANCE_KEYS = (
+        'import_commit', 'repository', 'files',
+        'generator_source_sha256', 'portable_generator',
+    )
+    IMPORT_COMMIT = 'addd8f46ca78a968b9c235baf3f7e3d53d8238f7'
+    GENERATOR_SOURCE_SHA256 = (
+        '569dfc35ba063e0cd20a450a866b6d7eec600ee643e051b08784c3a8c1c1697b')
+    REPOSITORY = 'https://github.com/louis-0hrs/HyperCine'
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+
+    @staticmethod
+    def reference_corpus_parts(relative):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative
+                or relative.startswith('/') or '\\' in relative
+                or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError('Reference corpus path is unsafe: ' + label)
+        return parts
+
+    @classmethod
+    def normalize_reference_corpus_bytes(cls, relative, raw):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(raw, bytes):
+            raise ValueError(
+                'Reference corpus file content is not bytes: ' + label)
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError(
+                'Reference corpus file is a Git LFS pointer: ' + label)
+        data = raw.replace(b'\r\n', b'\n')
+        if b'\r' in data:
+            raise ValueError(
+                'Reference corpus file has a lone carriage return: ' + label)
+        return data
+
+    @classmethod
+    def check_reference_corpus_file(cls, root, relative, byte_length, digest,
+                                    line_count):
+        parts = cls.reference_corpus_parts(relative)
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError('Reference corpus file is missing: ' + relative)
+        data = cls.normalize_reference_corpus_bytes(
+            relative, target.read_bytes())
+        if not data:
+            raise ValueError('Reference corpus file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError(
+                'Reference corpus file size mismatch: ' + relative)
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != digest:
+            raise ValueError(
+                'Reference corpus file digest mismatch: ' + relative)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                'Reference corpus file is not UTF-8: ' + relative) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                'Reference corpus file has no final newline: ' + relative)
+        if text.count('\n') != line_count:
+            raise ValueError(
+                'Reference corpus file line count mismatch: ' + relative)
+        return data, text, actual
+
+    @classmethod
+    def check_reference_corpus_scope(cls, root, patterns):
+        if not isinstance(patterns, (tuple, list)):
+            raise ValueError('Reference corpus scope drift: patterns')
+        bound = tuple('tests' + pattern for pattern in patterns)
+        if bound != cls.BOUND_FILES:
+            raise ValueError('Reference corpus scope drift: bound files')
+        if set(bound) & set(cls.OUTSIDE_FILES):
+            raise ValueError('Reference corpus scope drift: overlap')
+        corpus = root.joinpath('tests', 'reference_corpus')
+        if corpus.is_symlink() or not corpus.is_dir():
+            raise ValueError('Reference corpus scope drift: corpus directory')
+        names = tuple(sorted(entry.name for entry in corpus.iterdir()))
+        if tuple('tests/reference_corpus/' + name
+                 for name in names) != cls.CORPUS_FILES:
+            raise ValueError('Reference corpus scope drift: corpus entries')
+        corpus_files = []
+        for relative in cls.CORPUS_FILES:
+            target = root.joinpath(*relative.split('/'))
+            if target.is_symlink() or not target.is_file():
+                raise ValueError(
+                    'Reference corpus scope drift: missing corpus file')
+            corpus_files.append(relative)
+        generator = root.joinpath(*cls.GENERATOR[0].split('/'))
+        if generator.is_symlink() or not generator.is_file():
+            raise ValueError('Reference corpus scope drift: missing generator')
+        outside = [relative for relative in corpus_files
+                   if relative in cls.OUTSIDE_FILES]
+        bound_corpus = [relative for relative in corpus_files
+                        if relative in bound]
+        if (len(corpus_files), len(bound_corpus), len(outside)) != (5, 2, 3):
+            raise ValueError('Reference corpus scope drift: counts')
+        if tuple(outside) != cls.OUTSIDE_FILES:
+            raise ValueError('Reference corpus scope drift: outside files')
+        if len(bound) != 3 or len(bound) + len(outside) != 6:
+            raise ValueError('Reference corpus scope drift: reference total')
+        return {
+            'corpus_files': len(corpus_files),
+            'bound_corpus': len(bound_corpus),
+            'outside': len(outside),
+            'reference_files': len(bound) + len(outside),
+            'bound': len(bound),
+            'outside_names': tuple(PurePosixPath(relative).name
+                                   for relative in outside),
+        }
+
+    @staticmethod
+    def parse_reference_json(relative, data):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(data, bytes):
+            raise ValueError('Reference corpus JSON is not bytes: ' + label)
+
+        def unique_pairs(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(
+                        'Reference corpus JSON has a duplicate key: ' + label)
+                result[key] = value
+            return result
+
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                'Reference corpus JSON is not UTF-8: ' + label) from None
+        try:
+            document = json.loads(text, object_pairs_hook=unique_pairs)
+        except json.JSONDecodeError:
+            raise ValueError(
+                'Reference corpus JSON is malformed: ' + label) from None
+        if not isinstance(document, dict):
+            raise ValueError(
+                'Reference corpus JSON is not an object: ' + label)
+        return document
+
+    @classmethod
+    def check_reference_provenance(cls, provenance, actual_digests):
+        if not isinstance(provenance, dict):
+            raise ValueError('Reference corpus provenance is not an object')
+        if set(provenance) != set(cls.PROVENANCE_KEYS):
+            raise ValueError('Reference corpus provenance fields drift')
+        commit = provenance['import_commit']
+        if (not isinstance(commit, str)
+                or re.fullmatch(r'[0-9a-f]{40}', commit) is None):
+            raise ValueError(
+                'Reference corpus provenance import commit drift')
+        if commit != cls.IMPORT_COMMIT:
+            raise ValueError(
+                'Reference corpus provenance import commit drift')
+        if provenance['repository'] != cls.REPOSITORY:
+            raise ValueError('Reference corpus provenance repository drift')
+        source = provenance['generator_source_sha256']
+        if (not isinstance(source, str)
+                or re.fullmatch(r'[0-9a-f]{64}', source) is None):
+            raise ValueError(
+                'Reference corpus provenance generator source drift')
+        if source != cls.GENERATOR_SOURCE_SHA256:
+            raise ValueError(
+                'Reference corpus provenance generator source drift')
+        files = provenance['files']
+        generator = provenance['portable_generator']
+        if not isinstance(files, list) or not isinstance(generator, dict):
+            raise ValueError('Reference corpus provenance records drift')
+        records = []
+        for entry in files:
+            if (not isinstance(entry, dict) or set(entry) != {'path', 'sha256'}
+                    or not isinstance(entry['path'], str)
+                    or not isinstance(entry['sha256'], str)):
+                raise ValueError(
+                    'Reference corpus provenance record shape drift')
+            records.append((entry['path'], entry['sha256']))
+        if (not isinstance(generator.get('path'), str)
+                or not isinstance(generator.get('sha256'), str)):
+            raise ValueError(
+                'Reference corpus provenance generator shape drift')
+        records.append((generator['path'], generator['sha256']))
+        if len(files) != 3 or len(records) != 4:
+            raise ValueError('Reference corpus provenance record count drift')
+        paths = [path for path, _digest in records]
+        if len(set(paths)) != 4:
+            raise ValueError(
+                'Reference corpus provenance record duplication drift')
+        for path, digest in records:
+            if re.fullmatch(r'[0-9a-f]{64}', digest) is None:
+                raise ValueError(
+                    'Reference corpus provenance digest format drift')
+            if path not in cls.PROVENANCE_RECORDS:
+                raise ValueError(
+                    'Reference corpus provenance unknown record path')
+        pins = dict(records)
+        if pins != cls.PROVENANCE_RECORDS:
+            raise ValueError('Reference corpus provenance pin drift')
+        if not isinstance(actual_digests, dict):
+            raise ValueError('Reference corpus actual digests drift')
+        matched = []
+        unbound = []
+        for path, digest in records:
+            actual = actual_digests.get(path)
+            if not isinstance(actual, str):
+                raise ValueError('Reference corpus actual digest missing')
+            if digest == actual:
+                matched.append(path)
+            else:
+                unbound.append(path)
+        if len(matched) != 3 or len(unbound) != 1 or unbound[0] != cls.UNBOUND:
+            raise ValueError('Reference corpus provenance binding drift')
+        actual = actual_digests[cls.UNBOUND]
+        if actual != cls.UNBOUND_ACTUAL:
+            raise ValueError(
+                'Reference corpus provenance schema actual drift')
+        if pins[cls.UNBOUND] != cls.UNBOUND_PIN:
+            raise ValueError('Reference corpus provenance schema pin drift')
+        if pins[cls.UNBOUND] == actual:
+            raise ValueError('Reference corpus provenance schema pin matches')
+        recorded = set(paths)
+        unrecorded = tuple(sorted(
+            relative for relative in tuple(cls.FILES) + tuple(cls.BOUND_FILES)
+            if relative not in recorded))
+        if unrecorded != cls.UNRECORDED:
+            raise ValueError(
+                'Reference corpus provenance unrecorded drift')
+        return {
+            'records': len(records), 'files': len(files),
+            'portable_generators': len(records) - len(files),
+            'matched': len(matched), 'unbound': len(unbound),
+            'unbound_path': unbound[0], 'unbound_pin': pins[unbound[0]],
+            'unbound_actual': actual, 'unrecorded': len(unrecorded),
+            'import_commit': commit, 'generator_source_sha256': source,
+        }
+
+    @classmethod
+    def check_reference_schema(cls, schema):
+        if not isinstance(schema, dict):
+            raise ValueError('Reference corpus schema is not an object')
+        if schema.get('$schema') != 'https://json-schema.org/draft/2020-12/schema':
+            raise ValueError('Reference corpus schema dialect drift')
+        if schema.get('title') != 'HyperCine Reference Corpus Manifest':
+            raise ValueError('Reference corpus schema title drift')
+        if schema.get('type') != 'object':
+            raise ValueError('Reference corpus schema type drift')
+        required = schema.get('required')
+        if not isinstance(required, list) or tuple(required) != cls.SCHEMA_REQUIRED:
+            raise ValueError('Reference corpus schema required drift')
+        properties = schema.get('properties')
+        if not isinstance(properties, dict):
+            raise ValueError('Reference corpus schema properties drift')
+        if tuple(sorted(properties)) != tuple(sorted(cls.SCHEMA_PROPERTIES)):
+            raise ValueError('Reference corpus schema properties drift')
+        return {
+            'dialect': schema['$schema'], 'title': schema['title'],
+            'required': len(required), 'properties': len(properties),
+        }
+
+    @classmethod
+    def check_reference_readme(cls, text):
+        if not isinstance(text, str):
+            raise ValueError('Reference corpus README is not text')
+        if not text.endswith('\n'):
+            raise ValueError('Reference corpus README has no final newline')
+        lines = text[:-1].split('\n')
+        if len(lines) != 33:
+            raise ValueError('Reference corpus README line count mismatch')
+        headings = tuple(line for line in lines if line.startswith('#'))
+        if headings != cls.README_HEADINGS:
+            raise ValueError('Reference corpus README headings drift')
+        if '`manifest.schema.json` defines schema version 1.' not in text:
+            raise ValueError('Reference corpus README schema sentence drift')
+        return {
+            'lines': len(lines), 'headings': len(headings),
+            'schema_mentions': text.count('manifest.schema.json'),
+        }
+
+    def test_three_outside_reference_files_match_pinned_lf_content(self):
+        self.assertEqual(len(self.FILES), 3)
+        self.assertEqual(len(self.BOUND_PATTERNS), 3)
+        self.assertEqual(len(self.BOUND_FILES), 3)
+        self.assertEqual(len(self.CORPUS_FILES), 5)
+        self.assertEqual(tuple(sorted(self.BOUND_PATTERNS)), (
+            '/reference_corpus/manifest.json',
+            '/reference_corpus/phase3a_1080p_120_manifest.json',
+            '/reference_frame_generator.h',
+        ))
+        self.assertEqual(tuple(sorted(self.FILES)), self.OUTSIDE_FILES)
+        total_bytes = 0
+        total_lines = 0
+        contents = {}
+        texts = {}
+        for relative in sorted(self.FILES):
+            byte_length, digest, line_count = self.FILES[relative]
+            with self.subTest(file=relative):
+                data, text, actual = self.check_reference_corpus_file(
+                    self.root, relative, byte_length, digest, line_count)
+                self.assertEqual(len(data), byte_length)
+                self.assertEqual(actual, digest)
+                self.assertEqual(text.count('\n'), line_count)
+                self.assertTrue(text.endswith('\n'))
+                self.assertNotIn('\r', text)
+                contents[relative] = data
+                texts[relative] = text
+                total_bytes += len(data)
+                total_lines += line_count
+        self.assertEqual(total_bytes, 9016)
+        self.assertEqual(total_lines, 198)
+        self.assertEqual(tuple(sorted(self.JSON_FILES)), (
+            'tests/reference_corpus/import_provenance.json',
+            'tests/reference_corpus/manifest.schema.json',
+        ))
+        for relative in self.JSON_FILES:
+            self.assertIsInstance(
+                self.parse_reference_json(relative, contents[relative]), dict)
+        readme = self.check_reference_readme(
+            texts['tests/reference_corpus/README.md'])
+        self.assertEqual(readme, {
+            'lines': 33, 'headings': 5, 'schema_mentions': 1,
+        })
+        scope = self.check_reference_corpus_scope(
+            self.root, self.BOUND_PATTERNS)
+        self.assertEqual(scope, {
+            'corpus_files': 5, 'bound_corpus': 2, 'outside': 3,
+            'reference_files': 6, 'bound': 3,
+            'outside_names': ('README.md', 'import_provenance.json',
+                              'manifest.schema.json'),
+        })
+
+    def test_unbound_schema_record_keeps_as_imported_pin(self):
+        self.assertEqual(len(self.PROVENANCE_RECORDS), 4)
+        actual = {}
+        decoded = {}
+        for relative in sorted(self.FILES):
+            byte_length, digest, line_count = self.FILES[relative]
+            data, text, measured = self.check_reference_corpus_file(
+                self.root, relative, byte_length, digest, line_count)
+            actual[relative] = measured
+            decoded[relative] = (data, text)
+        generator_relative, generator_bytes, generator_digest, generator_lines = (
+            self.GENERATOR)
+        bound_specs = dict(self.BOUND_TARGETS)
+        bound_specs[generator_relative] = (
+            generator_bytes, generator_digest, generator_lines)
+        self.assertEqual(len(bound_specs), 3)
+        for relative in sorted(bound_specs):
+            byte_length, digest, line_count = bound_specs[relative]
+            data, text, measured = self.check_reference_corpus_file(
+                self.root, relative, byte_length, digest, line_count)
+            self.assertEqual(text.count('\n'), line_count)
+            actual[relative] = measured
+        self.assertEqual(len(actual), 6)
+        provenance = self.parse_reference_json(
+            'tests/reference_corpus/import_provenance.json',
+            decoded['tests/reference_corpus/import_provenance.json'][0])
+        self.assertEqual(tuple(provenance), self.PROVENANCE_KEYS)
+        self.assertEqual(len(provenance), 5)
+        summary = self.check_reference_provenance(provenance, actual)
+        self.assertEqual(summary, {
+            'records': 4, 'files': 3, 'portable_generators': 1,
+            'matched': 3, 'unbound': 1, 'unbound_path': self.UNBOUND,
+            'unbound_pin': self.UNBOUND_PIN,
+            'unbound_actual': self.UNBOUND_ACTUAL,
+            'unrecorded': 2, 'import_commit': self.IMPORT_COMMIT,
+            'generator_source_sha256': self.GENERATOR_SOURCE_SHA256,
+        })
+        self.assertNotEqual(self.UNBOUND_PIN, self.UNBOUND_ACTUAL)
+        self.assertEqual(actual[self.UNBOUND], self.UNBOUND_ACTUAL)
+        self.assertEqual(
+            self.PROVENANCE_RECORDS[self.UNBOUND], self.UNBOUND_PIN)
+        schema = self.parse_reference_json(
+            self.UNBOUND, decoded[self.UNBOUND][0])
+        self.assertEqual(self.check_reference_schema(schema), {
+            'dialect': 'https://json-schema.org/draft/2020-12/schema',
+            'title': 'HyperCine Reference Corpus Manifest',
+            'required': 10, 'properties': 11,
+        })
+        self.assertEqual(tuple(schema['required']), self.SCHEMA_REQUIRED)
+        self.assertEqual(
+            tuple(schema['properties']), self.SCHEMA_PROPERTIES)
+        self.assertEqual(len(decoded[self.UNBOUND][0]), 2678)
+
+    def test_reference_corpus_content_and_record_drift_is_refused(self):
+        refused = 0
+
+        def refuse(check, fragment=None, forbidden=None):
+            nonlocal refused
+            with self.subTest(case=refused), self.assertRaises(ValueError) as caught:
+                check()
+            message = str(caught.exception)
+            self.assertTrue(message.startswith('Reference corpus '), message)
+            self.assertNotIn(str(self.root), message)
+            if forbidden is not None:
+                self.assertNotIn(forbidden, message)
+            if fragment is not None:
+                self.assertIn(fragment, message)
+            self.assertNotRegex(message, r'[A-Za-z]:[\\/]')
+            refused += 1
+
+        relative = 'tests/reference_corpus/README.md'
+        byte_length, digest, line_count = self.FILES[relative]
+        for unsafe in (
+            '/tests/reference_corpus/README.md',
+            'tests\\reference_corpus\\README.md',
+            'tests/reference_corpus/../README.md',
+            'tests//reference_corpus/README.md',
+        ):
+            refuse(lambda unsafe=unsafe: self.check_reference_corpus_file(
+                self.root, unsafe, byte_length, digest, line_count),
+                fragment='Reference corpus path is unsafe')
+        self.assertEqual(refused, 4)
+
+        original = self.root.joinpath(*relative.split('/')).read_bytes()
+        original = original.replace(b'\r\n', b'\n')
+        swapped = original.replace(b'Reference Corpus', b'reference corpus')
+        self.assertNotEqual(swapped, original)
+        self.assertEqual(len(swapped), len(original))
+        non_utf8 = original.replace(b'# Windows', b'# W\xffndows')
+        self.assertNotEqual(non_utf8, original)
+        self.assertEqual(len(non_utf8), len(original))
+        self.assertNotEqual(original[:-1], original)
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_root = Path(temporary)
+            target = temporary_root.joinpath(*relative.split('/'))
+            target.parent.mkdir(parents=True)
+
+            def check_candidate(data=None):
+                if data is not None:
+                    target.write_bytes(data)
+                return self.check_reference_corpus_file(
+                    temporary_root, relative, byte_length, digest, line_count)
+
+            refuse(lambda: check_candidate(),
+                   fragment='Reference corpus file is missing',
+                   forbidden=str(temporary_root))
+            self.assertFalse(target.exists())
+            for data, fragment in (
+                (b'', 'Reference corpus file is empty'),
+                (b'version https://git-lfs.github.com/spec/v1\n',
+                 'Reference corpus file is a Git LFS pointer'),
+                (swapped, 'Reference corpus file digest mismatch'),
+                (original[:-1], 'Reference corpus file size mismatch'),
+                (non_utf8, 'Reference corpus file digest mismatch'),
+            ):
+                refuse(lambda data=data: check_candidate(data),
+                       fragment=fragment, forbidden=str(temporary_root))
+            restored, restored_text, restored_digest = check_candidate(original)
+            self.assertEqual(restored, original)
+            self.assertEqual(restored_digest, digest)
+            self.assertEqual(restored_text.count('\n'), line_count)
+        self.assertEqual(refused, 10)
+
+        json_relative = 'tests/reference_corpus/manifest.schema.json'
+        parser_cases = (
+            (b'{"a": 1, "a": 2}', 'Reference corpus JSON has a duplicate key'),
+            (b'{"a": ', 'Reference corpus JSON is malformed'),
+            (b'[]', 'Reference corpus JSON is not an object'),
+            (b'{"a": "\xff"}', 'Reference corpus JSON is not UTF-8'),
+            ('{}', 'Reference corpus JSON is not bytes'),
+        )
+        for data, fragment in parser_cases:
+            refuse(lambda data=data: self.parse_reference_json(
+                json_relative, data), fragment=fragment)
+        self.assertEqual(refused, 15)
+        self.assertEqual(
+            self.parse_reference_json(json_relative, b'{"a": 1}'), {'a': 1})
+
+        provenance_relative = 'tests/reference_corpus/import_provenance.json'
+        base = self.parse_reference_json(
+            provenance_relative,
+            self.root.joinpath(*provenance_relative.split('/')).read_bytes())
+        actual = {
+            'tests/reference_corpus/import_provenance.json':
+                'fab5482814a29b808dd5e591b57ae46d886ccd2b72cea1f200d95be1469e4aa6',
+            'tests/reference_corpus/manifest.schema.json': self.UNBOUND_ACTUAL,
+            'tests/reference_corpus/README.md':
+                '2ac4dacd01d76e4bc10f4a83fc4f0c47616ca55f23fe193411efbf0f3651927e',
+            'tests/reference_corpus/manifest.json':
+                '8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f',
+            'tests/reference_corpus/phase3a_1080p_120_manifest.json':
+                'ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865',
+            'tests/reference_frame_generator.h':
+                '14328b642368ad4b2f1667f9cedac44825e401502d12a7d638bcfcedf2b94672',
+        }
+        self.assertEqual(
+            self.check_reference_provenance(base, actual)['matched'], 3)
+
+        def mutated(change):
+            candidate = copy.deepcopy(base)
+            change(candidate)
+            return candidate
+
+        provenance_cases = (
+            (lambda candidate: candidate['files'][0].pop('sha256'),
+             'Reference corpus provenance record shape drift'),
+            (lambda candidate: candidate['files'][0].update({'extra': 'x'}),
+             'Reference corpus provenance record shape drift'),
+            (lambda candidate: candidate['files'][0].update({'sha256': 123}),
+             'Reference corpus provenance record shape drift'),
+            (lambda candidate: candidate.update({'portable_generator': []}),
+             'Reference corpus provenance records drift'),
+            (lambda candidate: candidate['files'].pop(),
+             'Reference corpus provenance record count drift'),
+            (lambda candidate: candidate['files'][1].update(
+                {'path': candidate['files'][0]['path']}),
+             'Reference corpus provenance record duplication drift'),
+            (lambda candidate: candidate['files'][0].update(
+                {'path': 'tests/reference_corpus/unknown.json'}),
+             'Reference corpus provenance unknown record path'),
+            (lambda candidate: candidate['files'][1].update(
+                {'sha256': self.UNBOUND_ACTUAL}),
+             'Reference corpus provenance pin drift'),
+        )
+        for change, fragment in provenance_cases:
+            refuse(lambda change=change: self.check_reference_provenance(
+                mutated(change), actual), fragment=fragment)
+        old_schema = dict(actual)
+        old_schema[self.UNBOUND] = self.UNBOUND_PIN
+        refuse(lambda: self.check_reference_provenance(base, old_schema),
+               fragment='Reference corpus provenance binding drift')
+        self.assertEqual(refused, 24)
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
