@@ -282,3 +282,35 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^test
 A local run establishes only the tested host and configuration. Qualified
 references, complete normative semantics/payloads and decoded-pixel equality
 remain separate open gates. No existing gate is replaced.
+
+The three fixture `.gitattributes` files are now read-only bound to the 22
+declared payload names. Their bytes, line counts and SHA-256 digests are
+182/171/99 (`452` bytes in total; 14 lines = 6 header comments + 8 patterns),
+with 7 `binary` and 1 `-text` directive, 6 distinct pattern tokens and
+`*.cfhd` in 3/3 files. The 8 patterns cover 22/22 declared payload names in
+their own directories with exactly one match each: 0 unmatched, 0 ambiguous,
+8/8 patterns used, hit counts `6/3/3/3/4/3` = 22 (`*.cfhd` 6, `*.p10` 3,
+`*.input-p10` 3, `*.bgra` 3, `*.sdk-p10` 4, `*.sdk-bgra` 3). The three
+manifests declare 31 entries = 20 `files` + 2 `samples` + 9 `sources`; the
+22 payload names (12+8+2) have 22 occurrences = 20 distinct names + 2 shared
+(`flat.cfhd`, `gradient.cfhd`, twice each); 28 regular files = 22 payload +
+3 manifests + 3 attribute files, and the 9 `sources` match 0/9 patterns.
+`git check-attr text` on the `1828a46` tree reports `text: unset` for 22/22
+payload files and `text: unspecified` for the 6 manifests/attribute files;
+`tests/.gitattributes` (344 B) stays outside. The 22 local negative cases
+(7 rule/order, 5 syntax, 5 coverage and 5 file/byte mutations) are refused
+with `ValueError` messages without absolute paths, and no case is skipped on
+Linux. `ci/test_standalone_gate.py` now covers 52 tests with S20 on
+`1828a46` alone (49 without S20; 84 at the S18 head `e21cdce`, 87 with S20
+at the S18 stack and 90 with S20 at the S19 stack). In the S18/S19 stack,
+S12s `64`-path contract, S13's `70`, S14's `73`, S15's `75`, S16's `78`,
+S17's `81`, S18's `84`, the `151/151` binding, the nine-file inventory,
+the 12 `test_vc5*` names and the CTest totals 194 overall, 12 `test_vc5*`
+and 6 `test_vc5_artifact_scan*` are unchanged; no new CTest or fixture
+file is added. On this lane's SDK-free configure at `1828a46` alone the
+inventory is 193 CTest entries, 6 `test_vc5*` and 0
+`test_vc5_artifact_scan*`; the S12-S19 entries are not present on that
+base. The tests are read-only (negative file cases use a temporary
+directory, and no test runs `subprocess`, Git or a build) and make no
+content, path-hygiene, configuration-time, build, Part-7 metadata
+(`MISSING_COVERAGE`), reference or conformance claim.
