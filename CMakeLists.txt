@@ -1173,6 +1173,19 @@ if(HYPERCINE_BUILD_STANDALONE)
         if(NOT required_command_sources_result STREQUAL "0")
             message(FATAL_ERROR "${required_command_sources_error}")
         endif()
+        # Issue #303 S14: the five remaining {source} fixture arguments of
+        # the mandatory standalone commands (three files, two directories)
+        # must exist with the expected type when configuring; the helper
+        # imports the S12 helper, so it follows the S12 guard.
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/ci/check_required_command_fixture_sources.py"
+                "${PROJECT_SOURCE_DIR}"
+            RESULT_VARIABLE required_command_fixture_sources_result
+            ERROR_VARIABLE required_command_fixture_sources_error)
+        if(NOT required_command_fixture_sources_result STREQUAL "0")
+            message(FATAL_ERROR "${required_command_fixture_sources_error}")
+        endif()
         add_test(NAME rgb444_packet_probe COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_probe.py")
         # Issue #37: the measured band contract of original RGB444 packets. This

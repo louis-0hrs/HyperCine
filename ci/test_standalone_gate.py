@@ -14,9 +14,11 @@ import subprocess
 import unittest
 from unittest.mock import patch
 if __package__:
+    from . import check_required_command_fixture_sources as fixture_guard
     from . import check_required_command_sources as source_guard
     from . import run_standalone as runner
 else:
+    import check_required_command_fixture_sources as fixture_guard
     import check_required_command_sources as source_guard
     import run_standalone as runner
 
@@ -746,6 +748,200 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
                         occurrences += 1
         self.assertEqual(occurrences, 6)
         self.assertFalse(set(expected) & set(source_guard.required_command_source_paths()))
+
+
+class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+    fixture_files = (
+        'tests/verify_filmscan3_fixtures.cmake',
+        'tests/fixtures/macos-filmscan3/flat.cfhd',
+        'tests/verify_oracle_fixtures.cmake',
+    )
+    fixture_directories = (
+        'tests/fixtures/standalone',
+        'tests/fixtures/windows-oracle',
+    )
+    representative_fixtures = (
+        'tests/fixtures/standalone',
+        'tests/verify_oracle_fixtures.cmake',
+    )
+
+    def all_source_paths(self, path_class=PurePosixPath):
+        paths = set()
+        for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
+            for template in templates:
+                for match in source_guard.SOURCE_PATTERN.finditer(template):
+                    relative = match.group(1).lstrip('/')
+                    paths.add(source_guard.normalize_command_source(relative, path_class))
+        return paths
+
+    def test_five_fixture_source_paths_and_their_kinds_are_complete(self):
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 135)
+        with_path = root_tokens = 0
+        for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
+            for template in templates:
+                for group in re.findall(r'\{source\}(/[^{}\s]*)?', template):
+                    if group:
+                        with_path += 1
+                    else:
+                        root_tokens += 1
+        self.assertEqual((with_path, root_tokens), (95, 2))
+        source_paths = self.all_source_paths()
+        self.assertEqual(len(source_paths), 69)
+        py_json = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
+        self.assertEqual(len(py_json), 64)
+        self.assertEqual(sum(path.endswith('.py') for path in py_json), 60)
+        self.assertEqual(sum(path.endswith('.json') for path in py_json), 4)
+        remaining = source_paths - set(py_json)
+        expected = set(self.fixture_files) | set(self.fixture_directories)
+        self.assertEqual(remaining, expected)
+        self.assertEqual(len(remaining), 5)
+        entries = fixture_guard.required_command_fixture_source_paths(
+            runner.REQUIRED_COMMAND_SPECS)
+        self.assertEqual(len(entries), 5)
+        self.assertEqual(tuple(sorted(path for path, _directory in entries if _directory)),
+                         tuple(sorted(self.fixture_directories)))
+        self.assertEqual(tuple(sorted(path for path, directory in entries if not directory)),
+                         tuple(sorted(self.fixture_files)))
+        self.assertEqual(tuple(path for path, _directory in entries), tuple(sorted(remaining)))
+        self.assertEqual(sum(directory for _path, directory in entries), 2)
+        self.assertEqual(sum(not directory for _path, directory in entries), 3)
+        bindings = {}
+        occurrences = 0
+        for name, (templates, _labels, _timeout) in runner.REQUIRED_COMMAND_SPECS.items():
+            for template in templates:
+                for match in source_guard.SOURCE_PATTERN.finditer(template):
+                    relative = match.group(1).lstrip('/')
+                    normalized = source_guard.normalize_command_source(relative)
+                    if normalized in expected:
+                        bindings.setdefault(normalized, set()).add(name)
+                        occurrences += 1
+        commands = set().union(*bindings.values())
+        self.assertEqual(len(commands), 5)
+        self.assertTrue(commands <= set(runner.REQUIRED_COMMAND_SPECS))
+        self.assertEqual(occurrences, 6)
+        self.assertEqual(sum(len(names) for names in bindings.values()), 6)
+        self.assertFalse(remaining & set(py_json))
+        self.assertEqual(len(remaining | set(py_json)), 69)
+        self.assertNotIn('..', remaining)
+        self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in remaining))
+        self.assertFalse(any(':' in path for path in remaining))
+        for path_class in (PurePosixPath, PureWindowsPath):
+            with self.subTest(path_class=path_class.__name__):
+                self.assertEqual(
+                    fixture_guard.required_command_fixture_source_paths(
+                        runner.REQUIRED_COMMAND_SPECS, path_class),
+                    entries)
+        self.assertEqual(
+            fixture_guard.check_required_command_fixture_sources(self.root), 5)
+        result = subprocess.run(
+            [sys.executable, '-B',
+             str(self.root / 'ci' / 'check_required_command_fixture_sources.py'),
+             str(self.root)],
+            capture_output=True, text=True)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(result.stdout.strip(),
+                         'Required standalone command fixture sources: 5')
+        self.assertEqual(result.stderr, '')
+
+    def test_missing_or_wrong_type_fixture_source_is_refused(self):
+        py_json = source_guard.required_command_source_paths()
+        entries = fixture_guard.required_command_fixture_source_paths()
+        self.assertEqual(len(py_json), 64)
+        self.assertEqual(len(entries), 5)
+        helper = self.root / 'ci' / 'check_required_command_fixture_sources.py'
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            for relative in py_json:
+                target = tree.joinpath(*relative.split('/'))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_text('placeholder\n', encoding='utf-8')
+            for relative, is_directory in entries:
+                target = tree.joinpath(*relative.split('/'))
+                if is_directory:
+                    target.mkdir(parents=True, exist_ok=True)
+                else:
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    target.write_text('placeholder\n', encoding='utf-8')
+            self.assertEqual(
+                fixture_guard.check_required_command_fixture_sources(tree), 5)
+            for relative, is_directory in entries:
+                target = tree.joinpath(*relative.split('/'))
+                expected = ('Required standalone command fixture source is not a directory: '
+                            if is_directory else
+                            'Required standalone command fixture source missing: ') + relative
+                if is_directory:
+                    target.rmdir()
+                else:
+                    target.unlink()
+                with self.subTest(missing=relative), self.assertRaises(ValueError) as caught:
+                    fixture_guard.check_required_command_fixture_sources(tree)
+                self.assertEqual(str(caught.exception), expected)
+                if relative in self.representative_fixtures:
+                    result = subprocess.run(
+                        [sys.executable, '-B', str(helper), str(tree)],
+                        capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, '')
+                    self.assertEqual(result.stderr.strip(), expected)
+                    self.assertNotIn(str(tree), result.stderr)
+                if is_directory:
+                    target.mkdir()
+                else:
+                    target.write_text('placeholder\n', encoding='utf-8')
+            for relative, is_directory in entries:
+                target = tree.joinpath(*relative.split('/'))
+                expected = (
+                    'Required standalone command fixture source is not a directory: '
+                    if is_directory else
+                    'Required standalone command fixture source missing: ') + relative
+                if is_directory:
+                    target.rmdir()
+                    target.write_text('placeholder\n', encoding='utf-8')
+                else:
+                    target.unlink()
+                    target.mkdir()
+                with self.subTest(wrong_type=relative), self.assertRaises(ValueError) as caught:
+                    fixture_guard.check_required_command_fixture_sources(tree)
+                self.assertEqual(str(caught.exception), expected)
+                if relative in self.representative_fixtures:
+                    result = subprocess.run(
+                        [sys.executable, '-B', str(helper), str(tree)],
+                        capture_output=True, text=True)
+                    self.assertEqual(result.returncode, 1)
+                    self.assertEqual(result.stdout, '')
+                    self.assertEqual(result.stderr.strip(), expected)
+                if is_directory:
+                    target.unlink()
+                    target.mkdir()
+                else:
+                    target.rmdir()
+                    target.write_text('placeholder\n', encoding='utf-8')
+
+    def test_cmake_runs_the_fixture_source_guard_after_the_command_source_guard(self):
+        cmake = (self.root / 'CMakeLists.txt').read_text(encoding='utf-8')
+        self.assertEqual(cmake.count('# Issue #303 S14:'), 1)
+        guard = cmake.split('# Issue #303 S14:', 1)[1]
+        self.assertLess(cmake.index('# Issue #303 S12:'), cmake.index('# Issue #303 S14:'))
+        self.assertLess(cmake.index('# Issue #303 S14:'),
+                        cmake.index('add_test(NAME rgb444_packet_probe'))
+        guard = guard.split('add_test(NAME rgb444_packet_probe', 1)[0]
+        self.assertIn('execute_process(', guard)
+        self.assertIn('COMMAND "${Python3_EXECUTABLE}" -B', guard)
+        self.assertIn('"${PROJECT_SOURCE_DIR}/ci/check_required_command_fixture_sources.py"', guard)
+        self.assertIn('"${PROJECT_SOURCE_DIR}"', guard)
+        self.assertIn('if(NOT required_command_fixture_sources_result STREQUAL "0")', guard)
+        self.assertIn('message(FATAL_ERROR "${required_command_fixture_sources_error}")', guard)
+        self.assertNotIn('add_test(', guard)
+        self.assertNotIn('check_required_command_fixture_sources', runner.REQUIRED)
+        self.assertNotIn('check_required_command_fixture_sources', runner.REQUIRED_COMMAND_SPECS)
+        helper = (self.root / 'ci' /
+                  'check_required_command_fixture_sources.py').read_text(encoding='utf-8')
+        self.assertIn('from .check_required_command_sources import (', helper)
+        self.assertIn('from check_required_command_sources import (', helper)
+        self.assertIn('from .run_standalone import REQUIRED_COMMAND_SPECS', helper)
+        self.assertIn('from run_standalone import REQUIRED_COMMAND_SPECS', helper)
+        self.assertNotIn('subprocess', helper)
 
 
 class SanitizerParallelPilotTests(unittest.TestCase):
