@@ -1205,6 +1205,11 @@ VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
     } instance_owner{&b, true};
 
     try {
+        // Constructor-level capability admission: without any host-visible
+        // coherent type no P1 buffer can ever be created. Per-buffer selection
+        // below still intersects the buffer's own memoryTypeBits.
+        if (pick_buffer_memory_type(b.mem, 0xFFFFFFFFu) == kInvalid)
+            throw std::runtime_error("no host-visible memory type");
         impl_ = new Impl();
         impl_->instance = b.instance;
         // Reserve ledger capacity before the first session child exists, so no
