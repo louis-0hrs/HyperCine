@@ -494,6 +494,39 @@ mirror, the S14 guard, the 151/151 binding, the nine-file inventory, the 12
 covers 75 checks (73 at S14, 70 at S13, 51 on main).
 Fixture contents remain outside configuration-time and conformance claims.
 
+The same read-only gate mirror also checks path hygiene for those five
+fixture paths and the three fixture manifests. The 31 declared manifest
+paths are 12 `files` in `tests/fixtures/standalone/manifest.json`, 8
+`files` in `tests/fixtures/windows-oracle/manifest.json`, and 2 `samples`
+plus 9 `sources` in `tests/fixtures/macos-filmscan3/manifest.json`
+(`files`, `samples` and `sources` are the only declaration lists; any other
+key besides the known metadata fields is refused). Together with the five
+fixture paths there are 36 path declarations, sharing exactly one resolved
+target (`tests/fixtures/macos-filmscan3/flat.cfhd`), so 35 unique targets.
+Every declared path is relative without `.`, `..`, a leading `/`, a
+backslash, a Windows drive or an absolute form; `files` and `samples`
+entries must be a single path component, while `sources` are free to span
+directories under the repository root. At the measured tree all 31 declared
+paths exist, none is a symlink (including every intermediate component
+below the resolved repository root), and all stay inside their root; the
+five fixture paths are likewise symlink-free and have the expected file or
+directory type. The three manifests are regular files of 2035, 1648 and 2438
+committed bytes (measured, not newly pinned); `files` is absent from the
+`macos-filmscan3` manifest, and `samples`/`sources` sizes and SHA-256 are
+left to the S15 content mirror and the open `sources` drift (8/9 hashes
+differ at the head; only `src/core/standalone_codebook.h` matches). The
+rule echoes `tools/compat_qualification.py` (`_relative_parts`,
+`bound_artifact`, `load_manifest`, `manifest_files`) without importing it.
+The 14 local negative cases (11 unsafe names, 3 symlinks) are refused,
+and symlink cases skip explicitly on hosts without symlink creation
+privilege rather than passing. The S12 64-path contract, the S13/S14/S15
+mirror, the 151/151 binding, the nine-file inventory, the 12 `test_vc5*`
+names and the CTest totals 194 overall, 12 `test_vc5*` and 6
+`test_vc5_artifact_scan*` are unchanged; the standalone gate mirror now
+covers 78 checks (75 at S15, 73 at S14, 70 at S13, 49 on main). This
+walk is read-only, runs no subprocess and makes no configuration-time,
+build, conformance or reference claim.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
