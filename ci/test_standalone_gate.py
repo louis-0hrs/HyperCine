@@ -1553,6 +1553,329 @@ class RequiredCommandFixtureSampleSourceTests(unittest.TestCase):
         self.assertEqual(refused, 14)
 
 
+class RequiredCommandFixtureManifestProvenanceTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    manifests = {
+        'tests/fixtures/standalone/manifest.json': (
+            2035,
+            '8aa35f8da3916876879f72f61c52269bebad47cbdd53429bc499ee707dfecafa',
+            5,
+            ('files',),
+        ),
+        'tests/fixtures/windows-oracle/manifest.json': (
+            1648,
+            'b725618d89c20da2e371cec604b2a5a51167f2d3e04881b583278136036153bb',
+            7,
+            ('files',),
+        ),
+        'tests/fixtures/macos-filmscan3/manifest.json': (
+            2438,
+            'b0e4d8dfd83f2fc15414a5e58dd89b2c0e093a3ee44788ac289fb11b4d6701b7',
+            6,
+            ('samples', 'sources'),
+        ),
+    }
+    shared = {
+        'copyright': 'Copyright (c) 2026 HyperCine Contributors.',
+        'license': 'MIT OR Apache-2.0',
+    }
+    metadata = {
+        'tests/fixtures/standalone/manifest.json': dict(shared, **{
+            'encoder_commit': 'a0518c0f39649056116eba57547fea1b96457dcf',
+            'decoder': 'FFmpeg n8.0 140fd653aed8cad774f991ba083e2d01e86420c7',
+        }),
+        'tests/fixtures/windows-oracle/manifest.json': dict(shared, **{
+            'run_url': 'https://github.com/louis-0hrs/HyperCine/actions/runs/38627689864',
+            'commit': 'b905e5038d947c19d4759f992696678e89d4745c',
+            'log_sha256': 'bf6fa81f30c9bb0e5522768cf87790568efcb790271b931fbce356a6659f549f',
+            'oracle': 'Pristine frozen GoPro SDK on Windows MSVC, TAG_CPU_MAX=1; five fresh instances per format',
+        }),
+        'tests/fixtures/macos-filmscan3/manifest.json': dict(shared, **{
+            'producer': 'Native Apple Silicon autonomous FilmScan3Encoder; no reference tables or headers supplied',
+            'base_commit': 'cf7a46dda868a4d65bd96eae71460f3a0258b32d',
+        }),
+    }
+    hex_fields = {
+        'encoder_commit': 40,
+        'commit': 40,
+        'base_commit': 40,
+        'log_sha256': 64,
+    }
+    run_url_pattern = r'https://github\.com/louis-0hrs/HyperCine/actions/runs/[0-9]+'
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+
+    @staticmethod
+    def metadata_field(manifest, relative, key, expected, pattern=None):
+        value = manifest.get(key)
+        if not isinstance(value, str):
+            raise ValueError(
+                'Fixture manifest metadata is not a string: '
+                + relative + ':' + key)
+        if pattern is not None and re.fullmatch(pattern, value) is None:
+            raise ValueError(
+                'Fixture manifest metadata is malformed: '
+                + relative + ':' + key)
+        if value != expected:
+            raise ValueError(
+                'Fixture manifest metadata differs: ' + relative + ':' + key)
+        return value
+
+    @classmethod
+    def validate_manifest(cls, manifest, relative, expected_keys, list_keys,
+                          metadata):
+        if not isinstance(manifest, dict):
+            raise ValueError(
+                'Fixture manifest is not a JSON object: ' + relative)
+        if set(manifest) != set(expected_keys):
+            raise ValueError('Fixture manifest fields differ: ' + relative)
+        for key in list_keys:
+            if not isinstance(manifest[key], list):
+                raise ValueError(
+                    'Fixture manifest list field is not a list: '
+                    + relative + ':' + key)
+        for key, expected in metadata.items():
+            pattern = None
+            if key == 'run_url':
+                pattern = cls.run_url_pattern
+            elif key in cls.hex_fields:
+                pattern = r'[0-9a-f]{%d}' % cls.hex_fields[key]
+            cls.metadata_field(manifest, relative, key, expected, pattern)
+        return manifest
+
+    @classmethod
+    def manifest_binding(cls, root, relative, byte_length, digest,
+                         expected_keys, list_keys=(), metadata=None):
+        if not relative or relative.startswith('/') or '\\' in relative:
+            raise ValueError('Fixture manifest path is unsafe: ' + relative)
+        path = root.joinpath(*relative.split('/'))
+        if not path.is_file():
+            raise ValueError('Fixture manifest is missing: ' + relative)
+        raw = path.read_bytes()
+        if cls.LFS_PREFIX in raw:
+            raise ValueError('Fixture manifest is a Git LFS pointer: ' + relative)
+        data = raw.replace(b'\r\n', b'\n')
+        if not data:
+            raise ValueError('Fixture manifest is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError('Fixture manifest size mismatch: ' + relative)
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != digest:
+            raise ValueError('Fixture manifest digest mismatch: ' + relative)
+        try:
+            manifest = json.loads(data.decode('utf-8'))
+        except (UnicodeDecodeError, json.JSONDecodeError) as error:
+            raise ValueError(
+                'Fixture manifest is not valid JSON: ' + relative) from error
+        if not isinstance(manifest, dict):
+            raise ValueError(
+                'Fixture manifest is not a JSON object: ' + relative)
+        cls.validate_manifest(manifest, relative, expected_keys, list_keys,
+                              metadata or {})
+        return manifest, len(data), actual
+
+    def expected_keys(self, relative):
+        list_keys = self.manifests[relative][3]
+        return frozenset(self.metadata[relative]) | frozenset(list_keys)
+
+    def test_three_fixture_manifests_match_pinned_bytes_and_hashes(self):
+        self.assertEqual(len(self.manifests), 3)
+        total_bytes = 0
+        total_keys = 0
+        list_fields = 0
+        for relative, (byte_length, digest, key_count,
+                       list_keys) in self.manifests.items():
+            with self.subTest(manifest=relative):
+                path = self.root.joinpath(*relative.split('/'))
+                self.assertTrue(path.is_file())
+                expected_keys = self.expected_keys(relative)
+                self.assertEqual(len(expected_keys), key_count)
+                manifest, size, actual = self.manifest_binding(
+                    self.root, relative, byte_length, digest, expected_keys,
+                    list_keys, self.metadata[relative])
+                self.assertEqual(size, byte_length)
+                self.assertEqual(actual, digest)
+                self.assertEqual(set(manifest), expected_keys)
+                self.assertEqual(len(manifest), key_count)
+                for key in list_keys:
+                    self.assertIsInstance(manifest[key], list)
+                total_bytes += size
+                total_keys += len(manifest)
+                list_fields += len(list_keys)
+        self.assertEqual(total_bytes, 6121)
+        self.assertEqual(total_keys, 18)
+        self.assertEqual(list_fields, 4)
+
+    def test_three_fixture_manifests_pin_fourteen_provenance_values(self):
+        fields = set()
+        occurrences = 0
+        hex_values = 0
+        list_fields = 0
+        for relative, (byte_length, digest, key_count,
+                       list_keys) in self.manifests.items():
+            with self.subTest(manifest=relative):
+                path = self.root.joinpath(*relative.split('/'))
+                self.assertTrue(path.is_file())
+                manifest = json.loads(
+                    path.read_bytes().replace(b'\r\n', b'\n').decode('utf-8'))
+                self.assertIsInstance(manifest, dict)
+                expected_keys = self.expected_keys(relative)
+                self.assertEqual(len(expected_keys), key_count)
+                self.assertEqual(set(manifest), expected_keys)
+                for key, value in self.metadata[relative].items():
+                    self.assertIsInstance(manifest[key], str)
+                    self.assertEqual(manifest[key], value)
+                    if key in self.shared:
+                        self.assertEqual(manifest[key], self.shared[key])
+                    if key in self.hex_fields:
+                        self.assertIsNotNone(re.fullmatch(
+                            r'[0-9a-f]{%d}' % self.hex_fields[key],
+                            manifest[key]))
+                        hex_values += 1
+                    elif key == 'run_url':
+                        self.assertEqual(
+                            manifest[key],
+                            'https://github.com/louis-0hrs/HyperCine/'
+                            'actions/runs/38627689864')
+                        self.assertIsNotNone(
+                            re.fullmatch(self.run_url_pattern, manifest[key]))
+                    self.assertIsNone(re.search(
+                        r'(?i)(password|passwd|secret|api[_-]?key)',
+                        manifest[key]))
+                    self.assertIsNone(re.match(
+                        r'(/|[A-Za-z]:[\\/]|\\\\)', manifest[key]))
+                if relative == 'tests/fixtures/macos-filmscan3/manifest.json':
+                    self.assertNotIn('files', manifest)
+                else:
+                    self.assertNotIn('samples', manifest)
+                    self.assertNotIn('sources', manifest)
+                fields |= set(self.metadata[relative])
+                occurrences += len(self.metadata[relative])
+                list_fields += len(list_keys)
+        self.assertEqual(occurrences, 14)
+        self.assertEqual(len(fields), 10)
+        self.assertEqual(fields, frozenset((
+            'copyright', 'license', 'encoder_commit', 'decoder', 'run_url',
+            'commit', 'log_sha256', 'oracle', 'producer', 'base_commit')))
+        self.assertEqual(set(self.shared), frozenset(('copyright', 'license')))
+        self.assertEqual(hex_values, 4)
+        self.assertEqual(list_fields, 4)
+        self.assertEqual(occurrences + list_fields, 18)
+
+    def test_manifest_provenance_mutations_are_refused(self):
+        standalone = 'tests/fixtures/standalone/manifest.json'
+        oracle = 'tests/fixtures/windows-oracle/manifest.json'
+        macos = 'tests/fixtures/macos-filmscan3/manifest.json'
+        refused = 0
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            healthy = {}
+            for relative in self.manifests:
+                target = tree.joinpath(*relative.split('/'))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                data = (self.root / relative).read_bytes().replace(
+                    b'\r\n', b'\n')
+                target.write_bytes(data)
+                healthy[relative] = data
+
+            def bind(relative):
+                byte_length, digest, _, list_keys = self.manifests[relative]
+                return self.manifest_binding(
+                    tree, relative, byte_length, digest,
+                    self.expected_keys(relative), list_keys,
+                    self.metadata[relative])
+
+            def validate(relative, manifest):
+                list_keys = self.manifests[relative][3]
+                return self.validate_manifest(
+                    manifest, relative, self.expected_keys(relative),
+                    list_keys, self.metadata[relative])
+
+            def check_refused(pattern, callback):
+                nonlocal refused
+                refused += 1
+                with self.assertRaises(ValueError) as caught:
+                    callback()
+                self.assertRegex(str(caught.exception), pattern)
+                self.assertNotIn(str(tree), str(caught.exception))
+
+            def write(relative, data):
+                tree.joinpath(*relative.split('/')).write_bytes(data)
+
+            for relative in self.manifests:
+                manifest, size, actual = bind(relative)
+                self.assertEqual(size, self.manifests[relative][0])
+                self.assertEqual(actual, self.manifests[relative][1])
+                self.assertIsInstance(manifest, dict)
+
+            parsed = {
+                relative: json.loads(healthy[relative].decode('utf-8'))
+                for relative in self.manifests
+            }
+
+            tree.joinpath(*standalone.split('/')).unlink()
+            check_refused(r'is missing', lambda: bind(standalone))
+            write(standalone, healthy[standalone])
+
+            changed = bytearray(healthy[standalone])
+            changed[0] ^= 0xFF
+            write(standalone, bytes(changed))
+            check_refused(r'digest mismatch', lambda: bind(standalone))
+
+            write(standalone, healthy[standalone][:-1])
+            check_refused(r'size mismatch', lambda: bind(standalone))
+            write(standalone, healthy[standalone])
+
+            write(oracle, healthy[oracle] + b' ')
+            check_refused(r'size mismatch', lambda: bind(oracle))
+            write(oracle, healthy[oracle])
+
+            write(macos, b'')
+            check_refused(r'is empty', lambda: bind(macos))
+            write(macos, b'version https://git-lfs.github.com/spec/abc\n')
+            check_refused(r'Git LFS pointer', lambda: bind(macos))
+            write(macos, healthy[macos])
+
+            check_refused(
+                r'not a JSON object',
+                lambda: validate(standalone, []))
+            check_refused(
+                r'fields differ',
+                lambda: validate(
+                    standalone,
+                    dict(parsed[standalone], generated_by='mutation')))
+            check_refused(
+                r'list field is not a list',
+                lambda: validate(
+                    standalone, dict(parsed[standalone], files={})))
+
+            metadata_cases = (
+                (standalone, 'copyright',
+                 'Copyright (c) 2025 HyperCine Contributors.',
+                 r'metadata differs'),
+                (standalone, 'license', 'MIT', r'metadata differs'),
+                (standalone, 'encoder_commit', '0' * 39, r'is malformed'),
+                (standalone, 'decoder',
+                 'FFmpeg n8.0 0000000000000000000000000000000000000000',
+                 r'metadata differs'),
+                (oracle, 'run_url',
+                 'http://github.com/louis-0hrs/HyperCine/'
+                 'actions/runs/38627689864',
+                 r'is malformed'),
+                (oracle, 'commit', '0' * 40, r'metadata differs'),
+                (oracle, 'log_sha256', 'z' * 64, r'is malformed'),
+                (oracle, 'oracle', 'Unpinned oracle', r'metadata differs'),
+                (macos, 'producer', 'Other producer', r'metadata differs'),
+                (macos, 'base_commit', '0' * 40, r'metadata differs'),
+            )
+            for relative, key, value, pattern in metadata_cases:
+                check_refused(
+                    pattern,
+                    lambda relative=relative, key=key, value=value:
+                        validate(relative,
+                                 dict(parsed[relative], **{key: value})))
+        self.assertEqual(refused, 19)
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
