@@ -775,6 +775,35 @@ and makes no path-hygiene, configuration-time, reference or conformance
 claim; Part-7 metadata (`MISSING_COVERAGE`) and a qualified reference
 run (`BLOCKED`) remain open.
 
+The same read-only gate mirror binds the remaining five fixture text files:
+the two `.cmake` verifiers and the three fixture `manifest.json` files are
+regular, non-symlink, non-empty UTF-8 files without Git LFS pointers,
+pinned over LF-normalized bytes at 806/2066/2035/1648/2438 B (8993 B total)
+and 16/46/68/50/66 lines (246 total) with SHA-256
+`2be073a8...`/`70b56b8f...`/`8aa35f8d...`/`b725618d...`/`b0e4d8df...`,
+so a Windows working tree with `core.autocrlf=true` may hold the CRLF form
+at 822/2112/2103/1698/2504 B (9239 B total) and an LF working tree the LF
+form; any mixed line endings or lone carriage return are refused. The three
+fixture `.gitattributes` files (8 rules = 7 `binary` + 1 `-text`, 6 pattern
+tokens) and the three `tests/.gitattributes` rules (`text eol=lf`) reach 0
+of the 5 text files (0/11 rules, `text: unspecified` 5/5), while the
+three manifests parse as JSON objects and the two `.cmake` files start
+with the HyperCine copyright line. The 23 local negative cases (4
+path-safety, 5 attribute-state, 10 temporary-directory file mutations and
+4 attribute-file syntax cases) are refused with messages that carry no
+absolute paths, and no case is skipped on Linux; the LF form, the CRLF form
+and the restored file are the positive controls. S12-S22 stay unchanged;
+the 151/151 binding, the nine-file inventory, the 12 `test_vc5*` names and
+the CTest totals 194 overall, 12 `test_vc5*` and 6
+`test_vc5_artifact_scan*` remain unchanged. The standalone gate mirror now
+covers 99 checks at this stack (96 at S22, 93 at S21, 90 at S20, 87 at
+S19, 84 at S18, 81 at S17, 78 at S16, 75 at S15, 73 at S14, 70 at S13
+and 49 on `1828a46`). This walk is read-only, runs no subprocess and no
+Git command, writes no repository file (all negative cases are in memory or
+a temporary directory only), and makes no path-hygiene, configuration-time,
+reference or conformance claim; Part-7 metadata (`MISSING_COVERAGE`) and a
+qualified reference run (`BLOCKED`) remain open.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason

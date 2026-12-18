@@ -3982,6 +3982,590 @@ class RequiredCommandReferenceCorpusContentTests(unittest.TestCase):
         self.assertEqual(refused, 24)
 
 
+class RequiredCommandFixtureTextLfBindingTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    TEXT_FILES = {
+        'tests/verify_filmscan3_fixtures.cmake': (
+            806,
+            '2be073a8a4047575aa647e6334e3ff2d895baa01c52f21a9a2668e99ea4c1004',
+            16,
+        ),
+        'tests/verify_oracle_fixtures.cmake': (
+            2066,
+            '70b56b8f415bdc85ce9986e0edfdaf3507f63f34bf6ab82b56ed0dcffe546ca8',
+            46,
+        ),
+        'tests/fixtures/standalone/manifest.json': (
+            2035,
+            '8aa35f8da3916876879f72f61c52269bebad47cbdd53429bc499ee707dfecafa',
+            68,
+        ),
+        'tests/fixtures/windows-oracle/manifest.json': (
+            1648,
+            'b725618d89c20da2e371cec604b2a5a51167f2d3e04881b583278136036153bb',
+            50,
+        ),
+        'tests/fixtures/macos-filmscan3/manifest.json': (
+            2438,
+            'b0e4d8dfd83f2fc15414a5e58dd89b2c0e093a3ee44788ac289fb11b4d6701b7',
+            66,
+        ),
+    }
+    JSON_FILES = (
+        'tests/fixtures/macos-filmscan3/manifest.json',
+        'tests/fixtures/standalone/manifest.json',
+        'tests/fixtures/windows-oracle/manifest.json',
+    )
+    CMAKE_FILES = (
+        'tests/verify_filmscan3_fixtures.cmake',
+        'tests/verify_oracle_fixtures.cmake',
+    )
+    FIXTURE_ATTRIBUTES = {
+        'tests/fixtures/standalone/.gitattributes': (
+            182,
+            'cc54db0db2ea7fa049fc761c1da605129da5decfa8618e1eab56585e8538041f',
+            6,
+            4,
+        ),
+        'tests/fixtures/windows-oracle/.gitattributes': (
+            171,
+            'db9d3401567330bcffa47df21c6f3be85a932eba8423553a924364023d9a1ed7',
+            5,
+            3,
+        ),
+        'tests/fixtures/macos-filmscan3/.gitattributes': (
+            99,
+            '539fda03ae33c52753506eec15457129b74c4c781d55cd8ed5ad9131a7e56b27',
+            3,
+            1,
+        ),
+    }
+    FIXTURE_RULES = {
+        'tests/fixtures/standalone': (
+            ('*.cfhd', 'binary'),
+            ('*.p10', 'binary'),
+            ('*.input-p10', 'binary'),
+            ('*.bgra', 'binary'),
+        ),
+        'tests/fixtures/windows-oracle': (
+            ('*.cfhd', 'binary'),
+            ('*.sdk-p10', 'binary'),
+            ('*.sdk-bgra', 'binary'),
+        ),
+        'tests/fixtures/macos-filmscan3': (
+            ('*.cfhd', '-text'),
+        ),
+    }
+    REFERENCE_ATTRIBUTE_FILE = (
+        'tests/.gitattributes',
+        344,
+        'e98dce6b5e4552193761f7532fd06b7de2386097dc5b86c7828be36e313d27f2',
+        6,
+        3,
+    )
+    REFERENCE_RULES = (
+        '/reference_frame_generator.h',
+        '/reference_corpus/manifest.json',
+        '/reference_corpus/phase3a_1080p_120_manifest.json',
+    )
+    TOTAL_BYTES = 8993
+    TOTAL_LINES = 246
+    TOTAL_CRLF_BYTES = 9239
+    COPYRIGHT = '# Copyright (c) 2026 HyperCine Contributors.'
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+
+    @staticmethod
+    def text_file_parts(relative):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative
+                or relative.startswith('/') or '\\' in relative
+                or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError('Fixture text file path is unsafe: ' + label)
+        return parts
+
+    @classmethod
+    def normalize_text_file_bytes(cls, relative, raw):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(raw, bytes):
+            raise ValueError('Fixture text file content is not bytes: ' + label)
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError(
+                'Fixture text file is a Git LFS pointer: ' + label)
+        if raw.count(b'\r') != raw.count(b'\r\n'):
+            raise ValueError(
+                'Fixture text file has a lone carriage return: ' + label)
+        data = raw.replace(b'\r\n', b'\n')
+        if raw not in (data, data.replace(b'\n', b'\r\n')):
+            raise ValueError(
+                'Fixture text file line ending drift: ' + label)
+        return data
+
+    @classmethod
+    def check_text_file(cls, root, relative, byte_length, digest, line_count):
+        parts = cls.text_file_parts(relative)
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError('Fixture text file is missing: ' + relative)
+        data = cls.normalize_text_file_bytes(relative, target.read_bytes())
+        if not data:
+            raise ValueError('Fixture text file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError('Fixture text file size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError('Fixture text file digest mismatch: ' + relative)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError('Fixture text file is not UTF-8: ' + relative) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                'Fixture text file has no final newline: ' + relative)
+        lines = text[:-1].split('\n')
+        if len(lines) != line_count:
+            raise ValueError(
+                'Fixture text file line count mismatch: ' + relative)
+        crlf = data.replace(b'\n', b'\r\n')
+        return {
+            'data': data, 'text': text, 'crlf_bytes': len(crlf),
+        }
+
+    @staticmethod
+    def parse_fixture_attribute_lines(relative, data):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(data, bytes):
+            raise ValueError(
+                'Fixture text file attribute is not bytes: ' + label)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                'Fixture text file attribute is not UTF-8: ' + label) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                'Fixture text file attribute has no final newline: ' + label)
+        lines = text[:-1].split('\n')
+        if len(lines) < 2 or any(not line.startswith('#') for line in lines[:2]):
+            raise ValueError(
+                'Fixture text file attribute header drift: ' + label)
+        if any(line.startswith('#') for line in lines[2:]):
+            raise ValueError(
+                'Fixture text file attribute header drift: ' + label)
+        rules = []
+        seen = set()
+        for line in lines[2:]:
+            if not line:
+                raise ValueError(
+                    'Fixture text file attribute has a blank line: ' + label)
+            tokens = line.split()
+            if len(tokens) != 2:
+                raise ValueError(
+                    'Fixture text file attribute line drift: ' + label)
+            pattern, directive = tokens
+            if (not pattern.startswith('*')
+                    or any(character in pattern for character in '/\\')
+                    or any(character.isspace() for character in pattern)):
+                raise ValueError(
+                    'Fixture text file attribute pattern drift: ' + label)
+            if directive not in ('binary', '-text'):
+                raise ValueError(
+                    'Fixture text file attribute directive drift: ' + label)
+            if pattern in seen:
+                raise ValueError(
+                    'Fixture text file attribute duplicate pattern: ' + label)
+            seen.add(pattern)
+            rules.append((pattern, directive))
+        return tuple(rules)
+
+    @classmethod
+    def check_fixture_attribute_file(cls, root, relative, byte_length, digest,
+                                     line_count, pattern_count):
+        parts = cls.text_file_parts(relative)
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(
+                'Fixture text file attribute is missing: ' + relative)
+        data = cls.normalize_text_file_bytes(relative, target.read_bytes())
+        if not data:
+            raise ValueError(
+                'Fixture text file attribute is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError(
+                'Fixture text file attribute size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(
+                'Fixture text file attribute digest mismatch: ' + relative)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                'Fixture text file attribute is not UTF-8: ' + relative) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                'Fixture text file attribute has no final newline: ' + relative)
+        if len(text[:-1].split('\n')) != line_count:
+            raise ValueError(
+                'Fixture text file attribute line count mismatch: ' + relative)
+        rules = cls.parse_fixture_attribute_lines(relative, data)
+        if len(rules) != pattern_count:
+            raise ValueError(
+                'Fixture text file attribute pattern count mismatch: ' + relative)
+        return rules
+
+    @staticmethod
+    def parse_reference_attribute_patterns(relative, data):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(data, bytes):
+            raise ValueError(
+                'Fixture text file reference attribute is not bytes: ' + label)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                'Fixture text file reference attribute is not UTF-8: '
+                + label) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                'Fixture text file reference attribute has no final newline: '
+                + label)
+        lines = text[:-1].split('\n')
+        if len(lines) < 3 or any(not line.startswith('#') for line in lines[:3]):
+            raise ValueError(
+                'Fixture text file reference attribute header drift: ' + label)
+        if any(line.startswith('#') for line in lines[3:]):
+            raise ValueError(
+                'Fixture text file reference attribute header drift: ' + label)
+        patterns = []
+        seen = set()
+        for line in lines[3:]:
+            if not line:
+                raise ValueError(
+                    'Fixture text file reference attribute has a blank line: '
+                    + label)
+            tokens = line.split()
+            if len(tokens) != 3:
+                raise ValueError(
+                    'Fixture text file reference attribute line drift: ' + label)
+            pattern, text_attr, eol_attr = tokens
+            if (not pattern.startswith('/')
+                    or any(character in pattern for character in '*?[]\\')
+                    or any(character.isspace() for character in pattern)
+                    or '..' in pattern.split('/')):
+                raise ValueError(
+                    'Fixture text file reference attribute pattern drift: '
+                    + label)
+            if text_attr != 'text' or eol_attr != 'eol=lf':
+                raise ValueError(
+                    'Fixture text file reference attribute directive drift: '
+                    + label)
+            if pattern in seen:
+                raise ValueError(
+                    'Fixture text file reference attribute duplicate pattern: '
+                    + label)
+            seen.add(pattern)
+            patterns.append(pattern)
+        return tuple(patterns)
+
+    @staticmethod
+    def text_attribute_state(relative, rules_by_dir, reference_patterns):
+        parts = RequiredCommandFixtureTextLfBindingTests.text_file_parts(relative)
+        directory = '/'.join(parts[:-1])
+        name = parts[-1]
+        for pattern, directive in rules_by_dir.get(directory, ()):
+            if fnmatch.fnmatchcase(name, pattern):
+                return 'unset' if directive in ('binary', '-text') else 'other'
+        for pattern in reference_patterns:
+            if relative == 'tests' + pattern:
+                return 'lf'
+        return 'unspecified'
+
+    @classmethod
+    def check_text_attribute_scope(cls, relative, rules_by_dir,
+                                   reference_patterns):
+        if (not isinstance(rules_by_dir, dict)
+                or set(rules_by_dir) != set(cls.FIXTURE_RULES)):
+            raise ValueError('Fixture text file attribute scope drift')
+        state = cls.text_attribute_state(
+            relative, rules_by_dir, reference_patterns)
+        if state == 'unset':
+            raise ValueError(
+                'Fixture text file fixture attribute pin: ' + relative)
+        if state == 'lf':
+            raise ValueError(
+                'Fixture text file reference attribute pin: ' + relative)
+        if state != 'unspecified':
+            raise ValueError(
+                'Fixture text file attribute scope drift: ' + relative)
+        return state
+
+    def test_five_fixture_text_files_pin_committed_lf_content(self):
+        self.assertEqual(len(self.TEXT_FILES), 5)
+        self.assertEqual(tuple(sorted(self.TEXT_FILES)),
+                         tuple(sorted(self.JSON_FILES + self.CMAKE_FILES)))
+        self.assertEqual(len(self.JSON_FILES), 3)
+        self.assertEqual(len(self.CMAKE_FILES), 2)
+        total_bytes = 0
+        total_lines = 0
+        total_crlf = 0
+        contents = {}
+        texts = {}
+        for relative in sorted(self.TEXT_FILES):
+            byte_length, digest, line_count = self.TEXT_FILES[relative]
+            with self.subTest(file=relative):
+                checked = self.check_text_file(
+                    self.root, relative, byte_length, digest, line_count)
+                data = checked['data']
+                text = checked['text']
+                self.assertEqual(len(data), byte_length)
+                self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+                self.assertNotIn(b'\r', data)
+                self.assertTrue(data.endswith(b'\n'))
+                self.assertEqual(len(text[:-1].split('\n')), line_count)
+                crlf = data.replace(b'\n', b'\r\n')
+                self.assertEqual(len(crlf), byte_length + line_count)
+                self.assertEqual(checked['crlf_bytes'], len(crlf))
+                self.assertEqual(
+                    self.normalize_text_file_bytes(relative, crlf), data)
+                contents[relative] = data
+                texts[relative] = text
+                total_bytes += len(data)
+                total_lines += line_count
+                total_crlf += len(crlf)
+        self.assertEqual(total_bytes, self.TOTAL_BYTES)
+        self.assertEqual(total_lines, self.TOTAL_LINES)
+        self.assertEqual(total_crlf, self.TOTAL_CRLF_BYTES)
+
+        def reject_duplicates(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(
+                        'Fixture text file JSON duplicate key: ' + key)
+                result[key] = value
+            return result
+
+        for relative in self.JSON_FILES:
+            manifest = json.loads(
+                texts[relative], object_pairs_hook=reject_duplicates)
+            self.assertIsInstance(manifest, dict, relative)
+            self.assertTrue(manifest, relative)
+            self.assertTrue(contents[relative].startswith(b'{\n'), relative)
+        for relative in self.CMAKE_FILES:
+            self.assertTrue(
+                texts[relative].startswith(self.COPYRIGHT + '\n'), relative)
+
+    def test_text_files_stay_outside_fixture_and_reference_attributes(self):
+        rules_by_dir = {}
+        for relative in sorted(self.FIXTURE_ATTRIBUTES):
+            byte_length, digest, line_count, pattern_count = (
+                self.FIXTURE_ATTRIBUTES[relative])
+            rules_by_dir[relative.rsplit('/', 1)[0]] = (
+                self.check_fixture_attribute_file(
+                    self.root, relative, byte_length, digest, line_count,
+                    pattern_count))
+        self.assertEqual(set(rules_by_dir), set(self.FIXTURE_RULES))
+        self.assertEqual(rules_by_dir, self.FIXTURE_RULES)
+        directives = {}
+        tokens = set()
+        for rules in rules_by_dir.values():
+            for pattern, directive in rules:
+                tokens.add(pattern)
+                directives[directive] = directives.get(directive, 0) + 1
+        self.assertEqual(sum(directives.values()), 8)
+        self.assertEqual(directives, {'binary': 7, '-text': 1})
+        self.assertEqual(len(tokens), 6)
+
+        relative, byte_length, digest, line_count, pattern_count = (
+            self.REFERENCE_ATTRIBUTE_FILE)
+        data = self.normalize_text_file_bytes(
+            relative, self.root.joinpath(*relative.split('/')).read_bytes())
+        self.assertEqual(len(data), byte_length)
+        self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+        self.assertEqual(len(data.decode('utf-8')[:-1].split('\n')), line_count)
+        reference_patterns = self.parse_reference_attribute_patterns(
+            relative, data)
+        self.assertEqual(reference_patterns, self.REFERENCE_RULES)
+        self.assertEqual(len(reference_patterns), pattern_count)
+
+        states = {}
+        hits = 0
+        for relative in sorted(self.TEXT_FILES):
+            states[relative] = self.check_text_attribute_scope(
+                relative, rules_by_dir, reference_patterns)
+            parts = relative.split('/')
+            directory = '/'.join(parts[:-1])
+            name = parts[-1]
+            for pattern, directive in rules_by_dir.get(directory, ()):
+                hits += fnmatch.fnmatchcase(name, pattern)
+            for pattern in reference_patterns:
+                hits += relative == 'tests' + pattern
+        self.assertEqual(states, {relative: 'unspecified'
+                                  for relative in sorted(self.TEXT_FILES)})
+        self.assertEqual(hits, 0)
+        self.assertEqual(
+            self.text_attribute_state(
+                'tests/fixtures/standalone/canonical.cfhd', rules_by_dir,
+                reference_patterns), 'unset')
+        self.assertEqual(
+            self.text_attribute_state(
+                'tests/fixtures/macos-filmscan3/flat.cfhd', rules_by_dir,
+                reference_patterns), 'unset')
+        self.assertEqual(
+            self.text_attribute_state(
+                'tests/reference_corpus/manifest.json', rules_by_dir,
+                reference_patterns), 'lf')
+        self.assertEqual(
+            self.text_attribute_state(
+                'tests/reference_frame_generator.h', rules_by_dir,
+                reference_patterns), 'lf')
+
+    def test_crlf_checkout_normalization_and_attribute_drift_is_refused(self):
+        refused = 0
+
+        def refuse(check, forbidden=None):
+            nonlocal refused
+            with self.subTest(case=refused), self.assertRaises(ValueError) as caught:
+                check()
+            message = str(caught.exception)
+            self.assertTrue(message.startswith('Fixture text file'), message)
+            self.assertNotIn(str(self.root), message)
+            if forbidden is not None:
+                self.assertNotIn(forbidden, message)
+            self.assertNotRegex(message, r'[A-Za-z]:[\\/]')
+            refused += 1
+
+        relative = 'tests/fixtures/standalone/manifest.json'
+        byte_length, digest, line_count = self.TEXT_FILES[relative]
+        original = self.normalize_text_file_bytes(
+            relative, self.root.joinpath(*relative.split('/')).read_bytes())
+        self.assertEqual(len(original), byte_length)
+        self.assertEqual(hashlib.sha256(original).hexdigest(), digest)
+        self.assertEqual(
+            self.normalize_text_file_bytes(
+                relative, original.replace(b'\n', b'\r\n')), original)
+        self.assertEqual(
+            self.normalize_text_file_bytes(relative, original), original)
+
+        base_rules = {directory: tuple(rules)
+                      for directory, rules in self.FIXTURE_RULES.items()}
+        before = refused
+        for unsafe in (
+                '/etc/passwd',
+                'tests\\fixtures\\standalone\\manifest.json',
+                'tests/fixtures/../manifest.json',
+                'tests//fixtures/standalone/manifest.json',
+        ):
+            refuse(lambda unsafe=unsafe: self.text_file_parts(unsafe))
+        self.assertEqual(refused - before, 4)
+
+        before = refused
+        for relative, directory, rule in (
+                ('tests/fixtures/standalone/manifest.json',
+                 'tests/fixtures/standalone', ('*.json', 'binary')),
+                ('tests/fixtures/windows-oracle/manifest.json',
+                 'tests/fixtures/windows-oracle', ('*.json', '-text')),
+                ('tests/fixtures/macos-filmscan3/manifest.json',
+                 'tests/fixtures/macos-filmscan3', ('*.json', 'binary')),
+        ):
+            candidate = {key: tuple(value)
+                         for key, value in self.FIXTURE_RULES.items()}
+            candidate[directory] = candidate[directory] + (rule,)
+            refuse(lambda relative=relative, candidate=candidate:
+                   self.check_text_attribute_scope(
+                       relative, candidate, self.REFERENCE_RULES))
+        for relative in self.CMAKE_FILES:
+            candidate = self.REFERENCE_RULES + (
+                '/' + relative.split('/')[-1],)
+            refuse(lambda relative=relative, candidate=candidate:
+                   self.check_text_attribute_scope(
+                       relative, base_rules, candidate))
+        self.assertEqual(refused - before, 5)
+
+        standalone_attribute = (
+            'tests/fixtures/standalone/.gitattributes')
+        attribute_data = self.normalize_text_file_bytes(
+            standalone_attribute, self.root.joinpath(
+                *standalone_attribute.split('/')).read_bytes())
+        reference_relative, reference_length, reference_digest, _, _ = (
+            self.REFERENCE_ATTRIBUTE_FILE)
+        reference_data = self.normalize_text_file_bytes(
+            reference_relative, self.root.joinpath(
+                *reference_relative.split('/')).read_bytes())
+        self.assertEqual(len(reference_data), reference_length)
+        self.assertEqual(
+            hashlib.sha256(reference_data).hexdigest(), reference_digest)
+        reference_line = b'/reference_corpus/manifest.json text eol=lf\n'
+        self.assertIn(reference_line, reference_data)
+        before = refused
+        for check in (
+                lambda: self.parse_fixture_attribute_lines(
+                    standalone_attribute,
+                    attribute_data.replace(
+                        b'*.cfhd binary\n', b'# extra\n*.cfhd binary\n', 1)),
+                lambda: self.parse_fixture_attribute_lines(
+                    standalone_attribute,
+                    attribute_data.replace(
+                        b'*.bgra binary\n', b'*.bgra text\n', 1)),
+                lambda: self.parse_reference_attribute_patterns(
+                    reference_relative,
+                    reference_data.replace(b'eol=lf', b'eol=crlf', 1)),
+                lambda: self.parse_reference_attribute_patterns(
+                    reference_relative, reference_data + reference_line),
+        ):
+            refuse(check)
+        self.assertEqual(refused - before, 4)
+
+        swapped = original.replace(b'"files"', b'"Files"')
+        self.assertEqual(len(swapped), len(original))
+        self.assertNotEqual(swapped, original)
+        lines = original.split(b'\n')
+        half = len(lines) // 2
+        mixed = (b'\r\n'.join(lines[:half]) + b'\n'
+                 + b'\n'.join(lines[half:]))
+        lone_cr = original.replace(b'\n', b'\r', 1)
+        no_final_newline = original[:-1] + b' '
+        self.assertEqual(len(no_final_newline), len(original))
+        non_utf8 = bytearray(original)
+        non_utf8[original.index(b'"files"')] = 0xFF
+        non_utf8 = bytes(non_utf8)
+        self.assertEqual(len(non_utf8), len(original))
+        before = refused
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_root = Path(temporary)
+            target = temporary_root.joinpath(*relative.split('/'))
+            target.parent.mkdir(parents=True)
+
+            def check_candidate(raw=None):
+                if raw is not None:
+                    target.write_bytes(raw)
+                return self.check_text_file(
+                    temporary_root, relative, byte_length, digest, line_count)
+
+            refuse(lambda: check_candidate(), forbidden=str(temporary_root))
+            self.assertFalse(target.exists())
+            for raw in (
+                    b'',
+                    b'version https://git-lfs.github.com/spec/v1\n',
+                    lone_cr,
+                    mixed,
+                    swapped,
+                    original[:-1],
+                    no_final_newline,
+                    non_utf8,
+                    original + b'\n',
+            ):
+                refuse(lambda raw=raw: check_candidate(raw),
+                       forbidden=str(temporary_root))
+            restored = check_candidate(original)
+            self.assertEqual(restored['data'], original)
+            self.assertEqual(restored['text'], original.decode('utf-8'))
+            self.assertEqual(
+                restored['crlf_bytes'], byte_length + line_count)
+        self.assertEqual(refused - before, 10)
+        self.assertEqual(refused, 23)
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
