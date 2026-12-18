@@ -1271,6 +1271,288 @@ class RequiredCommandFixturePathHygieneTests(unittest.TestCase):
                         self.checked_fixture_path(tree, relative, kind)
 
 
+class RequiredCommandFixtureSampleSourceTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    manifest_path = 'tests/fixtures/macos-filmscan3/manifest.json'
+    sample_files = {
+        'flat.cfhd': (
+            0, 185648,
+            'd75e6af7980558e42a520e8ce3bd3513626a854c3210da1c8b78240f4d75d6df',
+            '760ea8d69feb7f0d9bc12a2ebcc0d4ed037deea9c85391e289021b4ce4bd74b9',
+            '229dd7c474133b718808236b81796536e05a90d6babaa936e90226abca4313f3'),
+        'gradient.cfhd': (
+            3, 315720,
+            '5e8ea4785c00dd6406e85be7ddee426dd093e1007aca7effa9e1aff4f95aa1ca',
+            'b1a98238671a4911a493c980a7f42edd65ba2c1326e6afa64e6839759071ee57',
+            '92c69dfed95cc1c6b164a4000a8c7c071f2c07593b9283841093ae3bffc0d33d'),
+    }
+    source_paths = (
+        'include/hypercine/filmscan3.h',
+        'include/hypercine/standalone.h',
+        'src/cpu/filmscan3_frontend.cpp',
+        'src/core/filmscan3_encoder.cpp',
+        'src/cpu/wavelet_cpu.cpp',
+        'src/cpu/standalone_frontend.cpp',
+        'src/core/standalone_encoder.cpp',
+        'src/core/standalone_codebook.h',
+        'tools/hypercine_encode_filmscan3.cpp',
+    )
+    source_matches = frozenset(('src/core/standalone_codebook.h',))
+    source_mismatches = frozenset((
+        'include/hypercine/filmscan3.h',
+        'include/hypercine/standalone.h',
+        'src/cpu/filmscan3_frontend.cpp',
+        'src/core/filmscan3_encoder.cpp',
+        'src/cpu/wavelet_cpu.cpp',
+        'src/cpu/standalone_frontend.cpp',
+        'src/core/standalone_encoder.cpp',
+        'tools/hypercine_encode_filmscan3.cpp',
+    ))
+    sample_fields = frozenset((
+        'file', 'frame_index', 'width', 'height', 'byte_length', 'sha256',
+        'input_sha256', 'expected_sdk_normalized_sha256',
+    ))
+    source_fields = frozenset(('path', 'sha256'))
+    evidence_fields = frozenset(('sha256', 'input_sha256',
+                                 'expected_sdk_normalized_sha256'))
+    lfs_pointer_prefix = b'version https://git-lfs.github.com/spec/'
+
+    @staticmethod
+    def committed_text_bytes(data):
+        return data.replace(b'\r\n', b'\n')
+
+    @staticmethod
+    def hex_digest(value):
+        return isinstance(value, str) and re.fullmatch(r'[0-9a-f]{64}', value) is not None
+
+    @classmethod
+    def sample_binding(cls, entry, directory, frame_index, byte_length, digest,
+                       input_digest, sdk_digest):
+        if not isinstance(entry, dict) or set(entry) != cls.sample_fields:
+            raise ValueError('Filmscan3 sample entry fields differ')
+        name = entry['file']
+        label = name if isinstance(name, str) and name else '<non-string>'
+        if (not isinstance(name, str) or not name or name in ('.', '..')
+                or '/' in name or '\\' in name):
+            raise ValueError('Filmscan3 sample file name is unsafe: ' + label)
+        target = directory / name
+        if not target.is_file():
+            raise ValueError('Filmscan3 sample file is missing: ' + label)
+        data = target.read_bytes()
+        if not data:
+            raise ValueError('Filmscan3 sample file is empty: ' + label)
+        if data.startswith(cls.lfs_pointer_prefix):
+            raise ValueError('Filmscan3 sample is a Git LFS pointer: ' + label)
+        if len(data) != byte_length or entry['byte_length'] != byte_length:
+            raise ValueError('Filmscan3 sample size differs: ' + label)
+        actual = hashlib.sha256(data).hexdigest()
+        if actual != digest or entry['sha256'] != digest:
+            raise ValueError('Filmscan3 sample digest differs: ' + label)
+        if entry['frame_index'] != frame_index:
+            raise ValueError('Filmscan3 sample metadata differs: ' + label)
+        if entry['width'] != 1920 or entry['height'] != 1080:
+            raise ValueError('Filmscan3 sample geometry differs: ' + label)
+        for key, pin in (('input_sha256', input_digest),
+                         ('expected_sdk_normalized_sha256', sdk_digest)):
+            if not cls.hex_digest(entry[key]) or not cls.hex_digest(pin):
+                raise ValueError('Filmscan3 sample digest is malformed: ' + label)
+            if entry[key] != pin:
+                raise ValueError('Filmscan3 sample metadata differs: ' + label)
+        return label, len(data), actual
+
+    @classmethod
+    def source_binding(cls, entry, root):
+        label = entry.get('path') if isinstance(entry, dict) else None
+        label = label if isinstance(label, str) and label else '<missing>'
+        if not isinstance(entry, dict) or set(entry) != cls.source_fields:
+            raise ValueError('Filmscan3 source entry fields differ: ' + label)
+        relative = entry['path']
+        if (not isinstance(relative, str) or not relative
+                or relative.startswith('/') or '\\' in relative):
+            raise ValueError('Filmscan3 source path is unsafe: ' + label)
+        parts = relative.split('/')
+        if any(part in ('', '.', '..') for part in parts):
+            raise ValueError('Filmscan3 source path is unsafe: ' + label)
+        if not cls.hex_digest(entry['sha256']):
+            raise ValueError('Filmscan3 source digest is malformed: ' + relative)
+        target = root.joinpath(*parts)
+        if not target.is_file():
+            raise ValueError('Filmscan3 source file is missing: ' + relative)
+        data = cls.committed_text_bytes(target.read_bytes())
+        if not data:
+            raise ValueError('Filmscan3 source file is empty: ' + relative)
+        return relative, len(data), hashlib.sha256(data).hexdigest()
+
+    def test_two_filmscan3_samples_match_manifest_bytes_and_hashes(self):
+        manifest_path = self.root / self.manifest_path
+        self.assertTrue(manifest_path.is_file())
+        manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+        self.assertIsInstance(manifest, dict)
+        samples = manifest['samples']
+        self.assertIsInstance(samples, list)
+        self.assertEqual(len(samples), 2)
+        names = [entry['file'] for entry in samples]
+        self.assertEqual(len(names), len(set(names)))
+        self.assertEqual(set(names), set(self.sample_files))
+        directory = manifest_path.parent
+        checked = 0
+        for entry in samples:
+            with self.subTest(sample=entry['file']):
+                frame_index, byte_length, digest, input_digest, sdk_digest = (
+                    self.sample_files[entry['file']])
+                name, size, actual = self.sample_binding(
+                    entry, directory, frame_index, byte_length, digest,
+                    input_digest, sdk_digest)
+                self.assertEqual(name, entry['file'])
+                self.assertEqual(size, byte_length)
+                self.assertEqual(actual, digest)
+                self.assertEqual(entry['frame_index'], frame_index)
+                self.assertEqual((entry['width'], entry['height']), (1920, 1080))
+                self.assertEqual(entry['input_sha256'], input_digest)
+                self.assertEqual(entry['expected_sdk_normalized_sha256'], sdk_digest)
+                self.assertEqual(
+                    len({entry['sha256'], entry['input_sha256'],
+                         entry['expected_sdk_normalized_sha256']}), 3)
+                checked += 1
+        self.assertEqual(checked, 2)
+        flat = self.sample_files['flat.cfhd']
+        self.assertEqual(
+            (flat[1], flat[2]),
+            (185648, 'd75e6af7980558e42a520e8ce3bd3513626a854c3210da1c8b78240f4d75d6df'))
+        gradient = self.sample_files['gradient.cfhd']
+        self.assertEqual((gradient[0], gradient[1]), (3, 315720))
+
+    def test_nine_filmscan3_sources_are_present_with_recorded_manifest_drift(self):
+        manifest = json.loads(
+            (self.root / self.manifest_path).read_text(encoding='utf-8'))
+        sources = manifest['sources']
+        self.assertIsInstance(sources, list)
+        self.assertEqual(len(sources), 9)
+        paths = [entry['path'] for entry in sources]
+        self.assertEqual(len(paths), len(set(paths)))
+        self.assertEqual(set(paths), set(self.source_paths))
+        matches = set()
+        mismatches = set()
+        checked = 0
+        for entry in sources:
+            with self.subTest(source=entry['path']):
+                path, size, actual = self.source_binding(entry, self.root)
+                self.assertNotEqual(size, 0, path)
+                checked += 1
+                if actual == entry['sha256']:
+                    matches.add(path)
+                else:
+                    mismatches.add(path)
+        self.assertEqual(checked, 9)
+        self.assertEqual(len(matches), 1)
+        self.assertEqual(matches, self.source_matches)
+        self.assertEqual(len(mismatches), 8)
+        self.assertEqual(mismatches, self.source_mismatches)
+        self.assertEqual(len(matches) + len(mismatches), 9)
+        self.assertEqual(
+            self.source_matches | self.source_mismatches, set(self.source_paths))
+        self.assertEqual(self.source_matches & self.source_mismatches, set())
+
+    def test_sample_and_source_manifest_mutations_are_refused(self):
+        manifest = json.loads(
+            (self.root / self.manifest_path).read_text(encoding='utf-8'))
+        samples_by_name = {entry['file']: entry for entry in manifest['samples']}
+        sources_by_path = {entry['path']: entry for entry in manifest['sources']}
+        self.assertEqual(set(samples_by_name), set(self.sample_files))
+        self.assertEqual(set(sources_by_path), set(self.source_paths))
+        gradient = samples_by_name['gradient.cfhd']
+        gradient_pins = self.sample_files['gradient.cfhd']
+        source_entry = {
+            'path': 'src/inside.h',
+            'sha256': hashlib.sha256(b'inside\n').hexdigest(),
+        }
+        refused = 0
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            samples = tree / 'samples'
+            samples.mkdir()
+            sample_file = samples / 'gradient.cfhd'
+            original = (self.root / self.manifest_path).parent.joinpath(
+                'gradient.cfhd').read_bytes()
+            self.assertEqual(hashlib.sha256(original).hexdigest(), gradient['sha256'])
+            sample_file.write_bytes(original)
+            source_file = tree / 'src' / 'inside.h'
+            source_file.parent.mkdir()
+            source_file.write_bytes(b'inside\n')
+            self.assertEqual(
+                self.sample_binding(gradient, samples, *gradient_pins),
+                ('gradient.cfhd', len(original), gradient['sha256']))
+            self.assertEqual(
+                self.source_binding(source_entry, tree),
+                ('src/inside.h', len(b'inside\n'),
+                 hashlib.sha256(b'inside\n').hexdigest()))
+
+            def check_refused(pattern, callback):
+                nonlocal refused
+                refused += 1
+                with self.assertRaises(ValueError) as caught:
+                    callback()
+                self.assertRegex(str(caught.exception), pattern)
+                self.assertNotIn(str(tree), str(caught.exception))
+
+            changed = bytearray(original)
+            changed[0] ^= 0xFF
+            sample_file.write_bytes(bytes(changed))
+            check_refused(r'digest differs',
+                          lambda: self.sample_binding(gradient, samples, *gradient_pins))
+            sample_file.write_bytes(original[:-1])
+            check_refused(r'size differs',
+                          lambda: self.sample_binding(gradient, samples, *gradient_pins))
+            sample_file.write_bytes(b'')
+            check_refused(r'is empty',
+                          lambda: self.sample_binding(gradient, samples, *gradient_pins))
+            sample_file.write_bytes(
+                b'version https://git-lfs.github.com/spec/abc\n')
+            check_refused(
+                r'Git LFS pointer',
+                lambda: self.sample_binding(gradient, samples, *gradient_pins))
+            sample_file.unlink()
+            check_refused(r'is missing',
+                          lambda: self.sample_binding(gradient, samples, *gradient_pins))
+            sample_file.write_bytes(original)
+            check_refused(
+                r'sample metadata differs',
+                lambda: self.sample_binding(
+                    dict(gradient, frame_index=1), samples, *gradient_pins))
+            check_refused(
+                r'sample geometry differs',
+                lambda: self.sample_binding(
+                    dict(gradient, width=1921), samples, *gradient_pins))
+            check_refused(
+                r'digest differs',
+                lambda: self.sample_binding(
+                    dict(gradient, sha256='0' * 64), samples, *gradient_pins))
+
+            source_file.unlink()
+            check_refused(r'is missing',
+                          lambda: self.source_binding(source_entry, tree))
+            source_file.write_bytes(b'')
+            check_refused(r'is empty',
+                          lambda: self.source_binding(source_entry, tree))
+            source_file.write_bytes(b'inside\n')
+            check_refused(
+                r'is unsafe',
+                lambda: self.source_binding(
+                    dict(source_entry, path='../outside.h'), tree))
+            check_refused(
+                r'is unsafe',
+                lambda: self.source_binding(
+                    dict(source_entry, path='/tmp/outside.h'), tree))
+            check_refused(
+                r'is malformed',
+                lambda: self.source_binding(
+                    dict(source_entry, sha256='z' * 64), tree))
+            check_refused(
+                r'fields differ',
+                lambda: self.source_binding(dict(source_entry, uid='1234'), tree))
+        self.assertEqual(refused, 14)
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
