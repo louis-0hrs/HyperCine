@@ -804,6 +804,42 @@ a temporary directory only), and makes no path-hygiene, configuration-time,
 reference or conformance claim; Part-7 metadata (`MISSING_COVERAGE`) and a
 qualified reference run (`BLOCKED`) remain open.
 
+The same read-only gate mirror binds the last two `.gitattributes` layers
+in the tracked tree, `docs/.gitattributes` (770 B, 12 lines = 10 header
+comments + 2 rules, 6 tokens, SHA-256 `ec362a9a...`) and
+`docs/evidence/.gitattributes` (337 B, 4 lines = 2 header comments + 2
+rules, 6 tokens, SHA-256 `8bb1712f...`), so all six tracked attribute
+files are bound (three fixture layers by S20, `tests/.gitattributes` by
+S21 and these two). The four rules are `-text` with
+`whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol` and
+reach 13 held files (`text: unset` 13/13): the two `SDK_GAP_*` JSON files
+(LF, 101654/46414 B, 501/136 lines, SHA-256 `24ae84d6...`/`1b792789...`)
+and 11 evidence JSON files in `docs/evidence/sdk-rca-2026-10-28/` (6) and
+`docs/evidence/sdk-rca-all-channels-2026-10-28/` (5), recorded with CRLF
+(652779 B; 800847 B, 29575 lines, 29572 `\n` and 28935 `\r\n` in total,
+3 files without final newline). The 11 evidence raw digests match
+`docs/evidence/rca160-public-manifest.json` 11/11 (1491 B, 18 lines, four
+keys = three metadata fields + `files`), and the two `SDK_GAP_*` digests
+are the raw-byte pins read by `tests/test_p6_sdk_gap_gate.py`. The
+remaining four top-level `docs/*.json` files, `docs/SDK_GAP_ORACLES_46.md`,
+`docs/evidence/rca160-public-manifest.json` and the `tests/` attribute
+layers stay `unspecified`. The 28 local negative cases (4 path-safety, 5
+attribute-state, 8 attribute-file syntax/structure, 5 attribute-file
+file/byte mutations and 6 held-file mutations) are refused with messages
+that carry no absolute paths, and no case is skipped on Linux; the LF and
+CRLF forms and the restored files are the positive controls. S12-S23 stay
+unchanged; the 151/151 binding, the nine-file inventory, the 12 `test_vc5*`
+names and the CTest totals 194 overall, 12 `test_vc5*` and 6
+`test_vc5_artifact_scan*` remain unchanged. The standalone gate mirror now
+covers 102 checks at this stack (99 at S23, 96 at S22, 93 at S21, 90 at
+S20, 87 at S19, 84 at S18, 81 at S17, 78 at S16, 75 at S15, 73 at S14,
+70 at S13 and 49 on `1828a46`). This walk is read-only, runs no subprocess
+and no Git command, writes no repository file (all negative cases are in
+memory or a temporary directory only), and makes no path-hygiene,
+configuration-time, reference or conformance claim; Part-7 metadata
+(`MISSING_COVERAGE`) and a qualified reference run (`BLOCKED`) remain
+open.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
