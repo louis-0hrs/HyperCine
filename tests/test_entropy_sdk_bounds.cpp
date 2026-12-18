@@ -375,6 +375,77 @@ void NegativeBands(Prepared& fixture) {
     });
 }
 
+// AssembleEncodedPieces receives its pieces from callers and from GPU workers.
+// Their channel/level/band/subband must name one prepared band; otherwise a
+// payload is silently dropped (or appended twice) while assembly reports success.
+std::vector<EncodedPiece> EncodeAllBands(Prepared& fixture) {
+    std::vector<EncodedPiece> pieces;
+    for (const auto& ref : fixture.refs) {
+        IMAGE* image = fixture.Image(ref);
+        AlignedVector<int16_t> tight(static_cast<std::size_t>(ref.width) * ref.height);
+        const int stride = image->pitch / static_cast<int>(sizeof(PIXEL));
+        for (int y = 0; y < ref.height; ++y)
+            std::copy_n(image->band[ref.band] + static_cast<std::size_t>(y) * stride, ref.width,
+                        tight.data() + static_cast<std::size_t>(y) * ref.width);
+        const auto coeff = Coeff(ref, tight.data());
+        EncodedPiece piece;
+        Require(EncodeOneExternalBand(fixture.encoder, fixture.transforms, fixture.channels, coeff, &piece),
+                "assembly source band rejected: " + std::to_string(ref.level));
+        Require(piece.ok, "assembly source band is not byte aligned");
+        pieces.push_back(std::move(piece));
+    }
+    Require(static_cast<int>(pieces.size()) == static_cast<int>(fixture.refs.size()),
+            "assembly source piece count");
+    return pieces;
+}
+
+void RejectAssembly(Prepared& fixture, const std::vector<EncodedPiece>& pieces, const std::string& label) {
+    const Snapshot before(fixture);
+    const uint32_t frame_number = fixture.encoder->frame_number;
+    std::vector<EncodedPiece> copy = pieces;
+    const EntropyOutput out = AssembleEncodedPieces(fixture.encoder, fixture.transforms, fixture.channels,
+                                                   copy, false);
+    Require(!out.success && !out.error.empty() && out.bitstream.empty(), label + ": assembled invalid pieces");
+    Require(fixture.encoder->frame_number == frame_number, label + ": rejection consumed a frame number");
+    before.Check(fixture, label);
+    ++negatives;
+}
+
+void Assembly(Prepared& fixture) {
+    const std::vector<EncodedPiece> pieces = EncodeAllBands(fixture);
+    std::vector<EncodedPiece> good_pieces = pieces;
+    const EntropyOutput good = AssembleEncodedPieces(fixture.encoder, fixture.transforms, fixture.channels,
+                                                    good_pieces, true);
+    Require(good.success && good.byte_match && !good.bitstream.empty(),
+            "valid piece set did not assemble: " + good.error);
+    Require(good.band_count == static_cast<int>(pieces.size()), "assembled band count changed");
+    ++positives;
+
+    for (int channel : {-1, fixture.channels, INT_MAX}) {
+        auto bad = pieces; bad[0].channel = channel; RejectAssembly(fixture, bad, "assembly channel");
+    }
+    for (int level : {-1, 0, fixture.transforms[0]->num_levels + 1, INT_MAX}) {
+        auto bad = pieces; bad[0].level = level; RejectAssembly(fixture, bad, "assembly level");
+    }
+    for (int band : {-1, IMAGE_NUM_BANDS, INT_MAX}) {
+        auto bad = pieces; bad[1].band = band; RejectAssembly(fixture, bad, "assembly band");
+    }
+    auto bad = pieces; bad[1].subband++; RejectAssembly(fixture, bad, "assembly subband belongs to another band");
+    bad = pieces; bad[1].lowpass = true; RejectAssembly(fixture, bad, "assembly highpass marked lowpass");
+    bad = pieces; bad.push_back(bad[0]); RejectAssembly(fixture, bad, "duplicate prepared band");
+
+    // The frozen SDK group extension carries per-call state, so a repeated
+    // assembly is not required to be byte-identical. A fresh, self-consistent
+    // encode after the rejections must still succeed.
+    std::vector<EncodedPiece> still_good = EncodeAllBands(fixture);
+    const EntropyOutput again = AssembleEncodedPieces(fixture.encoder, fixture.transforms, fixture.channels,
+                                                     still_good, true);
+    Require(again.success && again.byte_match && !again.bitstream.empty(),
+            "rejection poisoned later assembly: " + again.error);
+    Require(again.band_count == static_cast<int>(still_good.size()), "later assembly band count changed");
+    ++positives;
+}
+
 void RejectRefresh(Prepared& fixture, TRANSFORM** transforms, int channels, const std::string& label) {
     const RefreshSnapshot before(fixture);
     Require(!RefreshUpstreamPyramid(fixture.encoder, transforms, channels,
@@ -424,6 +495,7 @@ void NegativeRefresh(Prepared& fixture) {
 int main() {
     try {
         Prepared fixture;
+        Assembly(fixture);
         PositiveBands(fixture);
         NegativeBands(fixture);
         NegativeRefresh(fixture);
