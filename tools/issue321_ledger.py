@@ -451,7 +451,7 @@ def _derive_path_normalization(doc, builder, where):
                                    for value in sub_statuses.values())
                       else 'UNQUALIFIED')
     builder.add(
-        'local-working-tree-correction', 'temporal_scope',
+        'local_working_tree_correction', 'temporal_scope',
         'current_reproduction', 'local_working_tree_correction',
         unit_result, scope,
         {'provenance_unit_controls': controls,
