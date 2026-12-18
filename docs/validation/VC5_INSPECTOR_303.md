@@ -450,6 +450,28 @@ a configuration-time guard and does not check fixture contents. The
 6 `test_vc5_artifact_scan*`, and the standalone gate mirror now covers 70
 checks. No conformance claim is made.
 
+The configuration-time guard also extends to the five remaining `{source}`
+fixture arguments of the 135 mandatory commands that do not end in `.py` or
+`.json`: three files (`tests/verify_filmscan3_fixtures.cmake`,
+`tests/fixtures/macos-filmscan3/flat.cfhd` and
+`tests/verify_oracle_fixtures.cmake`) and two directories
+(`tests/fixtures/standalone` and `tests/fixtures/windows-oracle`; five
+commands in six source arguments). `CMakeLists.txt` runs
+`ci/check_required_command_fixture_sources.py` after the S12 guard and
+fails configuration with `Required standalone command fixture source
+missing: <relative file>` or `… is not a directory: <relative directory>`
+when a path is absent or has the wrong type. The helper imports the S12
+helper, derives all 69 `{source}` paths from `REQUIRED_COMMAND_SPECS`,
+subtracts the 64 `.py`/`.json` paths, takes the file/directory kind from
+the fixture flag (`-DFIXTURES=` or a preceding `…-fixtures` token) and
+reports no absolute paths; it reads no build directory, cache or Git state
+and writes nothing. Fixture contents, LFS pointers and symlink targets are
+not checked. It is separate from the gate mirror, the nine-file VC-5
+contract inventory and the 151/151 binding; the CTest totals stay 194
+overall, 12 `test_vc5*` and 6 `test_vc5_artifact_scan*`, and the
+standalone gate mirror now covers 73 checks (71 without S13's mirror). No
+conformance claim is made.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
