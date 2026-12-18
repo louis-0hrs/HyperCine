@@ -1876,6 +1876,417 @@ class RequiredCommandFixtureManifestProvenanceTests(unittest.TestCase):
         self.assertEqual(refused, 19)
 
 
+class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    fixture_commands = {
+        'metal_packet_capture_evidence': 1, 'wavelet_simd_packets': 1,
+        'standalone_oracle_fixtures': 2, 'standalone_windows_oracle_replay': 1,
+        'filmscan3_fixture_integrity': 1,
+    }
+    root_tokens = {
+        ('filmscan3_fixture_integrity', 1): '-DROOT={source}',
+        ('upstream_immutable', 4): '{source}',
+    }
+    root_flags = {('upstream_immutable', 4): '--repo'}
+    source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
+    specifications = 135
+    fixture_files = 3
+    fixture_directories = 2
+    fixture_paths = 5
+    literal_sets = 4
+    path_literals = 20
+    file_literals = 12
+    directory_literals = 8
+    pairwise_comparisons = 6
+    source_tokens = 97
+    path_tokens = 95
+    root_token_count = 2
+    py_json_paths = 64
+    py_paths = 60
+    json_paths = 4
+    unique_paths = 69
+
+    @classmethod
+    def source_token_bindings(cls, specs=None):
+        if specs is None:
+            specs = runner.REQUIRED_COMMAND_SPECS
+        with_path = []
+        roots = {}
+        other = 0
+        for name, (templates, _labels, _timeout) in specs.items():
+            for index, template in enumerate(templates):
+                for match in cls.source_token_pattern.finditer(template):
+                    if match.group(1) is not None:
+                        with_path.append(source_guard.normalize_command_source(
+                            match.group(1).lstrip('/')))
+                        continue
+                    flag = cls.root_flags.get((name, index))
+                    if (cls.root_tokens.get((name, index)) != template
+                            or (flag is not None and (index == 0 or templates[index - 1] != flag))
+                            or (name, index) in roots):
+                        raise ValueError(
+                            'Required standalone source token is not a path or root token: ' + name)
+                    roots[(name, index)] = template
+        return with_path, roots, other
+
+    @classmethod
+    def literal_fixture_sets(cls):
+        source = RequiredCommandFixtureSourceTests
+        guard = RequiredCommandFixtureSourceGuardTests
+        content = RequiredCommandFixtureContentTests
+        hygiene = RequiredCommandFixturePathHygieneTests
+
+        def normalized(paths, files, directories):
+            return (tuple(sorted(paths)), tuple(sorted(files)), tuple(sorted(directories)))
+
+        s13_directories = source.fixture_directories
+        s14_paths = set(guard.fixture_files) | set(guard.fixture_directories)
+        s15_paths = set(content.FIXTURE_FILES) | set(content.FIXTURE_DIRECTORIES)
+        s16_files = tuple(path for path, kind in hygiene.FIXTURE_PATHS.items() if kind == 'file')
+        s16_directories = tuple(path for path, kind in hygiene.FIXTURE_PATHS.items()
+                                if kind == 'directory')
+        return (
+            normalized(set(source.fixture_sources) | set(s13_directories),
+                        set(source.fixture_sources) - set(s13_directories), s13_directories),
+            normalized(s14_paths, guard.fixture_files, guard.fixture_directories),
+            normalized(s15_paths, content.FIXTURE_FILES, content.FIXTURE_DIRECTORIES),
+            normalized(hygiene.FIXTURE_PATHS, s16_files, s16_directories),
+        )
+
+    @staticmethod
+    def derivation_drift(label):
+        raise ValueError('Required standalone fixture derivation drift: ' + label)
+
+    @classmethod
+    def check_derivation_sync(cls, derived, literals, roots, specs=None):
+        if specs is None:
+            specs = runner.REQUIRED_COMMAND_SPECS
+        if len(specs) != cls.specifications:
+            cls.derivation_drift('specifications')
+        if not isinstance(derived, tuple) or len(derived) != 3:
+            cls.derivation_drift('derived form')
+        with_path, derived_roots, other = derived
+        if not isinstance(with_path, list) or not isinstance(derived_roots, dict):
+            cls.derivation_drift('derived kind')
+        path_tokens = len(with_path)
+        root_count = len(derived_roots)
+        if path_tokens != cls.path_tokens:
+            cls.derivation_drift('path token count')
+        if root_count != cls.root_token_count:
+            cls.derivation_drift('root token count')
+        if other != 0:
+            cls.derivation_drift('other token count')
+        if path_tokens + root_count + other != cls.source_tokens:
+            cls.derivation_drift('source token count')
+        unique = tuple(sorted(set(with_path)))
+        if len(unique) != cls.unique_paths:
+            cls.derivation_drift('unique path count')
+        py_paths = tuple(path for path in unique if path.endswith('.py'))
+        json_paths = tuple(path for path in unique if path.endswith('.json'))
+        py_json = set(py_paths) | set(json_paths)
+        if len(py_json) != cls.py_json_paths:
+            cls.derivation_drift('py json path count')
+        if len(py_paths) != cls.py_paths:
+            cls.derivation_drift('py path count')
+        if len(json_paths) != cls.json_paths:
+            cls.derivation_drift('json path count')
+        fixture_paths = tuple(path for path in unique if path not in py_json)
+        if len(fixture_paths) != cls.fixture_paths:
+            cls.derivation_drift('fixture path count')
+        entries = fixture_guard.required_command_fixture_source_paths(specs)
+        if tuple(path for path, _directory in entries) != fixture_paths:
+            cls.derivation_drift('fixture path kinds')
+        derived_files = tuple(sorted(path for path, directory in entries if not directory))
+        derived_directories = tuple(sorted(path for path, directory in entries if directory))
+        if len(derived_files) != cls.fixture_files:
+            cls.derivation_drift('fixture file count')
+        if len(derived_directories) != cls.fixture_directories:
+            cls.derivation_drift('fixture directory count')
+        if not isinstance(roots, dict) or roots != cls.root_tokens:
+            cls.derivation_drift('root token bindings')
+        if derived_roots != roots:
+            cls.derivation_drift('root token bindings')
+        for (name, index), template in roots.items():
+            if name not in specs:
+                cls.derivation_drift('root token command')
+            templates = specs[name][0]
+            if index >= len(templates) or templates[index] != template:
+                cls.derivation_drift('root token argument')
+            flag = cls.root_flags.get((name, index))
+            if flag is not None and (index == 0 or templates[index - 1] != flag):
+                cls.derivation_drift('root token flag')
+            if template.count('{source}') != 1:
+                cls.derivation_drift('root token form')
+            if sum(1 for item in templates if item == template) != 1:
+                cls.derivation_drift('root token occurrence')
+            if template in unique or template in fixture_paths:
+                cls.derivation_drift('root token path overlap')
+        if not isinstance(literals, (tuple, list)) or len(literals) != cls.literal_sets:
+            cls.derivation_drift('literal set count')
+        path_literal_total = 0
+        file_literal_total = 0
+        directory_literal_total = 0
+        normalized = []
+        for literal in literals:
+            if not isinstance(literal, (tuple, list)) or len(literal) != 3:
+                cls.derivation_drift('literal form')
+            paths, files, directories = literal
+            paths = tuple(sorted(paths))
+            files = tuple(sorted(files))
+            directories = tuple(sorted(directories))
+            if len(paths) != cls.fixture_paths:
+                cls.derivation_drift('literal path count')
+            path_literal_total += len(paths)
+            file_literal_total += len(files)
+            directory_literal_total += len(directories)
+            if files != derived_files:
+                cls.derivation_drift('literal fixture files')
+            if directories != derived_directories:
+                cls.derivation_drift('literal fixture directories')
+            if paths != fixture_paths:
+                cls.derivation_drift('literal fixture set')
+            if set(files) & set(directories) or set(files) | set(directories) != set(paths):
+                cls.derivation_drift('literal fixture partition')
+            normalized.append((paths, files, directories))
+        if path_literal_total != cls.path_literals:
+            cls.derivation_drift('path literal count')
+        if file_literal_total != cls.file_literals:
+            cls.derivation_drift('file literal count')
+        if directory_literal_total != cls.directory_literals:
+            cls.derivation_drift('directory literal count')
+        pairwise = 0
+        for first in range(len(normalized)):
+            for second in range(first + 1, len(normalized)):
+                pairwise += 1
+                if normalized[first] != normalized[second]:
+                    cls.derivation_drift('pairwise literal set')
+        if pairwise != cls.pairwise_comparisons:
+            cls.derivation_drift('pairwise comparison count')
+        fixture_set = set(fixture_paths)
+        occurrences = {}
+        for name, (templates, _labels, _timeout) in specs.items():
+            count = 0
+            for template in templates:
+                for match in cls.source_token_pattern.finditer(template):
+                    if match.group(1) is None:
+                        continue
+                    relative = source_guard.normalize_command_source(
+                        match.group(1).lstrip('/'))
+                    if relative in fixture_set:
+                        count += 1
+            if count:
+                occurrences[name] = count
+        if occurrences != cls.fixture_commands:
+            cls.derivation_drift('fixture command bindings')
+        if len(occurrences) != len(cls.fixture_commands):
+            cls.derivation_drift('fixture command count')
+        if sum(occurrences.values()) != sum(cls.fixture_commands.values()):
+            cls.derivation_drift('fixture occurrence count')
+        return {
+            'specifications': len(specs), 'source_tokens': path_tokens + root_count + other,
+            'path_tokens': path_tokens, 'root_tokens': root_count, 'other_tokens': other,
+            'unique_paths': len(unique), 'py_json_paths': len(py_json),
+            'py_paths': len(py_paths), 'json_paths': len(json_paths),
+            'fixture_paths': len(fixture_paths), 'fixture_files': len(derived_files),
+            'fixture_directories': len(derived_directories), 'literal_sets': len(normalized),
+            'path_literals': path_literal_total, 'file_literals': file_literal_total,
+            'directory_literals': directory_literal_total, 'pairwise_comparisons': pairwise,
+            'fixture_commands': len(occurrences),
+            'fixture_occurrences': sum(occurrences.values()),
+        }
+
+    def test_source_tokens_are_95_paths_and_two_root_tokens(self):
+        specs = runner.REQUIRED_COMMAND_SPECS
+        self.assertEqual(len(specs), 135)
+        with_path, roots, other = self.source_token_bindings(specs)
+        self.assertEqual((len(with_path), len(roots), other), (95, 2, 0))
+        self.assertEqual(len(with_path) + len(roots) + other, 97)
+        unique = tuple(sorted(set(with_path)))
+        py_json = tuple(path for path in unique if path.endswith(('.py', '.json')))
+        fixture = tuple(path for path in unique if path not in set(py_json))
+        self.assertEqual((len(unique), len(py_json), len(fixture)), (69, 64, 5))
+        self.assertEqual(len(unique), len(py_json) + len(fixture))
+        self.assertEqual((sum(path.endswith('.py') for path in py_json),
+                          sum(path.endswith('.json') for path in py_json)), (60, 4))
+        entries = fixture_guard.required_command_fixture_source_paths(specs)
+        files = tuple(path for path, directory in entries if not directory)
+        directories = tuple(path for path, directory in entries if directory)
+        self.assertEqual((len(files), len(directories)), (3, 2))
+        self.assertEqual(tuple(path for path, _directory in entries), fixture)
+        self.assertEqual(roots, self.root_tokens)
+        self.assertEqual(sorted(roots),
+                         [('filmscan3_fixture_integrity', 1), ('upstream_immutable', 4)])
+        self.assertEqual(roots[('filmscan3_fixture_integrity', 1)], '-DROOT={source}')
+        self.assertEqual(roots[('upstream_immutable', 4)], '{source}')
+        for template in roots.values():
+            self.assertEqual(template.count('{source}'), 1)
+            self.assertFalse(template.startswith('/') or template.endswith('/'))
+            self.assertNotIn(template, unique)
+            self.assertNotIn(template, fixture)
+        integrity = specs['filmscan3_fixture_integrity'][0]
+        self.assertEqual(integrity[1], '-DROOT={source}')
+        self.assertEqual(sum(item == '-DROOT={source}' for item in integrity), 1)
+        upstream = specs['upstream_immutable'][0]
+        self.assertEqual((upstream[3], upstream[4]), ('--repo', '{source}'))
+        self.assertEqual(sum(item == '{source}' for item in upstream), 1)
+        fixture_set = set(fixture)
+        occurrences = {}
+        for name, (templates, _labels, _timeout) in specs.items():
+            count = 0
+            for template in templates:
+                for match in self.source_token_pattern.finditer(template):
+                    if match.group(1) is not None and source_guard.normalize_command_source(
+                            match.group(1).lstrip('/')) in fixture_set:
+                        count += 1
+            if count:
+                occurrences[name] = count
+        self.assertEqual(occurrences, self.fixture_commands)
+        self.assertEqual((len(occurrences), sum(occurrences.values())), (5, 6))
+        self.assertEqual(len(fixture_set), 5)
+
+    def test_four_fixture_literal_sets_match_the_required_command_derivation(self):
+        specs = runner.REQUIRED_COMMAND_SPECS
+        derived = self.source_token_bindings(specs)
+        literals = self.literal_fixture_sets()
+        counts = self.check_derivation_sync(derived, literals, self.root_tokens, specs)
+        self.assertEqual(
+            (counts['specifications'], counts['source_tokens'], counts['path_tokens'],
+             counts['root_tokens'], counts['other_tokens'], counts['unique_paths'],
+             counts['py_json_paths'], counts['py_paths'], counts['json_paths'],
+             counts['fixture_paths'], counts['fixture_files'], counts['fixture_directories'],
+             counts['literal_sets'], counts['path_literals'], counts['file_literals'],
+             counts['directory_literals'], counts['pairwise_comparisons'],
+             counts['fixture_commands'], counts['fixture_occurrences']),
+            (135, 97, 95, 2, 0, 69, 64, 60, 4, 5, 3, 2, 4, 20, 12, 8, 6, 5, 6))
+        self.assertEqual(len(literals), 4)
+        for paths, files, directories in literals:
+            self.assertEqual((len(paths), len(files), len(directories)), (5, 3, 2))
+            self.assertEqual(set(files) & set(directories), set())
+            self.assertEqual(set(files) | set(directories), set(paths))
+        self.assertEqual(len(set(literals)), 1)
+        self.assertEqual(literals[0], literals[1])
+        self.assertEqual(literals[0], literals[2])
+        self.assertEqual(literals[0], literals[3])
+        source = RequiredCommandFixtureSourceTests
+        guard = RequiredCommandFixtureSourceGuardTests
+        content = RequiredCommandFixtureContentTests
+        hygiene = RequiredCommandFixturePathHygieneTests
+        self.assertEqual(len(source.fixture_sources), 5)
+        self.assertEqual(len(source.fixture_directories), 2)
+        self.assertEqual(len(guard.fixture_files), 3)
+        self.assertEqual(len(guard.fixture_directories), 2)
+        self.assertEqual(len(content.FIXTURE_FILES), 3)
+        self.assertEqual(len(content.FIXTURE_DIRECTORIES), 2)
+        self.assertEqual(len(hygiene.FIXTURE_PATHS), 5)
+        self.assertEqual(sum(kind == 'file' for kind in hygiene.FIXTURE_PATHS.values()), 3)
+        self.assertEqual(sum(kind == 'directory' for kind in hygiene.FIXTURE_PATHS.values()), 2)
+        self.assertEqual(len(content.FIXTURE_FILE_CONTENT), 3)
+        self.assertEqual(set(content.FIXTURE_FILE_CONTENT), set(content.FIXTURE_FILES))
+        self.assertEqual(set(self.root_tokens.values()) & set(literals[0][0]), set())
+        self.assertEqual(set(self.root_tokens.values()) & set(derived[0]), set())
+        entries = fixture_guard.required_command_fixture_source_paths(specs)
+        self.assertEqual(len(entries), 5)
+        self.assertEqual(sum(directory for _path, directory in entries), 2)
+        self.assertEqual(sum(not directory for _path, directory in entries), 3)
+        self.assertEqual(len(source.command_source_bindings()), 69)
+
+    def test_derivation_and_root_token_drift_is_refused(self):
+        specs = runner.REQUIRED_COMMAND_SPECS
+        literals = self.literal_fixture_sets()
+        roots = dict(self.root_tokens)
+        refused = 0
+
+        def copy_specs():
+            return {name: (tuple(templates), labels, timeout)
+                    for name, (templates, labels, timeout) in specs.items()}
+
+        def edited(target, name, index, value=None, append=False):
+            templates, labels, timeout = target[name]
+            changed = list(templates)
+            if append:
+                changed.append(value)
+            else:
+                changed[index] = value
+            target[name] = (tuple(changed), labels, timeout)
+            return target
+
+        def check_refused(candidate_specs, candidate_literals, candidate_roots):
+            with self.subTest(case=refused), self.assertRaises(ValueError) as caught:
+                derived = self.source_token_bindings(candidate_specs)
+                self.check_derivation_sync(
+                    derived, candidate_literals, candidate_roots, candidate_specs)
+            message = str(caught.exception)
+            self.assertTrue(
+                message.startswith('Required standalone source token is not a path or root token: ')
+                or message.startswith('Required standalone fixture derivation drift: '), message)
+            self.assertNotIn(str(self.root), message)
+
+        def refuse_literals(candidate_literals):
+            nonlocal refused
+            check_refused(specs, candidate_literals, roots)
+            refused += 1
+
+        def refuse_specs(candidate_specs):
+            nonlocal refused
+            check_refused(candidate_specs, literals, roots)
+            refused += 1
+
+        def literals_with(index, paths=None, files=None, directories=None):
+            changed = list(literals)
+            old_paths, old_files, old_directories = literals[index]
+            changed[index] = (
+                tuple(sorted(paths)) if paths is not None else old_paths,
+                tuple(sorted(files)) if files is not None else old_files,
+                tuple(sorted(directories)) if directories is not None else old_directories,
+            )
+            return changed
+
+        s13, s14, s15, s16 = literals
+        flat = 'tests/fixtures/macos-filmscan3/flat.cfhd'
+        other = 'tests/fixtures/other.cfhd'
+        oracle = 'tests/verify_oracle_fixtures.cmake'
+        before = refused
+        refuse_literals(literals_with(0, paths=s13[0] + ('tests/fixtures/extra',)))
+        refuse_literals(literals_with(0, paths=s13[0][1:]))
+        refuse_literals(literals_with(
+            0, paths=tuple(('tests/fixtures/macos-filmscan3/flat2.cfhd' if p == flat else p)
+                           for p in s13[0])))
+        refuse_literals(literals_with(0, directories=s13[2] + (oracle,)))
+        refuse_literals(literals_with(1, files=s14[1] + ('tests/fixtures/standalone',)))
+        refuse_literals(literals_with(2, files=s15[1][1:]))
+        refuse_literals(literals_with(2, directories=s15[2] + (flat,)))
+        refuse_literals(literals_with(3, paths=s16[0] + ('tests/fixtures/extra',)))
+        refuse_literals(literals_with(3, paths=s16[0][1:]))
+        refuse_literals(literals_with(
+            3, files=s16[1][1:], directories=s16[2] + (s16[1][0],)))
+        refuse_literals(literals_with(
+            3, paths=tuple(other if p == flat else p for p in s16[0]),
+            files=tuple(other if p == flat else p for p in s16[1])))
+        refuse_literals(literals_with(
+            3, paths=tuple(p + '.renamed' if p == oracle else p for p in s16[0]),
+            files=tuple(p + '.renamed' if p == oracle else p for p in s16[1])))
+        self.assertEqual(refused - before, 12)
+        before = refused
+        refuse_specs(edited(copy_specs(), 'standalone_oracle_fixtures', None,
+                            '{source}', append=True))
+        candidate_roots = dict(roots)
+        del candidate_roots[('upstream_immutable', 4)]
+        check_refused(specs, literals, candidate_roots)
+        refused += 1
+        refuse_specs(edited(copy_specs(), 'filmscan3_fixture_integrity', 1, '-ROOT={source}'))
+        refuse_specs(edited(copy_specs(), 'upstream_immutable', 3, '--repository'))
+        refuse_specs(edited(copy_specs(), 'filmscan3_fixture_integrity', 1,
+                            '-DROOT={source}/tests'))
+        refuse_specs(edited(copy_specs(), 'filmscan3_fixture_integrity', None,
+                            '{source}', append=True))
+        self.assertEqual(refused - before, 6)
+        self.assertEqual(refused, 18)
+        derived = self.source_token_bindings(specs)
+        counts = self.check_derivation_sync(derived, literals, roots, specs)
+        self.assertEqual((counts['source_tokens'], counts['literal_sets'],
+                          counts['path_literals']), (97, 4, 20))
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
