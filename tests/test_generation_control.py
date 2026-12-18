@@ -721,6 +721,104 @@ class RGBPixelFormatControls(unittest.TestCase):
         self.assertEqual(reports, 12)
         self.assertEqual(total_children, 1260)
 
+    def test_gbrap12le_checker_edges_six_quality_matrix(self):
+        names = ["G", "B", "R", "A"]
+        total_children = 0
+        reports = 0
+        for name in ("checker", "edges"):
+            source = m.pattern(name, "gbrap12le")
+            # A deterministic one-sample decode error per plane, including
+            # the separate alpha plane, gives the finite PSNR path a
+            # measurable MSE while staying inside 0..4095.
+            planes = [list(plane) for plane in
+                      m.unpack_frame(source, pixel_format="gbrap12le")]
+            self.assertEqual(len(planes), 4)
+            for plane in planes:
+                plane[0] = 1 if plane[0] == 0 else plane[0] - 1
+            decoded = struct.pack("<%dH" % (4 * m.WIDTH * m.HEIGHT),
+                                  *[value for plane in planes for value in plane])
+            for quality in ("film3", "film2", "film1", "high", "medium", "low"):
+                with self.subTest(name=name, quality=quality, plane="A"):
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        executable = root / "synthetic-ffmpeg.bin"
+                        executable.write_bytes(b"non-executable identity fixture")
+                        digest = m.sha256(executable.read_bytes())
+                        receipt = root / ("alpha-%s-%s.json" % (name, quality))
+                        argv = [m.__file__, "--ffmpeg", str(executable),
+                                "--ffmpeg-sha256", digest, "--output", str(receipt),
+                                "--case", name, "--quality", quality,
+                                "--pixel-format", "gbrap12le"]
+                        children = []
+
+                        def run(argv, **kwargs):
+                            targets = [Path(arg) for arg in argv
+                                       if (arg.endswith(".avi") and "-quality" in argv)
+                                       or (arg.endswith(".raw") and not arg.endswith("-input.raw"))]
+                            children.append(list(argv))
+                            for target in targets:
+                                target.write_bytes(b"synthetic AVI"
+                                                   if target.suffix == ".avi" else decoded)
+                            return None
+
+                        stdout, stderr = io.StringIO(), io.StringIO()
+                        with mock.patch.object(compat_process, "run_bounded", side_effect=run):
+                            with mock.patch.object(sys, "argv", argv):
+                                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                                    runpy.run_path(m.__file__, run_name="__main__")
+                        self.assertEqual(stderr.getvalue(), "")
+                        self.assertEqual(len(children), 105)
+                        total_children += len(children)
+                        reports += 1
+                        report = json.loads(receipt.read_text(encoding="utf-8"))
+                        self.assertEqual(report["pixel_format"], "gbrap12le")
+                        self.assertEqual(report["encoder_quality_option"], quality)
+                        self.assertEqual(report["sdk_quality_level"], m.QUALITY_LEVELS[quality])
+                        case = report["cases"][name]
+                        self.assertEqual(case["generations"], 50)
+                        self.assertEqual(len(case["rows"]), 50)
+                        self.assertEqual(case["scratch_budget_bytes"],
+                                         m.scratch_budget_bytes(50, pixel_format="gbrap12le"))
+                        self.assertEqual(case["fresh_process_decoder_repeat_sha256"],
+                                         [m.sha256(decoded)] * 5)
+                        self.assertEqual(case["same_process_decoder_repeat_sha256"],
+                                         [m.sha256(decoded)] * 2)
+                        encoders = [command for command in children
+                                    if "-c:v" in command
+                                    and command[command.index("-c:v") + 1] == "cfhd"]
+                        self.assertEqual(len(encoders), 50)
+                        for command in encoders:
+                            self.assertEqual(command[command.index("-quality") + 1], quality)
+                            self.assertEqual(command[command.index("-pix_fmt") + 1], "+gbrap12le")
+                            self.assertEqual(command[command.index("-pixel_format") + 1],
+                                             "gbrap12le")
+                        for row in case["rows"]:
+                            self.assertEqual(row["step_evidence"]["encoder_quality_option"],
+                                             quality)
+                            self.assertEqual(row["step_evidence"]["sdk_quality_level"],
+                                             m.QUALITY_LEVELS[quality])
+                            self.assertEqual(list(row["versus_original"]), names)
+                            self.assertEqual(list(row["component_extrema"]), names)
+                            for component in names:
+                                metrics = row["versus_original"][component]
+                                if metrics["mse"] == 0:
+                                    self.assertEqual(metrics["psnr_db"], "Infinity")
+                                else:
+                                    self.assertAlmostEqual(
+                                        metrics["psnr_db"],
+                                        10 * math.log10(4095 ** 2 / metrics["mse"]))
+                                self.assertEqual(metrics["changed_samples"] == 0,
+                                                 metrics["max_abs_error"] == 0)
+                                extrema = row["component_extrema"][component]
+                                self.assertEqual(list(extrema),
+                                                 ["min", "max", "at_zero", "at_4095"])
+                                self.assertGreaterEqual(extrema["min"], 0)
+                                self.assertLessEqual(extrema["max"], 4095)
+                                for counter in ("below_tv_min", "above_tv_max"):
+                                    self.assertNotIn(counter, extrema)
+        self.assertEqual(reports, 12)
+        self.assertEqual(total_children, 1260)
+
 
 class RGBPixelFormatMutations(unittest.TestCase):
     """Disposable copies of the control module; production is untouched."""
@@ -808,6 +906,29 @@ class RGBPixelFormatMutations(unittest.TestCase):
                          m.pattern("noise", "gbrp12le"))
         self.assertEqual(mutant.pattern("alpha-ramp", "gbrap12le"),
                          m.pattern("alpha-ramp", "gbrap12le"))
+
+    def test_gbrap12le_edges_alpha_change_stays_on_its_own_plane(self):
+        # The fourth component must be reported as its own A plane; aliasing
+        # it onto R would hide every alpha change behind an RGB entry.
+        reference = m.pattern("edges", "gbrap12le")
+        observed = bytearray(reference)
+        offset = 3 * m.WIDTH * m.HEIGHT * 2
+        value = struct.unpack_from("<H", observed, offset)[0]
+        struct.pack_into("<H", observed, offset, 4095 - value)
+        production = m.compare_frames(reference, bytes(observed),
+                                      pixel_format="gbrap12le")
+        self.assertEqual(list(production), ["G", "B", "R", "A"])
+        self.assertEqual(production["A"]["changed_samples"], 1)
+        self.assertEqual(production["A"]["max_abs_error"], abs(4095 - 2 * value))
+        for component in ("G", "B", "R"):
+            self.assertEqual(production[component]["changed_samples"], 0)
+        mutant = self.mutant([(self.PLANES, '        "planes": ("G", "B", "R", "R"),\n')])
+        aliased = mutant.compare_frames(reference, bytes(observed),
+                                        pixel_format="gbrap12le")
+        self.assertEqual(list(aliased), ["G", "B", "R"])
+        self.assertNotIn("A", aliased)
+        # The alpha change is misreported on R instead of its own plane.
+        self.assertEqual(aliased["R"]["changed_samples"], 1)
 
     def test_gbrap12le_checker_keeps_alpha_as_its_own_patterned_plane(self):
         raw = m.pattern("checker", "gbrap12le")
