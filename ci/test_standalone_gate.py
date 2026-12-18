@@ -237,6 +237,24 @@ class StandaloneGateTests(unittest.TestCase):
                 registered_tests({'tests': [{'name': name} for name in REQUIRED
                                             if name != missing]})
 
+    def test_backend_capability_matrix_registration_is_required(self):
+        name = 'backend_capability_matrix'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_backend_capability_selection_registration_is_required(self):
+        name = 'backend_capability_selection'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_backend_capability_refusals_registration_is_required(self):
+        name = 'backend_capability_refusals'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
     def test_metal_4k_gate_invokes_mandatory_metal_binary(self):
         # Reviewable source guard: otherwise a green FFmpeg 4K decode could be CPU-only.
         cmake = (Path(__file__).resolve().parent.parent / 'CMakeLists.txt').read_text()

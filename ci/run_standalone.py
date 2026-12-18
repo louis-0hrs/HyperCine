@@ -96,6 +96,10 @@ REQUIRED = {
     'encoder_capability_contract', 'filmscan3_geometry_budget',
     'wavelet_isa_session_policy', 'wavelet_isa_parallel_sessions',
     'neon_wavelet_bitexact', 'neon_concurrency_contract',
+    # #34: the executable capability matrix and its selection/refusal bindings
+    # must not disappear from standalone CI without the gate turning red.
+    'backend_capability_matrix', 'backend_capability_selection',
+    'backend_capability_refusals',
     # SDK-free Python contracts shared with the regular test tree; they are
     # registered by hypercine_register_sdk_free_contracts(), so their absence
     # from this inventory would let a dropped registration stay green.
