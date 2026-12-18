@@ -844,6 +844,13 @@ if(HYPERCINE_BUILD_STANDALONE)
                 set_tests_properties(vulkan_host_cached_memory PROPERTIES
                     LABELS "vulkan;linux" TIMEOUT 300 RUN_SERIAL TRUE)
             endif()
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(test_vulkan_host_cached_memory_4k tests/test_vulkan_host_cached_memory_4k.cpp)
+                target_link_libraries(test_vulkan_host_cached_memory_4k PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_host_cached_memory_4k COMMAND test_vulkan_host_cached_memory_4k)
+                set_tests_properties(vulkan_host_cached_memory_4k PROPERTIES
+                    LABELS "vulkan;linux" TIMEOUT 600 RUN_SERIAL TRUE)
+            endif()
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
