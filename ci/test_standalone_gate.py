@@ -944,6 +944,112 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         self.assertNotIn('subprocess', helper)
 
 
+class RequiredCommandFixtureContentTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    FIXTURE_FILES = (
+        'tests/fixtures/macos-filmscan3/flat.cfhd',
+        'tests/verify_filmscan3_fixtures.cmake',
+        'tests/verify_oracle_fixtures.cmake',
+    )
+    FIXTURE_DIRECTORIES = (
+        'tests/fixtures/standalone',
+        'tests/fixtures/windows-oracle',
+    )
+    # Size and SHA-256 of the committed blobs. The two .cmake files and two
+    # manifest.json files are text without a gitattributes pin, so a Windows
+    # checkout with core.autocrlf=true rewrites their LF line endings and
+    # changes the raw bytes; line endings are normalized before pinning.
+    FIXTURE_FILE_CONTENT = {
+        'tests/fixtures/macos-filmscan3/flat.cfhd':
+            (185648, 'd75e6af7980558e42a520e8ce3bd3513626a854c3210da1c8b78240f4d75d6df'),
+        'tests/verify_filmscan3_fixtures.cmake':
+            (806, '2be073a8a4047575aa647e6334e3ff2d895baa01c52f21a9a2668e99ea4c1004'),
+        'tests/verify_oracle_fixtures.cmake':
+            (2066, '70b56b8f415bdc85ce9986e0edfdaf3507f63f34bf6ab82b56ed0dcffe546ca8'),
+    }
+    MANIFEST_SIZES = {
+        'tests/fixtures/standalone': 2035,
+        'tests/fixtures/windows-oracle': 1648,
+    }
+    MANIFEST_FILE_COUNTS = {
+        'tests/fixtures/standalone': 12,
+        'tests/fixtures/windows-oracle': 8,
+    }
+    LFS_POINTER_PREFIX = b'version https://git-lfs.github.com/spec/'
+
+    @staticmethod
+    def committed_text_bytes(data):
+        return data.replace(b'\r\n', b'\n')
+
+    def test_three_fixture_files_are_non_empty_and_not_git_lfs_pointers(self):
+        self.assertEqual(tuple(sorted(self.FIXTURE_FILES)),
+                         tuple(sorted(self.FIXTURE_FILE_CONTENT)))
+        self.assertEqual(len(self.FIXTURE_FILES), 3)
+        checked = {}
+        for relative in self.FIXTURE_FILES:
+            target = self.root.joinpath(*relative.split('/'))
+            self.assertTrue(target.is_file(), relative)
+            self.assertFalse(target.is_dir(), relative)
+            data = target.read_bytes()
+            if relative.endswith('.cfhd'):
+                committed = data
+            else:
+                committed = self.committed_text_bytes(data)
+            expected_size, expected_sha256 = self.FIXTURE_FILE_CONTENT[relative]
+            self.assertNotEqual(len(committed), 0, relative)
+            self.assertFalse(committed.startswith(self.LFS_POINTER_PREFIX), relative)
+            self.assertEqual(len(committed), expected_size, relative)
+            self.assertEqual(hashlib.sha256(committed).hexdigest(), expected_sha256, relative)
+            checked[relative] = committed
+        manifest = json.loads(
+            (self.root / 'tests/fixtures/macos-filmscan3/manifest.json').read_text(
+                encoding='utf-8'))
+        sample = manifest['samples'][0]
+        flat = checked['tests/fixtures/macos-filmscan3/flat.cfhd']
+        self.assertEqual(sample['file'], 'flat.cfhd')
+        self.assertEqual(sample['byte_length'], len(flat))
+        self.assertEqual(sample['byte_length'], 185648)
+        self.assertEqual(sample['sha256'], hashlib.sha256(flat).hexdigest())
+        self.assertEqual(
+            sample['sha256'],
+            self.FIXTURE_FILE_CONTENT['tests/fixtures/macos-filmscan3/flat.cfhd'][1])
+
+    def test_two_fixture_manifests_declare_twenty_matching_files(self):
+        self.assertEqual(tuple(sorted(self.FIXTURE_DIRECTORIES)),
+                         tuple(sorted(self.MANIFEST_SIZES)))
+        self.assertEqual(tuple(sorted(self.MANIFEST_SIZES)),
+                         tuple(sorted(self.MANIFEST_FILE_COUNTS)))
+        self.assertEqual(len(self.FIXTURE_DIRECTORIES), 2)
+        declared_total = 0
+        matched_total = 0
+        for relative in self.FIXTURE_DIRECTORIES:
+            directory = self.root.joinpath(*relative.split('/'))
+            self.assertTrue(directory.is_dir(), relative)
+            manifest_path = directory / 'manifest.json'
+            self.assertTrue(manifest_path.is_file(), str(manifest_path))
+            raw = manifest_path.read_bytes()
+            self.assertEqual(len(self.committed_text_bytes(raw)), self.MANIFEST_SIZES[relative],
+                             relative)
+            manifest = json.loads(raw.decode('utf-8'))
+            self.assertIsInstance(manifest, dict, relative)
+            files = manifest['files']
+            self.assertIsInstance(files, list, relative)
+            self.assertEqual(len(files), self.MANIFEST_FILE_COUNTS[relative], relative)
+            declared_total += len(files)
+            names = [entry['file'] for entry in files]
+            self.assertEqual(len(names), len(set(names)), relative)
+            for entry in files:
+                self.assertTrue({'file', 'bytes', 'sha256'} <= set(entry), relative)
+                data = directory.joinpath(*entry['file'].split('/')).read_bytes()
+                self.assertNotEqual(len(data), 0, str(entry['file']))
+                self.assertEqual(len(data), entry['bytes'], str(entry['file']))
+                self.assertEqual(hashlib.sha256(data).hexdigest(), entry['sha256'],
+                                 str(entry['file']))
+                matched_total += 1
+        self.assertEqual(declared_total, 20)
+        self.assertEqual(matched_total, 20)
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
