@@ -10,7 +10,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-independent-replay-20261031.json",
-      "source_sha256": "4099a91393c15ddce3b06fb9e35d908074ef42e78c2f0d40917ca2e20f1f1c14",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
       "status": "NOT_ESTABLISHED",
       "subject": "archive_to_pristine_source_reproduction"
     },
@@ -24,7 +24,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-independent-replay-20261031.json",
-      "source_sha256": "4099a91393c15ddce3b06fb9e35d908074ef42e78c2f0d40917ca2e20f1f1c14",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
       "status": "PASS",
       "subject": "bounded_replay_execution"
     },
@@ -41,7 +41,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "packet_semantics",
       "source": "docs/evidence/issue321-independent-replay-20261031.json",
-      "source_sha256": "4099a91393c15ddce3b06fb9e35d908074ef42e78c2f0d40917ca2e20f1f1c14",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
       "status": "PASS",
       "subject": "bounded_replay_normalized_equality"
     },
@@ -52,7 +52,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-independent-replay-20261031.json",
-      "source_sha256": "4099a91393c15ddce3b06fb9e35d908074ef42e78c2f0d40917ca2e20f1f1c14",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
       "status": "NOT_ESTABLISHED",
       "subject": "historical_build_execution_attestation"
     },
@@ -63,7 +63,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "state_evidence",
       "source": "docs/evidence/issue321-independent-replay-20261031.json",
-      "source_sha256": "4099a91393c15ddce3b06fb9e35d908074ef42e78c2f0d40917ca2e20f1f1c14",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
       "status": "NOT_MEASURED",
       "subject": "historical_generator_seed_and_playback_cadence"
     },
@@ -74,7 +74,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "pixel_semantics",
       "source": "docs/evidence/issue321-independent-replay-20261031.json",
-      "source_sha256": "4099a91393c15ddce3b06fb9e35d908074ef42e78c2f0d40917ca2e20f1f1c14",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
       "status": "UNQUALIFIED",
       "subject": "independent_pixel_decoder_gpu_product_qualification"
     },
@@ -88,7 +88,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-independent-replay-20261031.json",
-      "source_sha256": "4099a91393c15ddce3b06fb9e35d908074ef42e78c2f0d40917ca2e20f1f1c14",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
       "status": "ASSERTION_ONLY",
       "subject": "retained_build_records"
     },
@@ -102,7 +102,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-independent-replay-20261031.json",
-      "source_sha256": "4099a91393c15ddce3b06fb9e35d908074ef42e78c2f0d40917ca2e20f1f1c14",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
       "status": "ASSERTION_ONLY",
       "subject": "retained_sdk_library_identity"
     },
@@ -113,7 +113,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "state_evidence",
       "source": "docs/evidence/issue321-independent-replay-20261031.json",
-      "source_sha256": "4099a91393c15ddce3b06fb9e35d908074ef42e78c2f0d40917ca2e20f1f1c14",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
       "status": "NOT_MEASURED",
       "subject": "playback_framerate_cadence"
     },
@@ -130,7 +130,7 @@
       "scope": "Existing quality-state-only Release; tests ON; upstream/benchmarks/CUDA OFF",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-independent-validation-20261031.json",
-      "source_sha256": "95e730e891fee19cfa83a3944c9a9c5c2561efb1a9aac856d63e5a3ec23eb94d",
+      "source_sha256": "50b88348db59ca28b1f0fd432f9203028a3ef2973519cf8266af4b2ac7839a7b",
       "status": "PASS",
       "subject": "ctest_execution"
     },
@@ -143,7 +143,7 @@
       "scope": "Existing quality-state-only Release; tests ON; upstream/benchmarks/CUDA OFF",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-independent-validation-20261031.json",
-      "source_sha256": "95e730e891fee19cfa83a3944c9a9c5c2561efb1a9aac856d63e5a3ec23eb94d",
+      "source_sha256": "50b88348db59ca28b1f0fd432f9203028a3ef2973519cf8266af4b2ac7839a7b",
       "status": "ASSERTION_ONLY",
       "subject": "recorded_working_tree_file_digests"
     },
@@ -159,7 +159,7 @@
       "scope": "quality-state-only Release; tests ON; upstream/benchmarks/CUDA OFF",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-native-validation-20261030.json",
-      "source_sha256": "3a4c4804ee0295414d3b2327bd11a8c228ba632a1a1305078c3f04d3e55510db",
+      "source_sha256": "cab7e180a13256b57ecc6cb8b72c19dcaed667ea0c146ec351c557532e0d2428",
       "status": "PASS",
       "subject": "ctest_execution"
     },
@@ -172,7 +172,7 @@
       "scope": "quality-state-only Release; tests ON; upstream/benchmarks/CUDA OFF",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-native-validation-20261030.json",
-      "source_sha256": "3a4c4804ee0295414d3b2327bd11a8c228ba632a1a1305078c3f04d3e55510db",
+      "source_sha256": "cab7e180a13256b57ecc6cb8b72c19dcaed667ea0c146ec351c557532e0d2428",
       "status": "ASSERTION_ONLY",
       "subject": "recorded_working_tree_file_digests"
     },
@@ -189,7 +189,7 @@
       "scope": "Current retained source/object observations; not historical source-to-binary attestation.",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-origin-inspection-20261031.json",
-      "source_sha256": "220236502c4948600f89f688ceea32a52b4ca8d3d3afe6a3290c2c8cba10d86e",
+      "source_sha256": "947f74d92993d77d48803f2cb43db504733d89aee0b468257d2f8a00c59be6d6",
       "status": "PASS",
       "subject": "current_retained_member_observations"
     },
@@ -200,7 +200,7 @@
       "scope": "Current retained source/object observations; not historical source-to-binary attestation.",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-origin-inspection-20261031.json",
-      "source_sha256": "220236502c4948600f89f688ceea32a52b4ca8d3d3afe6a3290c2c8cba10d86e",
+      "source_sha256": "947f74d92993d77d48803f2cb43db504733d89aee0b468257d2f8a00c59be6d6",
       "status": "NOT_ESTABLISHED",
       "subject": "historical_source_to_binary"
     },
@@ -216,7 +216,7 @@
       "scope": "Local working-tree correction; hosted CI on a committed revised head remains required.",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-path-normalization-20261031.json",
-      "source_sha256": "ff22c5c2b79453540961ff51cb3e7c1b9acdf21e9245608b757702bb446b8f9b",
+      "source_sha256": "fc3007ba210e6af1f0b753f705520ab0dc872956a82a59beb77d4d117ccf6151",
       "status": "PASS",
       "subject": "ctest_execution_local_correction"
     },
@@ -227,7 +227,7 @@
       "scope": "Local working-tree correction; hosted CI on a committed revised head remains required.",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-path-normalization-20261031.json",
-      "source_sha256": "ff22c5c2b79453540961ff51cb3e7c1b9acdf21e9245608b757702bb446b8f9b",
+      "source_sha256": "fc3007ba210e6af1f0b753f705520ab0dc872956a82a59beb77d4d117ccf6151",
       "status": "NOT_RUN",
       "subject": "hosted_ci_rerun"
     },
@@ -243,7 +243,7 @@
       "scope": "Local working-tree correction; hosted CI on a committed revised head remains required.",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-path-normalization-20261031.json",
-      "source_sha256": "ff22c5c2b79453540961ff51cb3e7c1b9acdf21e9245608b757702bb446b8f9b",
+      "source_sha256": "fc3007ba210e6af1f0b753f705520ab0dc872956a82a59beb77d4d117ccf6151",
       "status": "PASS",
       "subject": "local_working_tree_correction"
     },
@@ -254,7 +254,7 @@
       "scope": "Local working-tree correction; hosted CI on a committed revised head remains required.",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-path-normalization-20261031.json",
-      "source_sha256": "ff22c5c2b79453540961ff51cb3e7c1b9acdf21e9245608b757702bb446b8f9b",
+      "source_sha256": "fc3007ba210e6af1f0b753f705520ab0dc872956a82a59beb77d4d117ccf6151",
       "status": "NOT_ESTABLISHED",
       "subject": "historical_execution_attestation"
     },
@@ -267,7 +267,7 @@
       "scope": "Local working-tree correction; hosted CI on a committed revised head remains required.",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-path-normalization-20261031.json",
-      "source_sha256": "ff22c5c2b79453540961ff51cb3e7c1b9acdf21e9245608b757702bb446b8f9b",
+      "source_sha256": "fc3007ba210e6af1f0b753f705520ab0dc872956a82a59beb77d4d117ccf6151",
       "status": "PASS",
       "subject": "retained_record_path_recheck"
     },
@@ -283,7 +283,7 @@
       "scope": "current retained archive SHA-256 and length readback; not historical attestation",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-retained-archive-20261030.json",
-      "source_sha256": "8f052664f59170db4f597a8a0f90792d3c479de20a3e63169c8f29551b82d483",
+      "source_sha256": "0be2affcf1f2a59cb33b0fea4882bbca6c087f36ba26e78dc028b79927baec45",
       "status": "PASS_FULL_SHA256_AND_LENGTH_READBACK",
       "subject": "retained_archive_readback"
     },
@@ -294,7 +294,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-retained-provenance-20261030.json",
-      "source_sha256": "3ae6c358627d9aea13fa62e5567cf8a76eb070b816fde314d69a9a4a45626a0f",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
       "status": "NOT_ESTABLISHED",
       "subject": "archive_to_pristine_source_reproduction"
     },
@@ -307,7 +307,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-retained-provenance-20261030.json",
-      "source_sha256": "3ae6c358627d9aea13fa62e5567cf8a76eb070b816fde314d69a9a4a45626a0f",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
       "status": "PASS",
       "subject": "bounded_replay_execution"
     },
@@ -324,7 +324,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "packet_semantics",
       "source": "docs/evidence/issue321-retained-provenance-20261030.json",
-      "source_sha256": "3ae6c358627d9aea13fa62e5567cf8a76eb070b816fde314d69a9a4a45626a0f",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
       "status": "PASS",
       "subject": "bounded_replay_normalized_equality"
     },
@@ -335,7 +335,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-retained-provenance-20261030.json",
-      "source_sha256": "3ae6c358627d9aea13fa62e5567cf8a76eb070b816fde314d69a9a4a45626a0f",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
       "status": "NOT_ESTABLISHED",
       "subject": "historical_build_execution_attestation"
     },
@@ -346,7 +346,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "state_evidence",
       "source": "docs/evidence/issue321-retained-provenance-20261030.json",
-      "source_sha256": "3ae6c358627d9aea13fa62e5567cf8a76eb070b816fde314d69a9a4a45626a0f",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
       "status": "NOT_MEASURED",
       "subject": "historical_generator_seed_and_playback_cadence"
     },
@@ -357,7 +357,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "pixel_semantics",
       "source": "docs/evidence/issue321-retained-provenance-20261030.json",
-      "source_sha256": "3ae6c358627d9aea13fa62e5567cf8a76eb070b816fde314d69a9a4a45626a0f",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
       "status": "UNQUALIFIED",
       "subject": "independent_pixel_decoder_gpu_product_qualification"
     },
@@ -371,7 +371,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-retained-provenance-20261030.json",
-      "source_sha256": "3ae6c358627d9aea13fa62e5567cf8a76eb070b816fde314d69a9a4a45626a0f",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
       "status": "ASSERTION_ONLY",
       "subject": "retained_build_records"
     },
@@ -385,7 +385,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-retained-provenance-20261030.json",
-      "source_sha256": "3ae6c358627d9aea13fa62e5567cf8a76eb070b816fde314d69a9a4a45626a0f",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
       "status": "ASSERTION_ONLY",
       "subject": "retained_sdk_library_identity"
     },
@@ -396,7 +396,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "state_evidence",
       "source": "docs/evidence/issue321-retained-provenance-20261030.json",
-      "source_sha256": "3ae6c358627d9aea13fa62e5567cf8a76eb070b816fde314d69a9a4a45626a0f",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
       "status": "NOT_MEASURED",
       "subject": "playback_framerate_cadence"
     },
@@ -407,7 +407,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-retained-replay-20261102.json",
-      "source_sha256": "977d3c6ec98422f8bc2146b2f36d868cf2cad0fd555070b817ae3113b214f5b1",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
       "status": "NOT_ESTABLISHED",
       "subject": "archive_to_pristine_source_reproduction"
     },
@@ -421,7 +421,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-retained-replay-20261102.json",
-      "source_sha256": "977d3c6ec98422f8bc2146b2f36d868cf2cad0fd555070b817ae3113b214f5b1",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
       "status": "PASS",
       "subject": "bounded_replay_execution"
     },
@@ -438,7 +438,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "packet_semantics",
       "source": "docs/evidence/issue321-retained-replay-20261102.json",
-      "source_sha256": "977d3c6ec98422f8bc2146b2f36d868cf2cad0fd555070b817ae3113b214f5b1",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
       "status": "PASS",
       "subject": "bounded_replay_normalized_equality"
     },
@@ -449,7 +449,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-retained-replay-20261102.json",
-      "source_sha256": "977d3c6ec98422f8bc2146b2f36d868cf2cad0fd555070b817ae3113b214f5b1",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
       "status": "NOT_ESTABLISHED",
       "subject": "historical_build_execution_attestation"
     },
@@ -460,7 +460,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "state_evidence",
       "source": "docs/evidence/issue321-retained-replay-20261102.json",
-      "source_sha256": "977d3c6ec98422f8bc2146b2f36d868cf2cad0fd555070b817ae3113b214f5b1",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
       "status": "NOT_MEASURED",
       "subject": "historical_generator_seed_and_playback_cadence"
     },
@@ -471,7 +471,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "pixel_semantics",
       "source": "docs/evidence/issue321-retained-replay-20261102.json",
-      "source_sha256": "977d3c6ec98422f8bc2146b2f36d868cf2cad0fd555070b817ae3113b214f5b1",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
       "status": "UNQUALIFIED",
       "subject": "independent_pixel_decoder_gpu_product_qualification"
     },
@@ -485,7 +485,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-retained-replay-20261102.json",
-      "source_sha256": "977d3c6ec98422f8bc2146b2f36d868cf2cad0fd555070b817ae3113b214f5b1",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
       "status": "ASSERTION_ONLY",
       "subject": "retained_build_records"
     },
@@ -499,7 +499,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-retained-replay-20261102.json",
-      "source_sha256": "977d3c6ec98422f8bc2146b2f36d868cf2cad0fd555070b817ae3113b214f5b1",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
       "status": "ASSERTION_ONLY",
       "subject": "retained_sdk_library_identity"
     },
@@ -510,7 +510,7 @@
       "scope": "retained Windows artifacts and bounded replay; no conformance claim",
       "separation": "state_evidence",
       "source": "docs/evidence/issue321-retained-replay-20261102.json",
-      "source_sha256": "977d3c6ec98422f8bc2146b2f36d868cf2cad0fd555070b817ae3113b214f5b1",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
       "status": "NOT_MEASURED",
       "subject": "playback_framerate_cadence"
     },
@@ -525,7 +525,7 @@
       "scope": "Current local compiler probe versus retained CMake version; not historical attestation.",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-toolchain-drift-20261102.json",
-      "source_sha256": "cc1e5f73c5baa8a65f81ecaf4f6a4d80c9457346f32f6f1221aa00fb8142a920",
+      "source_sha256": "ceb707d135eee1016fecc4d5cc8f43ebd02400f71ad183b04dbe113cf3467841",
       "status": "TOOLCHAIN_VERSION_DRIFT",
       "subject": "current_compiler_probe_vs_retained_version"
     },
@@ -536,7 +536,7 @@
       "scope": "Current local compiler probe versus retained CMake version; not historical attestation.",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-toolchain-drift-20261102.json",
-      "source_sha256": "cc1e5f73c5baa8a65f81ecaf4f6a4d80c9457346f32f6f1221aa00fb8142a920",
+      "source_sha256": "ceb707d135eee1016fecc4d5cc8f43ebd02400f71ad183b04dbe113cf3467841",
       "status": "NOT_ESTABLISHED",
       "subject": "historical_compiler_identity"
     },
@@ -554,7 +554,7 @@
       "scope": "Existing quality-state-only Release; tests ON; upstream/benchmarks/CUDA OFF",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-toolchain-validation-20261102.json",
-      "source_sha256": "751a10042a6b98f9e2cf93387fef281cc69e68201c4c372a9ac1db814ac4b3ff",
+      "source_sha256": "43014993b8d9ea4be1868834563e55d0ccb790a4180a89ac7876fe6b6f8e4003",
       "status": "PASS",
       "subject": "ctest_execution"
     },
@@ -567,7 +567,7 @@
       "scope": "Existing quality-state-only Release; tests ON; upstream/benchmarks/CUDA OFF",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-toolchain-validation-20261102.json",
-      "source_sha256": "751a10042a6b98f9e2cf93387fef281cc69e68201c4c372a9ac1db814ac4b3ff",
+      "source_sha256": "43014993b8d9ea4be1868834563e55d0ccb790a4180a89ac7876fe6b6f8e4003",
       "status": "ASSERTION_ONLY",
       "subject": "recorded_working_tree_file_digests"
     },
@@ -580,7 +580,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "UNPROVEN",
       "subject": "capture_source_semantics"
     },
@@ -598,7 +598,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "UNQUALIFIED",
       "subject": "ctest_execution_corpus_receipt"
     },
@@ -616,7 +616,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "packet_semantics",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "PASS",
       "subject": "normalized_packet_equality_filmscan1"
     },
@@ -634,7 +634,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "packet_semantics",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "PASS",
       "subject": "normalized_packet_equality_high"
     },
@@ -645,7 +645,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "UNPROVEN",
       "subject": "historic_build_compiler_flags_inputs"
     },
@@ -656,7 +656,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "NOT_ESTABLISHED",
       "subject": "historic_process_execution"
     },
@@ -670,7 +670,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "packet_semantics",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "UNQUALIFIED",
       "subject": "independent_bitstream_correctness"
     },
@@ -683,7 +683,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "pixel_semantics",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "UNQUALIFIED",
       "subject": "independent_pixel_expectation"
     },
@@ -694,7 +694,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "NOT_MEASURED",
       "subject": "input_to_packet_causality"
     },
@@ -705,7 +705,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "NOT_MEASURED",
       "subject": "linux_executable_reproduction_and_generator_hash"
     },
@@ -723,7 +723,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "packet_semantics",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "PASS",
       "subject": "normalized_packet_equality_low"
     },
@@ -738,7 +738,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "ASSERTION_ONLY",
       "subject": "corpus_manifest_indexes"
     },
@@ -749,7 +749,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "ASSERTION_ONLY",
       "subject": "input_bytes_and_order_manifest_binding"
     },
@@ -767,7 +767,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "packet_semantics",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "PASS",
       "subject": "normalized_packet_equality_medium"
     },
@@ -778,7 +778,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "temporal_scope",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "UNPROVEN",
       "subject": "original_generator_seed_timestamps_host"
     },
@@ -789,7 +789,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "state_evidence",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "NOT_MEASURED",
       "subject": "playback_framerate"
     },
@@ -802,7 +802,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "state_evidence",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "INFERRED_FROM_TRACE",
       "subject": "rate_limiter_state_from_trace"
     },
@@ -817,7 +817,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "pixel_semantics",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "UNQUALIFIED",
       "subject": "ffmpeg_oracle_qualification"
     },
@@ -828,7 +828,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "state_evidence",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "NOT_MEASURED",
       "subject": "thirty_fps_cadence"
     },
@@ -846,7 +846,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "state_evidence",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "INFERRED_FROM_TRACE",
       "subject": "trace_derived_rate_state"
     },
@@ -857,7 +857,7 @@
       "scope": "integrity and independent bounded packet observations; not codec conformance",
       "separation": "record_origin",
       "source": "docs/evidence/issue321-windows-corpus.json",
-      "source_sha256": "02056d95b156fd8f0bb914ab3e07f3ca1002bff806480b5e9518890070ea26fa",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
       "status": "ASSERTION_ONLY",
       "subject": "windows_static_library_and_capture_executables"
     }

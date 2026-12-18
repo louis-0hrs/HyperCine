@@ -18,8 +18,8 @@
 
 | File | Identity | Purpose |
 | --- | --- | --- |
-| `docs/evidence/issue321-ledger-20261214.json` | 39490 bytes, SHA-256 `5a70052ba06f1d08507ff92171478da218fc79e18d240bf2acfe7a969e1a698c` | Derived qualification ledger; exact output of `tools/issue321_ledger.py` over the eleven committed receipts |
-| `docs/validation/ISSUE321_LEDGER_20261214.md` | 21171 bytes, 182 lines, SHA-256 `9ad141cdbb2645902949ddf46f177a0a26d138e0df4c16a7fbcf8377dfbff7f8` | Populated ledger tables, successor/handoff matrix and completion checklist |
+| `docs/evidence/issue321-ledger-20261214.json` | 39490 bytes, SHA-256 `06d4b946000d87f08b8ccbb2f772e7f344dcc83deddc7eeafd75bb4f1910c349` | Derived qualification ledger; exact output of `tools/issue321_ledger.py` over the eleven committed receipts |
+| `docs/validation/ISSUE321_LEDGER_20261214.md` | 21171 bytes, 182 lines, SHA-256 `bb4ec651de23eb3fbe4ab6bbc4a23316d977f8c2ff8e1ef40c28b41ca668fcbf` | Populated ledger tables, successor/handoff matrix and completion checklist |
 | `docs/validation/ISSUE321_HANDOFF_20261214.md` | this file | Exact identities, executed checks, limits and next action |
 | `tools/issue321_ledger.py` | one identifier line changed (`local-working-tree-correction` to `local_working_tree_correction`) | Row-id suffix rename only: the dot-joined derived id had tripped `PRIVATE_DNS` as a false positive; no status, claim class, separation, source, count, schema or scanner change |
 
