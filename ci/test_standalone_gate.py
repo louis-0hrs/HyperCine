@@ -3,6 +3,7 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Regression checks for false-green CI results, independent of a codec build."""
 import copy
+import fnmatch
 import os
 from pathlib import Path, PureWindowsPath, PurePosixPath
 import re
@@ -2285,6 +2286,552 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         counts = self.check_derivation_sync(derived, literals, roots, specs)
         self.assertEqual((counts['source_tokens'], counts['literal_sets'],
                           counts['path_literals']), (97, 4, 20))
+
+
+class RequiredCommandFixtureAttributeBindingTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    ATTRIBUTES = {
+        'tests/fixtures/standalone/.gitattributes': (
+            182,
+            'cc54db0db2ea7fa049fc761c1da605129da5decfa8618e1eab56585e8538041f',
+            6,
+            4,
+        ),
+        'tests/fixtures/windows-oracle/.gitattributes': (
+            171,
+            'db9d3401567330bcffa47df21c6f3be85a932eba8423553a924364023d9a1ed7',
+            5,
+            3,
+        ),
+        'tests/fixtures/macos-filmscan3/.gitattributes': (
+            99,
+            '539fda03ae33c52753506eec15457129b74c4c781d55cd8ed5ad9131a7e56b27',
+            3,
+            1,
+        ),
+    }
+    RULES = {
+        'tests/fixtures/standalone': (
+            ('*.cfhd', 'binary'),
+            ('*.p10', 'binary'),
+            ('*.input-p10', 'binary'),
+            ('*.bgra', 'binary'),
+        ),
+        'tests/fixtures/windows-oracle': (
+            ('*.cfhd', 'binary'),
+            ('*.sdk-p10', 'binary'),
+            ('*.sdk-bgra', 'binary'),
+        ),
+        'tests/fixtures/macos-filmscan3': (
+            ('*.cfhd', '-text'),
+        ),
+    }
+    DIRECTIVES = {'binary': 7, '-text': 1}
+    DECLARATIONS = {
+        'tests/fixtures/standalone': (12, 0, 0),
+        'tests/fixtures/windows-oracle': (8, 0, 0),
+        'tests/fixtures/macos-filmscan3': (0, 2, 9),
+    }
+    PATTERN_HITS = {
+        ('tests/fixtures/standalone', '*.cfhd'): 3,
+        ('tests/fixtures/standalone', '*.p10'): 3,
+        ('tests/fixtures/standalone', '*.input-p10'): 3,
+        ('tests/fixtures/standalone', '*.bgra'): 3,
+        ('tests/fixtures/windows-oracle', '*.cfhd'): 1,
+        ('tests/fixtures/windows-oracle', '*.sdk-p10'): 4,
+        ('tests/fixtures/windows-oracle', '*.sdk-bgra'): 3,
+        ('tests/fixtures/macos-filmscan3', '*.cfhd'): 2,
+    }
+    SHARED = {'flat.cfhd': 2, 'gradient.cfhd': 2}
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+
+    @staticmethod
+    def parse_attribute_lines(relative, data):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(data, bytes):
+            raise ValueError('Fixture attribute file is not bytes: ' + label)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError('Fixture attribute file is not UTF-8: ' + label) from None
+        if not text.endswith('\n'):
+            raise ValueError('Fixture attribute file has no final newline: ' + label)
+        lines = text[:-1].split('\n')
+        if len(lines) < 2 or any(not line.startswith('#') for line in lines[:2]):
+            raise ValueError('Fixture attribute header drift: ' + label)
+        if any(line.startswith('#') for line in lines[2:]):
+            raise ValueError('Fixture attribute header drift: ' + label)
+        rules = []
+        seen = set()
+        for line in lines[2:]:
+            if not line:
+                raise ValueError('Fixture attribute file has a blank line: ' + label)
+            tokens = line.split()
+            if len(tokens) != 2:
+                raise ValueError('Fixture attribute line drift: ' + label)
+            pattern, directive = tokens
+            if (not pattern.startswith('*')
+                    or any(character in pattern for character in '/\\')
+                    or any(character.isspace() for character in pattern)):
+                raise ValueError('Fixture attribute pattern drift: ' + label)
+            if directive not in ('binary', '-text'):
+                raise ValueError('Fixture attribute directive drift: ' + label)
+            if pattern in seen:
+                raise ValueError('Fixture attribute duplicate pattern: ' + label)
+            seen.add(pattern)
+            rules.append((pattern, directive))
+        return tuple(rules)
+
+    @classmethod
+    def check_attribute_file(cls, root, relative, byte_length, digest, line_count,
+                             pattern_count):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative or relative.startswith('/')
+                or '\\' in relative or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError('Fixture attribute path is unsafe: ' + label)
+        target = root.joinpath(*parts)
+        if not target.is_file():
+            raise ValueError('Fixture attribute file is missing: ' + relative)
+        raw = target.read_bytes()
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError('Fixture attribute file is a Git LFS pointer: ' + relative)
+        data = raw.replace(b'\r\n', b'\n')
+        if not data:
+            raise ValueError('Fixture attribute file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError('Fixture attribute size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError('Fixture attribute digest mismatch: ' + relative)
+        try:
+            decoded = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError('Fixture attribute file is not UTF-8: ' + relative) from None
+        if len(decoded.splitlines()) != line_count:
+            raise ValueError('Fixture attribute line count mismatch: ' + relative)
+        rules = cls.parse_attribute_lines(relative, data)
+        if len(rules) != pattern_count:
+            raise ValueError('Fixture attribute pattern count mismatch: ' + relative)
+        return rules
+
+    @classmethod
+    def check_rules(cls, rules_by_dir, expected):
+        if not isinstance(rules_by_dir, dict) or set(rules_by_dir) != set(expected):
+            raise ValueError('Fixture attribute directory set drift')
+        pattern_total = 0
+        tokens = set()
+        directives = {}
+        for relative, wanted in expected.items():
+            rules = rules_by_dir[relative]
+            if not isinstance(rules, (tuple, list)) or tuple(rules) != tuple(wanted):
+                raise ValueError('Fixture attribute rules differ: ' + relative)
+            for pattern, directive in rules:
+                pattern_total += 1
+                tokens.add(pattern)
+                directives[directive] = directives.get(directive, 0) + 1
+        if pattern_total != 8:
+            raise ValueError('Fixture attribute pattern count drift')
+        if directives != cls.DIRECTIVES:
+            raise ValueError('Fixture attribute directive count drift')
+        if len(tokens) != 6:
+            raise ValueError('Fixture attribute pattern token drift')
+        return {
+            'directories': len(expected), 'patterns': pattern_total,
+            'tokens': len(tokens), 'directives': dict(directives),
+        }
+
+    @classmethod
+    def check_coverage(cls, rules_by_dir, payloads_by_dir):
+        if (not isinstance(rules_by_dir, dict) or not isinstance(payloads_by_dir, dict)
+                or set(rules_by_dir) != set(cls.RULES)
+                or set(payloads_by_dir) != set(cls.RULES)):
+            raise ValueError('Fixture attribute coverage drift: directories')
+        hits = {}
+        occurrences = {}
+        source_total = 0
+        for relative in cls.RULES:
+            rules = rules_by_dir[relative]
+            if not isinstance(rules, (tuple, list)):
+                raise ValueError('Fixture attribute coverage drift: ' + relative)
+            patterns = [pattern for pattern, _directive in rules]
+            entry = payloads_by_dir[relative]
+            if not isinstance(entry, (tuple, list)) or len(entry) != 2:
+                raise ValueError('Fixture attribute coverage drift: ' + relative)
+            payloads, sources = entry
+            if (not isinstance(payloads, (tuple, list))
+                    or not isinstance(sources, (tuple, list))):
+                raise ValueError('Fixture attribute coverage drift: ' + relative)
+            expected = cls.DECLARATIONS[relative]
+            if ((len(payloads), len(sources))
+                    != (expected[0] + expected[1], expected[2])):
+                raise ValueError(
+                    'Fixture attribute coverage drift: declarations: ' + relative)
+            if len(set(patterns)) != len(patterns):
+                raise ValueError(
+                    'Fixture attribute coverage drift: duplicate pattern: ' + relative)
+            for name in payloads:
+                occurrences[name] = occurrences.get(name, 0) + 1
+            for pattern in patterns:
+                hits[(relative, pattern)] = sum(
+                    1 for name in payloads if fnmatch.fnmatchcase(name, pattern))
+            for name in payloads:
+                matched = [pattern for pattern in patterns
+                           if fnmatch.fnmatchcase(name, pattern)]
+                if len(matched) != 1:
+                    raise ValueError(
+                        'Fixture attribute coverage drift: ' + relative + ':' + name)
+            for name in sources:
+                source_total += 1
+                if any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns):
+                    raise ValueError(
+                        'Fixture attribute coverage drift: source '
+                        + relative + ':' + name)
+        if hits != cls.PATTERN_HITS:
+            raise ValueError('Fixture attribute coverage drift: pattern hits')
+        payload_total = sum(len(payloads_by_dir[relative][0]) for relative in cls.RULES)
+        if payload_total != 22:
+            raise ValueError('Fixture attribute coverage drift: payload count')
+        if sum(hits.values()) != 22:
+            raise ValueError('Fixture attribute coverage drift: hit count')
+        if len(hits) != 8 or any(value == 0 for value in hits.values()):
+            raise ValueError('Fixture attribute coverage drift: pattern usage')
+        if len(occurrences) != 20 or sum(occurrences.values()) != 22:
+            raise ValueError('Fixture attribute coverage drift: occurrences')
+        shared = {name: count for name, count in occurrences.items() if count > 1}
+        if shared != cls.SHARED:
+            raise ValueError('Fixture attribute coverage drift: shared payloads')
+        if source_total != 9:
+            raise ValueError('Fixture attribute coverage drift: source count')
+        return {
+            'directories': len(rules_by_dir), 'payload_names': payload_total,
+            'distinct_payloads': len(occurrences),
+            'payload_occurrences': sum(occurrences.values()),
+            'shared': dict(shared), 'matched': payload_total, 'unmatched': 0,
+            'ambiguous': 0, 'patterns_used': len(hits), 'hits': sum(hits.values()),
+            'sources': source_total, 'source_matches': 0,
+        }
+
+    @classmethod
+    def check_no_overreach(cls, root, rules_by_dir, payloads_by_dir):
+        if (not isinstance(rules_by_dir, dict) or not isinstance(payloads_by_dir, dict)
+                or set(rules_by_dir) != set(cls.RULES)
+                or set(payloads_by_dir) != set(cls.RULES)):
+            raise ValueError('Fixture payload attribute match set drift: directories')
+        total_files = 0
+        total_matched = 0
+        non_payload_total = 0
+        matched_non_payload = 0
+        for relative in cls.RULES:
+            rules = rules_by_dir[relative]
+            entry = payloads_by_dir[relative]
+            if (not isinstance(rules, (tuple, list))
+                    or not isinstance(entry, (tuple, list)) or len(entry) != 2):
+                raise ValueError(
+                    'Fixture payload attribute match set drift: ' + relative)
+            payloads, _sources = entry
+            if not isinstance(payloads, (tuple, list)):
+                raise ValueError(
+                    'Fixture payload attribute match set drift: ' + relative)
+            patterns = [pattern for pattern, _directive in rules]
+            directory = root.joinpath(*relative.split('/'))
+            files = tuple(sorted(entry.name for entry in directory.iterdir()
+                                 if entry.is_file()))
+            expected = cls.DECLARATIONS[relative]
+            if len(files) != expected[0] + expected[1] + 2:
+                raise ValueError(
+                    'Fixture payload attribute file count drift: ' + relative)
+            if 'manifest.json' not in files or '.gitattributes' not in files:
+                raise ValueError(
+                    'Fixture payload attribute file count drift: ' + relative)
+            matched = {name for name in files
+                       if any(fnmatch.fnmatchcase(name, pattern)
+                              for pattern in patterns)}
+            declared = set(payloads)
+            if matched != declared:
+                raise ValueError(
+                    'Fixture payload attribute match set drift: ' + relative)
+            non_payload = set(files) - declared
+            non_payload_total += len(non_payload)
+            matched_non_payload += len(matched & non_payload)
+            total_files += len(files)
+            total_matched += len(matched)
+        if non_payload_total != 6 or matched_non_payload != 0:
+            raise ValueError('Fixture payload attribute match set drift: non-payload')
+        if total_files != 28 or total_matched != 22:
+            raise ValueError('Fixture payload attribute match set drift: totals')
+        return {
+            'directories': len(rules_by_dir), 'files': total_files,
+            'matched': total_matched, 'declared': total_matched,
+            'non_payload': non_payload_total, 'overreach': matched_non_payload,
+        }
+
+    @staticmethod
+    def manifest_payloads(manifest):
+        if not isinstance(manifest, dict):
+            raise ValueError('Fixture manifest is not an object')
+        collected = []
+        for field, key in (('files', 'file'), ('samples', 'file'),
+                           ('sources', 'path')):
+            entries = manifest.get(field, [])
+            if not isinstance(entries, list):
+                raise ValueError('Fixture manifest field is not a list: ' + field)
+            names = []
+            for entry in entries:
+                if not isinstance(entry, dict) or not isinstance(entry.get(key), str):
+                    raise ValueError('Fixture manifest entry is invalid: ' + field)
+                names.append(entry[key])
+            collected.append(tuple(names))
+        return tuple(collected)
+
+    def test_three_fixture_attribute_files_pin_eight_payload_patterns(self):
+        self.assertEqual(len(self.ATTRIBUTES), 3)
+        rules_by_dir = {}
+        total_bytes = 0
+        total_lines = 0
+        total_comments = 0
+        all_patterns = []
+        per_file_patterns = {}
+        cfhd_directories = 0
+        for relative, (byte_length, digest, line_count, pattern_count) in (
+                self.ATTRIBUTES.items()):
+            directory = relative.rsplit('/', 1)[0]
+            self.assertIn(directory, self.RULES)
+            rules = self.check_attribute_file(
+                self.root, relative, byte_length, digest, line_count, pattern_count)
+            raw = self.root.joinpath(*relative.split('/')).read_bytes()
+            self.assertTrue(raw)
+            self.assertFalse(raw.startswith(self.LFS_PREFIX))
+            data = raw.replace(b'\r\n', b'\n')
+            self.assertEqual(len(data), byte_length)
+            text = data.decode('utf-8')
+            lines = text[:-1].split('\n')
+            comments = tuple(line for line in lines if line.startswith('#'))
+            patterns = tuple(line.split()[0] for line in lines
+                             if not line.startswith('#'))
+            self.assertEqual(len(comments), 2)
+            self.assertEqual(len(lines), line_count)
+            self.assertEqual(len(patterns), pattern_count)
+            self.assertEqual(len(lines), len(comments) + len(patterns))
+            self.assertEqual(patterns, tuple(pattern for pattern, _directive in rules))
+            self.assertEqual(len(set(patterns)), len(patterns))
+            for pattern, directive in rules:
+                self.assertIn(directive, ('binary', '-text'))
+                self.assertTrue(pattern.startswith('*'))
+            all_patterns.extend(patterns)
+            per_file_patterns[directory] = len(rules)
+            cfhd_directories += patterns.count('*.cfhd')
+            total_bytes += len(data)
+            total_lines += len(lines)
+            total_comments += len(comments)
+            rules_by_dir[directory] = rules
+        self.assertEqual((total_bytes, total_lines, total_comments), (452, 14, 6))
+        self.assertEqual(len(all_patterns), 8)
+        self.assertEqual(len(set(all_patterns)), 6)
+        self.assertEqual(cfhd_directories, 3)
+        self.assertEqual(per_file_patterns, {
+            'tests/fixtures/standalone': 4,
+            'tests/fixtures/windows-oracle': 3,
+            'tests/fixtures/macos-filmscan3': 1,
+        })
+        summary = self.check_rules(rules_by_dir, self.RULES)
+        self.assertEqual(summary, {
+            'directories': 3, 'patterns': 8, 'tokens': 6,
+            'directives': {'binary': 7, '-text': 1},
+        })
+
+    def test_every_declared_payload_has_exactly_one_matching_attribute_pattern(self):
+        rules_by_dir = {}
+        for relative, (byte_length, digest, line_count, pattern_count) in (
+                self.ATTRIBUTES.items()):
+            directory = relative.rsplit('/', 1)[0]
+            rules_by_dir[directory] = self.check_attribute_file(
+                self.root, relative, byte_length, digest, line_count, pattern_count)
+        self.check_rules(rules_by_dir, self.RULES)
+        payloads_by_dir = {}
+        declarations = {}
+        for directory, expected in self.DECLARATIONS.items():
+            manifest = json.loads(self.root.joinpath(
+                *directory.split('/'), 'manifest.json').read_text(encoding='utf-8'))
+            files, samples, sources = self.manifest_payloads(manifest)
+            declarations[directory] = (len(files), len(samples), len(sources))
+            payloads_by_dir[directory] = (files + samples, sources)
+        self.assertEqual(declarations, self.DECLARATIONS)
+        self.assertEqual(sum(entry[0] for entry in declarations.values()), 20)
+        self.assertEqual(sum(entry[1] for entry in declarations.values()), 2)
+        self.assertEqual(sum(entry[2] for entry in declarations.values()), 9)
+        self.assertEqual(sum(len(payloads_by_dir[d][0]) for d in self.RULES), 22)
+        counts = self.check_coverage(rules_by_dir, payloads_by_dir)
+        self.assertEqual(counts, {
+            'directories': 3, 'payload_names': 22, 'distinct_payloads': 20,
+            'payload_occurrences': 22,
+            'shared': {'flat.cfhd': 2, 'gradient.cfhd': 2},
+            'matched': 22, 'unmatched': 0, 'ambiguous': 0, 'patterns_used': 8,
+            'hits': 22, 'sources': 9, 'source_matches': 0,
+        })
+        names = {}
+        for directory in self.RULES:
+            payloads, sources = payloads_by_dir[directory]
+            for name in payloads:
+                names[name] = names.get(name, 0) + 1
+            patterns = tuple(pattern for pattern, _directive in rules_by_dir[directory])
+            for name in payloads:
+                self.assertEqual(
+                    sum(1 for pattern in patterns if fnmatch.fnmatchcase(name, pattern)), 1)
+            for name in sources:
+                self.assertFalse(
+                    any(fnmatch.fnmatchcase(name, pattern) for pattern in patterns),
+                    name)
+        self.assertEqual(len(names), 20)
+        self.assertEqual(sum(names.values()), 22)
+        self.assertEqual({name: count for name, count in names.items() if count > 1},
+                         self.SHARED)
+        overreach = self.check_no_overreach(self.root, rules_by_dir, payloads_by_dir)
+        self.assertEqual(overreach, {
+            'directories': 3, 'files': 28, 'matched': 22, 'declared': 22,
+            'non_payload': 6, 'overreach': 0,
+        })
+
+    def test_attribute_rule_drift_is_refused(self):
+        base_rules = {directory: tuple(rules) for directory, rules in self.RULES.items()}
+        payloads_by_dir = {}
+        for directory in self.RULES:
+            manifest = json.loads(self.root.joinpath(
+                *directory.split('/'), 'manifest.json').read_text(encoding='utf-8'))
+            files, samples, sources = self.manifest_payloads(manifest)
+            payloads_by_dir[directory] = (files + samples, sources)
+        standalone = 'tests/fixtures/standalone'
+        oracle = 'tests/fixtures/windows-oracle'
+        macos = 'tests/fixtures/macos-filmscan3'
+        refused = 0
+
+        def copy_rules():
+            return {directory: tuple(rules) for directory, rules in base_rules.items()}
+
+        def copy_payloads():
+            return {directory: (tuple(payloads), tuple(sources))
+                    for directory, (payloads, sources) in payloads_by_dir.items()}
+
+        def refuse(check, forbidden=None):
+            nonlocal refused
+            with self.subTest(case=refused), self.assertRaises(ValueError) as caught:
+                check()
+            message = str(caught.exception)
+            self.assertTrue(
+                message.startswith('Fixture attribute ')
+                or message.startswith('Fixture payload attribute '), message)
+            self.assertNotIn(str(self.root), message)
+            if forbidden is not None:
+                self.assertNotIn(forbidden, message)
+            self.assertNotRegex(message, r'[A-Za-z]:[\\/]')
+            refused += 1
+
+        changes = [
+            lambda rules: rules.__setitem__(
+                standalone, rules[standalone] + (('*.bin', 'binary'),)),
+            lambda rules: rules.__setitem__(
+                standalone, tuple(rule for rule in rules[standalone]
+                                  if rule[0] != '*.bgra')),
+            lambda rules: rules.__setitem__(
+                standalone, tuple(('*.input', directive)
+                                  if pattern == '*.input-p10' else (pattern, directive)
+                                  for pattern, directive in rules[standalone])),
+            lambda rules: rules.__setitem__(
+                oracle, rules[oracle] + (('*.cfhd', 'binary'),)),
+            lambda rules: rules.__setitem__(
+                standalone, tuple(('*.cfhd', 'text')
+                                  if pattern == '*.cfhd' else (pattern, directive)
+                                  for pattern, directive in rules[standalone])),
+            lambda rules: rules.__setitem__(macos, (('*.cfhd', 'binary'),)),
+            lambda rules: rules.__setitem__(
+                standalone, tuple(reversed(rules[standalone]))),
+        ]
+        before = refused
+        for change in changes:
+            candidate = copy_rules()
+            change(candidate)
+            self.assertNotEqual(candidate, base_rules)
+            refuse(lambda candidate=candidate: self.check_rules(candidate, self.RULES))
+        self.assertEqual(refused - before, 7)
+
+        standalone_relative = standalone + '/.gitattributes'
+        original = self.root.joinpath(
+            *standalone_relative.split('/')).read_bytes().replace(b'\r\n', b'\n')
+        syntax = (
+            original.replace(b'*.cfhd binary\n', b'*.cfhd binary eol=crlf\n'),
+            original.replace(b'*.bgra binary\n', b'*.bgra diff\n'),
+            original.replace(b'*.cfhd binary\n', b'# extra comment\n*.cfhd binary\n'),
+            original.replace(b'*.bgra binary\n', b'\n*.bgra binary\n'),
+            original.replace(b'*.cfhd binary\n',
+                             b'tests/fixtures/standalone/*.cfhd binary\n'),
+        )
+        before = refused
+        for data in syntax:
+            self.assertNotEqual(data, original)
+            refuse(lambda data=data: self.parse_attribute_lines(
+                standalone_relative, data))
+        self.assertEqual(refused - before, 5)
+
+        coverage = (
+            lambda rules, payloads: rules.__setitem__(
+                oracle, rules[oracle] + (('*.bgra', 'binary'),)),
+            lambda rules, payloads: rules.__setitem__(
+                macos, (('*.cfhd', '-text'), ('*.h', 'binary'))),
+            lambda rules, payloads: rules.__setitem__(macos, ()),
+            lambda rules, payloads: payloads.__setitem__(
+                standalone, (tuple(name for name in payloads[standalone][0]
+                                   if name != 'flat.bgra'),
+                             payloads[standalone][1])),
+            lambda rules, payloads: payloads.__setitem__(
+                standalone, (payloads[standalone][0] + ('extra.cfhd',),
+                             payloads[standalone][1])),
+        )
+        before = refused
+        for change in coverage:
+            candidate_rules = copy_rules()
+            candidate_payloads = copy_payloads()
+            change(candidate_rules, candidate_payloads)
+            refuse(lambda candidate_rules=candidate_rules,
+                   candidate_payloads=candidate_payloads: self.check_coverage(
+                       candidate_rules, candidate_payloads))
+        self.assertEqual(refused - before, 5)
+
+        oracle_relative = oracle + '/.gitattributes'
+        byte_length, digest, line_count, pattern_count = (
+            self.ATTRIBUTES[oracle_relative])
+        oracle_bytes = self.root.joinpath(
+            *oracle_relative.split('/')).read_bytes().replace(b'\r\n', b'\n')
+        swapped = oracle_bytes.replace(b'sdk-bgra', b'sdk-bgrA')
+        self.assertEqual(len(swapped), byte_length)
+        self.assertNotEqual(swapped, oracle_bytes)
+        self.assertEqual(len(oracle_bytes[:-1]), byte_length - 1)
+        before = refused
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_root = Path(temporary)
+            target = temporary_root.joinpath(*oracle_relative.split('/'))
+            target.parent.mkdir(parents=True)
+
+            def check_candidate(data=None):
+                if data is not None:
+                    target.write_bytes(data)
+                return self.check_attribute_file(
+                    temporary_root, oracle_relative, byte_length, digest,
+                    line_count, pattern_count)
+
+            refuse(lambda: check_candidate(), forbidden=str(temporary_root))
+            self.assertFalse(target.exists())
+            for data in (
+                swapped,
+                oracle_bytes[:-1],
+                b'',
+                b'version https://git-lfs.github.com/spec/v1\n',
+            ):
+                refuse(lambda data=data: check_candidate(data),
+                       forbidden=str(temporary_root))
+            restored = check_candidate(oracle_bytes)
+            self.assertEqual(restored, base_rules[oracle])
+        self.assertEqual(refused - before, 5)
+        self.assertEqual(refused, 22)
 
 
 class SanitizerParallelPilotTests(unittest.TestCase):
