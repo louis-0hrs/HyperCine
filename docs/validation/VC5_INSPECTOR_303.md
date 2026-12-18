@@ -626,6 +626,45 @@ no configuration-time, build, Part-7 metadata, conformance or reference
 claim; Part-7 metadata (`MISSING_COVERAGE`) and a qualified reference run
 (`BLOCKED`) remain open.
 
+The same read-only gate mirror also binds the five fixture-path literals of
+S13–S16 to the derivation from `REQUIRED_COMMAND_SPECS`, so a change to the
+five fixture paths or to the two root `{source}` tokens must update S13,
+S14, S15 and S16 together with the new derivation check. The derivation
+walks all 135 specifications and classifies each `{source}` token: 97 tokens
+in total, 95 immediately followed by `/` and 2 bare root tokens, with 0
+other forms; the 95 path tokens normalize to 69 unique paths = 64 `.py`/
+`.json` (60 `.py`, 4 `.json`) + the 5 fixture paths, 3 files and 2
+directories, used by 5 commands and 6 occurrences
+(`metal_packet_capture_evidence` 1, `wavelet_simd_packets` 1,
+`standalone_oracle_fixtures` 2, `standalone_windows_oracle_replay` 1,
+`filmscan3_fixture_integrity` 1). The two root tokens are pinned to their
+commands and argument positions: `-DROOT={source}` at argument index 1 of
+`filmscan3_fixture_integrity` (`ci/run_standalone.py:480`) and `{source}`
+at argument index 4 after `--repo` at index 3 of `upstream_immutable`
+(`ci/run_standalone.py:573`); they are not among the 69 paths or the
+fixture set. The four literal sets of S13 (`fixture_sources` /
+`fixture_directories`), S14 (`fixture_files` / `fixture_directories`), S15
+(`FIXTURE_FILES` / `FIXTURE_DIRECTORIES`) and S16 (`FIXTURE_PATHS`) contain
+5 paths each = 20 path literals (12 file + 8 directory) in 6 pairwise set
+comparisons, all equal to the derived five-path set; the S15
+`FIXTURE_FILE_CONTENT` keys cover S15's `FIXTURE_FILES`, and S13's
+`command_source_bindings` and the S14 helper both yield the same 69 and 5
+entries. The 18 local negative cases (12 in-memory literal mutations and 6
+root-token mutations: a third bare token, a removed root, `-DROOT=` to
+`-ROOT=`, `--repo` to `--repository`, a `/tests` suffix and a duplicate
+bare token) are refused with messages that carry no absolute paths, and no
+case is skipped on Linux. The S12 64-path contract, the S13/S14/S15/S16/S17
+mirror, the S15–S18 content, path hygiene and provenance pins, the 151/151
+binding, the nine-file inventory, the 12 `test_vc5*` names and the CTest
+totals 194 overall, 12 `test_vc5*` and 6 `test_vc5_artifact_scan*` are
+unchanged; the standalone gate mirror now covers 87 checks at this stack
+(84 at S18, 81 at S17, 78 at S16, 75 at S15, 73 at S14, 70 at S13 and 49
+on `1828a46`). This walk is read-only, runs no subprocess and no Git
+command, writes no repository file (all negative cases are in memory), and
+makes no content, path-hygiene, configuration-time, build, Part-7 metadata,
+reference or conformance claim; Part-7 metadata (`MISSING_COVERAGE`) and a
+qualified reference run (`BLOCKED`) remain open.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
