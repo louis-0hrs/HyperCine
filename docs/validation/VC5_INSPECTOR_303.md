@@ -707,6 +707,37 @@ path-hygiene, configuration-time, build, Part-7 metadata, reference or
 conformance claim; Part-7 metadata (`MISSING_COVERAGE`) and a qualified
 reference run (`BLOCKED`) remain open.
 
+The same read-only gate mirror binds `tests/.gitattributes` to the three
+pinned reference files: three rules, each `text eol=lf`, 344 B and
+SHA-256 `e98dce6b5e4552193761f7532fd06b7de2386097dc5b86c7828be36e313d27f2`
+over LF-normalized bytes, 6 lines = 3 header comments + 3 rules and 9
+tokens, with 3/3 patterns carrying the leading `/`, so 3/6 reference
+files are bound (`tests/reference_frame_generator.h`,
+`tests/reference_corpus/manifest.json`,
+`tests/reference_corpus/phase3a_1080p_120_manifest.json`;
+12041/684566/1457069 B, 2153676 B total) and 3/6 stay outside
+(`import_provenance.json`, `manifest.schema.json`, `README.md`). The
+rules bind 3/4 `import_provenance.json` records (3 `files` + 1
+`portable_generator`; `manifest.schema.json` is the one unbound record),
+and the 3 actual SHA-256 digests over LF-normalized bytes match their
+provenance pins. `git check-attr text eol` on the `1828a46` tree reports
+`text: set` and `eol: lf` for 3/3 bound files and `unspecified` for the
+3/3 outside files; the base test
+`test_windows_autocrlf_preserves_pinned_reference_bytes` proves the byte
+effect, S21 binds the attribute source. The 21 local negative cases
+(7 rule/order, 5 syntax, 4 structure and 5 file/byte mutations in a
+temporary directory) are refused with messages that carry no absolute
+paths, and no case is skipped on Linux. S12–S20 stay unchanged; the
+151/151 binding, the nine-file inventory, the 12 `test_vc5*` names and
+the CTest totals 194 overall, 12 `test_vc5*` and 6
+`test_vc5_artifact_scan*` remain unchanged. The standalone gate mirror
+now covers 93 checks at this stack (90 at S20, 87 at S19, 84 at S18, 81
+at S17, 78 at S16, 75 at S15, 73 at S14, 70 at S13 and 49 on
+`1828a46`). This walk is read-only, runs no subprocess and no Git
+command, writes no repository file (all negative cases are in memory or a
+temporary directory only), and makes no content, path-hygiene,
+configuration-time, reference or conformance claim.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
