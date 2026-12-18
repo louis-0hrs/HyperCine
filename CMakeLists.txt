@@ -837,6 +837,14 @@ if(HYPERCINE_BUILD_STANDALONE)
                         --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
             set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
                 LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_test(NAME vulkan_implicit_layer_enable_environment
+                    COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_implicit_layer_enable_environment.py"
+                        "$<TARGET_FILE:test_vulkan_filmscan3>")
+                set_tests_properties(vulkan_implicit_layer_enable_environment PROPERTIES
+                    LABELS "vulkan;linux" TIMEOUT 900 RUN_SERIAL TRUE)
+            endif()
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
