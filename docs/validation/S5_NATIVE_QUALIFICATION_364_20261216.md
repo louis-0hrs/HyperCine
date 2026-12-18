@@ -11,13 +11,13 @@ extension is claimed.
 
 - `origin/main` read back before and after: `5778a97dbb4bd18b1e35cde7242a2210a20b6bbd`, tree
   `d8be04fdbe7b318da1f1816975020c08b98be541`.
-- Lane: `/home/louis/work/HyperCine-364-s5-receipt-20261216`, fresh full clone (non-shallow, no
+- Lane: `<lane>/HyperCine-364-s5-receipt-20261216`, fresh full clone (non-shallow, no
   promisor), detached at that SHA; `git status --porcelain` empty before and after. Marker
-  `/home/louis/work/.lane-HyperCine-364-s5-receipt-20261216`:
+  `<lane>/.lane-HyperCine-364-s5-receipt-20261216`:
   `lane HyperCine-364-s5-receipt-20261216 pid=0 2026-12-16T18:22:13+01:00`.
 - Host: `uname -srm` = `Linux 6.12.107+deb13-amd64 x86_64`; Debian 13; 48 cores.
 - Compilers/tools: `gcc (Debian 14.2.0-19) 14.2.0`, `cmake version 3.31.6`, `ninja 1.13.0`,
-  `ffmpeg 7.1.5-0+deb13u1`. CMake found Python 3.12.13 (`/home/louis/.local/bin/python3.12`); the
+  `ffmpeg 7.1.5-0+deb13u1`. CMake found Python 3.12.13 (`<python>`); the
   gate launcher ran on `/usr/bin/python3` 3.13.5.
 - Backend: `vulkaninfo --summary` reports Vulkan Instance 1.4.309 and GPU0 `NVIDIA A2`, vendor
   `0x10de`, device `0x25b6`, driverVersion `550.163.1.0`, driverInfo `550.163.01`, apiVersion
