@@ -665,6 +665,48 @@ makes no content, path-hygiene, configuration-time, build, Part-7 metadata,
 reference or conformance claim; Part-7 metadata (`MISSING_COVERAGE`) and a
 qualified reference run (`BLOCKED`) remain open.
 
+The same read-only gate mirror also binds the three fixture
+`.gitattributes` files to the 22 declared payload names, so a change to
+one of the three attribute files or to a declared payload name must
+update the attributes together with the new binding check. The three
+files `tests/fixtures/standalone/.gitattributes` (182 B),
+`tests/fixtures/windows-oracle/.gitattributes` (171 B) and
+`tests/fixtures/macos-filmscan3/.gitattributes` (99 B) total 452 B and
+are pinned by SHA-256 over their LF-normalized bytes
+(`cc54db0db2ea7fa049fc761c1da605129da5decfa8618e1eab56585e8538041f`,
+`db9d3401567330bcffa47df21c6f3be85a932eba8423553a924364023d9a1ed7`,
+`539fda03ae33c52753506eec15457129b74c4c781d55cd8ed5ad9131a7e56b27`):
+14 lines = 6 header comments (2 per file) + 8 pattern lines, 8 patterns =
+7 `binary` + 1 `-text` over 6 distinct pattern tokens, with `*.cfhd`
+present in 3/3 files and 4/3/1 patterns per file. The eight patterns
+cover the 22 declared payload names (20 `files` + 2 `samples`; 12 + 8 + 2)
+22/22 exactly once, 0 unmatched and 0 ambiguous, with all 8 patterns
+used: `*.cfhd` 6, `*.p10` 3, `*.input-p10` 3, `*.bgra` 3,
+`*.sdk-p10` 4, `*.sdk-bgra` 3 = 22 hits; the 22 occurrences are 20
+distinct names plus 2 shared names (`flat.cfhd`, `gradient.cfhd`, each
+in 2 of 3 directories). The three directories hold 28 files = 22 payload
+files + 3 manifests + 3 attribute files, 0 overreach: the 6 manifests
+and attribute files match no pattern, and the 9 `sources` match 0/9. The
+22 local negative cases (7 rule/order, 5 syntax, 5 coverage and 5
+file/byte mutations, the last in a temporary directory) are refused with
+messages that carry no absolute paths, and no case is skipped on Linux.
+`git check-attr text` on the `1828a46` tree reports `text: unset` for
+22/22 payload files and `text: unspecified` for the 6 manifests and
+attribute files; `tests/.gitattributes` (344 B) stays outside this
+scope. The S12 64-path contract, the S13 mirror, the S14 guard, the S15
+content pins, the S16 path hygiene, the S17 `samples`/`sources` mirror,
+the S18 manifest provenance, the S19 derivation sync, the 151/151
+binding, the nine-file inventory, the 12 `test_vc5*` names and the CTest
+totals 194 overall, 12 `test_vc5*` and 6 `test_vc5_artifact_scan*` are
+unchanged; the standalone gate mirror now covers 90 checks at this
+stack (87 at S19, 84 at S18, 81 at S17, 78 at S16, 75 at S15, 73 at
+S14, 70 at S13 and 49 on `1828a46`). This walk is read-only, runs no
+subprocess and no Git command, writes no repository file (all negative
+cases are in memory or a temporary directory only), and makes no content,
+path-hygiene, configuration-time, build, Part-7 metadata, reference or
+conformance claim; Part-7 metadata (`MISSING_COVERAGE`) and a qualified
+reference run (`BLOCKED`) remain open.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
