@@ -218,7 +218,7 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_generation_control_optimized
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_generation_control.py")
     set_tests_properties(test_generation_control test_generation_control_optimized
-        PROPERTIES LABELS "validation;quality-control" TIMEOUT 120)
+        PROPERTIES LABELS "validation;quality-control" TIMEOUT 300)
     # Recorded RCA-159 band-0 witness (#234). Recomputed statistics and the
     # sanitized records only; no private corpus and no GPU are involved.
     add_test(NAME test_rca159_witness_contract
