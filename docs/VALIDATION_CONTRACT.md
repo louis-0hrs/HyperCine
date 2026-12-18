@@ -179,9 +179,12 @@ absent from every GBR(A) report. `gbrp`, `gbrap` and other 8-bit aliases still
 admit neither pattern.
 
 The `gbrp12le` `checker` and `edges` patterns are measured across all six
-quality options as a 12-report matrix (2 patterns x 6 levels). Those reports
-are measurements, not a quality threshold or pass/fail bound; `gbrap12le` and
-its separate alpha plane are not part of that matrix.
+quality options as a 12-report matrix (2 patterns x 6 levels). The
+`gbrap12le` `checker` and `edges` patterns are measured across all six
+quality options as a separate 12-report matrix (2 patterns x 6 levels), with
+the fourth `A` plane reported as its own component in every row. Those
+reports are measurements, not a quality threshold, pass/fail bound or claim
+that alpha is lossless.
 
 This remains an FFmpeg-only control; the measured host and pinned FFmpeg build
 are recorded in each receipt. No Bayer format is listed by the
