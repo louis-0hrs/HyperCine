@@ -1,12 +1,15 @@
 # Copyright (c) 2026 HyperCine Contributors.
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
+import json
 import math
 import struct
 import tempfile
 import unittest
 from collections import Counter
 from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import patch
 from compare import (align_bgra_orientation, avi_sequence, compare, compare_bgra, digest,
                      flip_vertical, manifest_root, select_filter, summarize, unpack,
                      unpack_bgra, verified_packet)
@@ -174,6 +177,60 @@ class MetricsTest(unittest.TestCase):
     def test_select_filter(self):
         self.assertEqual(select_filter([0, 17, 119]),
                          "select='eq(n\\,0)+eq(n\\,17)+eq(n\\,119)',format=yuv422p10le")
+
+    def test_sequence_attributes_ffmpeg_frames_in_decode_order(self):
+        frames = [dict(frame_order=i, frame_index=i, width=2, height=2, pattern=str(i))
+                  for i in range(3)]
+        raw = [struct.pack('<8H', *([value]*8)) for value in (101, 202, 303)]
+
+        def sdk_dump(command):
+            if command[1] == '--sequence':
+                for index in map(int, command[-1].split(',')):
+                    (command[3]/f'frame_{index:04d}.p10').write_bytes(raw[index])
+            else:
+                index = int(command[1].parent.name.split('_')[1])
+                command[2].write_bytes(raw[index])
+
+        def ffmpeg(_args, _wrapped, output, **_kwargs):
+            # select emits in input order regardless of the predicate's term order.
+            output.write_bytes(raw[0] + raw[2])
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            corpus = root/'corpus'
+            tier = corpus/'filmscan3'/'sequence-120f'
+            artifacts = []
+            for frame in frames:
+                index = frame['frame_index']
+                packet = bytes([index])  # SDK and FFmpeg are stubbed below.
+                frame['sdk_sha256'] = digest(packet)
+                relative = f'frames/filmscan3-sequence-2x2/frame_{index:04d}/sdk.cfhd'
+                path = tier/relative
+                path.parent.mkdir(parents=True)
+                path.write_bytes(packet)
+                artifacts.append(dict(path=relative, byte_length=len(packet), sha256=digest(packet)))
+            manifest = dict(frames=frames, profile=dict(quality='filmscan3'), artifacts=artifacts)
+            (tier/'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+            args = SimpleNamespace(work=root/'work', sdk_dump='sdk_dump')
+            with patch.object(differential, 'run', side_effect=sdk_dump), \
+                    patch.object(differential, 'ffmpeg_raw', side_effect=ffmpeg):
+                report = differential.sequence_arm(corpus, 'filmscan3', 'sequence-120f', [2, 0], args)
+        by_index = {frame['frame_index']: frame for frame in report['frames']}
+        self.assertEqual(set(by_index), {0, 2})
+        for index, frame in by_index.items():
+            with self.subTest(frame=index):
+                self.assertEqual(frame['ffmpeg_sha256'], {'0': digest(raw[index]), '1': digest(raw[index])})
+                self.assertTrue(all(plane['mismatches'] == 0 for plane in frame['planes'].values()))
+        self.assertEqual(report['sampled_indices'], [0, 2])
+        self.assertEqual([frame['frame_index'] for frame in report['frames']], [0, 2])
+
+    def test_sequence_rejects_empty_or_duplicate_selection_before_io(self):
+        for indices in ([], [0, 0]):
+            with self.subTest(indices=indices), patch.object(
+                    differential, 'manifest_root', side_effect=AssertionError('unexpected corpus lookup')) as discover:
+                with self.assertRaisesRegex(ValueError, 'Sequence indices must be nonempty and unique'):
+                    differential.sequence_arm(None, 'filmscan3', 'sequence-120f', indices, None)
+                discover.assert_not_called()
 
     def test_tiered_manifest_discovery(self):
         with tempfile.TemporaryDirectory() as directory:
