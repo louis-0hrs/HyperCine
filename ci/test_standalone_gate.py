@@ -4566,6 +4566,728 @@ class RequiredCommandFixtureTextLfBindingTests(unittest.TestCase):
         self.assertEqual(refused, 23)
 
 
+class RequiredCommandDocsAttributeBindingTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    DOCS_ATTRIBUTE_FILE = (
+        'docs/.gitattributes',
+        770,
+        'ec362a9a99eba2b15d3e72f5e6cf69529cc2e7b108b6057fefd825cc009fa8ae',
+        12,
+        10,
+        2,
+        6,
+    )
+    EVIDENCE_ATTRIBUTE_FILE = (
+        'docs/evidence/.gitattributes',
+        337,
+        '8bb1712fee7646c72ad053354805cbbb0ede02e5d3cd74416db02da6c6e35db5',
+        4,
+        2,
+        2,
+        6,
+    )
+    WHITESPACE = (
+        'whitespace=blank-at-eol,blank-at-eof,space-before-tab,cr-at-eol')
+    DOCS_RULES = (
+        ('/SDK_GAP_PARITY_46.json', '-text', WHITESPACE),
+        ('/SDK_GAP_TRAJECTORY_46.json', '-text', WHITESPACE),
+    )
+    EVIDENCE_RULES = (
+        ('sdk-rca-2026-10-28/*.json', '-text', WHITESPACE),
+        ('sdk-rca-all-channels-2026-10-28/*.json', '-text', WHITESPACE),
+    )
+    FILES = {
+        'docs/SDK_GAP_PARITY_46.json': (
+            101654,
+            '24ae84d6221e602f96d851a7a75874bc2ecd6caa89dcb8c481651dc4c797882c',
+            501, 'lf', True, 'dict'),
+        'docs/SDK_GAP_TRAJECTORY_46.json': (
+            46414,
+            '1b79278947c259fa010d4c5d33d9dafcb8fc30d412c45c0229501b70a1494a10',
+            136, 'lf', True, 'dict'),
+        'docs/evidence/sdk-rca-2026-10-28/calls.json': (
+            268892,
+            '367b6d91f3580073ac55bc1a06012a1a6408952782ebb50a05b9218846368723',
+            11822, 'crlf', True, 'list'),
+        'docs/evidence/sdk-rca-2026-10-28/plan.json': (
+            1816,
+            '2764cea503478a67955a1e734388e40e268b90bae7ba61275f35f70f59f87227',
+            63, 'crlf', True, 'dict'),
+        'docs/evidence/sdk-rca-2026-10-28/provenance.json': (
+            1242,
+            'b62a899caf7709f28c3ef54ac71081de29f1b72fae6fb8ad95423ac12ca552f8',
+            28, 'crlf', True, 'dict'),
+        'docs/evidence/sdk-rca-2026-10-28/summary.json': (
+            16645,
+            'd9ea088759090a9616eb2f18c2ebd90ddc674fb84b495f57a67f40cea5918156',
+            746, 'crlf', True, 'list'),
+        'docs/evidence/sdk-rca-2026-10-28/validation.json': (
+            6815,
+            '43bb4958ead35eb04d9785d26bb6fb53461ca6ec6f23c0f1b9a10746ec51baf6',
+            293, 'crlf', True, 'dict'),
+        'docs/evidence/sdk-rca-2026-10-28/verification.json': (
+            1241,
+            'd378d196eb1f9fe0250b57f08b3f0a25c334de2872745e2aa69f867b22367903',
+            67, 'crlf', True, 'dict'),
+        'docs/evidence/sdk-rca-all-channels-2026-10-28/calls.json': (
+            131167,
+            'fadee70e6360186efc76fa99e5d083afcc69645b5e9e3ea1a6944c403b6988b1',
+            6966, 'crlf', False, 'list'),
+        'docs/evidence/sdk-rca-all-channels-2026-10-28/plan.json': (
+            1146,
+            '7bcde0897670e3aa8ace2dcce0b540fcfcf98b9055b134ec600e6504ff026928',
+            57, 'crlf', False, 'dict'),
+        'docs/evidence/sdk-rca-all-channels-2026-10-28/provenance.json': (
+            1012,
+            'b859b0da9933596f7eab8597fa45183cf97829b3bcf70850c54e974e1711551d',
+            17, 'crlf', True, 'dict'),
+        'docs/evidence/sdk-rca-all-channels-2026-10-28/summary.json': (
+            222639,
+            '786a4d468f23754c2fc68d9002742f072fa3c6c547598e24835311052f84adbc',
+            8873, 'crlf', False, 'list'),
+        'docs/evidence/sdk-rca-all-channels-2026-10-28/verification.json': (
+            164,
+            'f68e73fcca8cb02adc00a05d8e94db364fcd29bd725b7ee9ba6cd700f778b843',
+            6, 'crlf', True, 'dict'),
+    }
+    MANIFEST = (
+        'docs/evidence/rca160-public-manifest.json',
+        1491,
+        '811368524537a29e37388080df30cfe59951573607ae6946eccf42eb8bc4399b',
+        18,
+    )
+    TOTAL_BYTES = 800847
+    TOTAL_LINES = 29575
+    TOTAL_NEWLINES = 29572
+    TOTAL_CRLF = 28935
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+
+    @staticmethod
+    def docs_attribute_parts(relative):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative
+                or relative.startswith('/') or '\\' in relative
+                or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError('Docs evidence path is unsafe: ' + label)
+        return parts
+
+    @classmethod
+    def normalize_docs_file_bytes(cls, relative, raw):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(raw, bytes):
+            raise ValueError(
+                'Docs evidence file content is not bytes: ' + label)
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError('Docs evidence file is a Git LFS pointer: ' + label)
+        if raw.count(b'\r') != raw.count(b'\r\n'):
+            raise ValueError(
+                'Docs evidence file has a lone carriage return: ' + label)
+        data = raw.replace(b'\r\n', b'\n')
+        if raw not in (data, data.replace(b'\n', b'\r\n')):
+            raise ValueError('Docs evidence file line ending drift: ' + label)
+        return data
+
+    @classmethod
+    def parse_docs_attribute_lines(cls, relative, data, header_comments):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(data, bytes):
+            raise ValueError(
+                'Docs evidence attribute file is not bytes: ' + label)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                'Docs evidence attribute file is not UTF-8: ' + label) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                'Docs evidence attribute file has no final newline: ' + label)
+        lines = text[:-1].split('\n')
+        if header_comments < 1 or len(lines) <= header_comments:
+            raise ValueError('Docs evidence attribute header drift: ' + label)
+        if any(not line.startswith('#') for line in lines[:header_comments]):
+            raise ValueError('Docs evidence attribute header drift: ' + label)
+        if any(line.startswith('#') for line in lines[header_comments:]):
+            raise ValueError('Docs evidence attribute header drift: ' + label)
+        rules = []
+        seen = set()
+        for line in lines[header_comments:]:
+            if not line:
+                raise ValueError(
+                    'Docs evidence attribute file has a blank line: ' + label)
+            tokens = line.split()
+            if len(tokens) != 3:
+                raise ValueError(
+                    'Docs evidence attribute line drift: ' + label)
+            pattern, text_attr, whitespace_attr = tokens
+            if (any(character.isspace() for character in pattern)
+                    or '\\' in pattern or '..' in pattern.split('/')
+                    or '//' in pattern or pattern.endswith('/')):
+                raise ValueError(
+                    'Docs evidence attribute pattern drift: ' + label)
+            if text_attr != '-text':
+                raise ValueError(
+                    'Docs evidence attribute directive drift: ' + label)
+            if whitespace_attr != cls.WHITESPACE:
+                raise ValueError(
+                    'Docs evidence attribute whitespace drift: ' + label)
+            if pattern in seen:
+                raise ValueError(
+                    'Docs evidence attribute duplicate pattern: ' + label)
+            seen.add(pattern)
+            rules.append((pattern, text_attr, whitespace_attr))
+        return tuple(rules)
+
+    @classmethod
+    def check_docs_attribute_file(cls, root, relative, byte_length, digest,
+                                  line_count, comment_count, rule_count,
+                                  token_count, expected_rules):
+        parts = cls.docs_attribute_parts(relative)
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(
+                'Docs evidence attribute file is missing: ' + relative)
+        data = cls.normalize_docs_file_bytes(relative, target.read_bytes())
+        if not data:
+            raise ValueError('Docs evidence attribute file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError(
+                'Docs evidence attribute file size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(
+                'Docs evidence attribute file digest mismatch: ' + relative)
+        rules = cls.parse_docs_attribute_lines(relative, data, comment_count)
+        lines = data.decode('utf-8')[:-1].split('\n')
+        if len(lines) != line_count:
+            raise ValueError(
+                'Docs evidence attribute file line count mismatch: ' + relative)
+        if len(rules) != rule_count:
+            raise ValueError(
+                'Docs evidence attribute rule count mismatch: ' + relative)
+        if sum(len(rule) for rule in rules) != token_count:
+            raise ValueError(
+                'Docs evidence attribute token count mismatch: ' + relative)
+        if rules != expected_rules:
+            raise ValueError(
+                'Docs evidence attribute rules differ: ' + relative)
+        return rules
+
+    @staticmethod
+    def docs_rule_match(parts, pattern):
+        wanted = pattern.split('/')
+        if len(wanted) != len(parts):
+            return False
+        return all(fnmatch.fnmatchcase(part, item)
+                   for part, item in zip(parts, wanted))
+
+    @staticmethod
+    def docs_attribute_state(relative, docs_rules, evidence_rules):
+        parts = RequiredCommandDocsAttributeBindingTests.docs_attribute_parts(
+            relative)
+        if len(parts) == 2 and parts[0] == 'docs':
+            for pattern, _text_attr, _whitespace in docs_rules:
+                if pattern == '/' + parts[1]:
+                    return 'unset'
+        if len(parts) >= 3 and parts[0] == 'docs' and parts[1] == 'evidence':
+            inside = parts[2:]
+            for pattern, _text_attr, _whitespace in evidence_rules:
+                if RequiredCommandDocsAttributeBindingTests.docs_rule_match(
+                        inside, pattern):
+                    return 'unset'
+        return 'unspecified'
+
+    @classmethod
+    def check_docs_attribute_scope(cls, relative, docs_rules, evidence_rules):
+        if (not isinstance(docs_rules, (tuple, list))
+                or tuple(tuple(rule) for rule in docs_rules) != cls.DOCS_RULES):
+            raise ValueError('Docs evidence attribute docs rule set drift')
+        if (not isinstance(evidence_rules, (tuple, list))
+                or tuple(tuple(rule) for rule in evidence_rules)
+                != cls.EVIDENCE_RULES):
+            raise ValueError('Docs evidence attribute evidence rule set drift')
+        state = cls.docs_attribute_state(relative, docs_rules, evidence_rules)
+        if relative in cls.FILES:
+            if state != 'unset':
+                raise ValueError(
+                    'Docs evidence attribute pin drift: ' + relative)
+        elif state != 'unspecified':
+            raise ValueError(
+                'Docs evidence attribute scope drift: ' + relative)
+        return state
+
+    @staticmethod
+    def load_docs_json(relative, text):
+        label = relative if isinstance(relative, str) else repr(relative)
+
+        def reject_duplicates(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(
+                        'Docs evidence file JSON duplicate key: ' + label)
+                result[key] = value
+            return result
+
+        try:
+            return json.loads(text, object_pairs_hook=reject_duplicates)
+        except ValueError as caught:
+            if str(caught).startswith('Docs evidence file'):
+                raise
+            raise ValueError(
+                'Docs evidence file is not valid JSON: ' + label) from None
+
+    @classmethod
+    def check_docs_evidence_file(cls, root, relative, byte_length, digest,
+                                 line_count, ending, final_newline,
+                                 json_kind):
+        parts = cls.docs_attribute_parts(relative)
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError('Docs evidence file is missing: ' + relative)
+        raw = target.read_bytes()
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError('Docs evidence file is a Git LFS pointer: ' + relative)
+        if not raw:
+            raise ValueError('Docs evidence file is empty: ' + relative)
+        if len(raw) != byte_length:
+            raise ValueError('Docs evidence file size mismatch: ' + relative)
+        if hashlib.sha256(raw).hexdigest() != digest:
+            raise ValueError('Docs evidence file digest mismatch: ' + relative)
+        data = cls.normalize_docs_file_bytes(relative, raw)
+        if data != raw and ending != 'crlf':
+            raise ValueError('Docs evidence file line ending drift: ' + relative)
+        newlines = raw.count(b'\n')
+        crlf = raw.count(b'\r\n')
+        if ending == 'lf' and crlf != 0:
+            raise ValueError('Docs evidence file line ending drift: ' + relative)
+        if ending == 'crlf' and crlf != newlines:
+            raise ValueError('Docs evidence file line ending drift: ' + relative)
+        if raw.endswith(b'\n') != final_newline:
+            raise ValueError(
+                'Docs evidence file final newline drift: ' + relative)
+        try:
+            text = raw.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError('Docs evidence file is not UTF-8: ' + relative) from None
+        lines = text.splitlines()
+        if len(lines) != line_count:
+            raise ValueError('Docs evidence file line count mismatch: ' + relative)
+        document = cls.load_docs_json(relative, text)
+        kinds = {'dict': dict, 'list': list}
+        if json_kind not in kinds or not isinstance(document, kinds[json_kind]):
+            raise ValueError('Docs evidence file JSON type drift: ' + relative)
+        if not document:
+            raise ValueError('Docs evidence file JSON is empty: ' + relative)
+        return {
+            'bytes': len(raw), 'lines': len(lines), 'newlines': newlines,
+            'crlf': crlf,
+        }
+
+    def test_two_docs_attribute_files_pin_thirteen_held_evidence_files(self):
+        (docs_relative, docs_length, docs_digest, docs_lines,
+         docs_comments, docs_rule_count, docs_token_count) = (
+             self.DOCS_ATTRIBUTE_FILE)
+        (evidence_relative, evidence_length, evidence_digest,
+         evidence_lines, evidence_comments, evidence_rule_count,
+         evidence_token_count) = self.EVIDENCE_ATTRIBUTE_FILE
+        docs_rules = self.check_docs_attribute_file(
+            self.root, *self.DOCS_ATTRIBUTE_FILE, self.DOCS_RULES)
+        evidence_rules = self.check_docs_attribute_file(
+            self.root, *self.EVIDENCE_ATTRIBUTE_FILE, self.EVIDENCE_RULES)
+        self.assertEqual((docs_length, evidence_length), (770, 337))
+        self.assertEqual(docs_length + evidence_length, 1107)
+        self.assertEqual((docs_lines, evidence_lines), (12, 4))
+        self.assertEqual(docs_lines + evidence_lines, 16)
+        self.assertEqual((docs_comments, evidence_comments), (10, 2))
+        self.assertEqual(docs_comments + evidence_comments, 12)
+        self.assertEqual((docs_rule_count, evidence_rule_count), (2, 2))
+        self.assertEqual(docs_rule_count + evidence_rule_count, 4)
+        self.assertEqual((docs_token_count, evidence_token_count), (6, 6))
+        self.assertEqual(docs_token_count + evidence_token_count, 12)
+        rules = docs_rules + evidence_rules
+        self.assertEqual(docs_rules, self.DOCS_RULES)
+        self.assertEqual(evidence_rules, self.EVIDENCE_RULES)
+        self.assertEqual(len(rules), 4)
+        self.assertEqual(len(set(pattern for pattern, _text, _ws in rules)), 4)
+        self.assertEqual(
+            sum(1 for _p, text_attr, _ws in rules if text_attr == '-text'), 4)
+        self.assertEqual(
+            sum(1 for _p, text_attr, _ws in rules
+                if text_attr in ('text', 'binary')), 0)
+        self.assertEqual(
+            sum(1 for _p, _t, whitespace in rules
+                if whitespace == self.WHITESPACE), 4)
+        self.assertIn('blank-at-eol', self.WHITESPACE)
+        self.assertIn('blank-at-eof', self.WHITESPACE)
+        self.assertIn('space-before-tab', self.WHITESPACE)
+        self.assertIn('cr-at-eol', self.WHITESPACE)
+        self.assertEqual(
+            sum(1 for pattern, _t, _w in docs_rules
+                if pattern.startswith('/')
+                and not any(character in pattern for character in '*?[]')), 2)
+        self.assertEqual(
+            sum(1 for pattern, _t, _w in evidence_rules
+                if pattern.endswith('/*.json') and pattern.count('/') == 1), 2)
+
+        self.assertEqual(len(self.FILES), 13)
+        total_bytes = 0
+        total_lines = 0
+        total_newlines = 0
+        total_crlf = 0
+        endings = {}
+        kinds = {}
+        digests = {}
+        for relative in sorted(self.FILES):
+            byte_length, digest, line_count, ending, final_newline, kind = (
+                self.FILES[relative])
+            with self.subTest(file=relative):
+                checked = self.check_docs_evidence_file(
+                    self.root, relative, byte_length, digest, line_count,
+                    ending, final_newline, kind)
+                self.assertEqual(checked['bytes'], byte_length)
+                self.assertEqual(
+                    hashlib.sha256(self.root.joinpath(
+                        *relative.split('/')).read_bytes()).hexdigest(),
+                    digest)
+                endings[relative] = ending
+                kinds[relative] = kind
+                digests[relative] = digest
+                total_bytes += checked['bytes']
+                total_lines += checked['lines']
+                total_newlines += checked['newlines']
+                total_crlf += checked['crlf']
+        self.assertEqual(total_bytes, self.TOTAL_BYTES)
+        self.assertEqual(total_lines, self.TOTAL_LINES)
+        self.assertEqual(total_newlines, self.TOTAL_NEWLINES)
+        self.assertEqual(total_crlf, self.TOTAL_CRLF)
+        self.assertEqual(total_newlines - total_crlf, 637)
+        self.assertEqual(
+            sum(1 for ending in endings.values() if ending == 'lf'), 2)
+        self.assertEqual(
+            sum(1 for ending in endings.values() if ending == 'crlf'), 11)
+        self.assertEqual(sum(1 for kind in kinds.values() if kind == 'dict'), 9)
+        self.assertEqual(sum(1 for kind in kinds.values() if kind == 'list'), 4)
+        self.assertEqual(
+            sum(1 for value in self.FILES.values() if not value[4]), 3)
+        self.assertEqual(len(set(digests.values())), 13)
+
+        (manifest_relative, manifest_length, manifest_digest,
+         manifest_lines) = self.MANIFEST
+        manifest_raw = self.root.joinpath(
+            *manifest_relative.split('/')).read_bytes()
+        manifest_data = self.normalize_docs_file_bytes(
+            manifest_relative, manifest_raw)
+        self.assertEqual(len(manifest_data), manifest_length)
+        self.assertEqual(
+            hashlib.sha256(manifest_data).hexdigest(), manifest_digest)
+        self.assertNotIn(b'\r', manifest_data)
+        self.assertEqual(manifest_data.count(b'\n'), manifest_lines)
+        manifest = self.load_docs_json(
+            manifest_relative, manifest_data.decode('utf-8'))
+        self.assertEqual(set(manifest),
+                         {'copyright', 'license', 'scope', 'files'})
+        self.assertEqual(len(manifest['files']), 11)
+        self.assertEqual(sum(
+            1 for name, digest in manifest['files'].items()
+            if self.FILES['docs/evidence/' + name][1] == digest), 11)
+
+    def test_thirteen_held_files_stay_outside_other_docs_attributes(self):
+        docs_rules = self.check_docs_attribute_file(
+            self.root, *self.DOCS_ATTRIBUTE_FILE, self.DOCS_RULES)
+        evidence_rules = self.check_docs_attribute_file(
+            self.root, *self.EVIDENCE_ATTRIBUTE_FILE, self.EVIDENCE_RULES)
+        states = {}
+        hits = {}
+        for relative in sorted(self.FILES):
+            states[relative] = self.check_docs_attribute_scope(
+                relative, docs_rules, evidence_rules)
+            parts = relative.split('/')
+            docs_hits = 0
+            for pattern, _text_attr, _whitespace in docs_rules:
+                if (len(parts) == 2 and parts[0] == 'docs'
+                        and pattern == '/' + parts[1]):
+                    docs_hits += 1
+            evidence_hits = 0
+            if len(parts) >= 3 and parts[0] == 'docs' and parts[1] == 'evidence':
+                inside = parts[2:]
+                for pattern, _text_attr, _whitespace in evidence_rules:
+                    if self.docs_rule_match(inside, pattern):
+                        evidence_hits += 1
+            hits[relative] = (docs_hits, evidence_hits)
+        self.assertEqual(
+            states, {relative: 'unset' for relative in sorted(self.FILES)})
+        self.assertEqual(sum(d + e for d, e in hits.values()), 13)
+        self.assertEqual(sum(d for d, _e in hits.values()), 2)
+        self.assertEqual(sum(e for _d, e in hits.values()), 11)
+        self.assertTrue(all(d + e == 1 for d, e in hits.values()))
+
+        controls = (
+            'docs/PROFILE_BACKEND_INTEGRATION_259.json',
+            'docs/PROFILE_INTEGRATION_320_322_331.json',
+            'docs/SDK_GOLDENS_CURRENT_46.json',
+            'docs/SDK_GOLDENS_REFRESH_46.json',
+            'docs/SDK_GAP_ORACLES_46.md',
+            'docs/evidence/rca160-public-manifest.json',
+            'docs/evidence/publication-validation.json',
+            'docs/evidence/README_RCA160.md',
+            'docs/evidence/golden_rca160_preservation_receipt.json',
+            'docs/evidence/issue120-native-validation-20261030.json',
+            'docs/evidence/issue321-native-validation-20261030.json',
+            'tests/.gitattributes',
+            'tests/fixtures/standalone/canonical.cfhd',
+            'tests/fixtures/standalone/.gitattributes',
+            'tests/verify_filmscan3_fixtures.cmake',
+        )
+        self.assertEqual(len(controls), 15)
+        for relative in controls:
+            with self.subTest(control=relative):
+                self.assertEqual(
+                    self.docs_attribute_state(
+                        relative, docs_rules, evidence_rules),
+                    'unspecified')
+                self.assertEqual(
+                    self.check_docs_attribute_scope(
+                        relative, docs_rules, evidence_rules),
+                    'unspecified')
+
+        expected_directories = {
+            'docs/evidence/sdk-rca-2026-10-28': 6,
+            'docs/evidence/sdk-rca-all-channels-2026-10-28': 5,
+        }
+        self.assertEqual(
+            [pattern for pattern, _t, _w in evidence_rules],
+            [directory.rsplit('/', 1)[-1] + '/*.json'
+             for directory in expected_directories])
+        for directory, count in expected_directories.items():
+            entries = sorted(
+                entry.name for entry in self.root.joinpath(
+                    *directory.split('/')).iterdir())
+            self.assertEqual(len(entries), count)
+            for name in entries:
+                self.assertIn(directory + '/' + name, self.FILES)
+                self.assertEqual(
+                    self.docs_attribute_state(
+                        directory + '/' + name, docs_rules, evidence_rules),
+                    'unset')
+
+        top_json = sorted(
+            entry.name for entry in self.root.joinpath('docs').iterdir()
+            if entry.is_file() and entry.name.endswith('.json'))
+        self.assertEqual(top_json, [
+            'PROFILE_BACKEND_INTEGRATION_259.json',
+            'PROFILE_INTEGRATION_320_322_331.json',
+            'SDK_GAP_PARITY_46.json',
+            'SDK_GAP_TRAJECTORY_46.json',
+            'SDK_GOLDENS_CURRENT_46.json',
+            'SDK_GOLDENS_REFRESH_46.json',
+        ])
+        matched = [
+            name for name in top_json
+            if self.docs_attribute_state(
+                'docs/' + name, docs_rules, evidence_rules) == 'unset']
+        self.assertEqual(matched, [
+            'SDK_GAP_PARITY_46.json', 'SDK_GAP_TRAJECTORY_46.json'])
+        self.assertEqual(len(top_json) - len(matched), 4)
+        self.assertEqual(
+            sum(1 for relative in states
+                if not relative.startswith('docs/')), 0)
+
+    def test_docs_attribute_and_evidence_drift_is_refused(self):
+        refused = 0
+
+        def refuse(check, forbidden=None):
+            nonlocal refused
+            with self.subTest(case=refused), self.assertRaises(ValueError) as caught:
+                check()
+            message = str(caught.exception)
+            self.assertTrue(message.startswith('Docs evidence'), message)
+            self.assertNotIn(str(self.root), message)
+            if forbidden is not None:
+                self.assertNotIn(forbidden, message)
+            self.assertNotRegex(message, r'[A-Za-z]:[\\/]')
+            refused += 1
+
+        (docs_relative, docs_length, docs_digest, docs_lines,
+         docs_comments, docs_rule_count, docs_token_count) = (
+             self.DOCS_ATTRIBUTE_FILE)
+        docs_raw = self.root.joinpath(*docs_relative.split('/')).read_bytes()
+        docs_data = self.normalize_docs_file_bytes(docs_relative, docs_raw)
+        self.assertEqual(len(docs_data), docs_length)
+        self.assertEqual(
+            hashlib.sha256(docs_data).hexdigest(), docs_digest)
+        self.assertEqual(
+            self.normalize_docs_file_bytes(
+                docs_relative, docs_data.replace(b'\n', b'\r\n')), docs_data)
+        self.assertEqual(
+            self.normalize_docs_file_bytes(docs_relative, docs_data), docs_data)
+
+        before = refused
+        for unsafe in (
+                '/etc/passwd',
+                'docs\\SDK_GAP_PARITY_46.json',
+                'docs/../docs/SDK_GAP_PARITY_46.json',
+                'docs//SDK_GAP_PARITY_46.json',
+        ):
+            refuse(lambda unsafe=unsafe: self.docs_attribute_parts(unsafe))
+        self.assertEqual(refused - before, 4)
+
+        base_docs = self.DOCS_RULES
+        base_evidence = self.EVIDENCE_RULES
+        before = refused
+        scope_cases = (
+            (base_docs[1:], base_evidence, 'docs/SDK_GAP_PARITY_46.json'),
+            (base_docs + (('/SDK_GAP_ORACLES_46.md', '-text',
+                           self.WHITESPACE),), base_evidence,
+             'docs/SDK_GAP_ORACLES_46.md'),
+            (base_docs, (base_evidence[0], (base_evidence[1][0].replace(
+                '*.json', '*.JSON'), base_evidence[1][1],
+                base_evidence[1][2])),
+             'docs/evidence/sdk-rca-all-channels-2026-10-28/'
+             'verification.json'),
+            (base_docs, base_evidence[:1],
+             'docs/evidence/sdk-rca-all-channels-2026-10-28/calls.json'),
+            (base_docs, (base_evidence[0], (
+                'sdk-rca-all-channels-2026-10-28/calls.json',
+                base_evidence[1][1], base_evidence[1][2])),
+             'docs/evidence/sdk-rca-all-channels-2026-10-28/plan.json'),
+        )
+        for docs_rules, evidence_rules, relative in scope_cases:
+            refuse(lambda docs_rules=docs_rules,
+                   evidence_rules=evidence_rules, relative=relative:
+                   self.check_docs_attribute_scope(
+                       relative, docs_rules, evidence_rules))
+        self.assertEqual(refused - before, 5)
+
+        before = refused
+        syntax = (
+            docs_data.replace(b'/SDK_GAP_PARITY_46.json -text ',
+                              b'/SDK_GAP_PARITY_46.json text ', 1),
+            docs_data.replace(
+                b'whitespace=blank-at-eol,blank-at-eof,'
+                b'space-before-tab,cr-at-eol',
+                b'whitespace=blank-at-eol', 1),
+            docs_data.replace(
+                b'/SDK_GAP_PARITY_46.json -text whitespace=blank-at-eol,'
+                b'blank-at-eof,space-before-tab,cr-at-eol\n',
+                b'/SDK_GAP_PARITY_46.json -text\n', 1),
+            docs_data.replace(b'/SDK_GAP_PARITY_46.json',
+                              b'# extra comment\n/SDK_GAP_PARITY_46.json', 1),
+            docs_data + (
+                b'/SDK_GAP_PARITY_46.json -text whitespace=blank-at-eol,'
+                b'blank-at-eof,space-before-tab,cr-at-eol\n'),
+            docs_data[:-1],
+            docs_data.replace(b'# Copyright', b'# Copyr\xffght', 1),
+            docs_data.replace(b'/SDK_GAP_PARITY_46.json',
+                              b'\n/SDK_GAP_PARITY_46.json', 1),
+        )
+        self.assertEqual(len(syntax), 8)
+        for data in syntax:
+            self.assertNotEqual(data, docs_data)
+            refuse(lambda data=data: self.parse_docs_attribute_lines(
+                docs_relative, data, docs_comments))
+        self.assertEqual(refused - before, 8)
+
+        swapped = docs_data.replace(b'# Copyright', b'# copyright', 1)
+        self.assertEqual(len(swapped), len(docs_data))
+        self.assertNotEqual(swapped, docs_data)
+        before = refused
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_root = Path(temporary)
+            target = temporary_root.joinpath(*docs_relative.split('/'))
+            target.parent.mkdir(parents=True)
+
+            def check_candidate(raw=None):
+                if raw is not None:
+                    target.write_bytes(raw)
+                return self.check_docs_attribute_file(
+                    temporary_root, docs_relative, docs_length, docs_digest,
+                    docs_lines, docs_comments, docs_rule_count,
+                    docs_token_count, self.DOCS_RULES)
+
+            refuse(lambda: check_candidate(), forbidden=str(temporary_root))
+            self.assertFalse(target.exists())
+            for raw in (
+                    b'',
+                    b'version https://git-lfs.github.com/spec/v1\n',
+                    swapped,
+                    docs_data[:-1],
+            ):
+                refuse(lambda raw=raw: check_candidate(raw),
+                       forbidden=str(temporary_root))
+            restored = check_candidate(docs_data)
+            self.assertEqual(restored, self.DOCS_RULES)
+        self.assertEqual(refused - before, 5)
+
+        (evidence_relative, evidence_length, evidence_digest,
+         evidence_lines, evidence_comments, evidence_rule_count,
+         evidence_token_count) = self.EVIDENCE_ATTRIBUTE_FILE
+        evidence_raw = self.root.joinpath(
+            *evidence_relative.split('/')).read_bytes()
+        evidence_data = self.normalize_docs_file_bytes(
+            evidence_relative, evidence_raw)
+        self.assertEqual(len(evidence_data), evidence_length)
+        self.assertEqual(
+            hashlib.sha256(evidence_data).hexdigest(), evidence_digest)
+        self.assertEqual(
+            self.normalize_docs_file_bytes(
+                evidence_relative,
+                evidence_data.replace(b'\n', b'\r\n')), evidence_data)
+
+        held_relative = (
+            'docs/evidence/sdk-rca-all-channels-2026-10-28/plan.json')
+        (held_length, held_digest, held_lines, held_ending, held_final,
+         held_kind) = self.FILES[held_relative]
+        held_original = self.root.joinpath(
+            *held_relative.split('/')).read_bytes()
+        self.assertEqual(len(held_original), held_length)
+        self.assertEqual(
+            hashlib.sha256(held_original).hexdigest(), held_digest)
+        held_lf = self.normalize_docs_file_bytes(
+            held_relative, held_original)
+        self.assertEqual(held_lf, held_original.replace(b'\r\n', b'\n'))
+        self.assertEqual(
+            self.normalize_docs_file_bytes(held_relative, held_lf),
+            held_lf)
+        changed = bytearray(held_original)
+        position = held_original.index(b'p')
+        changed[position] = ord('P')
+        mutated = bytes(changed)
+        self.assertEqual(len(mutated), len(held_original))
+        self.assertNotEqual(mutated, held_original)
+        lf_form = held_original.replace(b'\r\n', b'\n')
+        self.assertLess(len(lf_form), len(held_original))
+        before = refused
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_root = Path(temporary)
+            target = temporary_root.joinpath(*held_relative.split('/'))
+            target.parent.mkdir(parents=True)
+
+            def check_held(raw=None):
+                if raw is not None:
+                    target.write_bytes(raw)
+                return self.check_docs_evidence_file(
+                    temporary_root, held_relative, held_length, held_digest,
+                    held_lines, held_ending, held_final, held_kind)
+
+            refuse(lambda: check_held(), forbidden=str(temporary_root))
+            self.assertFalse(target.exists())
+            for raw in (
+                    b'',
+                    b'version https://git-lfs.github.com/spec/v1\n',
+                    mutated,
+                    lf_form,
+                    held_original + b'\n',
+            ):
+                refuse(lambda raw=raw: check_held(raw),
+                       forbidden=str(temporary_root))
+            restored = check_held(held_original)
+            self.assertEqual(restored['bytes'], held_length)
+            self.assertEqual(restored['lines'], held_lines)
+        self.assertEqual(refused - before, 6)
+        self.assertEqual(refused, 28)
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
