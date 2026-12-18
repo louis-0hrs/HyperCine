@@ -580,6 +580,52 @@ configuration-time, build, Part-7 metadata, conformance or reference
 claim; Part-7 metadata (`MISSING_COVERAGE`) and a qualified reference run
 (`BLOCKED`) remain open.
 
+The same read-only gate mirror also pins the provenance and top-level
+metadata of the three fixture manifests. Each manifest is a regular,
+non-empty file, not a Git-LFS pointer, and matches its pinned
+LF-normalized byte size and SHA-256 digest:
+`tests/fixtures/standalone/manifest.json` (2035 bytes,
+`8aa35f8d…`), `tests/fixtures/windows-oracle/manifest.json` (1648 bytes,
+`b725618d…`) and `tests/fixtures/macos-filmscan3/manifest.json`
+(2438 bytes, `b0e4d8df…`), 6121 bytes in total; a Windows checkout
+with `core.autocrlf=true` is normalized from CRLF to LF before size and
+digest, as in S15. Their top-level keys are exactly 5, 7 and 6 (18
+keys): 14 scalar metadata fields with 10 distinct names and 4 list fields
+(`files` in `standalone` and `windows-oracle`, `samples` and `sources` in
+`macos-filmscan3`). The 14 values are pinned exactly: `copyright`
+(`Copyright (c) 2026 HyperCine Contributors.`) and `license`
+(`MIT OR Apache-2.0`) are identical in 3/3 manifests; `encoder_commit`
+(`a0518c0f…`) and `decoder` (`FFmpeg n8.0 140fd653…`) in `standalone`;
+`run_url` (`https://github.com/louis-0hrs/HyperCine/actions/runs/38627689864`),
+`commit` (`b905e503…`), `log_sha256` (`bf6fa81f…`) and `oracle`
+(pristine frozen GoPro SDK on Windows MSVC, `TAG_CPU_MAX=1`) in
+`windows-oracle`; `producer` (native Apple Silicon FilmScan3Encoder, no
+reference tables or headers) and `base_commit` (`cf7a46dd…`) in
+`macos-filmscan3`. The four hex fields are fully matched (3 × 40 hex,
+1 × 64 hex) and `run_url` is an exact HTTPS Actions URL. S15 pins the
+manifest sizes 2035/1648 and the 20 `files` entries, S16 the path hygiene
+of the 31 declarations, S17 the 2 `samples` and 9 `sources`; S18 pins only
+manifest bytes/hash and top-level metadata. The runtime checks in
+`tests/qualify_ffmpeg_oracle.py:52,110-114`,
+`tools/compat_qualification.py:174-175` and
+`tests/compare_sdk_oracle.py:63,270` are precedence, not a gate
+replacement; the gate imports none of them. The 19 local negative cases
+(6 file/byte, 3 structure and 10 metadata mutations) are refused with
+messages that carry no absolute paths, and no case is skipped on Linux.
+The #638 main drift (`38454ff5` to `1828a46`) touched only
+`tests/decoder_differential/*` and none of the manifests, the gate or
+these docs. The S12 64-path contract, the S13/S14/S15/S16/S17 mirror,
+the 151/151 binding, the nine-file inventory, the 12 `test_vc5*` names
+and the CTest totals 194 overall, 12 `test_vc5*` and 6
+`test_vc5_artifact_scan*` are unchanged; the standalone gate mirror now
+covers 84 checks at this stack (81 at S17, 78 at S16, 75 at S15, 73 at
+S14, 70 at S13, 52 with S18 alone on main and 76 on the S14 stack). This
+walk is read-only, runs no subprocess and no Git command, writes no
+repository file (negative cases use a temporary directory only), and makes
+no configuration-time, build, Part-7 metadata, conformance or reference
+claim; Part-7 metadata (`MISSING_COVERAGE`) and a qualified reference run
+(`BLOCKED`) remain open.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
