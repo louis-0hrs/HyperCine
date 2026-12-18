@@ -3,6 +3,7 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Regression checks for false-green CI results, independent of a codec build."""
 import copy
+import os
 from pathlib import Path, PureWindowsPath, PurePosixPath
 import re
 import shutil
@@ -1048,6 +1049,226 @@ class RequiredCommandFixtureContentTests(unittest.TestCase):
                 matched_total += 1
         self.assertEqual(declared_total, 20)
         self.assertEqual(matched_total, 20)
+
+
+class RequiredCommandFixturePathHygieneTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    FIXTURE_PATHS = {
+        'tests/fixtures/macos-filmscan3/flat.cfhd': 'file',
+        'tests/verify_filmscan3_fixtures.cmake': 'file',
+        'tests/verify_oracle_fixtures.cmake': 'file',
+        'tests/fixtures/standalone': 'directory',
+        'tests/fixtures/windows-oracle': 'directory',
+    }
+    MANIFEST_DECLARATIONS = {
+        'tests/fixtures/standalone/manifest.json': (12, 0, 0),
+        'tests/fixtures/windows-oracle/manifest.json': (8, 0, 0),
+        'tests/fixtures/macos-filmscan3/manifest.json': (0, 2, 9),
+    }
+    DECLARATION_FIELDS = {
+        'files': ('file', True),
+        'samples': ('file', True),
+        'sources': ('path', False),
+    }
+    METADATA_FIELDS = frozenset((
+        'copyright', 'license', 'encoder_commit', 'decoder', 'run_url', 'commit',
+        'log_sha256', 'oracle', 'producer', 'base_commit',
+    ))
+    TOTAL_DECLARED_PATHS = 31
+    TOTAL_FIXTURE_PATHS = 5
+
+    @classmethod
+    def declared_manifest_entries(cls, manifest, manifest_root, repository_root):
+        if not isinstance(manifest, dict):
+            raise ValueError('Required standalone fixture manifest is not an object')
+        unknown = set(manifest) - set(cls.DECLARATION_FIELDS) - cls.METADATA_FIELDS
+        if unknown:
+            raise ValueError(
+                'Required standalone fixture manifest has an unknown field: '
+                + ', '.join(sorted(unknown)))
+        entries = []
+        for field, (key, single_component) in cls.DECLARATION_FIELDS.items():
+            if field not in manifest:
+                continue
+            values = manifest[field]
+            if not isinstance(values, list):
+                raise ValueError(
+                    'Required standalone fixture manifest field is not a list: ' + field)
+            root = manifest_root if field in ('files', 'samples') else repository_root
+            for entry in values:
+                if not isinstance(entry, dict) or not isinstance(entry.get(key), str):
+                    raise ValueError(
+                        'Required standalone fixture manifest entry is invalid: ' + field)
+                entries.append((field, entry[key], root, single_component))
+        return entries
+
+    @staticmethod
+    def checked_fixture_path(root, relative, kind, single_component=False):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(relative, str) or not relative:
+            raise ValueError('Required standalone fixture path is unsafe: ' + label)
+        windows = PureWindowsPath(relative)
+        if (relative.startswith('/') or windows.is_absolute() or windows.drive
+                or '\\' in relative):
+            raise ValueError('Required standalone fixture path is unsafe: ' + label)
+        parts = relative.split('/')
+        if any(part in ('', '.', '..') for part in parts):
+            raise ValueError('Required standalone fixture path is unsafe: ' + label)
+        if single_component and len(parts) != 1:
+            raise ValueError('Required standalone fixture path is unsafe: ' + label)
+        target = root.joinpath(*parts)
+        current = root
+        for part in parts:
+            current = current / part
+            if current.is_symlink():
+                raise ValueError('Required standalone fixture path is a symlink: ' + label)
+        resolved_root = root.resolve()
+        resolved_target = target.resolve()
+        if resolved_target != resolved_root and resolved_root not in resolved_target.parents:
+            raise ValueError(
+                'Required standalone fixture path escapes its root: ' + label)
+        if kind == 'file':
+            if not target.is_file():
+                raise ValueError('Required standalone fixture file is missing: ' + label)
+        elif kind == 'directory':
+            if not target.is_dir():
+                raise ValueError(
+                    'Required standalone fixture directory is missing: ' + label)
+        else:
+            raise ValueError('Required standalone fixture kind is unknown: ' + label)
+        return target
+
+    def test_five_fixture_paths_are_safe_symlink_free_and_inside_the_repository(self):
+        self.assertEqual(len(self.FIXTURE_PATHS), 5)
+        self.assertEqual(sum(kind == 'file' for kind in self.FIXTURE_PATHS.values()), 3)
+        self.assertEqual(sum(kind == 'directory' for kind in self.FIXTURE_PATHS.values()), 2)
+        targets = []
+        for relative, kind in self.FIXTURE_PATHS.items():
+            self.assertNotIn('\\', relative)
+            self.assertNotIn('..', relative)
+            self.assertFalse(relative.startswith('/') or relative.startswith('.'))
+            self.assertEqual(relative, str(PurePosixPath(relative)))
+            target = self.checked_fixture_path(self.root, relative, kind)
+            self.assertFalse(target.is_symlink(), relative)
+            self.assertTrue(target.resolve().is_relative_to(self.root.resolve()), relative)
+            if kind == 'file':
+                self.assertTrue(target.is_file(), relative)
+                self.assertFalse(target.is_dir(), relative)
+            else:
+                self.assertTrue(target.is_dir(), relative)
+                self.assertFalse(target.is_file(), relative)
+            targets.append(target.resolve())
+        self.assertEqual(len(targets), 5)
+        self.assertEqual(len(set(targets)), 5)
+
+    def test_three_manifests_declare_only_safe_existing_non_symlink_paths(self):
+        self.assertEqual(len(self.MANIFEST_DECLARATIONS), 3)
+        self.assertEqual(sum(sum(counts) for counts in self.MANIFEST_DECLARATIONS.values()),
+                         self.TOTAL_DECLARED_PATHS)
+        declared_total = 0
+        checked_total = 0
+        unique_declared = set()
+        fixture_targets = {
+            self.checked_fixture_path(self.root, relative, kind).resolve()
+            for relative, kind in self.FIXTURE_PATHS.items()
+        }
+        for manifest_relative, counts in self.MANIFEST_DECLARATIONS.items():
+            manifest_path = self.root.joinpath(*manifest_relative.split('/'))
+            self.assertTrue(manifest_path.is_file(), manifest_relative)
+            self.assertFalse(manifest_path.is_symlink(), manifest_relative)
+            self.assertFalse(manifest_path.parent.is_symlink(), manifest_relative)
+            manifest = json.loads(manifest_path.read_text(encoding='utf-8'))
+            manifest_root = manifest_path.parent
+            entries = self.declared_manifest_entries(manifest, manifest_root, self.root)
+            per_field = {
+                field: sum(entry[0] == field for entry in entries)
+                for field in self.DECLARATION_FIELDS
+            }
+            self.assertEqual(
+                (per_field['files'], per_field['samples'], per_field['sources']), counts,
+                manifest_relative)
+            self.assertEqual(len(entries), sum(counts), manifest_relative)
+            declared_total += len(entries)
+            paths_in_manifest = [entry[1] + '\0' + str(entry[3]) for entry in entries]
+            self.assertEqual(len(paths_in_manifest), len(set(paths_in_manifest)),
+                             manifest_relative)
+            for field, relative, entry_root, single_component in entries:
+                target = self.checked_fixture_path(
+                    entry_root, relative, 'file', single_component)
+                resolved = target.resolve()
+                self.assertTrue(resolved.is_relative_to(entry_root.resolve()), relative)
+                if field in ('files', 'samples'):
+                    self.assertEqual(entry_root, manifest_root, relative)
+                    self.assertTrue(resolved.is_relative_to(manifest_root.resolve()),
+                                    relative)
+                else:
+                    self.assertEqual(entry_root, self.root, relative)
+                unique_declared.add(resolved)
+                checked_total += 1
+        self.assertEqual(declared_total, 31)
+        self.assertEqual(checked_total, 31)
+        self.assertEqual(len(unique_declared), 31)
+        combined = unique_declared | fixture_targets
+        self.assertEqual(len(combined), 35)
+        flat = (self.root / 'tests/fixtures/macos-filmscan3/flat.cfhd').resolve()
+        self.assertEqual(len(unique_declared & fixture_targets), 1)
+        self.assertIn(flat, unique_declared & fixture_targets)
+        macos = json.loads(
+            (self.root / 'tests/fixtures/macos-filmscan3/manifest.json').read_text(
+                encoding='utf-8'))
+        self.assertNotIn('files', macos)
+        self.assertEqual(len(macos['samples']), 2)
+        self.assertEqual(len(macos['sources']), 9)
+        for entry in macos['samples']:
+            self.assertIn('sha256', entry)
+            self.assertIn('expected_sdk_normalized_sha256', entry)
+        for entry in macos['sources']:
+            self.assertEqual(set(entry), {'path', 'sha256'})
+
+    def test_path_hygiene_refuses_traversal_absolute_backslash_and_symlinks(self):
+        unsafe_names = (
+            '', '.', './flat.cfhd', '../outside.cfhd', 'a/../../outside.cfhd',
+            '/tmp/outside.cfhd', 'C:/outside.cfhd', 'C:x', 'C:\\outside.cfhd',
+            'sub\\outside.cfhd', 'sub/flat.cfhd',
+        )
+        self.assertEqual(len(unsafe_names), 11)
+        with tempfile.TemporaryDirectory() as directory:
+            tree = Path(directory)
+            (tree / 'flat.cfhd').write_bytes(b'inside')
+            (tree / 'outside.cfhd').write_bytes(b'outside')
+            (tree / 'outside').mkdir()
+            (tree / 'outside' / 'x.h').write_bytes(b'outside')
+            (tree / 'include').mkdir()
+            (tree / 'sub').mkdir()
+            (tree / 'sub' / 'flat.cfhd').write_bytes(b'inside')
+            for relative in unsafe_names:
+                with self.subTest(relative=relative):
+                    with self.assertRaisesRegex(ValueError, 'is unsafe'):
+                        self.checked_fixture_path(
+                            tree, relative, 'file',
+                            single_component=(relative == 'sub/flat.cfhd'))
+            for relative in ('flat.cfhd', 'sub/flat.cfhd'):
+                with self.subTest(accepted=relative):
+                    self.assertTrue(self.checked_fixture_path(
+                        tree, relative, 'file',
+                        single_component=(relative == 'flat.cfhd')).is_file())
+            symlink_cases = (
+                ('linked-file.cfhd', 'file', 'linked-file.cfhd', 'outside.cfhd', False),
+                ('linked-dir', 'directory', 'linked-dir', 'outside', True),
+                ('include/link/x.h', 'file', 'include/link', 'outside', True),
+            )
+            for relative, kind, link_relative, target, is_directory in symlink_cases:
+                with self.subTest(relative=relative):
+                    link = tree.joinpath(*link_relative.split('/'))
+                    try:
+                        os.symlink(
+                            tree.joinpath(*target.split('/')), link,
+                            target_is_directory=is_directory)
+                    except OSError:
+                        self.skipTest('symlink unavailable')
+                    self.assertTrue(link.is_symlink(), link_relative)
+                    with self.assertRaisesRegex(ValueError, 'is a symlink'):
+                        self.checked_fixture_path(tree, relative, kind)
 
 
 class SanitizerParallelPilotTests(unittest.TestCase):
