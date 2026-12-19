@@ -113,7 +113,8 @@ def compare_plane(a, b, width, height, margins, peak=1023):
         ra, rb = a[start:start+width], b[start:start+width]
         parity[f'0,{y&1}'].update(map(operator.sub, ra[0::2], rb[0::2]))
         parity[f'1,{y&1}'].update(map(operator.sub, ra[1::2], rb[1::2]))
-        if y < my or y >= height-my:
+        # When the horizontal margins meet or overlap, the whole row is border.
+        if width <= 2*mx or y < my or y >= height-my:
             border.update(map(operator.sub, ra, rb))
         else:
             border.update(map(operator.sub, ra[:mx], rb[:mx]))
@@ -346,6 +347,10 @@ def select_filter(indices):
 
 
 def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
+    if not indices or len(set(indices)) != len(indices):
+        raise ValueError('Sequence indices must be nonempty and unique')
+    # FFmpeg's select filter preserves decode order, not predicate term order.
+    indices = sorted(indices)
     root = manifest_root(corpus, quality, tier)
     manifest = load_manifest(root)
     frames = sorted(manifest['frames'], key=lambda f: f['frame_order'])
@@ -419,7 +424,8 @@ def main():
     p.add_argument('--output', type=Path, required=True)
     p.add_argument('--only', default=None, help='comma-separated label substrings')
     p.add_argument('--skip-sequence', action='store_true')
-    p.add_argument('--sequence-indices', default=','.join(map(str, SEQUENCE_INDICES)))
+    p.add_argument('--sequence-indices', default=','.join(map(str, SEQUENCE_INDICES)),
+                   help='comma-separated unique frame indices (reported in decode order)')
     args = p.parse_args()
     # Windows CreateProcess does not resolve forward-slash relative executables.
     args.sdk_dump = str(Path(args.sdk_dump).resolve())
