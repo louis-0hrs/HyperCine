@@ -823,7 +823,7 @@ keys = three metadata fields + `files`), and the two `SDK_GAP_*` digests
 are the raw-byte pins read by `tests/test_p6_sdk_gap_gate.py`. The
 remaining four top-level `docs/*.json` files, `docs/SDK_GAP_ORACLES_46.md`,
 `docs/evidence/rca160-public-manifest.json` and the `tests/` attribute
-layers stay `unspecified`. The 28 local negative cases (4 path-safety, 5
+layers were `unspecified` at S24. The 28 local negative cases (4 path-safety, 5
 attribute-state, 8 attribute-file syntax/structure, 5 attribute-file
 file/byte mutations and 6 held-file mutations) are refused with messages
 that carry no absolute paths, and no case is skipped on Linux; the LF and
@@ -839,6 +839,57 @@ memory or a temporary directory only), and makes no path-hygiene,
 configuration-time, reference or conformance claim; Part-7 metadata
 (`MISSING_COVERAGE`) and a qualified reference run (`BLOCKED`) remain
 open.
+
+The same read-only gate mirror now also binds the five remaining top-level
+docs evidence files that S24 left `unspecified`:
+`docs/PROFILE_BACKEND_INTEGRATION_259.json` (6184 B, 127 lines, SHA-256
+`42d46c03...`), `docs/PROFILE_INTEGRATION_320_322_331.json` (11920 B, 310
+lines, `a46eb077...`), `docs/SDK_GOLDENS_CURRENT_46.json` (6582 B, 184
+lines, `352bc123...`), `docs/SDK_GOLDENS_REFRESH_46.json` (14708 B, 567
+lines, `05f5ca42...`) and `docs/SDK_GAP_ORACLES_46.md` (7473 B, 132 lines,
+`c62f3767...`), plus the Markdown mirror
+`docs/PROFILE_INTEGRATION_320_322_331.md` (9123 B, 131 lines,
+`79ed8157...`). All six files are stored LF, end with a newline, are
+accepted in LF and CRLF checkout form and are refused when empty, a Git
+LFS pointer, a lone carriage return, mixed endings or any size, digest,
+UTF-8, final-newline or line-count drift. The four JSON files reject
+duplicate keys and pin their top-level keys, schema `1` (three of four),
+and cross-references: the common base `04c348f8...` shared by
+`PROFILE_INTEGRATION_320_322_331.json`, its Markdown mirror,
+`PROFILE_BACKEND_INTEGRATION_259.json` and
+`SDK_GOLDENS_CURRENT_46.json`; the 41-row integration inventory equal to
+the 41-row Markdown table in order (19/17/5 by source PR #320/#322/#331;
+35 unchanged, 3 explicit union and 3 branch-specific rows) and the three
+source pins; the #259 evidence head `a1861102...` (130/130/0, 59/58/0
+with the FFmpeg qualification skip and 114/114/0, 28/28 hosted, 6
+profiles/240 frames) and its corpus heads `31b9c8f0...`/`d34eefd0...`;
+the #46 current record `8fc92e02...` and `31b9c8f0...`, 129/129,
+122/122 and 59/58/0 suites, `implementation_matches_main` and encoder
+SHA-256 `5f04056e...`; and the refresh record
+`9909bfcc...`/`68e4dd5d...`, corrected encoder `5f04056e...` versus
+baseline `854b5d4c...`, GCC 14.2.0/CMake 3.31.6/Python 3.13.5, suites
+55/56, 55/56, 118/118 and 125/125, the negative-ramp verdict
+`NON_QUALIFYING_NO_HOLD`, 78/120 FAIL for Medium/High sequences, 120/120
+PASS for Low/FilmScan1 and the five corrected groups. Both records and
+the Markdown mirror bind the two `SDK_GAP_*` raw-byte digests already
+pinned by S24, and the #46 Markdown file resolves its three links and
+pins the transfer index `dfb7cace...`, capture `335c3eb3...` and
+diagnostic `f25c4b55...` hashes. The 100 local negative cases (4
+path-safety, 4 normalization, 40 file/byte mutations, 8 JSON
+syntax/duplicate-key and 44 structure/table/Markdown mutations) are
+refused with messages that carry no absolute paths, and no case is skipped
+on Linux; the LF/CRLF forms and the restored files are the positive
+controls. S12-S24 stay unchanged; the 151/151 binding, the nine-file
+inventory, the 12 `test_vc5*` names and the CTest totals 194 overall, 12
+`test_vc5*` and 6 `test_vc5_artifact_scan*` remain unchanged. The
+standalone gate mirror now covers 105 checks at this stack (102 at S24, 99
+at S23, 96 at S22, 93 at S21, 90 at S20, 87 at S19, 84 at S18, 81 at
+S17, 78 at S16, 75 at S15, 73 at S14, 70 at S13 and 49 on `1828a46`).
+This walk is read-only, runs no subprocess and no Git command, writes no
+repository file (all negative cases are in memory or a temporary directory
+only), and makes no path-hygiene, configuration-time, reference or
+conformance claim; Part-7 metadata (`MISSING_COVERAGE`) and a qualified
+reference run (`BLOCKED`) remain open.
 
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)

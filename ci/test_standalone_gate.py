@@ -5288,6 +5288,1011 @@ class RequiredCommandDocsAttributeBindingTests(unittest.TestCase):
         self.assertEqual(refused, 28)
 
 
+class RequiredCommandDocsEvidenceContentTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    BASE = '04c348f848de1eb3a47d3b90fe191722c1ab559e'
+    FILES = {
+        'docs/PROFILE_BACKEND_INTEGRATION_259.json': (
+            6184,
+            '42d46c03bfbedcec6d7ce96162a94892d32b5c47848b71389ca7d29b7e52fbf8',
+            127,
+        ),
+        'docs/PROFILE_INTEGRATION_320_322_331.json': (
+            11920,
+            'a46eb0779fb80ef10669eae099ba04cfb319418d275d79781ff29df74d154bad',
+            310,
+        ),
+        'docs/SDK_GOLDENS_CURRENT_46.json': (
+            6582,
+            '352bc1231fc404adc20a51e0765825834330851f0023a6918495817bb21dda88',
+            184,
+        ),
+        'docs/SDK_GOLDENS_REFRESH_46.json': (
+            14708,
+            '05f5ca42bd70f5304eb34b19c4d3b36059eddb858e644c07d86dc3c2c9007465',
+            567,
+        ),
+        'docs/SDK_GAP_ORACLES_46.md': (
+            7473,
+            'c62f37670b03762267e23aa28bda78f92b7a977709fa46221c427b7b4de8d5e3',
+            132,
+        ),
+    }
+    JSON_FILES = (
+        'docs/PROFILE_BACKEND_INTEGRATION_259.json',
+        'docs/PROFILE_INTEGRATION_320_322_331.json',
+        'docs/SDK_GOLDENS_CURRENT_46.json',
+        'docs/SDK_GOLDENS_REFRESH_46.json',
+    )
+    TABLE_FILE = (
+        'docs/PROFILE_INTEGRATION_320_322_331.md',
+        9123,
+        '79ed8157c691fcccf91f64fd02a426a59a8ca4781c3155d63b991eac6961ca37',
+        131,
+    )
+    ORACLE_LINKS = (
+        'SDK_GOLDENS_REFRESH_46.md',
+        'SDK_GAP_TRAJECTORY_46.json',
+        'SDK_GAP_PARITY_46.json',
+    )
+    JSON_KEYS = {
+        'docs/PROFILE_BACKEND_INTEGRATION_259.json': (
+            'base', 'boundaries', 'corpus_evidence', 'evidence_attribution',
+            'evidence_head', 'gpu_measurement', 'historical_hosted_ci',
+            'main', 'nightly_documentation_verification', 'schema', 'scope',
+            'suites', 'tested_source_blobs'),
+        'docs/PROFILE_INTEGRATION_320_322_331.json': (
+            'additional_changes', 'base', 'composition', 'inventory',
+            'limits', 'preexisting_qualified_union_tree', 'sources'),
+        'docs/SDK_GOLDENS_CURRENT_46.json': (
+            'encoder_sha256', 'historical_artifact_sha256',
+            'implementation_matches_main', 'main', 'measurement_head',
+            'open_gates', 'premerge_head', 'schema', 'scope',
+            'status_attribution', 'suites', 'tested_git_blobs'),
+        'docs/SDK_GOLDENS_REFRESH_46.json': (
+            'corrected_original_sdk', 'historical_artifact_sha256',
+            'incomplete_attempts', 'main_original_sdk_baseline',
+            'negative_ramp_verdict', 'open_gates',
+            'optimized_windows_comparison_controls', 'schema', 'scope',
+            'source', 'suites', 'toolchain'),
+    }
+    HISTORICAL_PINS = {
+        'docs/SDK_GAP_PARITY_46.json':
+            '24ae84d6221e602f96d851a7a75874bc2ecd6caa89dcb8c481651dc4c797882c',
+        'docs/SDK_GAP_TRAJECTORY_46.json':
+            '1b79278947c259fa010d4c5d33d9dafcb8fc30d412c45c0229501b70a1494a10',
+    }
+    ENCODER_SHA256 = (
+        '5f04056e11c6b6f89130ba1db5d3d649eef06e5f10664ddb3c870ad0c8cb497e')
+    MEASUREMENT_HEAD = '31b9c8f0502049f9ff23a75a1f05b9b4eaf99fe3'
+    EVIDENCE_HEAD = 'a1861102eed283bff01df435727dc2b5c9a17784'
+    TABLE_SOURCES = {
+        '320': '6fbee4a072681247feef55b9cf1317eceecdced9',
+        '322': 'c9172d497e3de5d827e0d4b77439ca910fe89af7',
+        '331': '59febad252d0ca9f65790542622a11b034b1a039',
+    }
+    DECISIONS = (
+        'unchanged from source',
+        'explicit union of all registrations; base definitions occur once',
+        'branch-specific status omitted; combined status replaces it, '
+        'canonical history retained',
+    )
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+    PREFIX = 'Docs evidence content'
+
+    @classmethod
+    def require(cls, condition, message):
+        if not condition:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_hex(cls, value, length, message):
+        cls.require(
+            isinstance(value, str) and len(value) == length
+            and all(character in '0123456789abcdef' for character in value),
+            message)
+
+    @staticmethod
+    def content_file_parts(relative):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative
+                or relative.startswith('/') or '\\' in relative
+                or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError(
+                'Docs evidence content file path is unsafe: ' + label)
+        return parts
+
+    @classmethod
+    def normalize_content_file_bytes(cls, relative, raw):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(raw, bytes):
+            raise ValueError(
+                'Docs evidence content file content is not bytes: ' + label)
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError(
+                'Docs evidence content file is a Git LFS pointer: ' + label)
+        if raw.count(b'\r') != raw.count(b'\r\n'):
+            raise ValueError(
+                'Docs evidence content file has a lone carriage return: '
+                + label)
+        data = raw.replace(b'\r\n', b'\n')
+        if raw not in (data, data.replace(b'\n', b'\r\n')):
+            raise ValueError(
+                'Docs evidence content file line ending drift: ' + label)
+        return data
+
+    @classmethod
+    def check_content_file(cls, root, relative, byte_length, digest,
+                           line_count):
+        parts = cls.content_file_parts(relative)
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(
+                'Docs evidence content file is missing: ' + relative)
+        data = cls.normalize_content_file_bytes(relative, target.read_bytes())
+        if not data:
+            raise ValueError(
+                'Docs evidence content file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError(
+                'Docs evidence content file size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(
+                'Docs evidence content file digest mismatch: ' + relative)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                'Docs evidence content file is not UTF-8: ' + relative
+            ) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                'Docs evidence content file has no final newline: ' + relative)
+        lines = text[:-1].split('\n')
+        if len(lines) != line_count:
+            raise ValueError(
+                'Docs evidence content file line count mismatch: ' + relative)
+        return data
+
+    @staticmethod
+    def load_content_json(relative, text):
+        label = relative if isinstance(relative, str) else repr(relative)
+
+        def reject_duplicates(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(
+                        'Docs evidence content file JSON duplicate key: '
+                        + label)
+                result[key] = value
+            return result
+
+        try:
+            return json.loads(text, object_pairs_hook=reject_duplicates)
+        except ValueError as caught:
+            if str(caught).startswith('Docs evidence content file'):
+                raise
+            raise ValueError(
+                'Docs evidence content file is not valid JSON: ' + label
+            ) from None
+
+    @classmethod
+    def check_docs_evidence_content(cls, root):
+        documents = {}
+        for relative in cls.JSON_FILES:
+            byte_length, digest, line_count = cls.FILES[relative]
+            data = cls.check_content_file(
+                root, relative, byte_length, digest, line_count)
+            documents[relative] = cls.load_content_json(
+                relative, data.decode('utf-8'))
+        markdown_relative = 'docs/SDK_GAP_ORACLES_46.md'
+        markdown_length, markdown_digest, markdown_lines = (
+            cls.FILES[markdown_relative])
+        markdown = cls.check_content_file(
+            root, markdown_relative, markdown_length, markdown_digest,
+            markdown_lines)
+        table = cls.check_content_file(root, *cls.TABLE_FILE)
+        docs_dir = root.joinpath('docs')
+        for link in cls.ORACLE_LINKS:
+            target = docs_dir.joinpath(link)
+            if target.is_symlink() or not target.is_file():
+                raise ValueError(
+                    cls.PREFIX + ' link target is missing: ' + link)
+        table_text = table.decode('utf-8')
+        markdown_text = markdown.decode('utf-8')
+        cls.check_docs_evidence_structure(
+            documents, table_text, markdown_text)
+        return documents, table_text, markdown_text
+
+    @classmethod
+    def check_docs_evidence_structure(cls, documents, table_text, markdown):
+        require = cls.require
+        require(
+            isinstance(documents, dict)
+            and tuple(sorted(documents)) == tuple(sorted(cls.JSON_FILES)),
+            'document set drift')
+        for relative in cls.JSON_FILES:
+            document = documents[relative]
+            require(isinstance(document, dict),
+                    'JSON object drift: ' + relative)
+            require(tuple(sorted(document)) == cls.JSON_KEYS[relative],
+                    'top-level key drift: ' + relative)
+            if 'schema' in cls.JSON_KEYS[relative]:
+                schema = document.get('schema')
+                require(type(schema) is int and schema == 1,
+                        'schema drift: ' + relative)
+
+        profile = documents['docs/PROFILE_BACKEND_INTEGRATION_259.json']
+        integration = documents['docs/PROFILE_INTEGRATION_320_322_331.json']
+        current = documents['docs/SDK_GOLDENS_CURRENT_46.json']
+        refresh = documents['docs/SDK_GOLDENS_REFRESH_46.json']
+        require(isinstance(table_text, str) and isinstance(markdown, str),
+                'text document type drift')
+        require(
+            profile['main'] == cls.BASE and integration['base'] == cls.BASE
+            and current['main'] == cls.BASE
+            and ('\nBase: `' + cls.BASE + '`.\n') in table_text,
+            'base pin drift')
+        require(profile['base'] == 'dbe715a5682f3b934290088a3ca5a887fc4d7957',
+                '259 base pin drift')
+
+        require(
+            isinstance(profile['suites'], dict)
+            and tuple(sorted(profile['suites'])) == (
+                'native_cuda_standalone', 'native_metal_standalone',
+                'regular_sdk'),
+            '259 suite set drift')
+        for name, total, passed, failed, skipped in (
+                ('native_cuda_standalone', 130, 130, 0, []),
+                ('regular_sdk', 59, 58, 0, ['ffmpeg_oracle_qualification']),
+                ('native_metal_standalone', 114, 114, 0, [])):
+            suite = profile['suites'][name]
+            require(isinstance(suite, dict),
+                    '259 suite type drift: ' + name)
+            require(
+                all(type(suite.get(key)) is int
+                    for key in ('total', 'passed', 'failed'))
+                and (suite.get('total'), suite.get('passed'),
+                     suite.get('failed')) == (total, passed, failed),
+                '259 suite counter drift: ' + name)
+            require(isinstance(suite.get('skipped'), list)
+                    and suite['skipped'] == skipped,
+                    '259 suite skip drift: ' + name)
+            require(suite.get('tested_head') == cls.EVIDENCE_HEAD,
+                    '259 tested head drift: ' + name)
+        require(
+            isinstance(profile['tested_source_blobs'], dict)
+            and len(profile['tested_source_blobs']) == 12,
+            '259 blob inventory drift')
+        for name, value in profile['tested_source_blobs'].items():
+            cls.require_hex(value, 40, '259 blob hash drift: ' + str(name))
+        require(profile['evidence_head'] == cls.EVIDENCE_HEAD,
+                '259 evidence head drift')
+        require(
+            isinstance(profile['boundaries'], list)
+            and len(profile['boundaries']) == 10
+            and all(isinstance(item, str) and item
+                    for item in profile['boundaries']),
+            '259 boundary list drift')
+        hosted = profile['historical_hosted_ci']
+        require(
+            isinstance(hosted, dict)
+            and hosted.get('head') == cls.EVIDENCE_HEAD
+            and hosted.get('reported_successful_checks') == 28,
+            '259 hosted check drift')
+        corpus = profile['corpus_evidence']
+        require(
+            isinstance(corpus, dict)
+            and corpus.get('pr322_head') == cls.MEASUREMENT_HEAD
+            and corpus.get('pr331_head')
+            == 'd34eefd025cb6f423c672b540e64a8066aa5103e',
+            '259 corpus head drift')
+        gpu = profile['gpu_measurement']
+        require(
+            isinstance(gpu, dict) and gpu.get('profiles') == 6
+            and gpu.get('patterns')
+            == ['deterministic gradient', 'seeded noise']
+            and gpu.get('frames_per_profile_per_pattern') == 20
+            and gpu.get('total_frames_per_backend') == 240
+            and gpu.get('metal_wavelet_dispatches') == 6480
+            and gpu.get('metal_color_dispatches') == 240
+            and gpu.get('metal_command_buffers') == 240
+            and gpu.get('metal_waits') == 240,
+            '259 GPU measurement drift')
+        nightly = profile['nightly_documentation_verification']
+        require(
+            isinstance(nightly, dict) and nightly.get('date') == '2026-10-31'
+            and nightly.get('documentation_assertions_passed') == 47
+            and nightly.get('source_test_blobs_verified_unchanged') == 12,
+            '259 nightly record drift')
+        official = nightly.get('standalone_official_gate')
+        require(
+            isinstance(official, dict)
+            and (official.get('registered'), official.get('passed'),
+                 official.get('failed'), official.get('skipped'))
+            == (120, 120, 0, 0)
+            and official.get('required_external_decode') is True,
+            '259 standalone gate drift')
+        regular = nightly.get('regular_sdk')
+        require(
+            isinstance(regular, dict)
+            and (regular.get('registered'), regular.get('passed'),
+                 regular.get('failed')) == (58, 57, 0)
+            and regular.get('skipped') == ['ffmpeg_oracle_qualification'],
+            '259 regular suite drift')
+
+        require(
+            isinstance(integration['sources'], dict)
+            and integration['sources'] == cls.TABLE_SOURCES,
+            '320 source map drift')
+        require(
+            integration['preexisting_qualified_union_tree']
+            == '96ef5d99aa7853db328bd94773bd6b592c8726e9',
+            '320 union tree drift')
+        require(
+            isinstance(integration['composition'], str)
+            and 'Three-parent merge' in integration['composition'],
+            '320 composition drift')
+        require(
+            integration['additional_changes'] == [
+                'PROJECT.md combined status prefix',
+                'docs/PROFILE_INTEGRATION_320_322_331.md',
+                'docs/PROFILE_INTEGRATION_320_322_331.json'],
+            '320 additional change drift')
+        require(isinstance(integration['limits'], list)
+                and len(integration['limits']) == 4,
+                '320 limit list drift')
+        inventory = integration['inventory']
+        require(isinstance(inventory, list) and len(inventory) == 41,
+                '320 inventory size drift')
+        rows = []
+        counts = {}
+        decisions = {}
+        for index, entry in enumerate(inventory):
+            require(
+                isinstance(entry, dict)
+                and tuple(sorted(entry)) == (
+                    'decision', 'path', 'source_blob', 'source_pr',
+                    'union_blob'),
+                '320 inventory entry drift: ' + str(index))
+            source_pr = entry['source_pr']
+            require(type(source_pr) is int
+                    and str(source_pr) in cls.TABLE_SOURCES,
+                    '320 inventory source drift: ' + str(index))
+            cls.content_file_parts(entry['path'])
+            cls.require_hex(entry['source_blob'], 40,
+                            '320 inventory source blob drift: '
+                            + str(index))
+            cls.require_hex(entry['union_blob'], 40,
+                            '320 inventory union blob drift: ' + str(index))
+            decision = entry['decision']
+            require(decision in cls.DECISIONS,
+                    '320 inventory decision drift: ' + str(index))
+            if decision == 'unchanged from source':
+                require(
+                    entry['source_blob'] == entry['union_blob'],
+                    '320 unchanged row blob drift: ' + str(index))
+            rows.append((source_pr, entry['path'], decision))
+            counts[source_pr] = counts.get(source_pr, 0) + 1
+            decisions[decision] = decisions.get(decision, 0) + 1
+        require(counts == {320: 19, 322: 17, 331: 5},
+                '320 inventory source counts drift')
+        require(
+            decisions == {'unchanged from source': 35, cls.DECISIONS[1]: 3,
+                          cls.DECISIONS[2]: 3},
+            '320 inventory decision counts drift')
+        entries_by_path = {
+            (entry['source_pr'], entry['path']): entry
+            for entry in inventory}
+        for path, pr in (
+                ('docs/PROFILE_BACKEND_INTEGRATION_259.json', 320),
+                ('docs/SDK_GOLDENS_CURRENT_46.json', 322),
+                ('docs/SDK_GOLDENS_REFRESH_46.json', 322),
+                ('docs/SDK_GAP_ORACLES_46.md', 322)):
+            entry = entries_by_path.get((pr, path))
+            require(
+                entry is not None
+                and entry['decision'] == 'unchanged from source',
+                '320 pinned docs row drift: ' + path)
+        table_rows = []
+        for line in table_text.splitlines():
+            match = re.match(
+                r'^\| #(\d+) \| ([^|]+) \| ([^|]+) \|$', line)
+            if match:
+                table_rows.append((
+                    int(match.group(1)), match.group(2).strip(),
+                    match.group(3).strip()))
+        require(table_rows == rows, '320 markdown table drift')
+        source_lines = [
+            (int(pr), sha) for pr, sha in re.findall(
+                r'^- \[#(\d+)\]\(https://github\.com/louis-0hrs/'
+                r'HyperCine/pull/\d+\): ([0-9a-f]{40})$',
+                table_text, re.MULTILINE)]
+        require(len(source_lines) == 3,
+                '320 markdown source line count drift')
+        require(
+            sorted(str(pr) for pr, _sha in source_lines)
+            == sorted(cls.TABLE_SOURCES),
+            '320 markdown source set drift')
+        for pr, sha in source_lines:
+            require(cls.TABLE_SOURCES.get(str(pr)) == sha,
+                    '320 markdown source pin drift: ' + str(pr))
+
+        require(
+            current['premerge_head']
+            == '8fc92e0295781619b79af49ebfcfeb20a2febb24',
+            'current premerge head drift')
+        require(current['implementation_matches_main'] is True,
+                'current implementation match drift')
+        require(current['measurement_head'] == cls.MEASUREMENT_HEAD,
+                'current measurement head drift')
+        require(current['encoder_sha256'] == cls.ENCODER_SHA256,
+                'current encoder hash drift')
+        require(
+            current['historical_artifact_sha256'] == cls.HISTORICAL_PINS,
+            'current historical pin drift')
+        require(
+            isinstance(current['tested_git_blobs'], dict)
+            and len(current['tested_git_blobs']) == 11,
+            'current blob inventory drift')
+        for name, value in current['tested_git_blobs'].items():
+            cls.require_hex(value, 40,
+                            'current blob hash drift: ' + str(name))
+        require(
+            isinstance(current['open_gates'], list)
+            and len(current['open_gates']) == 5,
+            'current open gate list drift')
+        suites = current['suites']
+        require(
+            isinstance(suites, dict)
+            and tuple(sorted(suites)) == (
+                'private_standalone', 'public_standalone',
+                'required_regular'),
+            'current suite set drift')
+        for name, total, passed, failed, skipped in (
+                ('private_standalone', 129, 129, 0, 0),
+                ('public_standalone', 122, 122, 0, 0),
+                ('required_regular', 59, 58, 0, 1)):
+            suite = suites[name]
+            require(
+                isinstance(suite, dict)
+                and all(type(suite.get(key)) is int
+                        for key in ('total', 'passed', 'failed',
+                                    'skipped'))
+                and (suite.get('total'), suite.get('passed'),
+                     suite.get('failed'), suite.get('skipped'))
+                == (total, passed, failed, skipped),
+                'current suite counter drift: ' + name)
+        require(
+            suites['required_regular'].get('skipped_tests')
+            == ['ffmpeg_oracle_qualification']
+            and suites['required_regular'].get('failed_tests') == [],
+            'current regular skip drift')
+        status = current['status_attribution']
+        require(isinstance(status, dict), 'current status attribution drift')
+        baseline_checks = status.get('baseline_hosted_checks')
+        require(
+            isinstance(baseline_checks, dict)
+            and baseline_checks.get('head') == cls.MEASUREMENT_HEAD
+            and baseline_checks.get('success') == 28
+            and baseline_checks.get('total') == 28,
+            'current hosted baseline drift')
+
+        source = refresh['source']
+        require(isinstance(source, dict), 'refresh source record drift')
+        require(
+            source.get('main')
+            == '9909bfccf220ec914a3c1ebf3e57fc9d95696f99'
+            and source.get('main_merge')
+            == '68e4dd5d68d638cdec1847d4378a82b9848cd5ce'
+            and source.get('local_ladder_dependency')
+            == '0be5bef090906ac047fb018b7c10d6e23da6212b',
+            'refresh source pin drift')
+        require(
+            source.get('baseline_encoder_sha256')
+            == '854b5d4ce1274fc06d5cb3c7e92a000eb293437a357a4ebe'
+               '96adf67c1dc9655b'
+            and source.get('corrected_encoder_sha256') == cls.ENCODER_SHA256
+            and source.get('baseline_encoder_sha256')
+            != source.get('corrected_encoder_sha256'),
+            'refresh encoder hash drift')
+        blobs = source.get('tested_working_tree_git_blobs')
+        require(isinstance(blobs, dict) and len(blobs) == 9,
+                'refresh blob inventory drift')
+        for name, value in blobs.items():
+            cls.require_hex(value, 40,
+                            'refresh blob hash drift: ' + str(name))
+        require(
+            refresh['toolchain'] == {
+                'compiler': 'GCC 14.2.0', 'cmake': '3.31.6',
+                'python': '3.13.5', 'platform': 'Linux x86_64'},
+            'refresh toolchain drift')
+        require(
+            isinstance(refresh['suites'], dict)
+            and tuple(sorted(refresh['suites'])) == (
+                'corrected_private_standalone',
+                'corrected_public_standalone', 'corrected_regular',
+                'main_regular'),
+            'refresh suite set drift')
+        for name, passed, total, failed, skipped in (
+                ('main_regular', 55, 56, 0, 1),
+                ('corrected_regular', 55, 56, 0, 1),
+                ('corrected_public_standalone', 118, 118, 0, 0),
+                ('corrected_private_standalone', 125, 125, 0, 0)):
+            suite = refresh['suites'][name]
+            require(
+                isinstance(suite, dict)
+                and all(type(suite.get(key)) is int
+                        for key in ('total', 'passed', 'failed',
+                                    'skipped'))
+                and (suite.get('passed'), suite.get('total'),
+                     suite.get('failed'), suite.get('skipped'))
+                == (passed, total, failed, skipped),
+                'refresh suite counter drift: ' + name)
+        require(
+            refresh['negative_ramp_verdict']
+            == 'NON_QUALIFYING_NO_HOLD; negative-control PASS is '
+               'successful rejection, never profile admission',
+            'refresh negative ramp verdict drift')
+        require(
+            refresh['historical_artifact_sha256'] == cls.HISTORICAL_PINS,
+            'refresh historical pin drift')
+        require(
+            isinstance(refresh['open_gates'], list)
+            and len(refresh['open_gates']) == 5
+            and isinstance(refresh['incomplete_attempts'], list)
+            and len(refresh['incomplete_attempts']) == 3,
+            'refresh open gate list drift')
+        require(
+            refresh['optimized_windows_comparison_controls'] == {
+                'passed': 7, 'total': 7,
+                'scope': 'fake emitter using verified real SDK packets; '
+                         'not encoder parity evidence'},
+            'refresh optimized control drift')
+        baseline = refresh['main_original_sdk_baseline']
+        require(
+            isinstance(baseline, dict)
+            and tuple(sorted(baseline)) == (
+                'gap', 'group-a-sequences', 'group-b-hysteresis',
+                'group-c-sdk-state'),
+            'refresh baseline groups drift')
+        for name, size in (('group-a-sequences', 4),
+                           ('group-b-hysteresis', 4),
+                           ('group-c-sdk-state', 3), ('gap', 7)):
+            require(
+                isinstance(baseline[name], dict)
+                and len(baseline[name]) == size,
+                'refresh baseline group size drift: ' + name)
+        for group, profile_name, expected_status, matched, requested in (
+                ('group-a-sequences', 'low/sequence-120f', 'PASS', 120, 120),
+                ('group-a-sequences', 'medium/sequence-120f', 'FAIL', 78,
+                 120),
+                ('group-a-sequences', 'high/sequence-120f', 'FAIL', 78, 120),
+                ('group-a-sequences', 'filmscan1/sequence-120f', 'PASS',
+                 120, 120),
+                ('group-b-hysteresis', 'low/hold-ramp', 'PASS', 43, 43),
+                ('group-b-hysteresis', 'medium/hold-ramp', 'FAIL', 39, 43),
+                ('group-b-hysteresis', 'high/hold-ramp', 'FAIL', 41, 43),
+                ('group-b-hysteresis', 'low/hold-calibration', 'PASS', 16,
+                 16),
+                ('gap', 'low/sequence-120f', 'PASS', 120, 120),
+                ('gap', 'low/hold-ramp', 'PASS', 40, 40),
+                ('gap', 'medium/sequence-120f', 'FAIL', 78, 120),
+                ('gap', 'medium/hold-ramp', 'PASS', 40, 40),
+                ('gap', 'high/sequence-120f', 'FAIL', 78, 120),
+                ('gap', 'high/hold-ramp', 'PASS', 40, 40),
+                ('gap', 'filmscan1/sequence-120f', 'PASS', 120, 120)):
+            row = baseline[group].get(profile_name)
+            require(
+                isinstance(row, dict)
+                and (row.get('status'), row.get('matched'),
+                     row.get('requested'))
+                == (expected_status, matched, requested),
+                'refresh baseline row drift: ' + group + '/'
+                + profile_name)
+        for profile_name in ('low/direct-state', 'medium/direct-state',
+                             'high/direct-state'):
+            row = baseline['group-c-sdk-state'].get(profile_name)
+            require(
+                isinstance(row, dict) and row.get('status') == 'FAIL'
+                and row.get('matched') == 7 and row.get('requested') == 7
+                and row.get('state_matched') == 4
+                and row.get('direct_sdk_overbitrate')
+                == [0, 2, 3, 2, 1, 1, 0]
+                and row.get('writer_overbitrate') == [0, 1, 1, 1, 1, 1, 0],
+                'refresh sdk-state row drift: ' + profile_name)
+        corrected = refresh['corrected_original_sdk']
+        require(
+            isinstance(corrected, dict)
+            and tuple(sorted(corrected)) == (
+                'group-a-sequences', 'group-b-hysteresis',
+                'group-c-sdk-state', 'linux-120f', 'negative-40f-ramp'),
+            'refresh corrected groups drift')
+        for name, size in (('group-a-sequences', 4),
+                           ('group-b-hysteresis', 4),
+                           ('group-c-sdk-state', 3),
+                           ('negative-40f-ramp', 3), ('linux-120f', 4)):
+            group = corrected[name]
+            require(isinstance(group, dict) and len(group) == size,
+                    'refresh corrected group size drift: ' + name)
+            for profile_name, row in group.items():
+                require(isinstance(row, dict) and row.get('status') == 'PASS',
+                        'refresh corrected status drift: ' + name + '/'
+                        + str(profile_name))
+
+        links = re.findall(r'\[[^\]]*\]\(([^)]+)\)', markdown)
+        require(tuple(links) == cls.ORACLE_LINKS, 'markdown link drift')
+        for needle in (
+                'Transfer index pin: `dfb7cace17a73b7bfd1871be545d07acf146'
+                '92adaafda25907370edec5b6dffb`',
+                'Capture executable SHA256: `335c3eb3b22fcdbaec0ffdcb4f1da84'
+                'ce61571192fa9caaf12618db4986b3e05`',
+                '| Low | 120/120 | PASS | none |',
+                '| Medium | 78/120 | FAIL | 9 or 10 |',
+                '| High | 78/120 | FAIL | 9 or 10 |',
+                '| FilmScan1 | 120/120 | PASS | none |',
+                'Medium frame 17 is 165,116 SDK bytes vs 167,532 writer '
+                'bytes',
+                '`f25c4b55341e3db0c5738bc7951075ed706c09ad9c62506f7cc7e302'
+                '5acd5131`'):
+            require(needle in markdown,
+                    'markdown pin drift: ' + needle[:40])
+
+    def test_five_docs_evidence_files_match_pinned_content(self):
+        for relative, (byte_length, digest, line_count) in self.FILES.items():
+            with self.subTest(file=relative):
+                data = self.check_content_file(
+                    self.root, relative, byte_length, digest, line_count)
+                self.assertEqual(len(data), byte_length)
+                self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+                self.assertEqual(data.count(b'\n'), line_count)
+                self.assertNotIn(b'\r', data)
+                self.assertEqual(data, data.replace(b'\r\n', b'\n'))
+                self.assertEqual(
+                    self.normalize_content_file_bytes(
+                        relative, data.replace(b'\n', b'\r\n')), data)
+                self.assertEqual(
+                    self.normalize_content_file_bytes(relative, data), data)
+        self.assertEqual(
+            (sum(value[0] for value in self.FILES.values()),
+             sum(value[2] for value in self.FILES.values()),
+             len(self.FILES)), (46867, 1320, 5))
+        self.assertEqual(
+            len(set(value[1] for value in self.FILES.values())), 5)
+        self.assertEqual(len(self.JSON_FILES), 4)
+        self.assertEqual(len(self.TABLE_FILE), 4)
+        table_relative, table_length, table_digest, table_lines = (
+            self.TABLE_FILE)
+        table = self.check_content_file(self.root, *self.TABLE_FILE)
+        self.assertEqual(len(table), table_length)
+        self.assertEqual(hashlib.sha256(table).hexdigest(), table_digest)
+        self.assertEqual(table.count(b'\n'), table_lines)
+        self.assertNotIn(b'\r', table)
+        documents, table_text, markdown = (
+            self.check_docs_evidence_content(self.root))
+        for relative in self.JSON_FILES:
+            with self.subTest(json=relative):
+                document = documents[relative]
+                self.assertIsInstance(document, dict)
+                if 'schema' in self.JSON_KEYS[relative]:
+                    self.assertEqual(document['schema'], 1)
+                self.assertEqual(tuple(sorted(document)),
+                                 self.JSON_KEYS[relative])
+        self.assertEqual(len(table_text.splitlines()), 131)
+        self.assertEqual(markdown.count('\n'), 132)
+        self.assertTrue(markdown.endswith('\n'))
+        self.assertEqual(
+            tuple(re.findall(r'\[[^\]]*\]\(([^)]+)\)', markdown)),
+            self.ORACLE_LINKS)
+
+    def test_docs_evidence_cross_references_and_ranges_are_consistent(self):
+        documents, table_text, markdown = (
+            self.check_docs_evidence_content(self.root))
+        profile = documents['docs/PROFILE_BACKEND_INTEGRATION_259.json']
+        integration = documents['docs/PROFILE_INTEGRATION_320_322_331.json']
+        current = documents['docs/SDK_GOLDENS_CURRENT_46.json']
+        refresh = documents['docs/SDK_GOLDENS_REFRESH_46.json']
+        self.assertEqual(profile['main'], self.BASE)
+        self.assertEqual(integration['base'], self.BASE)
+        self.assertEqual(current['main'], self.BASE)
+        self.assertIn('\nBase: `' + self.BASE + '`.\n', table_text)
+        self.assertEqual(integration['sources'], self.TABLE_SOURCES)
+        self.assertEqual(profile['base'],
+                         'dbe715a5682f3b934290088a3ca5a887fc4d7957')
+        self.assertEqual(profile['evidence_head'], self.EVIDENCE_HEAD)
+        self.assertEqual(
+            profile['corpus_evidence']['pr322_head'],
+            current['measurement_head'])
+        self.assertEqual(current['measurement_head'], self.MEASUREMENT_HEAD)
+        self.assertEqual(
+            current['encoder_sha256'],
+            refresh['source']['corrected_encoder_sha256'])
+        self.assertEqual(current['encoder_sha256'], self.ENCODER_SHA256)
+        self.assertNotEqual(
+            refresh['source']['baseline_encoder_sha256'],
+            refresh['source']['corrected_encoder_sha256'])
+        self.assertEqual(current['historical_artifact_sha256'],
+                         self.HISTORICAL_PINS)
+        self.assertEqual(refresh['historical_artifact_sha256'],
+                         self.HISTORICAL_PINS)
+        inventory = integration['inventory']
+        rows = [
+            (int(match.group(1)), match.group(2).strip(),
+             match.group(3).strip())
+            for match in (re.match(
+                r'^\| #(\d+) \| ([^|]+) \| ([^|]+) \|$', line)
+                for line in table_text.splitlines()) if match]
+        self.assertEqual(len(inventory), 41)
+        self.assertEqual(len(rows), 41)
+        self.assertEqual(
+            rows,
+            [(entry['source_pr'], entry['path'], entry['decision'])
+             for entry in inventory])
+        self.assertEqual(
+            sum(1 for entry in inventory if entry['source_pr'] == 320), 19)
+        self.assertEqual(
+            sum(1 for entry in inventory if entry['source_pr'] == 322), 17)
+        self.assertEqual(
+            sum(1 for entry in inventory if entry['source_pr'] == 331), 5)
+        self.assertEqual(
+            sum(1 for entry in inventory
+                if entry['decision'] == 'unchanged from source'), 35)
+        self.assertEqual(
+            sum(1 for entry in inventory
+                if entry['decision'] == self.DECISIONS[1]), 3)
+        self.assertEqual(
+            sum(1 for entry in inventory
+                if entry['decision'] == self.DECISIONS[2]), 3)
+        self.assertEqual(
+            [entry['path'] for entry in inventory
+             if entry['decision'] != 'unchanged from source'],
+            ['CMakeLists.txt', 'PROJECT.md', 'CMakeLists.txt', 'PROJECT.md',
+             'CMakeLists.txt', 'PROJECT.md'])
+        self.assertEqual(len(profile['boundaries']), 10)
+        self.assertEqual(len(profile['tested_source_blobs']), 12)
+        self.assertEqual(len(current['tested_git_blobs']), 11)
+        self.assertEqual(
+            len(refresh['source']['tested_working_tree_git_blobs']), 9)
+        self.assertEqual(
+            len(refresh['main_original_sdk_baseline']), 4)
+        self.assertEqual(
+            len(refresh['corrected_original_sdk']), 5)
+        self.assertEqual(markdown.count('\n'), 132)
+        self.assertEqual(
+            tuple(re.findall(r'\[[^\]]*\]\(([^)]+)\)', markdown)),
+            self.ORACLE_LINKS)
+        for link in self.ORACLE_LINKS:
+            target = self.root.joinpath('docs').joinpath(link)
+            self.assertTrue(target.is_file())
+            self.assertFalse(target.is_symlink())
+
+    def test_docs_evidence_content_and_structure_drift_is_refused(self):
+        refused = 0
+
+        def refuse(check, forbidden=None):
+            nonlocal refused
+            with self.subTest(case=refused), self.assertRaises(
+                    ValueError) as caught:
+                check()
+            message = str(caught.exception)
+            self.assertTrue(
+                message.startswith(self.PREFIX + ' '), message)
+            self.assertNotIn(str(self.root), message)
+            if forbidden is not None:
+                self.assertNotIn(forbidden, message)
+            self.assertNotRegex(message, r'[A-Za-z]:[\\/]')
+            refused += 1
+
+        before = refused
+        for unsafe in (
+                '/etc/passwd',
+                'docs\\SDK_GAP_ORACLES_46.md',
+                'docs/../docs/SDK_GAP_ORACLES_46.md',
+                'docs//SDK_GAP_ORACLES_46.md',
+        ):
+            refuse(lambda unsafe=unsafe: self.content_file_parts(unsafe))
+        self.assertEqual(refused - before, 4)
+
+        before = refused
+        sample_relative = 'docs/SDK_GAP_ORACLES_46.md'
+        sample_data = self.normalize_content_file_bytes(
+            sample_relative,
+            self.root.joinpath('docs', 'SDK_GAP_ORACLES_46.md').read_bytes())
+        for raw in (
+                'text',
+                b'version https://git-lfs.github.com/spec/v1\n',
+                sample_data.replace(b'\n', b'\r'),
+                sample_data.replace(b'\n', b'\r\n', 1),
+        ):
+            refuse(lambda raw=raw: self.normalize_content_file_bytes(
+                sample_relative, raw))
+        self.assertEqual(refused - before, 4)
+
+        before = refused
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_root = Path(temporary)
+            for relative, (byte_length, digest, line_count) in (
+                    self.FILES.items()):
+                data = self.normalize_content_file_bytes(
+                    relative,
+                    self.root.joinpath(*relative.split('/')).read_bytes())
+                target = temporary_root.joinpath(*relative.split('/'))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                forbidden = str(temporary_root)
+
+                def check_candidate(raw=None, relative=relative,
+                                    byte_length=byte_length, digest=digest,
+                                    line_count=line_count, target=target):
+                    if raw is not None:
+                        target.write_bytes(raw)
+                    return self.check_content_file(
+                        temporary_root, relative, byte_length, digest,
+                        line_count)
+
+                refuse(lambda: check_candidate(), forbidden=forbidden)
+                for raw in (
+                        b'',
+                        b'version https://git-lfs.github.com/spec/v1\n',
+                        data[:-1] + b' ',
+                        data + b'\n',
+                        data.replace(b'\n', b'\r'),
+                ):
+                    refuse(lambda raw=raw: check_candidate(raw),
+                           forbidden=forbidden)
+                restored = check_candidate(data)
+                self.assertEqual(restored, data)
+                refuse(
+                    lambda relative=relative, byte_length=byte_length,
+                    digest=digest, line_count=line_count:
+                    self.check_content_file(
+                        temporary_root, relative, byte_length, digest,
+                        line_count + 1),
+                    forbidden=forbidden)
+                trimmed = data[:-1]
+                refuse(
+                    lambda relative=relative, trimmed=trimmed,
+                    line_count=line_count: self.check_content_file(
+                        temporary_root, relative, len(trimmed),
+                        hashlib.sha256(trimmed).hexdigest(), line_count),
+                    forbidden=forbidden)
+        self.assertEqual(refused - before, 40)
+
+        before = refused
+        documents, table_text, markdown = (
+            self.check_docs_evidence_content(self.root))
+        for relative in self.JSON_FILES:
+            refuse(lambda relative=relative: self.load_content_json(
+                relative, '{'))
+            refuse(lambda relative=relative: self.load_content_json(
+                relative, '{"a": 1, "a": 2}'))
+        self.assertEqual(refused - before, 8)
+
+        profile = 'docs/PROFILE_BACKEND_INTEGRATION_259.json'
+        integration = 'docs/PROFILE_INTEGRATION_320_322_331.json'
+        current = 'docs/SDK_GOLDENS_CURRENT_46.json'
+        refresh = 'docs/SDK_GOLDENS_REFRESH_46.json'
+
+        def refuse_structure(change):
+            mutated = copy.deepcopy(documents)
+            change(mutated)
+            refuse(lambda: self.check_docs_evidence_structure(
+                mutated, table_text, markdown))
+
+        def refuse_table(change):
+            updated = change(table_text)
+            self.assertNotEqual(updated, table_text)
+            refuse(lambda: self.check_docs_evidence_structure(
+                copy.deepcopy(documents), updated, markdown))
+
+        def refuse_markdown(change):
+            updated = change(markdown)
+            self.assertNotEqual(updated, markdown)
+            refuse(lambda: self.check_docs_evidence_structure(
+                copy.deepcopy(documents), table_text, updated))
+
+        before = refused
+        structure_cases = (
+            lambda m: m[profile].__setitem__('schema', 2),
+            lambda m: m[profile].__setitem__('extra', 1),
+            lambda m: m.__setitem__(refresh, []),
+            lambda m: m[integration].__setitem__('base', '0' * 40),
+            lambda m: m[profile].__setitem__('base', '0' * 40),
+            lambda m: m[integration]['sources'].__setitem__('320', '0' * 40),
+            lambda m: m[integration]['inventory'][0].__setitem__(
+                'source_pr', 999),
+            lambda m: m[integration]['inventory'][0].__setitem__(
+                'path', 'docs/../x.json'),
+            lambda m: m[integration]['inventory'][0].__setitem__(
+                'source_blob', 'G' * 40),
+            lambda m: m[integration]['inventory'][0].__setitem__(
+                'decision', 'changed'),
+            lambda m: m[integration]['inventory'][0].__setitem__(
+                'union_blob', 'f' * 40),
+            lambda m: m[integration]['inventory'].pop(),
+            lambda m: m[profile]['suites']['native_cuda_standalone'].__setitem__(
+                'total', 131),
+            lambda m: m[profile]['suites']['regular_sdk'].__setitem__(
+                'skipped', []),
+            lambda m: m[profile]['suites']['native_cuda_standalone'].__setitem__(
+                'tested_head', '0' * 40),
+            lambda m: m[profile]['tested_source_blobs'].__setitem__(
+                next(iter(m[profile]['tested_source_blobs'])), 'G' * 40),
+            lambda m: m[profile]['corpus_evidence'].__setitem__(
+                'pr322_head', '0' * 40),
+            lambda m: m[profile]['gpu_measurement'].__setitem__(
+                'metal_wavelet_dispatches', 0),
+            lambda m: m[profile]['historical_hosted_ci'].__setitem__(
+                'reported_successful_checks', 27),
+            lambda m: m[profile]['nightly_documentation_verification'][
+                'standalone_official_gate'].__setitem__('passed', 119),
+            lambda m: m[current].__setitem__('premerge_head', '0' * 40),
+            lambda m: m[current].__setitem__(
+                'implementation_matches_main', 1),
+            lambda m: m[current].__setitem__('encoder_sha256', '0' * 64),
+            lambda m: m[current]['historical_artifact_sha256'].__setitem__(
+                'docs/SDK_GAP_PARITY_46.json', '0' * 64),
+            lambda m: m[current]['open_gates'].pop(),
+            lambda m: m[current]['suites']['required_regular'].__setitem__(
+                'skipped_tests', []),
+            lambda m: m[current]['status_attribution'][
+                'baseline_hosted_checks'].__setitem__('success', 27),
+            lambda m: m[refresh]['source'].__setitem__(
+                'baseline_encoder_sha256',
+                m[refresh]['source']['corrected_encoder_sha256']),
+            lambda m: m[refresh]['toolchain'].__setitem__(
+                'python', '3.14'),
+            lambda m: m[refresh]['suites']['main_regular'].__setitem__(
+                'passed', 56),
+            lambda m: m[refresh].__setitem__(
+                'negative_ramp_verdict', 'QUALIFYING'),
+            lambda m: m[refresh]['historical_artifact_sha256'].__setitem__(
+                'docs/SDK_GAP_PARITY_46.json', '0' * 64),
+            lambda m: m[refresh]['corrected_original_sdk'][
+                'group-a-sequences']['low/sequence-120f'].__setitem__(
+                'status', 'FAIL'),
+            lambda m: m[refresh]['main_original_sdk_baseline'][
+                'group-a-sequences']['medium/sequence-120f'].__setitem__(
+                'matched', 120),
+            lambda m: m[refresh]['main_original_sdk_baseline'][
+                'group-c-sdk-state']['low/direct-state'].__setitem__(
+                'state_matched', 7),
+            lambda m: m[refresh]['open_gates'].pop(),
+            lambda m: m[refresh][
+                'optimized_windows_comparison_controls'].__setitem__(
+                'passed', 8),
+        )
+        self.assertEqual(len(structure_cases), 37)
+        for change in structure_cases:
+            refuse_structure(change)
+        self.assertEqual(refused - before, 37)
+
+        before = refused
+        refuse_table(lambda text: text.replace(
+            '| #320 | .gitignore | unchanged from source |',
+            '| #320 | .gitignore | changed |', 1))
+        refuse_table(lambda text: text.replace(
+            'Base: `' + self.BASE + '`', 'Base: `' + '0' * 40 + '`', 1))
+        refuse_table(lambda text: text.replace(
+            self.TABLE_SOURCES['320'], '0' * 40, 1))
+        self.assertEqual(refused - before, 3)
+
+        before = refused
+        refuse_markdown(lambda text: text.replace(
+            '](SDK_GAP_PARITY_46.json)', '](SDK_GAP_PARITY_47.json)', 1))
+        refuse_markdown(lambda text: text.replace(
+            'dfb7cace', 'fb7cace0', 1))
+        refuse_markdown(lambda text: text.replace(
+            '335c3eb3', '335c3eb4', 1))
+        refuse_markdown(lambda text: text.replace(
+            '| Medium | 78/120 | FAIL | 9 or 10 |',
+            '| Medium | 79/120 | FAIL | 9 or 10 |', 1))
+        self.assertEqual(refused - before, 4)
+        self.assertEqual(refused, 100)
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
