@@ -2487,6 +2487,12 @@ class IndependentReviewControls(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'row id direction mismatch'):
    cq.validate_matrix(broken,self.root)
   self.assertEqual(self.legacy_external()[1]['direction'],'legacy-gopro-packet-to-external-decoder')
+ def test_legacy_external_comparison_set_swap_refused(self):
+  broken=copy.deepcopy(json.loads((Path(__file__).resolve().parent/'compatibility'/'matrix.json').read_text()))
+  broken['rows'][4]['comparisons']=copy.deepcopy(broken['rows'][3]['comparisons'])
+  with self.assertRaisesRegex(ValueError,'row id comparison set mismatch'):
+   cq.validate_matrix(broken)
+  self.assertEqual(broken['rows'][4]['direction'],'legacy-gopro-packet-to-external-decoder')
  def test_legacy_sdk_row_id_swap_refused(self):
   m,_,_=self.legacy_external()
   broken=copy.deepcopy(m)
