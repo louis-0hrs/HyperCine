@@ -422,7 +422,7 @@ def main():
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--work', required=True)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--only', default=None, help='comma-separated label substrings')
+    p.add_argument('--only', default=None, help='comma-separated case-label substrings (including sequence)')
     p.add_argument('--skip-sequence', action='store_true')
     p.add_argument('--sequence-indices', default=','.join(map(str, SEQUENCE_INDICES)),
                    help='comma-separated unique frame indices (reported in decode order)')
@@ -438,21 +438,23 @@ def main():
 
     records = []
     def add(record, **extra):
-        if not selected(record['label']):
-            return
         record.update(extra)
         records.append(record)
         print(record['label'], [record['planes'][plane]['max_abs'] for plane in ('Y', 'Cb', 'Cr')], flush=True)
 
     for quality in ('low', 'filmscan2', 'filmscan3'):
+        cases = [(index, f'{quality}-{index}') for index in (0, 3, 6)]
+        cases = [(index, label) for index, label in cases if selected(label)]
+        if not cases:
+            continue
         root = manifest_root(args.corpus, quality, '1080p-16f')
         manifest = load_manifest(root)
-        for index in (0, 3, 6):
+        for index, label in cases:
             frame = next(f for f in manifest['frames'] if f['frame_index'] == index and f['width'] == 1920 and f['height'] == 1080)
             packet = verified_packet(root, manifest, frame)
             run_extra = dict(run_range=quality == 'low' and index == 0,
                              run_bgra=(quality, index) in {('low', 0), ('filmscan3', 3), ('filmscan3', 6)})
-            add(audit_case(packet, 1920, 1080, f'{quality}-{index}', args, **run_extra),
+            add(audit_case(packet, 1920, 1080, label, args, **run_extra),
                 quality=quality, frame_index=index, pattern=frame['pattern'],
                 corpus_manifest_sha256=digest((root/'manifest.json').read_bytes()))
 
@@ -486,12 +488,17 @@ def main():
                            for f in sequence['frames']], flush=True)
 
     fixtures = Path(__file__).resolve().parents[1]/'fixtures'
-    if selected('historical'):
-        for pattern in ('flat', 'gradient', 'canonical'):
-            add(audit_case((fixtures/'standalone'/f'{pattern}.cfhd').read_bytes(),
-                           128, 128, 'historical-'+pattern, args))
-        add(audit_case((fixtures/'windows-oracle'/'control.cfhd').read_bytes(),
-                       128, 128, 'historical-sdk-control', args))
+    for label, relative in (
+        ('historical-flat', 'standalone/flat.cfhd'),
+        ('historical-gradient', 'standalone/gradient.cfhd'),
+        ('historical-canonical', 'standalone/canonical.cfhd'),
+        ('historical-sdk-control', 'windows-oracle/control.cfhd'),
+    ):
+        if selected(label):
+            add(audit_case((fixtures/relative).read_bytes(), 128, 128, label, args))
+
+    if not records and sequence is None:
+        p.error('--only matched no enabled audit cases')
 
     report = dict(copyright='Copyright (c) 2026 HyperCine Contributors.', license='MIT OR Apache-2.0',
                   schema_version=2, ffmpeg_version=run([args.ffmpeg, '-version']),
