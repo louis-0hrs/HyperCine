@@ -37,6 +37,11 @@ struct ScopedDeviceBuffer {
         }
     }
 
+    ScopedDeviceBuffer(const ScopedDeviceBuffer&) = delete;
+    ScopedDeviceBuffer& operator=(const ScopedDeviceBuffer&) = delete;
+    ScopedDeviceBuffer(ScopedDeviceBuffer&&) = delete;
+    ScopedDeviceBuffer& operator=(ScopedDeviceBuffer&&) = delete;
+
     int16_t* get() const { return ptr; }
     bool valid() const { return ptr != nullptr; }
 };
@@ -46,13 +51,18 @@ struct ScopedDeviceBuffer {
 bool HyperCine_IsCUDAAvailable(void) {
     int device_count = 0;
     cudaError_t err = cudaGetDeviceCount(&device_count);
-    return (err == cudaSuccess && device_count > 0);
+    if (err != cudaSuccess) {
+        cudaGetLastError();
+        return false;
+    }
+    return device_count > 0;
 }
 
 HyperCineStatus HyperCine_GetCUDADeviceInfo(HyperCineCUDADeviceInfo* info) {
     if (!info) return HYPERCINE_STATUS_INVALID_ARGUMENT;
 
     int device = 0;
+    CUDA_CHECK(cudaGetDevice(&device));
     cudaDeviceProp prop;
     CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
 
@@ -130,8 +140,13 @@ HyperCineStatus HyperCine_ForwardSpatial2D_CUDA(
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     }
 
-    cudaStream_t stream = static_cast<cudaStream_t>(cuda_stream);
     const int half_w = width / 2;
+    if (src_stride < width || ll_stride < half_w || lh_stride < half_w ||
+        hl_stride < half_w || hh_stride < half_w) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+
+    cudaStream_t stream = static_cast<cudaStream_t>(cuda_stream);
     const size_t intermediate_elements = static_cast<size_t>(half_w) * height;
 
     ScopedDeviceBuffer d_horiz_low(intermediate_elements, stream);
@@ -184,8 +199,13 @@ HyperCineStatus HyperCine_ForwardSpatialQuant2D_CUDA(
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     }
 
-    cudaStream_t stream = static_cast<cudaStream_t>(cuda_stream);
     const int half_w = width / 2;
+    if (src_stride < width || ll_stride < half_w || lh_stride < half_w ||
+        hl_stride < half_w || hh_stride < half_w) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+
+    cudaStream_t stream = static_cast<cudaStream_t>(cuda_stream);
     const size_t intermediate_elements = static_cast<size_t>(half_w) * height;
 
     ScopedDeviceBuffer d_horiz_low(intermediate_elements, stream);
@@ -223,7 +243,38 @@ HyperCineStatus HyperCine_ForwardPyramid_CUDA(
     int prequant_midpoint,
     void* cuda_stream
 ) {
-    if (num_levels < 1 || num_levels > 3 || !levels) return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    if (!d_src || num_levels < 1 || num_levels > 3 || !levels) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+
+    // Validate every level before launching level 0 so an invalid later level
+    // cannot leave partial writes in earlier subbands.
+    int check_width = width;
+    int check_height = height;
+    int check_stride = src_stride;
+    for (int i = 0; i < num_levels; ++i) {
+        const auto& lvl = levels[i];
+        if (lvl.width != check_width || lvl.height != check_height) {
+            return HYPERCINE_STATUS_INVALID_ARGUMENT;
+        }
+        if (check_width < 6 || (check_width % 2) != 0 ||
+            check_height < 6 || (check_height % 2) != 0) {
+            return HYPERCINE_STATUS_INVALID_ARGUMENT;
+        }
+        if (!lvl.d_ll || !lvl.d_lh || !lvl.d_hl || !lvl.d_hh) {
+            return HYPERCINE_STATUS_INVALID_ARGUMENT;
+        }
+        const int half_w = check_width / 2;
+        if (check_stride < check_width || lvl.stride_ll < half_w ||
+            lvl.stride_lh < half_w || lvl.stride_hl < half_w ||
+            lvl.stride_hh < half_w) {
+            return HYPERCINE_STATUS_INVALID_ARGUMENT;
+        }
+        check_width /= 2;
+        check_height /= 2;
+        check_stride = lvl.stride_ll;
+    }
+
     const int16_t* current_src = d_src;
     int current_width = width;
     int current_height = height;
@@ -231,9 +282,6 @@ HyperCineStatus HyperCine_ForwardPyramid_CUDA(
 
     for (int i = 0; i < num_levels; ++i) {
         const auto& lvl = levels[i];
-        if (lvl.width != current_width || lvl.height != current_height) {
-            return HYPERCINE_STATUS_INVALID_ARGUMENT;
-        }
 
         HyperCineStatus status = HyperCine_ForwardSpatialQuant2D_CUDA(
             backend,
@@ -317,7 +365,11 @@ HyperCineStatus HyperCine_InverseSpatial2D_CUDA(
 
     const int recon_h = subband_height * 2;
     const int recon_w = subband_width * 2;
-    if (dst_stride < recon_w) return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    if (ll_stride < subband_width || lh_stride < subband_width ||
+        hl_stride < subband_width || hh_stride < subband_width ||
+        dst_stride < recon_w) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
 
     cudaStream_t stream = static_cast<cudaStream_t>(cuda_stream);
     const size_t intermediate_elements = static_cast<size_t>(subband_width) * recon_h;
