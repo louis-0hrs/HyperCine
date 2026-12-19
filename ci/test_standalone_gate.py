@@ -14033,6 +14033,2379 @@ class RequiredCommandEvidenceJsonReceiptTests(unittest.TestCase):
             with self.subTest(description=description):
                 run()
 
+class RequiredCommandNovemberReviewReceiptTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    FILES = {
+        'docs/validation/premerge-controller-review-20261104.json': (
+            9756,
+            '6fff2607e98c5bb4398593eaaedcc6a49cefe008e659b2ade2222e0bf4937f60',
+            323),
+        'docs/validation/premerge-state-trust-review-20261104.json': (
+            13010,
+            '9fb5ca5d2f567708209cd8e3ecf6f7c2933f695529267beec79496dfc76bf6ff',
+            370),
+        'docs/validation/admission-race-review-20261105.json': (
+            21136,
+            '9555636a7c106ef7b975bdb3b01bfaa8232672a55b78a4e1009589aa1dbc31c4',
+            587),
+        'docs/validation/compute-policy-review-20261105.json': (
+            19591,
+            '5dd179440f7fd4c187ebe0a34fed5020cd5b0db70b7fbd21d635ce3098253635',
+            541),
+        'docs/validation/mac-only-event-matrix-20261105.json': (
+            10715,
+            '427a5c382cfc7656603e4e7cae790a4e37ef9f8c4250593e4cec880f52a833f6',
+            265),
+        'docs/validation/mac-only-scope-review-20261105.json': (
+            22054,
+            'cb3ce351966f68b432b4a6329de824f39045bd1b0695c2f5cde14eb9cee81fa8',
+            579),
+        'docs/validation/private-candidate-20261105.json': (
+            6738,
+            'ffc4acd919882bf7e8a5cc0a694ffc8cc58abe56cc520bbc6e6be9804a0826c8',
+            184),
+        'docs/validation/private-candidate-review2-20261105.json': (
+            10606,
+            '0ba05f7dbf333278a117b1528237239242daa6155174edb82311e3ce2ff28d7b',
+            286),
+        'docs/validation/private-candidate-review3-20261105.json': (
+            12396,
+            '8ffb1bd64c1320049ebe12fa34d6397e9df0758f302423788feedd9160da7364',
+            331),
+        'docs/validation/relay-deployment-audit-20261105.json': (
+            7118,
+            '914c001498c29bd0cfd51f8b21549bba4ab0383535861f7d445a1a4ef1f5db33',
+            178),
+    }
+    TOTAL_BYTES = 133120
+    TOTAL_LINES = 3644
+    PC = 'docs/validation/premerge-controller-review-20261104.json'
+    ST = 'docs/validation/premerge-state-trust-review-20261104.json'
+    AR = 'docs/validation/admission-race-review-20261105.json'
+    CP = 'docs/validation/compute-policy-review-20261105.json'
+    MEM = 'docs/validation/mac-only-event-matrix-20261105.json'
+    MS = 'docs/validation/mac-only-scope-review-20261105.json'
+    P1 = 'docs/validation/private-candidate-20261105.json'
+    P2 = 'docs/validation/private-candidate-review2-20261105.json'
+    P3 = 'docs/validation/private-candidate-review3-20261105.json'
+    RL = 'docs/validation/relay-deployment-audit-20261105.json'
+    DOC_ALIASES = {
+        'pc': PC,
+        'st': ST,
+        'ar': AR,
+        'cp': CP,
+        'mem': MEM,
+        'ms': MS,
+        'p1': P1,
+        'p2': P2,
+        'p3': P3,
+        'rl': RL,
+    }
+    JSON_KEYS = {
+        PC: ('advisory_preview', 'boundaries', 'controller',
+             'exact_head_receipt', 'mutation_results', 'native',
+             'parent_source_sha', 'scope'),
+        ST: ('boundaries', 'coverage', 'environment', 'exact_head_receipt',
+             'historical_evidence', 'mutation_results', 'package_sha256',
+             'results', 'review_comment_id', 'reviewed_previous_head',
+             'scope'),
+        AR: ('additional_regressions', 'compute_mutation_results',
+             'concurrency_cases', 'controller_mutation_results',
+             'environment', 'parent_commit', 'production',
+             'reproduction', 'results', 'review_comment', 'scope',
+             'source_binding', 'source_sha256', 'submission_contract'),
+        CP: ('compute_mutation_results', 'controller_mutation_results',
+             'environment', 'negative_and_failure_coverage',
+             'parent_commit', 'policy_review_comment', 'production',
+             'reproduction', 'results', 'scope', 'source_binding',
+             'source_sha256'),
+        MEM: ('cases', 'executed_github_jobs',
+              'integration_budget_uses_complete_stack_paths_not_'
+              'representative_fixture', 'license',
+              'non_mac_job_definitions', 'parent_source',
+              'predicted_integration_job_counts',
+              'representative_changed_paths'),
+        MS: ('controller_mutation_results', 'environment', 'event_cases',
+             'event_matrix', 'hosted_non_mac_baseline', 'license',
+             'mac_scope_mutation_results', 'new_guards',
+             'parent_commit', 'production', 'reproduction', 'results',
+             'review_comment', 'scope', 'scope_test_migration',
+             'source_binding', 'source_sha256'),
+        P1: ('crypto_and_transport', 'deadline_observation',
+             'manifest_files', 'manifest_sha256',
+             'negative_side_effects', 'positive_fixture_side_effects',
+             'private_head', 'private_ref', 'private_tree',
+             'production_status', 'public_runtime_equivalent',
+             'public_source_head', 'qualification_id',
+             'real_external_execution', 'remaining_qualification',
+             'schema', 'scope', 'tests'),
+        P2: ('cleanup_evidence', 'crypto_and_transport',
+             'deadline_observation', 'manifest_files',
+             'manifest_sha256', 'negative_side_effects',
+             'positive_fixture_side_effects', 'private_head',
+             'private_ref', 'private_tree', 'production_status',
+             'public_runtime_equivalent', 'public_source_head',
+             'qualification_id', 'real_external_execution',
+             'remaining_qualification', 'reservation_evidence',
+             'review', 'schema', 'scope', 'tests'),
+        P3: ('cleanup_evidence', 'crypto_and_transport',
+             'deadline_observation', 'manifest_files',
+             'manifest_sha256', 'negative_side_effects',
+             'positive_fixture_side_effects', 'private_head',
+             'private_ref', 'private_tree', 'production_status',
+             'public_runtime_equivalent', 'public_source_head',
+             'qualification_id', 'real_external_execution',
+             'remaining_qualification',
+             'reservation_capacity_evidence', 'reservation_evidence',
+             'review', 'schema', 'scope', 'tests'),
+        RL: ('audit_script_sha256', 'deployment_qualification',
+             'external_mutations', 'installed',
+             'installed_source_sha256', 'isolated_lifecycle',
+             'private_workflow_sha256', 'reporter_outcome_cases',
+             'reviewed_head', 'reviewed_source_sha256', 'reviewed_tree',
+             'schema', 'scope', 'worker_controls',
+             'worker_negative_cases'),
+    }
+    ENVIRONMENT = {
+        'os': 'macOS 26.5.2',
+        'architecture': 'arm64',
+        'python': '3.9.6',
+    }
+    MS_ENVIRONMENT = {
+        'os': 'macOS 26.5.2',
+        'architecture': 'arm64',
+        'python': '3.9.6',
+        'pyyaml': '6.0.2',
+    }
+    PC_NATIVE = {
+        'os': '15.7.7',
+        'architecture': 'arm64',
+        'passed': 126,
+        'failed': 0,
+        'native_inputs_unchanged_from_parent': True,
+        'initial_fixture_failure': {
+            'passed': 124,
+            'failed': 2,
+            'cause': 'source archive initially lacked public Git objects/index',
+            'tests': [
+                'original_descale_review_contract',
+                'standalone_gate_guardrails',
+            ],
+        },
+        'correction':
+            'restored public Git objects/index without host config or '
+            'credentials; clean full rerun passed',
+    }
+    PC_CONTROLLER = {
+        'unit_tests_passed': 79,
+        'mutation_guards': 37,
+        'mutation_guards_killed': 37,
+        'host_python': '3.9.6',
+        'vm_python': '3.14.8',
+        'ctest_passed': 2,
+        'ctest_total': 2,
+    }
+    PC_SCOPE = 'sanitized portable premerge controller; no deployment'
+    PC_PARENT = '61f8b095759bf178f46a6e2bd220c33a406df52a'
+    PC_BASE = '815be4718220644cf7f158bfd2418c00c0955200'
+    PC_MERGE = 'ad18bb42f0cfba18b73459f8091c281de915b6cd'
+    PC_TREE = '9c3a3e3c0dbb0f18c5226dd4b51a1bf7f59c4a13'
+    PC_RECEIPT = (
+        'The Draft PR body/comment records the final commit SHA and '
+        'post-commit controller rerun.')
+    PC_ADVISORY_PREVIEW = {
+        'repository': 'louis-0hrs/HyperCine',
+        'pull_number': 352,
+        'head_sha': PC_PARENT,
+        'base_sha': PC_BASE,
+        'draft': True,
+        'controller_enabled': False,
+        'advisory': True,
+        'mutation_performed': False,
+        'candidate': {
+            'repository': 'louis-0hrs/HyperCine',
+            'pull_number': 352,
+            'head_sha': PC_PARENT,
+            'base_sha': PC_BASE,
+            'candidate_sha': PC_PARENT,
+            'selection': 'head-current-base-advisory',
+            'test_merge_sha': PC_MERGE,
+            'tree_sha': PC_TREE,
+            'advisory_allow_draft': True,
+        },
+        'can_approve': True,
+        'public_owner_identity_verified': True,
+    }
+    PC_BOUNDARIES = {
+        'branch_protection_changed': False,
+        'reporter_required': False,
+        'production_activated': False,
+        'app_access_expanded': False,
+        'merge_performed': False,
+        'paid_hosted_ci_restarted': False,
+    }
+    ST_BOUNDARIES = {
+        'branch_protection_changed': False,
+        'reporter_required': False,
+        'production_activated': False,
+        'app_access_expanded': False,
+        'merge_performed': False,
+        'hosted_ci_started': False,
+    }
+    PC_MUTATION_IDS = [
+        'controller-disabled', 'reporter-enabled', 'reporter-identity',
+        'source-identity', 'advisory-privacy', 'advisory-not-required',
+        'required-strict', 'required-bypass', 'required-app',
+        'approval-revalidation', 'approval-pin-ready',
+        'approval-dedup-binding', 'nonce-match', 'workflow-pin',
+        'actor-match', 'run-attempt', 'job-attempt', 'unknown-lane',
+        'run-complete', 'last-revalidation', 'no-redispatch',
+        'public-proof-source', 'main-ref', 'main-protected',
+        'draft-permission', 'lane-run-id', 'duplicate-lane',
+        'failed-lane', 'token-repository', 'check-app-source',
+        'token-excess-rights', 'queue-private', 'reader-digest',
+        'cli-write-boundary', 'worker-disabled', 'example-disabled',
+        'check-before-dispatch',
+    ]
+    CONTROLLER_MUTATION_IDS = [
+        'controller-disabled', 'reporter-enabled', 'reporter-identity',
+        'source-identity', 'advisory-privacy', 'advisory-not-required',
+        'required-strict', 'required-bypass', 'required-app',
+        'approval-revalidation', 'approval-pin-ready',
+        'approval-dedup-binding', 'nonce-match', 'workflow-pin',
+        'actor-match', 'run-attempt', 'job-attempt', 'unknown-lane',
+        'run-complete', 'last-revalidation', 'no-redispatch',
+        'public-proof-source', 'main-ref', 'main-protected',
+        'draft-permission', 'lane-run-id', 'duplicate-lane',
+        'failed-lane', 'token-repository', 'check-app-source',
+        'token-excess-rights', 'queue-private', 'reader-digest',
+        'cli-write-boundary', 'worker-disabled', 'example-disabled',
+        'state-directory-private', 'state-file-private',
+        'state-ancestor-private', 'state-temp-exclusive',
+        'state-legacy-temp', 'state-record-binding',
+        'check-before-dispatch',
+    ]
+    PC_MODULES = (
+        'adapters.py', 'bridge.py', 'candidate_binding.py',
+        'check_protocol.py', 'checks_reporter.py',
+        'config.example.json', 'controller.py', 'worker_hook.py')
+    ST_MODULES = (
+        'adapters.py', 'bridge.py', 'candidate_binding.py',
+        'check_protocol.py', 'checks_reporter.py',
+        'config.example.json', 'controller.py', 'state_store.py',
+        'worker_hook.py')
+    PC_MUTATION_DIGEST = (
+        '07dbe0e5ba4f04a5c2e612187eada89a67a721450b4df8fa1cfd1b406986f913')
+    ST_MUTATION_DIGEST = (
+        '9d1016efb8271fa2da676588b42ac588bc63eacc8fe4efbdccebabffa8cdb4e4')
+    AR_CTRL_MUTATION_DIGEST = (
+        '9fa928e1307b5150bada0bd13413bc1d54427e87cc294f40968c6c5f7be6c381')
+    CP_CTRL_MUTATION_DIGEST = (
+        'e6a453524acee0cb156d38917c4cdc8f36baa098eaff2ca29a9e4a59d96d62cc')
+    MS_CTRL_MUTATION_DIGEST = (
+        '5fd1773004248df65d0fc4c5ef642377a552342ae1fba7b4abefad4fab90de0a')
+    ST_RESULTS = {
+        'unit_tests_passed': 108,
+        'new_state_tests': 29,
+        'ctest_passed': 2,
+        'ctest_total': 2,
+        'mutations_killed': 43,
+        'mutations_total': 43,
+    }
+    ST_COVERAGE = [
+        'private state positive and missing-leaf creation',
+        'group/world writable and readable directories',
+        'foreign owners (isolated simulation)',
+        'untrusted writable ancestors',
+        'state/ancestor/ledger/lock/legacy-temp symlinks',
+        'FIFOs, directory ledger, hardlinks, unsafe file modes',
+        'malformed/duplicate-key JSON and inconsistent candidate '
+        'binding',
+        'exclusive temp symlink and regular-file collisions',
+        'file fsync, atomic replace, directory fsync ordering',
+        'failed replace preserves ledger and cleans own temp',
+        'approve/cycle CLI reject unsafe state before API or signing',
+    ]
+    ST_SCOPE = (
+        'focused approval-ledger trust correction; disabled portable '
+        'package, no deployment')
+    ST_REVIEWED_PREVIOUS = 'b97fd5428f93d6087809d391bff50ae88458bb7a'
+    ST_RECEIPT = (
+        'The PR body and follow-up comment record the actual final '
+        'commit SHA and post-commit full component CTest rerun.')
+    ST_HISTORICAL = {
+        'original_package_receipt': PC,
+        'native_or_fixture_rerun': False,
+        'native_results_attribution':
+            'Prior #352 qualification and original #353 package receipt '
+            'only; not a current correction-head hardware run.',
+    }
+    ST_PACKAGE_DIGEST = (
+        'c4662dd84bb4614c6b88ed4b0a94c33e255773b7f0f7d5bfdf89bec41f2bd1cb')
+    AR_SCOPE = (
+        'Focused owner-pause/private-admission linearization correction; '
+        'disabled review package only')
+    AR_SOURCE_BINDING = (
+        'SHA256 manifest; final commit SHA recorded in Draft PR353 '
+        'handoff, no self-referential hash')
+    AR_PARENT = '10780f3116d1265c892d27aa1b027613ade0bb3f'
+    AR_RESULTS = {
+        'ctest_passed': 4,
+        'ctest_total': 4,
+        'controller_unit_tests': 108,
+        'compute_policy_unit_tests': 70,
+        'unit_tests_total': 178,
+        'new_admission_tests': 5,
+        'controller_mutations_killed': 43,
+        'compute_mutations_killed': 28,
+        'mutations_killed_total': 71,
+    }
+    AR_CONCURRENCY_CASES = [
+        {
+            'test': 'test_pause_after_watch_snapshot_prevents_private_'
+                    'dispatch',
+            'barrier_order': [
+                'old watch completed',
+                'authenticated owner pause completed',
+                'worker final admission attempted'],
+            'expected_private_submissions': 0,
+            'result': 'PASS',
+        },
+        {
+            'test': 'test_dispatch_boundary_serializes_overlapping_owner_'
+                    'pause',
+            'barrier_order': [
+                'worker holds final lock and enters queue submit',
+                'owner nonblocking probe observes actual flock busy',
+                'queue acknowledgment released',
+                'owner pause completes'],
+            'expected_private_submissions': 1,
+            'after_pause_new_submissions': 0,
+            'vm_execution_holds_lock': False,
+            'result': 'PASS',
+        },
+    ]
+    AR_ADDITIONAL_REGRESSIONS = [
+        'Fresh post-watch health session, live inventory and security '
+        'checked immediately before submission',
+        'Explicit ten-second queue-only timeout keyword passed; timeout '
+        'pauses without retry',
+        'Legacy zero-argument VM-lifecycle callbacks fail closed before '
+        'invocation',
+        'Older submission failure cannot overwrite a later owner '
+        'generation',
+    ]
+    AR_SUBMISSION_CONTRACT = {
+        'interface': 'dispatch_private(*, timeout)',
+        'timeout_seconds': 10,
+        'trusted_adapter_must_enforce_network_deadline': True,
+        'lock_covers':
+            'Final journal reload, generation/policy/health/live '
+            'revalidation, synchronous bounded queue submission',
+        'lock_does_not_cover': 'VM allocation or job execution',
+        'linearization':
+            'Owner pause completed first denies old worker; submission '
+            'lock first allows that pre-existing request, then owner '
+            'pause proceeds',
+        'uncertain_acknowledgment':
+            'May already be accepted; no automatic retry; reconcile '
+            'nonce/run before owner resume',
+        'production_transport_installed': False,
+    }
+    AR_REPRODUCTION = [
+        'cmake -S ci/premerge_controller -B build/premerge-controller',
+        'ctest --test-dir build/premerge-controller -C Release '
+        '--output-on-failure',
+    ]
+    AR_PRODUCTION = {
+        'deployed': False,
+        'workflow_mutations': 0,
+        'workflow_dispatches': 0,
+        'rules_mutations': 0,
+        'merges': 0,
+        'new_eligible_integration_head_created': False,
+        'native_hardware_rerun': 'NOT RUN; operations-only correction',
+        'privacy_and_routing_regression_receipts':
+            'Historical parent evidence in compute-policy-review-'
+            '20261105.json; no new full privacy/routing unit run '
+            'claimed here',
+    }
+    AR_COMPUTE_IDS = [
+        'final-admission-state', 'dispatch-owner-lock',
+        'final-admission-check', 'watch-failure-generation',
+        'owner-auth', 'write-capability', 'privacy-active',
+        'unknown-required-gate', 'privacy-definition',
+        'ruleset-no-bypass', 'owner-plan-expiry', 'quiet-plan',
+        'quiet-execute', 'plan-generation', 'execution-generation',
+        'inventory-drift', 'original-disabled', 'deployment-disabled',
+        'durable-intent', 'put-readback', 'watch-owner-hosted',
+        'health-session', 'admission-generation', 'no-auto-resume',
+        'worker-no-passthrough', 'old-worker-generation',
+        'watch-transport-enable', 'security-write-boundary',
+    ]
+    AR_COMPUTE_DIGEST = (
+        'd485179035c21d3a7f4b33c8d885ed45b45e3f846949a714662ab35b95e53490')
+    AR_SOURCE_DIGEST = (
+        '3eefb54d2fa6718aa9687f91eb39bf2fe945d7679c466eb50fce23623b2074be')
+    CP_SCOPE = (
+        'Disabled cost fail-closed policy review update to Draft PR353; '
+        'no production activation')
+    CP_SOURCE_BINDING = (
+        'SHA256 manifest; final commit SHA is recorded in PR353 '
+        'handoff, avoiding self-reference')
+    CP_PARENT = '543a73ec5587c0b11c018a00fdec268800c439db'
+    CP_RESULTS = {
+        'ctest_passed': 4,
+        'ctest_total': 4,
+        'controller_unit_tests': 108,
+        'compute_policy_unit_tests': 65,
+        'controller_mutations_killed': 43,
+        'compute_mutations_killed': 25,
+        'privacy_tests_passed': 158,
+        'routing_tests_passed': 44,
+    }
+    CP_NEGATIVE_COVERAGE = [
+        'Each of four disable calls: before write and after applied '
+        'write with lost response',
+        'Each explicit manual enable: failed response and OFF-only '
+        'compensation',
+        'Persistent compensation/readback failure, unapplied successful '
+        'PUT, durable intent',
+        'Signal and process-loss pending intent; explicit manual '
+        'reconcile',
+        'Stale generation/plan, expiry, snapshot/audit tampering, '
+        'external workflow drift',
+        'Owner/repo/write grant, mandatory privacy blob/provenance/'
+        'rules/no bypass',
+        'Complete unrelated active-run inventory and quiet-window change',
+        'Unhealthy/stale/future/nonfinite probe, changed availability '
+        'session',
+        'API/auth outage invalidates old resume decisions; health '
+        'return never resumes',
+        'Worker no-passthrough/no-hosted-fallback; stale worker cannot '
+        'overwrite newer owner',
+        'Disabled config, explicit hosted acknowledgment, strict '
+        'endpoint/host/write boundaries',
+        'Canonical owned private state, symlink and legacy temporary '
+        'guards',
+    ]
+    CP_PRODUCTION = {
+        'deployed': False,
+        'workflow_mutations': 0,
+        'workflow_dispatches': 0,
+        'rules_mutations': 0,
+        'merges': 0,
+        'new_eligible_integration_head_created': False,
+        'native_hardware_tests_this_revision':
+            'NOT RUN; no native code or recipe changes',
+    }
+    CP_REPRODUCTION = [
+        'cmake -S ci/premerge_controller -B build/premerge-controller',
+        'ctest --test-dir build/premerge-controller -C Release '
+        '--output-on-failure',
+        "python3 -m unittest discover -s ci -p 'test_privacy*.py'",
+        'python3 -m unittest ci.test_workflow_event_matrix '
+        'ci.test_runner_capability (PyYAML6.0.2)',
+    ]
+    CP_COMPUTE_IDS = [
+        'watch-failure-generation', 'owner-auth', 'write-capability',
+        'privacy-active', 'unknown-required-gate', 'privacy-definition',
+        'ruleset-no-bypass', 'owner-plan-expiry', 'quiet-plan',
+        'quiet-execute', 'plan-generation', 'execution-generation',
+        'inventory-drift', 'original-disabled', 'deployment-disabled',
+        'durable-intent', 'put-readback', 'watch-owner-hosted',
+        'health-session', 'admission-generation', 'no-auto-resume',
+        'worker-no-passthrough', 'old-worker-generation',
+        'watch-transport-enable', 'security-write-boundary',
+    ]
+    CP_COMPUTE_DIGEST = (
+        'b0b2bcb1c5c3ffe4bdb58bbb58063e031da27a7d965e82ff07e96260cc79073a')
+    CP_SOURCE_DIGEST = (
+        'f2aa5544469a2cad8fe2da89293f392527555c29b6397e3e7fb34ccadd73f5c9')
+    ST_AR_DIFF = (
+        'ci/premerge_controller/CMakeLists.txt',
+        'ci/premerge_controller/README.md',
+        'ci/premerge_controller/state_store.py')
+    AR_CP_DIFF = (
+        'ci/compute_policy/README.md',
+        'ci/compute_policy/gate.py',
+        'ci/compute_policy/mutation_suite.py',
+        'ci/compute_policy/tests/test_adapter_cli.py',
+        'docs/FAIL_CLOSED_CI_RUNBOOK.md')
+    AR_CP_ONLY_AR = ('ci/compute_policy/tests/test_admission_race.py',)
+    MEM_LICENSE = 'MIT OR Apache-2.0'
+    MEM_PARENT = '4ceab0361b792b571b3f6c59bc57b57a3de65eb9'
+    MEM_NON_MAC_BASELINE = (
+        'ci/compute_policy/tests/hosted_non_mac_baseline.json')
+    MEM_REPRESENTATIVE = [
+        'CMakeLists.txt', 'ci/workflow_event_matrix.py',
+        'src/core/pipeline.cpp',
+    ]
+    MEM_PREDICTED = {
+        'empty_push_all_active': 3,
+        'pr_all_active': 11,
+        'pr_privacy_window': 3,
+        'empty_push_privacy_window': 2,
+        'main_non_mac_normal': 11,
+    }
+    MEM_APPROVAL = (
+        'separate explicit Head/Base/repository policy; this is not a '
+        'dispatch')
+    MEM_LANES = ['macOS arm64 Release', 'macOS arm64 ASan UBSan',
+                 'macOS arm64']
+    MEM_PLAN_SHAS = (
+        '8f82e1802fcd7fd472d381e8926d80fd53a8b08546dc14c9861b007fa16269a4',
+        '8f82e1802fcd7fd472d381e8926d80fd53a8b08546dc14c9861b007fa16269a4',
+        '8f82e1802fcd7fd472d381e8926d80fd53a8b08546dc14c9861b007fa16269a4',
+        '964dbf89bce720868e04d3adbf3f798e9bb7a338cc46007f5a42bc77c1bc5351',
+        '1a46a2d0d037b4c6b53ba87b089bd4dd7bc1745ad631382e8584080c410eadbc',
+    )
+    MEM_EVENT_GROUPS = (
+        ('push', 'refs/heads/main', False, 'main'),
+        ('pull_request', 'refs/pull/42/merge', False, 'pr42'),
+        ('pull_request', 'refs/pull/7/merge', True, 'fork7'),
+        ('workflow_dispatch', 'refs/heads/main', False, 'dispatch'),
+        ('push', 'refs/heads/feature/x', False, 'feature'),
+    )
+    MEM_CASE_MODES = (
+        'normal', 'paused/host-unavailable', 'owner-authorized-hosted')
+    MEM_CASES_DIGEST = (
+        '1534af059418ffbb93ba7a8a3785e272ae59c894b01d6100d408609924e668d4')
+    MEM_NON_MAC_COUNTS = {'main': 13, 'pr42': 13, 'fork7': 13,
+                          'dispatch': 10, 'feature': 11}
+    MS_SCOPE = (
+        'Owner6655103747: Mac-only routing/admission; hosted non-Mac '
+        'preserved; disabled review candidate')
+    MS_SOURCE_BINDING = (
+        'Manifest verified against final commit; actual SHA in PR353 '
+        'handoff, no self-referential hash')
+    MS_SCOPE_MIGRATION = (
+        'Old steady-state global-disable/restore expectations deliberately '
+        'replaced; preserved original108 controller/protocol/state tests '
+        'and43 mutations. Current Mac tests reject all remote writes and '
+        'compare non-Mac jobs/steps to frozen parent; old counts are not '
+        'transferred.')
+    MS_RESULTS = {
+        'controller_unit_tests': 108,
+        'mac_policy_workflow_unit_tests': 57,
+        'routing_capability_tests': 44,
+        'ctest_passed': 5,
+        'ctest_total': 5,
+        'unit_tests_total': 209,
+        'controller_mutations_killed': 43,
+        'mac_scope_mutations_killed': 29,
+        'mutations_killed_total': 72,
+        'privacy_tests': 158,
+    }
+    MS_GUARDS = [
+        'Offline Mac: no hosted Mac, non-Mac jobs identical to parent',
+        'No global workflow toggles in any runtime mode; adapter rejects '
+        'every non-GET',
+        'Owner-only manual typed fallback plus original/triggering actor '
+        'and exact selected-ref SHA',
+        'Candidate-bound local hosted grant; no automatic dispatch or '
+        'aggregate success',
+        'Owner-pause/final-state reload under canonical OS lock, no '
+        'VM-lifetime lock',
+        'Legacy global schema1 rejected; no stale owner/health/API '
+        'approvals imported',
+    ]
+    MS_REPRODUCTION = [
+        'cmake -S ci/premerge_controller -B build/premerge-controller '
+        '-DPython3_EXECUTABLE="$TEST_PYTHON"',
+        'ctest --test-dir build/premerge-controller -C Release '
+        '--output-on-failure',
+        "python3 -m unittest discover -s ci -p 'test_privacy*.py'",
+    ]
+    MS_PRODUCTION = {
+        'deployed': False,
+        'workflow_state_mutations': 0,
+        'workflow_dispatches': 0,
+        'rule_mutations': 0,
+        'merges': 0,
+        'eligible_integration_H_created': False,
+        'native_hardware_rerun':
+            'NOT RUN; recipes unchanged and all step hashes compared',
+        'reporter_required': False,
+        'hosted_fallback_reporter_adapter':
+            'NOT QUALIFIED; real Actions success does not synthesize App '
+            'aggregate success',
+        'collector_and_private_adapter':
+            'Separate trusted deployment qualification required',
+    }
+    MS_SCOPE_IDS = [
+        'final-admission-state', 'dispatch-owner-lock',
+        'final-admission-check', 'owner-identity', 'owner-admin',
+        'privacy-active', 'privacy-blob', 'unknown-required-context',
+        'rules-no-bypass', 'current-owner-plan', 'execute-generation',
+        'plan-expiry', 'plan-live-inventory', 'enabled-deployment',
+        'offline-local-only', 'health-freshness',
+        'no-healthy-auto-resume', 'legacy-schema',
+        'admission-generation', 'hosted-candidate-binding',
+        'no-workflow-toggle-in-runtime', 'transport-rejects-all-writes',
+        'old-worker-fence', 'workflow-owner-approval',
+        'workflow-rerun-owner', 'workflow-explicit-ack',
+        'workflow-exact-sha', 'offline-no-automatic-mac',
+        'non-mac-job-preserved',
+    ]
+    MS_SCOPE_DIGEST = (
+        '3d6ad16792b9297e523b438dad05f189bddfae7371d054dde2d13d2d9875df5b')
+    MS_SOURCE_DIGEST = (
+        'ed3eb8394a735d942102c67e29ea40e93d7c192b1ae6ba5a093ea8a6089940f7')
+    MS_EXTRA_VS_RL = (
+        '.github/workflows/ci-standalone.yml',
+        '.github/workflows/privacy-guard.yml',
+        '.github/workflows/quality-state.yml',
+        'ci/compute_policy/README.md',
+        'ci/compute_policy/config.example.json',
+        'ci/compute_policy/tests/hosted_non_mac_baseline.json',
+        'ci/premerge_controller/CMakeLists.txt',
+        'ci/premerge_controller/README.md',
+        'ci/premerge_controller/config.example.json',
+        'ci/test_workflow_event_matrix.py',
+        'ci/workflow_event_matrix.py',
+        'docs/FAIL_CLOSED_CI_RUNBOOK.md',
+        'docs/INTEGRATION_PRIVACY_WINDOW.md',
+        'docs/PREMERGE_ADVISORY_REVIEW.md',
+        'docs/SELF_HOSTED_CI_TRANSITION.md',
+        'docs/validation/mac-only-event-matrix-20261105.json')
+    MS_CP_DIFF = (
+        'ci/compute_policy/README.md',
+        'ci/compute_policy/admin.py',
+        'ci/compute_policy/api.py',
+        'ci/compute_policy/gate.py',
+        'ci/compute_policy/mutation_suite.py',
+        'ci/compute_policy/policy.py',
+        'ci/compute_policy/tests/test_adapter_cli.py',
+        'ci/compute_policy/tests/test_policy.py',
+        'ci/premerge_controller/CMakeLists.txt',
+        'ci/premerge_controller/README.md',
+        'docs/FAIL_CLOSED_CI_RUNBOOK.md',
+        'docs/INTEGRATION_PRIVACY_WINDOW.md',
+        'docs/PREMERGE_ADVISORY_REVIEW.md')
+    MS_CP_ONLY_MS = (
+        '.github/workflows/ci-standalone.yml',
+        '.github/workflows/privacy-guard.yml',
+        '.github/workflows/quality-state.yml',
+        'ci/compute_policy/tests/hosted_non_mac_baseline.json',
+        'ci/compute_policy/tests/test_admission_race.py',
+        'ci/compute_policy/tests/test_routing_scope.py',
+        'ci/test_workflow_event_matrix.py',
+        'ci/workflow_event_matrix.py',
+        'docs/SELF_HOSTED_CI_TRANSITION.md',
+        'docs/validation/mac-only-event-matrix-20261105.json')
+    PRIVATE_SCOPE = (
+        'disabled uninstalled private candidate; isolated integration '
+        'with simulated infrastructure ports')
+    PRIVATE_PUBLIC_HEAD = '62361da0cf5c40f89457a0602f4f3efd22a039cd'
+    PRIVATE_RUNTIME_HEAD = '693a87b14426ef6771d889bcf65fb730ed217b7d'
+    PRIVATE_REF = 'review/private-mac-integration-20261105'
+    PRIVATE_STATUS = 'HOLD; installed source/config not changed'
+    PRIVATE_CRYPTO = (
+        'real ECDSA signatures, separate local producer process and Unix '
+        'socket; temporary test keys only')
+    PRIVATE_POSITIVE = {
+        'simulated_queue': 1,
+        'simulated_vms': 3,
+        'simulated_registrations': 3,
+        'simulated_success_report': 1,
+    }
+    PRIVATE_REAL = {
+        'github_requests_in_tests': 0,
+        'vms': 0,
+        'runner_registrations': 0,
+        'hosted_jobs': 0,
+        'app_checks': 0,
+    }
+    PRIVATE_SCOPE_NOTE = (
+        'nine admission-denial fixtures; later reservation and cleanup '
+        'negatives may call simulated lifecycle ports and assert zero '
+        'Reporter calls')
+    PRIVATE_LAST_REMAINING = (
+        'separately authorized deployment/activation/required App gate '
+        'and genuine integration privacy evidence')
+    PRIVATE_VARIANTS = {
+        P1: (
+            'private-mac-20261105-v1', 63,
+            'a961b799b8105bffec8ec7f6d8fd0dc56c30a776',
+            'f2aca6d6b44621ec7bf204a0989746a654918234',
+            '5277c29dfb15bcf56200c45a7901412e860027041b93772a4beb79c971301c3c',
+            64, 24, 8.0296,
+            '6724974ea70bb38968731d21a459caad57b8624fbd5eac8be94cd6dbfc6de6dc',
+            'f500d811384cbfeb73676d9af73cd90519bf38eacd7d6a05bf00d6f715531f3b',
+            '1d0ecff9682f5983b16d635ae389d956a84efe09e410edb180ade92c631a3c69',
+            '034a46448566c200f1026ad3c9a2fe5c43ff750715cb2963d9b02609943e0895',
+            '29ec111943d19d9281e9d768bd3f8095b0109dac9cf0b69cd021ff6a1151ba97'),
+        P2: (
+            'private-mac-20261105-v2', 66,
+            '2c8212a07459f7e737abd57095a97bb76be0a5a2',
+            'b6345da2e97113d4c80d5604225246f6d5ff35ee',
+            '162de97d30fc08c1663150e0b32acc5809cbe7de52f07ee8a9d3d4d4f236bc88',
+            98, 36, 8.0231,
+            '802de19a3d8809b642f8be965cec58a96ce29d3535a73bd5bb9d8e3c69df35cb',
+            '96d7a430ec77626234630f5893237cfe2f65134522875b822aa2f76787337825',
+            '34e1f4acb16c6be02f6e3f39b38ab2fbc6c0f6928548d6d4fe5ac5bf4e4e19f9',
+            '2334295a04bc1538890d56557063615a6ea1df8cb0a897e091641bccc4caccc3',
+            '4b2140ce8a292cfcfa7fec3f551c8680cd19e58cc81644faec40c30715ad5358'),
+        P3: (
+            'private-mac-20261105-v3', 67,
+            'a148312c8b8ba9dcbab16effead925eb00ca02d8',
+            '75c35f597c73c4d4a4364779312027f3a7d5fa4b',
+            '4ed655b769ade22df3561d266d2e4fefcb62b36e2d905a57652b6814676b114c',
+            119, 39, 8.0236,
+            '9371d070d32949b7ee239f9d65d8faf4b2672faabe2a3044cdb6aa4ddbd790dd',
+            '93e8dfd146162aa6836730ffdaeb83c2b627f898e7923ddc839680c0b042ae97',
+            '34e1f4acb16c6be02f6e3f39b38ab2fbc6c0f6928548d6d4fe5ac5bf4e4e19f9',
+            '83027da1538c929fba19705330d15101bc2d96c07acfb8300eae414da8a258db',
+            'ed40a5acfb519085b159bbd260176bd18bd9a68f18691f03102ca45d62d65016'),
+    }
+    PRIVATE_POSITIVE_DIGEST = (
+        '989e1ca6662ec5185bd0d9a52b18c241815405e12479a544fc72aa450abc3f79')
+    PRIVATE_REAL_DIGEST = (
+        '92c624ff9e4795907b2f03577642d6f8ced63b8957e105077868941cae117668')
+    P2_REVIEW = (
+        'private review5785265965: protected reservation/Actions identity '
+        'and independent durable cleanup')
+    P3_REVIEW = (
+        'private review5785671091: affirmative cleanup receipt and '
+        'bounded reservation retention')
+    P2_RESERVATION = {
+        'protected_binding': [
+            'candidate', 'nonce', 'run', 'job', 'attempt', 'lane', 'VM',
+            'runner'],
+        'independent_actions_reads': ['job', 'run'],
+        'durable_job_runner_identity': True,
+        'receipt_digest_bound': True,
+        'authority_restart':
+            'old receipts denied; no automatic authority recovery',
+        'collector_restart': 'protected records re-read',
+        'test_identity': 'same UID; no separate-UID deployment claim',
+    }
+    P2_CLEANUP_DIGEST = (
+        '51c4b07b4de9dec1c432dd88ad4d745fd3b07dde970a04489003d597d2a8ec2c')
+    P3_CLEANUP_DIGEST = (
+        'daf7e44c5b5cb29382c8076afbd6264daea9b79edef62a6a57c6f6d4e7db56cd')
+    P3_CAPACITY = {
+        'maximum_rows': 64,
+        'maximum_ledger_bytes_exclusive': 262144,
+        'maximum_assignment_bytes': 2048,
+        'future_update_headroom_bytes': 32768,
+        'eviction': 'none',
+        'capacity_disposition':
+            'durable attention and owner pause; proof/report deny; no new '
+            'VM at preflight exhaustion',
+        'retention':
+            'all active, uncertain, completed, revoked/recovery and '
+            'expired replay rows retained across restarts',
+        'repeated_job_count': 64,
+        'old_16kib_limit_exceeded_and_readable': True,
+        'archive_reconciliation':
+            'not implemented; reviewed procedure required for sustained '
+            'deployment; no reset/delete authorized',
+    }
+    P3_CAPACITY_DIGEST = (
+        '7686808b4dd8283d8570631c1a07b9c04b2b330e93861726cb92b8a7db9a1a2f')
+    RL_SCOPE = (
+        'Installed file inventory, extracted exact pure eligibility '
+        'predicate, public outcome evaluator, isolated policy journal. '
+        'NOT end-to-end deployment or live attack.')
+    RL_DEPLOYMENT = (
+        'HOLD: installed adapter/health/package and pre-provisioning Mac '
+        'allowlist not qualified')
+    RL_TREE = 'ba30556b09091339140796669b2b9c89d038bdc9'
+    RL_AUDIT_SCRIPT = (
+        'ee52e0eb6fe17f813b97530fe9120a4b72f67e6d2afaa9decc7dca9c6b95b05b')
+    RL_PRIVATE_WORKFLOW = (
+        '9c13b4ef02c78a50ebfcc3d29974a598dd9ac891446594a97b06e41c5b9d36d4')
+    RL_INSTALLED = {
+        'legacy_relay_enabled': False,
+        'premerge_configured': False,
+        'compute_policy_configured': False,
+        'reviewed_package_present': False,
+        'health_files_found': 0,
+    }
+    RL_LIFECYCLE = {
+        'disabled_admitted': False,
+        'initial_mode': 'paused/host-unavailable',
+        'owner_resume_admitted': True,
+        'outage_mode': 'paused/host-unavailable',
+        'healthy_return_mode': 'paused/host-unavailable',
+        'new_owner_resume_admitted': True,
+        'network_calls': 0,
+        'mock_api_writes': 0,
+        'queue_callback_calls': 0,
+        'health_source':
+            'synthetic test fixture, NOT installed authenticated '
+            'collector',
+    }
+    RL_EXTERNAL = {
+        'dispatches': 0,
+        'runner_registrations': 0,
+        'vms_started': 0,
+        'hosted_jobs': 0,
+        'checks_written': 0,
+    }
+    RL_INSTALLED_MAP_DIGEST = (
+        '683277718a56bbeba36b9256f61cfd1359a5ee903d0a545f19d304e71925afb0')
+    RL_REVIEWED_MAP_DIGEST = (
+        '7294d95e7c0dd004625693b8754cc806174fbd64efd9a93e16ad95112e508c48')
+    RL_CONTROLS_DIGEST = (
+        '7e6ae3b4c5c3cfafcd2c4d2a607728cd442f45f2d5938755968af0853cf029db')
+    RL_NEGATIVE_DIGEST = (
+        '8d81768693a7120605ab35f14f7ef162ef941ffe66768ed1f969dbe170f922a8')
+    RL_REPORTER_DIGEST = (
+        'a1b4eeca5361b6fcf691c1b1378cc5fd3a1a447d7526b2540686ad1129847173')
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+    PREFIX = 'November review receipts content'
+    @classmethod
+    def require(cls, condition, message):
+        if not condition:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_int(cls, value, expected, message):
+        if type(value) is not int or value != expected:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_hex(cls, value, length, message):
+        cls.require(
+            isinstance(value, str) and len(value) == length
+            and all(character in '0123456789abcdef' for character in value),
+            message)
+
+    @classmethod
+    def require_hashes(cls, mapping, label):
+        cls.require(isinstance(mapping, dict) and mapping,
+                    label + ' hash table type drift')
+        for key, value in mapping.items():
+            cls.require(isinstance(key, str) and key
+                        and chr(92) not in key and not key.startswith('/')
+                        and '..' not in key,
+                        label + ' hash key drift')
+            cls.require_hex(value, 64, label + ' hash format drift: ' + key)
+
+    @staticmethod
+    def canonical_digest(value):
+        return hashlib.sha256(json.dumps(
+            value, sort_keys=True, separators=(',', ':'),
+            ensure_ascii=False).encode('utf-8')).hexdigest()
+
+    @classmethod
+    def require_digest(cls, value, expected, message):
+        if cls.canonical_digest(value) != expected:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_mutation_table(cls, entries, digest, message, test_key,
+                               timed):
+        require = cls.require
+        require(isinstance(entries, list) and entries,
+                message + ' type drift')
+        expected_keys = ((test_key, 'id', 'killed', 'module', 'seconds')
+                         if timed else
+                         (test_key, 'id', 'killed', 'module'))
+        ids = []
+        for entry in entries:
+            require(isinstance(entry, dict), message + ' entry type drift')
+            require(tuple(sorted(entry)) == expected_keys,
+                    message + ' entry keys drift')
+            require(isinstance(entry['id'], str) and entry['id'] != '',
+                    message + ' id drift')
+            require(isinstance(entry['module'], str)
+                    and entry['module'] != ''
+                    and chr(92) not in entry['module'],
+                    message + ' module drift')
+            require(isinstance(entry[test_key], str)
+                    and entry[test_key].startswith('test_')
+                    and chr(92) not in entry[test_key],
+                    message + ' test drift')
+            require(entry['killed'] is True, message + ' killed drift')
+            if timed:
+                seconds = entry['seconds']
+                require(isinstance(seconds, (int, float))
+                        and not isinstance(seconds, bool)
+                        and 0 < seconds < 10,
+                        message + ' seconds drift')
+            ids.append(entry['id'])
+        require(len(set(ids)) == len(ids), message + ' duplicate id')
+        cls.require_digest(entries, digest, message)
+
+    @classmethod
+    def path_parts(cls, relative):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative
+                or relative.startswith('/') or chr(92) in relative
+                or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError(cls.PREFIX + ' file path is unsafe: ' + label)
+        return parts
+
+    @classmethod
+    def normalize_file_bytes(cls, relative, raw):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(relative, str) or not relative:
+            raise ValueError(
+                cls.PREFIX + ' file path is unsafe: ' + label)
+        if not isinstance(raw, bytes):
+            raise ValueError(
+                cls.PREFIX + ' file content is not bytes: ' + label)
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError(
+                cls.PREFIX + ' file is a Git LFS pointer: ' + label)
+        if raw.count(b'\r') != raw.count(b'\r\n'):
+            raise ValueError(
+                cls.PREFIX + ' file has a lone carriage return: ' + label)
+        data = raw.replace(b'\r\n', b'\n')
+        if raw not in (data, data.replace(b'\n', b'\r\n')):
+            raise ValueError(
+                cls.PREFIX + ' file line ending drift: ' + label)
+        return data
+
+    @classmethod
+    def check_file_bytes(cls, relative, raw, byte_length, digest, line_count):
+        data = cls.normalize_file_bytes(relative, raw)
+        if not data:
+            raise ValueError(cls.PREFIX + ' file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError(cls.PREFIX + ' file size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(
+                cls.PREFIX + ' file digest mismatch: ' + relative)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                cls.PREFIX + ' file is not UTF-8: ' + relative) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                cls.PREFIX + ' file has no final newline: ' + relative)
+        lines = text[:-1].split('\n')
+        if len(lines) != line_count:
+            raise ValueError(
+                cls.PREFIX + ' file line count mismatch: ' + relative)
+        return data
+
+    @classmethod
+    def check_content_file(cls, root, relative):
+        parts = cls.path_parts(relative)
+        byte_length, digest, line_count = cls.FILES[relative]
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(cls.PREFIX + ' file is missing: ' + relative)
+        return cls.check_file_bytes(
+            relative, target.read_bytes(), byte_length, digest, line_count)
+
+    @classmethod
+    def load_json(cls, relative, text):
+        label = relative if isinstance(relative, str) else repr(relative)
+        prefix = cls.PREFIX
+
+        def reject_duplicates(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(
+                        prefix + ' JSON duplicate key: ' + label)
+                result[key] = value
+            return result
+
+        try:
+            return json.loads(text, object_pairs_hook=reject_duplicates)
+        except ValueError as caught:
+            if str(caught).startswith(prefix):
+                raise
+            raise ValueError(
+                prefix + ' is not valid JSON: ' + label) from None
+
+    @classmethod
+    def load_documents(cls, root):
+        documents = {}
+        total_bytes = 0
+        total_lines = 0
+        for relative in sorted(cls.FILES):
+            data = cls.check_content_file(root, relative)
+            total_bytes += len(data)
+            total_lines += cls.FILES[relative][2]
+            documents[relative] = cls.load_json(
+                relative, data.decode('utf-8'))
+        if total_bytes != cls.TOTAL_BYTES or total_lines != cls.TOTAL_LINES:
+            raise ValueError(cls.PREFIX + ' total size or line drift')
+        return documents
+
+    @classmethod
+    def check_premerge_controller(cls, documents):
+        require = cls.require
+        document = documents[cls.PC]
+        require(document['scope'] == cls.PC_SCOPE,
+                'premerge controller scope drift')
+        cls.require_hex(document['parent_source_sha'], 40,
+                        'premerge controller parent sha drift')
+        require(document['parent_source_sha'] == cls.PC_PARENT,
+                'premerge controller parent pin drift')
+        require(document['controller'] == cls.PC_CONTROLLER,
+                'premerge controller results drift')
+        require(document['native'] == cls.PC_NATIVE,
+                'premerge controller native results drift')
+        require(document['advisory_preview'] == cls.PC_ADVISORY_PREVIEW,
+                'premerge controller preview drift')
+        require(document['boundaries'] == cls.PC_BOUNDARIES,
+                'premerge controller boundaries drift')
+        require(document['exact_head_receipt'] == cls.PC_RECEIPT,
+                'premerge controller receipt drift')
+        entries = document['mutation_results']
+        cls.require_mutation_table(
+            entries, cls.PC_MUTATION_DIGEST,
+            'premerge controller mutations', 'expected_test', True)
+        require(len(entries) == 37, 'premerge controller mutation count drift')
+        require([entry['id'] for entry in entries] == cls.PC_MUTATION_IDS,
+                'premerge controller mutation ids drift')
+        require(tuple(sorted(set(entry['module'] for entry in entries)))
+                == cls.PC_MODULES,
+                'premerge controller mutation modules drift')
+        require(len(set(entry['expected_test'] for entry in entries)) == 29,
+                'premerge controller mutation tests drift')
+        require(round(sum(entry['seconds'] for entry in entries), 3)
+                == 8.621,
+                'premerge controller mutation seconds drift')
+        preview = document['advisory_preview']
+        require(document['parent_source_sha'] == preview['head_sha']
+                == preview['candidate']['head_sha']
+                == preview['candidate']['candidate_sha'],
+                'premerge controller head pins drift')
+        require(preview['base_sha'] == preview['candidate']['base_sha']
+                == cls.PC_BASE,
+                'premerge controller base pins drift')
+        require(preview['pull_number'] == preview['candidate']['pull_number']
+                == 352,
+                'premerge controller pull pins drift')
+
+    @classmethod
+    def check_state_trust(cls, documents):
+        require = cls.require
+        document = documents[cls.ST]
+        require(document['scope'] == cls.ST_SCOPE,
+                'state trust scope drift')
+        cls.require_hex(document['reviewed_previous_head'], 40,
+                        'state trust previous head drift')
+        require(document['reviewed_previous_head']
+                == cls.ST_REVIEWED_PREVIOUS,
+                'state trust previous head pin drift')
+        cls.require_int(document['review_comment_id'], 6641625870,
+                        'state trust review comment drift')
+        require(document['environment'] == cls.ENVIRONMENT,
+                'state trust environment drift')
+        require(document['results'] == cls.ST_RESULTS,
+                'state trust results drift')
+        require(document['coverage'] == cls.ST_COVERAGE,
+                'state trust coverage drift')
+        require(document['exact_head_receipt'] == cls.ST_RECEIPT,
+                'state trust receipt drift')
+        require(document['boundaries'] == cls.ST_BOUNDARIES,
+                'state trust boundaries drift')
+        require(document['historical_evidence'] == cls.ST_HISTORICAL,
+                'state trust historical evidence drift')
+        entries = document['mutation_results']
+        cls.require_mutation_table(
+            entries, cls.ST_MUTATION_DIGEST, 'state trust mutations',
+            'expected_test', True)
+        require(len(entries) == 43, 'state trust mutation count drift')
+        require([entry['id'] for entry in entries]
+                == cls.CONTROLLER_MUTATION_IDS,
+                'state trust mutation ids drift')
+        require(tuple(sorted(set(entry['module'] for entry in entries)))
+                == cls.ST_MODULES,
+                'state trust mutation modules drift')
+        require(len(set(entry['expected_test'] for entry in entries)) == 35,
+                'state trust mutation tests drift')
+        require(round(sum(entry['seconds'] for entry in entries), 3)
+                == 11.748,
+                'state trust mutation seconds drift')
+        mapping = document['package_sha256']
+        cls.require_hashes(mapping, 'state trust package')
+        require(len(mapping) == 20, 'state trust package count drift')
+        cls.require_digest(
+            mapping, cls.ST_PACKAGE_DIGEST, 'state trust package drift')
+        require(mapping['ci/premerge_controller/state_store.py']
+                == '85214aca9d2ebc32c7479a705e9900a575bf539729a4c3e77'
+                   '8a01089fede0ef3',
+                'state trust state store pin drift')
+
+    @classmethod
+    def check_admission_race(cls, documents):
+        require = cls.require
+        document = documents[cls.AR]
+        require(document['scope'] == cls.AR_SCOPE,
+                'admission race scope drift')
+        require(document['source_binding'] == cls.AR_SOURCE_BINDING,
+                'admission race source binding drift')
+        cls.require_hex(document['parent_commit'], 40,
+                        'admission race parent drift')
+        require(document['parent_commit'] == cls.AR_PARENT,
+                'admission race parent pin drift')
+        cls.require_int(document['review_comment'], 6647744665,
+                        'admission race review comment drift')
+        require(document['environment'] == cls.ENVIRONMENT,
+                'admission race environment drift')
+        require(document['results'] == cls.AR_RESULTS,
+                'admission race results drift')
+        require(document['concurrency_cases'] == cls.AR_CONCURRENCY_CASES,
+                'admission race concurrency cases drift')
+        require(document['additional_regressions']
+                == cls.AR_ADDITIONAL_REGRESSIONS,
+                'admission race additional regressions drift')
+        require(document['submission_contract']
+                == cls.AR_SUBMISSION_CONTRACT,
+                'admission race submission contract drift')
+        require(document['reproduction'] == cls.AR_REPRODUCTION,
+                'admission race reproduction drift')
+        require(document['production'] == cls.AR_PRODUCTION,
+                'admission race production drift')
+        controller = document['controller_mutation_results']
+        cls.require_mutation_table(
+            controller, cls.AR_CTRL_MUTATION_DIGEST,
+            'admission race controller mutations', 'expected_test', True)
+        require(len(controller) == 43,
+                'admission race controller mutation count drift')
+        require([entry['id'] for entry in controller]
+                == cls.CONTROLLER_MUTATION_IDS,
+                'admission race controller mutation ids drift')
+        require(tuple(sorted(set(entry['module']
+                                for entry in controller)))
+                == cls.ST_MODULES,
+                'admission race controller mutation modules drift')
+        require(len(set(entry['expected_test']
+                        for entry in controller)) == 35,
+                'admission race controller mutation tests drift')
+        require(round(sum(entry['seconds'] for entry in controller), 3)
+                == 11.644,
+                'admission race controller mutation seconds drift')
+        compute = document['compute_mutation_results']
+        cls.require_mutation_table(
+            compute, cls.AR_COMPUTE_DIGEST,
+            'admission race compute mutations', 'designated_test', False)
+        require(len(compute) == 28,
+                'admission race compute mutation count drift')
+        require([entry['id'] for entry in compute]
+                == cls.AR_COMPUTE_IDS,
+                'admission race compute mutation ids drift')
+        require(tuple(sorted(set(entry['module'] for entry in compute)))
+                == ('../premerge_controller/state_store.py', 'api.py',
+                    'gate.py', 'policy.py'),
+                'admission race compute mutation modules drift')
+        require(len(set(entry['designated_test'] for entry in compute))
+                == 25,
+                'admission race compute mutation tests drift')
+        mapping = document['source_sha256']
+        cls.require_hashes(mapping, 'admission race source')
+        require(len(mapping) == 35, 'admission race source count drift')
+        cls.require_digest(
+            mapping, cls.AR_SOURCE_DIGEST,
+            'admission race source table drift')
+        require(mapping['ci/premerge_controller/state_store.py']
+                == '284d7bdb7a7fc2d252087e3b32cf499d56412159c7fbdbaebd'
+                   '8a6f2e439e9c05',
+                'admission race state store pin drift')
+        require(mapping['ci/compute_policy/tests/test_admission_race.py']
+                == 'da735ad819dd3f4b0f33c6c1cd522c25f873ed9b1f4cf16cc3'
+                   '2131fdbd661274',
+                'admission race admission test pin drift')
+
+    @classmethod
+    def check_compute_policy(cls, documents):
+        require = cls.require
+        document = documents[cls.CP]
+        require(document['scope'] == cls.CP_SCOPE,
+                'compute policy scope drift')
+        require(document['source_binding'] == cls.CP_SOURCE_BINDING,
+                'compute policy source binding drift')
+        cls.require_hex(document['parent_commit'], 40,
+                        'compute policy parent drift')
+        require(document['parent_commit'] == cls.CP_PARENT,
+                'compute policy parent pin drift')
+        cls.require_int(document['policy_review_comment'], 6645766280,
+                        'compute policy review comment drift')
+        require(document['environment'] == cls.ENVIRONMENT,
+                'compute policy environment drift')
+        require(document['results'] == cls.CP_RESULTS,
+                'compute policy results drift')
+        require(document['negative_and_failure_coverage']
+                == cls.CP_NEGATIVE_COVERAGE,
+                'compute policy negative coverage drift')
+        require(document['production'] == cls.CP_PRODUCTION,
+                'compute policy production drift')
+        require(document['reproduction'] == cls.CP_REPRODUCTION,
+                'compute policy reproduction drift')
+        controller = document['controller_mutation_results']
+        cls.require_mutation_table(
+            controller, cls.CP_CTRL_MUTATION_DIGEST,
+            'compute policy controller mutations', 'expected_test', True)
+        require(len(controller) == 43,
+                'compute policy controller mutation count drift')
+        require([entry['id'] for entry in controller]
+                == cls.CONTROLLER_MUTATION_IDS,
+                'compute policy controller mutation ids drift')
+        require(tuple(sorted(set(entry['module']
+                                for entry in controller)))
+                == cls.ST_MODULES,
+                'compute policy controller mutation modules drift')
+        require(len(set(entry['expected_test']
+                        for entry in controller)) == 35,
+                'compute policy controller mutation tests drift')
+        require(round(sum(entry['seconds'] for entry in controller), 3)
+                == 11.488,
+                'compute policy controller mutation seconds drift')
+        compute = document['compute_mutation_results']
+        cls.require_mutation_table(
+            compute, cls.CP_COMPUTE_DIGEST,
+            'compute policy compute mutations', 'designated_test', False)
+        require(len(compute) == 25,
+                'compute policy compute mutation count drift')
+        require([entry['id'] for entry in compute]
+                == cls.CP_COMPUTE_IDS,
+                'compute policy compute mutation ids drift')
+        require(tuple(sorted(set(entry['module'] for entry in compute)))
+                == ('api.py', 'gate.py', 'policy.py'),
+                'compute policy compute mutation modules drift')
+        require(len(set(entry['designated_test'] for entry in compute))
+                == 22,
+                'compute policy compute mutation tests drift')
+        mapping = document['source_sha256']
+        cls.require_hashes(mapping, 'compute policy source')
+        require(len(mapping) == 34, 'compute policy source count drift')
+        cls.require_digest(
+            mapping, cls.CP_SOURCE_DIGEST,
+            'compute policy source table drift')
+        require(mapping['ci/premerge_controller/state_store.py']
+                == '284d7bdb7a7fc2d252087e3b32cf499d56412159c7fbdbaebd'
+                   '8a6f2e439e9c05',
+                'compute policy state store pin drift')
+    @classmethod
+    def check_mac_only(cls, documents):
+        require = cls.require
+        matrix = documents[cls.MEM]
+        review = documents[cls.MS]
+        require(matrix['license'] == cls.MEM_LICENSE,
+                'mac-only matrix license drift')
+        cls.require_hex(matrix['parent_source'], 40,
+                        'mac-only matrix parent drift')
+        require(matrix['parent_source'] == cls.MEM_PARENT,
+                'mac-only matrix parent pin drift')
+        cls.require_int(matrix['executed_github_jobs'], 0,
+                        'mac-only matrix executed jobs drift')
+        require(matrix['non_mac_job_definitions']
+                == cls.MEM_NON_MAC_BASELINE,
+                'mac-only matrix baseline path drift')
+        require(matrix['representative_changed_paths']
+                == cls.MEM_REPRESENTATIVE,
+                'mac-only matrix representative paths drift')
+        require(matrix['integration_budget_uses_complete_stack_paths_not_'
+                        'representative_fixture'] is True,
+                'mac-only matrix integration budget drift')
+        require(matrix['predicted_integration_job_counts']
+                == cls.MEM_PREDICTED,
+                'mac-only matrix predicted counts drift')
+        cases = matrix['cases']
+        require(isinstance(cases, list) and len(cases) == 15,
+                'mac-only matrix case count drift')
+        cls.require_digest(
+            cases, cls.MEM_CASES_DIGEST, 'mac-only matrix cases drift')
+        case_keys = (
+            'after_hosted_mac_jobs', 'after_hosted_mac_lanes',
+            'after_hosted_non_mac_jobs', 'before_hosted_mac_jobs',
+            'before_hosted_non_mac_jobs', 'event', 'fork',
+            'hosted_mac_requires_new_owner_manual_request', 'mode',
+            'non_mac_exactly_equal', 'private_candidate_approval',
+            'private_mac_admission', 'ref',
+            'unchanged_non_mac_plan_sha256')
+        for index, case in enumerate(cases):
+            require(isinstance(case, dict), 'mac-only case type drift')
+            require(tuple(sorted(case)) == case_keys,
+                    'mac-only case keys drift')
+            group = index // 3
+            event, ref, fork, family = cls.MEM_EVENT_GROUPS[group]
+            require(case['event'] == event and case['ref'] == ref
+                    and case['fork'] is fork,
+                    'mac-only case event drift ' + str(index))
+            require(case['mode'] == cls.MEM_CASE_MODES[index % 3],
+                    'mac-only case mode drift ' + str(index))
+            cls.require_int(case['before_hosted_mac_jobs'], 3,
+                            'mac-only case before mac drift')
+            non_mac = cls.MEM_NON_MAC_COUNTS[family]
+            cls.require_int(case['before_hosted_non_mac_jobs'], non_mac,
+                            'mac-only case before non-mac drift')
+            cls.require_int(case['after_hosted_non_mac_jobs'], non_mac,
+                            'mac-only case after non-mac drift')
+            require(case['non_mac_exactly_equal'] is True,
+                    'mac-only case non-mac equality drift')
+            require(case['hosted_mac_requires_new_owner_manual_request']
+                    is True,
+                    'mac-only case manual request drift')
+            require(case['private_mac_admission']
+                    is (index in (0, 3, 9, 12)),
+                    'mac-only case private admission drift')
+            require(case['private_candidate_approval'] == cls.MEM_APPROVAL,
+                    'mac-only case approval drift')
+            require(case['unchanged_non_mac_plan_sha256']
+                    == cls.MEM_PLAN_SHAS[group],
+                    'mac-only case plan sha drift')
+            if index == 11:
+                cls.require_int(case['after_hosted_mac_jobs'], 3,
+                                'mac-only dispatch lane count drift')
+                require(case['after_hosted_mac_lanes'] == cls.MEM_LANES,
+                        'mac-only dispatch lanes drift')
+            else:
+                cls.require_int(case['after_hosted_mac_jobs'], 0,
+                                'mac-only case after mac drift')
+                require(case['after_hosted_mac_lanes'] == [],
+                        'mac-only case after lanes drift')
+
+        require(review['license'] == cls.MEM_LICENSE,
+                'mac-only review license drift')
+        require(review['scope'] == cls.MS_SCOPE, 'mac-only review scope drift')
+        require(review['source_binding'] == cls.MS_SOURCE_BINDING,
+                'mac-only review source binding drift')
+        cls.require_hex(review['parent_commit'], 40,
+                        'mac-only review parent drift')
+        require(review['parent_commit'] == matrix['parent_source'],
+                'mac-only review parent pin drift')
+        cls.require_int(review['review_comment'], 6655103747,
+                        'mac-only review comment drift')
+        require(review['environment'] == cls.MS_ENVIRONMENT,
+                'mac-only review environment drift')
+        require(review['results'] == cls.MS_RESULTS,
+                'mac-only review results drift')
+        require(review['scope_test_migration'] == cls.MS_SCOPE_MIGRATION,
+                'mac-only review migration drift')
+        require(review['event_matrix']
+                == 'mac-only-event-matrix-20261105.json',
+                'mac-only review matrix pointer drift')
+        cls.require_int(review['event_cases'], 15,
+                        'mac-only review event case drift')
+        require(review['event_cases'] == len(cases),
+                'mac-only review event case pin drift')
+        require(review['hosted_non_mac_baseline']
+                == matrix['non_mac_job_definitions'],
+                'mac-only review baseline pointer drift')
+        require(review['new_guards'] == cls.MS_GUARDS,
+                'mac-only review guards drift')
+        require(review['reproduction'] == cls.MS_REPRODUCTION,
+                'mac-only review reproduction drift')
+        require(review['production'] == cls.MS_PRODUCTION,
+                'mac-only review production drift')
+        controller = review['controller_mutation_results']
+        cls.require_mutation_table(
+            controller, cls.MS_CTRL_MUTATION_DIGEST,
+            'mac-only review controller mutations', 'expected_test', True)
+        require(len(controller) == 43,
+                'mac-only review controller mutation count drift')
+        require([entry['id'] for entry in controller]
+                == cls.CONTROLLER_MUTATION_IDS,
+                'mac-only review controller mutation ids drift')
+        require(tuple(sorted(set(entry['module']
+                                for entry in controller)))
+                == cls.ST_MODULES,
+                'mac-only review controller mutation modules drift')
+        require(len(set(entry['expected_test']
+                        for entry in controller)) == 35,
+                'mac-only review controller mutation tests drift')
+        require(round(sum(entry['seconds'] for entry in controller), 3)
+                == 11.583,
+                'mac-only review controller mutation seconds drift')
+        scope_mutations = review['mac_scope_mutation_results']
+        cls.require_mutation_table(
+            scope_mutations, cls.MS_SCOPE_DIGEST,
+            'mac-only review scope mutations', 'designated_test', False)
+        require(len(scope_mutations) == 29,
+                'mac-only review scope mutation count drift')
+        require([entry['id'] for entry in scope_mutations]
+                == cls.MS_SCOPE_IDS,
+                'mac-only review scope mutation ids drift')
+        require(tuple(sorted(set(entry['module']
+                                for entry in scope_mutations)))
+                == ('../../.github/workflows/ci-standalone.yml',
+                    '../premerge_controller/state_store.py',
+                    'api.py', 'gate.py', 'policy.py'),
+                'mac-only review scope mutation modules drift')
+        require(len(set(entry['designated_test']
+                        for entry in scope_mutations)) == 22,
+                'mac-only review scope mutation tests drift')
+        mapping = review['source_sha256']
+        cls.require_hashes(mapping, 'mac-only review source')
+        require(len(mapping) == 44, 'mac-only review source count drift')
+        cls.require_digest(
+            mapping, cls.MS_SOURCE_DIGEST,
+            'mac-only review source table drift')
+        require(mapping['docs/validation/'
+                        'mac-only-event-matrix-20261105.json']
+                == cls.FILES[cls.MEM][1],
+                'mac-only review matrix digest drift')
+
+    @classmethod
+    def check_private_candidates(cls, documents):
+        require = cls.require
+        private_heads = set()
+        private_trees = set()
+        manifests = set()
+        for alias in (cls.P1, cls.P2, cls.P3):
+            document = documents[alias]
+            (qualification, manifest_files, private_head, private_tree,
+             manifest_sha, units, mutations, seconds, tests_digest,
+             deadline_digest, negative_digest, remaining_digest,
+             mutation_results_digest) = cls.PRIVATE_VARIANTS[alias]
+            cls.require_int(document['schema'], 1,
+                            'private candidate schema drift')
+            require(document['scope'] == cls.PRIVATE_SCOPE,
+                    'private candidate scope drift')
+            require(document['public_source_head']
+                    == cls.PRIVATE_PUBLIC_HEAD,
+                    'private candidate public source drift')
+            require(document['public_runtime_equivalent']
+                    == cls.PRIVATE_RUNTIME_HEAD,
+                    'private candidate runtime head drift')
+            require(document['private_ref'] == cls.PRIVATE_REF,
+                    'private candidate ref drift')
+            require(document['qualification_id'] == qualification,
+                    'private candidate qualification drift')
+            cls.require_int(document['manifest_files'], manifest_files,
+                            'private candidate manifest count drift')
+            cls.require_hex(document['private_head'], 40,
+                            'private candidate head format drift')
+            cls.require_hex(document['private_tree'], 40,
+                            'private candidate tree format drift')
+            require(document['private_head'] == private_head
+                    and document['private_tree'] == private_tree,
+                    'private candidate private pins drift')
+            cls.require_hex(document['manifest_sha256'], 64,
+                            'private candidate manifest format drift')
+            require(document['manifest_sha256'] == manifest_sha,
+                    'private candidate manifest pin drift')
+            require(document['production_status'] == cls.PRIVATE_STATUS,
+                    'private candidate production status drift')
+            require(document['crypto_and_transport'] == cls.PRIVATE_CRYPTO,
+                    'private candidate crypto drift')
+            private_heads.add(private_head)
+            private_trees.add(private_tree)
+            manifests.add(manifest_sha)
+            tests = document['tests']
+            cls.require_digest(
+                tests, tests_digest, 'private candidate tests drift')
+            require(tuple(sorted(tests)) == (
+                'component_ctest', 'designated_mutations',
+                'integrated_units', 'legacy_forbidden_cases_now_rejected',
+                'lock_stress_scenarios', 'positive_lane_count'),
+                'private candidate test keys drift')
+            require(tests['component_ctest']
+                    == {'passed': 3, 'total': 3},
+                    'private candidate component ctest drift')
+            cls.require_int(tests['integrated_units'], units,
+                            'private candidate integrated units drift')
+            designated = tests['designated_mutations']
+            require(tuple(sorted(designated))
+                    == ('killed', 'mutations', 'results'),
+                    'private candidate designated keys drift')
+            cls.require_int(designated['mutations'], mutations,
+                            'private candidate mutation count drift')
+            cls.require_int(designated['killed'], mutations,
+                            'private candidate killed count drift')
+            results = designated['results']
+            require(isinstance(results, list) and len(results) == mutations,
+                    'private candidate result count drift')
+            cls.require_digest(
+                results, mutation_results_digest,
+                'private candidate mutation results drift')
+            for entry in results:
+                require(isinstance(entry, dict)
+                        and tuple(sorted(entry))
+                        == ('designated_test', 'killed', 'mutation'),
+                        'private candidate result entry drift')
+                require(isinstance(entry['mutation'], str)
+                        and entry['mutation'] != '',
+                        'private candidate mutation id drift')
+                require(isinstance(entry['designated_test'], str)
+                        and entry['designated_test'] != '',
+                        'private candidate designated test drift')
+                require(entry['killed'] is True,
+                        'private candidate killed drift')
+            cls.require_int(tests['lock_stress_scenarios'], 30,
+                            'private candidate lock stress drift')
+            cls.require_int(
+                tests['legacy_forbidden_cases_now_rejected'], 9,
+                'private candidate legacy rejection drift')
+            cls.require_int(tests['positive_lane_count'], 3,
+                            'private candidate positive lane drift')
+            deadline = document['deadline_observation']
+            cls.require_digest(
+                deadline, deadline_digest,
+                'private candidate deadline drift')
+            require(tuple(sorted(deadline)) == (
+                'github_network_requests',
+                'integrated_submission_seconds', 'maximum_seconds',
+                'real_sleeping_subprocess'),
+                'private candidate deadline keys drift')
+            value = deadline['integrated_submission_seconds']
+            require(isinstance(value, float) and value == seconds
+                    and 8 < value < 10,
+                    'private candidate deadline seconds drift')
+            cls.require_int(deadline['maximum_seconds'], 10,
+                            'private candidate maximum seconds drift')
+            require(deadline['real_sleeping_subprocess'] is True,
+                    'private candidate sleeping subprocess drift')
+            cls.require_int(deadline['github_network_requests'], 0,
+                            'private candidate network request drift')
+            negative = document['negative_side_effects']
+            cls.require_digest(
+                negative, negative_digest,
+                'private candidate negative side effects drift')
+            for key in ('queue_port_calls', 'vm_port_calls',
+                        'registration_port_calls', 'reporter_port_calls'):
+                cls.require_int(negative[key], 0,
+                                'private candidate ' + key + ' drift')
+            if alias == cls.P1:
+                require(tuple(sorted(negative)) == (
+                    'queue_port_calls', 'registration_port_calls',
+                    'reporter_port_calls', 'vm_port_calls'),
+                    'private candidate negative keys drift')
+            else:
+                require(tuple(sorted(negative)) == (
+                    'queue_port_calls', 'registration_port_calls',
+                    'reporter_port_calls', 'scope', 'vm_port_calls'),
+                    'private candidate negative keys drift')
+                require(negative['scope'] == cls.PRIVATE_SCOPE_NOTE,
+                        'private candidate negative scope drift')
+            require(document['positive_fixture_side_effects']
+                    == cls.PRIVATE_POSITIVE,
+                    'private candidate positive side effects drift')
+            cls.require_digest(
+                document['positive_fixture_side_effects'],
+                cls.PRIVATE_POSITIVE_DIGEST,
+                'private candidate positive side effects digest drift')
+            require(document['real_external_execution']
+                    == cls.PRIVATE_REAL,
+                    'private candidate real execution drift')
+            cls.require_digest(
+                document['real_external_execution'],
+                cls.PRIVATE_REAL_DIGEST,
+                'private candidate real execution digest drift')
+            remaining = document['remaining_qualification']
+            require(isinstance(remaining, list) and len(remaining) == 7
+                    and len(set(remaining)) == 7,
+                    'private candidate remaining qualification drift')
+            cls.require_digest(
+                remaining, remaining_digest,
+                'private candidate remaining qualification digest drift')
+            require(remaining[-1] == cls.PRIVATE_LAST_REMAINING,
+                    'private candidate last remaining drift')
+            if alias == cls.P2:
+                require(document['review'] == cls.P2_REVIEW,
+                        'private candidate review2 review drift')
+                require(document['reservation_evidence']
+                        == cls.P2_RESERVATION,
+                        'private candidate review2 reservation drift')
+                require(len(document['cleanup_evidence']) == 6,
+                        'private candidate review2 cleanup keys drift')
+                cls.require_digest(
+                    document['cleanup_evidence'], cls.P2_CLEANUP_DIGEST,
+                    'private candidate review2 cleanup drift')
+            elif alias == cls.P3:
+                require(document['review'] == cls.P3_REVIEW,
+                        'private candidate review3 review drift')
+                require(document['reservation_evidence']
+                        == cls.P2_RESERVATION,
+                        'private candidate review3 reservation drift')
+                require(len(document['cleanup_evidence']) == 11,
+                        'private candidate review3 cleanup keys drift')
+                cls.require_digest(
+                    document['cleanup_evidence'], cls.P3_CLEANUP_DIGEST,
+                    'private candidate review3 cleanup drift')
+                require(document['reservation_capacity_evidence']
+                        == cls.P3_CAPACITY,
+                        'private candidate review3 capacity drift')
+                cls.require_digest(
+                    document['reservation_capacity_evidence'],
+                    cls.P3_CAPACITY_DIGEST,
+                    'private candidate review3 capacity digest drift')
+        require(len(private_heads) == 3 and len(private_trees) == 3
+                and len(manifests) == 3,
+                'private candidate distinct pins drift')
+
+    @classmethod
+    def check_relay_audit(cls, documents):
+        require = cls.require
+        document = documents[cls.RL]
+        cls.require_int(document['schema'], 1, 'relay audit schema drift')
+        cls.require_hex(document['reviewed_head'], 40,
+                        'relay audit reviewed head drift')
+        require(document['reviewed_head'] == cls.PRIVATE_RUNTIME_HEAD,
+                'relay audit reviewed head pin drift')
+        cls.require_hex(document['reviewed_tree'], 40,
+                        'relay audit reviewed tree drift')
+        require(document['reviewed_tree'] == cls.RL_TREE,
+                'relay audit reviewed tree pin drift')
+        cls.require_hex(document['audit_script_sha256'], 64,
+                        'relay audit script drift')
+        require(document['audit_script_sha256'] == cls.RL_AUDIT_SCRIPT,
+                'relay audit script pin drift')
+        require(document['scope'] == cls.RL_SCOPE,
+                'relay audit scope drift')
+        require(document['deployment_qualification']
+                == cls.RL_DEPLOYMENT,
+                'relay audit deployment drift')
+        require(document['installed'] == cls.RL_INSTALLED,
+                'relay audit installed drift')
+        cls.require_hex(document['private_workflow_sha256'], 64,
+                        'relay audit private workflow drift')
+        require(document['private_workflow_sha256']
+                == cls.RL_PRIVATE_WORKFLOW,
+                'relay audit private workflow pin drift')
+        installed = document['installed_source_sha256']
+        cls.require_hashes(installed, 'relay audit installed source')
+        require(tuple(sorted(installed))
+                == ('relay.py', 'telemetry.py', 'worker.py'),
+                'relay audit installed source keys drift')
+        cls.require_digest(
+            installed, cls.RL_INSTALLED_MAP_DIGEST,
+            'relay audit installed source drift')
+        reviewed = document['reviewed_source_sha256']
+        cls.require_hashes(reviewed, 'relay audit reviewed source')
+        require(len(reviewed) == 28,
+                'relay audit reviewed source count drift')
+        cls.require_digest(
+            reviewed, cls.RL_REVIEWED_MAP_DIGEST,
+            'relay audit reviewed source drift')
+        controls = document['worker_controls']
+        require(isinstance(controls, list) and len(controls) == 6,
+                'relay audit worker controls drift')
+        cls.require_digest(
+            controls, cls.RL_CONTROLS_DIGEST,
+            'relay audit worker controls digest drift')
+        admitted = sum(1 for entry in controls
+                       if entry.get('admitted') is True)
+        denied = sum(1 for entry in controls
+                     if entry.get('denied') is True)
+        require(admitted == 3 and denied == 3,
+                'relay audit worker control outcomes drift')
+        negative = document['worker_negative_cases']
+        require(isinstance(negative, list) and len(negative) == 9,
+                'relay audit worker negative count drift')
+        cls.require_digest(
+            negative, cls.RL_NEGATIVE_DIGEST,
+            'relay audit worker negative digest drift')
+        for entry in negative:
+            require(isinstance(entry, dict)
+                    and tuple(sorted(entry)) == (
+                        'actual_admitted', 'case', 'contract_pass',
+                        'expected_admitted'),
+                    'relay audit worker negative entry drift')
+            require(entry['expected_admitted'] is False
+                    and entry['actual_admitted'] is True
+                    and entry['contract_pass'] is False,
+                    'relay audit worker negative outcome drift')
+        reporter = document['reporter_outcome_cases']
+        require(isinstance(reporter, list) and len(reporter) == 6,
+                'relay audit reporter case count drift')
+        cls.require_digest(
+            reporter, cls.RL_REPORTER_DIGEST,
+            'relay audit reporter digest drift')
+        for entry in reporter:
+            require(isinstance(entry, dict)
+                    and tuple(sorted(entry)) == ('case', 'outcome'),
+                    'relay audit reporter entry drift')
+        require(sum(1 for entry in reporter
+                    if entry['outcome'] == 'success') == 2
+                and sum(1 for entry in reporter
+                        if entry['outcome'] == 'failure') == 4,
+                'relay audit reporter outcomes drift')
+        require(document['isolated_lifecycle'] == cls.RL_LIFECYCLE,
+                'relay audit lifecycle drift')
+        require(document['external_mutations'] == cls.RL_EXTERNAL,
+                'relay audit external mutations drift')
+
+    @classmethod
+    def check_cross_references(cls, documents):
+        require = cls.require
+        shared = documents[cls.ST]['mutation_results']
+        shared_triples = [
+            (entry['id'], entry['module'], entry['expected_test'])
+            for entry in shared]
+        for alias, key in ((cls.AR, 'controller_mutation_results'),
+                           (cls.CP, 'controller_mutation_results'),
+                           (cls.MS, 'controller_mutation_results')):
+            entries = documents[alias][key]
+            require(
+                [(entry['id'], entry['module'], entry['expected_test'])
+                 for entry in entries] == shared_triples,
+                alias + ' shared controller mutation triples drift')
+        pc_entries = documents[cls.PC]['mutation_results']
+        pc_triples = [
+            (entry['id'], entry['module'], entry['expected_test'])
+            for entry in pc_entries]
+        require(len(pc_triples) == 37 and len(set(pc_triples)) == 37,
+                'premerge controller triple count drift')
+        require(set(pc_triples) <= set(shared_triples),
+                'premerge controller triples not shared')
+        require(
+            set(entry['id'] for entry in pc_entries)
+            | set(entry['id'] for entry in shared
+                  if entry['id'].startswith('state-'))
+            == set(entry['id'] for entry in shared),
+            'premerge controller shared id set drift')
+
+        ar_compute = [
+            (entry['id'], entry['module'], entry['designated_test'])
+            for entry in documents[cls.AR]['compute_mutation_results']]
+        cp_compute = [
+            (entry['id'], entry['module'], entry['designated_test'])
+            for entry in documents[cls.CP]['compute_mutation_results']]
+        require(len(cp_compute) == 25
+                and set(cp_compute) <= set(ar_compute),
+                'compute policy compute subset drift')
+        require(
+            set(ar_compute) - set(cp_compute) == {
+                ('final-admission-state', 'gate.py',
+                 'test_pause_after_watch_snapshot_prevents_private_'
+                 'dispatch'),
+                ('dispatch-owner-lock',
+                 '../premerge_controller/state_store.py',
+                 'test_dispatch_boundary_serializes_overlapping_owner_'
+                 'pause'),
+                ('final-admission-check', 'gate.py',
+                 'test_final_admission_refreshes_health_session_and_live_'
+                 'inventory'),
+            },
+            'admission race compute extras drift')
+
+        st_package = documents[cls.ST]['package_sha256']
+        ar_source = documents[cls.AR]['source_sha256']
+        cp_source = documents[cls.CP]['source_sha256']
+        ms_source = documents[cls.MS]['source_sha256']
+        rl_source = documents[cls.RL]['reviewed_source_sha256']
+        for name, other in (('admission', ar_source),
+                            ('compute', cp_source)):
+            require(set(st_package) <= set(other),
+                    'state trust package keys drift ' + name)
+            require(
+                sorted(key for key in st_package
+                       if st_package[key] != other[key])
+                == list(cls.ST_AR_DIFF),
+                'state trust package diff keys drift ' + name)
+            require(
+                sum(1 for key in st_package
+                    if st_package[key] == other[key]) == 17,
+                'state trust package equal count drift ' + name)
+        common = set(ar_source) & set(cp_source)
+        require(len(common) == 34,
+                'admission compute source common drift')
+        require(tuple(sorted(set(ar_source) - set(cp_source)))
+                == cls.AR_CP_ONLY_AR,
+                'admission compute source extra drift')
+        require(
+            sorted(key for key in common
+                   if ar_source[key] != cp_source[key])
+            == list(cls.AR_CP_DIFF),
+            'admission compute source diff keys drift')
+        require(
+            sum(1 for key in common
+                if ar_source[key] == cp_source[key]) == 29,
+            'admission compute source equal count drift')
+
+        ms_common = set(ms_source) & set(cp_source)
+        require(len(ms_common) == 34,
+                'mac-only compute source common drift')
+        require(
+            sorted(key for key in ms_common
+                   if ms_source[key] != cp_source[key])
+            == list(cls.MS_CP_DIFF),
+            'mac-only compute source diff keys drift')
+        require(tuple(sorted(set(ms_source) - set(cp_source)))
+                == cls.MS_CP_ONLY_MS,
+                'mac-only compute source extra drift')
+        require(
+            sum(1 for key in ms_common
+                if ms_source[key] == cp_source[key]) == 21,
+            'mac-only compute source equal count drift')
+
+        require(len(rl_source) == 28
+                and set(rl_source) <= set(ms_source),
+                'relay audit reviewed source subset drift')
+        require(all(ms_source[key] == rl_source[key]
+                    for key in rl_source),
+                'relay audit reviewed source equality drift')
+        require(tuple(sorted(set(ms_source) - set(rl_source)))
+                == cls.MS_EXTRA_VS_RL,
+                'mac-only relay source extra drift')
+
+        ms_results = documents[cls.MS]['results']
+        cp_results = documents[cls.CP]['results']
+        st_results = documents[cls.ST]['results']
+        require(
+            ms_results['privacy_tests']
+            == cp_results['privacy_tests_passed'] == 158,
+            'privacy test count cross reference drift')
+        require(
+            ms_results['routing_capability_tests']
+            == cp_results['routing_tests_passed'] == 44,
+            'routing test count cross reference drift')
+        require(
+            ms_results['controller_unit_tests']
+            == st_results['unit_tests_passed'] == 108,
+            'controller unit count cross reference drift')
+        require(
+            ms_results['controller_mutations_killed']
+            == st_results['mutations_killed'] == 43,
+            'controller mutation count cross reference drift')
+        require(
+            'compute-policy-review-20261105.json'
+            in documents[cls.AR]['production']
+            ['privacy_and_routing_regression_receipts'],
+            'admission race production cross reference drift')
+        require(
+            documents[cls.ST]['historical_evidence']
+            ['original_package_receipt'] == cls.PC,
+            'state trust historical cross reference drift')
+        private_runtime = documents[cls.P1]['public_runtime_equivalent']
+        require(
+            all(documents[alias]['public_runtime_equivalent']
+                == private_runtime
+                for alias in (cls.P1, cls.P2, cls.P3)),
+            'private candidate runtime head drift')
+        require(
+            private_runtime == documents[cls.RL]['reviewed_head']
+            == cls.PRIVATE_RUNTIME_HEAD,
+            'private candidate relay head drift')
+        require(
+            all(documents[alias]['public_source_head']
+                == cls.PRIVATE_PUBLIC_HEAD
+                for alias in (cls.P1, cls.P2, cls.P3)),
+            'private candidate public head drift')
+
+    @classmethod
+    def check_structure(cls, root, documents):
+        require = cls.require
+        require(tuple(sorted(documents)) == tuple(sorted(cls.FILES)),
+                'document set drift')
+        for relative in cls.FILES:
+            document = documents[relative]
+            require(isinstance(document, dict),
+                    'JSON object drift: ' + relative)
+            require(tuple(sorted(document)) == cls.JSON_KEYS[relative],
+                    'top-level key drift: ' + relative)
+        cls.check_premerge_controller(documents)
+        cls.check_state_trust(documents)
+        cls.check_admission_race(documents)
+        cls.check_compute_policy(documents)
+        cls.check_mac_only(documents)
+        cls.check_private_candidates(documents)
+        cls.check_relay_audit(documents)
+        cls.check_cross_references(documents)
+        return documents
+
+    @staticmethod
+    def apply_doc_mutation(documents, alias, path, value):
+        target = documents[
+            RequiredCommandNovemberReviewReceiptTests.DOC_ALIASES[alias]]
+        for key in path[:-1]:
+            target = target[key]
+        last = path[-1]
+        if value == 'POP':
+            del target[last]
+        elif value == 'FLIP':
+            items = list(target[last])
+            items[0], items[1] = items[1], items[0]
+            target[last] = items
+        else:
+            target[last] = value
+    STRUCTURE_MUTATIONS = [
+        ('pc', ('scope',), 'other'),
+        ('pc', ('parent_source_sha',), '0' * 40),
+        ('pc', ('controller', 'unit_tests_passed'), 78),
+        ('pc', ('controller', 'mutation_guards'), 36),
+        ('pc', ('controller', 'mutation_guards_killed'), 36),
+        ('pc', ('controller', 'host_python'), '3.9.5'),
+        ('pc', ('controller', 'vm_python'), '3.14.7'),
+        ('pc', ('controller', 'ctest_passed'), 1),
+        ('pc', ('controller', 'ctest_total'), 1),
+        ('pc', ('native', 'passed'), 125),
+        ('pc', ('native', 'failed'), 1),
+        ('pc', ('native', 'os'), '15.7.6'),
+        ('pc', ('native', 'architecture'), 'x86_64'),
+        ('pc', ('native', 'native_inputs_unchanged_from_parent'), False),
+        ('pc', ('native', 'initial_fixture_failure', 'passed'), 125),
+        ('pc', ('native', 'initial_fixture_failure', 'failed'), 1),
+        ('pc', ('native', 'initial_fixture_failure', 'cause'), 'other'),
+        ('pc', ('native', 'initial_fixture_failure', 'tests'),
+         ['original_descale_review_contract']),
+        ('pc', ('native', 'correction'), 'other'),
+        ('pc', ('native',), 'POP'),
+        ('pc', ('advisory_preview', 'repository'), 'other/repo'),
+        ('pc', ('advisory_preview', 'pull_number'), 351),
+        ('pc', ('advisory_preview', 'head_sha'), '0' * 40),
+        ('pc', ('advisory_preview', 'base_sha'), '0' * 40),
+        ('pc', ('advisory_preview', 'draft'), False),
+        ('pc', ('advisory_preview', 'controller_enabled'), True),
+        ('pc', ('advisory_preview', 'advisory'), False),
+        ('pc', ('advisory_preview', 'mutation_performed'), True),
+        ('pc', ('advisory_preview', 'candidate', 'repository'),
+         'other/repo'),
+        ('pc', ('advisory_preview', 'candidate', 'pull_number'), 351),
+        ('pc', ('advisory_preview', 'candidate', 'head_sha'),
+         '0' * 40),
+        ('pc', ('advisory_preview', 'candidate', 'base_sha'),
+         '0' * 40),
+        ('pc', ('advisory_preview', 'candidate', 'candidate_sha'),
+         '0' * 40),
+        ('pc', ('advisory_preview', 'candidate', 'selection'), 'other'),
+        ('pc', ('advisory_preview', 'candidate', 'test_merge_sha'),
+         '0' * 40),
+        ('pc', ('advisory_preview', 'candidate', 'tree_sha'),
+         '0' * 40),
+        ('pc', ('advisory_preview', 'candidate',
+                'advisory_allow_draft'), False),
+        ('pc', ('advisory_preview', 'can_approve'), False),
+        ('pc', ('advisory_preview', 'public_owner_identity_verified'),
+         False),
+        ('pc', ('boundaries', 'branch_protection_changed'), True),
+        ('pc', ('boundaries', 'reporter_required'), True),
+        ('pc', ('boundaries', 'production_activated'), True),
+        ('pc', ('boundaries', 'app_access_expanded'), True),
+        ('pc', ('boundaries', 'merge_performed'), True),
+        ('pc', ('boundaries', 'paid_hosted_ci_restarted'), True),
+        ('pc', ('boundaries',), 'POP'),
+        ('pc', ('exact_head_receipt',), 'other'),
+        ('pc', ('mutation_results',), 'FLIP'),
+        ('pc', ('mutation_results', 0, 'id'), 'other'),
+        ('pc', ('mutation_results', 0, 'module'), 'other'),
+        ('pc', ('mutation_results', 0, 'expected_test'), 'other'),
+        ('pc', ('mutation_results', 0, 'killed'), False),
+        ('pc', ('mutation_results', 0, 'seconds'), 0.0),
+        ('pc', ('mutation_results', 0, 'seconds'), 9.0),
+        ('pc', ('mutation_results', 36, 'seconds'), 0.2),
+        ('pc', ('mutation_results', 0), 'POP'),
+        ('st', ('scope',), 'other'),
+        ('st', ('reviewed_previous_head',), '0' * 40),
+        ('st', ('review_comment_id',), 6641625871),
+        ('st', ('environment', 'os'), 'other'),
+        ('st', ('environment', 'architecture'), 'x86_64'),
+        ('st', ('environment', 'python'), '3.9.5'),
+        ('st', ('results', 'unit_tests_passed'), 107),
+        ('st', ('results', 'new_state_tests'), 28),
+        ('st', ('results', 'ctest_passed'), 1),
+        ('st', ('results', 'ctest_total'), 1),
+        ('st', ('results', 'mutations_killed'), 42),
+        ('st', ('results', 'mutations_total'), 42),
+        ('st', ('coverage',), 'FLIP'),
+        ('st', ('coverage', 0), 'other'),
+        ('st', ('exact_head_receipt',), 'other'),
+        ('st', ('boundaries', 'hosted_ci_started'), True),
+        ('st', ('historical_evidence', 'original_package_receipt'),
+         'other'),
+        ('st', ('historical_evidence', 'native_or_fixture_rerun'), True),
+        ('st', ('historical_evidence', 'native_results_attribution'),
+         'other'),
+        ('st', ('mutation_results',), 'FLIP'),
+        ('st', ('mutation_results', 0, 'killed'), False),
+        ('st', ('mutation_results', 0, 'id'), 'other'),
+        ('st', ('mutation_results', 0, 'expected_test'), 'other'),
+        ('st', ('mutation_results', 42, 'seconds'), 0.2),
+        ('st', ('mutation_results', 0), 'POP'),
+        ('st', ('package_sha256', 'ci/premerge_controller/state_store.py'),
+         '0' * 64),
+        ('st', ('package_sha256',
+                'ci/premerge_controller/CMakeLists.txt'), '0' * 64),
+        ('st', ('package_sha256', 'unlisted'), '0' * 64),
+        ('st', ('package_sha256', 'ci/premerge_controller/state_store.py'),
+         'POP'),
+        ('ar', ('scope',), 'other'),
+        ('ar', ('source_binding',), 'other'),
+        ('ar', ('parent_commit',), '0' * 40),
+        ('ar', ('review_comment',), 6647744664),
+        ('ar', ('environment', 'python'), '3.9.5'),
+        ('ar', ('results', 'ctest_passed'), 3),
+        ('ar', ('results', 'controller_unit_tests'), 107),
+        ('ar', ('results', 'compute_policy_unit_tests'), 69),
+        ('ar', ('results', 'unit_tests_total'), 177),
+        ('ar', ('results', 'new_admission_tests'), 4),
+        ('ar', ('results', 'controller_mutations_killed'), 42),
+        ('ar', ('results', 'compute_mutations_killed'), 27),
+        ('ar', ('results', 'mutations_killed_total'), 70),
+        ('ar', ('concurrency_cases',), 'FLIP'),
+        ('ar', ('concurrency_cases', 0, 'result'), 'FAIL'),
+        ('ar', ('concurrency_cases', 1, 'expected_private_submissions'),
+         2),
+        ('ar', ('concurrency_cases', 1, 'vm_execution_holds_lock'), True),
+        ('ar', ('concurrency_cases', 0, 'barrier_order'), 'POP'),
+        ('ar', ('additional_regressions',), 'FLIP'),
+        ('ar', ('additional_regressions', 0), 'other'),
+        ('ar', ('submission_contract', 'timeout_seconds'), 9),
+        ('ar', ('submission_contract', 'linearization'), 'other'),
+        ('ar', ('submission_contract', 'production_transport_installed'),
+         True),
+        ('ar', ('submission_contract', 'lock_covers'), 'other'),
+        ('ar', ('reproduction',), 'FLIP'),
+        ('ar', ('production', 'merges'), 1),
+        ('ar', ('production',
+                'privacy_and_routing_regression_receipts'), 'other'),
+        ('ar', ('controller_mutation_results',), 'FLIP'),
+        ('ar', ('controller_mutation_results', 0, 'killed'), False),
+        ('ar', ('controller_mutation_results', 0, 'expected_test'),
+         'other'),
+        ('ar', ('controller_mutation_results', 0, 'seconds'), 0.0),
+        ('ar', ('controller_mutation_results', 0), 'POP'),
+        ('ar', ('compute_mutation_results',), 'FLIP'),
+        ('ar', ('compute_mutation_results', 0, 'killed'), False),
+        ('ar', ('compute_mutation_results', 0, 'module'), 'other'),
+        ('ar', ('compute_mutation_results', 0, 'designated_test'),
+         'other'),
+        ('ar', ('compute_mutation_results', 0), 'POP'),
+        ('ar', ('source_sha256', 'ci/premerge_controller/state_store.py'),
+         '0' * 64),
+        ('ar', ('source_sha256',
+                'ci/compute_policy/tests/test_admission_race.py'),
+         '0' * 64),
+        ('ar', ('source_sha256', 'unlisted'), '0' * 64),
+        ('ar', ('source_sha256', 'ci/compute_policy/gate.py'), 'POP'),
+        ('cp', ('scope',), 'other'),
+        ('cp', ('source_binding',), 'other'),
+        ('cp', ('parent_commit',), '0' * 40),
+        ('cp', ('policy_review_comment',), 6645766279),
+        ('cp', ('environment', 'os'), 'other'),
+        ('cp', ('results', 'compute_policy_unit_tests'), 64),
+        ('cp', ('results', 'compute_mutations_killed'), 24),
+        ('cp', ('results', 'privacy_tests_passed'), 157),
+        ('cp', ('results', 'routing_tests_passed'), 43),
+        ('cp', ('results', 'controller_unit_tests'), 107),
+        ('cp', ('negative_and_failure_coverage',), 'FLIP'),
+        ('cp', ('negative_and_failure_coverage', 0), 'other'),
+        ('cp', ('production', 'merges'), 1),
+        ('cp', ('production', 'native_hardware_tests_this_revision'),
+         'other'),
+        ('cp', ('reproduction',), 'FLIP'),
+        ('cp', ('reproduction', 3), 'other'),
+        ('cp', ('controller_mutation_results',), 'FLIP'),
+        ('cp', ('controller_mutation_results', 0, 'killed'), False),
+        ('cp', ('controller_mutation_results', 0, 'seconds'), 0.0),
+        ('cp', ('compute_mutation_results',), 'FLIP'),
+        ('cp', ('compute_mutation_results', 0, 'killed'), False),
+        ('cp', ('compute_mutation_results', 0, 'id'), 'other'),
+        ('cp', ('source_sha256', 'ci/premerge_controller/state_store.py'),
+         '0' * 64),
+        ('cp', ('source_sha256', 'ci/compute_policy/gate.py'), '0' * 64),
+        ('cp', ('source_sha256', 'unlisted'), '0' * 64),
+        ('cp', ('source_sha256', 'ci/compute_policy/gate.py'), 'POP'),
+        ('mem', ('license',), 'other'),
+        ('mem', ('parent_source',), '0' * 40),
+        ('mem', ('executed_github_jobs',), 1),
+        ('mem', ('non_mac_job_definitions',), 'other'),
+        ('mem', ('representative_changed_paths',), 'FLIP'),
+        ('mem', ('representative_changed_paths', 0), 'other'),
+        ('mem', ('integration_budget_uses_complete_stack_paths_not_'
+                 'representative_fixture',), False),
+        ('mem', ('predicted_integration_job_counts',
+                 'empty_push_all_active'), 4),
+        ('mem', ('predicted_integration_job_counts', 'pr_all_active'), 10),
+        ('mem', ('cases',), 'FLIP'),
+        ('mem', ('cases', 0, 'event'), 'other'),
+        ('mem', ('cases', 0, 'ref'), 'other'),
+        ('mem', ('cases', 0, 'fork'), True),
+        ('mem', ('cases', 1, 'mode'), 'other'),
+        ('mem', ('cases', 0, 'before_hosted_mac_jobs'), 4),
+        ('mem', ('cases', 0, 'before_hosted_non_mac_jobs'), 12),
+        ('mem', ('cases', 0, 'after_hosted_non_mac_jobs'), 12),
+        ('mem', ('cases', 0, 'non_mac_exactly_equal'), False),
+        ('mem', ('cases', 0,
+                 'hosted_mac_requires_new_owner_manual_request'), False),
+        ('mem', ('cases', 0, 'private_mac_admission'), False),
+        ('mem', ('cases', 1, 'private_mac_admission'), True),
+        ('mem', ('cases', 0, 'private_candidate_approval'), 'other'),
+        ('mem', ('cases', 0, 'unchanged_non_mac_plan_sha256'), '0' * 64),
+        ('mem', ('cases', 9, 'unchanged_non_mac_plan_sha256'), '0' * 64),
+        ('mem', ('cases', 0, 'after_hosted_mac_jobs'), 3),
+        ('mem', ('cases', 0, 'after_hosted_mac_lanes'), ['x']),
+        ('mem', ('cases', 11, 'after_hosted_mac_jobs'), 0),
+        ('mem', ('cases', 11, 'after_hosted_mac_lanes'), 'FLIP'),
+        ('mem', ('cases', 0), 'POP'),
+        ('ms', ('license',), 'other'),
+        ('ms', ('scope',), 'other'),
+        ('ms', ('source_binding',), 'other'),
+        ('ms', ('parent_commit',), '0' * 40),
+        ('ms', ('review_comment',), 6655103746),
+        ('ms', ('environment', 'pyyaml'), '6.0.1'),
+        ('ms', ('results', 'controller_unit_tests'), 107),
+        ('ms', ('results', 'mac_policy_workflow_unit_tests'), 56),
+        ('ms', ('results', 'routing_capability_tests'), 43),
+        ('ms', ('results', 'ctest_passed'), 4),
+        ('ms', ('results', 'ctest_total'), 4),
+        ('ms', ('results', 'unit_tests_total'), 208),
+        ('ms', ('results', 'controller_mutations_killed'), 42),
+        ('ms', ('results', 'mac_scope_mutations_killed'), 28),
+        ('ms', ('results', 'mutations_killed_total'), 71),
+        ('ms', ('results', 'privacy_tests'), 157),
+        ('ms', ('scope_test_migration',), 'other'),
+        ('ms', ('event_matrix',), 'other'),
+        ('ms', ('event_cases',), 14),
+        ('ms', ('hosted_non_mac_baseline',), 'other'),
+        ('ms', ('new_guards',), 'FLIP'),
+        ('ms', ('new_guards', 0), 'other'),
+        ('ms', ('reproduction',), 'FLIP'),
+        ('ms', ('production', 'deployed'), True),
+        ('ms', ('production', 'native_hardware_rerun'), 'other'),
+        ('ms', ('production', 'reporter_required'), True),
+        ('ms', ('controller_mutation_results',), 'FLIP'),
+        ('ms', ('controller_mutation_results', 0, 'killed'), False),
+        ('ms', ('controller_mutation_results', 0, 'seconds'), 0.0),
+        ('ms', ('mac_scope_mutation_results',), 'FLIP'),
+        ('ms', ('mac_scope_mutation_results', 0, 'killed'), False),
+        ('ms', ('mac_scope_mutation_results', 0, 'id'), 'other'),
+        ('ms', ('mac_scope_mutation_results', 0, 'module'), 'other'),
+        ('ms', ('source_sha256', 'docs/validation/'
+                'mac-only-event-matrix-20261105.json'), '0' * 64),
+        ('ms', ('source_sha256', 'unlisted'), '0' * 64),
+        ('ms', ('source_sha256', 'ci/compute_policy/gate.py'), 'POP'),
+        ('p1', ('schema',), 2),
+        ('p1', ('scope',), 'other'),
+        ('p1', ('public_source_head',), '0' * 40),
+        ('p1', ('public_runtime_equivalent',), '0' * 40),
+        ('p1', ('private_ref',), 'other'),
+        ('p1', ('qualification_id',), 'other'),
+        ('p1', ('manifest_files',), 62),
+        ('p1', ('private_head',), '0' * 40),
+        ('p1', ('private_tree',), '0' * 40),
+        ('p1', ('manifest_sha256',), '0' * 64),
+        ('p1', ('production_status',), 'other'),
+        ('p1', ('crypto_and_transport',), 'other'),
+        ('p1', ('tests',), 'FLIP'),
+        ('p1', ('tests', 'component_ctest', 'passed'), 2),
+        ('p1', ('tests', 'integrated_units'), 63),
+        ('p1', ('tests', 'designated_mutations', 'mutations'), 23),
+        ('p1', ('tests', 'designated_mutations', 'killed'), 23),
+        ('p1', ('tests', 'designated_mutations', 'results'), 'FLIP'),
+        ('p1', ('tests', 'designated_mutations', 'results', 0,
+                'killed'), False),
+        ('p1', ('tests', 'designated_mutations', 'results', 0,
+                'mutation'), 'other'),
+        ('p1', ('tests', 'lock_stress_scenarios'), 29),
+        ('p1', ('tests', 'legacy_forbidden_cases_now_rejected'), 8),
+        ('p1', ('tests', 'positive_lane_count'), 2),
+        ('p1', ('deadline_observation',
+                'integrated_submission_seconds'), 8.0295),
+        ('p1', ('deadline_observation', 'maximum_seconds'), 9),
+        ('p1', ('deadline_observation', 'real_sleeping_subprocess'),
+         False),
+        ('p1', ('deadline_observation', 'github_network_requests'), 1),
+        ('p1', ('negative_side_effects', 'queue_port_calls'), 1),
+        ('p1', ('negative_side_effects', 'reporter_port_calls'), 1),
+        ('p1', ('positive_fixture_side_effects', 'simulated_queue'), 2),
+        ('p1', ('positive_fixture_side_effects', 'simulated_vms'), 2),
+        ('p1', ('real_external_execution', 'vms'), 1),
+        ('p1', ('remaining_qualification',), 'FLIP'),
+        ('p1', ('remaining_qualification', 0), 'other'),
+        ('p1', ('remaining_qualification', 6), 'other'),
+        ('p2', ('qualification_id',), 'other'),
+        ('p2', ('manifest_files',), 65),
+        ('p2', ('review',), 'other'),
+        ('p2', ('private_head',), '0' * 40),
+        ('p2', ('manifest_sha256',), '0' * 64),
+        ('p2', ('tests', 'integrated_units'), 97),
+        ('p2', ('tests', 'designated_mutations', 'mutations'), 35),
+        ('p2', ('tests', 'designated_mutations', 'results', 0,
+                'killed'), False),
+        ('p2', ('reservation_evidence',
+                'durable_job_runner_identity'), False),
+        ('p2', ('reservation_evidence', 'protected_binding'), 'FLIP'),
+        ('p2', ('cleanup_evidence', 'persistent_attention'), False),
+        ('p2', ('cleanup_evidence', 'independent_attempts'), 'FLIP'),
+        ('p2', ('negative_side_effects', 'scope'), 'other'),
+        ('p2', ('deadline_observation',
+                'integrated_submission_seconds'), 8.0232),
+        ('p2', ('remaining_qualification', 0), 'other'),
+        ('p3', ('qualification_id',), 'other'),
+        ('p3', ('manifest_files',), 66),
+        ('p3', ('review',), 'other'),
+        ('p3', ('private_tree',), '0' * 40),
+        ('p3', ('manifest_sha256',), '0' * 64),
+        ('p3', ('tests', 'integrated_units'), 118),
+        ('p3', ('tests', 'designated_mutations', 'mutations'), 38),
+        ('p3', ('tests', 'designated_mutations', 'results', 0,
+                'killed'), False),
+        ('p3', ('cleanup_evidence',
+                'reporter_requires_completed_reservation'), False),
+        ('p3', ('cleanup_evidence', 'identity_binding'), 'FLIP'),
+        ('p3', ('reservation_capacity_evidence', 'maximum_rows'), 63),
+        ('p3', ('reservation_capacity_evidence',
+                'maximum_ledger_bytes_exclusive'), 262143),
+        ('p3', ('reservation_capacity_evidence',
+                'maximum_assignment_bytes'), 4096),
+        ('p3', ('reservation_capacity_evidence',
+                'future_update_headroom_bytes'), 16384),
+        ('p3', ('reservation_capacity_evidence', 'eviction'), 'drop'),
+        ('p3', ('reservation_capacity_evidence', 'repeated_job_count'),
+         63),
+        ('p3', ('reservation_capacity_evidence',
+                'old_16kib_limit_exceeded_and_readable'), False),
+        ('p3', ('reservation_capacity_evidence',
+                'archive_reconciliation'), 'other'),
+        ('p3', ('reservation_capacity_evidence',), 'POP'),
+        ('p3', ('deadline_observation',
+                'integrated_submission_seconds'), 8.0235),
+        ('p3', ('remaining_qualification', 0), 'other'),
+        ('rl', ('schema',), 2),
+        ('rl', ('reviewed_head',), '0' * 40),
+        ('rl', ('reviewed_tree',), '0' * 40),
+        ('rl', ('audit_script_sha256',), '0' * 64),
+        ('rl', ('scope',), 'other'),
+        ('rl', ('deployment_qualification',), 'other'),
+        ('rl', ('installed', 'legacy_relay_enabled'), True),
+        ('rl', ('installed', 'health_files_found'), 1),
+        ('rl', ('private_workflow_sha256',), '0' * 64),
+        ('rl', ('installed_source_sha256', 'worker.py'), '0' * 64),
+        ('rl', ('installed_source_sha256', 'unlisted'), '0' * 64),
+        ('rl', ('reviewed_source_sha256', 'unlisted'), '0' * 64),
+        ('rl', ('reviewed_source_sha256',
+                'ci/compute_policy/gate.py'), '0' * 64),
+        ('rl', ('worker_controls',), 'FLIP'),
+        ('rl', ('worker_controls', 0, 'admitted'), False),
+        ('rl', ('worker_controls', 0, 'denied'), True),
+        ('rl', ('worker_negative_cases',), 'FLIP'),
+        ('rl', ('worker_negative_cases', 0, 'contract_pass'), True),
+        ('rl', ('worker_negative_cases', 0, 'expected_admitted'), True),
+        ('rl', ('reporter_outcome_cases',), 'FLIP'),
+        ('rl', ('reporter_outcome_cases', 0, 'outcome'), 'failure'),
+        ('rl', ('isolated_lifecycle', 'network_calls'), 1),
+        ('rl', ('isolated_lifecycle', 'initial_mode'), 'other'),
+        ('rl', ('external_mutations', 'dispatches'), 1),
+        ('rl', ('external_mutations', 'hosted_jobs'), 1),
+    ]
+
+    def test_ten_november_review_json_files_match_pinned_content(self):
+        documents = self.load_documents(self.root)
+        self.assertEqual(len(documents), 10)
+        self.assertEqual(tuple(sorted(documents)),
+                         tuple(sorted(self.FILES)))
+        for relative in sorted(documents):
+            self.assertEqual(
+                tuple(sorted(documents[relative])),
+                self.JSON_KEYS[relative])
+            self.assertTrue(relative.startswith('docs/validation/'))
+        rules = RequiredCommandDocsAttributeBindingTests
+        for relative in sorted(self.FILES):
+            with self.subTest(attribute=relative):
+                self.assertEqual(
+                    rules.docs_attribute_state(
+                        relative, rules.DOCS_RULES, rules.EVIDENCE_RULES),
+                    'unspecified')
+
+    def test_november_review_receipts_cross_references_and_pins_are_consistent(self):
+        documents = self.load_documents(self.root)
+        self.check_structure(self.root, documents)
+
+    def test_november_review_receipt_content_and_pin_drift_is_refused(self):
+        documents = self.load_documents(self.root)
+        cases = []
+
+        def expect_value_error(description, callback):
+            def run():
+                with self.assertRaises(ValueError) as caught:
+                    callback()
+                message = str(caught.exception)
+                self.assertTrue(message.startswith(self.PREFIX + ' '))
+                self.assertNotIn(str(self.root), message)
+                self.assertNotIn('C:' + chr(92), message)
+            cases.append((description, run))
+
+        for bad in ('', '/docs/x', 'docs' + chr(92) + 'x', 'C:/docs/x',
+                    'docs//x', 'docs/../x'):
+            expect_value_error(
+                'path safety ' + repr(bad),
+                lambda bad=bad: self.path_parts(bad))
+
+        for description, callback in (
+                ('non-bytes content',
+                 lambda: self.normalize_file_bytes('docs/x', 'text')),
+                ('non-string path',
+                 lambda: self.normalize_file_bytes(123, b'x')),
+                ('lfs pointer',
+                 lambda: self.normalize_file_bytes(
+                     'docs/x', self.LFS_PREFIX + b'x\n')),
+                ('lone carriage return',
+                 lambda: self.normalize_file_bytes('docs/x', b'a\rb')),
+                ('mixed line endings',
+                 lambda: self.normalize_file_bytes(
+                     'docs/x', b'a\r\nb\n'))):
+            expect_value_error(description, callback)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_root = Path(tmp)
+            for relative in sorted(self.FILES):
+                byte_length, digest, line_count = self.FILES[relative]
+                data = self.check_content_file(self.root, relative)
+                expect_value_error(
+                    'missing ' + relative,
+                    lambda relative=relative: self.check_content_file(
+                        missing_root, relative))
+                cases_for = (
+                    ('empty', b'',
+                     (0, hashlib.sha256(b'').hexdigest(), line_count)),
+                    ('lfs', self.LFS_PREFIX + b'x\n',
+                     (byte_length, digest, line_count)),
+                    ('size', data + b'x',
+                     (byte_length, digest, line_count)),
+                    ('digest', bytes([data[0] ^ 1]) + data[1:],
+                     (byte_length, digest, line_count)),
+                )
+                for label, raw, (size, sha, lines) in cases_for:
+                    expect_value_error(
+                        label + ' ' + relative,
+                        lambda relative=relative, raw=raw, size=size,
+                               sha=sha, lines=lines:
+                            self.check_file_bytes(
+                                relative, raw, size, sha, lines))
+                first_newline = data.find(b'\n')
+                without_line = data[first_newline + 1:]
+                expect_value_error(
+                    'line count ' + relative,
+                    lambda relative=relative, raw=without_line:
+                        self.check_file_bytes(
+                            relative, raw, len(raw),
+                            hashlib.sha256(raw).hexdigest(), line_count))
+                without_newline = data[:-1]
+                expect_value_error(
+                    'final newline ' + relative,
+                    lambda relative=relative, raw=without_newline:
+                        self.check_file_bytes(
+                            relative, raw, len(raw),
+                            hashlib.sha256(raw).hexdigest(), line_count))
+                expect_value_error(
+                    'lone cr ' + relative,
+                    lambda relative=relative, data=data:
+                        self.check_file_bytes(
+                            relative, data.replace(b'\n', b'\r', 1),
+                            byte_length, digest, line_count))
+
+        for relative in sorted(self.FILES):
+            expect_value_error(
+                'json syntax ' + relative,
+                lambda relative=relative: self.load_json(
+                    relative, 'not json'))
+            expect_value_error(
+                'json duplicate key ' + relative,
+                lambda relative=relative: self.load_json(
+                    relative, '{"x": 1, "x": 2}'))
+
+        for index, (alias, path, value) in enumerate(
+                self.STRUCTURE_MUTATIONS):
+            def mutate(alias=alias, path=path, value=value):
+                docs = copy.deepcopy(documents)
+                self.apply_doc_mutation(docs, alias, path, value)
+                self.check_structure(self.root, docs)
+            expect_value_error(
+                'structure %d %s %r' % (index, alias, path), mutate)
+
+        self.assertEqual(len(cases), 111 + len(self.STRUCTURE_MUTATIONS))
+        for description, run in cases:
+            with self.subTest(description=description):
+                run()
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
