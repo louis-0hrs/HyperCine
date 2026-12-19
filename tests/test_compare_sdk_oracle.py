@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import inspect
 import json
+import os
 import subprocess
 import struct
 import sys
@@ -516,33 +517,120 @@ class SharedOracleSupervisor(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'external tool rejected'):
                 compare.run_bounded(hanging, 1.0, 1024)
 
+    @staticmethod
+    def heartbeat(path):
+        try:
+            return int(path.read_text(encoding='utf-8'))
+        except FileNotFoundError:
+            return 0
+
+    def descendant_pipe_case(self, root, delay=0.0):
+        """An ended parent whose grandchild inherits its captured stdout pipe.
+
+        The readiness marker proves the grandchild started and held the pipe
+        before the parent printed valid-prefix JSON. The heartbeat is the
+        liveness witness: a killed grandchild stops advancing it, while a
+        single delayed marker is equally absent for a grandchild the host
+        merely did not schedule inside the observation window.
+        """
+        ready = Path(root) / 'descendant-started'
+        beats = Path(root) / 'descendant-heartbeat'
+        stop = Path(root) / 'descendant-stop'
+        escaped = Path(root) / 'descendant-escaped'
+        descendant = self.child(root,
+            'from pathlib import Path\nimport time\n'
+            + 'beats = Path(' + repr(str(beats)) + ')\n'
+            + 'stop = Path(' + repr(str(stop)) + ')\n'
+            + 'escaped = Path(' + repr(str(escaped)) + ')\n'
+            + 'pending = beats.with_suffix(".pending")\ncount = 1\n'
+            + 'pending.write_text(str(count))\npending.replace(beats)\n'
+            + 'Path(' + repr(str(ready)) + ').write_text("started")\n'
+            + 'time.sleep(' + repr(delay) + ')\n'
+            + 'escaped.write_text("escaped")\n'
+            + 'deadline = time.monotonic() + 20\n'
+            + 'while time.monotonic() < deadline and not stop.exists():\n'
+            + '    count += 1\n'
+            + '    pending.write_text(str(count))\n'
+            + '    pending.replace(beats)\n'
+            + '    time.sleep(0.05)\n',
+            'descendant.py')
+        parent = self.child(root,
+            'import subprocess,sys,time,pathlib\n'
+            + 'subprocess.Popen(' + repr(descendant)
+            + ',stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n'
+            + 'while not pathlib.Path(' + repr(str(ready))
+            + ').is_file(): time.sleep(0.01)\n'
+            + 'print(\'{"streams":[{"codec_name":"cfhd"}]}\',flush=True)\n',
+            'parent.py')
+        return parent, ready, beats, stop, escaped
+
+    def assert_stopped(self, beats, stopped):
+        """The witness that the repaired arm actually decides containment."""
+        self.assertEqual(self.heartbeat(beats), stopped,
+                         'owned grandchild survived cleanup')
+
+    def stop_descendant(self, stop, beats):
+        """Stop a deliberately surviving grandchild; never leave it running."""
+        stop.write_text('stop', encoding='utf-8')
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            before = self.heartbeat(beats)
+            time.sleep(0.3)
+            if self.heartbeat(beats) == before:
+                return
+        self.fail('surviving grandchild did not stop')
+
     def test_ended_parent_with_descendant_pipe_never_yields_partial_json(self):
         """Native runners must reject a valid JSON prefix with missing pipe EOF."""
         with tempfile.TemporaryDirectory() as directory:
-            # A marker proves that the actual grandchild started and held the
-            # inherited stdout pipe before the parent printed valid-prefix JSON.
-            # The delayed marker must never be written after job/group cleanup.
-            ready = Path(directory) / 'descendant-started'
-            escaped = Path(directory) / 'descendant-escaped'
-            descendant = self.child(directory,
-                'from pathlib import Path\nimport time\n'
-                + 'Path(' + repr(str(ready)) + ').write_text("started")\n'
-                + 'time.sleep(1.8)\n'
-                + 'Path(' + repr(str(escaped)) + ').write_text("escaped")\n',
-                'descendant.py')
-            parent_code = (
-                'import subprocess,sys,time,pathlib\n'
-                + 'subprocess.Popen(' + repr(descendant)
-                + ',stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n'
-                + 'while not pathlib.Path(' + repr(str(ready))
-                + ').is_file(): time.sleep(0.01)\n'
-                + 'print(\'{"streams":[{"codec_name":"cfhd"}]}\',flush=True)\n')
-            parent = self.child(directory, parent_code, 'parent.py')
+            parent, ready, beats, _, _ = self.descendant_pipe_case(directory)
             with self.assertRaisesRegex(ValueError, 'external tool rejected'):
                 compare.run_bounded(parent, 1.0, 65536)
             self.assertTrue(ready.is_file(), 'grandchild never entered the held-pipe case')
+            stopped = self.heartbeat(beats)
+            self.assertGreaterEqual(stopped, 1, 'grandchild heartbeat never started')
             time.sleep(2.0)
-            self.assertFalse(escaped.exists(), 'owned grandchild survived cleanup')
+            self.assert_stopped(beats, stopped)
+
+    def test_unscheduled_grandchild_is_still_witnessed_after_cleanup(self):
+        """Absence of one delayed marker is not evidence that a child died.
+
+        Descendant containment is omitted in a disposable copy of the actual
+        runner, exactly as in the merged positive control, so the grandchild
+        survives. This child is not scheduled inside the old observation
+        window, so the legacy one-shot marker is absent for it as well and
+        that shape reports PASS. The heartbeat must advance once it runs.
+        """
+        source = Path(compare.compat_process.__file__).read_text(encoding='utf-8')
+        old, new = (('limits.Basic.Flags = 0x2000', 'limits.Basic.Flags = 0')
+                    if os.name == 'nt' else
+                    ('os.killpg(anchor.pid, signal.SIGKILL)',
+                     'os.kill(anchor.pid, signal.SIGKILL)'))
+        self.assertEqual(source.count(old), 1, 'cleanup mutation target changed')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'compat_process_omission.py'
+            path.write_text(source.replace(old, new), encoding='utf-8')
+            spec = importlib.util.spec_from_file_location('compat_process_omission', path)
+            mutant = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mutant)
+            parent, ready, beats, stop, escaped = self.descendant_pipe_case(
+                directory, delay=4.0)
+            try:
+                with self.assertRaisesRegex(ValueError, 'tool timeout'):
+                    mutant.run_bounded(parent, 1.0, 65536)
+                self.assertTrue(ready.is_file(), 'grandchild never entered the held-pipe case')
+                stopped = self.heartbeat(beats)
+                time.sleep(2.0)
+                self.assertFalse(escaped.exists(),
+                                 'the legacy shape would pass this survivor')
+                deadline = time.monotonic() + 10
+                while self.heartbeat(beats) == stopped and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                # The repaired check itself must reject this survivor.
+                with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
+                    self.assert_stopped(beats, stopped)
+            finally:
+                self.stop_descendant(stop, beats)
 
     def test_stdout_and_ffprobe_parsers_reject_malformed_data(self):
         self.assertEqual(compare.bounded_stdout_text(b'ffmpeg version 7.1\n'),
