@@ -1155,3 +1155,61 @@ writes no repository file (all negative cases are in memory or a temporary
 directory only), and makes no path-hygiene, configuration-time, reference or
 conformance claim; Part-7 metadata (`MISSING_COVERAGE`) and a qualified
 reference run (`BLOCKED`) remain open.
+
+The same read-only gate mirror now also binds the ten JSON review and audit
+receipts of 2026-11-04/05 under `docs/validation/`:
+`premerge-controller-review-20261104.json` (9756 B, 323 lines, SHA-256
+`6fff2607...`), `premerge-state-trust-review-20261104.json` (13010 B, 370
+lines, `9fb5ca5d...`), `admission-race-review-20261105.json` (21136 B, 587
+lines, `9555636a...`), `compute-policy-review-20261105.json` (19591 B, 541
+lines, `5dd17944...`), `mac-only-event-matrix-20261105.json` (10715 B, 265
+lines, `427a5c38...`), `mac-only-scope-review-20261105.json` (22054 B, 579
+lines, `cb3ce351...`), `private-candidate-20261105.json` (6738 B, 184 lines,
+`ffc4acd9...`), `private-candidate-review2-20261105.json` (10606 B, 286
+lines, `0ba05f7d...`), `private-candidate-review3-20261105.json` (12396 B,
+331 lines, `8ffb1bd6...`) and `relay-deployment-audit-20261105.json` (7118 B,
+178 lines, `914c0014...`); together 133,120 B, 3644 lines (10 JSON). All ten
+are stored LF, end with a newline, are accepted in LF and CRLF checkout form
+and are refused when empty, a Git LFS pointer, a lone carriage return, mixed
+endings or any size, digest, UTF-8, final-newline, line-count, top-level-key
+or duplicate-key drift; all ten remain outside the two docs attribute rule
+sets (`text: unspecified`). The receipts pin the premerge controller results
+(79 unit tests, 37/37 mutations, 126 native tests with the rejected 124/2
+fixture attempt, Draft PR 352 preview and candidate/merge/tree SHAs, six
+boundaries), the state-trust correction (108 tests, 29 new state tests, 43/43
+mutations, 11 coverage rows, 20 package pins and the historical pointer to
+the original package report), the admission-race correction (178 tests, 43+28
+mutations, two concurrency barrier cases, the ten-second queue contract, 35
+source pins and the compute-policy cross-reference), the compute-policy
+review (65 policy tests, 43+25 mutations, 12 negative-coverage rows, 34
+source pins and the historical production block), the mac-only matrix (15
+event cases, five predicted job counts, three representative paths and three
+plan digests), the mac-only scope review (57 workflow tests, 44 routing
+tests, 43+29 mutations, six guards, 44 source pins including the LF digest of
+the matrix and the 28 reviewed source pins shared with the relay audit), the
+three private-candidate receipts v1/v2/v3 (63/66/67 manifest files,
+24/36/39 mutations, submission observations 8.0296/8.0231/8.0236 s, zero
+negative side effects, seven remaining qualification rows, reservation and
+cleanup evidence, and the v3 capacity limits), and the relay deployment audit
+(three installed sources, 28 reviewed sources, six worker controls, nine
+negative worker cases, six reporter outcomes, the isolated lifecycle, zero
+external mutations and `HOLD`). Cross-file checks bind the identical
+43-entry controller mutation triples across four files, the 25-of-28 compute
+mutation subset, the state-trust/admission/compute 17-equal/3-changed package
+overlap, the admission/compute 29-equal/5-changed/one-admission-only source
+overlap, the scope/compute 21-equal/13-changed/10-scope-only overlap, the
+scope/relay 28-equal/16-scope-only overlap, the shared private runtime head
+with the relay `reviewed_head`, the shared matrix parent pin, and the
+158/44 privacy/routing counters. The 424 local negative cases (6 path-safety,
+5 normalization, 80 file/byte mutations, 20 JSON syntax/duplicate-key and
+313 structure/pin mutations) are refused with messages that carry no
+absolute paths, and no case is skipped; the LF/CRLF forms and the unmutated
+tree are the positive controls. S12-S29 stay unchanged; the standalone gate
+mirror now covers 120 checks at this stack (117 at S29, 114 at S28, 111 at
+S27, 108 at S26, 105 at S25, 102 at S24, 99 at S23, 96 at S22, 93 at S21,
+90 at S20, 87 at S19, 84 at S18, 81 at S17, 78 at S16, 75 at S15, 73 at
+S14, 70 at S13 and 49 on `1828a46`). This walk is read-only, runs no
+subprocess and no Git command, writes no repository file (all negative cases
+are in memory or a temporary directory only), and makes no path-hygiene,
+configuration-time, reference or conformance claim; Part-7 metadata
+(`MISSING_COVERAGE`) and a qualified reference run (`BLOCKED`) remain open.
