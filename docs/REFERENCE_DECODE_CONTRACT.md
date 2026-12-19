@@ -43,6 +43,13 @@ sample SHA-256, per-call sample/pixel SHA-256, decoder API code, an explicit
 successful output-buffer/geometry check and PSNR (or explicit source equality).
 It consumes observations; it cannot authenticate or generate them.
 
+The evidence document itself is read through one descriptor-bound extent of at
+most 1 MiB: the parser sees exactly the bytes the read admitted, short reads are
+accumulated, and one byte beyond the extent is a refusal. A size observed before
+the read is not a bound, because a caller-supplied file can grow or be replaced
+after that check; the limit is therefore enforced on the reads, not on a prior
+`stat`.
+
 | Observation | Classification | Gate consequence |
 | --- | --- | --- |
 | Encoder packets differ, or any call identifies different sample bytes | ENCODE_BITSTREAM_MISMATCH | FAIL, takes precedence |
@@ -63,7 +70,10 @@ The threshold is unchanged and cannot be lowered below 35 dB.
 CTest `reference_decode_contract` tests the classifier using synthetic
 observations, including precedence, unstable pixels, stable bad quality, API
 errors, missing evidence, same-packet provenance, bounded calls, invalid/nonfinite
-measurements and CLI nonzero behavior. A successful synthetic unit test does
+measurements and CLI nonzero behavior. It also checks the extent read: an exact
+1 MiB document passes, one byte more is refused without being parsed, short
+reads are accumulated, a truncated document never passes and repeated reads
+return the same admitted bytes. A successful synthetic unit test does
 not count as a successful native decoder run.
 
 ```sh
