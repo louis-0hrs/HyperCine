@@ -59,6 +59,9 @@ REQUIRED = {
     # packet be labelled RGBA_4444 from the tag alone, with the decoder's
     # downgrade untested.
     'rgba4444_family_identity',
+    # #36: lose the manifest stage schema or relative ledger guard and an F2
+    # manifest could again contradict the schema without a failing gate.
+    'format_manifest_schema',
     'reference_decode_contract',
     'quality_state_unit', 'standalone_gate_guardrails',
     'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',

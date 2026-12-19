@@ -100,6 +100,11 @@ void TestJsonEscape() {
     Check(hypercine_format::EscapeJson("a\"b\\c") == "a\\\"b\\\\c", "quotes and backslashes escaped");
 }
 
+void TestStageLabels() {
+    Check(hypercine_format::StageLabel("f1") == "F1", "tier f1 labels stage F1");
+    Check(hypercine_format::StageLabel("f2") == "F2", "tier f2 labels stage F2");
+}
+
 }  // namespace
 
 int main() {
@@ -109,6 +114,7 @@ int main() {
     TestNullAndEmptyInput();
     TestFnv();
     TestJsonEscape();
+    TestStageLabels();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

@@ -109,6 +109,12 @@ inline std::string EscapeJson(const std::string& value) {
     return out.str();
 }
 
+// Manifest stage label for a --tier argument. ParseTier accepts only f1 and f2;
+// tests/reference_formats/manifest.schema.json must list the same two values.
+inline std::string StageLabel(const std::string& tier) {
+    return tier == "f2" ? "F2" : "F1";
+}
+
 }  // namespace hypercine_format
 
 #endif  // HYPERCINE_FORMAT_CORPUS_COMMON_H

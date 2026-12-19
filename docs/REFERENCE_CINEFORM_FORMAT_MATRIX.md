@@ -144,14 +144,19 @@ used as a cross-run gate.
   boundary, which is undefined behaviour under MSVC's default `/EHsc`; see [UPSTREAM.md](UPSTREAM.md) quirk 11.
   Without this flag the probe aborts part-way through the matrix on the first format the SDK rejects.
 - **Geometry.** 256×256 was chosen deliberately: 128-pixel widths are `UPSTREAM_ORACLE_UNDEFINED` for the deepest
-  chroma band ([UPSTREAM.md](UPSTREAM.md) quirk 10) and must not be used as an oracle. F1 still owes the
-  1920×1080 measurements.
+  chroma band ([UPSTREAM.md](UPSTREAM.md) quirk 10) and must not be used as an oracle. The subsequent 1920×1080
+  measurements are recorded in [REFERENCE_CINEFORM_FORMAT_F1.md](REFERENCE_CINEFORM_FORMAT_F1.md), and the bounded
+  3840×2160 measurement in [REFERENCE_CINEFORM_FORMAT_F2.md](REFERENCE_CINEFORM_FORMAT_F2.md); their qualified-use
+  status and open items are in the [format corpus ledger](validation/FORMAT_CORPUS_LEDGER_20261215.md).
 - **Source signal.** The synthetic source is a deterministic per-pixel byte ramp. It is adequate for asking
   "does the SDK accept this combination"; it is not a valid source for judging fidelity, channel semantics, alpha
-  handling or Bayer phase. Those need the real per-family F1 sources described in issue #36.
+  handling or Bayer phase. Those need the real per-family F1 sources described in issue #36, which the
+  [F1 document](REFERENCE_CINEFORM_FORMAT_F1.md) records for the qualified layouts.
 - **Stage boundaries.** `YUV_INTERLACED` and `YUV_2FRAME_GOP` encoding flags, sequence rate-control behaviour,
-  4K/8K geometry, stereo/dual-channel and the KEYING / uncompressed quality flags are **F2** and were not probed.
-  RGBA alpha preservation, Bayer CFA pattern and phase, and pre-quantization stage oracles are **F1**.
+  4K/8K geometry, stereo/dual-channel and the KEYING / uncompressed quality flags are **F2** and were not probed
+  at F0. The bounded 4K part is recorded in [REFERENCE_CINEFORM_FORMAT_F2.md](REFERENCE_CINEFORM_FORMAT_F2.md);
+  the remaining cases stay unprobed. RGBA alpha preservation, Bayer CFA pattern and phase, and
+  pre-quantization stage oracles are **F1**.
 - **No fidelity or equivalence claim** is made anywhere in this document.
 
 ## 7. Next steps
@@ -165,3 +170,5 @@ used as a cross-run gate.
    `SDK_UNSUPPORTED` / `DECODE_FAILED` at this geometry.
 3. Re-run this probe on Linux A2 and macOS ARM64 before any cross-platform claim; this evidence is Windows x64
    MSVC only.
+4. Qualified use and open items for the F0/F1/F2 and related corpora are collected in the
+   [format corpus ledger](validation/FORMAT_CORPUS_LEDGER_20261215.md).

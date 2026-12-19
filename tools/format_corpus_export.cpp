@@ -1090,7 +1090,7 @@ bool WriteManifest(const std::filesystem::path& root, const std::vector<CaseReco
                    const ArtifactLog& log, const Artifact& transfer, int width, int height,
                    const std::string& quality_selection, const std::string& source_selection,
                    const std::string& tier) {
-    const std::string stage = tier == "f2" ? "F2" : "F1";
+    const std::string stage = hf::StageLabel(tier);
     int exported = 0;
     int encode_failed = 0;
     int decode_failed = 0;
