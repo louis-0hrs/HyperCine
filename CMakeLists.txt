@@ -304,6 +304,17 @@ if(HYPERCINE_BUILD_TESTS)
     add_test(NAME wavelet_cpu_bounds COMMAND test_wavelet_cpu_bounds)
     set_tests_properties(wavelet_cpu_bounds PROPERTIES LABELS "cpu;api;memory-safety")
 
+    # Issue #542: the multilevel composition of the frozen one-level 2-6
+    # spatial inverse, pinned for the opt-in backend comparison. Same local
+    # translation unit, no SDK, GPU or driver in the test process.
+    add_executable(test_inverse_spatial_multilevel
+        tests/test_inverse_spatial_multilevel.cpp src/cpu/wavelet_cpu.cpp)
+    target_include_directories(test_inverse_spatial_multilevel PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    add_test(NAME inverse_spatial_multilevel COMMAND test_inverse_spatial_multilevel)
+    set_tests_properties(inverse_spatial_multilevel PROPERTIES
+        LABELS "cpu;wavelet;contract")
+
     # hypercine.h exposes upstream type definitions. Check it only in SDK mode;
     # the strict standalone compile database must remain entirely SDK-free.
     if(HYPERCINE_BUILD_UPSTREAM AND NOT HYPERCINE_BUILD_STANDALONE AND NOT HYPERCINE_BUILD_QUALITY_STATE_ONLY)
