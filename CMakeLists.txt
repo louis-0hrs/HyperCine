@@ -282,6 +282,9 @@ if(HYPERCINE_BUILD_TESTS)
         # Corpus-free Windows provenance/origin/toolchain adversarial controls (#321).
         add_test(NAME issue321_provenance_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_issue321_provenance.py")
+        # Bounded corpus-free qualification ledger from the committed receipts (#321).
+        add_test(NAME issue321_ledger_contract COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_issue321_ledger.py")
         # Strict test-only decoder evidence classifier, no original SDK needed.
         add_test(NAME reference_decode_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_decode/test_contract.py")
