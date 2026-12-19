@@ -97,6 +97,140 @@ class SanitizerParallelPilotTests(unittest.TestCase):
                       (Path(__file__).resolve().parent / 'run_standalone.py').read_text())
 
 
+STANDALONE_WORKFLOW = Path(__file__).resolve().parents[1] / '.github/workflows/ci-standalone.yml'
+EARLY_CHECK = 'Verify upstream immutability'
+EARLY_GUARD = "runner.os != 'macOS'"
+EARLY_COMMAND = 'python ci/check_upstream_immutable.py'
+
+
+def workflow_steps(text):
+    """Return the standalone job's (name, block) steps in source order.
+
+    Parsed by indentation because PyYAML is installed only for the routing job,
+    while this module is registered in CTest on every standalone lane.
+    """
+    lines = text.splitlines()
+    start = lines.index('    steps:', lines.index('  standalone:')) + 1
+    steps = []
+    for line in lines[start:]:
+        if line.startswith('      - '):
+            steps.append([line])
+        elif steps and line.startswith('        '):
+            steps[-1].append(line)
+        elif line.startswith('      ') or not line.strip():
+            continue
+        else:
+            break
+    names = [(block[0][len('      - name: '):]
+              if block[0].startswith('      - name: ') else None) for block in steps]
+    return list(zip(names, steps))
+
+
+def early_check_errors(text):
+    """Return every way the early frozen-reference check stops holding."""
+    steps = workflow_steps(text)
+    names = [name for name, _ in steps]
+    matches = [index for index, name in enumerate(names) if name == EARLY_CHECK]
+    if len(matches) != 1:
+        return ['expected one early frozen-reference check, found %d' % len(matches)]
+    index = matches[0]
+    fields = {}
+    for line in steps[index][1][1:]:
+        key, separator, value = line.strip().partition(': ')
+        if separator:
+            fields[key] = value
+    errors = []
+    unexpected = set(fields) - {'if', 'run'}
+    if unexpected:
+        errors.append('the early check has unreviewed step keys: '
+                      + ', '.join(sorted(unexpected)))
+    if fields.get('if') != EARLY_GUARD:
+        errors.append('the early check is not guarded to the non-Mac lanes')
+    if fields.get('run') != EARLY_COMMAND:
+        errors.append('the early check does not run the frozen-reference verifier')
+    for later in ('Configure SDK-free build', 'Build'):
+        positions = [position for position, name in enumerate(names) if name == later]
+        if not positions:
+            errors.append('missing build step: ' + later)
+        elif index > positions[0]:
+            errors.append('the early check runs after ' + later)
+    return errors
+
+
+def with_steps(text, blocks):
+    """Replace the standalone job's steps with blocks; step lines keep the indent."""
+    lines = text.splitlines()
+    start = lines.index('    steps:', lines.index('  standalone:')) + 1
+    end = start
+    while end < len(lines) and (lines[end].startswith('      ')
+                                or not lines[end].strip()):
+        end += 1
+    return '\n'.join(lines[:start] + [line for block in blocks for line in block]
+                     + lines[end:]) + '\n'
+
+
+class EarlyFrozenReferenceCheckTests(unittest.TestCase):
+    """#363 S2: the frozen-reference check must precede Configure/Build."""
+
+    def setUp(self):
+        self.text = STANDALONE_WORKFLOW.read_text()
+        self.blocks = [block for _, block in workflow_steps(self.text)]
+
+    def assertRejected(self, blocks):
+        mutant = with_steps(self.text, blocks)
+        self.assertNotEqual(self.text, mutant)
+        self.assertNotEqual([], early_check_errors(mutant))
+
+    def test_standalone_job_checks_the_frozen_reference_first(self):
+        self.assertEqual([], early_check_errors(self.text))
+        # Rendering the unchanged steps must not itself turn the control red.
+        self.assertEqual([], early_check_errors(with_steps(self.text, self.blocks)))
+        names = [name for name, _ in workflow_steps(self.text)]
+        self.assertIn('Configure SDK-free build', names)
+        self.assertLess(names.index(EARLY_CHECK), names.index('Build'))
+
+    def test_removing_the_early_check_is_red(self):
+        kept = [block for block in self.blocks
+                if block[0] != '      - name: ' + EARLY_CHECK]
+        self.assertEqual(len(self.blocks) - 1, len(kept))
+        self.assertRejected(kept)
+
+    def test_moving_the_early_check_after_build_is_red(self):
+        early = [block for block in self.blocks
+                 if block[0] == '      - name: ' + EARLY_CHECK]
+        self.assertEqual(1, len(early))
+        self.assertRejected([block for block in self.blocks if block not in early] + early)
+
+    def test_duplicating_the_early_check_is_red(self):
+        early = [block for block in self.blocks
+                 if block[0] == '      - name: ' + EARLY_CHECK]
+        self.assertEqual(1, len(early))
+        self.assertRejected(self.blocks + early)
+
+    def test_weakening_the_guard_or_command_is_red(self):
+        for line, replacement in [
+                ('        if: ' + EARLY_GUARD, '        if: true'),
+                ('        if: ' + EARLY_GUARD, "        if: runner.os == 'macOS'"),
+                ('        run: ' + EARLY_COMMAND, '        run: echo verified')]:
+            blocks = [list(block) for block in self.blocks]
+            index = next(i for i, block in enumerate(blocks)
+                         if block[0] == '      - name: ' + EARLY_CHECK)
+            position = blocks[index].index(line)
+            blocks[index][position] = replacement
+            with self.subTest(replacement=replacement):
+                self.assertRejected(blocks)
+
+    def test_unreviewed_step_keys_are_red(self):
+        for field, value in [('continue-on-error', 'true'), ('shell', 'pwsh'),
+                             ('env', '{}')]:
+            blocks = [list(block) for block in self.blocks]
+            index = next(i for i, block in enumerate(blocks)
+                         if block[0] == '      - name: ' + EARLY_CHECK)
+            blocks[index].append('        %s: %s' % (field, value))
+            with self.subTest(field=field):
+                self.assertRejected(blocks)
+
+
 class StandaloneGateTests(unittest.TestCase):
     def test_p7_audit_registrations_are_mandatory(self):
         for name in ('p7_plane_contract', 'p7_json_contract', 'p7_public_sdk_fixture'):
