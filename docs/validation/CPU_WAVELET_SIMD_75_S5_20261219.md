@@ -112,8 +112,9 @@ normalisierte Blob-SHA-256
     (16 geordnete volle FS3-Frames, gefrorenes erstes Paket bytegleich,
     AVX2-Paket/Koeffizienten/Tabellen/State gleich Scalar).
 - `python -B ci/test_standalone_gate.py`: **49 Tests, OK**, 6.852 s.
-- `python -B ci/check_upstream_immutable.py`: **PASS**
-  (`837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8`), Exit 0.
+- `python -B ci/check_upstream_immutable.py`: **PASS**, Exit 0.
+- `python -B ci/test_upstream_immutable.py`: **40 Tests, OK**
+  (2 skipped), 0 failures, 95.874 s.
 
 ## Host und Konfiguration fuer das Gate
 
