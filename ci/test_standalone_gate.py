@@ -6293,6 +6293,1141 @@ class RequiredCommandDocsEvidenceContentTests(unittest.TestCase):
         self.assertEqual(refused, 100)
 
 
+class RequiredCommandDocsMirrorsAndRcaContentTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    BASE = '04c348f848de1eb3a47d3b90fe191722c1ab559e'
+    EVIDENCE_HEAD = 'a1861102eed283bff01df435727dc2b5c9a17784'
+    MEASUREMENT_HEAD = '31b9c8f0502049f9ff23a75a1f05b9b4eaf99fe3'
+    PR331_HEAD = 'd34eefd025cb6f423c672b540e64a8066aa5103e'
+    REFRESH_MAIN = '9909bfccf220ec914a3c1ebf3e57fc9d95696f99'
+    REFRESH_DEPENDENCY = '0be5bef090906ac047fb018b7c10d6e23da6212b'
+    TRANSFER_INDEX = (
+        'dfb7cace17a73b7bfd1871be545d07acf14692adaafda25907370edec5b6dffb')
+    GROUP_TRANSFER = {
+        'A': '62c6f4c9297d760f1f14bde73ad15f62ca254371fa8b05f55c7ddf68e1d2e0bc',
+        'B': '72e7c314e0e28a9831d1e9270045642b28ade24aec9363f550c825a6a6fa5857',
+        'C': 'a718243eb1f0d9efdd1c8fb030720eff7d2321d20d24fad5860b26bb8f91a4e5',
+    }
+    STATIC_LIBRARY_HASH = (
+        '65ba13a8f7d26f5c94cc18520a6e7ce1e4ca5b35ae084d65b5b16b022b7fc84f')
+    INPUT_SHA256 = (
+        'fc046231223e537bb221524b2d6f9c0d9f24a71ea23f79deb140f44f7bd063c8')
+    SUMMARY_PIN = (
+        '786a4d468f23754c2fc68d9002742f072fa3c6c547598e24835311052f84adbc')
+    VERIFICATION_PIN = (
+        'f68e73fcca8cb02adc00a05d8e94db364fcd29bd725b7ee9ba6cd700f778b843')
+    MANIFEST_HASHES = {
+        'primary':
+            '4cda2e52379014b3ba6c70c6d3de5aee06a037d6147c88e664b06d41f25b9dcd',
+        'supplemental':
+            '4036b7ba9d226508262d2b6f2398ba2398331b8ba758af4a4cc7928192aee089',
+        'index':
+            'c9a686881f445d87d90e3c5eb3ea3232f36c4d9bf7f73e6471922788856c6eee',
+    }
+    PRESERVATION_DIRECTORY = 'rca160-2026-10-28-preservation-01'
+    PROFILE_MARKDOWN = 'docs/PROFILE_BACKEND_INTEGRATION_259.md'
+    REFRESH_MARKDOWN = 'docs/SDK_GOLDENS_REFRESH_46.md'
+    README_MARKDOWN = 'docs/evidence/README_RCA160.md'
+    PRESERVATION_MARKDOWN = 'docs/evidence/GOLDEN_RCA160_PRESERVATION.md'
+    REPORT_MARKDOWN = 'docs/SDK_RCA_2026-10-28.md'
+    ALL_CHANNELS_MARKDOWN = 'docs/SDK_RCA_ALL_CHANNELS_2026-10-28.md'
+    FILES = {
+        'docs/PROFILE_BACKEND_INTEGRATION_259.md': (
+            5286,
+            '65fe8dd904c896c88385d06ea904ac6d05519d9aab42a52dd2c5943a2c8a72ec',
+            66,
+        ),
+        'docs/SDK_GOLDENS_REFRESH_46.md': (
+            10230,
+            'f7122d8c432216e17bb6233323d7e972662b6a6f63f77bb1f71828450e3209d3',
+            179,
+        ),
+        'docs/evidence/README_RCA160.md': (
+            5327,
+            '40832c506dbd54d7d1666f97435628b990ddc63d39071a4c18d0aa96f47ba72d',
+            95,
+        ),
+        'docs/evidence/GOLDEN_RCA160_PRESERVATION.md': (
+            5525,
+            '49adddc8cfceca19a3c725da255189c86ec5ca51a49717743d9f373b1449cedd',
+            95,
+        ),
+        'docs/SDK_RCA_2026-10-28.md': (
+            15292,
+            '8461728eb4cb34c8cacb1d16842ffa2cf4d8bcd56a5a7986910cf44009f13176',
+            230,
+        ),
+        'docs/SDK_RCA_ALL_CHANNELS_2026-10-28.md': (
+            9771,
+            '144c6ce0a531ef55bbc0ad3cf8ebd612903ffb9afd3c968f94393487edb55a9a',
+            180,
+        ),
+    }
+    RECEIPT_FILE = (
+        'docs/evidence/golden_rca160_preservation_receipt.json',
+        976,
+        'c6c35945be74729e75146d9833e40cb24c46b6e7096187123af32434895470a3',
+        21,
+    )
+    RECEIPT_KEYS = (
+        'bytes', 'copyright', 'directory', 'files',
+        'harness_binary_and_sdk_identity_checks', 'historical_hash_checks',
+        'license', 'original_golden_files_overwritten',
+        'preservation_index_sha256', 'preserved_public_audit',
+        'primary_manifest_sha256', 'private_sdk_and_media_publicly_uploaded',
+        'scope', 'status', 'supplemental_manifest_sha256')
+    LINKS = {
+        'docs/PROFILE_BACKEND_INTEGRATION_259.md': (
+            'https://github.com/louis-0hrs/HyperCine/pull/320'
+            '#issuecomment-6526417925',
+        ),
+        'docs/SDK_GOLDENS_REFRESH_46.md': ('SDK_GOLDENS_REFRESH_46.json',),
+        'docs/evidence/README_RCA160.md': (
+            'https://github.com/louis-0hrs/HyperCine/issues/160'
+            '#issuecomment-6472901842',
+            'https://github.com/louis-0hrs/HyperCine/pull/298',
+            'GOLDEN_RCA160_PRESERVATION.md',
+        ),
+        'docs/evidence/GOLDEN_RCA160_PRESERVATION.md': (),
+        'docs/SDK_RCA_2026-10-28.md': (
+            'evidence/README_RCA160.md',
+            'https://github.com/louis-0hrs/HyperCine/issues/205',
+            'https://github.com/louis-0hrs/HyperCine/issues/160',
+            'https://github.com/louis-0hrs/HyperCine/issues/195',
+            'evidence/sdk-rca-2026-10-28/provenance.json',
+            'evidence/sdk-rca-2026-10-28/plan.json',
+            'evidence/sdk-rca-2026-10-28/calls.json',
+            'evidence/sdk-rca-2026-10-28/summary.json',
+            'evidence/sdk-rca-2026-10-28/verification.json',
+            'https://learn.microsoft.com/en-us/cpp/c-runtime-library/'
+            'reference/srand?view=msvc-170',
+            'evidence/sdk-rca-2026-10-28/validation.json',
+        ),
+        'docs/SDK_RCA_ALL_CHANNELS_2026-10-28.md': (
+            'evidence/README_RCA160.md',
+            'SDK_RCA_2026-10-28.md',
+            'https://github.com/louis-0hrs/HyperCine/issues/160'
+            '#issuecomment-6472740284',
+        ),
+    }
+    ADJACENT_PROFILE_JSON = 'docs/PROFILE_BACKEND_INTEGRATION_259.json'
+    ADJACENT_REFRESH_JSON = 'docs/SDK_GOLDENS_REFRESH_46.json'
+    RCA_TEST_FILES = (
+        'tests/rca160/verify_evidence.py',
+        'tests/rca160/test_evidence.py',
+    )
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+    PREFIX = 'Docs mirror and RCA content'
+
+    @classmethod
+    def require(cls, condition, message):
+        if not condition:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_hex(cls, value, length, message):
+        cls.require(
+            isinstance(value, str) and len(value) == length
+            and all(character in '0123456789abcdef' for character in value),
+            message)
+
+    @staticmethod
+    def content_file_parts(relative):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative
+                or relative.startswith('/') or '\\' in relative
+                or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError(
+                'Docs mirror and RCA content file path is unsafe: ' + label)
+        return parts
+
+    @classmethod
+    def normalize_content_file_bytes(cls, relative, raw):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(raw, bytes):
+            raise ValueError(
+                'Docs mirror and RCA content file content is not bytes: '
+                + label)
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError(
+                'Docs mirror and RCA content file is a Git LFS pointer: '
+                + label)
+        if raw.count(b'\r') != raw.count(b'\r\n'):
+            raise ValueError(
+                'Docs mirror and RCA content file has a lone carriage return: '
+                + label)
+        data = raw.replace(b'\r\n', b'\n')
+        if raw not in (data, data.replace(b'\n', b'\r\n')):
+            raise ValueError(
+                'Docs mirror and RCA content file line ending drift: ' + label)
+        return data
+
+    @classmethod
+    def check_content_file(cls, root, relative, byte_length, digest,
+                           line_count):
+        parts = cls.content_file_parts(relative)
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(
+                'Docs mirror and RCA content file is missing: ' + relative)
+        data = cls.normalize_content_file_bytes(relative, target.read_bytes())
+        if not data:
+            raise ValueError(
+                'Docs mirror and RCA content file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError(
+                'Docs mirror and RCA content file size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(
+                'Docs mirror and RCA content file digest mismatch: ' + relative)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                'Docs mirror and RCA content file is not UTF-8: ' + relative
+            ) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                'Docs mirror and RCA content file has no final newline: '
+                + relative)
+        lines = text[:-1].split('\n')
+        if len(lines) != line_count:
+            raise ValueError(
+                'Docs mirror and RCA content file line count mismatch: '
+                + relative)
+        return data
+
+    @staticmethod
+    def load_content_json(relative, text):
+        label = relative if isinstance(relative, str) else repr(relative)
+
+        def reject_duplicates(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(
+                        'Docs mirror and RCA content file JSON duplicate key: '
+                        + label)
+                result[key] = value
+            return result
+
+        try:
+            return json.loads(text, object_pairs_hook=reject_duplicates)
+        except ValueError as caught:
+            if str(caught).startswith('Docs mirror and RCA content file'):
+                raise
+            raise ValueError(
+                'Docs mirror and RCA content file is not valid JSON: ' + label
+            ) from None
+
+    @classmethod
+    def load_adjacent_json(cls, root, relative):
+        parts = cls.content_file_parts(relative)
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(
+                'Docs mirror and RCA adjacent JSON is missing: ' + relative)
+        try:
+            text = target.read_bytes().decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                'Docs mirror and RCA adjacent JSON is not UTF-8: ' + relative
+            ) from None
+        return cls.load_content_json(relative, text)
+
+    @classmethod
+    def check_repository_file(cls, root, relative):
+        parts = cls.content_file_parts(relative)
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(
+                'Docs mirror and RCA content repository file missing: '
+                + relative)
+        return target
+
+    @classmethod
+    def check_doc_links(cls, root, relative, text):
+        links = tuple(re.findall(r'\[[^\]]*\]\(([^)]+)\)', text))
+        if links != cls.LINKS[relative]:
+            raise ValueError(
+                'Docs mirror and RCA content markdown link drift: ' + relative)
+        base = root.joinpath(*relative.split('/')[:-1])
+        root_resolved = root.resolve()
+        for link in links:
+            if link.startswith('https://') or link.startswith('http://'):
+                continue
+            parts = link.split('/')
+            if (not link or link.startswith('/') or '\\' in link
+                    or any(part in ('', '.', '..') for part in parts)):
+                raise ValueError(
+                    'Docs mirror and RCA content markdown link path drift: '
+                    + relative)
+            target = base.joinpath(*parts)
+            if target.is_symlink() or not target.is_file():
+                raise ValueError(
+                    'Docs mirror and RCA content markdown link target '
+                    'missing: ' + relative + ' -> ' + link)
+            resolved = target.resolve()
+            if resolved != root_resolved and root_resolved not in resolved.parents:
+                raise ValueError(
+                    'Docs mirror and RCA content markdown link escapes root: '
+                    + relative)
+        return links
+
+    @classmethod
+    def require_needles(cls, relative, text, needles):
+        for needle in needles:
+            if needle not in text:
+                raise ValueError(
+                    cls.PREFIX + ' content pin drift: ' + relative + ': '
+                    + needle[:48])
+
+    @classmethod
+    def load_mirror_rca_content(cls, root):
+        texts = {}
+        for relative in cls.FILES:
+            byte_length, digest, line_count = cls.FILES[relative]
+            data = cls.check_content_file(
+                root, relative, byte_length, digest, line_count)
+            texts[relative] = data.decode('utf-8')
+        receipt_relative, byte_length, digest, line_count = cls.RECEIPT_FILE
+        receipt_data = cls.check_content_file(
+            root, receipt_relative, byte_length, digest, line_count)
+        receipt = cls.load_content_json(
+            receipt_relative, receipt_data.decode('utf-8'))
+        documents = {receipt_relative: receipt}
+        return texts, documents
+
+    @classmethod
+    def check_mirror_rca_structure(cls, root, texts, documents):
+        require = cls.require
+        cls.content_file_parts(cls.RECEIPT_FILE[0])
+        require(
+            isinstance(texts, dict)
+            and tuple(sorted(texts)) == tuple(sorted(cls.FILES)),
+            'text document set drift')
+        for relative in cls.FILES:
+            require(isinstance(texts[relative], str),
+                    'text document type drift: ' + relative)
+        require(
+            isinstance(documents, dict)
+            and tuple(sorted(documents)) == (cls.RECEIPT_FILE[0],),
+            'document set drift')
+        receipt = documents[cls.RECEIPT_FILE[0]]
+        require(isinstance(receipt, dict), 'receipt JSON type drift')
+        require(tuple(sorted(receipt)) == cls.RECEIPT_KEYS,
+                'receipt top-level key drift')
+        require(receipt.get('status') == 'COMPLETE_SHA256_VERIFIED',
+                'receipt status drift')
+        require(
+            receipt.get('directory') == cls.PRESERVATION_DIRECTORY,
+            'receipt directory drift')
+        files = receipt.get('files')
+        require(type(files) is int and files == 2034,
+                'receipt file count drift')
+        byte_count = receipt.get('bytes')
+        require(type(byte_count) is int and byte_count == 1713257925,
+                'receipt byte count drift')
+        for key, expected in (
+                ('primary_manifest_sha256', cls.MANIFEST_HASHES['primary']),
+                ('supplemental_manifest_sha256',
+                 cls.MANIFEST_HASHES['supplemental']),
+                ('preservation_index_sha256', cls.MANIFEST_HASHES['index'])):
+            cls.require_hex(receipt.get(key), 64,
+                            'receipt hash format drift: ' + key)
+            require(receipt.get(key) == expected,
+                    'receipt hash value drift: ' + key)
+        history = receipt.get('historical_hash_checks')
+        require(
+            isinstance(history, dict)
+            and tuple(sorted(history)) == (
+                'all_channel_bgra', 'coefficient_snapshots',
+                'legacy_bgra'),
+            'receipt historical checks key drift')
+        for key, expected in (
+                ('coefficient_snapshots', 600),
+                ('all_channel_bgra', 28), ('legacy_bgra', 96)):
+            value = history.get(key)
+            require(type(value) is int and value == expected,
+                    'receipt historical check drift: ' + key)
+        require(
+            receipt.get('harness_binary_and_sdk_identity_checks') == 'MATCH',
+            'receipt harness identity drift')
+        require(
+            receipt.get('preserved_public_audit')
+            == 'RECORDED_LEDGER_AUDIT_PASS',
+            'receipt preserved audit drift')
+        require(
+            receipt.get('original_golden_files_overwritten') is False,
+            'receipt overwrite flag drift')
+        require(
+            receipt.get('private_sdk_and_media_publicly_uploaded') is False,
+            'receipt private upload flag drift')
+        require(
+            receipt.get('copyright')
+            == 'Copyright (c) 2026 HyperCine Contributors.',
+            'receipt copyright drift')
+        require(receipt.get('license') == 'MIT OR Apache-2.0',
+                'receipt license drift')
+        require(
+            receipt.get('scope')
+            == 'Artifact preservation and hash verification, not a new '
+               'decoder experiment or independent numerical replay',
+            'receipt scope drift')
+
+        profile_md = texts[cls.PROFILE_MARKDOWN]
+        profile_tokens = re.findall(r'[0-9a-f]{40,64}', profile_md)
+        require(
+            tuple(profile_tokens)
+            == (cls.BASE, cls.EVIDENCE_HEAD, cls.MEASUREMENT_HEAD,
+                cls.PR331_HEAD),
+            'profile markdown token sequence drift')
+        cls.require_needles(cls.PROFILE_MARKDOWN, profile_md, (
+            'Forward-integrate main ' + cls.BASE
+            + ' (including #325/#329/#326/#328);',
+            'Historical canonical source head: `' + cls.EVIDENCE_HEAD + '`.',
+            '- Native owner A2 CUDA Release: **130/130**, zero '
+            'failures/skips, 268.04 s.',
+            '- Native owner M2 Pro Metal Release: **114/114**, zero '
+            'failures/skips, 116.93 s;',
+            '  240 frames, 6,480 wavelet dispatches and 240 '
+            'color/command-buffer/wait operations.',
+            '- Required regular suite at that source: **58/59**, zero '
+            'failures, one',
+            '  `ffmpeg_oracle_qualification` skip, not decoder proof.',
+            '- Independent #322 `' + cls.MEASUREMENT_HEAD
+            + '`: 129/129 private,',
+            '  122/122 public; Linux 480/480 and Windows A 480/480, '
+            'B 145/145, C 21/21 packets',
+            '- Independent #331 `' + cls.PR331_HEAD
+            + '`: 42/42, 606/606',
+            '  artifacts, 480/480 observable tables. Neither corpus is '
+            'freshly replayed here.',
+            '  review report 28/28 successful checks on `a186110`. That is '
+            'not a hosted',
+            'Original #330 `9e60f0c` failed native Metal overbitrate '
+            'coverage. The corrected',
+            'private bindings use HYPERCINE_GOLDEN_DIR.',
+            'release or SMPTE/VC-5 conformance claim. '
+            'Keep #259/#46 open and #320 Draft.',
+        ))
+        cls.check_doc_links(root, cls.PROFILE_MARKDOWN, profile_md)
+        profile_record = cls.load_adjacent_json(root, cls.ADJACENT_PROFILE_JSON)
+        require(
+            isinstance(profile_record, dict)
+            and profile_record.get('main') == cls.BASE
+            and profile_record.get('evidence_head') == cls.EVIDENCE_HEAD,
+            'profile adjacent JSON pin drift')
+        corpus = profile_record.get('corpus_evidence')
+        require(
+            isinstance(corpus, dict)
+            and corpus.get('pr322_head') == cls.MEASUREMENT_HEAD
+            and corpus.get('pr331_head') == cls.PR331_HEAD,
+            'profile adjacent JSON corpus drift')
+        profile_suites = profile_record.get('suites')
+        require(
+            isinstance(profile_suites, dict)
+            and (profile_suites['native_cuda_standalone']['passed'],
+                 profile_suites['native_cuda_standalone']['total'])
+            == (130, 130)
+            and (profile_suites['native_metal_standalone']['passed'],
+                 profile_suites['native_metal_standalone']['total'])
+            == (114, 114)
+            and (profile_suites['regular_sdk']['passed'],
+                 profile_suites['regular_sdk']['total'])
+            == (58, 59),
+            'profile adjacent JSON suite drift')
+
+        refresh_md = texts[cls.REFRESH_MARKDOWN]
+        refresh_tokens = re.findall(r'[0-9a-f]{40,64}', refresh_md)
+        require(len(refresh_tokens) == 10,
+                'refresh markdown token count drift')
+        require(
+            tuple(refresh_tokens[:8])
+            == (cls.BASE, cls.REFRESH_MAIN, cls.REFRESH_DEPENDENCY,
+                cls.TRANSFER_INDEX, cls.GROUP_TRANSFER['A'],
+                cls.GROUP_TRANSFER['B'], cls.GROUP_TRANSFER['C'],
+                cls.TRANSFER_INDEX),
+            'refresh markdown token sequence drift')
+        require(
+            re.fullmatch(r'[0-9a-f]{40}', refresh_tokens[8]) is not None,
+            'refresh markdown frozen commit format drift')
+        require(
+            refresh_tokens[9] == cls.STATIC_LIBRARY_HASH,
+            'refresh markdown static library hash drift')
+        verifier = cls.check_repository_file(
+            root, 'ci/check_upstream_immutable.py')
+        baseline_match = re.search(
+            r'root tree of original SDK commit\s+([0-9a-f]{40})',
+            verifier.read_bytes().decode('utf-8'))
+        require(baseline_match is not None,
+                'refresh markdown frozen commit unavailable')
+        require(
+            refresh_tokens[8] == baseline_match.group(1),
+            'refresh markdown frozen commit drift')
+        cls.require_needles(cls.REFRESH_MARKDOWN, refresh_md, (
+            'This is Linux x64 CPU replay of original SDK packets, '
+            'not production or VC-5',
+            '- The first forward merge brings in main `' + cls.REFRESH_MAIN
+            + '`,',
+            '- The corrected candidate also forward-integrates the exact '
+            '#325 dependency',
+            '  `' + cls.REFRESH_DEPENDENCY + '` into this test branch only.',
+            '| Linux SDK gaps | 776 | 2,024,958,339 | '
+            + cls.TRANSFER_INDEX + ' |',
+            '| Windows group A | 606 | 1,520,292,514 | '
+            + cls.GROUP_TRANSFER['A'] + ' |',
+            '| Windows group B | 177 | 390,885,680 | '
+            + cls.GROUP_TRANSFER['B'] + ' |',
+            '| Windows group C | 35 | 59,385,771 | '
+            + cls.GROUP_TRANSFER['C'] + ' |',
+            'Linux x86_64, GCC 14.2.0, CMake 3.31.6, Python 3.13.5.',
+            '[Sanitized machine-readable evidence]'
+            '(SDK_GOLDENS_REFRESH_46.json) binds tested',
+            '| Main implementation, regular Release | 55/56 | 0 | 1 | '
+            '74.27 |',
+            '| Corrected implementation, required regular Release | 55/56 | '
+            '0 | 1 | 75.50 |',
+            '| Corrected standalone, no private corpus | 118/118 | 0 | 0 | '
+            '199.18 |',
+            '| Corrected standalone, both private corpus roots | 125/125 | '
+            '0 | 0 | 432.69 |',
+            'Linux 120f Low/Medium/High/FS1 = 120/78/78/120 matched; '
+            'Windows group A gives',
+            'the same 120/78/78/120, first Medium/High divergence at '
+            'frame 17. Windows B',
+            'Low/Medium/High ramps = 43/39/41 out of 43 and Low '
+            'calibration 16/16.',
+            'Windows C has 21/21 identical packets but **fails direct '
+            'state parity**:',
+            'main counters `0,1,1,1,1,1,0` vs original '
+            '`0,2,3,2,1,1,0` for every profile.',
+            '- `p6_sdk_gap_sequences`: Linux original SDK 480/480 '
+            'packets, four \u00d7120.',
+            '- `p6_windows_sdk_group-a-sequences`: independent Windows '
+            'originals 480/480.',
+            '- `p6_windows_sdk_group-b-hysteresis`: 145/145 '
+            '(3\u00d743 +16 calibration).',
+            '- `p6_windows_sdk_group-c-sdk-state`: 21/21 packets, all 21 '
+            'exact direct SDK',
+            '| Low | 105,835,200 bps | 2 / 1 |',
+            '| Medium | 124,896,000 bps | 2 / 1 |',
+            '| High | 126,132,480 bps | 2 / 1 |',
+            'fixed experiment is rejected as `NON_QUALIFYING_NO_HOLD`, '
+            'with zero in-band',
+            '`' + refresh_tokens[8] + '` and static-library hash',
+            'Those are pinned provenance declarations; this Linux replay '
+            'does not rebuild',
+            '30 fps is the documented SDK fallback, not evidence of '
+            'explicit FRMR.',
+            'exact-head hosted CI remain separate acceptance gates. '
+            'Issues #46/#321 stay open.',
+        ))
+        cls.check_doc_links(root, cls.REFRESH_MARKDOWN, refresh_md)
+        refresh_record = cls.load_adjacent_json(root, cls.ADJACENT_REFRESH_JSON)
+        require(isinstance(refresh_record, dict),
+                'refresh adjacent JSON type drift')
+        source = refresh_record.get('source')
+        require(
+            isinstance(source, dict)
+            and source.get('main') == cls.REFRESH_MAIN
+            and source.get('local_ladder_dependency')
+            == cls.REFRESH_DEPENDENCY,
+            'refresh adjacent JSON source drift')
+        require(
+            refresh_record.get('toolchain') == {
+                'compiler': 'GCC 14.2.0', 'cmake': '3.31.6',
+                'python': '3.13.5', 'platform': 'Linux x86_64'},
+            'refresh adjacent JSON toolchain drift')
+        refresh_suites = refresh_record.get('suites')
+        require(isinstance(refresh_suites, dict),
+                'refresh adjacent JSON suites drift')
+        for name, label, passed, total, failed, skipped, seconds in (
+                ('main_regular', 'Main implementation, regular Release',
+                 55, 56, 0, 1, '74.27'),
+                ('corrected_regular',
+                 'Corrected implementation, required regular Release',
+                 55, 56, 0, 1, '75.50'),
+                ('corrected_public_standalone',
+                 'Corrected standalone, no private corpus',
+                 118, 118, 0, 0, '199.18'),
+                ('corrected_private_standalone',
+                 'Corrected standalone, both private corpus roots',
+                 125, 125, 0, 0, '432.69')):
+            suite = refresh_suites.get(name)
+            require(
+                isinstance(suite, dict)
+                and (suite.get('passed'), suite.get('total'),
+                     suite.get('failed'), suite.get('skipped'))
+                == (passed, total, failed, skipped),
+                'refresh adjacent JSON suite drift: ' + name)
+            row = ('| ' + label + ' | ' + str(passed) + '/' + str(total)
+                   + ' | ' + str(failed) + ' | ' + str(skipped) + ' | '
+                   + seconds + ' |')
+            require(row in refresh_md,
+                    'refresh markdown suite row drift: ' + name)
+
+        readme = texts[cls.README_MARKDOWN]
+        cls.require_needles(cls.README_MARKDOWN, readme, (
+            'This publication closes the local-only evidence gap in',
+            'implementation remains in #292 / [Draft #298]'
+            '(https://github.com/louis-0hrs/HyperCine/pull/298).',
+            '* `sdk-rca-2026-10-28/`: complete 96-call plan and event '
+            'ledger, pixel-difference',
+            '* `sdk-rca-all-channels-2026-10-28/`: complete 28-call plan, '
+            'event ledger,',
+            '* `rca160-public-manifest.json`: SHA-256 inventory of all '
+            'eleven JSON records.',
+            'python -B tests/rca160/verify_evidence.py',
+            'python -B tests/rca160/test_evidence.py',
+            'python -O -B tests/rca160/test_evidence.py',
+            'The audit returns `RECORDED_LEDGER_AUDIT_PASS`: the published '
+            'records support the',
+            'Bind reference media through `HYPERCINE_GOLDEN_DIR` locally; '
+            'never publish its',
+            'context. See [the preservation record]'
+            '(GOLDEN_RCA160_PRESERVATION.md) for its',
+            'The 96-call matrix orders channel V only: its remaining FULL '
+            'deviations in other',
+            'channels are preserved. The later 28-call matrix independently '
+            'induces Y/V/U,',
+            'input coefficient is (0,0): Y 2700\u21920, V 1063\u21920, '
+            'U 709\u21920. The ordered arm matches',
+            'The bounded historical `ROOT_CAUSE_CONFIRMED` applies to this '
+            'spatial packet',
+            'The two reports in `docs/SDK_RCA*_2026-10-28.md` retain the '
+            'historical explanation;',
+        ))
+        require(
+            re.search(r'^summary\.json\s+' + cls.SUMMARY_PIN + r'$',
+                      readme, re.MULTILINE) is not None,
+            'readme summary pin drift')
+        require(
+            re.search(r'^verification\.json\s+' + cls.VERIFICATION_PIN + r'$',
+                      readme, re.MULTILINE) is not None,
+            'readme verification pin drift')
+        cls.check_doc_links(root, cls.README_MARKDOWN, readme)
+        for relative in cls.RCA_TEST_FILES:
+            cls.check_repository_file(root, relative)
+
+        preservation = texts[cls.PRESERVATION_MARKDOWN]
+        cls.require_needles(cls.PRESERVATION_MARKDOWN, preservation, (
+            'Status: **COMPLETE_SHA256_VERIFIED**, 2026-10-28.',
+            'Use the locally configured `HYPERCINE_GOLDEN_DIR`. The '
+            'Golden-relative folder is:',
+            cls.PRESERVATION_DIRECTORY + '/',
+            '**' + format(files, ',') + ' source files / '
+            + format(byte_count, ',') + ' bytes**, plus the generated '
+            'manifests,',
+            '| `original-checkout/build-rca-all/matrix/` | Canonical '
+            '28-call FULL/HALF run: 600 coefficient snapshots, 28 BGRA '
+            'images, plans, ledgers and summaries |',
+            '| `original-checkout/build-rca/matrix-final/` | Canonical '
+            '96-call run and all 96 BGRA images |',
+            '`MANIFEST.json` covers the primary 2,018 files. The separate',
+            '`SUPPLEMENTAL_MANIFEST.json` covers 16 generator/build/guard '
+            'artifacts.',
+            '| `MANIFEST.json` | `' + receipt['primary_manifest_sha256']
+            + '` |',
+            '| `SUPPLEMENTAL_MANIFEST.json` | `'
+            + receipt['supplemental_manifest_sha256'] + '` |',
+            '| `PRESERVATION_INDEX.json` | `'
+            + receipt['preservation_index_sha256'] + '` |',
+            'checked. The preserved 600 coefficient snapshots, 28 '
+            'all-channel BGRA files,',
+            '96 earlier BGRA files, input packet, harness sources, three '
+            'executables and SDK',
+            'The published offline ledger audit also passed directly '
+            'against the NAS copy.',
+            'The sanitized receipt is '
+            '`golden_rca160_preservation_receipt.json`.',
+            "$preserved = Join-Path $env:HYPERCINE_GOLDEN_DIR '"
+            + cls.PRESERVATION_DIRECTORY + "'",
+        ))
+        cls.check_doc_links(root, cls.PRESERVATION_MARKDOWN, preservation)
+
+        report = texts[cls.REPORT_MARKDOWN]
+        cls.require_needles(cls.REPORT_MARKDOWN, report, (
+            'The faulty readiness predicate is',
+            '`BANDS_ALL_VALID` in `upstream/Codec/image.h:230`: equality '
+            'of the *started* and',
+            'fixed caller seed `0x1337BEEF`, aligned output and a '
+            '4096-byte output guard.',
+            '`' + cls.INPUT_SHA256 + '`.',
+            'The retained host/device samples are both 900396 bytes and '
+            'differ only at byte',
+            '| Stock SDK, CPU_MAX=1 | 0/8 | 0/8 |',
+            '| Stock SDK, CPU_MAX=8 | 0/8 | 1/8 |',
+            '| Observer, CPU_MAX=1 | 0/8 | 0/8 |',
+            '| Observer, CPU_MAX=8 | 1/8 | 0/8 |',
+            '| Induce channel1 read before write | 8/8 | 8/8 |',
+            '| Order channel1 write before read | 2/8 | 0/8 |',
+            'All **96/96 calls returned SDK success and retained their '
+            'output guard**. Those',
+            'changed **6,195,775 bytes**, maximum byte delta **238**. Its '
+            'channel0 and channel2',
+            '--output-on-failure`, ran all 47 registered tests in '
+            '**1883.24 seconds**:',
+            '44 passed, two skipped and the explicit release gate failed. '
+            'Inspection of its',
+        ))
+        cls.check_doc_links(root, cls.REPORT_MARKDOWN, report)
+
+        all_channels = texts[cls.ALL_CHANNELS_MARKDOWN]
+        cls.require_needles(cls.ALL_CHANNELS_MARKDOWN, all_channels, (
+            '**Verdict: ROOT_CAUSE_CONFIRMED for the measured 1080p '
+            'spatial Phase2A packet,',
+            'Input remains the 900396-byte retained guard-smoke packet with '
+            'SHA-256',
+            '`' + cls.INPUT_SHA256 + '`.',
+            'FULL/HALF = **28 decodes**. Arms are serial',
+            'Multithreaded arms use CPU_MAX=8; caller seed is '
+            '`0x1337BEEF`. Output is aligned,',
+            '(0,0), offset 0: expected 2700, actual 0',
+            '(0,0), offset 0: expected 1063, actual 0',
+            '(0,0), offset 0: expected 709, actual 0',
+            '| Serial controls | 0/2 | all captured planes equal |',
+            '| Induce Y | 2/2 | Y wrong 2/2 |',
+            '| Induce V | 2/2 | V wrong 2/2 |',
+            '| Induce U | 2/2 | U wrong 2/2 |',
+            '| Induce all | 2/2 | Y/V/U each wrong 2/2 |',
+            '| Publish all | 0/2 | every captured coefficient plane '
+            'equal |',
+            '| Reinduce all | 2/2 | Y/V/U each wrong again 2/2 |',
+            'All **28/28** calls returned SDK OK, retained guards, and '
+            'completed every',
+            'are rejected. Its result is recorded as '
+            '`ROOT_CAUSE_CONFIRMED`.',
+        ))
+        cls.check_doc_links(root, cls.ALL_CHANNELS_MARKDOWN, all_channels)
+        return receipt
+
+    def test_seven_docs_mirror_and_rca_files_match_pinned_content(self):
+        for relative, (byte_length, digest, line_count) in self.FILES.items():
+            with self.subTest(file=relative):
+                data = self.check_content_file(
+                    self.root, relative, byte_length, digest, line_count)
+                self.assertEqual(len(data), byte_length)
+                self.assertEqual(hashlib.sha256(data).hexdigest(), digest)
+                self.assertEqual(data.count(b'\n'), line_count)
+                self.assertNotIn(b'\r', data)
+                self.assertEqual(
+                    self.normalize_content_file_bytes(
+                        relative, data.replace(b'\n', b'\r\n')), data)
+                self.assertEqual(
+                    self.normalize_content_file_bytes(relative, data), data)
+        self.assertEqual(
+            (sum(value[0] for value in self.FILES.values()),
+             sum(value[2] for value in self.FILES.values()),
+             len(self.FILES)), (51431, 845, 6))
+        self.assertEqual(
+            len(set(value[1] for value in self.FILES.values())), 6)
+        receipt_relative, receipt_length, receipt_digest, receipt_lines = (
+            self.RECEIPT_FILE)
+        receipt_data = self.check_content_file(
+            self.root, *self.RECEIPT_FILE)
+        self.assertEqual(len(receipt_data), receipt_length)
+        self.assertEqual(
+            hashlib.sha256(receipt_data).hexdigest(), receipt_digest)
+        self.assertEqual(receipt_data.count(b'\n'), receipt_lines)
+        self.assertNotIn(b'\r', receipt_data)
+        texts, documents = self.load_mirror_rca_content(self.root)
+        receipt = documents[receipt_relative]
+        self.assertIsInstance(receipt, dict)
+        self.assertEqual(tuple(sorted(receipt)), self.RECEIPT_KEYS)
+        self.assertEqual(receipt['status'], 'COMPLETE_SHA256_VERIFIED')
+        self.assertEqual(receipt['files'], 2034)
+        self.assertEqual(receipt['bytes'], 1713257925)
+        self.assertEqual(
+            receipt['historical_hash_checks'],
+            {'coefficient_snapshots': 600, 'all_channel_bgra': 28,
+             'legacy_bgra': 96})
+        for relative in self.FILES:
+            self.assertEqual(
+                texts[relative].count('\n'), self.FILES[relative][2])
+
+    def test_docs_mirror_and_rca_cross_references_and_links_are_consistent(self):
+        texts, documents = self.load_mirror_rca_content(self.root)
+        receipt = self.check_mirror_rca_structure(
+            self.root, texts, documents)
+        self.assertEqual(receipt['directory'], self.PRESERVATION_DIRECTORY)
+        self.assertEqual(receipt['files'], 2034)
+        self.assertEqual(receipt['bytes'], 1713257925)
+        self.assertEqual(
+            receipt['preservation_index_sha256'],
+            self.MANIFEST_HASHES['index'])
+        profile_tokens = re.findall(
+            r'[0-9a-f]{40,64}', texts[self.PROFILE_MARKDOWN])
+        self.assertEqual(
+            tuple(profile_tokens),
+            (self.BASE, self.EVIDENCE_HEAD, self.MEASUREMENT_HEAD,
+             self.PR331_HEAD))
+        refresh_tokens = re.findall(
+            r'[0-9a-f]{40,64}', texts[self.REFRESH_MARKDOWN])
+        self.assertEqual(len(refresh_tokens), 10)
+        self.assertEqual(
+            tuple(refresh_tokens[:8]),
+            (self.BASE, self.REFRESH_MAIN, self.REFRESH_DEPENDENCY,
+             self.TRANSFER_INDEX, self.GROUP_TRANSFER['A'],
+             self.GROUP_TRANSFER['B'], self.GROUP_TRANSFER['C'],
+             self.TRANSFER_INDEX))
+        self.assertEqual(refresh_tokens[9], self.STATIC_LIBRARY_HASH)
+        self.assertEqual(refresh_tokens[3], refresh_tokens[7])
+        self.assertNotEqual(
+            refresh_tokens[8], self.STATIC_LIBRARY_HASH)
+        for relative, links in self.LINKS.items():
+            with self.subTest(links=relative):
+                self.assertEqual(
+                    tuple(re.findall(
+                        r'\[[^\]]*\]\(([^)]+)\)', texts[relative])),
+                    links)
+                self.check_doc_links(self.root, relative, texts[relative])
+        for relative in self.RCA_TEST_FILES:
+            target = self.root.joinpath(*relative.split('/'))
+            self.assertTrue(target.is_file())
+            self.assertFalse(target.is_symlink())
+        self.assertIn(
+            'summary.json       ' + self.SUMMARY_PIN,
+            texts[self.README_MARKDOWN])
+        self.assertIn(
+            'verification.json  ' + self.VERIFICATION_PIN,
+            texts[self.README_MARKDOWN])
+        self.assertIn(
+            '| `MANIFEST.json` | `' + self.MANIFEST_HASHES['primary']
+            + '` |', texts[self.PRESERVATION_MARKDOWN])
+        self.assertIn(
+            '`' + self.INPUT_SHA256 + '`.', texts[self.REPORT_MARKDOWN])
+        self.assertIn(
+            '`' + self.INPUT_SHA256 + '`.',
+            texts[self.ALL_CHANNELS_MARKDOWN])
+
+    def test_docs_mirror_and_rca_content_and_link_drift_is_refused(self):
+        refused = 0
+
+        def refuse(check, forbidden=None):
+            nonlocal refused
+            with self.subTest(case=refused), self.assertRaises(
+                    ValueError) as caught:
+                check()
+            message = str(caught.exception)
+            self.assertTrue(
+                message.startswith(self.PREFIX + ' '), message)
+            self.assertNotIn(str(self.root), message)
+            if forbidden is not None:
+                self.assertNotIn(forbidden, message)
+            self.assertNotRegex(message, r'[A-Za-z]:[\\/]')
+            refused += 1
+
+        before = refused
+        for unsafe in (
+                '/etc/passwd',
+                'docs\\SDK_RCA_2026-10-28.md',
+                'docs/../docs/SDK_RCA_2026-10-28.md',
+                'docs//SDK_RCA_2026-10-28.md',
+        ):
+            refuse(lambda unsafe=unsafe: self.content_file_parts(unsafe))
+        self.assertEqual(refused - before, 4)
+
+        before = refused
+        sample_relative = self.README_MARKDOWN
+        sample_data = self.normalize_content_file_bytes(
+            sample_relative,
+            self.root.joinpath(
+                *sample_relative.split('/')).read_bytes())
+        for raw in (
+                'text',
+                b'version https://git-lfs.github.com/spec/v1\n',
+                sample_data.replace(b'\n', b'\r'),
+                sample_data.replace(b'\n', b'\r\n', 1),
+        ):
+            refuse(lambda raw=raw: self.normalize_content_file_bytes(
+                sample_relative, raw))
+        self.assertEqual(refused - before, 4)
+
+        before = refused
+        all_files = dict(self.FILES)
+        all_files[self.RECEIPT_FILE[0]] = self.RECEIPT_FILE[1:]
+        with tempfile.TemporaryDirectory() as temporary:
+            temporary_root = Path(temporary)
+            for relative, (byte_length, digest, line_count) in (
+                    all_files.items()):
+                data = self.normalize_content_file_bytes(
+                    relative,
+                    self.root.joinpath(*relative.split('/')).read_bytes())
+                target = temporary_root.joinpath(*relative.split('/'))
+                target.parent.mkdir(parents=True, exist_ok=True)
+                forbidden = str(temporary_root)
+
+                def check_candidate(raw=None, relative=relative,
+                                    byte_length=byte_length, digest=digest,
+                                    line_count=line_count, target=target):
+                    if raw is not None:
+                        target.write_bytes(raw)
+                    return self.check_content_file(
+                        temporary_root, relative, byte_length, digest,
+                        line_count)
+
+                refuse(lambda: check_candidate(), forbidden=forbidden)
+                for raw in (
+                        b'',
+                        b'version https://git-lfs.github.com/spec/v1\n',
+                        data[:-1] + b' ',
+                        data + b'\n',
+                        data.replace(b'\n', b'\r'),
+                ):
+                    refuse(lambda raw=raw: check_candidate(raw),
+                           forbidden=forbidden)
+                restored = check_candidate(data)
+                self.assertEqual(restored, data)
+                refuse(
+                    lambda relative=relative, byte_length=byte_length,
+                    digest=digest, line_count=line_count:
+                    self.check_content_file(
+                        temporary_root, relative, byte_length, digest,
+                        line_count + 1),
+                    forbidden=forbidden)
+                trimmed = data[:-1]
+                refuse(
+                    lambda relative=relative, trimmed=trimmed,
+                    line_count=line_count: self.check_content_file(
+                        temporary_root, relative, len(trimmed),
+                        hashlib.sha256(trimmed).hexdigest(), line_count),
+                    forbidden=forbidden)
+        self.assertEqual(refused - before, 56)
+
+        before = refused
+        receipt_relative = self.RECEIPT_FILE[0]
+        refuse(lambda: self.load_content_json(receipt_relative, '{'))
+        refuse(lambda: self.load_content_json(
+            receipt_relative, '{"a": 1, "a": 2}'))
+        self.assertEqual(refused - before, 2)
+
+        before = refused
+        texts, documents = self.load_mirror_rca_content(self.root)
+
+        def refuse_document(change):
+            mutated = copy.deepcopy(documents)
+            change(mutated)
+            refuse(lambda: self.check_mirror_rca_structure(
+                self.root, copy.deepcopy(texts), mutated))
+
+        def refuse_text(relative, change):
+            updated = change(texts[relative])
+            self.assertNotEqual(updated, texts[relative])
+            mutated_texts = dict(texts)
+            mutated_texts[relative] = updated
+            refuse(lambda: self.check_mirror_rca_structure(
+                self.root, mutated_texts, copy.deepcopy(documents)))
+
+        receipt_cases = (
+            lambda m: m[receipt_relative].__setitem__('status', 'PENDING'),
+            lambda m: m[receipt_relative].__setitem__(
+                'directory', 'rca160-other'),
+            lambda m: m[receipt_relative].__setitem__('files', 2033),
+            lambda m: m[receipt_relative].__setitem__('bytes', 1713257924),
+            lambda m: m[receipt_relative].__setitem__(
+                'primary_manifest_sha256', '0' * 64),
+            lambda m: m[receipt_relative].__setitem__(
+                'supplemental_manifest_sha256', '0' * 64),
+            lambda m: m[receipt_relative].__setitem__(
+                'preservation_index_sha256', '0' * 64),
+            lambda m: m[receipt_relative]['historical_hash_checks'].__setitem__(
+                'coefficient_snapshots', 601),
+            lambda m: m[receipt_relative]['historical_hash_checks'].__setitem__(
+                'all_channel_bgra', 27),
+            lambda m: m[receipt_relative]['historical_hash_checks'].__setitem__(
+                'legacy_bgra', 95),
+            lambda m: m[receipt_relative].__setitem__(
+                'harness_binary_and_sdk_identity_checks', 'MISMATCH'),
+            lambda m: m[receipt_relative].__setitem__(
+                'preserved_public_audit', 'UNQUALIFIED'),
+            lambda m: m[receipt_relative].__setitem__(
+                'original_golden_files_overwritten', True),
+            lambda m: m[receipt_relative].__setitem__(
+                'private_sdk_and_media_publicly_uploaded', True),
+            lambda m: m[receipt_relative].__setitem__('extra', 1),
+            lambda m: m.__setitem__(receipt_relative, []),
+        )
+        self.assertEqual(len(receipt_cases), 16)
+        for change in receipt_cases:
+            refuse_document(change)
+        self.assertEqual(refused - before, 16)
+
+        before = refused
+        profile_cases = (
+            lambda text: text.replace(self.BASE, '0' * 40, 1),
+            lambda text: text.replace(self.EVIDENCE_HEAD, '0' * 40, 1),
+            lambda text: text.replace('**130/130**', '**129/130**', 1),
+            lambda text: text.replace('**114/114**', '**113/114**', 1),
+            lambda text: text.replace('**58/59**', '**59/59**', 1),
+            lambda text: text.replace(
+                '`ffmpeg_oracle_qualification` skip', '`other` skip', 1),
+            lambda text: text.replace('122/122 public', '121/122 public', 1),
+            lambda text: text.replace('B 145/145', 'B 144/145', 1),
+            lambda text: text.replace(
+                '42/42, 606/606', '41/42, 606/606', 1),
+            lambda text: text.replace(
+                'review report 28/28', 'review report 27/28', 1),
+            lambda text: text.replace(
+                'artifacts, 480/480', 'artifacts, 479/480', 1),
+            lambda text: text.replace('6,480 wavelet', '6,481 wavelet', 1),
+            lambda text: text.replace(
+                'pull/320#issuecomment-6526417925',
+                'pull/321#issuecomment-6526417925', 1),
+            lambda text: text.replace(
+                'Keep #259/#46 open and #320 Draft.',
+                'Keep #259/#46 open.', 1),
+            lambda text: text.replace(
+                'HYPERCINE_GOLDEN_DIR', 'HYPERCINE_GOLDEN_ROOT', 1),
+        )
+        self.assertEqual(len(profile_cases), 15)
+        for change in profile_cases:
+            refuse_text(self.PROFILE_MARKDOWN, change)
+        self.assertEqual(refused - before, 15)
+
+        before = refused
+        refresh_cases = (
+            lambda text: text.replace(self.REFRESH_MAIN, '0' * 40, 1),
+            lambda text: text.replace(self.REFRESH_DEPENDENCY, '0' * 40, 1),
+            lambda text: text.replace(self.TRANSFER_INDEX, '0' * 64, 1),
+            lambda text: text.replace(
+                self.GROUP_TRANSFER['A'], '0' * 64, 1),
+            lambda text: text.replace(
+                self.GROUP_TRANSFER['B'], '0' * 64, 1),
+            lambda text: text.replace(
+                self.GROUP_TRANSFER['C'], '0' * 64, 1),
+            lambda text: text.replace(
+                'Python 3.13.5', 'Python 3.14.5', 1),
+            lambda text: text.replace(
+                '| Main implementation, regular Release | 55/56 | 0 | 1 | '
+                '74.27 |',
+                '| Main implementation, regular Release | 55/56 | 0 | 1 | '
+                '74.28 |', 1),
+            lambda text: text.replace(
+                '| Corrected standalone, no private corpus | 118/118 | 0 | '
+                '0 | 199.18 |',
+                '| Corrected standalone, no private corpus | 117/118 | 0 | '
+                '0 | 199.18 |', 1),
+            lambda text: text.replace(
+                '`0,1,1,1,1,1,0`', '`0,1,1,1,1,1,1`', 1),
+            lambda text: text.replace(
+                '| Low | 105,835,200 bps | 2 / 1 |',
+                '| Low | 105,835,201 bps | 2 / 1 |', 1),
+            lambda text: text.replace(
+                '`NON_QUALIFYING_NO_HOLD`', '`QUALIFYING_NO_HOLD`', 1),
+            lambda text: text.replace(
+                '(SDK_GOLDENS_REFRESH_46.json)',
+                '(SDK_GOLDENS_REFRESH_47.json)', 1),
+            lambda text: text.replace('65ba13a8', '65ba13a9', 1),
+            lambda text: text.replace('30 fps', '24 fps', 1),
+        )
+        self.assertEqual(len(refresh_cases), 15)
+        for change in refresh_cases:
+            refuse_text(self.REFRESH_MARKDOWN, change)
+        self.assertEqual(refused - before, 15)
+
+        before = refused
+        readme_cases = (
+            lambda text: text.replace(self.SUMMARY_PIN, '0' * 64, 1),
+            lambda text: text.replace(self.VERIFICATION_PIN, '0' * 64, 1),
+            lambda text: text.replace('96-call plan', '95-call plan', 1),
+            lambda text: text.replace('28-call plan', '27-call plan', 1),
+            lambda text: text.replace(
+                'all eleven JSON records', 'all ten JSON records', 1),
+            lambda text: text.replace(
+                '(https://github.com/louis-0hrs/HyperCine/pull/298)',
+                '(https://github.com/louis-0hrs/HyperCine/pull/299)', 1),
+            lambda text: text.replace(
+                'input coefficient is (0,0): Y 2700\u21920, V 1063\u21920, '
+                'U 709\u21920.',
+                'input coefficient is (0,0): Y 2700\u21920, V 1063\u21920, '
+                'U 710\u21920.', 1),
+        )
+        self.assertEqual(len(readme_cases), 7)
+        for change in readme_cases:
+            refuse_text(self.README_MARKDOWN, change)
+        missing_link = texts[self.README_MARKDOWN].replace(
+            '(GOLDEN_RCA160_PRESERVATION.md)',
+            '(GOLDEN_RCA160_PRESERVATION_X.md)', 1)
+        self.assertNotEqual(missing_link, texts[self.README_MARKDOWN])
+        missing_links = tuple(re.findall(
+            r'\[[^\]]*\]\(([^)]+)\)', missing_link))
+        self.assertNotEqual(missing_links, self.LINKS[self.README_MARKDOWN])
+        refuse(lambda: self.check_doc_links(
+            self.root, self.README_MARKDOWN, missing_link))
+        self.assertEqual(refused - before, 8)
+
+        before = refused
+        preservation_cases = (
+            lambda text: text.replace(
+                'COMPLETE_SHA256_VERIFIED', 'COMPLETE', 1),
+            lambda text: text.replace(
+                self.PRESERVATION_DIRECTORY, 'rca160-other'),
+            lambda text: text.replace(
+                '**2,034 source files', '**2,035 source files', 1),
+            lambda text: text.replace(
+                '1,713,257,925 bytes**', '1,713,257,926 bytes**', 1),
+            lambda text: text.replace(
+                self.MANIFEST_HASHES['primary'], '0' * 64, 1),
+            lambda text: text.replace(
+                self.MANIFEST_HASHES['supplemental'], '0' * 64, 1),
+            lambda text: text.replace(
+                self.MANIFEST_HASHES['index'], '0' * 64, 1),
+            lambda text: text.replace(
+                'primary 2,018 files', 'primary 2,019 files', 1),
+            lambda text: text.replace(
+                'preserved 600 coefficient snapshots',
+                'preserved 601 coefficient snapshots', 1),
+            lambda text: text.replace(
+                'HYPERCINE_GOLDEN_DIR', 'HYPERCINE_GOLDEN_ROOT', 1),
+        )
+        self.assertEqual(len(preservation_cases), 10)
+        for change in preservation_cases:
+            refuse_text(self.PRESERVATION_MARKDOWN, change)
+        self.assertEqual(refused - before, 10)
+
+        before = refused
+        report_cases = (
+            lambda text: text.replace(self.INPUT_SHA256, '0' * 64, 1),
+            lambda text: text.replace('900396 bytes', '900397 bytes', 1),
+            lambda text: text.replace('0x1337BEEF', '0x1337BEEE', 1),
+            lambda text: text.replace(
+                '(evidence/sdk-rca-2026-10-28/verification.json)',
+                '(evidence/sdk-rca-2026-10-28/verification-X.json)', 1),
+            lambda text: text.replace(
+                'All **96/96 calls', 'All **95/96 calls', 1),
+            lambda text: text.replace(
+                'ran all 47 registered', 'ran all 48 registered', 1),
+        )
+        self.assertEqual(len(report_cases), 6)
+        for change in report_cases:
+            refuse_text(self.REPORT_MARKDOWN, change)
+        self.assertEqual(refused - before, 6)
+
+        before = refused
+        all_channels_cases = (
+            lambda text: text.replace(
+                'ROOT_CAUSE_CONFIRMED', 'ROOT_CAUSE_UNCONFIRMED'),
+            lambda text: text.replace(
+                'All **28/28** calls', 'All **27/28** calls', 1),
+            lambda text: text.replace(
+                'FULL/HALF = **28 decodes**',
+                'FULL/HALF = **27 decodes**', 1),
+            lambda text: text.replace(
+                'expected 2700, actual 0', 'expected 2701, actual 0', 1),
+            lambda text: text.replace(
+                '(SDK_RCA_2026-10-28.md)',
+                '(SDK_RCA_2026-11-28.md)', 1),
+        )
+        self.assertEqual(len(all_channels_cases), 5)
+        for change in all_channels_cases:
+            refuse_text(self.ALL_CHANNELS_MARKDOWN, change)
+        self.assertEqual(refused - before, 5)
+        self.assertEqual(refused, 141)
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
