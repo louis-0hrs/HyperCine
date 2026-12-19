@@ -1274,3 +1274,50 @@ cases are in memory or a temporary directory only), and makes no
 path-hygiene, configuration-time, reference or conformance claim; Part-7
 metadata (`MISSING_COVERAGE`) and a qualified reference run (`BLOCKED`)
 remain open.
+
+The same read-only gate mirror now also binds the six GOP2 issue-189
+receipts of 19-20 October 2026 under `docs/validation/`:
+`gop2_issue189_verifier_revision_2026-10-19.json` (2328 B, 68 lines,
+SHA-256 `c5673fab...`), `gop2_issue189_phaseb_tools_2026-10-19.json`
+(2434 B, 80 lines, `f4a5813a...`, a top-level list of 13 tool entries),
+`gop2_issue189_phaseb_handoff_2026-10-19.json` (2762 B, 75 lines,
+`3ba89799...`), `gop2_issue189_handoff_2026-10-19.json` (4491 B, 139
+lines, `6aace662...`), `gop2_issue189_windows_length_binding_review_2026-10-20.json`
+(2923 B, 82 lines, `835b1b92...`) and
+`gop2_issue189_windows_readonly_review_2026-10-19.json` (3501 B, 100
+lines, `2432811b...`); together 18,439 B, 544 lines (6 JSON). All six
+are stored LF, end with a newline, are accepted in LF and CRLF checkout
+form and are refused when empty, a Git LFS pointer, a lone carriage
+return, mixed endings or any size, digest, UTF-8, final-newline,
+line-count, top-level-key, canonical-digest or duplicate-key drift; all
+six remain outside the two docs attribute rule sets (`text:
+unspecified`). Cross-file pins bind the shared issue 189, the frozen
+upstream baseline revision and tree (derived by regex from the immutable
+gate sources), the shared candidate `7ed4a82e...` across the handoff
+references, phase-B geometries and read-only review, the shared
+representation fix `4a9f3f11...` as the length-binding review's
+`historical_verifier`, the read-only review's `length_binding_followup`
+name, the shared snapshot rehash (2144 files, 1,377,743,781 bytes,
+`9be8c2f1...`), the 82/112/57/90/90 per-geometry rehash and comparison
+counts, the shared input packets, the 180 phase-B and 224 phase-A
+comparisons, the 16/15/2/20/8/11 method and CTest counts including the
+differing stage-contract counts, the shared prepare-SDK 5750-byte
+`ed0ebb86...` pin and reference-inventory source digest, the
+`OWNER_2_16_DECISION_REQUIRED` gate, the two `FFmpeg and ffprobe
+unavailable` limitations, the `PASS`/`AVAILABLE` packet identities and
+the two phase-B handoff index files whose LF-normalized SHA-256 digests
+match their pinned `index_sha256` values. The 886 local negative cases
+(6 path-safety, 5 normalization, 48 file/byte mutations, 12 JSON
+syntax/duplicate-key and 815 structure/pin mutations) are refused with
+messages that carry no absolute paths, and no case is skipped; the
+LF/CRLF forms and the unmutated tree are the positive controls.
+S12-S31 stay unchanged; the standalone gate mirror now covers 126 checks
+at this stack (123 at S31, 120 at S30, 117 at S29, 114 at S28, 111 at
+S27, 108 at S26, 105 at S25, 102 at S24, 99 at S23, 96 at S22, 93 at
+S21, 90 at S20, 87 at S19, 84 at S18, 81 at S17, 78 at S16, 75 at S15,
+73 at S14, 70 at S13 and 49 on `1828a46`). This walk is read-only, runs
+no subprocess and no Git command, writes no repository file (all negative
+cases are in memory or a temporary directory only), and makes no
+path-hygiene, configuration-time, reference or conformance claim;
+Part-7 metadata (`MISSING_COVERAGE`) and a qualified reference run
+(`BLOCKED`) remain open.

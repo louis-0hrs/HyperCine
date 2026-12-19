@@ -18006,6 +18006,1306 @@ class RequiredCommandNovemberDecemberReceiptTests(unittest.TestCase):
             with self.subTest(description=description):
                 run()
 
+class RequiredCommandGop2Issue189ReceiptTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    _frozen_source = Path(__file__).resolve().parents[1].joinpath(
+        'ci', 'check_upstream_immutable.py').read_text(encoding='utf-8')
+    _frozen_match = re.search(
+        r"FROZEN_UPSTREAM_TREE = '([0-9a-f]{40})'", _frozen_source)
+    FROZEN_UPSTREAM_TREE = (
+        _frozen_match.group(1) if _frozen_match is not None else '')
+    del _frozen_source, _frozen_match
+    _baseline_source = Path(__file__).resolve().parents[1].joinpath(
+        'ci', 'test_upstream_immutable.py').read_text(encoding='utf-8')
+    _baseline_match = re.search(
+        r"FROZEN_UPSTREAM_BASELINE = '([0-9a-f]{40})'", _baseline_source)
+    FROZEN_UPSTREAM_BASELINE = (
+        _baseline_match.group(1) if _baseline_match is not None else '')
+    del _baseline_source, _baseline_match
+    FILES = {
+        'docs/validation/gop2_issue189_verifier_revision_2026-10-19.json': (
+            2328,
+            'c5673fab49f6ec5cb4baef40bed5005d36669bbf17c72955da7f3526f6914fae',
+            68),
+        'docs/validation/gop2_issue189_phaseb_tools_2026-10-19.json': (
+            2434,
+            'f4a5813a5647ce397d982bc067a98bf5c4c344fb1b1923bfcd009facbb4f077a',
+            80),
+        'docs/validation/gop2_issue189_phaseb_handoff_2026-10-19.json': (
+            2762,
+            '3ba897999911702ea2427b054cc5007356dcdf2fac736ade1130e4a0939ad4f4',
+            75),
+        'docs/validation/gop2_issue189_handoff_2026-10-19.json': (
+            4491,
+            '6aace6620de174f5011e5b17663dbf0f948d0f37c428c5da40b93d63941626df',
+            139),
+        'docs/validation/gop2_issue189_windows_length_binding_review_2026-10-20.json': (
+            2923,
+            '835b1b9239d37fee77c9033ce0c655e36c31239ec82ffb8e60bb5a6ceb2e3d9d',
+            82),
+        'docs/validation/gop2_issue189_windows_readonly_review_2026-10-19.json': (
+            3501,
+            '2432811b6c9e76bf01b00ea1af3e1dd9f1aa6b656eb6ca5a9b9dd96d3b269939',
+            100),
+    }
+    TOTAL_BYTES = 18439
+    TOTAL_LINES = 544
+    V = 'docs/validation/gop2_issue189_verifier_revision_2026-10-19.json'
+    T = 'docs/validation/gop2_issue189_phaseb_tools_2026-10-19.json'
+    B = 'docs/validation/gop2_issue189_phaseb_handoff_2026-10-19.json'
+    H = 'docs/validation/gop2_issue189_handoff_2026-10-19.json'
+    L = ('docs/validation/'
+         'gop2_issue189_windows_length_binding_review_2026-10-20.json')
+    R = ('docs/validation/'
+         'gop2_issue189_windows_readonly_review_2026-10-19.json')
+    DOC_ALIASES = {'v': V, 't': T, 'b': B, 'h': H, 'l': L, 'r': R}
+    JSON_KEYS = {
+        V: ('actual_phase_a_file_comparisons_verified',
+            'actual_phase_b_file_comparisons_verified',
+            'artifacts_regenerated',
+            'full_windows_standalone_external_suite_rerun',
+            'independent_child_sha', 'license', 'method_counts',
+            'native_cpu_ctest', 'reason', 'schema',
+            'sdk_free_gop2_contract_ctest', 'sources'),
+        B: ('candidate_bytes', 'candidate_files', 'corpus_relative_id',
+            'cpu_ctest', 'date', 'destination_readback',
+            'full_cuda_suite_rerun', 'geometries', 'issue', 'license',
+            'new_comparisons', 'new_mismatches', 'original_bytes',
+            'original_files', 'original_stage_binaries',
+            'phase_a_224_comparisons_rerun', 'phase_a_originals_modified',
+            'private_binding', 'reference_result', 'reference_status',
+            'release_gate', 'remaining_owner_action', 'schema',
+            'upstream_modified'),
+        H: ('corpus_binding', 'corpus_relative_id', 'date', 'issue',
+            'license', 'original_sdk_revision',
+            'raw_original_artifacts', 'raw_original_byte_length',
+            'raw_original_files_including_sidecars', 'references',
+            'release_gate', 'schema', 'sdk_upstream_tree',
+            'tool_index', 'validation'),
+        L: ('archived_tool_and_observer_scope', 'corpus_modified', 'date',
+            'exact_parent_length_rejections',
+            'external_decode_limitation',
+            'full_sdk_free_external_decode_rerun', 'geometries',
+            'historical_verifier', 'historical_windows_review',
+            'length_binding_fix', 'license',
+            'native_sdk_or_cuda_replayed', 'native_windows_cpu_ctest',
+            'new_corpus_copy', 'optimized_python_methods',
+            'persistent_corpus_reread', 'promotion_gate', 'schema',
+            'scoped_reference_review', 'snapshot_rehash',
+            'snapshot_reused', 'validator_sources'),
+        R: ('archived_tools_rehashed', 'candidate_sha', 'corpus_modified',
+            'date', 'encoder_executed',
+            'exact_parent_representation_rejections',
+            'external_decode_limitation',
+            'full_sdk_free_external_decode_rerun', 'geometries', 'issue',
+            'length_binding_followup', 'license',
+            'native_candidate_replayed', 'native_observer_replayed',
+            'native_windows_cpu_ctest', 'observer_patch_reproduction',
+            'optimized_python_methods', 'promotion_gate',
+            'reference_parent', 'representation_fix', 'review_scope',
+            'schema', 'scope_condition', 'scoped_reference_review',
+            'sdk_free_gop2_ctest', 'sdk_revision',
+            'snapshot_readback', 'validator_sources',
+            'verifier_integration'),
+    }
+    TOOL_KEYS = ('byte_length', 'id', 'license', 'sha256')
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+    PREFIX = 'GOP2 issue 189 receipts content'
+    DOC_DIGESTS = {
+        V: '7023350d20d875137372aa52492cf40d66ed9c98da2c6a5668d43b45c96f05b3',
+        T: 'e6e1c571916224597c72825666241d6e34f7d9147660a7151124aebda8871d2f',
+        B: '808cc8a88b9ffcf232a07b4fcde2f8f0e2fbb18498bf6842b6b4c43b32bdb8ee',
+        H: 'c873b7194f7b02e28ff1d0a56e43d1c5ecc35feafbfdbf11d37ce06490789b22',
+        L: 'd7ec716b970f65390063330c55cd94766e5ac5e8505147eb1644c0d970af4149',
+        R: '4dc3dbc9c4744dace674827bd30c27bb3d8cbc6d9c2d852836286ab32cadacbd',
+    }
+    V_SOURCES = (
+        ('tools_gop2_reference_inventory.py',
+         'tools/gop2_reference_inventory.py',
+         'a05c8c451f1a0d9552469ba0af26c37507ddffadb6acfdb31c3f7a18ac823fec',
+         23926),
+        ('tools_gop2_stage_contract.py', 'tools/gop2_stage_contract.py',
+         '8c5d05d1af6bc7c05478e261ba10219d94974b10cffea6c63935a5b5fe17056f',
+         18243),
+        ('tests_test_gop2_reference_inventory.py',
+         'tests/test_gop2_reference_inventory.py',
+         '7e0814a393edf824ff015dd0a2f6ce46fed9707c9d154061db010a856e0b3103',
+         13350),
+        ('tests_test_gop2_stage_contract.py',
+         'tests/test_gop2_stage_contract.py',
+         '600eef3a628ae6f6c653f0bd8f36403d8159246deb022557e96c343080245794',
+         5820),
+        ('ci_run_standalone.py', 'ci/run_standalone.py',
+         'ee2ca657074c520565b315ccf7dd5f0107c43ef9ed8e19c95f9b64d895c3ded6',
+         5721),
+        ('ci_test_standalone_gate.py', 'ci/test_standalone_gate.py',
+         '3ccc7e13cdf007efacd9b6cfa4280ad464fab4fd5dcb8ebdc258ba1a41eeec60',
+         4093),
+        ('CMakeLists.txt', 'CMakeLists.txt',
+         'eceb2395297791119487a3fd1ca96785ac05a6bec02f0ac3e443aa5b182d18e2',
+         25117),
+    )
+    T_TOOLS = (
+        ('gop2_stage_extract.exe', 924160,
+         '0a773e9497f60e66089c29462bfa2626a65a8ceac0b38494e2d1f7aae984d154'),
+        ('gop2_stage_compare.exe', 1186816,
+         '0e576d9ec6986e904cd7c86c76775a2db5a8f794fb75b7be909c6fe97a0bc86a'),
+        ('gop2_stage_extract.cpp', 12007,
+         'dbcd14f3439e46e073ea337e49fe36a824f9f9d9ce1d47ae1b041c4e4128b6c1'),
+        ('gop2_reference_export.cpp', 16316,
+         '75167622aa0c81ee4fab151836eb03679d81616f4edc552d7ec316443ba8559f'),
+        ('gop2_stage_compare.cpp', 6526,
+         'e63f4a1c3a3907debaab6c449a22acec9cccd2b94a0b88bb7f5c6a732fa69956'),
+        ('gop2_candidate_compare.cpp', 10327,
+         '459ae9f4ad75320f80d288681ec33311649987d4617f5688088bdda7bae8b9e1'),
+        ('prepare_gop2_stage_sdk.py', 5750,
+         'ed0ebb86b9f318df1145289376d4b5e678f2343cc8a32d486c76567094579878'),
+        ('gop2_stage_contract.py', 14610,
+         '2e08082a6bb0d9d10339c645553c2ba37352137048d3ae24ab517881597a3967'),
+        ('observer.json', 1283,
+         'fcd4897f5935c653191481d1faaf6d6be97d1b7eb9a900b4484d2c065b292db8'),
+        ('Codec/decoder.c', 763217,
+         'c9849be236c44216a770c498a4ccfc1550e2149040b727ebfd3c94006aff306f'),
+        ('Codec/wavelet.c', 260319,
+         'e086dc747c2c0d6ab0d8e402c90860049fc7397dc57f6024996bf453fa5ca5e9'),
+        ('stage_CMakeLists.txt', 1434,
+         'c09c976573d4954552b9dfe713f7bb44997565ff41fa3f66ef5ff12caa454b65'),
+        ('candidate_CMakeLists.txt', 1951,
+         '2cf76e2871e3e988bdc199b23798a8eae7c1f418f8456bb4be0fe8932c54cd75'),
+    )
+    B_GEOMETRIES = (
+        {
+            'geometry': [1920, 1080],
+            'pre_inverse_entropy_oracle': 'AVAILABLE',
+            'unclipped_signed_planes': 'AVAILABLE',
+            'signed_path': 'alternate_original_SDK_spatial_signed_path_'
+                           'with_default_output_parity',
+            'neutrality_frame_checks': 12,
+            'neutrality_resident_checks': 198,
+            'alternate_original_path_checks': 18,
+            'original_stage_count': 57,
+            'compared': 90,
+            'mismatched': 0,
+            'candidate_sha':
+                '7ed4a82ed97598454c2680bd264dedf259e6e7dc',
+            'input_packet': {
+                'byte_length': 897552,
+                'sha256': 'fab22de68bc73eaf99d204a5a569e215'
+                          '40dc346d2e72d1c76de9afe401b858f2',
+            },
+            'index_id': 'docs/validation/'
+                        'gop2_issue189_phaseb_1920x1080_2026-10-19.json',
+            'index_sha256': '0cee37d4a288f6ad6d7a27237e09c9d1c1d3953'
+                            '90b8b5daf6fad31e3fabac98a',
+        },
+        {
+            'geometry': [3840, 2160],
+            'pre_inverse_entropy_oracle': 'AVAILABLE',
+            'unclipped_signed_planes': 'AVAILABLE',
+            'signed_path': 'alternate_original_SDK_spatial_signed_path_'
+                           'with_default_output_parity',
+            'neutrality_frame_checks': 12,
+            'neutrality_resident_checks': 198,
+            'alternate_original_path_checks': 18,
+            'original_stage_count': 57,
+            'compared': 90,
+            'mismatched': 0,
+            'candidate_sha':
+                '7ed4a82ed97598454c2680bd264dedf259e6e7dc',
+            'input_packet': {
+                'byte_length': 2930956,
+                'sha256': '1ab74a2f6f72009d0216763bd4d2d820a8'
+                          '491d84b198064a1bf58ee1522f3804',
+            },
+            'index_id': 'docs/validation/'
+                        'gop2_issue189_phaseb_3840x2160_2026-10-19.json',
+            'index_sha256': 'b88fd92e14b3d03532dadbecc9c5b0c23fc2dae2'
+                            'f244d1375ec4ff8bbc66081e',
+        },
+    )
+    H_REFERENCES = (
+        {
+            'geometry': '1920x1080',
+            'source': [
+                {'frame_index': 0, 'producer': 'versioned_test_source_'
+                 'generator', 'status': 'AVAILABLE'},
+                {'frame_index': 1, 'producer': 'versioned_test_source_'
+                 'generator', 'status': 'AVAILABLE'},
+            ],
+            'packet_status': 'AVAILABLE',
+            'decoded_frames': [
+                {'YU64': 'AVAILABLE', 'frame_index': 0,
+                 'BGRA': 'AVAILABLE'},
+                {'YU64': 'AVAILABLE', 'frame_index': 1,
+                 'BGRA': 'AVAILABLE'},
+            ],
+            'reference_qualification':
+                'bounded_original_sdk_single_cpu_control',
+            'post_inverse_resident_stages': {
+                'count': 66, 'status': 'AVAILABLE'},
+            'pre_inverse_entropy_coefficients': {
+                'reason': 'no independently extracted original SDK '
+                          'pre-inverse dump',
+                'status': 'MISSING'},
+            'final_unclipped_signed_planes': {
+                'reason': 'packed clipped YU64 cannot substitute for '
+                          'original signed planes',
+                'status': 'MISSING'},
+            'candidate_sha': '7ed4a82ed97598454c2680bd264dedf259e6e7dc',
+            'candidate_comparisons': 112,
+            'candidate_mismatches': 0,
+            'topology': {
+                'chunks': 54, 'coefficient_bands': 51,
+                'control_records': 3,
+                'parser': 'candidate_strict_FIELDPLUS_parser'},
+            'raw_reference_manifest_sha256':
+                'b9eac9db4bae0a795240718b36f34e63973f9128f854eae2'
+                '12e68a7282cc4780',
+            'reference_index_sha256':
+                'b9eac9db4bae0a795240718b36f34e63973f9128f854eae2'
+                '12e68a7282cc4780',
+            'comparison_index_sha256':
+                '591f52589a97b3498179fbde793602067d8d8773f95b7e26'
+                '1940343d1624868b',
+        },
+        {
+            'geometry': '3840x2160',
+            'source': [
+                {'frame_index': 0, 'producer': 'versioned_test_source_'
+                 'generator', 'status': 'AVAILABLE'},
+                {'frame_index': 1, 'producer': 'versioned_test_source_'
+                 'generator', 'status': 'AVAILABLE'},
+            ],
+            'packet_status': 'AVAILABLE',
+            'decoded_frames': [
+                {'YU64': 'AVAILABLE', 'frame_index': 0,
+                 'BGRA': 'AVAILABLE'},
+                {'YU64': 'AVAILABLE', 'frame_index': 1,
+                 'BGRA': 'AVAILABLE'},
+            ],
+            'reference_qualification':
+                'bounded_original_sdk_single_cpu_control',
+            'post_inverse_resident_stages': {
+                'count': 66, 'status': 'AVAILABLE'},
+            'pre_inverse_entropy_coefficients': {
+                'reason': 'no independently extracted original SDK '
+                          'pre-inverse dump',
+                'status': 'MISSING'},
+            'final_unclipped_signed_planes': {
+                'reason': 'packed clipped YU64 cannot substitute for '
+                          'original signed planes',
+                'status': 'MISSING'},
+            'candidate_sha': '7ed4a82ed97598454c2680bd264dedf259e6e7dc',
+            'candidate_comparisons': 112,
+            'candidate_mismatches': 0,
+            'topology': {
+                'chunks': 54, 'coefficient_bands': 51,
+                'control_records': 3,
+                'parser': 'candidate_strict_FIELDPLUS_parser'},
+            'raw_reference_manifest_sha256':
+                '7c0326b9a961d5f5167cb43eb498097946e78cfc432f2d89'
+                '43e4ccdf75800d20',
+            'reference_index_sha256':
+                '7c0326b9a961d5f5167cb43eb498097946e78cfc432f2d89'
+                '43e4ccdf75800d20',
+            'comparison_index_sha256':
+                'ed513e71b2d42343470d11679f03a753aa491bf2169ba1fd'
+                '4eed8100d9a82284',
+        },
+    )
+    L_VALIDATOR_SOURCES = {
+        'gop2_reference_inventory.py': {
+            'byte_length': 23497,
+            'sha256': '0523852ea18189f1868dd36cb1d938b0a57eef7ff68334fa'
+                      '7b64056518f089c6',
+            'identity_basis':
+                'Git blob; checkout CRLF normalized for identity check'},
+        'gop2_stage_contract.py': {
+            'byte_length': 20199,
+            'sha256': 'd69ed9cde4a02b37272a6ce8bd93577085e66fbedcb4a1e'
+                      'de051bceb2ee99e58',
+            'identity_basis':
+                'Git blob; checkout CRLF normalized for identity check'},
+        'prepare_gop2_stage_sdk.py': {
+            'byte_length': 5750,
+            'sha256': 'ed0ebb86b9f318df1145289376d4b5e678f2343cc8a32d4'
+                      '86c76567094579878',
+            'identity_basis':
+                'Git blob; checkout CRLF normalized for identity check'},
+    }
+    L_GEOMETRIES = (
+        {
+            'geometry': '1920x1080',
+            'phase_a_originals_rehashed': 82,
+            'phase_a_comparisons_reverified': 112,
+            'phase_b_originals_rehashed': 57,
+            'phase_b_comparisons_reverified': 90,
+            'phase_b_direct_byte_comparisons': 90,
+            'public_private_index_identity': 'PASS',
+            'mismatched': 0,
+            'new_length_binding': 'PASS',
+        },
+        {
+            'geometry': '3840x2160',
+            'phase_a_originals_rehashed': 82,
+            'phase_a_comparisons_reverified': 112,
+            'phase_b_originals_rehashed': 57,
+            'phase_b_comparisons_reverified': 90,
+            'phase_b_direct_byte_comparisons': 90,
+            'public_private_index_identity': 'PASS',
+            'mismatched': 0,
+            'new_length_binding': 'PASS',
+        },
+    )
+    L_SNAPSHOT_REHASH = {
+        'files': 2144,
+        'byte_length': 1377743781,
+        'sorted_file_inventory_sha256':
+            '9be8c2f1e0a64c5c3e28a111bffbe4df1dfd5c03c83cad10f934b5e4c5f0b2c0',
+        'historical_inventory_identity': 'PASS',
+    }
+    L_OPTIMIZED_METHODS = {
+        'stage_contract': 17, 'reference_integrity': 20, 'ci_inventory': 8}
+    R_VALIDATOR_SOURCES = {
+        'gop2_reference_inventory.py': {
+            'byte_length': 23926,
+            'sha256': 'a05c8c451f1a0d9552469ba0af26c37507ddffadb6acfdb31'
+                      'c3f7a18ac823fec'},
+        'gop2_stage_contract.py': {
+            'byte_length': 19765,
+            'sha256': '4f30205281c7e7cb8b279220fd5b0d12437ee00f3c91702e'
+                      '45fa9c2564a538a8'},
+        'prepare_gop2_stage_sdk.py': {
+            'byte_length': 5862,
+            'sha256': 'c72edd48048d4d62b1ea41373eb758f4a20caee027bfd4b8'
+                      'b9b086ce20d9946a'},
+    }
+    R_GEOMETRIES = (
+        {
+            'geometry': '1920x1080',
+            'phase_a_artifacts_rehashed': 82,
+            'phase_a_comparisons_reverified': 112,
+            'phase_b_original_stages_rehashed': 57,
+            'phase_b_comparisons_reverified': 90,
+            'phase_b_direct_byte_comparisons': 90,
+            'mismatched': 0,
+            'input_packet': {
+                'byte_length': 897552,
+                'sha256': 'fab22de68bc73eaf99d204a5a569e215'
+                          '40dc346d2e72d1c76de9afe401b858f2',
+            },
+            'public_private_index_identity': 'PASS',
+            'toolchain_identity': 'PASS',
+        },
+        {
+            'geometry': '3840x2160',
+            'phase_a_artifacts_rehashed': 82,
+            'phase_a_comparisons_reverified': 112,
+            'phase_b_original_stages_rehashed': 57,
+            'phase_b_comparisons_reverified': 90,
+            'phase_b_direct_byte_comparisons': 90,
+            'mismatched': 0,
+            'input_packet': {
+                'byte_length': 2930956,
+                'sha256': '1ab74a2f6f72009d0216763bd4d2d820a8'
+                          '491d84b198064a1bf58ee1522f3804',
+            },
+            'public_private_index_identity': 'PASS',
+            'toolchain_identity': 'PASS',
+        },
+    )
+    R_SNAPSHOT_READBACK = {
+        'schema': 'hypercine.gop2.review_snapshot/1',
+        'files': 2144,
+        'byte_length': 1377743781,
+        'sorted_file_inventory_sha256':
+            '9be8c2f1e0a64c5c3e28a111bffbe4df1dfd5c03c83cad10f934b5e4c5f0b2c0',
+        'source_open_mode': 'rb',
+        'destination_readback': 'SHA256_AND_LENGTH_PASS',
+        'private_corpus_modified': False,
+    }
+    R_OPTIMIZED_METHODS = {
+        'stage_contract': 14, 'reference_integrity': 20, 'ci_inventory': 8}
+
+    @classmethod
+    def require(cls, condition, message):
+        if not condition:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_value(cls, value, expected, message):
+        if type(value) is not type(expected):
+            raise ValueError(cls.PREFIX + ' ' + message + ' type drift')
+        if isinstance(expected, dict):
+            if tuple(sorted(value)) != tuple(sorted(expected)):
+                raise ValueError(cls.PREFIX + ' ' + message + ' key drift')
+            for key in expected:
+                cls.require_value(value[key], expected[key], message)
+        elif isinstance(expected, list):
+            if len(value) != len(expected):
+                raise ValueError(cls.PREFIX + ' ' + message + ' length drift')
+            for item, expected_item in zip(value, expected):
+                cls.require_value(item, expected_item, message)
+        elif isinstance(expected, (str, int, float, bool)):
+            if value != expected:
+                raise ValueError(cls.PREFIX + ' ' + message)
+        else:
+            raise ValueError(cls.PREFIX + ' ' + message + ' unsupported pin')
+
+    @classmethod
+    def require_hex(cls, value, length, message):
+        cls.require(
+            isinstance(value, str) and len(value) == length
+            and all(character in '0123456789abcdef' for character in value),
+            message)
+
+    @staticmethod
+    def canonical_digest(value):
+        return hashlib.sha256(json.dumps(
+            value, sort_keys=True, separators=(',', ':'),
+            ensure_ascii=False).encode('utf-8')).hexdigest()
+
+    @classmethod
+    def path_parts(cls, relative):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative
+                or relative.startswith('/') or chr(92) in relative
+                or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError(cls.PREFIX + ' file path is unsafe: ' + label)
+        return parts
+
+    @classmethod
+    def normalize_file_bytes(cls, relative, raw):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(relative, str) or not relative:
+            raise ValueError(
+                cls.PREFIX + ' file path is unsafe: ' + label)
+        if not isinstance(raw, bytes):
+            raise ValueError(
+                cls.PREFIX + ' file content is not bytes: ' + label)
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError(
+                cls.PREFIX + ' file is a Git LFS pointer: ' + label)
+        if raw.count(b'\r') != raw.count(b'\r\n'):
+            raise ValueError(
+                cls.PREFIX + ' file has a lone carriage return: ' + label)
+        data = raw.replace(b'\r\n', b'\n')
+        if raw not in (data, data.replace(b'\n', b'\r\n')):
+            raise ValueError(
+                cls.PREFIX + ' file line ending drift: ' + label)
+        return data
+
+    @classmethod
+    def check_file_bytes(cls, relative, raw, byte_length, digest, line_count):
+        data = cls.normalize_file_bytes(relative, raw)
+        if not data:
+            raise ValueError(cls.PREFIX + ' file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError(cls.PREFIX + ' file size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(
+                cls.PREFIX + ' file digest mismatch: ' + relative)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                cls.PREFIX + ' file is not UTF-8: ' + relative) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                cls.PREFIX + ' file has no final newline: ' + relative)
+        lines = text[:-1].split('\n')
+        if len(lines) != line_count:
+            raise ValueError(
+                cls.PREFIX + ' file line count mismatch: ' + relative)
+        return data
+
+    @classmethod
+    def check_content_file(cls, root, relative):
+        parts = cls.path_parts(relative)
+        byte_length, digest, line_count = cls.FILES[relative]
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(cls.PREFIX + ' file is missing: ' + relative)
+        return cls.check_file_bytes(
+            relative, target.read_bytes(), byte_length, digest, line_count)
+
+    @classmethod
+    def load_json(cls, relative, text):
+        label = relative if isinstance(relative, str) else repr(relative)
+        prefix = cls.PREFIX
+
+        def reject_duplicates(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(
+                        prefix + ' JSON duplicate key: ' + label)
+                result[key] = value
+            return result
+
+        try:
+            return json.loads(text, object_pairs_hook=reject_duplicates)
+        except ValueError as caught:
+            if str(caught).startswith(prefix):
+                raise
+            raise ValueError(
+                prefix + ' is not valid JSON: ' + label) from None
+
+    @classmethod
+    def load_documents(cls, root):
+        documents = {}
+        total_bytes = 0
+        total_lines = 0
+        for relative in sorted(cls.FILES):
+            data = cls.check_content_file(root, relative)
+            total_bytes += len(data)
+            total_lines += cls.FILES[relative][2]
+            documents[relative] = cls.load_json(
+                relative, data.decode('utf-8'))
+        if total_bytes != cls.TOTAL_BYTES or total_lines != cls.TOTAL_LINES:
+            raise ValueError(cls.PREFIX + ' total size or line drift')
+        return documents
+
+    @classmethod
+    def check_verifier_revision(cls, document):
+        rv = cls.require_value
+        rv(document['schema'], 'hypercine.gop2.verifier_revision/1',
+           'verifier revision schema drift')
+        rv(document['license'], 'MIT OR Apache-2.0',
+           'verifier revision license drift')
+        cls.require_hex(
+            document['independent_child_sha'], 40,
+            'verifier revision child pin drift')
+        rv(document['artifacts_regenerated'], False,
+           'verifier revision artifact flag drift')
+        rv(document['actual_phase_a_file_comparisons_verified'], 224,
+           'verifier revision phase A count drift')
+        rv(document['actual_phase_b_file_comparisons_verified'], 180,
+           'verifier revision phase B count drift')
+        rv(document['native_cpu_ctest'],
+           {'passed': 16, 'failed': 0, 'skipped': 0},
+           'verifier revision native ctest drift')
+        rv(document['sdk_free_gop2_contract_ctest'],
+           {'passed': 2, 'failed': 0},
+           'verifier revision contract ctest drift')
+        rv(document['method_counts'],
+           {'ci_inventory': 8, 'reference_integrity': 20,
+            'original_stage_contract': 11},
+           'verifier revision method counts drift')
+        rv(document['full_windows_standalone_external_suite_rerun'], False,
+           'verifier revision rerun flag drift')
+        rv(document['reason'],
+           'FFmpeg and ffprobe unavailable; only the two GOP2 contract '
+           'CTests run in SDK-free configuration',
+           'verifier revision reason drift')
+        sources = document['sources']
+        cls.require(isinstance(sources, list),
+                    'verifier revision sources type drift')
+        rv(len(sources), 7, 'verifier revision source count drift')
+        for index, expected in enumerate(cls.V_SOURCES):
+            entry = sources[index]
+            specialized = tuple(sorted(entry)) == (
+                'byte_length', 'id', 'repository_source', 'sha256')
+            if not specialized:
+                raise ValueError(
+                    cls.PREFIX + ' verifier revision source keys drift')
+            rv(entry['id'], expected[0],
+               'verifier revision source id drift')
+            rv(entry['repository_source'], expected[1],
+               'verifier revision source path drift')
+            rv(entry['sha256'], expected[2],
+               'verifier revision source digest drift')
+            rv(entry['byte_length'], expected[3],
+               'verifier revision source size drift')
+
+    @classmethod
+    def check_phaseb_tools(cls, document):
+        rv = cls.require_value
+        cls.require(isinstance(document, list),
+                    'phaseb tools JSON type drift')
+        rv(len(document), 13, 'phaseb tools count drift')
+        for index, expected in enumerate(cls.T_TOOLS):
+            entry = document[index]
+            if tuple(sorted(entry)) != cls.TOOL_KEYS:
+                raise ValueError(cls.PREFIX + ' phaseb tools keys drift')
+            rv(entry['id'], expected[0], 'phaseb tools id drift')
+            rv(entry['byte_length'], expected[1], 'phaseb tools size drift')
+            rv(entry['sha256'], expected[2],
+               'phaseb tools digest drift')
+            rv(entry['license'], 'MIT OR Apache-2.0',
+               'phaseb tools license drift')
+
+    @classmethod
+    def check_phaseb_handoff(cls, root, document):
+        rv = cls.require_value
+        rv(document['schema'], 'hypercine.gop2.phaseb_handoff/1',
+           'phaseb handoff schema drift')
+        rv(document['license'], 'MIT OR Apache-2.0',
+           'phaseb handoff license drift')
+        rv(document['issue'], 189, 'phaseb handoff issue drift')
+        rv(document['date'], '2026-10-19', 'phaseb handoff date drift')
+        rv(document['reference_status'], 'AVAILABLE',
+           'phaseb handoff reference status drift')
+        rv(document['reference_result'],
+           'PASS_FOR_PINNED_ORIGINAL_SDK_CONTROL_PACKETS',
+           'phaseb handoff reference result drift')
+        rv(document['release_gate'], 'OWNER_REVIEW_REQUIRED',
+           'phaseb handoff release gate drift')
+        rv(document['private_binding'], 'HYPERCINE_GOLDEN_DIR',
+           'phaseb handoff private binding drift')
+        rv(document['corpus_relative_id'],
+           'golden/windows/gop2/issue189-20261019-phaseb-r1',
+           'phaseb handoff corpus id drift')
+        rv(document['original_stage_binaries'], 114,
+           'phaseb handoff original stage binaries drift')
+        rv(document['original_files'], 350,
+           'phaseb handoff original files drift')
+        rv(document['original_bytes'], 166391923,
+           'phaseb handoff original bytes drift')
+        rv(document['candidate_files'], 544,
+           'phaseb handoff candidate files drift')
+        rv(document['candidate_bytes'], 186785696,
+           'phaseb handoff candidate bytes drift')
+        rv(document['new_comparisons'], 180,
+           'phaseb handoff comparisons drift')
+        rv(document['new_mismatches'], 0,
+           'phaseb handoff mismatches drift')
+        rv(document['phase_a_originals_modified'], False,
+           'phaseb handoff phase A modified flag drift')
+        rv(document['phase_a_224_comparisons_rerun'], False,
+           'phaseb handoff phase A rerun flag drift')
+        rv(document['upstream_modified'], False,
+           'phaseb handoff upstream modified flag drift')
+        rv(document['full_cuda_suite_rerun'], False,
+           'phaseb handoff CUDA rerun flag drift')
+        rv(document['cpu_ctest'],
+           {'passed': 16, 'skipped': 0, 'failed': 0},
+           'phaseb handoff cpu ctest drift')
+        rv(document['remaining_owner_action'],
+           'Independently review v2 observer source and alternate frozen '
+           'SDK signed-path qualification before accepting #189; no '
+           'release or merge authorization',
+           'phaseb handoff remaining owner action drift')
+        rv(document['destination_readback'],
+           'VERIFIED_SHA256_AND_LENGTH',
+           'phaseb handoff destination readback drift')
+        geometries = document['geometries']
+        cls.require(isinstance(geometries, list),
+                    'phaseb handoff geometries type drift')
+        rv(len(geometries), 2, 'phaseb handoff geometry count drift')
+        for index, expected in enumerate(cls.B_GEOMETRIES):
+            geometry = geometries[index]
+            rv(geometry, expected, 'phaseb handoff geometry drift')
+            parts = cls.path_parts(geometry['index_id'])
+            cls.require(
+                tuple(parts[:2]) == ('docs', 'validation')
+                and geometry['index_id'].endswith('.json'),
+                'phaseb handoff index path scope drift')
+            target = root.joinpath(*parts)
+            if target.is_symlink() or not target.is_file():
+                raise ValueError(
+                    cls.PREFIX + ' phaseb handoff index is missing: '
+                    + geometry['index_id'])
+            data = cls.normalize_file_bytes(
+                geometry['index_id'], target.read_bytes())
+            if hashlib.sha256(data).hexdigest() != geometry['index_sha256']:
+                raise ValueError(
+                    cls.PREFIX + ' phaseb handoff index digest drift: '
+                    + geometry['index_id'])
+
+    @classmethod
+    def check_handoff(cls, document):
+        rv = cls.require_value
+        rv(document['schema'], 'hypercine.gop2.handoff/1',
+           'handoff schema drift')
+        rv(document['license'], 'MIT OR Apache-2.0',
+           'handoff license drift')
+        rv(document['issue'], 189, 'handoff issue drift')
+        rv(document['date'], '2026-10-19', 'handoff date drift')
+        rv(document['release_gate'], 'BLOCKED',
+           'handoff release gate drift')
+        rv(document['corpus_binding'], 'HYPERCINE_GOLDEN_DIR',
+           'handoff corpus binding drift')
+        rv(document['corpus_relative_id'],
+           'golden/windows/gop2/issue189-20261019-r1',
+           'handoff corpus id drift')
+        cls.require_hex(cls.FROZEN_UPSTREAM_BASELINE, 40,
+                        'frozen upstream baseline derivation failed')
+        cls.require_hex(cls.FROZEN_UPSTREAM_TREE, 40,
+                        'frozen upstream tree derivation failed')
+        rv(document['original_sdk_revision'], cls.FROZEN_UPSTREAM_BASELINE,
+           'handoff original SDK revision drift')
+        rv(document['sdk_upstream_tree'], cls.FROZEN_UPSTREAM_TREE,
+           'handoff SDK upstream tree drift')
+        rv(document['raw_original_artifacts'], 164,
+           'handoff raw original artifacts drift')
+        rv(document['raw_original_files_including_sidecars'], 496,
+           'handoff raw original files drift')
+        rv(document['raw_original_byte_length'], 670478145,
+           'handoff raw original bytes drift')
+        rv(document['tool_index'], {
+            'id': 'tools/tool_index.json',
+            'byte_length': 1779,
+            'sha256': 'a827dc76a10169a59da98ab7141227a329ec6898cdcffcef'
+                      '0c9a4101dc6287e6',
+        }, 'handoff tool index drift')
+        rv(document['validation'], {
+            'performance_claim': False,
+            'cpu_release_ctest': {'passed': 15, 'skipped': 0, 'failed': 0},
+            'candidate_exact_comparisons': 224,
+            'upstream_modified': False,
+            'candidate_mismatches': 0,
+            'full_candidate_cuda_suite_rerun': False,
+        }, 'handoff validation drift')
+        references = document['references']
+        cls.require(isinstance(references, list),
+                    'handoff references type drift')
+        rv(len(references), 2, 'handoff reference count drift')
+        for index, expected in enumerate(cls.H_REFERENCES):
+            rv(references[index], expected,
+               'handoff reference drift %d' % index)
+
+    @classmethod
+    def check_length_binding_review(cls, document):
+        rv = cls.require_value
+        rv(document['schema'],
+           'hypercine.gop2.windows_length_binding_review/1',
+           'length binding schema drift')
+        rv(document['license'], 'MIT OR Apache-2.0',
+           'length binding license drift')
+        rv(document['date'], '2026-10-20', 'length binding date drift')
+        cls.require_hex(
+            document['historical_windows_review'], 40,
+            'length binding historical windows review drift')
+        cls.require_hex(
+            document['historical_verifier'], 40,
+            'length binding historical verifier drift')
+        cls.require_hex(
+            document['length_binding_fix'], 40,
+            'length binding fix pin drift')
+        rv(document['snapshot_reused'], True,
+           'length binding snapshot reuse drift')
+        rv(document['new_corpus_copy'], False,
+           'length binding corpus copy flag drift')
+        rv(document['corpus_modified'], False,
+           'length binding corpus modified flag drift')
+        rv(document['native_sdk_or_cuda_replayed'], False,
+           'length binding native replay flag drift')
+        rv(document['promotion_gate'], 'OWNER_2_16_DECISION_REQUIRED',
+           'length binding promotion gate drift')
+        rv(document['validator_sources'], cls.L_VALIDATOR_SOURCES,
+           'length binding validator sources drift')
+        rv(document['geometries'], list(cls.L_GEOMETRIES),
+           'length binding geometries drift')
+        rv(document['exact_parent_length_rejections'],
+           {'methods_run': 17, 'expected_failures': 4, 'errors': 0},
+           'length binding length rejections drift')
+        rv(document['scoped_reference_review'],
+           'PINNED_REFERENCE_LENGTH_BINDING_PASS_AT_9c37423',
+           'length binding scoped reference review drift')
+        rv(document['snapshot_rehash'], cls.L_SNAPSHOT_REHASH,
+           'length binding snapshot rehash drift')
+        rv(document['native_windows_cpu_ctest'], {
+            'passed': 16, 'failed': 0, 'skipped': 0,
+            'seconds': 28.23, 'python_optimize': True,
+        }, 'length binding native ctest drift')
+        rv(document['optimized_python_methods'],
+           cls.L_OPTIMIZED_METHODS,
+           'length binding optimized method counts drift')
+        rv(document['full_sdk_free_external_decode_rerun'], False,
+           'length binding external decode flag drift')
+        rv(document['external_decode_limitation'],
+           'FFmpeg and ffprobe unavailable',
+           'length binding external decode limitation drift')
+        rv(document['archived_tool_and_observer_scope'],
+           'Historical #200 semantic review; full snapshot bytes rehashed '
+           'unchanged',
+           'length binding archived scope drift')
+        rv(document['persistent_corpus_reread'], False,
+           'length binding persistent reread flag drift')
+
+    @classmethod
+    def check_readonly_review(cls, document):
+        rv = cls.require_value
+        rv(document['schema'],
+           'hypercine.gop2.windows_readonly_review/1',
+           'readonly review schema drift')
+        rv(document['license'], 'MIT OR Apache-2.0',
+           'readonly review license drift')
+        rv(document['date'], '2026-10-19', 'readonly review date drift')
+        rv(document['issue'], 189, 'readonly review issue drift')
+        cls.require_hex(document['reference_parent'], 40,
+                        'readonly review reference parent drift')
+        cls.require_hex(document['representation_fix'], 40,
+                        'readonly review representation fix drift')
+        cls.require_hex(document['candidate_sha'], 40,
+                        'readonly review candidate pin drift')
+        cls.require_hex(document['sdk_revision'], 40,
+                        'readonly review SDK revision drift')
+        rv(document['geometries'], list(cls.R_GEOMETRIES),
+           'readonly review geometries drift')
+        rv(document['archived_tools_rehashed'], 22,
+           'readonly review archived tools drift')
+        rv(document['observer_patch_reproduction'], 'PASS',
+           'readonly review observer patch drift')
+        rv(document['corpus_modified'], False,
+           'readonly review corpus modified flag drift')
+        rv(document['encoder_executed'], False,
+           'readonly review encoder flag drift')
+        rv(document['native_candidate_replayed'], False,
+           'readonly review native candidate flag drift')
+        rv(document['native_observer_replayed'], False,
+           'readonly review native observer flag drift')
+        rv(document['review_scope'],
+           'Two pinned original SDK packets and named stages only',
+           'readonly review scope drift')
+        rv(document['promotion_gate'], 'OWNER_2_16_DECISION_REQUIRED',
+           'readonly review promotion gate drift')
+        rv(document['verifier_integration'],
+           'PR_196_REQUIRED_BEFORE_PR_190_ACCEPTANCE',
+           'readonly review verifier integration drift')
+        rv(document['snapshot_readback'], cls.R_SNAPSHOT_READBACK,
+           'readonly review snapshot readback drift')
+        rv(document['validator_sources'], cls.R_VALIDATOR_SOURCES,
+           'readonly review validator sources drift')
+        rv(document['native_windows_cpu_ctest'], {
+            'passed': 16, 'failed': 0, 'skipped': 0, 'seconds': 26.51},
+           'readonly review native ctest drift')
+        rv(document['sdk_free_gop2_ctest'],
+           {'passed': 2, 'failed': 0, 'skipped': 0},
+           'readonly review contract ctest drift')
+        rv(document['optimized_python_methods'],
+           cls.R_OPTIMIZED_METHODS,
+           'readonly review optimized method counts drift')
+        rv(document['exact_parent_representation_rejections'],
+           {'methods': 3, 'expected_failures': 15, 'errors': 0},
+           'readonly review representation rejections drift')
+        rv(document['full_sdk_free_external_decode_rerun'], False,
+           'readonly review external decode flag drift')
+        rv(document['external_decode_limitation'],
+           'FFmpeg and ffprobe unavailable',
+           'readonly review external decode limitation drift')
+        rv(document['scoped_reference_review'],
+           'PINNED_REFERENCE_REVIEW_ACCEPTED_AT_4a9f3f1',
+           'readonly review scoped reference review drift')
+        rv(document['scope_condition'],
+           'Historical review at #196 4a9f3f1 only; #199 length checks '
+           'were not present',
+           'readonly review scope condition drift')
+        rv(document['length_binding_followup'],
+           'gop2_issue189_windows_length_binding_review_2026-10-20.json',
+           'readonly review length binding followup drift')
+
+    @classmethod
+    def check_cross_references(cls, documents):
+        require = cls.require
+        rv = cls.require_value
+        v = documents[cls.V]
+        t = documents[cls.T]
+        b = documents[cls.B]
+        h = documents[cls.H]
+        l = documents[cls.L]
+        r = documents[cls.R]
+        require(h['issue'] == r['issue'] == b['issue'] == 189,
+                'cross-file issue pin drift')
+        require(h['original_sdk_revision'] == r['sdk_revision']
+                == cls.FROZEN_UPSTREAM_BASELINE,
+                'cross-file SDK revision pin drift')
+        for reference in h['references']:
+            require(reference['candidate_sha'] == r['candidate_sha'],
+                    'cross-file candidate pin drift')
+        for geometry in b['geometries']:
+            require(geometry['candidate_sha'] == r['candidate_sha'],
+                    'cross-file phaseb candidate pin drift')
+        require(r['representation_fix'] == l['historical_verifier'],
+                'cross-file representation fix pin drift')
+        require(r['length_binding_followup']
+                == 'gop2_issue189_windows_length_binding_review_'
+                   '2026-10-20.json',
+                'cross-file length binding followup pin drift')
+        require(r['snapshot_readback']['files']
+                == l['snapshot_rehash']['files'] == 2144,
+                'cross-file snapshot files pin drift')
+        require(r['snapshot_readback']['byte_length']
+                == l['snapshot_rehash']['byte_length'] == 1377743781,
+                'cross-file snapshot bytes pin drift')
+        require(r['snapshot_readback']['sorted_file_inventory_sha256']
+                == l['snapshot_rehash']['sorted_file_inventory_sha256'],
+                'cross-file snapshot inventory pin drift')
+        require(l['snapshot_reused'] is True
+                and l['new_corpus_copy'] is False
+                and l['corpus_modified'] is False
+                and r['corpus_modified'] is False,
+                'cross-file corpus reuse drift')
+        require(l['promotion_gate'] == r['promotion_gate']
+                == 'OWNER_2_16_DECISION_REQUIRED',
+                'cross-file promotion gate pin drift')
+        require(l['external_decode_limitation']
+                == r['external_decode_limitation']
+                == 'FFmpeg and ffprobe unavailable',
+                'cross-file external decode limitation drift')
+        require(set(l['validator_sources']) == set(r['validator_sources']),
+                'cross-file validator source set drift')
+        require(tuple(sorted(
+            l['validator_sources']['prepare_gop2_stage_sdk.py']))
+                == ('byte_length', 'identity_basis', 'sha256'),
+                'cross-file validator source keys drift')
+        tools = {item['id']: item for item in t}
+        require(tools['prepare_gop2_stage_sdk.py']['byte_length']
+                == l['validator_sources']
+                ['prepare_gop2_stage_sdk.py']['byte_length'] == 5750,
+                'cross-file prepare SDK size pin drift')
+        require(tools['prepare_gop2_stage_sdk.py']['sha256']
+                == l['validator_sources']
+                ['prepare_gop2_stage_sdk.py']['sha256'],
+                'cross-file prepare SDK digest pin drift')
+        require(l['validator_sources']['gop2_reference_inventory.py']
+                ['byte_length'] == 23497
+                and l['validator_sources']['gop2_stage_contract.py']
+                ['byte_length'] == 20199,
+                'cross-file validator sizes drift')
+        require(r['validator_sources']['gop2_reference_inventory.py']
+                ['byte_length'] == 23926
+                and r['validator_sources']['gop2_stage_contract.py']
+                ['byte_length'] == 19765
+                and r['validator_sources']['prepare_gop2_stage_sdk.py']
+                ['byte_length'] == 5862,
+                'cross-file review validator sizes drift')
+        require(v['sources'][0]['sha256']
+                == r['validator_sources']['gop2_reference_inventory.py']
+                ['sha256']
+                == 'a05c8c451f1a0d9552469ba0af26c37507ddffadb6acfdb31'
+                   'c3f7a18ac823fec',
+                'cross-file reference inventory digest drift')
+        require(tuple(item['id'] for item in t)
+                == tuple(item[0] for item in cls.T_TOOLS),
+                'cross-file tool order drift')
+        require(v['method_counts']['reference_integrity']
+                == l['optimized_python_methods']['reference_integrity']
+                == r['optimized_python_methods']['reference_integrity']
+                == 20,
+                'cross-file reference integrity count drift')
+        require(v['method_counts']['ci_inventory']
+                == l['optimized_python_methods']['ci_inventory']
+                == r['optimized_python_methods']['ci_inventory'] == 8,
+                'cross-file ci inventory count drift')
+        require(v['method_counts']['original_stage_contract'] == 11
+                and l['optimized_python_methods']['stage_contract'] == 17
+                and r['optimized_python_methods']['stage_contract'] == 14,
+                'cross-file stage contract count drift')
+        require(v['native_cpu_ctest']['passed']
+                == l['native_windows_cpu_ctest']['passed']
+                == r['native_windows_cpu_ctest']['passed'] == 16,
+                'cross-file native ctest pass pin drift')
+        require(v['sdk_free_gop2_contract_ctest']['passed']
+                == r['sdk_free_gop2_ctest']['passed'] == 2,
+                'cross-file contract ctest pass pin drift')
+        require(h['validation']['cpu_release_ctest']['passed'] == 15
+                and b['cpu_ctest']['passed'] == 16,
+                'cross-file release ctest count drift')
+        require(b['new_comparisons']
+                == v['actual_phase_b_file_comparisons_verified']
+                == 2 * l['geometries'][0]['phase_b_comparisons_reverified']
+                == 180,
+                'cross-file phase B comparison count drift')
+        require(v['actual_phase_a_file_comparisons_verified']
+                == 2 * r['geometries'][0]['phase_a_comparisons_reverified']
+                == 224,
+                'cross-file phase A comparison count drift')
+        for index in range(2):
+            require(r['geometries'][index]['geometry']
+                    == l['geometries'][index]['geometry']
+                    == '%dx%d' % tuple(b['geometries'][index]['geometry'])
+                    == h['references'][index]['geometry'],
+                    'cross-file geometry string drift')
+            require(r['geometries'][index]['input_packet']
+                    == b['geometries'][index]['input_packet'],
+                    'cross-file input packet drift')
+            require(r['geometries'][index]['phase_a_artifacts_rehashed']
+                    == l['geometries'][index]['phase_a_originals_rehashed']
+                    == 82,
+                    'cross-file phase A rehash count drift')
+            require(r['geometries'][index]['phase_a_comparisons_reverified']
+                    == l['geometries'][index]
+                    ['phase_a_comparisons_reverified'] == 112,
+                    'cross-file phase A reverify count drift')
+            require(r['geometries'][index]
+                    ['phase_b_original_stages_rehashed']
+                    == l['geometries'][index]['phase_b_originals_rehashed']
+                    == b['geometries'][index]['original_stage_count'] == 57,
+                    'cross-file phase B rehash count drift')
+            require(r['geometries'][index]
+                    ['phase_b_comparisons_reverified']
+                    == l['geometries'][index]
+                    ['phase_b_comparisons_reverified']
+                    == b['geometries'][index]['compared'] == 90,
+                    'cross-file phase B reverify count drift')
+            require(r['geometries'][index]
+                    ['phase_b_direct_byte_comparisons']
+                    == l['geometries'][index]
+                    ['phase_b_direct_byte_comparisons'] == 90,
+                    'cross-file phase B direct compare drift')
+            require(r['geometries'][index]['mismatched']
+                    == l['geometries'][index]['mismatched']
+                    == b['geometries'][index]['mismatched']
+                    == h['references'][index]['candidate_mismatches'] == 0,
+                    'cross-file mismatch count drift')
+            require(r['geometries'][index]
+                    ['public_private_index_identity']
+                    == l['geometries'][index]
+                    ['public_private_index_identity'] == 'PASS'
+                    and h['references'][index]['packet_status']
+                    == 'AVAILABLE'
+                    and b['geometries'][index]
+                    ['pre_inverse_entropy_oracle'] == 'AVAILABLE'
+                    and b['geometries'][index]
+                    ['unclipped_signed_planes'] == 'AVAILABLE',
+                    'cross-file packet availability drift')
+        require(h['references'][0]['candidate_comparisons']
+                == h['references'][1]['candidate_comparisons'] == 112
+                and h['validation']['candidate_exact_comparisons'] == 224,
+                'cross-file handoff comparison count drift')
+        require(h['references'][0]['topology']
+                == h['references'][1]['topology'],
+                'cross-file topology drift')
+        rv(h['references'][0]['raw_reference_manifest_sha256'],
+           h['references'][0]['reference_index_sha256'],
+           'handoff reference manifest/index identity drift')
+        rv(h['references'][1]['raw_reference_manifest_sha256'],
+           h['references'][1]['reference_index_sha256'],
+           'handoff reference manifest/index identity drift')
+        require(b['new_mismatches'] == 0
+                and b['phase_a_originals_modified'] is False
+                and b['phase_a_224_comparisons_rerun'] is False
+                and b['upstream_modified'] is False
+                and h['validation']['upstream_modified'] is False
+                and v['artifacts_regenerated'] is False,
+                'cross-file immutability flag drift')
+        require(l['native_windows_cpu_ctest']['failed'] == 0
+                and l['native_windows_cpu_ctest']['skipped'] == 0
+                and r['native_windows_cpu_ctest']['failed'] == 0
+                and r['native_windows_cpu_ctest']['skipped'] == 0
+                and v['native_cpu_ctest']['failed'] == 0
+                and v['native_cpu_ctest']['skipped'] == 0,
+                'cross-file native ctest failure drift')
+        require(l['exact_parent_length_rejections']['errors'] == 0
+                and r['exact_parent_representation_rejections']['errors']
+                == 0,
+                'cross-file rejection error drift')
+        require(len(h['references'][0]['source']) == 2
+                and len(h['references'][1]['source']) == 2
+                and len(h['references'][0]['decoded_frames']) == 2
+                and len(h['references'][1]['decoded_frames']) == 2,
+                'cross-file frame count drift')
+
+    @classmethod
+    def check_structure(cls, root, documents):
+        require = cls.require
+        require(tuple(sorted(documents)) == tuple(sorted(cls.FILES)),
+                'document set drift')
+        for relative in sorted(cls.FILES):
+            document = documents[relative]
+            if relative == cls.T:
+                require(isinstance(document, list),
+                        'phaseb tools JSON type drift')
+            else:
+                require(isinstance(document, dict),
+                        'JSON object drift: ' + relative)
+                require(tuple(sorted(document)) == cls.JSON_KEYS[relative],
+                        'top-level key drift: ' + relative)
+            if cls.canonical_digest(document) != cls.DOC_DIGESTS[relative]:
+                raise ValueError(
+                    cls.PREFIX + ' canonical digest drift: ' + relative)
+        cls.check_verifier_revision(documents[cls.V])
+        cls.check_phaseb_tools(documents[cls.T])
+        cls.check_phaseb_handoff(root, documents[cls.B])
+        cls.check_handoff(documents[cls.H])
+        cls.check_length_binding_review(documents[cls.L])
+        cls.check_readonly_review(documents[cls.R])
+        cls.check_cross_references(documents)
+        return documents
+
+    @staticmethod
+    def structure_mutations(documents):
+        label = RequiredCommandGop2Issue189ReceiptTests
+
+        def walk(alias, value, path):
+            if isinstance(value, dict):
+                for key in sorted(value):
+                    yield (alias, path + (key,), 'POP')
+                    yield from walk(alias, value[key], path + (key,))
+            elif isinstance(value, list):
+                for index in range(len(value)):
+                    yield (alias, path + (index,), 'POP')
+                    yield from walk(alias, value[index], path + (index,))
+            elif isinstance(value, bool):
+                yield (alias, path, not value)
+            elif isinstance(value, int):
+                yield (alias, path, value + 1)
+            elif isinstance(value, float):
+                yield (alias, path, value + 1.0)
+            elif isinstance(value, str):
+                yield (alias, path, value + 'x')
+            else:
+                raise AssertionError(repr(value))
+
+        for alias in sorted(label.DOC_ALIASES):
+            relative = label.DOC_ALIASES[alias]
+            yield from walk(alias, documents[relative], ())
+
+    @staticmethod
+    def apply_structure_mutation(documents, alias, path, action):
+        label = RequiredCommandGop2Issue189ReceiptTests
+        target = documents[label.DOC_ALIASES[alias]]
+        for key in path[:-1]:
+            target = target[key]
+        last = path[-1]
+        if action == 'POP':
+            del target[last]
+        else:
+            target[last] = action
+
+    def test_six_gop2_issue189_json_files_match_pinned_content(self):
+        documents = self.load_documents(self.root)
+        self.assertEqual(len(documents), 6)
+        self.assertEqual(tuple(sorted(documents)),
+                         tuple(sorted(self.FILES)))
+        for relative in sorted(documents):
+            with self.subTest(document=relative):
+                if relative == self.T:
+                    self.assertIsInstance(documents[relative], list)
+                    self.assertEqual(len(documents[relative]), 13)
+                else:
+                    self.assertEqual(
+                        tuple(sorted(documents[relative])),
+                        self.JSON_KEYS[relative])
+                self.assertEqual(
+                    self.canonical_digest(documents[relative]),
+                    self.DOC_DIGESTS[relative])
+                self.assertTrue(relative.startswith('docs/validation/'))
+        rules = RequiredCommandDocsAttributeBindingTests
+        for relative in sorted(self.FILES):
+            with self.subTest(attribute=relative):
+                self.assertEqual(
+                    rules.docs_attribute_state(
+                        relative, rules.DOCS_RULES, rules.EVIDENCE_RULES),
+                    'unspecified')
+
+    def test_gop2_issue189_receipts_cross_references_and_pins_are_consistent(self):
+        documents = self.load_documents(self.root)
+        self.check_structure(self.root, documents)
+
+    def test_gop2_issue189_receipt_content_and_pin_drift_is_refused(self):
+        documents = self.load_documents(self.root)
+        mutations = list(self.structure_mutations(documents))
+        cases = []
+
+        def expect_value_error(description, callback):
+            def run():
+                with self.assertRaises(ValueError) as caught:
+                    callback()
+                message = str(caught.exception)
+                self.assertTrue(message.startswith(self.PREFIX + ' '))
+                self.assertNotIn(str(self.root), message)
+                self.assertNotIn('C:' + chr(92), message)
+            cases.append((description, run))
+
+        for bad in ('', '/docs/x', 'docs' + chr(92) + 'x', 'C:/docs/x',
+                    'docs//x', 'docs/../x'):
+            expect_value_error(
+                'path safety ' + repr(bad),
+                lambda bad=bad: self.path_parts(bad))
+
+        for description, callback in (
+                ('non-bytes content',
+                 lambda: self.normalize_file_bytes('docs/x', 'text')),
+                ('non-string path',
+                 lambda: self.normalize_file_bytes(123, b'x')),
+                ('lfs pointer',
+                 lambda: self.normalize_file_bytes(
+                     'docs/x', self.LFS_PREFIX + b'x\n')),
+                ('lone carriage return',
+                 lambda: self.normalize_file_bytes('docs/x', b'a\rb')),
+                ('mixed line endings',
+                 lambda: self.normalize_file_bytes(
+                     'docs/x', b'a\r\nb\n'))):
+            expect_value_error(description, callback)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_root = Path(tmp)
+            for relative in sorted(self.FILES):
+                byte_length, digest, line_count = self.FILES[relative]
+                data = self.check_content_file(self.root, relative)
+                expect_value_error(
+                    'missing ' + relative,
+                    lambda relative=relative: self.check_content_file(
+                        missing_root, relative))
+                cases_for = (
+                    ('empty', b'',
+                     (0, hashlib.sha256(b'').hexdigest(), line_count)),
+                    ('lfs', self.LFS_PREFIX + b'x\n',
+                     (byte_length, digest, line_count)),
+                    ('size', data + b'x',
+                     (byte_length, digest, line_count)),
+                    ('digest', bytes([data[0] ^ 1]) + data[1:],
+                     (byte_length, digest, line_count)),
+                )
+                for label, raw, (size, sha, lines) in cases_for:
+                    expect_value_error(
+                        label + ' ' + relative,
+                        lambda relative=relative, raw=raw, size=size,
+                               sha=sha, lines=lines:
+                            self.check_file_bytes(
+                                relative, raw, size, sha, lines))
+                first_newline = data.find(b'\n')
+                without_line = data[first_newline + 1:]
+                expect_value_error(
+                    'line count ' + relative,
+                    lambda relative=relative, raw=without_line:
+                        self.check_file_bytes(
+                            relative, raw, len(raw),
+                            hashlib.sha256(raw).hexdigest(), line_count))
+                without_newline = data[:-1]
+                expect_value_error(
+                    'final newline ' + relative,
+                    lambda relative=relative, raw=without_newline:
+                        self.check_file_bytes(
+                            relative, raw, len(raw),
+                            hashlib.sha256(raw).hexdigest(), line_count))
+                expect_value_error(
+                    'lone cr ' + relative,
+                    lambda relative=relative, data=data:
+                        self.check_file_bytes(
+                            relative, data.replace(b'\n', b'\r', 1),
+                            byte_length, digest, line_count))
+
+        for relative in sorted(self.FILES):
+            expect_value_error(
+                'json syntax ' + relative,
+                lambda relative=relative: self.load_json(
+                    relative, 'not json'))
+            expect_value_error(
+                'json duplicate key ' + relative,
+                lambda relative=relative: self.load_json(
+                    relative, '{"x": 1, "x": 2}'))
+
+        for index, (alias, path, action) in enumerate(mutations):
+            def mutate(alias=alias, path=path, action=action):
+                docs = copy.deepcopy(documents)
+                self.apply_structure_mutation(docs, alias, path, action)
+                self.check_structure(self.root, docs)
+            expect_value_error(
+                'structure %d %s %r' % (index, alias, path), mutate)
+
+        self.assertEqual(
+            len(cases), 6 + 5 + 48 + 12 + len(mutations))
+        for description, run in cases:
+            with self.subTest(description=description):
+                run()
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
