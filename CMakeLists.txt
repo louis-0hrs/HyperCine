@@ -865,19 +865,23 @@ if(HYPERCINE_BUILD_STANDALONE)
             # #420 S3: capability-refusal matrix. Test-only; the fake loader is
             # reached through LD_LIBRARY_PATH in fresh child processes, never
             # linked. No SKIP_RETURN_CODE: a missing line or Exit 77 is red.
-            add_executable(test_vulkan_capability_refusal_probe tests/test_vulkan_capability_refusal_probe.cpp)
-            target_link_libraries(test_vulkan_capability_refusal_probe PRIVATE hypercine_standalone)
-            add_library(vulkan_refusal_fake SHARED tests/vulkan_refusal_fake.cpp)
-            set_target_properties(vulkan_refusal_fake PROPERTIES
-                OUTPUT_NAME "vulkan" VERSION 1.0.0 SOVERSION 1)
-            target_include_directories(vulkan_refusal_fake PRIVATE ${Vulkan_INCLUDE_DIRS})
-            add_test(NAME vulkan_capability_refusal_matrix
-                COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_capability_refusal.py"
-                        --probe $<TARGET_FILE:test_vulkan_capability_refusal_probe>
-                        --fake-dir $<TARGET_FILE_DIR:vulkan_refusal_fake>
-                        --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
-            set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
-                LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
+            # The matrix drives a fake libvulkan.so through LD_LIBRARY_PATH, which only exists on Linux.
+            # The platform-neutral Vulkan tests above keep running on Windows.
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(test_vulkan_capability_refusal_probe tests/test_vulkan_capability_refusal_probe.cpp)
+                target_link_libraries(test_vulkan_capability_refusal_probe PRIVATE hypercine_standalone)
+                add_library(vulkan_refusal_fake SHARED tests/vulkan_refusal_fake.cpp)
+                set_target_properties(vulkan_refusal_fake PROPERTIES
+                    OUTPUT_NAME "vulkan" VERSION 1.0.0 SOVERSION 1)
+                target_include_directories(vulkan_refusal_fake PRIVATE ${Vulkan_INCLUDE_DIRS})
+                add_test(NAME vulkan_capability_refusal_matrix
+                    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_capability_refusal.py"
+                            --probe $<TARGET_FILE:test_vulkan_capability_refusal_probe>
+                            --fake-dir $<TARGET_FILE_DIR:vulkan_refusal_fake>
+                            --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
+                set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
+                    LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
+            endif()
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)

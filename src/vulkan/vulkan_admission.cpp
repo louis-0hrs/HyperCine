@@ -65,7 +65,7 @@ int32_t select_memory_type(uint32_t type_count, const uint32_t* property_flags,
 }
 
 const char* check_convert(const ConvertRequest& r, uint64_t* peak_buffer_bytes) {
-    static uint64_t scratch = 0;
+    uint64_t scratch = 0; // per call: no state shared between threads
     uint64_t* peak = peak_buffer_bytes ? peak_buffer_bytes : &scratch;
     *peak = 0;
 
@@ -116,7 +116,7 @@ const char* check_convert(const ConvertRequest& r, uint64_t* peak_buffer_bytes) 
 }
 
 const char* check_wavelet_horizontal(const WaveletRequest& r, uint64_t* peak_buffer_bytes) {
-    static uint64_t scratch = 0;
+    uint64_t scratch = 0; // per call: no state shared between threads
     uint64_t* peak = peak_buffer_bytes ? peak_buffer_bytes : &scratch;
     *peak = 0;
 
@@ -151,7 +151,7 @@ const char* check_wavelet_horizontal(const WaveletRequest& r, uint64_t* peak_buf
 }
 
 const char* check_wavelet_vertical(const WaveletRequest& r, uint64_t* peak_buffer_bytes) {
-    static uint64_t scratch = 0;
+    uint64_t scratch = 0; // per call: no state shared between threads
     uint64_t* peak = peak_buffer_bytes ? peak_buffer_bytes : &scratch;
     *peak = 0;
 

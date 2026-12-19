@@ -487,6 +487,90 @@ void wavelet_vertical_cases() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Result pointer contract: the helpers keep no shared state. A missing pointer
+// must be harmless, an explicit one must always be written (0 on early
+// refusal, the peak buffer size on success) and never leak between calls.
+// ---------------------------------------------------------------------------
+void expect_refused(const char* name, const char* got) {
+    ++g_cases;
+    if (got == nullptr) {
+        std::printf("FAIL %-52s expected a refusal, got accepted\n", name);
+        ++g_failures;
+    }
+}
+
+template <typename Ok, typename Refuse>
+void peak_pointer_cases(const char* tag, Ok call_ok, Refuse call_early_refusal) {
+    const std::string t(tag);
+    uint64_t peak = UINT64_MAX;
+    expect_ok((t + " explicit pointer accepted").c_str(), call_ok(&peak));
+    ++g_cases;
+    const uint64_t first = peak;
+    if (first == 0 || first == UINT64_MAX) {
+        std::printf("FAIL %-52s peak not written on success (%llu)\n", (t + " peak written").c_str(),
+                    static_cast<unsigned long long>(first));
+        ++g_failures;
+    }
+    expect_ok((t + " null pointer accepted").c_str(), call_ok(nullptr));
+
+    // An early refusal must overwrite a stale explicit value with 0.
+    uint64_t stale = 12345u;
+    expect_refused((t + " early refusal with pointer").c_str(), call_early_refusal(&stale));
+    ++g_cases;
+    if (stale != 0) {
+        std::printf("FAIL %-52s stale peak survived refusal (%llu)\n", (t + " peak reset").c_str(),
+                    static_cast<unsigned long long>(stale));
+        ++g_failures;
+    }
+    expect_refused((t + " early refusal null pointer").c_str(), call_early_refusal(nullptr));
+
+    // A null-pointer call in between must not change what the next explicit
+    // call reports (no shared static scratch).
+    uint64_t again = UINT64_MAX;
+    (void)call_ok(&again);
+    ++g_cases;
+    if (again != first) {
+        std::printf("FAIL %-52s peak %llu != %llu after null-pointer calls\n", (t + " peak stable").c_str(),
+                    static_cast<unsigned long long>(again), static_cast<unsigned long long>(first));
+        ++g_failures;
+    }
+}
+
+void result_pointer_cases() {
+    using namespace hypercine::vulkan::admission;
+    {
+        ColorFixture f(128, 64);
+        ColorFixture bad(128, 64);
+        bad.req.data = nullptr;
+        peak_pointer_cases("color",
+            [&](uint64_t* p) { return check_convert(f.req, p); },
+            [&](uint64_t* p) { return check_convert(bad.req, p); });
+    }
+    {
+        WaveletFixture f(128, 64);
+        WaveletFixture bad(128, 64);
+        bad.req.src = nullptr;
+        peak_pointer_cases("wavelet h",
+            [&](uint64_t* p) { return check_wavelet_horizontal(f.req, p); },
+            [&](uint64_t* p) { return check_wavelet_horizontal(bad.req, p); });
+    }
+    {
+        WaveletFixture f(128, 64);
+        f.low.assign(static_cast<size_t>(128) * 32, 0);
+        f.high.assign(static_cast<size_t>(128) * 32, 0);
+        f.req.low = f.low.data();
+        f.req.high = f.high.data();
+        f.req.low_stride = 128;
+        f.req.high_stride = 128;
+        WaveletFixture bad = f;
+        bad.req.src = nullptr;
+        peak_pointer_cases("wavelet v",
+            [&](uint64_t* p) { return check_wavelet_vertical(f.req, p); },
+            [&](uint64_t* p) { return check_wavelet_vertical(bad.req, p); });
+    }
+}
+
 } // namespace
 
 int main() {
@@ -495,6 +579,7 @@ int main() {
     color_cases();
     wavelet_horizontal_cases();
     wavelet_vertical_cases();
+    result_pointer_cases();
 
     std::printf("admission cases: %d, failures: %d\n", g_cases, g_failures);
     if (g_failures) {
