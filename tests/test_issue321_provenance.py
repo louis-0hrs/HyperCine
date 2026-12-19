@@ -300,6 +300,61 @@ class Provenance(unittest.TestCase):
                 index.assert_not_called()
             self.assertFalse((historical / 'new-replay').exists())
 
+    def test_provenance_cli_refuses_sdk_source_replay_before_private_reads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            golden, historical = base / 'private-golden', base / 'retained-sdk'
+            sdk = base / 'retained-sdk-source'
+            for root in (golden, historical, sdk):
+                root.mkdir()
+            for suffix in ('replay', 'unused/../replay'):
+                replay_dir = sdk / suffix
+                with self.subTest(suffix=suffix), \
+                        patch.object(sys, 'argv', ['verify', '--golden-root', str(golden),
+                            '--historical-root', str(historical),
+                            '--sdk-library', str(base / 'library.lib'),
+                            '--sdk-source-root', str(sdk),
+                            '--replay-dir', str(replay_dir),
+                            '--output', str(base / 'receipt.json')]), \
+                        patch.object(v, 'run') as audit:
+                    self.assertEqual(v.main(), 1)
+                    audit.assert_not_called()
+                self.assertFalse((sdk / 'replay').exists())
+            self.assertFalse((base / 'receipt.json').exists())
+
+    def test_provenance_cli_refuses_sdk_source_output_before_audit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            golden, historical = base / 'private-golden', base / 'retained-sdk'
+            sdk = base / 'retained-sdk-source'
+            for root in (golden, historical, sdk):
+                root.mkdir()
+            for suffix in ('receipt.json', 'unused/../receipt.json'):
+                report = sdk / suffix
+                with self.subTest(suffix=suffix), \
+                        patch.object(sys, 'argv', ['verify', '--golden-root', str(golden),
+                            '--historical-root', str(historical),
+                            '--sdk-library', str(base / 'library.lib'),
+                            '--sdk-source-root', str(sdk), '--output', str(report)]), \
+                        patch.object(v, 'run') as audit:
+                    self.assertEqual(v.main(), 1)
+                    audit.assert_not_called()
+                self.assertFalse((sdk / 'receipt.json').exists())
+
+    def test_provenance_run_refuses_sdk_source_replay_before_private_reads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            golden, historical = base / 'private-golden', base / 'retained-sdk'
+            sdk = base / 'retained-sdk-source'
+            for root in (golden, historical, sdk):
+                root.mkdir()
+            with patch.object(v, 'verify_index') as index:
+                with self.assertRaisesRegex(ValueError, 'replay inside protected evidence'):
+                    v.run(golden, historical, base / 'library.lib',
+                          sdk / 'new-replay', sdk_source=sdk)
+                index.assert_not_called()
+            self.assertFalse((sdk / 'new-replay').exists())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)
