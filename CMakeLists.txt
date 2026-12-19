@@ -235,6 +235,12 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_rca160_ledger_audit
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_rca160_ledger_audit.py")
     set_tests_properties(test_rca160_ledger_audit PROPERTIES LABELS "validation;recorded-ledger")
+    # #161 worker-path anchor contract. Pins the single TAG_CPU_MAX parse site
+    # and the capabilities -> entropy pool -> threading chain in the frozen
+    # tree; mutates scratch copies to prove each claim can fail. No decode.
+    add_test(NAME test_rca160_worker_anchor_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca160/test_worker_anchor.py")
+    set_tests_properties(test_rca160_worker_anchor_contract PROPERTIES LABELS "validation")
     # CUDA host-compiler consistency. A C++ front end newer than nvcc's host
     # compiler cannot link its own objects, because nvcc puts the host compiler's
     # libstdc++ first (`undefined reference to __cxa_call_terminate`). The guard in
