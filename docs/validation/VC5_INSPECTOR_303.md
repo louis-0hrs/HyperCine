@@ -1012,6 +1012,56 @@ configuration-time, reference or conformance claim; Part-7 metadata
 (`MISSING_COVERAGE`) and a qualified reference run (`BLOCKED`) remain
 open.
 
+The same read-only gate mirror now also binds the two Markdown companions
+and four JSON receipts of the 2026-11-11/12 fundamental-safety audit and
+repair continuation: `docs/FUNDAMENTAL_SAFETY_AUDIT_20261111.md` (22891 B,
+369 lines, SHA-256 `bd8283ec...`) and
+`docs/validation/CPU_API_BOUNDARIES_20261111.md` (7684 B, 126 lines,
+`e183a09c...`), plus `docs/validation/cpu-api-boundaries-20261111.json`
+(19012 B, 731 lines, `4671ac43...`),
+`docs/validation/fundamental-integration-20261111.json` (11365 B, 278
+lines, `ddc11cf4...`), `docs/validation/INTEGRATION370_LINUX_20261112.json`
+(3929 B, 110 lines, `c5301e3e...`) and
+`docs/validation/ENCODER_OWNERSHIP_371_20261212.json` (3742 B, 58 lines,
+`7ab3e4e9...`); together 68,623 B, 1,672 lines (2 Markdown + 4 JSON). All
+six are stored LF, end with a newline, are accepted in LF and CRLF checkout
+form and are refused when empty, a Git LFS pointer, a lone carriage return,
+mixed endings or any size, digest, UTF-8, final-newline or line-count drift;
+all are outside the 11 attribute rules (`text: unspecified`). The receipts
+reject duplicate keys and pin their top-level keys, the shared main base
+`dca0c070...`, the audit parent `5b1724c3...`, the frozen upstream tree
+`837528ef...`, the environments and their source fingerprints (9, 21 and 9):
+the CPU receipt records 128/128 in 222.67 s with 116 rejected calls, six
+valid padded transforms, four scratch allocation failures and receipt SHA-256
+`4671ac43...`; the combined receipt records 130/130 in 188.3 s with 26
+contributed and 23 byte-identical files, three reconciled shared files, 88
+required names and 34 guard methods/33 guard tests; the integration receipt
+records the independent 130/130 in 220.18 s with 23/23 oracle, 26/26
+upstream, 57 routing and 48 event-matrix cases, eight sanitized log pins
+and the historical privacy finding; the second-host encoder record pins
+181/181 in 2081.48 s with nine fingerprints and names the superseded
+`ENCODER_OWNERSHIP_371_20261112.json` (6000 B, 133 lines, `c0437e56...`,
+128/128 in 355.83 s). Cross-file pins bind the six non-build CPU source
+fingerprints to the combined receipt while the three shared build/gate pins
+differ between snapshots, all nine superseded encoder pins differ from the
+second-host record, and every relative Markdown link resolves inside the
+repository root. The 272 local negative cases (6 path-safety, 5
+normalization, 48 file/byte mutations, 8 JSON syntax/duplicate-key, 1
+superseded-record drift, 198 structure/pin mutations and 6 Markdown
+needle/link mutations) are refused with messages that carry no absolute
+paths, and no case is skipped on Linux; the LF/CRLF forms and the restored
+files are the positive controls. S12-S27 stay unchanged; the 151/151 binding,
+the nine-file inventory, the 12 `test_vc5*` names and the CTest totals 194
+overall, 12 `test_vc5*` and 6 `test_vc5_artifact_scan*` remain unchanged.
+The standalone gate mirror now covers 114 checks at this stack (111 at S27,
+108 at S26, 105 at S25, 102 at S24, 99 at S23, 96 at S22, 93 at S21, 90 at
+S20, 87 at S19, 84 at S18, 81 at S17, 78 at S16, 75 at S15, 73 at S14, 70
+at S13 and 49 on `1828a46`). This walk is read-only, runs no subprocess and
+no Git command, writes no repository file (all negative cases are in memory
+or a temporary directory only), and makes no path-hygiene,
+configuration-time, reference or conformance claim; Part-7 metadata
+(`MISSING_COVERAGE`) and a qualified reference run (`BLOCKED`) remain open.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
