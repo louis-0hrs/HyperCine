@@ -254,7 +254,7 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
     result.state.fs_rate_limiter=session.fs_rate_limiter;
     result.state.fs_overbitrate=session.overbitrate;
     result.tables=session.tables;
-    Writer s(g.sample_capacity_bytes ? g.sample_capacity_bytes : 8*pixels+16384);
+    Writer s(g.sample_capacity_bytes ? g.sample_capacity_bytes : FilmScan3SampleCapacity(pixels));
     s.Tag(1,9);s.Tag(2,3);const auto index=s.bytes.size();for(int c=0;c<3;++c)s.Tag(0,0);
     s.Tag(10,0);s.Tag(11,1);s.Tag(12,3);s.Tag(-71,32);s.Tag(84,1);s.Tag(-91,2);
     s.Tag(13,3);s.Tag(14,10);s.Tag(15,2);s.Tag(16,3);s.Tag(20,g.width);s.Tag(21,g.height);

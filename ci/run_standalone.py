@@ -35,6 +35,9 @@ REQUIRED = {
     'test_vc5_synthetic_ledger', 'test_vc5_synthetic_ledger_optimized',
     # Fail closed if the C0 geometry arithmetic or recorded-report gate disappears.
     'extreme_geometry_c0_arithmetic', 'extreme_geometry_c0_report',
+    # #48 S3: losing this registration would leave the real writer's sample
+    # chunk measured nowhere, while the C0 model above still looked green.
+    'filmscan3_writer_chunk_cap',
     # P0 RGB444 frame and RG48 importer must never disappear from standalone CI.
     'rgb444_frame_storage', 'rgb444_frame_rejection',
     'rgb444_rg48_import', 'rgb444_rg48_rejection',
