@@ -1,0 +1,255 @@
+<!-- Copyright (c) 2026 HyperCine Contributors.
+     Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE. -->
+# Tesla M4 / SM 5.2 native re-qualification on current main (2026-12-19)
+
+Status: read-only native evidence, issue [#116](https://github.com/louis-0hrs/HyperCine/issues/116), slice S5.
+Base: protected `main` `58e43ae97ac3f168e5597d3d94f6f7ad3200918a`
+(tree `684dedf5eccb201166c7ac7595fbfd9d3316f98d`).
+Branch: `test/issue116-m4-native-requalification-20261219`.
+
+This note re-measures the M4 / SM 5.2 native capability matrix, embedded
+`sm_52` device code, driver acceptance and bounded 1080p repeatability on the
+current `main` rather than on the historical October heads. It adds no
+production-code change, no CMake/CTest change, no workflow change, no
+driver/toolkit installation and no `upstream/` edit. The earlier record in
+`docs/validation/M4_SM52_CAPABILITY_20261025.md` is historical and is not
+overwritten or cited as current-main measurement.
+
+Machine-identifying values (hostnames, share paths, GPU UUIDs, PCI IDs,
+serial numbers) are deliberately omitted.
+
+## 1. Device, toolchain and host
+
+| Field | Measured value |
+| --- | --- |
+| Device | NVIDIA Tesla M4, compute capability `5.2`, `8` multiprocessors |
+| Device memory | `3,953,131,520` B total (`3,840` MiB class); idle `nvidia-smi` reports `10` MiB used / `3,761` MiB free |
+| Driver | `582.78`; CUDA driver API `13000`, CUDA runtime `12080` |
+| `nvidia-smi` / NVML | available |
+| CUDA toolkit / `nvcc` | CUDA 12.8.93 (`V12.8.93`), explicit `-DCMAKE_CUDA_ARCHITECTURES=52` |
+| `cuobjdump` | CUDA 12.8 build (`V12.8.90`) |
+| Host compiler | MSVC 19.44.35229.0, Release |
+| Build system | CMake 3.31.12, Ninja 1.13.2 |
+| Host | Windows 11 Pro `10.0.26100` x64 guest, AMD EPYC 7601, 16 logical processors |
+
+The build configured with `HYPERCINE_ENABLE_CUDA=ON`,
+`CMAKE_CUDA_ARCHITECTURES=52`, `HYPERCINE_BUILD_UPSTREAM=ON`,
+`HYPERCINE_BUILD_TESTS=ON`, `HYPERCINE_BUILD_BENCHMARKS=OFF` and completed
+**213/213** Ninja steps with exit `0`. The `nvcc` deprecation warning for
+targets below `sm_75` and the existing non-CUDA warnings are present; there
+were no compiler errors.
+
+## 2. Embedded code, not a successful link
+
+`cuobjdump --list-elf` and `--list-ptx` on the current build:
+
+| Artifact | `sm_52` cubins (SASS) | `sm_52` PTX |
+| --- | ---: | ---: |
+| `hypercine_m4_resolution_probe.exe` | 3 | 3 |
+| `test_phase2c.exe` | 3 | 3 |
+| `hypercine_wavelet.lib` | 6 | 6 |
+| `test_cuda_wavelet.exe` | 3 | 3 |
+| `test_entropy_capacity.exe` | 1 | 1 |
+| `test_phase2a.exe` | 3 | 3 |
+| `test_phase2b.exe` | 3 | 3 |
+| `test_phase2d.exe` | 3 | 3 |
+
+Driver acceptance is shown by execution, not by linking: the probe binary loads
+and executes kernels on the device (§4–§6), and the focused CUDA tests execute
+(§7).
+
+## 3. Device feature detection
+
+Queried on the device with a standalone `-arch=sm_52` CUDA program:
+
+| Capability | Value | Consequence |
+| --- | --- | --- |
+| `cudaDevAttrMemoryPoolsSupported` | `0` | no memory pools |
+| `cudaMallocAsync(4096)` | `801` (`operation not supported`) | the asynchronous allocator is unavailable; classical `cudaMalloc(4096)` succeeds |
+| cooperative launch | `0` | no cooperative-launch dependency exists |
+| compute preemption | `0` | preemption-dependent designs are not viable |
+| stream priorities / async engines | `1` / `2` | the multi-stream design is supported |
+| L2 cache | `1,048,576` B | small cache; consistent with the capacity ceiling |
+| max shared memory per block / opt-in | `49,152` / `49,152` B | no larger opt-in on this part |
+| `cudaDevAttrMaxThreadsPerBlock` | `1,024` | |
+| `concurrentKernels` | `1` | |
+| managed memory / unified addressing / `canMapHostMemory` | `1` / `1` / `1` | pinned and mapped host buffers are available |
+| `canUseHostPointerForRegisteredMem` | `0` | arbitrary host-pointer registration is not allowed |
+| pageable memory access / concurrent managed access | `0` / `0` | not available |
+
+The CUDA driver API (`13000`) is newer than the 12.8 runtime (`12080`), as in
+the historical record. The device works with the explicit `sm_52` build; no
+claim is made about PTX JIT-only execution.
+
+## 4. Bounded 1080p identity repeat
+
+Probe: `hypercine_m4_resolution_probe identity 1920 1080`, fixed seed
+`0x1337BEEF`, one fresh process per run, same binary and inputs. Ten runs
+normal and ten runs with `CUDA_LAUNCH_BLOCKING=1` (diagnostic serialization
+only; it changes timing).
+
+| Arm | Runs | PASS (`exit 0`) | FAIL (`decoder_pixels=0`, `exit 1`) |
+| --- | ---: | ---: | ---: |
+| normal | 10 | 6 | 4 |
+| `CUDA_LAUNCH_BLOCKING=1` | 10 | 8 | 2 |
+
+Across all 20 runs:
+
+- `coeff=1`, `len=1`, `payload=1`, `sample=1`, `streamed=1`,
+  `multistream=1`, `gpulowpass=1`; `mismatch_at=-1`; `sample_bytes=900396`;
+  `bands=30`.
+- The CPU sample and all three GPU D2H paths report
+  `2b9a28dec5b015bf76a1ba3bce5a458167bd07bd061dbb59a97c00eece4fec52` on
+  every run.
+- Device memory used is `53,542,912` B before and `57,737,216` B after
+  (`free 3,899,588,608` B before, `3,895,394,304` B after). No CUDA error or
+  allocation failure occurred in any run.
+- Correct decoded pixel hash:
+  `c5e0e052be84a807a899d0501fa73f93bbe9d67e0f1c9e5cfdef97a3ffee54a0`.
+
+Every failing run still had byte-identical encoded packets (`sample=1`), and
+its two in-process frozen-decoder calls produced different pixels:
+
+| Arm / run | Differing field | `max_diff` | `psnr_vs_source_db` | Distinct decoded hash |
+| --- | --- | ---: | ---: | --- |
+| normal 2 | `gpu_decoded` | 236 | 15.775778 | `d4b1f8554455714f2d90a41bae5f5a9a7618d333b144192fa5a91f50bf595c46` |
+| normal 5 | `cpu_decoded` | 238 | 44.465986 | `979ccf06cd0ca92a2043f44b1dd3b3da7c60a580b8ec552f149d797ef38ecbf8` |
+| normal 9 | `cpu_decoded` | 238 | 44.465986 | `c83708d129340b81efc1f2f49dbef1c3a782743d442fe1f753210483f90e6d5f` |
+| normal 10 | `gpu_decoded` | 209 | 15.722236 | `571469437f1e69aeea2232fda2f1b606f776d231c10eac184cab572071cbd6aa` |
+| blocking 6 | `gpu_decoded` | 217 | 19.867197 | `200bf5eecb5f46d36a173081756a3143dedfe4fc1c00fcac7170dc113a759baf` |
+| blocking 10 | `gpu_decoded` | 9 | 44.181729 | `0bda33038a0286095f532e626b9bdbefbe033b735dd7c997b20befc3a73babb2` |
+
+In normal runs 5 and 9 the `gpu_decoded` call returned the correct hash while
+the `cpu_decoded` call returned a corrupt one: the same process decoded two
+byte-identical packets differently. In the other four failures the second call
+was the corrupt one. `mismatch_at=-1` is the packet-mismatch field, not a pixel
+offset.
+
+The first divergent stage is therefore the frozen decoder's pixel output:
+everything through quantized coefficients, entropy payload and the complete
+normalized CFHD sample is equal in all 20 runs. PSNR alone cannot carry this
+gate: blocking run 10 is corrupt (`decoder_pixels=0`, `max_diff=9`) yet still
+reports `44.181729` dB, above the 35 dB threshold, and normal runs 5 and 9
+keep `44.465986` dB while one decoder call is corrupt. Exact byte comparison
+is required.
+
+## 5. Bounded 1080p pipeline cross-check
+
+Four fresh-process runs of `pipeline 1920 1080 1 2 2 host|device` (one warmup
+frame, two frames, one slot, two streams):
+
+| Configuration / run | `encoded` | `bitstream_match` | `decode_ok` | `ok` | `psnr` | Diagnostic `fps` |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| host 1 | 2 | 1 | 1 | 0 (`PSNR too low: 23.583260`) | 23.583260 | 30.058419 |
+| host 2 | 2 | 1 | 1 | 1 | 44.465986 | 30.798134 |
+| device 1 | 2 | 1 | 1 | 1 | 44.465986 | 31.966448 |
+| device 2 | 2 | 1 | 1 | 1 | 44.465986 | 31.731123 |
+
+All four runs report `vram_used=119275520`, `slot_vram=46190592` and
+`slot_pinned=17419392` B. Host run 1 reproduces the "1080p slot=1 pipeline
+PSNR too low" class quoted in the issue, with a byte-identical encoded
+bitstream (`bitstream_match=1`). The FPS values are diagnostics for this
+bounded set, not a performance qualification.
+
+## 6. 8K 3-slot x 4-stream confirmation
+
+One bounded run of `pipeline 7680 4320 3 3 4 device`:
+
+- `ok=0`, `encoded=0`, `exit 1`, elapsed `4605.499` ms.
+- `error=UNSUPPORTED_RESOURCE_BOUND: GPU entropy stream 2 entropy workspace
+  allocation failed: requested 33178624 B; free 24838144 B of 3953131520 B;
+  CUDA cudaErrorMemoryAllocation (out of memory)`.
+- `vram_used=3874750464`, `slot_vram=2004811776`, `slot_pinned=623794176` B.
+
+This is a hard `FAIL`, never a `SKIP`, and matches the policy §3 observed
+capacity boundary (`33,178,624` B requested versus `24,838,144` B free in this
+run). No other 8K slot/stream combination was run or inferred here.
+
+## 7. Focused registered CUDA test subset
+
+`ctest -N` on the CUDA-ON build had **123** registered tests. The focused
+bounded subset ran serially:
+
+| Test | Result | Time |
+| --- | --- | ---: |
+| `test_cuda_wavelet` | Passed | 4.33 s |
+| `test_cuda_pyramid` | Passed | 0.99 s |
+| `test_entropy_parallel` | Passed | 0.70 s |
+| `test_entropy_capacity` | Passed | 1.11 s |
+| `test_phase2a` | Skipped (return code 77) | 6.60 s |
+| `test_phase2b` | Skipped (return code 77) | 2.64 s |
+| `test_phase2d` | Skipped (return code 77) | 41.64 s |
+
+4 passed, 3 skipped, 0 failed; `58.11` s real. The three skips are the
+existing reference-oracle `BLOCKED_ORACLE_NOT_QUALIFIED` lane. The complete
+`test_phase2c` executable (which includes unconditional 8K configurations)
+was not used as a gate source for this bounded receipt; the bounded probes in
+§4–§6 supply the 1080p repeatability and 8K 3x4 result.
+
+## 8. Gate status for this measured slice
+
+| Gate | Status | Basis |
+| --- | --- | --- |
+| **G0 buildable** | **PASS** for pinned CUDA 12.8 and explicit `sm_52` | 213/213 Ninja steps, `sm_52` ELF and PTX present (§1–§2) |
+| **G1 launches kernels** | **PASS** | Probe kernels and focused CUDA tests execute on the device (§4–§7) |
+| **G2 strict encode equivalence** | **PASS** for the exercised 1080p synthetic configurations | `coeff`/`len`/`payload`/`sample`/`streamed`/`multistream`/`gpulowpass` all `1` in 20/20 identity runs; `bitstream_match=1` in 4/4 pipeline runs |
+| **G2P original-SDK pixel equality** | **NOT QUALIFIED** | Frozen decoder pixels differ in 6/20 identity runs and 1/4 pipeline runs on identical packets |
+| **G3 repeated stateful 1080p** | **NOT QUALIFIED** | Depends on the unstable pixel gate above |
+| **G4 4K** | **NOT_RUN** in this bounded slice | No 4K configuration was measured here |
+| **G5 8K 3 slots x 4 streams** | **FAIL (hard)** | `UNSUPPORTED_RESOURCE_BOUND`, requested `33178624` B vs free `24838144` B (§6) |
+| **G6 useful FPS** | **NOT QUALIFIED** | Diagnostic values only (§5) |
+
+Interpretation:
+
+- The GPU wavelet, quantization, entropy and packet-assembly stages remain
+  bit-exact on SM 5.2 across every exercised path and every repeat.
+- The 1080p failure quoted in #116 reproduces on current main, but only in the
+  frozen decoder's pixel output. This does not identify a kernel or SM 5.2
+  arithmetic fault.
+- The launch-blocking failure rate (`2/10` versus `4/10` normal) differs, but
+  launch blocking changes timing and each arm is `n=10`; the difference does
+  not prove or disprove a race.
+- Recommendation: keep SM 5.2 as a legacy target on a pinned CUDA 12.x
+  toolchain with classical allocation only (no `cudaMallocAsync`, cooperative
+  launch or preemption dependence). Do not promote any configuration out of
+  `LEGACY_NOT_CERTIFIED`; G2P and G3 remain blocked with #120, and the pixel
+  instability belongs to the existing decoder investigations, not to a new M4
+  kernel claim.
+- This is one device-class sample on one Windows x64 guest, not an M4 fleet
+  qualification, an 8K envelope, a release or a customer-support statement.
+
+## 9. Reproduction
+
+```
+cmake -S . -B <build> -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DHYPERCINE_ENABLE_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=52 \
+  -DCMAKE_CUDA_COMPILER=<cuda-12.8>/bin/nvcc \
+  -DHYPERCINE_BUILD_UPSTREAM=ON -DHYPERCINE_BUILD_TESTS=ON \
+  -DHYPERCINE_BUILD_BENCHMARKS=OFF
+cmake --build <build>
+<build>/hypercine_m4_resolution_probe identity 1920 1080
+CUDA_LAUNCH_BLOCKING=1 <build>/hypercine_m4_resolution_probe identity 1920 1080
+<build>/hypercine_m4_resolution_probe pipeline 1920 1080 1 2 2 host
+<build>/hypercine_m4_resolution_probe pipeline 1920 1080 1 2 2 device
+<build>/hypercine_m4_resolution_probe pipeline 7680 4320 3 3 4 device
+cuobjdump --list-elf <build>/hypercine_m4_resolution_probe.exe
+cuobjdump --list-ptx <build>/hypercine_m4_resolution_probe.exe
+ctest --test-dir <build> -R '^(test_cuda_wavelet|test_cuda_pyramid|test_entropy_parallel|test_entropy_capacity|test_phase2a|test_phase2b|test_phase2d)$' --output-on-failure
+```
+
+On Windows the executables carry an `.exe` suffix and the build must run in a
+MSVC environment; the plain-C++ translation units that include `cuda_runtime.h`
+need the CUDA 12.8 include directory on the MSVC `INCLUDE` path for a Ninja
+build. A host without an SM 5.2 device does not reproduce these results.
+
+## 10. Non-claims
+
+- Not an M4 production, release or customer-support qualification and not a
+  configuration-envelope measurement beyond the single 8K 3x4 confirmation.
+- Not a pixel-oracle result; the original GoPro decoder reference remains
+  `BLOCKED_ORACLE_NOT_QUALIFIED` under #120.
+- Not a proof of or against a data race: both repeat arms are `n=10` and the
+  launch-blocking arm deliberately changes timing.
+- Not a full-suite or hosted-CI claim; only the focused subset in §7 ran here.
+- No codec, kernel, allocator, threshold, gate, CTest property, workflow or
+  `upstream/` change accompanies this note.
