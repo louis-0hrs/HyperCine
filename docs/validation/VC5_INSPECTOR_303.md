@@ -957,6 +957,61 @@ temporary directory only), and makes no path-hygiene, configuration-time,
 reference or conformance claim; Part-7 metadata (`MISSING_COVERAGE`) and a
 qualified reference run (`BLOCKED`) remain open.
 
+The same read-only gate mirror now also binds the twelve 2026-11-12
+safety-continuation evidence files: the six Markdown reports
+`docs/SAFETY_CONTINUATION_20261112.md` (11318 B, 153 lines, SHA-256
+`201c8276...`), `docs/FUNDAMENTAL_SAFETY_FOLLOWUP_20261112.md` (7917 B,
+105 lines, `f977a9cf...`), `docs/OUTPUT_OWNERSHIP_367.md` (8560 B, 164
+lines, `01826f1a...`), `docs/ENCODER_SESSION_OWNERSHIP.md` (9034 B, 152
+lines, `d6002bfa...`), `docs/SDK_ENTROPY_BOUNDS_ISSUE372.md` (8170 B, 138
+lines, `a3856338...`), `docs/SDK_EVIDENCE_SNAPSHOTS_374.md` (9452 B, 166
+lines, `e2c565d7...`), and the six JSON receipts
+`docs/validation/SAFETY_CONTINUATION_20261112.json` (13057 B, 210 lines,
+`f2683b14...`), `docs/validation/P6_BOUNDED_READS_20261112.json` (5409 B,
+103 lines, `7bf8311b...`), `docs/validation/OUTPUT_OWNERSHIP_367_20261112.json`
+(11665 B, 272 lines, `799592bd...`),
+`docs/validation/ENCODER_OWNERSHIP_371_20261112.json` (6000 B, 133 lines,
+`c0437e56...`), `docs/validation/SDK_ENTROPY_BOUNDS_372_20261112.json`
+(8227 B, 154 lines, `00d030c4...`) and
+`docs/validation/SDK_EVIDENCE_SNAPSHOTS_374_20261112.json` (17872 B, 348
+lines, `e5966ca6...`); together 116,681 B, 2,098 lines (6 Markdown + 6
+JSON). All twelve are stored LF, end with a newline, are accepted in LF
+and CRLF checkout form and are refused when empty, a Git LFS pointer, a
+lone carriage return, mixed endings or any size, digest, UTF-8,
+final-newline or line-count drift; all are outside the 11 attribute rules
+(`text: unspecified`). The receipts reject duplicate keys and pin their
+top-level keys, the shared main base `dca0c070...`, the integration base
+`5b1724c3...`, the frozen upstream tree `837528ef...`, environment,
+`focused_local_commits` and `focused_receipts`, source fingerprints (56
+combined, 19 + 19, 9 and 15 in the focused receipts), and the recorded
+counters: 137/137 in 387.97 s and 66/67 in 64.32 s with
+`ffmpeg_oracle_qualification` skipped; 133/133 in 367.94 s with 43/43
+ownership and 9/9 trace cases in each Python mode; 133/133 in 195.45 s
+with 19/19 4K CLI and 4K samples; 128/128 in 355.83 s with 31 guardrail
+cases and 3 separately compiled mutations; 61/62 in 60.27 s with 133
+negative/69 positive controls; and 139/139 in 375.28 s plus 68/69 in
+82.46 s with 9 old-source controls and one 20,001-byte `RecursionError`
+fixture. Cross-file pins tie the safety continuation's 56 source
+fingerprints and four focused receipt names to those records and the
+shared pins agree across the receipts; every relative Markdown link
+resolves inside the repository root. The 357 local negative cases (6
+path-safety, 5 normalization, 96 file/byte mutations, 12 JSON
+syntax/duplicate-key and 238 structure/link/pin mutations) are refused
+with messages that carry no absolute paths, and no case is skipped on
+Linux; the LF/CRLF forms and the restored files are the positive
+controls. S12-S26 stay unchanged; the 151/151 binding, the nine-file
+inventory, the 12 `test_vc5*` names and the CTest totals 194 overall, 12
+`test_vc5*` and 6 `test_vc5_artifact_scan*` remain unchanged. The
+standalone gate mirror now covers 111 checks at this stack (108 at S26,
+105 at S25, 102 at S24, 99 at S23, 96 at S22, 93 at S21, 90 at S20, 87
+at S19, 84 at S18, 81 at S17, 78 at S16, 75 at S15, 73 at S14, 70 at
+S13 and 49 on `1828a46`). This walk is read-only, runs no subprocess and
+no Git command, writes no repository file (all negative cases are in
+memory or a temporary directory only), and makes no path-hygiene,
+configuration-time, reference or conformance claim; Part-7 metadata
+(`MISSING_COVERAGE`) and a qualified reference run (`BLOCKED`) remain
+open.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason

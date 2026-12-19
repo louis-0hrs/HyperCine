@@ -7428,6 +7428,2063 @@ class RequiredCommandDocsMirrorsAndRcaContentTests(unittest.TestCase):
         self.assertEqual(refused, 141)
 
 
+class RequiredCommandSafetyContinuationContentTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    MAIN_BASE = 'dca0c0707a0d460fb8cb7ca7d198c0a7aa4be8e7'
+    INTEGRATION_BASE = '5b1724c3097da12ca655000c688e2251278bd9aa'
+    _frozen_source = Path(__file__).resolve().parents[1].joinpath(
+        'ci', 'check_upstream_immutable.py').read_text(encoding='utf-8')
+    _frozen_match = re.search(
+        r"FROZEN_UPSTREAM_TREE = '([0-9a-f]{40})'", _frozen_source)
+    FROZEN_UPSTREAM_TREE = (
+        _frozen_match.group(1) if _frozen_match is not None else '')
+    del _frozen_source, _frozen_match
+    COPYRIGHT = 'Copyright (c) 2026 HyperCine Contributors.'
+    LICENSE = 'MIT OR Apache-2.0'
+    FOCUSED_COMMITS = {
+        'output_and_bounded_reads':
+            '1aeb76190049d75ff2853450e02efaf150f095c2',
+        'encoder_ownership':
+            'a170e9451859040a9462ecc247900cf9b12cd277',
+        'sdk_entropy_bounds':
+            'a423f9196f55f40dadc987a116c0a1c12d725489',
+    }
+    FILES = {
+        'docs/SAFETY_CONTINUATION_20261112.md': (
+            11318,
+            '201c8276032fced003e4983d8976e56963ca3b6e04b4f32f48b8b283248f8643',
+            153, 'markdown'),
+        'docs/FUNDAMENTAL_SAFETY_FOLLOWUP_20261112.md': (
+            7917,
+            'f977a9cfbf6d63cac79e1200eb5fc058c47d4711ded1f756017d0686b98931a8',
+            105, 'markdown'),
+        'docs/OUTPUT_OWNERSHIP_367.md': (
+            8560,
+            '01826f1a4eb28490ac31ca9d5a18894356cf88c36df512e9ad1b9519b609da29',
+            164, 'markdown'),
+        'docs/ENCODER_SESSION_OWNERSHIP.md': (
+            9034,
+            'd6002bfa79bd45db8bf8c9a74fd12b4c79bebc93ed7b1d5544e234f1d2fcfb34',
+            152, 'markdown'),
+        'docs/SDK_ENTROPY_BOUNDS_ISSUE372.md': (
+            8170,
+            'a3856338ad755842501d739fabeebcd1b1c47eff854aeebf523912799e0c299d',
+            138, 'markdown'),
+        'docs/SDK_EVIDENCE_SNAPSHOTS_374.md': (
+            9452,
+            'e2c565d71af1c630b5d0c5a7088945718ebc2b5ebda7775c6afb3c798f8bad51',
+            166, 'markdown'),
+        'docs/validation/SAFETY_CONTINUATION_20261112.json': (
+            13057,
+            'f2683b145e87c4c1fc02fbed03c9985dfa7825781cbb8cb7b6231290ccc9b75e',
+            210, 'json'),
+        'docs/validation/P6_BOUNDED_READS_20261112.json': (
+            5409,
+            '7bf8311ba27f5cca713fc8a28f7098ac1a6d380f6e4e5efb0370869634ac40f2',
+            103, 'json'),
+        'docs/validation/OUTPUT_OWNERSHIP_367_20261112.json': (
+            11665,
+            '799592bd7f206aad97a5b61f2cd0278655f44634bc66e2c425fcd0b30e02aa28',
+            272, 'json'),
+        'docs/validation/ENCODER_OWNERSHIP_371_20261112.json': (
+            6000,
+            'c0437e56e945aaa6195da59bd2ac88b1ffeb1078b3e859b950f8a6f3b82cfbc4',
+            133, 'json'),
+        'docs/validation/SDK_ENTROPY_BOUNDS_372_20261112.json': (
+            8227,
+            '00d030c4498381949f5512392f1cdc90e54b673f36535438e41c410435fcfdc9',
+            154, 'json'),
+        'docs/validation/SDK_EVIDENCE_SNAPSHOTS_374_20261112.json': (
+            17872,
+            'e5966ca6e0fad16bfd31ab78cd23a58533b54330f74586336d1e9b47d3104c83',
+            348, 'json'),
+    }
+    MARKDOWN_FILES = tuple(sorted(
+        path for path, meta in FILES.items() if meta[3] == 'markdown'))
+    JSON_FILES = tuple(sorted(
+        path for path, meta in FILES.items() if meta[3] == 'json'))
+    SAFETY_JSON = 'docs/validation/SAFETY_CONTINUATION_20261112.json'
+    P6_JSON = 'docs/validation/P6_BOUNDED_READS_20261112.json'
+    OUTPUT_JSON = 'docs/validation/OUTPUT_OWNERSHIP_367_20261112.json'
+    ENCODER_JSON = 'docs/validation/ENCODER_OWNERSHIP_371_20261112.json'
+    ENTROPY_JSON = 'docs/validation/SDK_ENTROPY_BOUNDS_372_20261112.json'
+    SNAPSHOTS_JSON = 'docs/validation/SDK_EVIDENCE_SNAPSHOTS_374_20261112.json'
+    DOC_ALIASES = {
+        'safety': SAFETY_JSON,
+        'p6': P6_JSON,
+        'output': OUTPUT_JSON,
+        'encoder': ENCODER_JSON,
+        'entropy': ENTROPY_JSON,
+        'snapshots': SNAPSHOTS_JSON,
+    }
+    JSON_KEYS = {
+        SAFETY_JSON: tuple(sorted((
+            'copyright', 'license', 'tracking_issues', 'main_base',
+            'integration_base', 'focused_local_commits',
+            'frozen_upstream_tree', 'source_sha256', 'source_binding',
+            'environment', 'standalone_full_gate', 'sdk_full_suite',
+            'integration_review', 'integration_regressions',
+            'initial_sdk_environment_attempt', 'focused_receipts',
+            'timing_context', 'publication', 'remaining_acceptance',
+            'excluded_lineage', 'coverage_note'))),
+        P6_JSON: tuple(sorted((
+            'copyright', 'license', 'tracking_issue', 'base_commit',
+            'source_sha256', 'scope', 'environment', 'full_gate',
+            'focused_cases', 'tool_limits_bytes', 'focused_log_sha256',
+            'negative_controls', 'limits'))),
+        OUTPUT_JSON: tuple(sorted((
+            'schema_version', 'copyright', 'license', 'issue',
+            'execution_date', 'status', 'source_binding', 'environment',
+            'cmake_options', 'full_ctest', 'new_gates', 'additional_cli',
+            'discriminating_evidence', 'sanitized_log_sha256', 'upstream',
+            'review', 'not_run_or_not_claimed', 'notes'))),
+        ENCODER_JSON: tuple(sorted((
+            'copyright', 'license', 'tracking_issue', 'base_commit',
+            'source_sha256', 'environment', 'full_gate', 'focused_gate',
+            'guardrail_cases', 'baseline_probe', 'mutations',
+            'mutation_method', 'independent_review', 'integration_note',
+            'limitations'))),
+        ENTROPY_JSON: tuple(sorted((
+            'copyright', 'license', 'tracking_issue', 'base_commit',
+            'reviewed_source_manifest_sha256', 'manifest_scope',
+            'source_sha256', 'environment', 'full_sdk_suite', 'sdk_bounds',
+            'sanitizer', 'retained_artifact_sha256', 'mutation_controls',
+            'independent_review', 'dependency_preparation',
+            'prior_full_attempt', 'limitations'))),
+        SNAPSHOTS_JSON: tuple(sorted((
+            'copyright', 'ctest', 'date', 'environment', 'focused',
+            'frozen_upstream_tree', 'issue', 'license', 'limits',
+            'main_baseline', 'original_source_controls', 'parent_commit',
+            'parent_pr', 'publication', 'remaining', 'review', 'scope',
+            'source_binding'))),
+    }
+    SAFETY_STANDALONE_LOG = (
+        'e48a16753d24d7286f0e720d6dc1f2551393dffdd0f5c07dbbb24d46bb5c1d80')
+    SAFETY_SDK_LOG = (
+        '845977666e10200e57fd6e49416ff0110d7ac70074dacc6a542a2a9561421777')
+    SAFETY_ATTEMPT_LOG = (
+        '867507001f1f2629eae78b18f3e54f0f89a4f3b6519b2bf462a3397e30d31dcc')
+    P6_GATE_LOG = (
+        '83b5255545a6823709621f1aa3ec1724a28e745f2da49e6b5ed19aa3ed875ac2')
+    ENCODER_GATE_LOG = (
+        '5b669f3cfe2e07bf61a383416813ecf75ba233fb76eaefc4deb166e8a50003f2')
+    ENTROPY_MANIFEST = (
+        '02c3785dc187da23dd89164bb0fe3d78e72f7995e7ce43b7f195df80fbccca5e')
+    ENTROPY_SDK_LOG = (
+        '1f87b04712afdeeebcb0b01c86b5f4c1adb955f7319910daf7e7a4939dfde299')
+    SNAPSHOTS_STANDALONE_LOG = (
+        'a069691545fa91ebefa6fdd5267dd928dc4d0b877535ed8465be847df057e211')
+    SNAPSHOTS_SDK_LOG = (
+        '38193ac2ce2ddc3e7e4714182282cadfc1dec300b03a0703375eb9e26bd78926')
+    SAFETY_SOURCE_PINS = {
+        'CMakeLists.txt':
+            '81484d1996de5a6ba52cc1f79a027c4a298c90fa80e54e9fe06a0359d5716df5',
+        'ci/test_standalone_gate.py':
+            'a0e69da29fa4b1a842012442a2e140db6ce065c750d9bece0b34e8177f0e5085',
+        'include/hypercine/filmscan3.h':
+            '054655a9377f4ce4359c5c50ebb508f635fa844c9e3d989b3c50681eb17004de',
+        'src/core/encoder_backend_selection.cpp':
+            '9fec166c924910fd57257bd051bd7d69c16b6c839c17b7a47d7d7ecdae77f5dc',
+        'src/cpu/entropy_parallel.cpp':
+            'b97eeee46c38c3872ab6b2c72a2b5787b72167452b46b05a12a8ee2b9240934c',
+        'src/cpu/entropy_stages.cpp':
+            'b344351c2f2f808f35d86d363c3dc5736920637d0236580f7115a2218de25232',
+        'tests/CMakeLists.txt':
+            '15bbdbb0551bd2c0fec456702451cca1ebf9e1b60349eab2c579b79816b5d5cb',
+        'tests/test_public_header.cpp':
+            '5ababc31e72d67637ed972199013acfa268586d5b3261d859681f8610d0652b6',
+        'tools/p6_writer_parity.py':
+            'b3a506dc2770510ae4f960932d24eee80d95d96654cf4f9e1cc6c0c2016ae629',
+    }
+    P6_SOURCE_PINS = {
+        'CMakeLists.txt':
+            'edda2b1c5254fbd5df724185d5e03058e2067347f3ff379b5429104297bffc67',
+        'tests/test_filmscan3_4k_gate.py':
+            '7fa5106000beb30c9c232fce2b4c6f6343317bc8796e99bb5a4079fc06f53571',
+        'tools/p6_sdk_gap_gate.py':
+            'ae39ab3a83f1c53c3a0b1a93080d0da27bb524bc7ac396ff281e8896561d8309',
+        'tools/p6_writer_parity.py':
+            'b3a506dc2770510ae4f960932d24eee80d95d96654cf4f9e1cc6c0c2016ae629',
+    }
+    OUTPUT_SOURCE_PINS = {
+        'CMakeLists.txt':
+            'edda2b1c5254fbd5df724185d5e03058e2067347f3ff379b5429104297bffc67',
+        'tests/test_filmscan3_4k_gate.py':
+            '7fa5106000beb30c9c232fce2b4c6f6343317bc8796e99bb5a4079fc06f53571',
+        'tools/p6_sdk_gap_gate.py':
+            'ae39ab3a83f1c53c3a0b1a93080d0da27bb524bc7ac396ff281e8896561d8309',
+        'tools/p6_writer_parity.py':
+            '44649d2f0259e9e4ef5b17ea041eb681827716be049edd8d7cfea79d1a0311a7',
+    }
+    ENCODER_SOURCE_PINS = {
+        'include/hypercine/filmscan3.h':
+            '054655a9377f4ce4359c5c50ebb508f635fa844c9e3d989b3c50681eb17004de',
+        'src/core/encoder_backend_selection.cpp':
+            '9fec166c924910fd57257bd051bd7d69c16b6c839c17b7a47d7d7ecdae77f5dc',
+        'tests/test_encoder_ownership.cpp':
+            '71e48650e8f7cd62de5ef166a1bfa298deea47db5b9afb579b8edeac07a56fcd',
+    }
+    ENTROPY_SOURCE_PINS = {
+        'src/cpu/entropy_parallel.cpp':
+            'b97eeee46c38c3872ab6b2c72a2b5787b72167452b46b05a12a8ee2b9240934c',
+        'src/cpu/entropy_sdk_guard.h':
+            '5d610e401fd0bdd0cdd46d2f73ad10e658052e6d338f2523b068860146fec785',
+        'tests/CMakeLists.txt':
+            '15bbdbb0551bd2c0fec456702451cca1ebf9e1b60349eab2c579b79816b5d5cb',
+        'tests/test_entropy_sdk_bounds.cpp':
+            '8d75a052e1ea1099bf7c620636311cb2c469147f963b196bef1bb4a81322957d',
+    }
+    SAFETY_ENVIRONMENT = {
+        'system': 'Linux', 'architecture': 'x86_64',
+        'compiler': 'GCC 14.2.0', 'configuration': 'Release',
+        'python': '3.12.14', 'cmake': '3.31.6',
+        'ffmpeg': '7.1.5-0+deb13u1', 'ffprobe': '7.1.5-0+deb13u1',
+    }
+    P6_ENVIRONMENT = {
+        'system': 'Linux', 'architecture': 'x86_64', 'python': '3.12.14',
+        'compiler': 'GCC 14.2.0', 'cmake': '3.31.6',
+        'ffmpeg': '7.1.5-0+deb13u1',
+    }
+    OUTPUT_ENVIRONMENT = {
+        'system': 'Linux', 'architecture': 'x86_64',
+        'compiler': 'GCC 14.2.0', 'cmake_ctest': '3.31.6',
+        'python': '3.12.14', 'ffmpeg_ffprobe': '7.1.5-0+deb13u1',
+        'ctest_parallel_level': 2,
+    }
+    OUTPUT_CMAKE_OPTIONS = {
+        'CMAKE_BUILD_TYPE': 'Release',
+        'HYPERCINE_BUILD_STANDALONE': 'ON',
+        'HYPERCINE_BUILD_UPSTREAM': 'OFF',
+        'HYPERCINE_ENABLE_CUDA': 'OFF',
+        'HYPERCINE_ENABLE_METAL': 'OFF',
+        'HYPERCINE_ENABLE_VULKAN': 'OFF',
+        'HYPERCINE_BUILD_TESTS': 'ON',
+        'HYPERCINE_BUILD_BENCHMARKS': 'OFF',
+        'HYPERCINE_REQUIRE_EXTERNAL_DECODE': 'ON',
+        'CMAKE_EXPORT_COMPILE_COMMANDS': 'ON',
+    }
+    OUTPUT_NEW_GATES = (
+        'filmscan3_cli_4k_ffmpeg_gate', 'filmscan3_output_safety',
+        'filmscan3_output_transaction', 'p6_output_cli_integration',
+        'p6_output_ownership_contract', 'p6_output_ownership_optimized',
+    )
+    ENCODER_ENVIRONMENT = {
+        'system': 'Linux', 'architecture': 'x86_64',
+        'compiler': 'GCC 14.2.0', 'configuration': 'Release',
+        'python': '3.12.14', 'cmake': '3.31.6',
+        'ffmpeg': '7.1.5-0+deb13u1',
+    }
+    ENTROPY_ENVIRONMENT = {
+        'system': 'Linux', 'architecture': 'x86_64',
+        'compiler': 'GCC 14.2.0', 'configuration': 'Release',
+        'python': '3.12.14', 'cmake': '3.31.6',
+        'ffmpeg': '7.1.5-0+deb13u1', 'CUDA': False,
+    }
+    SNAPSHOTS_ENVIRONMENT = {
+        'architecture': 'x86_64', 'cmake': '3.31.6',
+        'compiler': 'GCC 14.2.0', 'ffmpeg': '7.1.5-0+deb13u1',
+        'ffprobe': '7.1.5-0+deb13u1', 'python': '3.12.14',
+        'system': 'Linux',
+    }
+    SNAPSHOTS_LIMITS = {
+        'artifact_bytes': 134217728,
+        'ascii_component_characters': 255,
+        'decimal_size_digits': 20,
+        'index_bytes': 8388608,
+        'metadata_bytes': 4194304,
+        'overflow_probe_bytes': 1,
+        'packet_bytes': 134217728,
+        'read_request_bytes': 65536,
+        'relative_path_components': 32,
+    }
+    SNAPSHOTS_NEGATIVE_NAMES = (
+        'SnapshotIntegrity.test_same_length_packet_swap_after_index_is_rejected_before_parser',
+        'SnapshotIntegrity.test_index_hash_then_parse_swap_cannot_authorize_replacement',
+        'VerifierBoundaries.test_run_rejects_manifest_swap_before_json_parser',
+        'VerifierBoundaries.test_run_rejects_trace_swap_before_any_packet_parser',
+        'VerifierBoundaries.test_report_destination_created_during_run_is_preserved',
+        'VerifierBoundaries.test_report_destination_symlink_race_preserves_target',
+        'VerifierBoundaries.test_report_parent_replacement_cannot_redirect_publication',
+        'VerifierBoundaries.test_report_parent_moved_into_corpus_is_rejected',
+        'VerifierBoundaries.test_corpus_parent_replacement_invalidates_publication',
+    )
+    SAFETY_INCLUDED = [
+        'encoder_move_ownership',
+        'wavelet_cpu_bounds',
+        'p6_output_ownership_contract',
+        'p6_output_ownership_optimized',
+        'filmscan3_output_safety',
+        'filmscan3_output_transaction',
+        'p6_output_cli_integration',
+        'filmscan3_cli_4k_ffmpeg_gate',
+        'filmscan3_geometry_external_decode',
+    ]
+    P6_FOCUSED_LOGS = {
+        'ownership-normal.log':
+            '50bc7e5e652ae48088a6efaa515c59e4db7c0c8fc4d523966a9bc2d69ff667b8',
+        'ownership-optimized.log':
+            'a8e5a78458ad97e99bd0def59db950a3bd416fc3c8f73e54d2b947b159e6255e',
+        'trace-normal.log':
+            '0ba231bf0463d6f48728d7dd3a090b3c740faa98ec9d63f85044ef25f699e82b',
+        'trace-optimized.log':
+            '8fc96ac30adc7d06c8be21e6ae7f5f8845d6489cdfeb4ca34d5c9f5b4b880bc8',
+        'sdk-gap-import-compat.log':
+            'bc5ea51cabe254fc55995b9cde3b23d64b3a731604adda8e93d0bb99e027c3bc',
+        'windows-gate-import-compat.log':
+            '3a905aace2e1cbc8da64ecd798002d2117c841640327ac68bf5f59551402f908',
+        'real-cli-parity.log':
+            'c98bcb80bc45af89dc565b342bb5862b19fc4c567399c5b3f1609d840da8f795',
+        'old-source-negative-controls.log':
+            'cb7769cf022f91f3bc009b20ad64c423693f4440ad64f4b15f1897d7841de4bf',
+    }
+    LINKS = {
+        'docs/SAFETY_CONTINUATION_20261112.md': (
+            'https://github.com/louis-0hrs/HyperCine/issues/364',
+            'https://github.com/louis-0hrs/HyperCine/issues/367',
+            'https://github.com/louis-0hrs/HyperCine/issues/371',
+            'https://github.com/louis-0hrs/HyperCine/issues/372',
+            'OUTPUT_OWNERSHIP_367.md',
+            'validation/P6_BOUNDED_READS_20261112.json',
+            'ENCODER_SESSION_OWNERSHIP.md',
+            'SDK_ENTROPY_BOUNDS_ISSUE372.md',
+            'validation/SAFETY_CONTINUATION_20261112.json',
+        ),
+        'docs/FUNDAMENTAL_SAFETY_FOLLOWUP_20261112.md': (
+            'https://github.com/louis-0hrs/HyperCine/issues/364',
+            'https://github.com/louis-0hrs/HyperCine/issues/367',
+            'SAFETY_CONTINUATION_20261112.md',
+            'OUTPUT_OWNERSHIP_367.md',
+            'validation/OUTPUT_OWNERSHIP_367_20261112.json',
+            'validation/INTEGRATION370_LINUX_20261112.json',
+        ),
+        'docs/OUTPUT_OWNERSHIP_367.md': (
+            'https://github.com/louis-0hrs/HyperCine/issues/367',
+            'https://github.com/louis-0hrs/HyperCine/issues/364',
+            'validation/P6_BOUNDED_READS_20261112.json',
+            'https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_id_info',
+            'https://learn.microsoft.com/en-us/windows/win32/api/winbase/ns-winbase-file_rename_info',
+        ),
+        'docs/ENCODER_SESSION_OWNERSHIP.md': (
+            'validation/ENCODER_OWNERSHIP_371_20261112.json',
+            'validation/ENCODER_OWNERSHIP_371_20261212.json',
+            'https://github.com/louis-0hrs/HyperCine/pull/510#issuecomment-7661372465',
+        ),
+        'docs/SDK_ENTROPY_BOUNDS_ISSUE372.md': (
+            'validation/SDK_ENTROPY_BOUNDS_372_20261112.json',
+        ),
+        'docs/SDK_EVIDENCE_SNAPSHOTS_374.md': (
+            'https://github.com/louis-0hrs/HyperCine/issues/374',
+            'https://github.com/louis-0hrs/HyperCine/issues/364',
+            'https://github.com/louis-0hrs/HyperCine/pull/373',
+            'validation/SDK_EVIDENCE_SNAPSHOTS_374_20261112.json',
+        ),
+    }
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+    PREFIX = 'Safety continuation content'
+
+    @classmethod
+    def require(cls, condition, message):
+        if not condition:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_int(cls, value, expected, message):
+        if type(value) is not int or value != expected:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_hex(cls, value, length, message):
+        cls.require(
+            isinstance(value, str) and len(value) == length
+            and all(character in '0123456789abcdef' for character in value),
+            message)
+
+    @classmethod
+    def require_hashes(cls, mapping, label):
+        cls.require(isinstance(mapping, dict) and mapping,
+                    label + ' hash table type drift')
+        for key, value in mapping.items():
+            cls.require(isinstance(key, str) and key
+                        and chr(92) not in key and not key.startswith('/')
+                        and '..' not in key,
+                        label + ' hash key drift')
+            cls.require_hex(value, 64, label + ' hash format drift: ' + key)
+
+    @classmethod
+    def path_parts(cls, relative):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative
+                or relative.startswith('/') or chr(92) in relative
+                or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError(cls.PREFIX + ' file path is unsafe: ' + label)
+        return parts
+
+    @classmethod
+    def normalize_file_bytes(cls, relative, raw):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(relative, str) or not relative:
+            raise ValueError(
+                cls.PREFIX + ' file path is unsafe: ' + label)
+        if not isinstance(raw, bytes):
+            raise ValueError(
+                cls.PREFIX + ' file content is not bytes: ' + label)
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError(
+                cls.PREFIX + ' file is a Git LFS pointer: ' + label)
+        if raw.count(b'\r') != raw.count(b'\r\n'):
+            raise ValueError(
+                cls.PREFIX + ' file has a lone carriage return: ' + label)
+        data = raw.replace(b'\r\n', b'\n')
+        if raw not in (data, data.replace(b'\n', b'\r\n')):
+            raise ValueError(
+                cls.PREFIX + ' file line ending drift: ' + label)
+        return data
+
+    @classmethod
+    def check_file_bytes(cls, relative, raw, byte_length, digest, line_count):
+        data = cls.normalize_file_bytes(relative, raw)
+        if not data:
+            raise ValueError(cls.PREFIX + ' file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError(cls.PREFIX + ' file size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(cls.PREFIX + ' file digest mismatch: ' + relative)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                cls.PREFIX + ' file is not UTF-8: ' + relative) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                cls.PREFIX + ' file has no final newline: ' + relative)
+        lines = text[:-1].split('\n')
+        if len(lines) != line_count:
+            raise ValueError(
+                cls.PREFIX + ' file line count mismatch: ' + relative)
+        return data
+
+    @classmethod
+    def check_content_file(cls, root, relative):
+        parts = cls.path_parts(relative)
+        byte_length, digest, line_count, _kind = cls.FILES[relative]
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(cls.PREFIX + ' file is missing: ' + relative)
+        return cls.check_file_bytes(
+            relative, target.read_bytes(), byte_length, digest, line_count)
+
+    @classmethod
+    def load_json(cls, relative, text):
+        label = relative if isinstance(relative, str) else repr(relative)
+        prefix = cls.PREFIX
+
+        def reject_duplicates(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(
+                        prefix + ' JSON duplicate key: ' + label)
+                result[key] = value
+            return result
+
+        try:
+            return json.loads(text, object_pairs_hook=reject_duplicates)
+        except ValueError as caught:
+            if str(caught).startswith(prefix):
+                raise
+            raise ValueError(prefix + ' is not valid JSON: ' + label) from None
+
+    @classmethod
+    def check_links(cls, root, relative, text):
+        links = tuple(re.findall(r'\[[^\]]*\]\(([^)]+)\)', text))
+        if links != cls.LINKS[relative]:
+            raise ValueError(cls.PREFIX + ' markdown link drift: ' + relative)
+        base = root.joinpath(*relative.split('/')[:-1])
+        root_resolved = root.resolve()
+        for link in links:
+            if link.startswith('https://') or link.startswith('http://'):
+                continue
+            parts = link.split('/')
+            if (not link or link.startswith('/') or chr(92) in link
+                    or any(part in ('', '.', '..') for part in parts)):
+                raise ValueError(
+                    cls.PREFIX + ' markdown link path drift: ' + relative)
+            target = base.joinpath(*parts)
+            if target.is_symlink() or not target.is_file():
+                raise ValueError(
+                    cls.PREFIX + ' markdown link target missing: '
+                    + relative + ' -> ' + link)
+            resolved = target.resolve()
+            if (resolved != root_resolved
+                    and root_resolved not in resolved.parents):
+                raise ValueError(
+                    cls.PREFIX + ' markdown link escapes root: ' + relative)
+        return links
+
+    @classmethod
+    def require_needles(cls, relative, text, needles):
+        for needle in needles:
+            if needle not in text:
+                raise ValueError(
+                    cls.PREFIX + ' content pin drift: ' + relative + ': '
+                    + needle[:48])
+
+    @classmethod
+    def load_documents(cls, root):
+        texts = {}
+        documents = {}
+        for relative in sorted(cls.FILES):
+            data = cls.check_content_file(root, relative)
+            text = data.decode('utf-8')
+            if cls.FILES[relative][3] == 'markdown':
+                texts[relative] = text
+            else:
+                documents[relative] = cls.load_json(relative, text)
+        return documents, texts
+
+    @classmethod
+    def check_safety_receipt(cls, documents):
+        require = cls.require
+        require_int = cls.require_int
+        safety = documents[cls.SAFETY_JSON]
+        require(safety.get('copyright') == cls.COPYRIGHT,
+                'safety copyright drift')
+        require(safety.get('license') == cls.LICENSE, 'safety license drift')
+        issues = safety.get('tracking_issues')
+        require(isinstance(issues, list)
+                and all(type(item) is int for item in issues)
+                and issues == [364, 367, 371, 372],
+                'safety tracking issues drift')
+        require(safety.get('main_base') == cls.MAIN_BASE,
+                'safety main base drift')
+        require(safety.get('integration_base') == cls.INTEGRATION_BASE,
+                'safety integration base drift')
+        require(safety.get('focused_local_commits') == cls.FOCUSED_COMMITS,
+                'safety focused commits drift')
+        require(safety.get('frozen_upstream_tree')
+                == cls.FROZEN_UPSTREAM_TREE,
+                'safety frozen upstream drift')
+        sources = safety.get('source_sha256')
+        cls.require_hashes(sources, 'safety source')
+        require_int(len(sources), 56, 'safety source count drift')
+        for relative, digest in cls.SAFETY_SOURCE_PINS.items():
+            require(sources.get(relative) == digest,
+                    'safety source pin drift: ' + relative)
+        require(safety.get('environment') == cls.SAFETY_ENVIRONMENT,
+                'safety environment drift')
+        require(str(safety.get('source_binding')).startswith(
+            'All 56 changed implementation/build/test inputs relative to main '
+            'were fingerprinted before and after'),
+            'safety source binding drift')
+        gate = safety.get('standalone_full_gate')
+        require(isinstance(gate, dict), 'safety standalone gate type drift')
+        require(gate.get('status') == 'PASS',
+                'safety standalone status drift')
+        require_int(gate.get('registered'), 137, 'safety standalone registered')
+        require_int(gate.get('passed'), 137, 'safety standalone passed')
+        require_int(gate.get('failed'), 0, 'safety standalone failed')
+        require_int(gate.get('errors'), 0, 'safety standalone errors')
+        require_int(gate.get('skipped'), 0, 'safety standalone skipped')
+        require(gate.get('ctest_seconds') == 387.97,
+                'safety standalone seconds drift')
+        require(gate.get('external_decode_required') is True,
+                'safety standalone external decode drift')
+        require(gate.get('source_unchanged') is True,
+                'safety standalone source unchanged drift')
+        require_int(gate.get('fingerprints_verified'), 56,
+                    'safety standalone fingerprints drift')
+        require(gate.get('log_sha256') == cls.SAFETY_STANDALONE_LOG,
+                'safety standalone log drift')
+        require(gate.get('command')
+                == 'python3 ci/run_standalone.py --build-dir build-standalone '
+                   '--system Linux --machine x86_64',
+                'safety standalone command drift')
+        require_int(gate.get('required_inventory_names'), 95,
+                    'safety standalone inventory drift')
+        require(gate.get('observed_included_tests') == cls.SAFETY_INCLUDED,
+                'safety standalone included tests drift')
+        sdk = safety.get('sdk_full_suite')
+        require(isinstance(sdk, dict), 'safety sdk gate type drift')
+        require(sdk.get('status') == 'EXECUTED_WITH_BLOCKED_REFERENCE_ORACLE',
+                'safety sdk status drift')
+        require_int(sdk.get('registered'), 67, 'safety sdk registered')
+        require_int(sdk.get('completed'), 67, 'safety sdk completed')
+        require_int(sdk.get('passed'), 66, 'safety sdk passed')
+        require_int(sdk.get('failed'), 0, 'safety sdk failed')
+        require_int(sdk.get('errors'), 0, 'safety sdk errors')
+        require_int(sdk.get('skipped'), 1, 'safety sdk skipped')
+        require_int(sdk.get('ctest_exit_code'), 0, 'safety sdk exit drift')
+        require(sdk.get('strict_all_pass_acceptance') is False,
+                'safety sdk strict acceptance drift')
+        require(sdk.get('ctest_seconds') == 64.32,
+                'safety sdk seconds drift')
+        require(sdk.get('source_unchanged') is True,
+                'safety sdk source unchanged drift')
+        require_int(sdk.get('fingerprints_verified'), 56,
+                    'safety sdk fingerprints drift')
+        require(sdk.get('log_sha256') == cls.SAFETY_SDK_LOG,
+                'safety sdk log drift')
+        require(sdk.get('command')
+                == 'ctest --test-dir build-sdk -C Release '
+                   '--output-on-failure --no-tests=error',
+                'safety sdk command drift')
+        require(sdk.get('skipped_test') == 'ffmpeg_oracle_qualification',
+                'safety sdk skipped test drift')
+        require(sdk.get('reason')
+                == 'Installed decoder 7.1.5-0+deb13u1 is not on the unchanged '
+                   'measured list (n8.0, 9.0.2).',
+                'safety sdk reason drift')
+        require(sdk.get('bounds_test')
+                == 'entropy_sdk_bounds passed with 133 negative controls and '
+                   '69 positive comparisons.',
+                'safety sdk bounds drift')
+        require('CMAKE_PREFIX_PATH' in str(sdk.get('dependency_context'))
+                and 'focused #372 receipt' in str(
+                    sdk.get('dependency_context')),
+                'safety sdk dependency context drift')
+        review = safety.get('integration_review')
+        require(isinstance(review, dict), 'safety review type drift')
+        require(review.get('status')
+                == 'No remaining concrete integration blocker',
+                'safety review status drift')
+        require_int(review.get('sdk_files_exact_from_focus'), 15,
+                    'safety review sdk files drift')
+        common = review.get('common_changes_reviewed')
+        require(isinstance(common, list) and len(common) == 4
+                and str(common[0]).startswith('Union of CMake registrations'),
+                'safety review common changes drift')
+        require(review.get('post_sdk_manifests_identical') is True,
+                'safety review manifests drift')
+        initial = review.get('initial_component_review')
+        require(isinstance(initial, dict)
+                and initial.get('exclusive_paths_exact')
+                == {'output': 21, 'ownership': 6}
+                and 'not final identical-file counts' in str(
+                    initial.get('phase')),
+                'safety review initial components drift')
+        final = review.get('final_exclusive_component_comparison')
+        require(isinstance(final, dict), 'safety review final type drift')
+        require(final.get('output') == {
+            'identical': 20, 'total': 21, 'intentional_differences': [
+                'docs/FUNDAMENTAL_SAFETY_FOLLOWUP_20261112.md: '
+                'continuation pointer preserves historical results']},
+            'safety review output comparison drift')
+        require(final.get('ownership') == {
+            'identical': 5, 'total': 6, 'intentional_differences': [
+                'tests/test_encoder_ownership.cpp: combined move/geometry '
+                'regression']},
+            'safety review ownership comparison drift')
+        require(final.get('sdk') == {
+            'identical': 17, 'total': 17, 'intentional_differences': []},
+            'safety review sdk comparison drift')
+        regressions = safety.get('integration_regressions')
+        require(isinstance(regressions, dict)
+                and sorted(regressions)
+                == ['move_and_geometry', 'reset_copy_migration']
+                and str(regressions.get('move_and_geometry')).startswith(
+                    'Move construction with changed live width')
+                and str(regressions.get('reset_copy_migration')).startswith(
+                    'The first combined build exposed'),
+                'safety integration regressions drift')
+        attempt = safety.get('initial_sdk_environment_attempt')
+        require(isinstance(attempt, dict),
+                'safety initial attempt type drift')
+        require_int(attempt.get('registered'), 67,
+                    'safety attempt registered')
+        require_int(attempt.get('failed'), 2, 'safety attempt failed')
+        require_int(attempt.get('errors'), 0, 'safety attempt errors')
+        require_int(attempt.get('skipped'), 1, 'safety attempt skipped')
+        require(attempt.get('ctest_seconds') == 66.87,
+                'safety attempt seconds drift')
+        require(attempt.get('log_sha256') == cls.SAFETY_ATTEMPT_LOG,
+                'safety attempt log drift')
+        require(attempt.get('failed_tests') == [
+            'upstream_off_configure_contract',
+            'cpu_isa_include_boundary_contract'],
+            'safety attempt failed tests drift')
+        require(str(attempt.get('resolution')).startswith(
+            'Propagated the real local uuid development prefix'),
+            'safety attempt resolution drift')
+        require(safety.get('focused_receipts') == [
+            'OUTPUT_OWNERSHIP_367_20261112.json',
+            'P6_BOUNDED_READS_20261112.json',
+            'ENCODER_OWNERSHIP_371_20261112.json',
+            'SDK_ENTROPY_BOUNDS_372_20261112.json'],
+            'safety focused receipts drift')
+        require(safety.get('timing_context')
+                == 'Concurrent local qualification; durations are not '
+                   'performance or regression benchmarks.',
+                'safety timing context drift')
+        require(safety.get('publication') == {
+            'state': 'LOCAL_PREPARED',
+            'remote_code_push_attempted_in_continuation': False,
+            'reason': 'Earlier automatic approval review rejected publication '
+                      'of the exact output-safety payload for lack of '
+                      'explicit authorization. No alternate transport, main '
+                      'merge, release or paid CI dispatch was used.'},
+            'safety publication drift')
+        remaining = safety.get('remaining_acceptance')
+        require(isinstance(remaining, list) and len(remaining) == 5
+                and remaining[0] == 'Measured FFmpeg reference-oracle build '
+                   'and pinned-output gate',
+                'safety remaining acceptance drift')
+        require('#361/#370' in str(safety.get('excluded_lineage')),
+                'safety excluded lineage drift')
+        require(safety.get('coverage_note')
+                == 'Focused and combined test counts overlap; do not add them '
+                   'as unique tests. No claim of an exhaustive security '
+                   'certification.',
+                'safety coverage note drift')
+
+    @classmethod
+    def check_p6_receipt(cls, documents):
+        require = cls.require
+        require_int = cls.require_int
+        p6 = documents[cls.P6_JSON]
+        require(p6.get('copyright') == cls.COPYRIGHT, 'p6 copyright drift')
+        require(p6.get('license') == cls.LICENSE, 'p6 license drift')
+        require_int(p6.get('tracking_issue'), 367, 'p6 tracking issue drift')
+        require(p6.get('base_commit')
+                == '373d836474ad535143ee21360242e714a50e5d3a',
+                'p6 base commit drift')
+        sources = p6.get('source_sha256')
+        cls.require_hashes(sources, 'p6 source')
+        require_int(len(sources), 19, 'p6 source count drift')
+        for relative, digest in cls.P6_SOURCE_PINS.items():
+            require(sources.get(relative) == digest,
+                    'p6 source pin drift: ' + relative)
+        require(p6.get('scope')
+                == 'Bounded P6 reads after output-ownership correction; no '
+                   'Oracle source change',
+                'p6 scope drift')
+        require(p6.get('environment') == cls.P6_ENVIRONMENT,
+                'p6 environment drift')
+        gate = p6.get('full_gate')
+        require(isinstance(gate, dict), 'p6 full gate type drift')
+        require_int(gate.get('registered'), 133, 'p6 gate registered')
+        require_int(gate.get('passed'), 133, 'p6 gate passed')
+        require_int(gate.get('failed'), 0, 'p6 gate failed')
+        require_int(gate.get('errors'), 0, 'p6 gate errors')
+        require_int(gate.get('skipped'), 0, 'p6 gate skipped')
+        require(gate.get('ctest_seconds') == 367.94, 'p6 gate seconds drift')
+        require(gate.get('external_decode_required') is True,
+                'p6 gate external decode drift')
+        require(gate.get('source_unchanged') is True,
+                'p6 gate source unchanged drift')
+        require_int(gate.get('fingerprints_verified'), 19,
+                    'p6 gate fingerprints drift')
+        require(gate.get('log_sha256') == cls.P6_GATE_LOG,
+                'p6 gate log drift')
+        require(gate.get('command')
+                == 'python3 ci/run_standalone.py --build-dir build --system '
+                   'Linux --machine x86_64',
+                'p6 gate command drift')
+        require(gate.get('timing_context')
+                == 'Concurrent local qualification and builds; not a '
+                   'throughput benchmark',
+                'p6 gate timing drift')
+        require(p6.get('focused_cases') == {
+            'ownership_normal': 43,
+            'ownership_python_optimized': 43,
+            'trace_normal': 9,
+            'trace_python_optimized': 9,
+            'sdk_gap_import_compatibility': 26,
+            'windows_gate_import_contract_on_linux': 6,
+            'real_cli_p6_integration': 'PASS',
+        }, 'p6 focused cases drift')
+        require(p6.get('tool_limits_bytes') == {
+            'bgra_frame': 33177600,
+            'packet': 134217728,
+            'transfer_index': 8388608,
+            'manifest': 4194304,
+            'trace': 4194304,
+        }, 'p6 tool limits drift')
+        logs = p6.get('focused_log_sha256')
+        cls.require_hashes(logs, 'p6 focused log')
+        require(logs == cls.P6_FOCUSED_LOGS, 'p6 focused log pins drift')
+        controls = p6.get('negative_controls')
+        require(isinstance(controls, list) and len(controls) == 3,
+                'p6 negative controls drift')
+        require([(row.get('function'), row.get('status'))
+                 for row in controls]
+                == [('_verified_bytes', 'OLD_SOURCE_REJECTED'),
+                    ('load_transfer_index', 'OLD_SOURCE_REJECTED'),
+                    ('require_pinned', 'OLD_SOURCE_REJECTED')],
+                'p6 negative control rows drift')
+        require(all(row.get('baseline')
+                    == '373d836474ad535143ee21360242e714a50e5d3a'
+                    for row in controls),
+                'p6 negative control baselines drift')
+        require([row.get('expected_failure') for row in controls]
+                == ['AssertionError: unbounded payload read',
+                    'AssertionError: unbounded payload read',
+                    'AssertionError: 116 != 17'],
+                'p6 negative control failures drift')
+        limits = p6.get('limits')
+        require(isinstance(limits, list) and len(limits) == 5
+                and limits[0] == 'Synthetic small-file growth/EOF controls; '
+                   'no memory-exhaustion experiment.',
+                'p6 limits drift')
+
+    @classmethod
+    def check_output_receipt(cls, documents):
+        require = cls.require
+        require_int = cls.require_int
+        output = documents[cls.OUTPUT_JSON]
+        require(output.get('copyright') == cls.COPYRIGHT,
+                'output copyright drift')
+        require(output.get('license') == cls.LICENSE, 'output license drift')
+        require_int(output.get('schema_version'), 1,
+                    'output schema version drift')
+        require_int(output.get('issue'), 367, 'output issue drift')
+        require(output.get('execution_date') == '2026-11-12',
+                'output date drift')
+        require(output.get('status')
+                == 'LINUX_STANDALONE_PASS_NATIVE_ACCEPTANCE_PENDING',
+                'output status drift')
+        binding = output.get('source_binding')
+        require(isinstance(binding, dict), 'output binding type drift')
+        require(binding.get('base_commit') == cls.MAIN_BASE,
+                'output base commit drift')
+        require(str(binding.get('scope')).startswith(
+            'Working-tree implementation/test/build bytes'),
+            'output binding scope drift')
+        sources = binding.get('sha256')
+        cls.require_hashes(sources, 'output source')
+        require_int(len(sources), 19, 'output source count drift')
+        for relative, digest in cls.OUTPUT_SOURCE_PINS.items():
+            require(sources.get(relative) == digest,
+                    'output source pin drift: ' + relative)
+        require(binding.get('post_run_fingerprints_verified') is True,
+                'output post-run fingerprints drift')
+        require(output.get('environment') == cls.OUTPUT_ENVIRONMENT,
+                'output environment drift')
+        require(output.get('cmake_options') == cls.OUTPUT_CMAKE_OPTIONS,
+                'output cmake options drift')
+        full = output.get('full_ctest')
+        require(isinstance(full, dict), 'output full ctest type drift')
+        for key in ('registered', 'completed', 'passed'):
+            require_int(full.get(key), 133, 'output full ctest ' + key)
+        for key in ('failed', 'errors', 'skipped'):
+            require_int(full.get(key), 0, 'output full ctest ' + key)
+        require(full.get('wall_seconds') == 195.45,
+                'output full ctest seconds drift')
+        require(full.get('unique_registration_matches_completed') is True,
+                'output full ctest unique drift')
+        require(full.get('all_test_status_run') is True,
+                'output full ctest status drift')
+        names = full.get('test_names')
+        require(isinstance(names, list) and len(names) == 133
+                and len(set(names)) == 133 and names == sorted(names)
+                and names[0] == 'cpu_isa_selection'
+                and names[-1] == 'windows_sdk_corpus_contract'
+                and 'filmscan3_output_safety' in names
+                and 'p6_output_ownership_optimized' in names
+                and 'standalone_windows_oracle_replay' in names,
+                'output full ctest names drift')
+        gates = output.get('new_gates')
+        require(isinstance(gates, dict)
+                and tuple(sorted(gates)) == cls.OUTPUT_NEW_GATES,
+                'output new gates drift')
+        for name in cls.OUTPUT_NEW_GATES:
+            require(isinstance(gates.get(name), dict)
+                    and gates[name].get('status') == 'PASS',
+                    'output new gate status drift: ' + name)
+        require(gates['filmscan3_output_transaction'].get('scenarios') == 6,
+                'output transaction scenarios drift')
+        require(gates['p6_output_ownership_contract'].get('unit_cases') == 26
+                and gates['p6_output_ownership_optimized'].get('unit_cases')
+                == 26,
+                'output ownership cases drift')
+        cli = output.get('additional_cli')
+        require(isinstance(cli, dict)
+                and cli.get('normal') == 19 and cli.get('optimized') == 19
+                and cli.get('all_passed') is True and cli.get('skipped') == 0
+                and str(cli.get('reason_for_complete_normal_log')).startswith(
+                    'CTest JUnit truncates verbose successful output'),
+                'output additional cli drift')
+        evidence = output.get('discriminating_evidence')
+        require(isinstance(evidence, dict) and len(evidence) == 7
+                and '3840x2160 CPU CLI' in str(evidence.get('actual_4k_cli')),
+                'output discriminating evidence drift')
+        sanitized = output.get('sanitized_log_sha256')
+        cls.require_hashes(sanitized, 'output sanitized log')
+        require_int(len(sanitized), 3, 'output sanitized log count drift')
+        require(output.get('upstream')
+                == {'tree': cls.FROZEN_UPSTREAM_TREE, 'modified': False},
+                'output upstream drift')
+        require(str(output.get('review')).startswith(
+            'Independent source review accepted scoped correction'),
+            'output review drift')
+        not_run = output.get('not_run_or_not_claimed')
+        require(isinstance(not_run, list) and len(not_run) == 9
+                and 'Hosted GitHub Actions acceptance' in not_run,
+                'output not run drift')
+        notes = output.get('notes')
+        require(isinstance(notes, list) and len(notes) == 3
+                and notes[0].startswith('The133 CTests include overlapping')
+                and 'PR370' in notes[2],
+                'output notes drift')
+
+    @classmethod
+    def check_encoder_receipt(cls, documents):
+        require = cls.require
+        require_int = cls.require_int
+        encoder = documents[cls.ENCODER_JSON]
+        require(encoder.get('copyright') == cls.COPYRIGHT,
+                'encoder copyright drift')
+        require(encoder.get('license') == cls.LICENSE,
+                'encoder license drift')
+        require_int(encoder.get('tracking_issue'), 371,
+                    'encoder tracking issue drift')
+        require(encoder.get('base_commit') == cls.MAIN_BASE,
+                'encoder base commit drift')
+        sources = encoder.get('source_sha256')
+        cls.require_hashes(sources, 'encoder source')
+        require_int(len(sources), 9, 'encoder source count drift')
+        for relative, digest in cls.ENCODER_SOURCE_PINS.items():
+            require(sources.get(relative) == digest,
+                    'encoder source pin drift: ' + relative)
+        require(encoder.get('environment') == cls.ENCODER_ENVIRONMENT,
+                'encoder environment drift')
+        gate = encoder.get('full_gate')
+        require(isinstance(gate, dict), 'encoder full gate type drift')
+        require_int(gate.get('registered'), 128, 'encoder gate registered')
+        require_int(gate.get('passed'), 128, 'encoder gate passed')
+        require_int(gate.get('failed'), 0, 'encoder gate failed')
+        require_int(gate.get('errors'), 0, 'encoder gate errors')
+        require_int(gate.get('skipped'), 0, 'encoder gate skipped')
+        require(gate.get('ctest_seconds') == 355.83,
+                'encoder gate seconds drift')
+        require(gate.get('external_decode_required') is True,
+                'encoder gate external decode drift')
+        require(gate.get('source_unchanged') is True,
+                'encoder gate source unchanged drift')
+        require_int(gate.get('fingerprints_verified'), 9,
+                    'encoder gate fingerprints drift')
+        require(gate.get('log_sha256') == cls.ENCODER_GATE_LOG,
+                'encoder gate log drift')
+        require(gate.get('command')
+                == 'python3 ci/run_standalone.py --build-dir build --system '
+                   'Linux --machine x86_64',
+                'encoder gate command drift')
+        require(gate.get('timing_context')
+                == 'Concurrent local qualification and builds; not a '
+                   'throughput benchmark',
+                'encoder gate timing drift')
+        require(encoder.get('focused_gate') == 'encoder_move_ownership',
+                'encoder focused gate drift')
+        require_int(encoder.get('guardrail_cases'), 31,
+                    'encoder guardrail cases drift')
+        probe = encoder.get('baseline_probe')
+        require(isinstance(probe, dict)
+                and probe.get('name') == 'review_encoder_copy_probe'
+                and probe.get('exit_code') == 0
+                and probe.get('status') == 'REPRODUCED'
+                and probe.get('compile_time_checks') == [
+                    'FilmScan3Encoder is copy constructible',
+                    'FilmScan3Encoder is copy assignable',
+                    'detail::EncoderSession is copy constructible',
+                    'detail::EncoderSession is move constructible']
+                and probe.get('observed_stdout') == [
+                    'copied_encoders_same_tombstone=1',
+                    'moved_target_geometry=128x24 frame=2',
+                    'moved_source_geometry=1920x1080 frame=2 hashing=0',
+                    'moved_session_source_selection_valid=1 '
+                    'config_width=128 geometry_width=1920']
+                and probe.get('raw_log') == {
+                    'retained': False,
+                    'note': 'Observed tool output only; raw log not retained.'},
+                'encoder baseline probe drift')
+        mutations = encoder.get('mutations')
+        require(isinstance(mutations, list) and len(mutations) == 3,
+                'encoder mutations drift')
+        require([row.get('name') for row in mutations]
+                == ['source_still_active', 'diagnostic_identity_reset',
+                    'stale_selection_status'],
+                'encoder mutation names drift')
+        require([row.get('exit_code') for row in mutations] == [1, 1, 1],
+                'encoder mutation exit drift')
+        require([row.get('file') for row in mutations]
+                == ['src/core/filmscan3_encoder.cpp',
+                    'src/core/filmscan3_encoder.cpp',
+                    'src/core/encoder_backend_selection.cpp'],
+                'encoder mutation files drift')
+        require([row.get('replace') for row in mutations] == [
+            {'before': 'other.active_ = false;',
+             'after': 'other.active_ = true;'},
+            {'before': 'hash_session_ = other.hash_session_;',
+             'after': 'hash_session_ = 0;'},
+            {'before': 'other.selection_ = BackendSelection{};',
+             'after': '(void)0;'}],
+            'encoder mutation replacements drift')
+        require([row.get('expected_failure') for row in mutations] == [
+            'move left the source active',
+            'move construction minted or duplicated a diagnostic sequence',
+            'moved-from session still claims a selected backend'],
+            'encoder mutation failures drift')
+        require(all(str(row.get('expected_failure')) in str(
+                        row.get('observed_stderr'))
+                    for row in mutations),
+                'encoder mutation bodies drift')
+        method = encoder.get('mutation_method')
+        require(isinstance(method, dict)
+                and method.get('compile_exit_codes') == [0, 0, 0]
+                and method.get('link_exit_codes') == [0, 0, 0]
+                and str(method.get('description')).startswith(
+                    'For each mutation, compiled the changed actual C++'),
+                'encoder mutation method drift')
+        independent = encoder.get('independent_review')
+        require(isinstance(independent, dict)
+                and independent.get('status') == 'No functional blockers found'
+                and isinstance(independent.get('scope'), list)
+                and len(independent['scope']) == 5,
+                'encoder independent review drift')
+        require(encoder.get('integration_note')
+                == '#365 stores pinned geometry inside BoundFrontend behind '
+                   'frontend_. Transfer preserves it; integration must retain '
+                   'BindFrontend, inactive guards and the successful '
+                   'lazy-binding commit.',
+                'encoder integration note drift')
+        limitations = encoder.get('limitations')
+        require(isinstance(limitations, list) and len(limitations) == 4,
+                'encoder limitations drift')
+
+    @classmethod
+    def check_entropy_receipt(cls, documents):
+        require = cls.require
+        require_int = cls.require_int
+        entropy = documents[cls.ENTROPY_JSON]
+        require(entropy.get('copyright') == cls.COPYRIGHT,
+                'entropy copyright drift')
+        require(entropy.get('license') == cls.LICENSE,
+                'entropy license drift')
+        require_int(entropy.get('tracking_issue'), 372,
+                    'entropy tracking issue drift')
+        require(entropy.get('base_commit') == cls.MAIN_BASE,
+                'entropy base commit drift')
+        require(entropy.get('reviewed_source_manifest_sha256')
+                == cls.ENTROPY_MANIFEST,
+                'entropy manifest pin drift')
+        require(str(entropy.get('manifest_scope')).startswith(
+            '16 implementation/build/test/document files'),
+            'entropy manifest scope drift')
+        sources = entropy.get('source_sha256')
+        cls.require_hashes(sources, 'entropy source')
+        require_int(len(sources), 15, 'entropy source count drift')
+        for relative, digest in cls.ENTROPY_SOURCE_PINS.items():
+            require(sources.get(relative) == digest,
+                    'entropy source pin drift: ' + relative)
+        require(entropy.get('environment') == cls.ENTROPY_ENVIRONMENT,
+                'entropy environment drift')
+        sdk = entropy.get('full_sdk_suite')
+        require(isinstance(sdk, dict), 'entropy sdk suite type drift')
+        require(sdk.get('status') == 'EXECUTED_WITH_BLOCKED_REFERENCE_ORACLE',
+                'entropy sdk status drift')
+        require_int(sdk.get('registered'), 62, 'entropy sdk registered')
+        require_int(sdk.get('completed'), 62, 'entropy sdk completed')
+        require_int(sdk.get('passed'), 61, 'entropy sdk passed')
+        require_int(sdk.get('failed'), 0, 'entropy sdk failed')
+        require_int(sdk.get('errors'), 0, 'entropy sdk errors')
+        require_int(sdk.get('skipped'), 1, 'entropy sdk skipped')
+        require(sdk.get('skipped_tests') == ['ffmpeg_oracle_qualification'],
+                'entropy sdk skipped tests drift')
+        require_int(sdk.get('ctest_exit_code'), 0, 'entropy sdk exit drift')
+        require(sdk.get('strict_all_pass_acceptance') is False,
+                'entropy sdk strict acceptance drift')
+        require(sdk.get('ctest_seconds') == 60.27,
+                'entropy sdk seconds drift')
+        require(sdk.get('log_sha256') == cls.ENTROPY_SDK_LOG,
+                'entropy sdk log drift')
+        require(sdk.get('source_unchanged') is True,
+                'entropy sdk source unchanged drift')
+        require_int(sdk.get('fingerprints_verified'), 15,
+                    'entropy sdk fingerprints drift')
+        require(sdk.get('command')
+                == 'ctest --test-dir build-sdk-bounds -C Release '
+                   '--output-on-failure --no-tests=error',
+                'entropy sdk command drift')
+        require('n8.0, 9.0.2' in str(sdk.get('reason')),
+                'entropy sdk reason drift')
+        require(str(sdk.get('next_step')).startswith(
+            'Use an already qualified decoder build'),
+            'entropy sdk next step drift')
+        bounds = entropy.get('sdk_bounds')
+        require(isinstance(bounds, dict)
+                and bounds.get('ctest') == 'entropy_sdk_bounds'
+                and bounds.get('status') == 'PASS'
+                and type(bounds.get('negative_controls')) is int
+                and bounds.get('negative_controls') == 133
+                and type(bounds.get('positive_comparisons')) is int
+                and bounds.get('positive_comparisons') == 69,
+                'entropy bounds drift')
+        sanitizer = entropy.get('sanitizer')
+        require(isinstance(sanitizer, dict)
+                and sanitizer.get('status') == 'PASS'
+                and sanitizer.get('negative_controls') == 133
+                and sanitizer.get('positive_comparisons') == 69
+                and sanitizer.get('exit_code') == 0
+                and sanitizer.get('raw_log_retained') is False
+                and isinstance(sanitizer.get('compiler_flags'), list)
+                and len(sanitizer['compiler_flags']) == 8
+                and isinstance(sanitizer.get('translation_units'), list)
+                and len(sanitizer['translation_units']) == 3
+                and isinstance(sanitizer.get('linked_dependencies'), list)
+                and len(sanitizer['linked_dependencies']) == 4
+                and sanitizer.get('ASAN_OPTIONS')
+                == 'detect_leaks=0:halt_on_error=1'
+                and sanitizer.get('UBSAN_OPTIONS') == 'halt_on_error=1'
+                and str(sanitizer.get('scope')).startswith(
+                    'Actual wrapper and test instrumentation only'),
+                'entropy sanitizer drift')
+        retained = entropy.get('retained_artifact_sha256')
+        cls.require_hashes(retained, 'entropy retained artifact')
+        require(retained == {
+            'test_entropy_sdk_bounds_asan':
+                '12c27c02b3403112eb80ac721ed92127fdd1c4ebbb89702340124761dae1da93',
+            'libCFHDCodec.a':
+                'd72b2ba804871e57ca9fe080c91848833f687e8ea1e87fa8c79670131b764791',
+        }, 'entropy retained artifact pins drift')
+        controls = entropy.get('mutation_controls')
+        require(isinstance(controls, list) and len(controls) == 2
+                and [row.get('name') for row in controls]
+                == ['Relax exact valuebook extent',
+                    'Convert before Refresh preflight']
+                and all(row.get('observed_exit_code') == 1
+                        for row in controls),
+                'entropy mutation controls drift')
+        independent = entropy.get('independent_review')
+        require(isinstance(independent, dict)
+                and independent.get('status')
+                == 'No remaining functional blockers in scoped '
+                   'wrapper/Refresh changes'
+                and isinstance(independent.get('review_corrections'), list)
+                and len(independent['review_corrections']) == 4,
+                'entropy independent review drift')
+        dependency = entropy.get('dependency_preparation')
+        require(isinstance(dependency, dict)
+                and dependency.get('header_sha256')
+                == 'd9319bc9b66c1e34137356b67b03ad41b44b0f8f12a284b47484086aee49f499'
+                and dependency.get('runtime_sha256')
+                == '632fd43a9d8d6f3496833b7e62e7840f397163373dddf8b8eb0b2b7f36593117'
+                and 'util-linux' in str(dependency.get('header_source')),
+                'entropy dependency preparation drift')
+        prior = entropy.get('prior_full_attempt')
+        require(isinstance(prior, dict)
+                and prior.get('failed') == 2
+                and prior.get('skipped') == 1
+                and prior.get('ctest_seconds') == 69.26
+                and prior.get('log_sha256')
+                == 'ebb17fdb07b0026af892f52451a69b47c7a4b812021711327ea270157bc01e5b'
+                and prior.get('failed_tests') == [
+                    'upstream_off_configure_contract',
+                    'cpu_isa_include_boundary_contract']
+                and str(prior.get('cause')).startswith(
+                    'Nested CMake processes did not inherit')
+                and prior.get('oracle_skip')
+                == 'Unchanged and still blocked in final run.',
+                'entropy prior attempt drift')
+        limitations = entropy.get('limitations')
+        require(isinstance(limitations, list) and len(limitations) == 6
+                and limitations[5] == 'CTest exit 0 with one explicit skip '
+                   'is not an all-pass acceptance.',
+                'entropy limitations drift')
+
+    @classmethod
+    def check_snapshots_receipt(cls, documents):
+        require = cls.require
+        snapshots = documents[cls.SNAPSHOTS_JSON]
+        require(snapshots.get('copyright') == cls.COPYRIGHT,
+                'snapshots copyright drift')
+        require(snapshots.get('license')
+                == 'MIT OR Apache-2.0; see LICENSE-MIT and LICENSE-APACHE.',
+                'snapshots license drift')
+        require_int_key = snapshots.get('issue')
+        require(type(require_int_key) is int and require_int_key == 374,
+                'snapshots issue drift')
+        require(snapshots.get('date') == '2026-11-12',
+                'snapshots date drift')
+        require(snapshots.get('frozen_upstream_tree')
+                == cls.FROZEN_UPSTREAM_TREE,
+                'snapshots frozen upstream drift')
+        require(snapshots.get('main_baseline') == cls.MAIN_BASE,
+                'snapshots main baseline drift')
+        require(snapshots.get('parent_commit')
+                == 'd44528aa49f650c50276710319067f8a7d6381f3',
+                'snapshots parent commit drift')
+        require(snapshots.get('parent_pr')
+                == 'https://github.com/louis-0hrs/HyperCine/pull/373',
+                'snapshots parent pr drift')
+        require(snapshots.get('scope')
+                == 'Bounded, hash-bound Windows SDK evidence observations '
+                   'and no-clobber report publication.',
+                'snapshots scope drift')
+        require(snapshots.get('environment') == cls.SNAPSHOTS_ENVIRONMENT,
+                'snapshots environment drift')
+        ctest = snapshots.get('ctest')
+        require(isinstance(ctest, dict), 'snapshots ctest type drift')
+        require(ctest.get('added_registrations')
+                == ['windows_sdk_snapshot_contract',
+                    'windows_sdk_snapshot_optimized']
+                and ctest.get('removed_registrations') == [],
+                'snapshots registrations drift')
+        require(ctest.get('configuration') == {
+            'build_type': 'Release', 'cuda': False, 'metal': False,
+            'sdk_build_upstream': True,
+            'sdk_require_external_decode': False,
+            'standalone_require_external_decode': True,
+            'standalone_upstream': False, 'vulkan': False},
+            'snapshots configuration drift')
+        require(ctest.get('timing_scope')
+                == 'Concurrent local qualification; not a throughput '
+                   'benchmark.',
+                'snapshots timing scope drift')
+        standalone = ctest.get('standalone')
+        require(isinstance(standalone, dict)
+                and standalone.get('registered') == 139
+                and standalone.get('completed') == 139
+                and standalone.get('passed_tests') == 139
+                and standalone.get('failed') == 0
+                and standalone.get('errors') == 0
+                and standalone.get('skipped') == 0
+                and standalone.get('skipped_names') == []
+                and standalone.get('ctest_exit_code') == 0
+                and standalone.get('ctest_seconds') == 375.28
+                and standalone.get('inventory_matches') is True
+                and standalone.get('source_unchanged') is True
+                and standalone.get('strict_no_skip_acceptance') is True
+                and standalone.get('log_sha256')
+                == cls.SNAPSHOTS_STANDALONE_LOG,
+                'snapshots standalone ctest drift')
+        sdk = ctest.get('sdk_enabled')
+        require(isinstance(sdk, dict)
+                and sdk.get('registered') == 69
+                and sdk.get('completed') == 69
+                and sdk.get('passed_tests') == 68
+                and sdk.get('failed') == 0
+                and sdk.get('errors') == 0
+                and sdk.get('skipped') == 1
+                and sdk.get('skipped_names') == ['ffmpeg_oracle_qualification']
+                and sdk.get('ctest_exit_code') == 0
+                and sdk.get('ctest_seconds') == 82.46
+                and sdk.get('inventory_matches') is True
+                and sdk.get('source_unchanged') is True
+                and sdk.get('strict_no_skip_acceptance') is False
+                and sdk.get('log_sha256') == cls.SNAPSHOTS_SDK_LOG
+                and '7.1.5-0+deb13u1' in str(
+                    sdk.get('blocked_oracle_reason'))
+                and 'n8.0, 9.0.2' in str(
+                    sdk.get('blocked_oracle_reason')),
+                'snapshots sdk ctest drift')
+        focused = snapshots.get('focused')
+        require(isinstance(focused, dict), 'snapshots focused type drift')
+        require(focused.get('agent_evidence_sha256')
+                == 'a49fc8f0a22b436e640bc354f5bde0f2bfa57bc1951e65513a616ec7c42bf906',
+                'snapshots focused agent evidence drift')
+        require(focused.get('duplicate_test_method_names') is False,
+                'snapshots duplicate test methods drift')
+        guards = focused.get('ci_inventory_guards')
+        require(isinstance(guards, dict)
+                and guards.get('normal_passed') == 35
+                and guards.get('optimized_passed') == 35
+                and guards.get('normal_log_sha256')
+                == 'aa2d5e6389a1a7fe309a70253ca4331ebbd6871aacb88dc6434a8ac6643a2882'
+                and guards.get('optimized_log_sha256')
+                == '028d5ab2140843ea9d2ff8bf0559ac894a3d5bc46cfac695af56ae0b3ecd615a',
+                'snapshots inventory guards drift')
+        verifier = focused.get('existing_verifier_contract')
+        require(isinstance(verifier, dict)
+                and verifier.get('normal')
+                == {'failed': 0, 'passed': 23, 'skipped': 0}
+                and verifier.get('optimized')
+                == {'failed': 0, 'passed': 23, 'skipped': 0}
+                and str(verifier.get('evidence')).startswith(
+                    'Observed implementation-agent tool output'),
+                'snapshots verifier contract drift')
+        regressions = focused.get('snapshot_regressions')
+        require(isinstance(regressions, list) and len(regressions) == 2
+                and regressions[0] == {
+                    'command': 'python -B '
+                               'tests/test_windows_sdk_snapshots.py -v',
+                    'exit_code': 0, 'passed': 25,
+                    'raw_log': 'snapshot-normal.log', 'skipped': 0,
+                    'tests': 25}
+                and regressions[1] == {
+                    'command': 'python -B -O '
+                               'tests/test_windows_sdk_snapshots.py -v',
+                    'exit_code': 0, 'passed': 25,
+                    'raw_log': 'snapshot-optimized.log', 'skipped': 0,
+                    'tests': 25},
+                'snapshots regressions drift')
+        logs = focused.get('raw_logs_retained_outside_git')
+        require(isinstance(logs, dict) and len(logs) == 4
+                and logs.get('published373-controls.log')
+                == '95f34de87701f77e17fd2332cdaea8ec345117dff88505f2475f06678e584e4e'
+                and logs.get('published373-deep-metadata-10000.log')
+                == '97a5c90a49ce17162c0ad67c4d0249cb78684ea685a26d1ad9d9592fe9c65847'
+                and logs.get('snapshot-normal.log')
+                == '7dd2d28699e32b393b38dc68ad12a28fbc8ccd091b09607eae4797a30734cfea'
+                and logs.get('snapshot-optimized.log')
+                == 'be08039555860b519c470cfc93a529b2904d36a29cbbeeddc17fe6baeabb469a',
+                'snapshots raw log hashes drift')
+        original = snapshots.get('original_source_controls')
+        require(isinstance(original, dict), 'snapshots original type drift')
+        require(original.get('commit')
+                == 'd44528aa49f650c50276710319067f8a7d6381f3',
+                'snapshots original commit drift')
+        require(original.get('expected_uncaught_recursion_errors') == 1
+                and original.get('missing_api_failures') == 0
+                and original.get('negative_assertion_failures') == 9,
+                'snapshots original counters drift')
+        cases = original.get('negative_assertion_cases')
+        require(isinstance(cases, list) and len(cases) == 9
+                and all(row.get('actual_pass') is False
+                        and row.get('expected_pass') is False
+                        and row.get('errors') == 0
+                        and row.get('failures') == 1
+                        and row.get('missing_api_failure') is False
+                        and row.get('tests_run') == 1
+                        and isinstance(row.get('finding'), str)
+                        and row.get('name')
+                        in cls.SNAPSHOTS_NEGATIVE_NAMES
+                        for row in cases)
+                and [row.get('name') for row in cases]
+                == list(cls.SNAPSHOTS_NEGATIVE_NAMES),
+                'snapshots negative assertion cases drift')
+        require(original.get('unchanged_valid_packet_positive') == {
+            'passed': 1, 'raw_log': 'published373-controls.log'},
+            'snapshots valid packet positive drift')
+        require(original.get('verifier_sha256')
+                == 'f70d2cef570be769a3fbe31f3af28da6bcb9d63a7d20cee7c85d99db708f21fc',
+                'snapshots verifier hash drift')
+        deep = original.get('deep_metadata_control')
+        require(isinstance(deep, dict)
+                and deep.get('bytes') == 20001
+                and deep.get('depth') == 10000
+                and deep.get('errors') == 1
+                and deep.get('failures') == 0
+                and deep.get('tests_run') == 1
+                and deep.get('expected_RecursionError_observed') is True
+                and deep.get('raw_log')
+                == 'published373-deep-metadata-10000.log'
+                and deep.get('test')
+                == 'VerifierBoundaries.'
+                   'test_deep_metadata_is_a_clean_cli_failure_without_report'
+                and deep.get('test_source_sha256')
+                == 'b28e2806b9633daf402d59af69eb2d4de5d12d951f0a3c432c3b977871b20ff5',
+                'snapshots deep metadata control drift')
+        require('RecursionError' in str(original.get('setup_correction')),
+                'snapshots setup correction drift')
+        require(original.get('raw_log') == 'published373-controls.log',
+                'snapshots original raw log drift')
+        require(snapshots.get('limits') == cls.SNAPSHOTS_LIMITS,
+                'snapshots limits drift')
+        require(snapshots.get('publication') == {
+            'commit_and_pr_binding':
+                'Recorded in the issue and PR after publication.',
+            'intended_base_branch': 'audit/safety-continuation-20261112',
+            'intended_branch':
+                'audit/sdk-evidence-snapshots-374-20261112',
+            'intended_state': 'Draft'},
+            'snapshots publication drift')
+        remaining = snapshots.get('remaining')
+        require(isinstance(remaining, list) and len(remaining) == 5
+                and str(remaining[0]).startswith('P6 replay gates need'),
+                'snapshots remaining drift')
+        review = snapshots.get('review')
+        require(isinstance(review, dict)
+                and review.get('fixed_during_review') == [
+                    'repeated inventory entry',
+                    'report parent same-inode relocation into corpus']
+                and review.get('verdict')
+                == 'No remaining blocker in agreed filesystem/snapshot/'
+                   'report scope.'
+                and isinstance(review.get('limitations'), list)
+                and len(review['limitations']) == 4,
+                'snapshots review drift')
+        sbinding = snapshots.get('source_binding')
+        require(isinstance(sbinding, dict), 'snapshots binding type drift')
+        require(sbinding.get('before_after_manifests_identical') is True
+                and sbinding.get('parse_packet_ast_unchanged') is True
+                and sbinding.get('shared_filesystem_helper_unchanged') is True
+                and sbinding.get('combined_changed_vs_main_count') == 59
+                and sbinding.get('combined_changed_vs_main_sha256')
+                == '4b32059112d32300455c40b5995bdbc1f42765d4be7221274498f68e63611b8f',
+                'snapshots binding counters drift')
+        changed_parent = sbinding.get('changed_vs_parent')
+        combined = sbinding.get('combined_changed_vs_main')
+        cls.require_hashes(changed_parent, 'snapshots parent change')
+        cls.require_hashes(combined, 'snapshots combined change')
+        require(len(changed_parent) == 6 and len(combined) == 59,
+                'snapshots binding table sizes drift')
+        for relative, digest in changed_parent.items():
+            require(combined.get(relative) == digest,
+                    'snapshots changed/parent overlap drift: ' + relative)
+
+    @classmethod
+    def check_shared_pins(cls, documents):
+        require = cls.require
+        safety = documents[cls.SAFETY_JSON]
+        p6 = documents[cls.P6_JSON]
+        output = documents[cls.OUTPUT_JSON]
+        encoder = documents[cls.ENCODER_JSON]
+        entropy = documents[cls.ENTROPY_JSON]
+        snapshots = documents[cls.SNAPSHOTS_JSON]
+        safety_sources = safety.get('source_sha256')
+        p6_sources = p6.get('source_sha256')
+        output_sources = output.get('source_binding', {}).get('sha256')
+        encoder_sources = encoder.get('source_sha256')
+        entropy_sources = entropy.get('source_sha256')
+        require(output.get('source_binding', {}).get('base_commit')
+                == cls.MAIN_BASE
+                and encoder.get('base_commit') == cls.MAIN_BASE
+                and entropy.get('base_commit') == cls.MAIN_BASE
+                and snapshots.get('main_baseline') == cls.MAIN_BASE,
+                'shared main base drift')
+        require(safety.get('frozen_upstream_tree')
+                == cls.FROZEN_UPSTREAM_TREE
+                and snapshots.get('frozen_upstream_tree')
+                == cls.FROZEN_UPSTREAM_TREE
+                and output.get('upstream', {}).get('tree')
+                == cls.FROZEN_UPSTREAM_TREE,
+                'shared frozen upstream drift')
+        require(safety_sources.get('include/hypercine/filmscan3.h')
+                == encoder_sources.get('include/hypercine/filmscan3.h')
+                == '054655a9377f4ce4359c5c50ebb508f635fa844c9e3d989b3c50681eb17004de',
+                'safety/encoder filmscan3 header pin drift')
+        require(safety_sources.get('src/core/encoder_backend_selection.cpp')
+                == encoder_sources.get(
+                    'src/core/encoder_backend_selection.cpp')
+                == '9fec166c924910fd57257bd051bd7d69c16b6c839c17b7a47d7d7ecdae77f5dc',
+                'safety/encoder backend selection pin drift')
+        require(safety_sources.get('src/cpu/entropy_parallel.cpp')
+                == entropy_sources.get('src/cpu/entropy_parallel.cpp')
+                == 'b97eeee46c38c3872ab6b2c72a2b5787b72167452b46b05a12a8ee2b9240934c',
+                'safety/entropy parallel pin drift')
+        require(safety_sources.get('tests/CMakeLists.txt')
+                == entropy_sources.get('tests/CMakeLists.txt')
+                == '15bbdbb0551bd2c0fec456702451cca1ebf9e1b60349eab2c579b79816b5d5cb',
+                'safety/entropy tests CMake pin drift')
+        require(p6_sources.get('tests/test_filmscan3_4k_gate.py')
+                == output_sources.get('tests/test_filmscan3_4k_gate.py')
+                == '7fa5106000beb30c9c232fce2b4c6f6343317bc8796e99bb5a4079fc06f53571',
+                'p6/output filmscan3 4k gate pin drift')
+        require(p6_sources.get('tools/p6_sdk_gap_gate.py')
+                == output_sources.get('tools/p6_sdk_gap_gate.py')
+                == 'ae39ab3a83f1c53c3a0b1a93080d0da27bb524bc7ac396ff281e8896561d8309',
+                'p6/output gap gate pin drift')
+        require(safety['standalone_full_gate']['fingerprints_verified']
+                == safety['sdk_full_suite']['fingerprints_verified']
+                == len(safety_sources) == 56,
+                'safety fingerprint count drift')
+        require(p6['full_gate']['fingerprints_verified']
+                == len(p6_sources) == 19
+                and len(output_sources) == 19
+                and p6['full_gate']['fingerprints_verified']
+                == len(output_sources),
+                'p6/output fingerprint count drift')
+        require(encoder['full_gate']['fingerprints_verified']
+                == len(encoder_sources) == 9,
+                'encoder fingerprint count drift')
+        require(entropy['full_sdk_suite']['fingerprints_verified']
+                == len(entropy_sources) == 15,
+                'entropy fingerprint count drift')
+        for relative in safety.get('focused_receipts', []):
+            require('docs/validation/' + relative in cls.JSON_FILES,
+                    'focused receipt missing from pinned files: ' + relative)
+
+    @classmethod
+    def check_markdowns(cls, root, texts):
+        cls.require_needles(
+            'docs/SAFETY_CONTINUATION_20261112.md',
+            texts['docs/SAFETY_CONTINUATION_20261112.md'], (
+                '# Safety repair continuation \u2014 12 November 2026',
+                'The candidate starts from #369 at',
+                '`' + cls.INTEGRATION_BASE + '`.',
+                '`1aeb76190049d75ff2853450e02efaf150f095c2`; '
+                'the ownership branch ends at',
+                '`a170e9451859040a9462ecc247900cf9b12cd277`.',
+                'The focused SDK commit is '
+                '`a423f9196f55f40dadc987a116c0a1c12d725489`.',
+                '| Strict SDK-free Linux CTest, real FFmpeg/ffprobe required '
+                '| **137/137 passed**, zero failed/error/skipped; 387.97 '
+                'seconds. |',
+                '| Complete available Linux SDK CTest | **66 passed, zero '
+                'failed/error, one explicit skip**, out of 67; 64.32 seconds. |',
+                '| SDK external-band and Refresh controls inside that inventory '
+                '| **133 negative controls and 69 positive comparisons '
+                'passed** against the actual SDK. |',
+                '| Source consistency | All **56** changed '
+                'implementation/build/test fingerprints agree before and after '
+                'both final runs. |',
+                'The one SDK skip is `ffmpeg_oracle_qualification`: this '
+                'environment\'s FFmpeg',
+                'The limits are tool acceptance budgets: 33,177,600 bytes for '
+                'a BGRA input,',
+                'The unchanged frozen upstream tree is',
+                '`' + cls.FROZEN_UPSTREAM_TREE + '`.',
+            ))
+        cls.require_needles(
+            'docs/FUNDAMENTAL_SAFETY_FOLLOWUP_20261112.md',
+            texts['docs/FUNDAMENTAL_SAFETY_FOLLOWUP_20261112.md'], (
+                'Baseline main: `' + cls.MAIN_BASE + '`.',
+                'The final main-based source passed **133/133 strict '
+                'standalone CTests**, zero',
+                'failure/error/skip, with real FFmpeg/ffprobe required '
+                '(195.45 seconds). All 19',
+                '19/19 under Python `-O`. These overlapping counts must not '
+                'be added as unique',
+                'Exact head `5eb3ac9b8543ab155782a7e962a66cff6d984a02`, tree',
+                '`503fc5824c9937b763f69c842bcf2b2da5bc7433`, was '
+                'independently checked without',
+                '- Full strict Linux standalone CTest: **130/130 PASS**, zero '
+                'failure/error/skip,',
+                '- Oracle contracts: **23/23 normal and 23/23 optimized**.',
+                '- Frozen-reference controls: **26/26 normal and 26/26 '
+                'optimized**; workflow',
+                'event matrix **48/48**; compute-policy tests **57/57**. The '
+                'initial policy',
+                '`ec35f3c59ee11cfbb69a46657f97c4a57f597451`,',
+            ))
+        cls.require_needles(
+            'docs/OUTPUT_OWNERSHIP_367.md',
+            texts['docs/OUTPUT_OWNERSHIP_367.md'], (
+                '# Output ownership and failure preservation',
+                'The follow-up passed 43 ownership/reader cases in each Python '
+                'mode, including',
+                'passed **133/133 CTests**, with zero failure/error/skip. The '
+                'original execution',
+                '`docs/validation/OUTPUT_OWNERSHIP_367_20261112.json`. '
+                'Native Windows/macOS and',
+                '| BGRA frame | 33,177,600 bytes, the existing 3840 \u00d7 '
+                '2160 \u00d7 4 input budget |',
+                '| SDK or writer packet | 128 MiB |',
+                '$HYPERCINE_GOLDEN_DIR',
+                'This is ordinary-error atomic visibility and preservation, '
+                'not a claim of',
+            ))
+        cls.require_needles(
+            'docs/ENCODER_SESSION_OWNERSHIP.md',
+            texts['docs/ENCODER_SESSION_OWNERSHIP.md'], (
+                '# Encoder session ownership (#371)',
+                '**128/128 CTests, zero failure/error/skip**, with real '
+                'FFmpeg/ffprobe required.',
+                'run. The CTest wall time was 355.83 seconds during '
+                'concurrent local qualification;',
+                'All nine implementation/build/test fingerprints matched '
+                'before and after the',
+                '`encoder_move_ownership` is a mandatory SDK-free CPU CTest.',
+                'The Windows MSVC x86_64 run at `6a39248`, before #506, '
+                'passed the strict',
+                'standalone gate: **181/181 CTests, zero failure/error/skip**, '
+                'with real',
+                'The 181 registrations at `6a39248` are 53 more than the 128 '
+                'the 2026-11-12',
+                '`ENCODER_OWNERSHIP_371_20261112.json`',
+            ))
+        cls.require_needles(
+            'docs/SDK_ENTROPY_BOUNDS_ISSUE372.md',
+            texts['docs/SDK_ENTROPY_BOUNDS_ISSUE372.md'], (
+                '# SDK entropy wrapper bounds \u2014 issue #372',
+                '`EncodeOneExternalBand` and `MatchUpstreamHighpass` now '
+                'require an explicit',
+                '`num_levels == num_wavelets == num_spatial + 1`.',
+                'The scoped Linux x86-64 GCC 14.2 Release test passed with '
+                '**133 negative controls',
+                'then executed on the unchanged 15 implementation/build/test '
+                'files: **61 passed,',
+                'zero failed, one explicitly skipped**, out of 62 registered '
+                'tests (60.27 seconds).',
+            ))
+        cls.require_needles(
+            'docs/SDK_EVIDENCE_SNAPSHOTS_374.md',
+            texts['docs/SDK_EVIDENCE_SNAPSHOTS_374.md'], (
+                '# Bounded Windows SDK evidence snapshots \u2014 issue #374',
+                'commit `d44528aa49f650c50276710319067f8a7d6381f3`, tree',
+                '`268e503fd7111a3f8877663821d427e30c7c5e3b`.',
+                '| Existing and extended verifier tests | 23/23 in each of '
+                'normal and optimized Python |',
+                '| Independent snapshot and report regression tests | 25/25 in '
+                'each Python mode, zero skips |',
+                '| CI inventory guard tests | 35/35 in each Python mode |',
+                '| Complete strict standalone CTest | 139/139 PASS; zero '
+                'failure, error or skip; 375.28 seconds |',
+                '| Complete SDK-enabled CTest | 68 PASS and one explicit '
+                'oracle skip out of 69; zero failure/error; 82.46 seconds |',
+                '| CTest registration delta from #373 | Exactly two added in '
+                'each build mode; none removed |',
+                'Nine selected regression',
+                'one further 20,001-byte metadata fixture',
+            ))
+        for relative in cls.MARKDOWN_FILES:
+            cls.check_links(root, relative, texts[relative])
+
+    @classmethod
+    def check_structure(cls, root, documents, texts):
+        require = cls.require
+        require(isinstance(documents, dict)
+                and tuple(sorted(documents)) == cls.JSON_FILES,
+                'receipt document set drift')
+        require(isinstance(texts, dict)
+                and tuple(sorted(texts)) == cls.MARKDOWN_FILES,
+                'markdown document set drift')
+        for relative in cls.JSON_FILES:
+            document = documents[relative]
+            require(isinstance(document, dict),
+                    'JSON object drift: ' + relative)
+            require(tuple(sorted(document)) == cls.JSON_KEYS[relative],
+                    'top-level key drift: ' + relative)
+        for relative in cls.MARKDOWN_FILES:
+            require(isinstance(texts[relative], str),
+                    'markdown type drift: ' + relative)
+        cls.check_safety_receipt(documents)
+        cls.check_p6_receipt(documents)
+        cls.check_output_receipt(documents)
+        cls.check_encoder_receipt(documents)
+        cls.check_entropy_receipt(documents)
+        cls.check_snapshots_receipt(documents)
+        cls.check_shared_pins(documents)
+        cls.check_markdowns(root, texts)
+        return documents, texts
+
+    STRUCTURE_MUTATIONS = [
+        ('safety', ('main_base',), '0' * 40),
+        ('safety', ('integration_base',), '0' * 40),
+        ('safety', ('frozen_upstream_tree',), '0' * 40),
+        ('safety', ('focused_local_commits', 'output_and_bounded_reads'),
+         '0' * 40),
+        ('safety', ('focused_local_commits', 'extra'), '0' * 40),
+        ('safety', ('tracking_issues',), [364, 367, 371]),
+        ('safety', ('tracking_issues',), [364, 367, 371, '372']),
+        ('safety', ('source_sha256', 'CMakeLists.txt'), '0' * 64),
+        ('safety', ('source_sha256', 'CMakeLists.txt'), 'abc'),
+        ('safety', ('source_sha256', 'unlisted.txt'), '0' * 64),
+        ('safety', ('environment', 'compiler'), 'GCC 13.0'),
+        ('safety', ('environment', 'ffprobe'), '7.1.5'),
+        ('safety', ('standalone_full_gate', 'status'), 'FAIL'),
+        ('safety', ('standalone_full_gate', 'registered'), 136),
+        ('safety', ('standalone_full_gate', 'passed'), 136),
+        ('safety', ('standalone_full_gate', 'failed'), 1),
+        ('safety', ('standalone_full_gate', 'skipped'), 1),
+        ('safety', ('standalone_full_gate', 'ctest_seconds'), 387.98),
+        ('safety', ('standalone_full_gate', 'log_sha256'), '0' * 64),
+        ('safety', ('standalone_full_gate', 'fingerprints_verified'), 55),
+        ('safety', ('standalone_full_gate', 'required_inventory_names'), 94),
+        ('safety', ('standalone_full_gate', 'observed_included_tests'), 'POP'),
+        ('safety', ('standalone_full_gate', 'command'), 'ctest'),
+        ('safety', ('sdk_full_suite', 'status'), 'PASS'),
+        ('safety', ('sdk_full_suite', 'registered'), 68),
+        ('safety', ('sdk_full_suite', 'passed'), 65),
+        ('safety', ('sdk_full_suite', 'skipped'), 0),
+        ('safety', ('sdk_full_suite', 'ctest_seconds'), 64.33),
+        ('safety', ('sdk_full_suite', 'log_sha256'), '0' * 64),
+        ('safety', ('sdk_full_suite', 'skipped_test'), 'other'),
+        ('safety', ('sdk_full_suite', 'strict_all_pass_acceptance'), True),
+        ('safety', ('sdk_full_suite', 'bounds_test'), 'other'),
+        ('safety', ('integration_review', 'sdk_files_exact_from_focus'), 14),
+        ('safety', ('integration_review', 'post_sdk_manifests_identical'),
+         False),
+        ('safety', ('integration_review', 'final_exclusive_component_comparison',
+                    'output', 'identical'), 19),
+        ('safety', ('integration_review', 'final_exclusive_component_comparison',
+                    'ownership', 'total'), 5),
+        ('safety', ('integration_review', 'final_exclusive_component_comparison',
+                    'sdk', 'identical'), 16),
+        ('safety', ('integration_review', 'status'), 'blocked'),
+        ('safety', ('initial_sdk_environment_attempt', 'failed'), 1),
+        ('safety', ('initial_sdk_environment_attempt', 'failed_tests'), 'POP'),
+        ('safety', ('initial_sdk_environment_attempt', 'ctest_seconds'),
+         66.88),
+        ('safety', ('focused_receipts',), 'POP'),
+        ('safety', ('focused_receipts',), 'FLIP'),
+        ('safety', ('publication', 'state'), 'PUBLISHED'),
+        ('safety', ('publication',
+                    'remote_code_push_attempted_in_continuation'), True),
+        ('safety', ('coverage_note',), 'other'),
+        ('safety', ('excluded_lineage',), 'other'),
+        ('safety', ('source_binding',), 'other'),
+        ('safety', ('integration_regressions', 'move_and_geometry'), 'other'),
+        ('safety', ('timing_context',), 'other'),
+        ('safety', ('remaining_acceptance',), 'POP'),
+        ('p6', ('tracking_issue',), 368),
+        ('p6', ('base_commit',), '0' * 40),
+        ('p6', ('source_sha256', 'CMakeLists.txt'), '0' * 64),
+        ('p6', ('source_sha256', 'unlisted.txt'), '0' * 64),
+        ('p6', ('full_gate', 'registered'), 132),
+        ('p6', ('full_gate', 'passed'), 132),
+        ('p6', ('full_gate', 'ctest_seconds'), 367.95),
+        ('p6', ('full_gate', 'fingerprints_verified'), 18),
+        ('p6', ('full_gate', 'log_sha256'), '0' * 64),
+        ('p6', ('full_gate', 'external_decode_required'), False),
+        ('p6', ('full_gate', 'command'), 'ctest'),
+        ('p6', ('focused_cases', 'ownership_normal'), 42),
+        ('p6', ('focused_cases', 'real_cli_p6_integration'), 'FAIL'),
+        ('p6', ('tool_limits_bytes', 'packet'), 134217727),
+        ('p6', ('tool_limits_bytes', 'transfer_index'), 8388609),
+        ('p6', ('focused_log_sha256', 'real-cli-parity.log'), '0' * 64),
+        ('p6', ('focused_log_sha256', 'other.log'), '0' * 64),
+        ('p6', ('negative_controls',), 'POP'),
+        ('p6', ('negative_controls', 0, 'status'), 'OLD_SOURCE_ACCEPTED'),
+        ('p6', ('negative_controls', 1, 'baseline'), '0' * 40),
+        ('p6', ('negative_controls', 2, 'expected_failure'), 'other'),
+        ('p6', ('limits',), 'POP'),
+        ('p6', ('environment', 'python'), '3.13.5'),
+        ('p6', ('scope',), 'other'),
+        ('output', ('schema_version',), 2),
+        ('output', ('issue',), 368),
+        ('output', ('status',), 'PASS'),
+        ('output', ('source_binding', 'base_commit'), '0' * 40),
+        ('output', ('source_binding', 'sha256', 'CMakeLists.txt'),
+         '0' * 64),
+        ('output', ('source_binding', 'sha256', 'unlisted.txt'),
+         '0' * 64),
+        ('output', ('source_binding', 'post_run_fingerprints_verified'),
+         False),
+        ('output', ('cmake_options', 'HYPERCINE_ENABLE_CUDA'), 'ON'),
+        ('output', ('full_ctest', 'passed'), 132),
+        ('output', ('full_ctest', 'wall_seconds'), 195.46),
+        ('output', ('full_ctest', 'test_names'), 'POP'),
+        ('output', ('full_ctest', 'test_names'), 'DUP'),
+        ('output', ('full_ctest', 'unique_registration_matches_completed'),
+         False),
+        ('output', ('new_gates', 'filmscan3_output_transaction',
+                    'scenarios'), 5),
+        ('output', ('new_gates', 'extra'), {}),
+        ('output', ('new_gates', 'filmscan3_output_safety', 'status'),
+         'FAIL'),
+        ('output', ('additional_cli', 'normal'), 18),
+        ('output', ('additional_cli', 'optimized'), 18),
+        ('output', ('discriminating_evidence',), 'POP'),
+        ('output', ('sanitized_log_sha256',), 'POP'),
+        ('output', ('upstream', 'tree'), '0' * 40),
+        ('output', ('upstream', 'modified'), True),
+        ('output', ('not_run_or_not_claimed',), 'POP'),
+        ('output', ('notes',), 'POP'),
+        ('output', ('environment', 'ctest_parallel_level'), 1),
+        ('output', ('review',), 'other'),
+        ('encoder', ('tracking_issue',), 370),
+        ('encoder', ('base_commit',), '0' * 40),
+        ('encoder', ('source_sha256', 'include/hypercine/filmscan3.h'),
+         '0' * 64),
+        ('encoder', ('source_sha256', 'unlisted.txt'), '0' * 64),
+        ('encoder', ('full_gate', 'registered'), 127),
+        ('encoder', ('full_gate', 'passed'), 127),
+        ('encoder', ('full_gate', 'ctest_seconds'), 355.84),
+        ('encoder', ('full_gate', 'fingerprints_verified'), 8),
+        ('encoder', ('full_gate', 'log_sha256'), '0' * 64),
+        ('encoder', ('full_gate', 'command'), 'ctest'),
+        ('encoder', ('focused_gate',), 'other'),
+        ('encoder', ('guardrail_cases',), 30),
+        ('encoder', ('baseline_probe', 'status'), 'other'),
+        ('encoder', ('baseline_probe', 'observed_stdout'), 'POP'),
+        ('encoder', ('baseline_probe', 'compile_time_checks'), 'POP'),
+        ('encoder', ('mutations',), 'POP'),
+        ('encoder', ('mutations', 0, 'exit_code'), 0),
+        ('encoder', ('mutations', 1, 'replace', 'after'), 'other'),
+        ('encoder', ('mutation_method', 'compile_exit_codes'), [0, 0, 1]),
+        ('encoder', ('independent_review', 'status'), 'other'),
+        ('encoder', ('independent_review', 'scope'), 'POP'),
+        ('encoder', ('limitations',), 'POP'),
+        ('encoder', ('integration_note',), 'other'),
+        ('encoder', ('environment', 'configuration'), 'Debug'),
+        ('entropy', ('tracking_issue',), 371),
+        ('entropy', ('base_commit',), '0' * 40),
+        ('entropy', ('reviewed_source_manifest_sha256',), '0' * 64),
+        ('entropy', ('source_sha256', 'CMakeLists.txt'), '0' * 64),
+        ('entropy', ('source_sha256', 'unlisted.txt'), '0' * 64),
+        ('entropy', ('full_sdk_suite', 'registered'), 61),
+        ('entropy', ('full_sdk_suite', 'passed'), 60),
+        ('entropy', ('full_sdk_suite', 'skipped'), 0),
+        ('entropy', ('full_sdk_suite', 'ctest_seconds'), 60.28),
+        ('entropy', ('full_sdk_suite', 'log_sha256'), '0' * 64),
+        ('entropy', ('full_sdk_suite', 'skipped_tests'), 'POP'),
+        ('entropy', ('full_sdk_suite', 'strict_all_pass_acceptance'), True),
+        ('entropy', ('full_sdk_suite', 'command'), 'ctest'),
+        ('entropy', ('full_sdk_suite', 'reason'), 'other'),
+        ('entropy', ('full_sdk_suite', 'next_step'), 'other'),
+        ('entropy', ('sdk_bounds', 'negative_controls'), 132),
+        ('entropy', ('sdk_bounds', 'positive_comparisons'), 68),
+        ('entropy', ('sdk_bounds', 'status'), 'FAIL'),
+        ('entropy', ('sanitizer', 'exit_code'), 1),
+        ('entropy', ('sanitizer', 'negative_controls'), 132),
+        ('entropy', ('sanitizer', 'positive_comparisons'), 68),
+        ('entropy', ('sanitizer', 'compiler_flags'), 'POP'),
+        ('entropy', ('sanitizer', 'translation_units'), 'POP'),
+        ('entropy', ('sanitizer', 'linked_dependencies'), 'POP'),
+        ('entropy', ('sanitizer', 'ASAN_OPTIONS'), 'other'),
+        ('entropy', ('sanitizer', 'scope'), 'other'),
+        ('entropy', ('retained_artifact_sha256', 'libCFHDCodec.a'), '0' * 64),
+        ('entropy', ('retained_artifact_sha256', 'extra'), '0' * 64),
+        ('entropy', ('mutation_controls',), 'POP'),
+        ('entropy', ('mutation_controls', 0, 'observed_exit_code'), 0),
+        ('entropy', ('independent_review', 'status'), 'other'),
+        ('entropy', ('independent_review', 'review_corrections'), 'POP'),
+        ('entropy', ('dependency_preparation', 'header_sha256'), '0' * 64),
+        ('entropy', ('dependency_preparation', 'runtime_sha256'), '0' * 64),
+        ('entropy', ('prior_full_attempt', 'failed'), 1),
+        ('entropy', ('prior_full_attempt', 'failed_tests'), 'POP'),
+        ('entropy', ('prior_full_attempt', 'ctest_seconds'), 69.27),
+        ('entropy', ('prior_full_attempt', 'log_sha256'), '0' * 64),
+        ('entropy', ('prior_full_attempt', 'cause'), 'other'),
+        ('entropy', ('limitations',), 'POP'),
+        ('entropy', ('environment', 'CUDA'), True),
+        ('entropy', ('manifest_scope',), 'other'),
+        ('snapshots', ('issue',), 373),
+        ('snapshots', ('date',), '2026-11-13'),
+        ('snapshots', ('frozen_upstream_tree',), '0' * 40),
+        ('snapshots', ('main_baseline',), '0' * 40),
+        ('snapshots', ('parent_commit',), '0' * 40),
+        ('snapshots', ('license',), 'other'),
+        ('snapshots', ('scope',), 'other'),
+        ('snapshots', ('ctest', 'standalone', 'registered'), 138),
+        ('snapshots', ('ctest', 'standalone', 'passed_tests'), 138),
+        ('snapshots', ('ctest', 'standalone', 'skipped'), 1),
+        ('snapshots', ('ctest', 'standalone', 'ctest_seconds'), 375.29),
+        ('snapshots', ('ctest', 'standalone', 'log_sha256'), '0' * 64),
+        ('snapshots', ('ctest', 'standalone',
+                       'strict_no_skip_acceptance'), False),
+        ('snapshots', ('ctest', 'sdk_enabled', 'registered'), 68),
+        ('snapshots', ('ctest', 'sdk_enabled', 'passed_tests'), 67),
+        ('snapshots', ('ctest', 'sdk_enabled', 'skipped'), 2),
+        ('snapshots', ('ctest', 'sdk_enabled', 'skipped_names'), 'POP'),
+        ('snapshots', ('ctest', 'sdk_enabled', 'ctest_seconds'), 82.47),
+        ('snapshots', ('ctest', 'sdk_enabled', 'log_sha256'), '0' * 64),
+        ('snapshots', ('ctest', 'sdk_enabled',
+                       'strict_no_skip_acceptance'), True),
+        ('snapshots', ('ctest', 'configuration', 'cuda'), True),
+        ('snapshots', ('ctest', 'timing_scope'), 'other'),
+        ('snapshots', ('ctest', 'added_registrations'), 'POP'),
+        ('snapshots', ('focused', 'existing_verifier_contract', 'normal',
+                       'passed'), 22),
+        ('snapshots', ('focused', 'snapshot_regressions'), 'POP'),
+        ('snapshots', ('focused', 'snapshot_regressions', 0, 'passed'), 24),
+        ('snapshots', ('focused', 'ci_inventory_guards', 'normal_passed'),
+         34),
+        ('snapshots', ('focused', 'duplicate_test_method_names'), True),
+        ('snapshots', ('focused', 'agent_evidence_sha256'), '0' * 64),
+        ('snapshots', ('focused', 'raw_logs_retained_outside_git',
+                       'snapshot-normal.log'), '0' * 64),
+        ('snapshots', ('original_source_controls', 'commit'), '0' * 40),
+        ('snapshots', ('original_source_controls',
+                       'negative_assertion_cases'), 'POP'),
+        ('snapshots', ('original_source_controls',
+                       'negative_assertion_failures'), 8),
+        ('snapshots', ('original_source_controls',
+                       'expected_uncaught_recursion_errors'), 0),
+        ('snapshots', ('original_source_controls', 'verifier_sha256'),
+         '0' * 64),
+        ('snapshots', ('original_source_controls', 'deep_metadata_control',
+                       'depth'), 9999),
+        ('snapshots', ('original_source_controls', 'deep_metadata_control',
+                       'bytes'), 20002),
+        ('snapshots', ('original_source_controls', 'deep_metadata_control',
+                       'test_source_sha256'), '0' * 64),
+        ('snapshots', ('original_source_controls', 'deep_metadata_control',
+                       'expected_RecursionError_observed'), False),
+        ('snapshots', ('original_source_controls',
+                       'unchanged_valid_packet_positive', 'passed'), 0),
+        ('snapshots', ('limits', 'index_bytes'), 8388609),
+        ('snapshots', ('limits', 'metadata_bytes'), 4194305),
+        ('snapshots', ('publication', 'intended_state'), 'Ready'),
+        ('snapshots', ('publication', 'intended_branch'), 'other'),
+        ('snapshots', ('review', 'verdict'), 'other'),
+        ('snapshots', ('review', 'limitations'), 'POP'),
+        ('snapshots', ('remaining',), 'POP'),
+        ('snapshots', ('source_binding', 'combined_changed_vs_main_count'),
+         58),
+        ('snapshots', ('source_binding', 'combined_changed_vs_main_sha256'),
+         '0' * 64),
+        ('snapshots', ('source_binding', 'changed_vs_parent',
+                       'CMakeLists.txt'), '0' * 64),
+        ('snapshots', ('source_binding', 'combined_changed_vs_main',
+                       'CMakeLists.txt'), '0' * 64),
+        ('snapshots', ('source_binding', 'parse_packet_ast_unchanged'), False),
+        ('snapshots', ('source_binding', 'before_after_manifests_identical'),
+         False),
+    ]
+    MARKDOWN_NEEDLES = {
+        'docs/SAFETY_CONTINUATION_20261112.md':
+            '# Safety repair continuation \u2014 12 November 2026',
+        'docs/FUNDAMENTAL_SAFETY_FOLLOWUP_20261112.md':
+            'Baseline main: `' + MAIN_BASE + '`.',
+        'docs/OUTPUT_OWNERSHIP_367.md':
+            '# Output ownership and failure preservation',
+        'docs/ENCODER_SESSION_OWNERSHIP.md':
+            '# Encoder session ownership (#371)',
+        'docs/SDK_ENTROPY_BOUNDS_ISSUE372.md':
+            '# SDK entropy wrapper bounds \u2014 issue #372',
+        'docs/SDK_EVIDENCE_SNAPSHOTS_374.md':
+            '# Bounded Windows SDK evidence snapshots \u2014 issue #374',
+    }
+
+    @staticmethod
+    def apply_doc_mutation(documents, alias, path, value):
+        target = documents[RequiredCommandSafetyContinuationContentTests
+                            .DOC_ALIASES[alias]]
+        for key in path[:-1]:
+            target = target[key]
+        last = path[-1]
+        if value == 'POP':
+            del target[last]
+        elif value == 'DUP':
+            target[last] = target[last] + [target[last][0]]
+        elif value == 'FLIP':
+            items = list(target[last])
+            items[0], items[1] = items[1], items[0]
+            target[last] = items
+        else:
+            target[last] = value
+
+    def test_twelve_safety_continuation_files_match_pinned_content(self):
+        documents, texts = self.load_documents(self.root)
+        self.assertEqual(len(documents), 6)
+        self.assertEqual(len(texts), 6)
+        self.assertEqual(tuple(sorted(documents)), self.JSON_FILES)
+        self.assertEqual(tuple(sorted(texts)), self.MARKDOWN_FILES)
+        for relative in self.JSON_FILES:
+            self.assertEqual(
+                tuple(sorted(documents[relative])), self.JSON_KEYS[relative])
+
+    def test_safety_continuation_cross_references_and_links_are_consistent(self):
+        documents, texts = self.load_documents(self.root)
+        self.check_structure(self.root, documents, texts)
+
+    def test_safety_continuation_content_and_link_drift_is_refused(self):
+        documents, texts = self.load_documents(self.root)
+        cases = []
+
+        def expect_value_error(description, callback):
+            def run():
+                with self.assertRaises(ValueError) as caught:
+                    callback()
+                message = str(caught.exception)
+                self.assertTrue(message.startswith(self.PREFIX + ' '))
+                self.assertNotIn(str(self.root), message)
+                self.assertNotIn('C:' + chr(92), message)
+            cases.append((description, run))
+
+        for bad in ('', '/docs/x', 'docs' + chr(92) + 'x', 'C:/docs/x',
+                    'docs//x', 'docs/../x'):
+            expect_value_error(
+                'path safety ' + repr(bad),
+                lambda bad=bad: self.path_parts(bad))
+
+        for description, callback in (
+                ('non-bytes content',
+                 lambda: self.normalize_file_bytes('docs/x', 'text')),
+                ('non-string path',
+                 lambda: self.normalize_file_bytes(123, b'x')),
+                ('lfs pointer',
+                 lambda: self.normalize_file_bytes(
+                     'docs/x', self.LFS_PREFIX + b'x\n')),
+                ('lone carriage return',
+                 lambda: self.normalize_file_bytes('docs/x', b'a\rb')),
+                ('mixed line endings',
+                 lambda: self.normalize_file_bytes(
+                     'docs/x', b'a\r\nb\n'))):
+            expect_value_error(description, callback)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_root = Path(tmp)
+            for relative in sorted(self.FILES):
+                byte_length, digest, line_count, _kind = self.FILES[relative]
+                data = self.check_content_file(self.root, relative)
+                expect_value_error(
+                    'missing ' + relative,
+                    lambda relative=relative: self.check_content_file(
+                        missing_root, relative))
+                cases_for = (
+                    ('empty', b'', (0, hashlib.sha256(b'').hexdigest(),
+                                    line_count)),
+                    ('lfs', self.LFS_PREFIX + b'x\n',
+                     (byte_length, digest, line_count)),
+                    ('size', data + b'x', (byte_length, digest, line_count)),
+                    ('digest', bytes([data[0] ^ 1]) + data[1:],
+                     (byte_length, digest, line_count)),
+                )
+                for label, raw, (size, sha, lines) in cases_for:
+                    expect_value_error(
+                        label + ' ' + relative,
+                        lambda relative=relative, raw=raw, size=size,
+                               sha=sha, lines=lines:
+                            self.check_file_bytes(
+                                relative, raw, size, sha, lines))
+                first_newline = data.find(b'\n')
+                without_line = data[first_newline + 1:]
+                expect_value_error(
+                    'line count ' + relative,
+                    lambda relative=relative, raw=without_line:
+                        self.check_file_bytes(
+                            relative, raw, len(raw),
+                            hashlib.sha256(raw).hexdigest(), line_count))
+                without_newline = data[:-1]
+                expect_value_error(
+                    'final newline ' + relative,
+                    lambda relative=relative, raw=without_newline:
+                        self.check_file_bytes(
+                            relative, raw, len(raw),
+                            hashlib.sha256(raw).hexdigest(), line_count))
+                expect_value_error(
+                    'lone cr ' + relative,
+                    lambda relative=relative, data=data:
+                        self.check_file_bytes(
+                            relative, data.replace(b'\n', b'\r', 1),
+                            byte_length, digest, line_count))
+
+        for relative in self.JSON_FILES:
+            expect_value_error(
+                'json syntax ' + relative,
+                lambda relative=relative: self.load_json(relative, 'not json'))
+            expect_value_error(
+                'json duplicate key ' + relative,
+                lambda relative=relative: self.load_json(
+                    relative, '{"x": 1, "x": 2}'))
+
+        for index, (alias, path, value) in enumerate(self.STRUCTURE_MUTATIONS):
+            def mutate(alias=alias, path=path, value=value):
+                docs = copy.deepcopy(documents)
+                texts_copy = copy.deepcopy(texts)
+                self.apply_doc_mutation(docs, alias, path, value)
+                self.check_structure(self.root, docs, texts_copy)
+            expect_value_error(
+                'structure %d %s %r' % (index, alias, path), mutate)
+
+        for relative in self.MARKDOWN_FILES:
+            def needle_drift(relative=relative):
+                texts_copy = copy.deepcopy(texts)
+                needle = self.MARKDOWN_NEEDLES[relative]
+                texts_copy[relative] = texts_copy[relative].replace(
+                    needle, 'DRIFT', 1)
+                self.check_markdowns(self.root, texts_copy)
+            expect_value_error('needle ' + relative, needle_drift)
+
+            def link_drift(relative=relative):
+                texts_copy = copy.deepcopy(texts)
+                text = texts_copy[relative]
+                target = next(link for link in self.LINKS[relative]
+                              if not link.startswith('http'))
+                texts_copy[relative] = text.replace(
+                    '](' + target + ')', '](validation/missing.json)', 1)
+                self.check_links(self.root, relative, texts_copy[relative])
+            expect_value_error('link drift ' + relative, link_drift)
+
+            def link_escape(relative=relative):
+                texts_copy = copy.deepcopy(texts)
+                text = texts_copy[relative]
+                target = next(link for link in self.LINKS[relative]
+                              if not link.startswith('http'))
+                texts_copy[relative] = text.replace(
+                    '](' + target + ')', '](../outside.json)', 1)
+                self.check_links(self.root, relative, texts_copy[relative])
+            expect_value_error('link escape ' + relative, link_escape)
+
+        self.assertEqual(len(cases), 357)
+        for description, run in cases:
+            with self.subTest(description=description):
+                run()
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
