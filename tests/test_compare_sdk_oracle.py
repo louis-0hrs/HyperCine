@@ -14,6 +14,7 @@ import struct
 import sys
 import tempfile
 import time
+import tracemalloc
 from unittest.mock import patch
 from pathlib import Path
 import unittest
@@ -499,6 +500,22 @@ class SharedOracleSupervisor(unittest.TestCase):
             talker = self.child(directory,
                                 'import sys\nsys.stdout.buffer.write(b"x"*(4*1024*1024))\n')
             self.assertEqual(compare.run_bounded(talker, 25, None), b'')
+
+    def test_large_stdout_discard_keeps_retained_memory_bounded(self):
+        with tempfile.TemporaryDirectory() as directory:
+            talker = self.child(directory,
+                                'import sys\nsys.stdout.buffer.write(b"x"*(8*1024*1024))\n')
+            tracemalloc.start()
+            try:
+                result = compare.run_bounded(talker, 25, None)
+                retained_bytes, peak_bytes = tracemalloc.get_traced_memory()
+            finally:
+                tracemalloc.stop()
+            self.assertEqual(result, b'')
+            # 8 MiB of child output must not stay in this process: a capturing
+            # path would retain the full payload well above this bound.
+            self.assertLess(peak_bytes, 1024 * 1024)
+            self.assertLess(retained_bytes, 1024 * 1024)
 
     def test_real_nonzero_and_missing_child_fail_without_path(self):
         with tempfile.TemporaryDirectory() as directory:
