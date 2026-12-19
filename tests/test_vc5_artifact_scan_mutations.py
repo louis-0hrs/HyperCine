@@ -25,6 +25,15 @@ MUTATIONS = [
      'pass', 'test_empty_tree_is_blocked'),
     ('artifact_budget', "require(len(names) <= MAX_ARTIFACTS, 'ARTIFACT_BUDGET')",
      'pass', 'test_scan_budgets_refuse_before_read'),
+    ('eager_enumeration',
+     "        with contextlib.closing(os.scandir(root)) as iterator:\n"
+     "            names = []\n"
+     "            for entry in iterator:\n"
+     "                names.append(entry.name)\n"
+     "                require(len(names) <= MAX_ARTIFACTS, 'ARTIFACT_BUDGET')",
+     "        names = os.listdir(root)\n"
+     "        require(len(names) <= MAX_ARTIFACTS, 'ARTIFACT_BUDGET')",
+     'test_bounded_enumeration_stops_at_sentinel'),
     ('path_budget', "require(len(os.fsencode(path)) <= MAX_PATH_BYTES, 'PATH_BUDGET')",
      'pass', 'test_scan_budgets_refuse_before_read'),
     ('symlink', "require(not stat.S_ISLNK(entry_info.st_mode), 'SYMLINK_ENTRY')",

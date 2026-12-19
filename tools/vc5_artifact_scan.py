@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 HyperCine Contributors.
 # Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE.
-"""Bounded deterministic artifact walk; partial evidence, never a conformance oracle."""
+"""Bounded deterministic artifact walk; partial evidence, never a conformance oracle.
+
+The scanned root is a static, caller-owned directory: concurrent replacement of
+the directory or same-length writes to admitted files during the walk are
+outside this contract.
+"""
+import contextlib
 import hashlib
 import json
 import os
@@ -57,6 +63,8 @@ def build_report(rows):
 
 
 def scan_artifacts(root, context):
+    """Walk a static, caller-owned directory; concurrent replacement or
+    same-length writes during the walk are outside this contract."""
     vc5_inspect.validate_context(context)
     try:
         root_info = os.lstat(root)
@@ -64,12 +72,15 @@ def scan_artifacts(root, context):
         raise Refusal('ROOT_UNAVAILABLE')
     require(stat.S_ISDIR(root_info.st_mode), 'ROOT_UNAVAILABLE')
     try:
-        names = os.listdir(root)
+        with contextlib.closing(os.scandir(root)) as iterator:
+            names = []
+            for entry in iterator:
+                names.append(entry.name)
+                require(len(names) <= MAX_ARTIFACTS, 'ARTIFACT_BUDGET')
     except OSError:
         raise Refusal('ROOT_UNAVAILABLE')
     names.sort(key=os.fsencode)
     require(names, 'EMPTY_TREE')
-    require(len(names) <= MAX_ARTIFACTS, 'ARTIFACT_BUDGET')
     rows = []
     total = 0
     for ordinal, name in enumerate(names, 1):

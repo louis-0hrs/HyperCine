@@ -292,17 +292,24 @@ remain separate open gates. No existing gate is replaced.
 `tools/vc5_artifact_scan.py` performs a bounded deterministic directory walk
 over already-written artifacts and reuses the partial inspector evidence for
 each regular file. `scan_artifacts(root, context)` validates the caller's
-strict context, refuses a missing or non-directory root, sorts entry names by
-`os.fsencode` for a deterministic ordinal, and stops before reading when the
-entry count exceeds `MAX_ARTIFACTS` (256), a path exceeds `MAX_PATH_BYTES`
-(4096 bytes), an entry is not a regular file or is a symbolic link, or the
-tree is empty. It opens each entry read-only with the platform's available
-no-follow, nonblocking and binary flags, rechecks the descriptor with
-`fstat`, limits each file to `MAX_FILE_BYTES` (4 MiB) and the whole tree to
-`MAX_TOTAL_BYTES` (64 MiB), reads at most `size + 1` bytes and refuses a
-file whose bytes changed length (`INPUT_CHANGED`). The CLI context is bounded
-to `MAX_CONTEXT_BYTES` (16 KiB) and duplicate JSON keys are refused. Refusals
-never echo paths, content, decoder version text, argument text or context.
+strict context, refuses a missing or non-directory root, and enumerates a
+closed `os.scandir` iterator that collects at most `MAX_ARTIFACTS + 1` names:
+on the 257th entry it refuses `ARTIFACT_BUDGET` before sorting or opening
+anything. Admitted entry names are then sorted by `os.fsencode` for a
+deterministic ordinal, and the scan stops before reading when a path exceeds
+`MAX_PATH_BYTES` (4096 bytes), an entry is not a regular file or is a
+symbolic link, or the tree is empty. An iterator error or a failure to start
+enumeration maps to `ROOT_UNAVAILABLE`, and the iterator is closed on both
+the admitted and refusal paths. The scanned root is a static, caller-owned
+directory: concurrent replacement of the directory or same-length writes to
+admitted files during the walk are outside this contract. It opens each entry
+read-only with the platform's available no-follow, nonblocking and binary
+flags, rechecks the descriptor with `fstat`, limits each file to
+`MAX_FILE_BYTES` (4 MiB) and the whole tree to `MAX_TOTAL_BYTES` (64 MiB),
+reads at most `size + 1` bytes and refuses a file whose bytes changed length
+(`INPUT_CHANGED`). The CLI context is bounded to `MAX_CONTEXT_BYTES` (16 KiB)
+and duplicate JSON keys are refused. Refusals never echo paths, content,
+decoder version text, argument text or context.
 
 The report schema is `hypercine.vc5-artifact-scan/1`. Each artifact row records
 only `ordinal`, `bytes`, `sha256`, the inspector-derived `dialect`, `claim`,
@@ -411,20 +418,28 @@ it. CTest totals remain 199 overall, 12 `test_vc5*` and 6
 `test_vc5_artifact_scan*`, and the standalone gate mirror now covers 65
 checks. No conformance claim is made.
 
-The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
+The new mutation suite registers 17 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
-and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
-precedence, exit mapping and duplicate-key parsing. Each mutant is compiled in
+and 7 semantic changes to verdict precedence, empty/`PASS` fallback, reason
+precedence, exit mapping, duplicate-key parsing and restoring eager
+`os.listdir` enumeration before the budget check. Each mutant is compiled in
 memory only and must fail exactly its mapped contract test at a control
 assertion; crashes, empty runs, skips and assertions raised inside mutant code
-are rejected as invalid evidence. The harness also rejects duplicate names,
-duplicate or missing refusal sites, a new unregistered `require` site,
-ambiguous targets and duplicate semantic targets. The existing inline scanner
-tests remain unchanged except for a host portability guard: the newline-root
-privacy subcase runs only where the host filesystem permits newline path
-components (POSIX), and the symbolic-link controls run only where symlinks can
-be created. On Windows the newline subcase is not executed rather than
-failing the whole suite, and symlink controls run when the host allows them.
+are rejected as invalid evidence. The eager-enumeration mutant fails the
+consumption-bound assertion because the instrumented iterator is never
+requested; the control iterator with limit 2 consumes exactly 3 entries, opens
+no artifact (`os.open` spy empty) and closes, and the admitted-order and
+iterator-error controls check byte-order ordinals, close on success and
+`ROOT_UNAVAILABLE` with close on an enumeration error. The harness also
+rejects duplicate names, duplicate or missing refusal sites, a new
+unregistered `require` site, ambiguous targets and duplicate semantic targets.
+The existing inline scanner tests remain unchanged except for a host portability
+guard: the newline-root privacy subcase runs only where the host filesystem
+permits newline path components (POSIX), and the symbolic-link controls run
+only where symlinks can be created. On Windows the newline subcase is not
+executed rather than failing the whole suite, and symlink controls run when the
+host allows them. The scanner contract now runs 20 tests in normal and
+optimized Python.
 
 Run the scanner contract, its mutation suite, the gate mirror and the focused
 CTest selection:

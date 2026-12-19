@@ -223,6 +223,131 @@ class ArtifactScanTests(unittest.TestCase):
                     self.scan(root)
             self.assertEqual(len(calls), 1)
 
+    def test_bounded_enumeration_stops_at_sentinel(self):
+        class InstrumentedIterator:
+            def __init__(self, names, limit):
+                self._pending = list(names)
+                self._limit = limit
+                self.requests = 0
+                self.consumed = 0
+                self.closed = False
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                self.requests += 1
+                if self.requests > self._limit:
+                    raise AssertionError('iterator requested past the sentinel')
+                if not self._pending:
+                    raise StopIteration
+                self.consumed += 1
+                return types.SimpleNamespace(name=self._pending.pop(0))
+
+            def close(self):
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('d', 'b', 'a', 'c'):
+                (root / name).write_bytes(b'x')
+            iterator = InstrumentedIterator(['d', 'b', 'a', 'c'], 3)
+            opens = []
+            real_open = os.open
+
+            def open_spy(path, flags, *args, **kwargs):
+                opens.append(path)
+                return real_open(path, flags, *args, **kwargs)
+
+            with mock.patch.object(s.os, 'scandir', return_value=iterator), \
+                    mock.patch.object(s.os, 'open', side_effect=open_spy), \
+                    mock.patch.object(s, 'MAX_ARTIFACTS', 2):
+                with self.assertRaisesRegex(s.Refusal, '^ARTIFACT_BUDGET$'):
+                    self.scan(root)
+            self.assertEqual(iterator.requests, 3)
+            self.assertEqual(iterator.consumed, 3)
+            self.assertTrue(iterator.closed)
+            self.assertEqual(opens, [])
+
+    def test_bounded_enumeration_admitted_order_and_close(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            for name in ('z', 'a', 'm'):
+                (root / name).write_bytes(name.encode())
+            seen = []
+            spies = []
+            real_scandir = os.scandir
+
+            def scandir_spy(path):
+                real = real_scandir(path)
+
+                class Spy:
+                    def __init__(self):
+                        self.closed = False
+
+                    def __iter__(self):
+                        return self
+
+                    def __next__(self):
+                        entry = next(real)
+                        seen.append(entry.name)
+                        return entry
+
+                    def close(self):
+                        self.closed = True
+                        real.close()
+
+                spy = Spy()
+                spies.append(spy)
+                return spy
+
+            with mock.patch.object(s.os, 'scandir', side_effect=scandir_spy), \
+                    mock.patch.object(s, 'MAX_ARTIFACTS', 3):
+                report = self.scan(root)
+            self.assertEqual(len(seen), 3)
+            self.assertEqual(sorted(seen), ['a', 'm', 'z'])
+            self.assertEqual([row['ordinal'] for row in report['artifacts']],
+                             [1, 2, 3])
+            self.assertEqual([row['sha256'] for row in report['artifacts']],
+                             [hashlib.sha256(data).hexdigest()
+                              for data in (b'a', b'm', b'z')])
+            self.assertEqual(len(spies), 1)
+            self.assertTrue(spies[0].closed)
+
+    def test_bounded_enumeration_iterator_error_closes(self):
+        class FailingIterator:
+            def __init__(self):
+                self.requests = 0
+                self.closed = False
+
+            def __iter__(self):
+                return self
+
+            def __next__(self):
+                self.requests += 1
+                if self.requests == 1:
+                    return types.SimpleNamespace(name='a')
+                raise OSError('simulated enumeration failure')
+
+            def close(self):
+                self.closed = True
+
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            (root / 'a').write_bytes(b'x')
+            iterator = FailingIterator()
+            with mock.patch.object(s.os, 'scandir', return_value=iterator), \
+                    mock.patch.object(s.os, 'open',
+                                      side_effect=AssertionError('opened')):
+                with self.assertRaisesRegex(s.Refusal, '^ROOT_UNAVAILABLE$'):
+                    self.scan(root)
+            self.assertEqual(iterator.requests, 2)
+            self.assertTrue(iterator.closed)
+            with mock.patch.object(s.os, 'scandir',
+                                   side_effect=OSError('denied')):
+                with self.assertRaisesRegex(s.Refusal, '^ROOT_UNAVAILABLE$'):
+                    self.scan(root)
+
     def test_input_changed_refused(self):
         class Stream:
             def __init__(self, data):
@@ -525,6 +650,15 @@ MUTATIONS = [
     ('artifact_budget',
      "require(len(names) <= MAX_ARTIFACTS, 'ARTIFACT_BUDGET')",
      'pass', 'test_scan_budgets_refuse_before_read'),
+    ('eager_enumeration',
+     "        with contextlib.closing(os.scandir(root)) as iterator:\n"
+     "            names = []\n"
+     "            for entry in iterator:\n"
+     "                names.append(entry.name)\n"
+     "                require(len(names) <= MAX_ARTIFACTS, 'ARTIFACT_BUDGET')",
+     "        names = os.listdir(root)\n"
+     "        require(len(names) <= MAX_ARTIFACTS, 'ARTIFACT_BUDGET')",
+     'test_bounded_enumeration_stops_at_sentinel'),
     ('path_budget',
      "require(len(os.fsencode(path)) <= MAX_PATH_BYTES, 'PATH_BUDGET')",
      'pass', 'test_scan_budgets_refuse_before_read'),
