@@ -3,6 +3,9 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "hypercine/standalone.h"
 #include "hypercine/wavelet.h"
+#ifdef HYPERCINE_ENABLE_AVX_SESSIONS
+#include "wavelet_simd.h"
+#endif
 #include <algorithm>
 #include <cstdint>
 #include <stdexcept>
@@ -81,6 +84,8 @@ namespace detail {
 // "follow the process-global default" has always meant.
 WaveletDispatchDecision DecideWaveletDispatch(WaveletIsa resolved, bool allow_fallback,
                                              bool vector_succeeded) {
+    if (resolved == WaveletIsa::Avx2 || resolved == WaveletIsa::Avx512)
+        return vector_succeeded ? WaveletDispatchDecision::Vector : WaveletDispatchDecision::FailClosed;
     if (resolved != WaveletIsa::Neon) return WaveletDispatchDecision::Scalar;
     if (vector_succeeded) return WaveletDispatchDecision::Vector;
     return allow_fallback ? WaveletDispatchDecision::Scalar
@@ -101,60 +106,50 @@ thread_local std::uint64_t t_neon_dispatches = 0;
 // Test seam; see the declaration in standalone.h. Thread-local so a test cannot
 // perturb a concurrent encode, and false by default.
 thread_local bool t_vector_forced_unsupported = false;
-// Dispatch against an already-resolved choice. `Scalar` never touches the global
-// switch, which is the whole point: a Neon session keeps Neon while another thread
-// flips the process-wide default.
-inline bool UseNeon(WaveletIsa isa) { return isa == WaveletIsa::Neon; }
-inline HyperCineStatus ForwardHorizontal26(const int16_t* src, int width, int height, int src_stride,
-                                          int16_t* lowpass, int low_stride,
-                                          int16_t* highpass, int high_stride,
-                                          WaveletIsa isa, bool allow_fallback) {
-    HyperCineStatus vector_status = HYPERCINE_STATUS_NOT_SUPPORTED;
-    if (UseNeon(isa) && !t_vector_forced_unsupported) {
-        vector_status = HyperCine_ForwardHorizontal26_NEON(src, width, height, src_stride,
-                                                          lowpass, low_stride,
-                                                          highpass, high_stride);
-    }
-    switch (detail::DecideWaveletDispatch(isa, allow_fallback,
-                                          vector_status == HYPERCINE_STATUS_SUCCESS)) {
-    case detail::WaveletDispatchDecision::Vector:
-        ++t_neon_dispatches;
-        return vector_status;
-    case detail::WaveletDispatchDecision::Scalar:
-        break;
-    case detail::WaveletDispatchDecision::FailClosed:
-        // Explicit vector request: do not launder a scalar result as the requested
-        // path. Surface the kernel's own status so the encoder fails closed instead
-        // of advancing a successful encode state.
-        return vector_status;
-    }
-    ++t_scalar_dispatches;
-    return HyperCine_ForwardHorizontal26_CPU(src, width, height, src_stride,
-                                             lowpass, low_stride, highpass, high_stride);
+thread_local std::uint64_t t_avx2_dispatches = 0;
+thread_local std::uint64_t t_avx512_dispatches = 0;
+
+bool IsAvx(WaveletIsa isa) {
+    return isa == WaveletIsa::Avx2 || isa == WaveletIsa::Avx512;
 }
-inline HyperCineStatus ForwardVertical26(const int16_t* src, int width, int height, int src_stride,
-                                        int16_t* lowpass, int low_stride,
-                                        int16_t* highpass, int high_stride,
-                                        WaveletIsa isa, bool allow_fallback) {
-    HyperCineStatus vector_status = HYPERCINE_STATUS_NOT_SUPPORTED;
-    if (UseNeon(isa) && !t_vector_forced_unsupported) {
-        vector_status = HyperCine_ForwardVertical26_NEON(src, width, height, src_stride,
-                                                        lowpass, low_stride,
-                                                        highpass, high_stride);
+#ifdef HYPERCINE_ENABLE_AVX_SESSIONS
+hypercine::detail::CpuIsa X86Isa(WaveletIsa isa) {
+    using hypercine::detail::CpuIsa;
+    return isa == WaveletIsa::Avx2 ? CpuIsa::Avx2 : CpuIsa::Avx512;
+}
+#endif
+
+template<bool Vertical>
+HyperCineStatus Forward26(const int16_t* src, int width, int height, int src_stride,
+                          int16_t* lowpass, int low_stride, int16_t* highpass, int high_stride,
+                          WaveletIsa isa, bool allow_fallback) {
+    HyperCineStatus status = HYPERCINE_STATUS_NOT_SUPPORTED;
+    if (!t_vector_forced_unsupported) {
+        if (isa == WaveletIsa::Neon) {
+            const auto neon = Vertical ? HyperCine_ForwardVertical26_NEON : HyperCine_ForwardHorizontal26_NEON;
+            status = neon(src, width, height, src_stride, lowpass, low_stride, highpass, high_stride);
+        }
+#ifdef HYPERCINE_ENABLE_AVX_SESSIONS
+        if (IsAvx(isa)) {
+            const auto avx = Vertical ? hypercine::detail::ForwardVertical26 : hypercine::detail::ForwardHorizontal26;
+            status = avx(X86Isa(isa), src, width, height, src_stride, lowpass, low_stride, highpass, high_stride);
+        }
+#endif
     }
-    switch (detail::DecideWaveletDispatch(isa, allow_fallback,
-                                          vector_status == HYPERCINE_STATUS_SUCCESS)) {
+    switch (detail::DecideWaveletDispatch(isa, allow_fallback, status == HYPERCINE_STATUS_SUCCESS)) {
     case detail::WaveletDispatchDecision::Vector:
-        ++t_neon_dispatches;
-        return vector_status;
+        if (isa == WaveletIsa::Avx2) ++t_avx2_dispatches;
+        else if (isa == WaveletIsa::Avx512) ++t_avx512_dispatches;
+        else ++t_neon_dispatches;
+        return status;
+    case detail::WaveletDispatchDecision::FailClosed:
+        return status;
     case detail::WaveletDispatchDecision::Scalar:
         break;
-    case detail::WaveletDispatchDecision::FailClosed:
-        return vector_status;
     }
     ++t_scalar_dispatches;
-    return HyperCine_ForwardVertical26_CPU(src, width, height, src_stride,
-                                           lowpass, low_stride, highpass, high_stride);
+    const auto scalar = Vertical ? HyperCine_ForwardVertical26_CPU : HyperCine_ForwardHorizontal26_CPU;
+    return scalar(src, width, height, src_stride, lowpass, low_stride, highpass, high_stride);
 }
 } // namespace
 
@@ -172,6 +167,12 @@ detail::WaveletDispatchCounts detail::WaveletDispatchSnapshot() noexcept {
     return counts;
 }
 
+std::uint64_t detail::WaveletAvxDispatchCount(WaveletIsa isa) noexcept {
+    if (isa == WaveletIsa::Avx2) return t_avx2_dispatches;
+    if (isa == WaveletIsa::Avx512) return t_avx512_dispatches;
+    return 0;
+}
+
 WaveletIsa detail::ResolveWaveletIsa(WaveletIsa requested) {
     switch (requested) {
     case WaveletIsa::Auto:
@@ -180,6 +181,12 @@ WaveletIsa detail::ResolveWaveletIsa(WaveletIsa requested) {
         return UseNeon() ? WaveletIsa::Neon : WaveletIsa::Scalar;
     case WaveletIsa::Scalar:
         return WaveletIsa::Scalar;
+    case WaveletIsa::Avx2:
+    case WaveletIsa::Avx512:
+#ifdef HYPERCINE_ENABLE_AVX_SESSIONS
+        if (hypercine::detail::WaveletSimdAvailable(X86Isa(requested))) return requested;
+#endif
+        throw std::invalid_argument("requested AVX wavelet backend unavailable in this build or on this host");
     case WaveletIsa::Neon:
         // An explicit request must not degrade silently, otherwise a caller cannot
         // tell "I asked for NEON and got it" from "I asked and got scalar anyway".
@@ -214,20 +221,24 @@ WaveletLevel ForwardLevel(const Plane& in, int prescale, WaveletIsa isa) {
                       Plane(in.width/2,in.height/2), Plane(in.width/2,in.height/2)}};
     Plane low(in.width/2,in.height), high(in.width/2,in.height);
     if (prescale == 0) {
-        if (ForwardHorizontal26(in.pixels.data(),in.width,in.height,in.stride,
+        if (Forward26<false>(in.pixels.data(),in.width,in.height,in.stride,
                 low.pixels.data(),low.stride,high.pixels.data(),high.stride,resolved,allow_fallback) != HYPERCINE_STATUS_SUCCESS)
             throw std::runtime_error("horizontal transform failed");
     } else {
-        // Reuse the existing scalar filter for individually rounded highpass taps.
+        // Round highpass taps individually before filtering.
         Plane scaled(in.width,in.height);
         for (int y=0;y<in.height;++y) for (int x=0;x<in.width;++x) {
             int v = in.pixels[y*in.stride+x]+3;
             scaled.pixels[y*scaled.stride+x] = static_cast<int16_t>(v>=0 ? v/4 : -((-v+3)/4));
         }
-        // Prescaled path stays scalar on purpose: it rounds each tap individually
-        // before filtering, which the NEON interior identity does not model.
-        HyperCine_ForwardHorizontal26_CPU(scaled.pixels.data(),in.width,in.height,scaled.stride,
-                                        low.pixels.data(),low.stride,high.pixels.data(),high.stride);
+        // AVX filters the already rounded taps. Preserve the existing NEON
+        // and scalar prescale path, including its dispatch counter semantics.
+        const auto status = IsAvx(resolved)
+            ? Forward26<false>(scaled.pixels.data(), in.width, in.height, scaled.stride,
+                               low.pixels.data(), low.stride, high.pixels.data(), high.stride, resolved, false)
+            : HyperCine_ForwardHorizontal26_CPU(scaled.pixels.data(), in.width, in.height, scaled.stride,
+                                                low.pixels.data(), low.stride, high.pixels.data(), high.stride);
+        if (status != HYPERCINE_STATUS_SUCCESS) throw std::runtime_error("prescaled horizontal transform failed");
         // Lowpass rounding is applied to the pair sum, not each individual tap.
         for (int y=0;y<in.height;++y) for (int x=0;x<in.width/2;++x) {
             const int v = in.pixels[y*in.stride+2*x]+in.pixels[y*in.stride+2*x+1]+3;
@@ -235,10 +246,10 @@ WaveletLevel ForwardLevel(const Plane& in, int prescale, WaveletIsa isa) {
         }
     }
     auto& b=out.bands;
-    if (ForwardVertical26(low.pixels.data(),low.width,low.height,low.stride,
+    if (Forward26<true>(low.pixels.data(),low.width,low.height,low.stride,
                           b[0].pixels.data(),b[0].stride,b[2].pixels.data(),b[2].stride,resolved,allow_fallback) != HYPERCINE_STATUS_SUCCESS)
         throw std::runtime_error("vertical lowpass transform failed");
-    if (ForwardVertical26(high.pixels.data(),high.width,high.height,high.stride,
+    if (Forward26<true>(high.pixels.data(),high.width,high.height,high.stride,
                           b[1].pixels.data(),b[1].stride,b[3].pixels.data(),b[3].stride,resolved,allow_fallback) != HYPERCINE_STATUS_SUCCESS)
         throw std::runtime_error("vertical highpass transform failed");
     return out;
