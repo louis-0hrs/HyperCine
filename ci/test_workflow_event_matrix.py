@@ -63,7 +63,7 @@ class Baseline(unittest.TestCase):
         findings = wem.check_contract(BASE) + wem.check_local_evidence(BASE)
         self.assertEqual([], [f"{f.rule}: {f.detail}" for f in findings])
 
-    def test_cmake_only_edits_schedule_both_cuda_jobs(self) -> None:
+    def test_cmake_only_edits_schedule_all_cuda_jobs(self) -> None:
         for event in wem.scenarios():
             if event.name != 'pull_request' and event.label != 'main push':
                 continue
@@ -71,7 +71,8 @@ class Baseline(unittest.TestCase):
                          'cmake/threaded_encoder_prefix.h'):
                 with self.subTest(event=event.label, path=path):
                     rows = wem.plan(BASE, wem.replace(event, changed=[path]))
-                    self.assertEqual({'cuda-build', 'inventory-gate-selftest'},
+                    self.assertEqual({'cuda-build', 'inventory-gate-selftest',
+                                      'cuda-build-sm52'},
                                      {row.job_id for row in rows
                                       if row.workflow == 'ci-cuda-build.yml'})
 
@@ -82,14 +83,15 @@ class Baseline(unittest.TestCase):
                 mutant['ci-cuda-build.yml']['on'][trigger]['paths'].remove('cmake/**')
                 self.assertIn('R15', rules(wem.check_contract(mutant)))
 
-    def test_upstream_only_edits_schedule_both_cuda_jobs(self) -> None:
+    def test_upstream_only_edits_schedule_all_cuda_jobs(self) -> None:
         for event in wem.scenarios():
             if event.name != 'pull_request' and event.label != 'main push':
                 continue
             for path in ('upstream/CMakeLists.txt', 'upstream/Codec/allocator.c'):
                 with self.subTest(event=event.label, path=path):
                     rows = wem.plan(BASE, wem.replace(event, changed=[path]))
-                    self.assertEqual({'cuda-build', 'inventory-gate-selftest'},
+                    self.assertEqual({'cuda-build', 'inventory-gate-selftest',
+                                      'cuda-build-sm52'},
                                      {row.job_id for row in rows
                                       if row.workflow == 'ci-cuda-build.yml'})
 
@@ -106,7 +108,8 @@ class Baseline(unittest.TestCase):
                     {f'{label}: {path} omits CUDA job {job}'
                      for label in labels
                      for path in ('upstream/CMakeLists.txt', 'upstream/Codec/allocator.c')
-                     for job in ('cuda-build', 'inventory-gate-selftest')},
+                     for job in ('cuda-build', 'inventory-gate-selftest',
+                                 'cuda-build-sm52')},
                     {f.detail for f in wem.check_contract(mutant) if f.rule == 'R17'},
                 )
 
@@ -141,6 +144,7 @@ class NonMacDefaultRoutingPreserved(unittest.TestCase):
             "ci-cpu.yml:cpu-only-windows-msvc": ["windows-latest"],
             "ci-cuda-build.yml:cuda-build": ["ubuntu-24.04"],
             "ci-cuda-build.yml:inventory-gate-selftest": ["ubuntu-24.04"],
+            "ci-cuda-build.yml:cuda-build-sm52": ["ubuntu-24.04"],
             "ci-standalone.yml:standalone [Windows MSVC x64 Release]": ["windows-2022"],
             "ci-standalone.yml:standalone [Linux x64 Release]": ["ubuntu-24.04"],
             "ci-standalone.yml:standalone [Linux x64 ASan UBSan]": ["ubuntu-24.04"],
