@@ -1,0 +1,506 @@
+// Copyright (c) 2026 HyperCine Contributors.
+// Dual-licensed under the MIT License or Apache License, Version 2.0.
+// See LICENSE-MIT and LICENSE-APACHE for details.
+//
+// Deterministic admission controls for the Vulkan P1 frontend (#419).
+//
+// No Vulkan, no device, no driver: every case here is a plain function call, so
+// the same binary runs everywhere including a host with no loader installed.
+//
+// The five memory masks and the two stride cases are the exact set named in the
+// issue body. Each rejection case is paired with the positive control that must
+// still be accepted, so a guard that rejects everything is not a pass.
+//
+// Exit 0 = every case behaved as specified. Exit 1 = at least one case did not.
+
+#include "../src/vulkan/vulkan_admission.h"
+
+#include <cstdint>
+#include <cstdio>
+#include <cstring>
+#include <string>
+#include <vector>
+
+namespace {
+
+int g_failures = 0;
+int g_cases = 0;
+
+void expect_ok(const char* name, const char* got) {
+    ++g_cases;
+    if (got != nullptr) {
+        std::printf("FAIL %-52s expected accepted, got \"%s\"\n", name, got);
+        ++g_failures;
+    }
+}
+
+void expect_code(const char* name, const char* got, const char* want) {
+    ++g_cases;
+    if (got == nullptr) {
+        std::printf("FAIL %-52s expected \"%s\", got accepted\n", name, want);
+        ++g_failures;
+        return;
+    }
+    if (std::strcmp(got, want) != 0) {
+        std::printf("FAIL %-52s expected \"%s\", got \"%s\"\n", name, want, got);
+        ++g_failures;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Memory type selection: the issue's five masks, with coherent type 0,
+// host-visible-only type 1, and visible+coherent type 2.
+//
+// A mask says which types are legal for THIS buffer. Picking a type globally is
+// the defect; these cases make the wrong answer observable.
+// ---------------------------------------------------------------------------
+constexpr uint32_t kCoherent = 0x1u;         // HOST_VISIBLE | HOST_COHERENT
+constexpr uint32_t kVisibleOnly = 0x2u;      // HOST_VISIBLE only
+constexpr uint32_t kDeviceLocal = 0x4u;      // neither
+
+void memory_type_cases() {
+    const uint32_t flags[3] = {kCoherent, kVisibleOnly, kDeviceLocal};
+    const uint32_t req = kCoherent;
+
+    // Mask 1: only type 0 is legal and it satisfies the requirement.
+    expect_ok("memmask 1 -> type 0", nullptr);
+    if (hypercine::vulkan::admission::select_memory_type(3, flags, 0x1u, req, 0u) != 0) {
+        std::printf("FAIL %-52s got a different type index\n", "memmask 1 -> type 0");
+        ++g_failures;
+    }
+    ++g_cases;
+
+    // Mask 2: type 0 is forbidden for this buffer; only visible-only type 1 is
+    // legal, so the request must be REFUSED rather than handed type 0.
+    ++g_cases;
+    if (hypercine::vulkan::admission::select_memory_type(3, flags, 0x2u, req, 0u) != -1) {
+        std::printf("FAIL %-52s accepted a type that is not coherent\n", "memmask 2 -> refuse");
+        ++g_failures;
+    }
+
+    // Mask 4: only device-local type 2 is legal -> refuse.
+    ++g_cases;
+    if (hypercine::vulkan::admission::select_memory_type(3, flags, 0x4u, req, 0u) != -1) {
+        std::printf("FAIL %-52s accepted a device-local-only buffer\n", "memmask 4 -> refuse");
+        ++g_failures;
+    }
+
+    // Mask 0: the driver allows no type at all -> refuse.
+    ++g_cases;
+    if (hypercine::vulkan::admission::select_memory_type(3, flags, 0x0u, req, 0u) != -1) {
+        std::printf("FAIL %-52s accepted an empty mask\n", "memmask 0 -> refuse");
+        ++g_failures;
+    }
+
+    // Mask 3: types 0 and 1 are legal; the first coherent one (0) wins.
+    ++g_cases;
+    if (hypercine::vulkan::admission::select_memory_type(3, flags, 0x3u, req, 0u) != 0) {
+        std::printf("FAIL %-52s did not prefer the coherent type\n", "memmask 3 -> type 0");
+        ++g_failures;
+    }
+
+    // The original selector returned type 0 for every one of the five masks.
+    // These two lines state that the new one does not.
+    const int32_t with_mask2 = hypercine::vulkan::admission::select_memory_type(3, flags, 0x2u, req, 0u);
+    const int32_t with_mask4 = hypercine::vulkan::admission::select_memory_type(3, flags, 0x4u, req, 0u);
+    ++g_cases;
+    if (with_mask2 == 0 || with_mask4 == 0) {
+        std::printf("FAIL %-52s the global type leaked through\n", "memmask discrimination");
+        ++g_failures;
+    }
+
+    // A forbidden-flag argument must also be honoured (used for device-local).
+    ++g_cases;
+    if (hypercine::vulkan::admission::select_memory_type(3, flags, 0x3u, kVisibleOnly, 0u) != 1) {
+        std::printf("FAIL %-52s visible-only requirement picked the wrong type\n", "memmask 3 visible-only");
+        ++g_failures;
+    }
+    ++g_cases;
+    if (hypercine::vulkan::admission::select_memory_type(3, flags, 0x3u, 0u, kCoherent) != 1) {
+        std::printf("FAIL %-52s forbidden flag was ignored\n", "memmask 3 forbid coherent");
+        ++g_failures;
+    }
+    // Type count above 32 must not shift into undefined bit positions.
+    ++g_cases;
+    if (hypercine::vulkan::admission::select_memory_type(64, flags, 0xFFFFFFFFu, req, 0u) != 0) {
+        std::printf("FAIL %-52s type count > 32 mishandled\n", "memmask count clamp");
+        ++g_failures;
+    }
+    // A null property array is refused, not dereferenced.
+    ++g_cases;
+    if (hypercine::vulkan::admission::select_memory_type(3, nullptr, 0x1u, req, 0u) != -1) {
+        std::printf("FAIL %-52s null property array accepted\n", "memmask null flags");
+        ++g_failures;
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Checked arithmetic.
+// ---------------------------------------------------------------------------
+void arithmetic_cases() {
+    uint64_t out = 0;
+    ++g_cases;
+    if (!hypercine::vulkan::admission::mul_overflows_u64(UINT64_MAX, 2u, &out)) {
+        std::printf("FAIL %-52s max*2 did not overflow\n", "arith mul overflow");
+        ++g_failures;
+    }
+    ++g_cases;
+    if (hypercine::vulkan::admission::mul_overflows_u64(0u, UINT64_MAX, &out) || out != 0) {
+        std::printf("FAIL %-52s 0*max mishandled\n", "arith mul zero");
+        ++g_failures;
+    }
+    ++g_cases;
+    if (hypercine::vulkan::admission::mul_overflows_u64(1ull << 31, 1ull << 31, &out) || out != (1ull << 62)) {
+        std::printf("FAIL %-52s 2^31*2^31 must be representable\n", "arith mul 2^62 edge");
+        ++g_failures;
+    }
+    ++g_cases;
+    if (!hypercine::vulkan::admission::mul_overflows_u64(1ull << 32, 1ull << 32, &out)) {
+        std::printf("FAIL %-52s 2^32*2^32 must overflow\n", "arith mul 2^64 edge");
+        ++g_failures;
+    }
+    ++g_cases;
+    if (!hypercine::vulkan::admission::add_overflows_u64(UINT64_MAX, 1u, &out)) {
+        std::printf("FAIL %-52s max+1 did not overflow\n", "arith add overflow");
+        ++g_failures;
+    }
+}
+
+// A base color request that must be accepted, so each case below can break
+// exactly one field.
+struct ColorFixture {
+    std::vector<uint8_t> data;
+    std::vector<int16_t> y, cr, cb;
+    hypercine::vulkan::admission::ConvertRequest req;
+
+    ColorFixture(int w, int h) {
+        data.assign(static_cast<size_t>(w) * 4u * static_cast<size_t>(h), 0x80);
+        y.assign(static_cast<size_t>(w) * h, 0);
+        cr.assign(static_cast<size_t>(w / 2) * h, 0);
+        cb.assign(static_cast<size_t>(w / 2) * h, 0);
+        req.data = data.data();
+        req.bytes = data.size();
+        req.width = w;
+        req.height = h;
+        req.stride = static_cast<size_t>(w) * 4u;
+        req.y = y.data();
+        req.y_stride = w;
+        req.cr = cr.data();
+        req.cb = cb.data();
+        req.c_stride = w / 2;
+    }
+};
+
+void color_cases() {
+    using namespace hypercine::vulkan::admission;
+
+    {
+        ColorFixture f(128, 64);
+        expect_ok("color tight 128x64", check_convert(f.req, nullptr));
+    }
+    {
+        // Positive control with padding on every plane.
+        ColorFixture f(128, 64);
+        const int pad = 16;
+        f.data.assign(static_cast<size_t>(128 + pad) * 4u * 64u, 0x80);
+        f.y.assign(static_cast<size_t>(128 + pad) * 64u, 0);
+        f.cr.assign(static_cast<size_t>(64 + pad) * 64u, 0);
+        f.cb.assign(static_cast<size_t>(64 + pad) * 64u, 0);
+        f.req.data = f.data.data();
+        f.req.bytes = f.data.size();
+        f.req.stride = static_cast<size_t>(128 + pad) * 4u;
+        f.req.y = f.y.data();
+        f.req.y_stride = 128 + pad;
+        f.req.cr = f.cr.data();
+        f.req.cb = f.cb.data();
+        f.req.c_stride = 64 + pad;
+        expect_ok("color padded 128+16 / 64+16", check_convert(f.req, nullptr));
+    }
+
+    // The two stride cases named in the issue.
+    {
+        ColorFixture f(128, 64);
+        f.req.c_stride = 64 - 1;   // short chroma stride: previously silently widened on the device side
+        expect_code("chroma stride short of width/2", check_convert(f.req, nullptr), "chroma-stride-too-small");
+    }
+    {
+        ColorFixture f(128, 64);
+        f.req.y_stride = 128 - 1;
+        expect_code("luma stride short of width", check_convert(f.req, nullptr), "luma-stride-too-small");
+    }
+    {
+        ColorFixture f(6, 2);
+        f.data.assign(static_cast<size_t>(5) * 4u * 2u, 0x80);
+        f.req.data = f.data.data();
+        f.req.bytes = f.data.size();
+        f.req.stride = 5u * 4u;   // source stride 5 pixels, width 6
+        expect_code("source stride 5 for width 6", check_convert(f.req, nullptr), "source-stride-too-small");
+    }
+
+    // Null / zero / negative / odd.
+    {
+        ColorFixture f(128, 64);
+        f.req.data = nullptr;
+        expect_code("null input", check_convert(f.req, nullptr), "null-input");
+    }
+    {
+        ColorFixture f(128, 64);
+        f.req.y = nullptr;
+        expect_code("null luma plane", check_convert(f.req, nullptr), "null-luma-plane");
+    }
+    {
+        ColorFixture f(128, 64);
+        f.req.cr = nullptr;
+        expect_code("null chroma plane", check_convert(f.req, nullptr), "null-chroma-plane");
+    }
+    {
+        ColorFixture f(128, 64);
+        f.req.cb = nullptr;
+        expect_code("null second chroma plane", check_convert(f.req, nullptr), "null-chroma-plane");
+    }
+    {
+        ColorFixture f(128, 64);
+        f.req.width = 0;
+        expect_code("zero width", check_convert(f.req, nullptr), "color-width-too-small");
+    }
+    {
+        ColorFixture f(128, 64);
+        f.req.width = -128;
+        expect_code("negative width", check_convert(f.req, nullptr), "color-width-too-small");
+    }
+    {
+        ColorFixture f(128, 64);
+        f.req.height = 0;
+        expect_code("zero height", check_convert(f.req, nullptr), "height-too-small");
+    }
+    {
+        ColorFixture f(128, 64);
+        f.req.height = -1;
+        expect_code("negative height", check_convert(f.req, nullptr), "height-too-small");
+    }
+    {
+        ColorFixture f(127, 64);
+        expect_code("odd color width", check_convert(f.req, nullptr), "odd-color-width");
+    }
+    {
+        ColorFixture f(128, 64);
+        f.req.bytes = f.data.size() - 4;
+        expect_code("input bytes one pixel short", check_convert(f.req, nullptr), "source-bytes-too-small");
+    }
+
+    // Overflow: a stride that cannot be multiplied by the height.
+    {
+        ColorFixture f(128, 64);
+        f.req.height = 0x7FFFFFFF;
+        f.req.bytes = SIZE_MAX;
+        f.req.stride = UINT64_MAX / 2u;
+        const char* c = check_convert(f.req, nullptr);
+        ++g_cases;
+        if (c == nullptr || std::strcmp(c, "size-overflow") != 0) {
+            std::printf("FAIL %-52s expected \"size-overflow\", got \"%s\"\n",
+                        "stride*height overflow", c ? c : "accepted");
+            ++g_failures;
+        }
+    }
+
+    // Device limits: the same request that passes must be refused when the
+    // reported maxStorageBufferRange is smaller than its largest buffer.
+    {
+        ColorFixture f(128, 64);
+        Limits lim;
+        lim.max_storage_buffer_range = 4096;
+        lim.max_compute_workgroup_invocations = 64;
+        f.req.limits = lim;
+        uint64_t peak = 0;
+        expect_code("buffer over maxStorageBufferRange", check_convert(f.req, &peak),
+                    "exceeds-max-storage-buffer-range");
+        ++g_cases;
+        if (peak <= 4096) {
+            std::printf("FAIL %-52s reported peak %llu does not exceed the limit\n",
+                        "peak buffer reporting", static_cast<unsigned long long>(peak));
+            ++g_failures;
+        }
+    }
+    {
+        ColorFixture f(128, 64);
+        Limits lim;
+        lim.max_compute_workgroup_invocations = 32;   // below the shaders' 8x8
+        f.req.limits = lim;
+        expect_code("workgroup limit below 64", check_convert(f.req, nullptr),
+                    "exceeds-max-compute-workgroup-invocations");
+    }
+    {
+        // Unknown limits (all zero) must not reject a valid request.
+        ColorFixture f(128, 64);
+        f.req.limits = Limits{};
+        expect_ok("unknown limits are not enforced", check_convert(f.req, nullptr));
+    }
+}
+
+struct WaveletFixture {
+    std::vector<int16_t> src, low, high;
+    hypercine::vulkan::admission::WaveletRequest req;
+
+    WaveletFixture(int w, int h) {
+        src.assign(static_cast<size_t>(w) * h, 0);
+        low.assign(static_cast<size_t>(w / 2) * h, 0);
+        high.assign(static_cast<size_t>(w / 2) * h, 0);
+        req.src = src.data();
+        req.width = w;
+        req.height = h;
+        req.src_stride = w;
+        req.low = low.data();
+        req.low_stride = w / 2;
+        req.high = high.data();
+        req.high_stride = w / 2;
+    }
+};
+
+void wavelet_horizontal_cases() {
+    using namespace hypercine::vulkan::admission;
+
+    {
+        WaveletFixture f(128, 64);
+        expect_ok("wavelet h tight 128x64", check_wavelet_horizontal(f.req, nullptr));
+    }
+    {
+        WaveletFixture f(128, 64);
+        f.req.src_stride = 128 + 8;
+        f.src.assign(static_cast<size_t>(136) * 64, 0);
+        f.req.src = f.src.data();
+        f.req.low_stride = 72;
+        f.low.assign(static_cast<size_t>(72) * 64, 0);
+        f.req.low = f.low.data();
+        f.req.high_stride = 72;
+        f.high.assign(static_cast<size_t>(72) * 64, 0);
+        f.req.high = f.high.data();
+        expect_ok("wavelet h padded", check_wavelet_horizontal(f.req, nullptr));
+    }
+    {
+        WaveletFixture f(128, 64);
+        f.req.src_stride = 127;
+        expect_code("wavelet h source stride 127 for width 128",
+                    check_wavelet_horizontal(f.req, nullptr), "source-stride-too-small");
+    }
+    {
+        WaveletFixture f(128, 64);
+        f.req.low_stride = 63;
+        expect_code("wavelet h low stride short", check_wavelet_horizontal(f.req, nullptr),
+                    "low-stride-too-small");
+    }
+    {
+        WaveletFixture f(128, 64);
+        f.req.high_stride = 63;
+        expect_code("wavelet h high stride short", check_wavelet_horizontal(f.req, nullptr),
+                    "high-stride-too-small");
+    }
+    {
+        WaveletFixture f(128, 64);
+        f.req.src = nullptr;
+        expect_code("wavelet h null source", check_wavelet_horizontal(f.req, nullptr), "null-source-plane");
+    }
+    {
+        WaveletFixture f(128, 64);
+        f.req.low = nullptr;
+        expect_code("wavelet h null low", check_wavelet_horizontal(f.req, nullptr), "null-low-plane");
+    }
+    {
+        WaveletFixture f(128, 64);
+        f.req.high = nullptr;
+        expect_code("wavelet h null high", check_wavelet_horizontal(f.req, nullptr), "null-high-plane");
+    }
+    {
+        WaveletFixture f(4, 64);
+        expect_code("wavelet h width below 6", check_wavelet_horizontal(f.req, nullptr), "width-too-small");
+    }
+    {
+        WaveletFixture f(129, 64);
+        expect_code("wavelet h odd width", check_wavelet_horizontal(f.req, nullptr), "odd-width");
+    }
+    {
+        WaveletFixture f(128, 64);
+        // Keep the planes allocated: an empty vector can yield a null data()
+        // pointer, which would trip the null-plane guard instead of the height
+        // guard and make the case prove the wrong thing.
+        f.req.height = 0;
+        expect_code("wavelet h zero height", check_wavelet_horizontal(f.req, nullptr), "height-too-small");
+    }
+}
+
+void wavelet_vertical_cases() {
+    using namespace hypercine::vulkan::admission;
+
+    // Vertical output planes are width x (height/2), so their stride is bounded
+    // by the width, not by half of it.
+    auto vertical_fixture = [](int w, int h) {
+        WaveletFixture f(w, h);
+        f.low.assign(static_cast<size_t>(w) * (h / 2 ? h / 2 : 1), 0);
+        f.high.assign(static_cast<size_t>(w) * (h / 2 ? h / 2 : 1), 0);
+        f.req.low = f.low.data();
+        f.req.high = f.high.data();
+        f.req.low_stride = w;
+        f.req.high_stride = w;
+        return f;
+    };
+
+    {
+        auto f = vertical_fixture(128, 64);
+        expect_ok("wavelet v tight 128x64", check_wavelet_vertical(f.req, nullptr));
+    }
+    {
+        auto f = vertical_fixture(128, 64);
+        f.req.src_stride = 127;
+        expect_code("wavelet v source stride 127 for width 128",
+                    check_wavelet_vertical(f.req, nullptr), "source-stride-too-small");
+    }
+    {
+        auto f = vertical_fixture(128, 64);
+        f.req.low_stride = 127;
+        expect_code("wavelet v low stride short", check_wavelet_vertical(f.req, nullptr),
+                    "low-stride-too-small");
+    }
+    {
+        auto f = vertical_fixture(128, 64);
+        f.req.high_stride = 127;
+        expect_code("wavelet v high stride short", check_wavelet_vertical(f.req, nullptr),
+                    "high-stride-too-small");
+    }
+    {
+        auto f = vertical_fixture(128, 64);
+        f.req.high = nullptr;
+        expect_code("wavelet v null high", check_wavelet_vertical(f.req, nullptr), "null-high-plane");
+    }
+    {
+        auto f = vertical_fixture(128, 64);
+        f.req.height = 5;
+        expect_code("wavelet v height below 6", check_wavelet_vertical(f.req, nullptr), "height-too-small");
+    }
+    {
+        auto f = vertical_fixture(128, 64);
+        f.req.height = 63;
+        expect_code("wavelet v odd height", check_wavelet_vertical(f.req, nullptr), "odd-height");
+    }
+    {
+        auto f = vertical_fixture(128, 64);
+        f.req.width = 0;
+        expect_code("wavelet v zero width", check_wavelet_vertical(f.req, nullptr), "width-too-small");
+    }
+}
+
+} // namespace
+
+int main() {
+    memory_type_cases();
+    arithmetic_cases();
+    color_cases();
+    wavelet_horizontal_cases();
+    wavelet_vertical_cases();
+
+    std::printf("admission cases: %d, failures: %d\n", g_cases, g_failures);
+    if (g_failures) {
+        std::printf("RESULT: FAIL\n");
+        return 1;
+    }
+    std::printf("RESULT: PASS\n");
+    return 0;
+}
