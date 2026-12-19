@@ -4,24 +4,97 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Fail-closed original SDK sequence and hold-band packet gate (#46)."""
 import argparse
+import hashlib
 import json
+import os
 import subprocess
 import tempfile
 import sys
 from pathlib import Path
-from p6_writer_parity import load_transfer_index, require_pinned, sha_file, first_diff
+from p6_output_paths import Directory, bounded_chunks
+from p6_writer_parity import (MAX_INPUT_BYTES, MAX_MANIFEST_BYTES, MAX_PACKET_BYTES,
+                             MAX_TRACE_BYTES, MAX_TRANSFER_INDEX_BYTES,
+                             load_transfer_index, parse_transfer_index,
+                             require_pinned, sha_bytes, sha_file, first_diff)
 from sdk_gap_corpus import PROFILES, FROZEN, packet_tables, sample
 
+# Tool budget for the one pinned capture source, not a SDK format maximum.
+MAX_SOURCE_BYTES = 4 * 1024 * 1024
 
-def verified(root, rel, index):
+
+def artifact_path(root, rel, index):
     if not isinstance(rel,str) or rel.startswith(('/',chr(92))) or '..' in Path(rel).parts or ':' in rel or chr(92) in rel:
         raise ValueError('unsafe corpus artifact path')
     path = root/rel
     if root.resolve() not in path.resolve().parents: raise ValueError('artifact escapes corpus')
     if rel not in index: raise ValueError('artifact absent from transfer index: '+rel)
+    return path
+
+
+def verified(root, rel, index):
+    path = artifact_path(root, rel, index)
     size, digest = index[rel]
     require_pinned(path,size,digest,index,root,rel)
     return path
+
+
+def _pin(index, rel, expected, maximum, label):
+    size, digest = index[rel]
+    if expected is not None and expected != (size, digest):
+        raise ValueError(label + ' disagrees with the transfer index')
+    if type(size) is not int or not 0 <= size <= maximum:
+        raise ValueError('invalid pinned byte length for ' + label)
+    return size, digest
+
+
+def snapshot(root, rel, index, maximum, label, expected=None):
+    """Interpret exactly the bytes of one bounded read, bound to their pin.
+
+    The digest covers the same bytes the caller parses, so a replacement of the
+    path after verification cannot change what this gate consumed.
+    """
+    path = artifact_path(root, rel, index)
+    size, digest = _pin(index, rel, expected, maximum, label)
+    with Directory.open(path.parent) as parent:
+        data = parent.read(path.name, maximum, exact=size)
+    if sha_bytes(data) != digest:
+        raise ValueError(label + ' hash mismatch')
+    return data
+
+
+def stage(directory, name, root, rel, index, maximum, label, expected=None):
+    """Copy the verified bytes into an exclusively owned file for the child."""
+    path = artifact_path(root, rel, index)
+    size, digest = _pin(index, rel, expected, maximum, label)
+    with Directory.open(path.parent) as parent, parent.file(path.name) as source, \
+            directory.file(name, create=True) as target:
+        actual = hashlib.sha256()
+        count = 0
+        for block in bounded_chunks(source, size, exact=size):
+            count += len(block)
+            actual.update(block)
+            target.write(block)
+        target.flush()
+        os.fsync(target.fileno())
+    if count != size or actual.hexdigest() != digest:
+        raise ValueError(label + ' hash mismatch')
+    return directory.path/name
+
+
+def staging_directory(base, name):
+    """Create this run's exclusively owned input staging directory."""
+    directory = base/name
+    try: directory.mkdir(parents=True)
+    except FileExistsError: raise ValueError('input staging already exists') from None
+    return directory
+
+
+def load_pinned_index(root, digest):
+    """Parse exactly the bounded index bytes whose digest was pinned."""
+    with Directory.open(root) as base:
+        data = base.read('TRANSFER_SHA256.tsv', MAX_TRANSFER_INDEX_BYTES)
+    if sha_bytes(data) != digest: raise ValueError('transfer index pin mismatch')
+    return parse_transfer_index(data)
 
 
 def trace_contract(trace, count):
@@ -54,34 +127,38 @@ def validate_manifest(manifest, profile, kind, count):
 
 
 def measure(root, index, encoder, work, profile, kind, count):
-    manifest = json.loads(verified(root,profile+'/'+kind+'/manifest.json',index).read_text())
+    base=profile+'/'+kind
+    manifest = json.loads(snapshot(root,base+'/manifest.json',index,MAX_MANIFEST_BYTES,'manifest'))
     validate_manifest(manifest,profile,kind,count)
     frames = manifest['frames']; inputs=[]; packets=[]
-    sdk_trace=verified(root,profile+'/'+kind+'/packets/trace.tsv',index).read_text().splitlines()
+    sdk_trace=snapshot(root,base+'/packets/trace.tsv',index,MAX_TRACE_BYTES,'trace').decode('utf-8').splitlines()
     expected_trace=['%d\t%d\tframe_%d.cfhd' % (f['frame_index'],f['sdk_byte_length'],f['frame_index']) for f in frames]
     if sdk_trace!=expected_trace: raise ValueError('original SDK trace count/order/size mismatch')
-    for f in frames:
-        src=verified(root,f['input'],index); packet=verified(root,f['packet'],index)
-        if (sha_file(src)!=f['input_sha256'] or src.stat().st_size!=f['input_byte_length'] or
-            sha_file(packet)!=f['sdk_sha256'] or packet.stat().st_size!=f['sdk_byte_length']):
-            raise ValueError('frame/transfer provenance mismatch')
-        q,s,t,masks=packet_tables(packet.read_bytes())
-        if (q,s,t,masks)!=(f['packet_quant'],f['packet_scale'],f['packet_tags'],f['metadata_mask_ranges']):
-            raise ValueError('packet tables/tags differ from manifest')
-        inputs.append(str(src));packets.append(packet)
     directory=work/profile/kind
     # A fresh directory is mandatory; stale emitted packets cannot fill gaps.
     if directory.exists(): raise ValueError('work output already exists')
     # The CLI owns and publishes only its final fresh output directory; the
-    # validator owns the per-profile parent inside its unique run.
+    # validator owns the per-profile parent and its input staging inside its
+    # unique run. The child receives copies, never the verified corpus paths.
     directory.parent.mkdir(parents=True, exist_ok=True)
+    staging=staging_directory(directory.parent,kind+'-inputs')
+    with Directory.open(staging) as staged:
+        for f in frames:
+            packet=snapshot(root,f['packet'],index,MAX_PACKET_BYTES,'packet',
+                            (f['sdk_byte_length'],f['sdk_sha256']))
+            q,s,t,masks=packet_tables(packet)
+            if (q,s,t,masks)!=(f['packet_quant'],f['packet_scale'],f['packet_tags'],f['metadata_mask_ranges']):
+                raise ValueError('packet tables/tags differ from manifest')
+            inputs.append(str(stage(staged,'input_%04d.bgra'%f['frame_index'],root,f['input'],index,
+                                    MAX_INPUT_BYTES,'input',(f['input_byte_length'],f['input_sha256']))))
+            packets.append(packet)
     prefix=[sys.executable,str(encoder)] if encoder.suffix=='.py' else [str(encoder)]
     subprocess.run(prefix+['--coefficient-hash','off','--quality',profile,str(directory)]+inputs,
                    check=True,capture_output=True,text=True)
     trace=json.loads((directory/'trace.json').read_text())['frames'];trace_contract(trace,count)
     rows=[]
-    for f,actual,path in zip(frames,trace,packets):
-        idx=f['frame_index']; sdk=path.read_bytes(); ours=(directory/('frame_%04d.cfhd'%idx)).read_bytes()
+    for f,actual,sdk in zip(frames,trace,packets):
+        idx=f['frame_index']; ours=(directory/('frame_%04d.cfhd'%idx)).read_bytes()
         norm_sdk=sample.normalized_sample(sdk,sample.parse_sample(sdk),f['metadata_mask_ranges'])
         norm_ours=sample.normalized_sample(ours,sample.parse_sample(ours),f['metadata_mask_ranges'])
         q,s,t,m=packet_tables(ours)
@@ -143,16 +220,16 @@ def main():
     a=p.parse_args();root=a.corpus.resolve()
     if a.expect_negative_ramp and (a.require_hold or a.sequences_only):
         p.error('negative ramp is separate from positive qualification')
-    if sha_file(root/'TRANSFER_SHA256.tsv')!=a.index_sha256: raise ValueError('transfer index pin mismatch')
-    index=load_transfer_index(root)
+    index=load_pinned_index(root,a.index_sha256)
     # Verify every indexed artifact, including manifests and original capture traces.
     for rel in index: verified(root,rel,index)
-    inventory=json.loads(verified(root,'manifest.json',index).read_text())
+    inventory=json.loads(snapshot(root,'manifest.json',index,MAX_MANIFEST_BYTES,'root manifest'))
     if (not isinstance(inventory, dict) or
         type(inventory.get('schema_version')) is not int or
         inventory['schema_version'] != 1 or inventory.get('profiles') != list(PROFILES)):
         raise ValueError('stale root manifest')
-    if inventory.get('capture_source_sha256')!=sha_file(verified(root,'provenance/sdk_packet_capture.cpp',index)):
+    if inventory.get('capture_source_sha256')!=sha_bytes(
+            snapshot(root,'provenance/sdk_packet_capture.cpp',index,MAX_SOURCE_BYTES,'capture source')):
         raise ValueError('capture source snapshot mismatch')
     expected_sources=['upstream/EncoderSDK/CFHDEncoder.cpp','upstream/EncoderSDK/SampleEncoder.cpp',
                       'upstream/Codec/encoder.c','upstream/Codec/quantize.c','upstream/Codec/config.h']
