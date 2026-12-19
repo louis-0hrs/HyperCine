@@ -1033,6 +1033,19 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_filmscan3_memory PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_memory COMMAND test_filmscan3_memory)
 
+        # #48 S2: the 12K/17K session answer and a refusal that allocates nothing.
+        # Kept apart from the FFmpeg-gated capability matrix so this admission gate
+        # runs everywhere and never needs an encode.
+        add_executable(test_extreme_geometry_refusal tests/test_extreme_geometry_refusal.cpp)
+        target_link_libraries(test_extreme_geometry_refusal PRIVATE hypercine_standalone)
+        if(WIN32)
+            target_link_libraries(test_extreme_geometry_refusal PRIVATE psapi)
+        endif()
+        add_test(NAME extreme_geometry_refusal COMMAND test_extreme_geometry_refusal)
+        set_tests_properties(extreme_geometry_refusal PROPERTIES
+            LABELS "cpu;capability" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "EXTREME-REFUSAL PASS")
+
         add_test(NAME filmscan3_fixture_integrity COMMAND "${CMAKE_COMMAND}"
             "-DROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/verify_filmscan3_fixtures.cmake")
         add_executable(test_entropy_bitexact tests/test_entropy_bitexact.cpp)
