@@ -33,7 +33,9 @@ import compat_qualification as cq
 import compat_process
 from compat_process import run_bounded
 import process_identity
-from process_identity import instance_token, observe_process_exit
+from process_identity import (instance_token, linux_process_fields,
+                              observe_process_exit,
+                              wait_for_linux_process_exit)
 
 FRAME = bytes(range(256)) * 256
 OTHER = bytes(reversed(bytes(range(256)))) * 256
@@ -944,14 +946,16 @@ class ProcessControls(unittest.TestCase):
         self.assertLess(peak, 1024 * 1024)
 
     def test_discard_stdout_still_requires_descendant_pipe_eof(self):
-        with tempfile.TemporaryDirectory() as temp:
-            sentinel = Path(temp) / 'escaped'
-            child = "import time,pathlib;time.sleep(1.0);pathlib.Path(%r).write_text('escaped')" % str(sentinel)
-            parent = "import subprocess,sys;subprocess.Popen([sys.executable,'-c',%r]);print('ready')" % child
+        # Discard mode may drop the captured bytes, not the containment. The
+        # descendant keeps the inherited capture pipe open after the parent
+        # exits, so the bounded deadline expires. Readiness and termination
+        # come from the independent socket; a sentinel observed only after a
+        # fixed sleep cannot show that a child was scheduled at all.
+        with DescendantWitness(inherit_capture=True) as witness:
             with self.assertRaisesRegex(ValueError, '^tool timeout$'):
-                self.run_tool(parent, timeout=0.3, stdout_limit=4096, discard_stdout=True)
-            time.sleep(1.2)
-            self.assertFalse(sentinel.exists(), 'discard mode lost descendant containment')
+                run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT,
+                            stdout_limit=4096, discard_stdout=True)
+            witness.assert_contained(self)
 
     def test_malformed_json(self):
         with self.assertRaises(json.JSONDecodeError):
@@ -1021,15 +1025,21 @@ class ProcessControls(unittest.TestCase):
             spec = importlib.util.spec_from_file_location('compat_process_omission', path)
             mutant = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mutant)
-            for inherit_capture in (False, True):
-                with self.subTest(inherit_capture=inherit_capture), \
+            for inherit_capture, discard_stdout in ((False, False), (True, False),
+                                                   (True, True)):
+                with self.subTest(inherit_capture=inherit_capture,
+                                  discard_stdout=discard_stdout), \
                      DescendantWitness(inherit_capture=inherit_capture) as witness:
                     try:
                         if inherit_capture:
                             # The surviving descendant keeps the inherited
-                            # capture pipe open, so the run itself times out.
+                            # capture pipe open, so the run itself times out;
+                            # discarded stdout changes neither that deadline
+                            # nor the survival this fixture witnesses.
                             with self.assertRaisesRegex(ValueError, '^tool timeout$'):
-                                mutant.run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT)
+                                mutant.run_bounded(witness.command(),
+                                                   timeout=witness.RUN_TIMEOUT,
+                                                   discard_stdout=discard_stdout)
                         else:
                             self.assertEqual(mutant.run_bounded(witness.command(),
                                                                 timeout=witness.RUN_TIMEOUT), b'ready')
@@ -1373,6 +1383,131 @@ pathlib.Path(%r).write_text('\\n'.join(_executed), encoding='utf-8')
             token = Path(str(witness.marker) + '.probe.id').read_text(
                 encoding='utf-8')
             self.assertTrue(token.strip(), 'bootstrap reported no identity token')
+
+
+class ProcessExitObservationControls(unittest.TestCase):
+    """Injected /proc answers for the Linux process-exit observation.
+
+    The real arm needs procfs and a real unreadable entry to answer each of
+    these cases; these controls pin every answer it has to distinguish
+    without depending on this host's platform or on a fault it cannot create.
+    """
+
+    # The fields after the command name, start time (index 19) last.
+    LIVE = 'S 1 4242 4242 0 -1 4194560 0 0 0 0 0 0 0 0 20 0 1 0 4242'
+    # One complete entry exactly as procfs reports it.
+    ENTRY = '4242 (python) ' + LIVE
+
+    def read_entry(self, call=linux_process_fields, *, answer=None, error=None):
+        """Read one entry through ``call`` with an injected /proc answer."""
+        with mock.patch.object(Path, 'read_text', return_value=answer,
+                               side_effect=error):
+            return call(4242)
+
+    def observe(self, wait=wait_for_linux_process_exit, module=None, *,
+                fields=None, identity=None, seconds=0.05):
+        """Run the wait loop with an injected entry reader."""
+        module = process_identity if module is None else module
+
+        def read(pid):
+            return fields
+
+        with mock.patch.object(module, 'linux_process_fields', read), \
+                mock.patch.object(module, 'boot_token', return_value='BOOT'):
+            return wait(4242, time.monotonic() + seconds, identity)
+
+    def test_missing_entry_is_the_exit(self):
+        self.assertIsNone(self.read_entry(
+            error=FileNotFoundError(2, 'No such file or directory')))
+
+    def test_reaped_task_is_the_exit(self):
+        self.assertIsNone(self.read_entry(
+            error=ProcessLookupError(3, 'No such process')))
+
+    def test_unreadable_entry_is_not_an_exit(self):
+        # EACCES is an unknown answer: it must not read as a termination.
+        with self.assertRaises(PermissionError):
+            self.read_entry(error=PermissionError(13, 'Permission denied'))
+
+    def test_io_failure_is_not_an_exit(self):
+        with self.assertRaises(OSError):
+            self.read_entry(error=OSError(errno.EIO, 'Input/output error'))
+
+    def test_unparsable_entry_is_not_an_exit(self):
+        with self.assertRaisesRegex(ValueError, 'unparsable'):
+            self.read_entry(answer='4242 python S 1 4242')
+
+    def test_short_entry_is_not_an_exit(self):
+        with self.assertRaisesRegex(ValueError, 'unparsable'):
+            self.read_entry(answer='4242 (python) S 1 4242')
+
+    def test_complete_entry_keeps_its_state_and_start_time(self):
+        fields = self.read_entry(answer=self.ENTRY)
+        self.assertEqual(fields[0], 'S')
+        self.assertEqual(fields[19], '4242')
+
+    def test_live_entry_keeps_running(self):
+        self.assertFalse(self.observe(fields=self.LIVE.split()))
+
+    def test_zombie_entry_is_the_exit(self):
+        self.assertTrue(self.observe(fields=self.LIVE.replace('S ', 'Z ', 1).split()))
+
+    def test_reaped_zombie_state_is_the_exit(self):
+        self.assertTrue(self.observe(fields=self.LIVE.replace('S ', 'X ', 1).split()))
+
+    def test_changed_start_time_is_the_exit(self):
+        self.assertTrue(self.observe(fields=self.LIVE.split(),
+                                    identity='linux:BOOT:1'))
+
+    def test_matching_start_time_keeps_running(self):
+        self.assertFalse(self.observe(fields=self.LIVE.split(),
+                                     identity='linux:BOOT:4242'))
+
+    def test_lost_process_object_is_the_exit(self):
+        self.assertTrue(self.observe(fields=None))
+
+    def mutant(self, old, new):
+        source = Path(process_identity.__file__).read_text(encoding='utf-8')
+        self.assertEqual(source.count(old), 1, 'mutation target changed')
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        path = Path(directory.name) / 'process_identity_mutant.py'
+        path.write_text(source.replace(old, new), encoding='utf-8')
+        spec = importlib.util.spec_from_file_location(
+            'process_identity_mutant', path)
+        mutant = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(mutant)
+        return mutant
+
+    def test_broad_catch_mutant_is_not_accepted(self):
+        # Reverting the two kernel exit errnos to every OSError/IndexError
+        # makes an unreadable entry answer "exited" instead of refusing.
+        mutant = self.mutant('except (FileNotFoundError, '
+                             'ProcessLookupError):',
+                             'except (OSError, IndexError):')
+        with self.assertRaises(AssertionError):
+            with self.assertRaises(PermissionError):
+                self.read_entry(mutant.linux_process_fields,
+                                error=PermissionError(13, 'Permission denied'))
+        with mock.patch.object(Path, 'read_text',
+                               side_effect=PermissionError(13, 'Permission denied')):
+            self.assertTrue(mutant.wait_for_linux_process_exit(
+                4242, time.monotonic() + 0.05))
+
+    def test_short_fields_mutant_is_not_accepted(self):
+        # Reporting a truncated entry as no entry makes a malformed read
+        # the observed exit instead of a refusal.
+        mutant = self.mutant(
+            'raise ValueError(' + repr('unparsable /proc/%d/stat entry')
+            + ' % pid)', 'return None')
+        with self.assertRaises(AssertionError):
+            with self.assertRaisesRegex(ValueError, 'unparsable'):
+                self.read_entry(mutant.linux_process_fields,
+                                answer='4242 (python) S 1 4242')
+        with mock.patch.object(Path, 'read_text',
+                               return_value='4242 (python) S 1 4242'):
+            self.assertTrue(mutant.wait_for_linux_process_exit(
+                4242, time.monotonic() + 0.05))
 
 
 class WindowsCleanupModelControls(unittest.TestCase):
