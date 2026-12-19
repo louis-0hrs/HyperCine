@@ -1095,3 +1095,63 @@ Python, and the focused scanner CTest selection covers both new scanner pairs
 plus the two S4 encoder CTests. A local run establishes only the tested host,
 filesystem and configuration; complete normative semantics, decoded pixels and
 qualified reference evidence remain separate open gates.
+
+The same read-only gate mirror now also binds the sixteen remaining top-level
+JSON evidence files under `docs/evidence/`:
+`issue120-ffmpeg-1080-20261030.json` (3211 B, 103 lines, SHA-256
+`26dab876...`), `issue120-reference-lane-20261030.json` (4764 B, 171 lines,
+`459f4aa9...`), `issue144-native-validation-20261030.json` (12922 B, 418
+lines, `855d8208...`), `issue144-original-graph-asan-20261030.json` (10667 B,
+425 lines, `e2a8cfc1...`),
+`issue144-original-graph-release-20261030.json` (10667 B, 425 lines,
+`f05a33bf...`), `issue321-independent-replay-20261031.json` (12416 B, 409
+lines, `23c10501...`), `issue321-independent-validation-20261031.json` (4768
+B, 188 lines, `50b88348...`),
+`issue321-origin-inspection-20261031.json` (37356 B, 1023 lines,
+`947f74d9...`), `issue321-path-normalization-20261031.json` (5667 B, 209
+lines, `fc3007ba...`), `issue321-retained-archive-20261030.json` (491 B, 9
+lines, `0be2affc...`), `issue321-retained-provenance-20261030.json` (11973 B,
+403 lines, `f6d8fd56...`), `issue321-retained-replay-20261102.json` (12528 B,
+412 lines, `691839c7...`), `issue321-toolchain-drift-20261102.json` (1222 B,
+25 lines, `ceb707d1...`), `issue321-toolchain-validation-20261102.json` (4853
+B, 189 lines, `430149c9...`), `issue321-windows-corpus.json` (326334 B, 836
+lines, `951569cf...`) and `pr337-independent-windows-20261101.json` (43320 B,
+1405 lines, `4fcbad67...`); together 503,159 B, 6,650 lines (16 JSON). All
+sixteen are stored LF, end with a newline, are accepted in LF and CRLF
+checkout form and are refused when empty, a Git LFS pointer, a lone carriage
+return, mixed endings or any size, digest, UTF-8, final-newline, line-count,
+top-level-key or duplicate-key drift; all are outside the 11 attribute rules
+(`text: unspecified`). The receipts pin the Issue-120 FFmpeg-1080 arms, plan,
+mutation control and stream; the reference-lane 8 PASS/6 BLOCKED counts and
+14 test rows with `gate_exit: 77`; the Issue-144 native validation
+configuration, 16/16 rejected ASan attempt, 32/32 ASan and Release tests,
+flags, staged/working source pins and eight unchanged core blobs; the
+Issue-144 original-graph pair with 24 observations each and only
+`probe_sha256` different; the Issue-321 replay family with shared
+`captures`/`sdk_build_record`/`sdk_library`/`replay` blocks, 818 indexed
+files, 25 frames, four API and 21 state observations, the archive index and
+manifest pins, 17+1 files, the `executed_from_head` chain and the 17-test
+names; the Issue-321 validations with CRLF digests of the replay, origin and
+drift records, 41-test lists and the 19.44.35229.0/19.44.35228.0 toolchain
+drift; the origin inspection with archive and compile-record pins, the frozen
+upstream baseline commit, 67 members (2,642,583 bytes) and 67 equal sources;
+the Windows corpus with 120x4 comparisons, 21 state-trace rows mirrored in
+the replay observations, 480 volatile rows and the frozen upstream tree pin;
+and PR 337 with eight changed-file blob pins (Git blob SHA-1 and CRLF digest
+of the three Issue-144 evidence files), 32/32 ASan and Release tests, the
+embedded original-graph blocks and the crash control. The 644 local negative
+cases (6 path-safety, 5 normalization, 128 file/byte mutations, 32 JSON
+syntax/duplicate-key and 473 structure/pin mutations) are refused with
+messages that carry no absolute paths, and no case is skipped; the LF/CRLF
+forms and the unmutated tree are the positive controls. S12-S28 stay
+unchanged; the 151/151 binding, the nine-file inventory, the 12 `test_vc5*`
+names and the CTest totals 194 overall, 12 `test_vc5*` and 6
+`test_vc5_artifact_scan*` remain unchanged. The standalone gate mirror now
+covers 117 checks at this stack (114 at S28, 111 at S27, 108 at S26, 105 at
+S25, 102 at S24, 99 at S23, 96 at S22, 93 at S21, 90 at S20, 87 at S19, 84
+at S18, 81 at S17, 78 at S16, 75 at S15, 73 at S14, 70 at S13 and 49 on
+`1828a46`). This walk is read-only, runs no subprocess and no Git command,
+writes no repository file (all negative cases are in memory or a temporary
+directory only), and makes no path-hygiene, configuration-time, reference or
+conformance claim; Part-7 metadata (`MISSING_COVERAGE`) and a qualified
+reference run (`BLOCKED`) remain open.
