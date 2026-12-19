@@ -385,6 +385,27 @@ class OutputOwnership(unittest.TestCase):
                 self.refused().assert_not_called()
         self.assertFalse((self.corpus / "new-run").exists())
 
+    def test_resolved_corpus_root_is_rejected_through_aliased_spellings(self):
+        # Only the destination's parent or the retained root spelling reaches
+        # the corpus here, so the disjoint guard must bind the resolved corpus
+        # rather than compare work spellings that never mention it.
+        corpus_alias = self.root / "corpus-alias"
+        self.symlink(self.corpus, corpus_alias, directory=True)
+        subdirectory_alias = self.root / "subdirectory-alias"
+        self.symlink(self.base, subdirectory_alias, directory=True)
+        cases = (
+            ("parent-alias-root", self.corpus, corpus_alias / "new-run", self.corpus),
+            ("parent-alias-subdirectory", self.corpus, subdirectory_alias / "new-run", self.base),
+            ("corpus-alias-root", corpus_alias, self.corpus / "new-run", self.corpus),
+        )
+        for label, corpus, work, target in cases:
+            with self.subTest(label=label):
+                self.args.corpus = corpus
+                self.args.work = work
+                self.args.report = self.root / ("report-%s.json" % label)
+                self.refused().assert_not_called()
+                self.assertFalse((target / "new-run").exists())
+
     def test_physical_corpus_ancestor_guard_does_not_depend_on_spelling(self):
         # Simulate a path-spelling comparison that misses a physical alias
         # (case-insensitive APFS or a bind-mount spelling). Real descriptors
