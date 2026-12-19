@@ -1,0 +1,77 @@
+{
+  "record_schema": "hypercine-benchmark-record/1",
+  "record_id": "windows-ryzen9-7940hs-rtx4090-cpu-baseline",
+  "submitted_at": "2026-12-14",
+  "codec": {
+    "wire_dialect": "CFHD",
+    "operation": "encode",
+    "quality": "FilmScan3",
+    "quality_setting": "CFHD_ENCODING_QUALITY_FILMSCAN3",
+    "encoded_format": "CFHD_ENCODED_FORMAT_YUV_422",
+    "source_format": "BGRA8"
+  },
+  "dataset": {
+    "id": "synthetic-pool96-1080p",
+    "kind": "synthetic-in-ram",
+    "resolution": "1080p",
+    "width": 1920,
+    "height": 1080,
+    "warmup_frames": 4,
+    "measured_frames": 1000,
+    "content_sha256": null,
+    "bytes": null,
+    "generator": "GeneratePhase3AFrame with SelectSequencePattern (src/core/phase3a_encoder.cpp:981, review at :856)",
+    "definition": "Synthetic BGRA8 source frame at 1920x1080 (progressive, GOP 1), sequence frame s reading pool[s % 96], warmup W=4 over pool frames 0..3, timed window logical indices 4..1003"
+  },
+  "environment": {
+    "comparison_class": "windows-ryzen9-7940hs-rtx4090-laptop",
+    "cpu": "AMD Ryzen 9 7940HS w/ Radeon 780M Graphics",
+    "logical_processors": 16,
+    "ram_bytes": 33524736000,
+    "gpu_model": "NVIDIA GeForce RTX 4090 Laptop GPU",
+    "os": "Windows 10.0 build 26200",
+    "ac_online": 1,
+    "environment_complete": true,
+    "unknown_fields": []
+  },
+  "build": {
+    "compiler": "MSVC",
+    "compiler_version": "19.44.35228.0",
+    "config": "Release",
+    "cmake_options": "HYPERCINE_ENABLE_CUDA=ON,HYPERCINE_BUILD_UPSTREAM=ON,HYPERCINE_BUILD_TESTS=ON,HYPERCINE_BUILD_BENCHMARKS=ON"
+  },
+  "measurement": {
+    "trials": 5,
+    "measured_frames": 1000,
+    "median_fps": 63.2733,
+    "mean_fps": 65.5266,
+    "min_fps": 60.2563,
+    "max_fps": 74.3905,
+    "mean_latency_ms": 15.3416,
+    "p95_latency_ms": 33.5299,
+    "p99_latency_ms": 36.5479,
+    "mean_sample_bytes": 1757179,
+    "min_sample_bytes": 180440,
+    "max_sample_bytes": 5494332,
+    "verification_performed": true,
+    "verified_quality": "PASS",
+    "measurement_boundary": "Warmup W=4 excluded; the timed window is logical indices 4..1003 (N=1000) drawn from a unique_cycle=96 pool; upstream CPU baseline with _THREADED_ENCODER=0 and one encode thread"
+  },
+  "provenance": {
+    "artifact_path": "benchmarks/phase3a2c_release_candidate.json",
+    "artifact_schema": "3.0",
+    "artifact_sha256": "36bfe359f9f48631886bf186744e2e3cfa73c999765380ac49d58fc193f1d88f",
+    "artifact_sha256_scope": "lf-normalized",
+    "benchmarked_source_commit": "57ca3f37be4f017af8a72592e042b2fe285416a3",
+    "benchmark_tree_clean": true,
+    "upstream_tree_clean": true,
+    "benchmark_equivalence_verified": true,
+    "derivation": "committed-artifact"
+  },
+  "limits": [
+    "Timings are the committed artifact's own host measurements; this record did not re-execute the benchmark.",
+    "One synthetic in-memory 1080p sequence on the upstream CPU baseline: no GPU mode, VC-5, GoPro, pixel-quality or absolute-timing claim.",
+    "The artifact stores no source-frame digest, so the dataset is identified by its generator and definition, not by a content hash.",
+    "Comparable only inside its own comparison class; a ranking across comparison classes is not supported."
+  ]
+}

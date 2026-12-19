@@ -1,0 +1,361 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "HyperCine benchmark record",
+  "description": "One publishable benchmark result for one declared comparison class. Structural requirements live here; cross-field rules that JSON Schema cannot express are implemented and named in validate.py. Neither file is a ranking: records are only compared inside their own comparison_class.",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "record_schema",
+    "record_id",
+    "submitted_at",
+    "codec",
+    "dataset",
+    "environment",
+    "build",
+    "measurement",
+    "provenance",
+    "limits"
+  ],
+  "properties": {
+    "record_schema": {
+      "const": "hypercine-benchmark-record/1",
+      "description": "Version of this record format. A record written for another version is refused, not upgraded silently."
+    },
+    "record_id": {
+      "type": "string",
+      "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+      "minLength": 12,
+      "maxLength": 80,
+      "description": "Stable identifier; the submission file must be named <record_id>.json."
+    },
+    "submitted_at": {
+      "type": "string",
+      "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$",
+      "description": "Date the record was written, not the date the numbers were measured."
+    },
+    "codec": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "wire_dialect",
+        "operation",
+        "quality",
+        "quality_setting",
+        "encoded_format",
+        "source_format"
+      ],
+      "properties": {
+        "wire_dialect": {
+          "const": "CFHD",
+          "description": "The declared wire dialect. Legacy GoPro CFHD is not a synonym for standardized SMPTE VC-5, and schema-v1 accepts only the CFHD dialect: a VC-5 claim needs edition/part-specific normative evidence that no record in this repository has yet, so a second dialect value is a format change, not a record."
+        },
+        "operation": {
+          "enum": ["encode", "decode"]
+        },
+        "quality": {
+          "enum": ["FilmScan1", "FilmScan2", "FilmScan3"]
+        },
+        "quality_setting": {
+          "type": "string",
+          "pattern": "^CFHD_ENCODING_QUALITY_[A-Z0-9_]+$",
+          "description": "The exact codec constant the run selected, so a record cannot claim a quality its setting does not name."
+        },
+        "encoded_format": {
+          "type": "string",
+          "pattern": "^CFHD_ENCODED_FORMAT_[A-Z0-9_]+$"
+        },
+        "source_format": {
+          "type": "string",
+          "minLength": 3
+        }
+      }
+    },
+    "dataset": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "id",
+        "kind",
+        "resolution",
+        "width",
+        "height",
+        "warmup_frames",
+        "measured_frames",
+        "content_sha256",
+        "bytes",
+        "generator",
+        "definition"
+      ],
+      "properties": {
+        "id": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "minLength": 6
+        },
+        "kind": {
+          "enum": ["file", "synthetic-in-ram"],
+          "description": "file: bytes exist and are hashed. synthetic-in-ram: no fixture file exists yet, so the identity is the generator plus the definition that reproduces its frames; content_sha256 and bytes must be null rather than filled with a hash of something else."
+        },
+        "resolution": {
+          "enum": ["1080p", "4K_UHD", "8K_UHD"]
+        },
+        "width": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "height": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "warmup_frames": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "measured_frames": {
+          "type": "integer",
+          "minimum": 1,
+          "description": "Timed frames of the record; must equal measurement.measured_frames."
+        },
+        "content_sha256": {
+          "type": ["string", "null"],
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "bytes": {
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "generator": {
+          "type": ["string", "null"],
+          "minLength": 3
+        },
+        "definition": {
+          "type": ["string", "null"],
+          "minLength": 12
+        }
+      }
+    },
+    "environment": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "comparison_class",
+        "cpu",
+        "logical_processors",
+        "ram_bytes",
+        "gpu_model",
+        "os",
+        "ac_online",
+        "environment_complete",
+        "unknown_fields"
+      ],
+      "properties": {
+        "comparison_class": {
+          "type": "string",
+          "pattern": "^[a-z0-9]+(-[a-z0-9]+)*$",
+          "minLength": 8,
+          "description": "The one class this record may be compared within. Cross-class ranking is not a supported operation."
+        },
+        "cpu": {
+          "type": ["string", "null"]
+        },
+        "logical_processors": {
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "ram_bytes": {
+          "type": ["integer", "null"],
+          "minimum": 1
+        },
+        "gpu_model": {
+          "type": ["string", "null"]
+        },
+        "os": {
+          "type": ["string", "null"]
+        },
+        "ac_online": {
+          "enum": [1, 0, -1],
+          "description": "-1 is the observed unknown value, not a measurement."
+        },
+        "environment_complete": {
+          "type": "boolean"
+        },
+        "unknown_fields": {
+          "type": "array",
+          "uniqueItems": true,
+          "items": {
+            "enum": ["cpu", "logical_processors", "ram_bytes", "gpu_model", "os", "ac_online"]
+          },
+          "description": "Every environment field whose value the run could not observe. An unobserved field is listed and null, never 0 or an empty string."
+        }
+      }
+    },
+    "build": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["compiler", "compiler_version", "config", "cmake_options"],
+      "properties": {
+        "compiler": {
+          "type": "string",
+          "minLength": 3
+        },
+        "compiler_version": {
+          "type": "string",
+          "minLength": 3
+        },
+        "config": {
+          "type": "string",
+          "minLength": 3
+        },
+        "cmake_options": {
+          "type": "string",
+          "minLength": 3
+        }
+      }
+    },
+    "measurement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "trials",
+        "measured_frames",
+        "median_fps",
+        "mean_fps",
+        "min_fps",
+        "max_fps",
+        "mean_latency_ms",
+        "p95_latency_ms",
+        "p99_latency_ms",
+        "mean_sample_bytes",
+        "min_sample_bytes",
+        "max_sample_bytes",
+        "verification_performed",
+        "verified_quality",
+        "measurement_boundary"
+      ],
+      "properties": {
+        "trials": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "measured_frames": {
+          "type": "integer",
+          "minimum": 1
+        },
+        "median_fps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "mean_fps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "min_fps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "max_fps": {
+          "type": "number",
+          "minimum": 0
+        },
+        "mean_latency_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "p95_latency_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "p99_latency_ms": {
+          "type": "number",
+          "minimum": 0
+        },
+        "mean_sample_bytes": {
+          "type": "integer",
+          "minimum": 0,
+          "description": "Mean encoded sample (bitstream) bytes per frame, not the source frame size."
+        },
+        "min_sample_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "max_sample_bytes": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "verification_performed": {
+          "type": "boolean",
+          "description": "Must be true. A number whose verification did not run is a measurement, not a qualified result."
+        },
+        "verified_quality": {
+          "enum": ["PASS", "FAIL", "BLOCKED", "NOT_RUN", "UNQUALIFIED"],
+          "description": "SKIP is deliberately absent: a skipped check is not a verdict, and none of these values may be read as PASS except PASS itself."
+        },
+        "measurement_boundary": {
+          "type": "string",
+          "minLength": 20,
+          "description": "What the timed window contains and excludes, in words: warmup, frame indices, pool cycle and thread configuration."
+        }
+      }
+    },
+    "provenance": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "artifact_path",
+        "artifact_schema",
+        "artifact_sha256",
+        "artifact_sha256_scope",
+        "benchmarked_source_commit",
+        "benchmark_tree_clean",
+        "upstream_tree_clean",
+        "benchmark_equivalence_verified",
+        "derivation"
+      ],
+      "properties": {
+        "artifact_path": {
+          "type": "string",
+          "pattern": "^[A-Za-z0-9_-][A-Za-z0-9._-]*(/[A-Za-z0-9_-][A-Za-z0-9._-]*)*\\.json$",
+          "description": "Repository-relative path of the artifact the numbers come from. No absolute path, drive letter, backslash or parent traversal: no segment may start with a dot, so ^..$ is refused as a shape and by path resolution."
+        },
+        "artifact_schema": {
+          "type": "string",
+          "pattern": "^[0-9]+\\.[0-9]+$"
+        },
+        "artifact_sha256": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{64}$"
+        },
+        "artifact_sha256_scope": {
+          "const": "lf-normalized",
+          "description": "The digest is over LF-normalized bytes, which equal the committed Git blob bytes on every checkout. A raw working-tree digest would differ between a CRLF and an LF checkout of the same commit."
+        },
+        "benchmarked_source_commit": {
+          "type": "string",
+          "pattern": "^[0-9a-f]{40}$"
+        },
+        "benchmark_tree_clean": {
+          "type": "boolean"
+        },
+        "upstream_tree_clean": {
+          "type": "boolean"
+        },
+        "benchmark_equivalence_verified": {
+          "type": "boolean"
+        },
+        "derivation": {
+          "enum": ["committed-artifact", "remeasured"],
+          "description": "committed-artifact: the timings belong to the artifact's own host and were not re-measured by the record's author. remeasured: the record's author executed the run."
+        }
+      }
+    },
+    "limits": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "string",
+        "minLength": 10
+      },
+      "description": "What this record does not establish. A record with no declared limit is refused: every measured number has one."
+    }
+  }
+}
