@@ -16406,6 +16406,1606 @@ class RequiredCommandNovemberReviewReceiptTests(unittest.TestCase):
             with self.subTest(description=description):
                 run()
 
+class RequiredCommandNovemberDecemberReceiptTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    _frozen_source = Path(__file__).resolve().parents[1].joinpath(
+        'ci', 'check_upstream_immutable.py').read_text(encoding='utf-8')
+    _frozen_match = re.search(
+        r"FROZEN_UPSTREAM_TREE = '([0-9a-f]{40})'", _frozen_source)
+    FROZEN_UPSTREAM_TREE = (
+        _frozen_match.group(1) if _frozen_match is not None else '')
+    del _frozen_source, _frozen_match
+    _baseline_source = Path(__file__).resolve().parents[1].joinpath(
+        'ci', 'test_upstream_immutable.py').read_text(encoding='utf-8')
+    _baseline_match = re.search(
+        r"FROZEN_UPSTREAM_BASELINE = '([0-9a-f]{40})'", _baseline_source)
+    FROZEN_UPSTREAM_BASELINE = (
+        _baseline_match.group(1) if _baseline_match is not None else '')
+    del _baseline_source, _baseline_match
+    FILES = {
+        'docs/validation/standalone_repeatability_20261116.json': (
+            3291,
+            'cce99187ed9d6d9c74e97c7136b8d13d1b242549c1278620dc2549c551b9ca0b',
+            89),
+        'docs/validation/metal-packet-capture-381-20261117.json': (
+            3161,
+            '7bb27ecba0adf3cae8cf8508c2c1166a4c446c6876c4f8ef0fad35d3e68e5b10',
+            100),
+        'docs/validation/frozen_reference_gates_363_windows_20261209.json': (
+            6977,
+            '9c74b1408fa1b1b614f0acb6b6b5232562fb0f0c22947a81fabff51d687d882e',
+            190),
+        'docs/validation/issue303_ledger_cost_centre_20261209.json': (
+            3013,
+            'c38b8e3b6dd1bdcd4e27f829106123700f0c7a3cbfeb6b29fc2be3dc29ffde8e',
+            62),
+    }
+    TOTAL_BYTES = 16442
+    TOTAL_LINES = 441
+    R = 'docs/validation/standalone_repeatability_20261116.json'
+    M = 'docs/validation/metal-packet-capture-381-20261117.json'
+    F = 'docs/validation/frozen_reference_gates_363_windows_20261209.json'
+    L = 'docs/validation/issue303_ledger_cost_centre_20261209.json'
+    DOC_ALIASES = {'r': R, 'm': M, 'f': F, 'l': L}
+    JSON_KEYS = {
+        R: ('base_head', 'defect', 'fix', 'full_gate_runs', 'host',
+            'identical_pass_set', 'issue', 'limits', 'schema', 'scope',
+            'targeted_repeats'),
+        M: ('capture', 'compared', 'container', 'decoder', 'interpretation',
+            'issue', 'limits', 'negatives', 'packet', 'question', 'schema',
+            'stability'),
+        F: ('cmake_options', 'defect_covered', 'environment', 'issue',
+            'license', 'native_negative_controls', 'not_claimed',
+            'prior_attempts', 'schema_version', 'scope', 'source_binding',
+            'status', 'upstream', 'validation'),
+        L: ('base_head', 'change', 'defect', 'full_gate', 'host', 'issue',
+            'measured', 'not_claimed'),
+    }
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+    PREFIX = 'November December receipts content'
+    # Standalone repeatability receipt (2026-11-16, issue 349).
+    R_BASE_HEAD = 'd8b6adc4b95809776b7d4f635d277405908db13d'
+    R_UNSAFE_HEAD = '0c80a9f768bcac5dd6195b314db004e0820286ea'
+    R_SCOPE = (
+        'test-harness repeatability and CTest slot check; no '
+        'codec/SDK/GPU/VC-5 qualification')
+    R_ISSUE = 'https://github.com/louis-0hrs/HyperCine/issues/349'
+    R_DEFECT = {
+        'cause': "fixed CTest output directory plus the harness's deliberate "
+                 'occupied-destination refusal',
+        'first_execution': '158/158 PASS',
+        'observed_on': 'untouched base head',
+        'second_execution_same_tree':
+            '157/158, exit 8, FAIL: SDK oracle replay rejected or '
+            'unavailable (0.07 s)',
+        'test': 'standalone_windows_oracle_replay',
+    }
+    R_FIX = {
+        'strategy':
+            'per-invocation exclusive TemporaryDirectory; no deletion of '
+            'pre-existing files',
+        'oracle_source':
+            'restored to main unchanged; exclusive evidence writes retained',
+        'ctest_entry': 'tests/run_isolated_oracle_replay.py',
+        'negative_controls':
+            'tests/test_isolated_oracle_replay.py (new mandatory CTest)',
+        'previously_claimed_report_key_ownership': 'REJECTED_UNSAFE',
+        'previous_unsafe_head': R_UNSAFE_HEAD,
+        'candidate_status':
+            'pending fresh exact-head hosted qualification and independent '
+            'review',
+    }
+    R_HOST = {
+        'architecture': 'x86_64',
+        'cmake': '3.31.6',
+        'compiler': 'GCC 14.2.0',
+        'ffmpeg': '7.1.5',
+        'logical_cpus': 48,
+        'ninja': '1.13',
+        'os': 'Linux',
+        'python': '3.13.5',
+    }
+    R_LIMITS = [
+        'one host',
+        'n=2 per slot setting',
+        'no hosted or Windows timing claim',
+        'summed test seconds are not CPU utilization',
+        'measurements were executed on superseded destructive candidate; '
+        'not qualification of new code',
+    ]
+    R_TARGETED = {
+        'consecutive_passes_in_one_tree': 3,
+        'foreign_entry_negative_control':
+            'refused; foreign file and prior evidence preserved '
+            'byte-identical',
+        'test': 'standalone_windows_oracle_replay',
+        'previous_head': R_UNSAFE_HEAD,
+        'current_candidate_status': 'needs exact-head verification',
+    }
+    R_FULL_GATE_RUNS = [
+        {
+            'ctest_parallel_jobs': 1,
+            'failed_tests': 0,
+            'junit_sha256':
+                'ec3013f88c9427d9afd8368a3163c80da1aae7a0f411fd6e'
+                '9136db322db69858',
+            'registered_tests': 158,
+            'run': 'A',
+            'skipped_tests': 0,
+            'summed_test_seconds': 463.8,
+            'wall_seconds': 464.6,
+        },
+        {
+            'ctest_parallel_jobs': 1,
+            'failed_tests': 0,
+            'junit_sha256':
+                '34ce09a94c4ad83172272937290c18f14299f5abbc77e9c391'
+                'cf64feb1834442',
+            'registered_tests': 158,
+            'run': 'B',
+            'skipped_tests': 0,
+            'summed_test_seconds': 464.3,
+            'wall_seconds': 465.1,
+        },
+        {
+            'ctest_parallel_jobs': 2,
+            'failed_tests': 0,
+            'junit_sha256':
+                '94221f41a957f140c2cbd762acfdab7d79ba9769ec04adef84'
+                'a0730e1f6c86ce',
+            'registered_tests': 158,
+            'run': 'C',
+            'skipped_tests': 0,
+            'summed_test_seconds': 467.5,
+            'wall_seconds': 234.5,
+        },
+        {
+            'ctest_parallel_jobs': 2,
+            'failed_tests': 0,
+            'junit_sha256':
+                '07da19400693cec4d033043c8b63da981471e37dee6ab7ded'
+                'e0bbf46d79140be',
+            'registered_tests': 158,
+            'run': 'D',
+            'skipped_tests': 0,
+            'summed_test_seconds': 470.1,
+            'wall_seconds': 235.8,
+        },
+    ]
+    R_RUNS_DIGEST = (
+        'd827146be2539573c20ed841c8ccfbd3ac5b375dba5e735f99db5f2c4a4a8557')
+    # Metal packet capture receipt (2026-11-17, issue 381).
+    M_SCHEMA = 'hypercine.metal-packet-capture/1'
+    M_ISSUE = '#381'
+    M_QUESTION = (
+        'Decode the committed 1920x1080 Metal FilmScan3 packet to 10-bit '
+        'planar pixels on Linux and bind the result to the retained macOS '
+        'decode digest.')
+    M_CAPTURE = {
+        'bit_depth': 10,
+        'byte_length': 8294400,
+        'pixel_format': 'yuv422p10le',
+        'samples': 4147200,
+        'sha256':
+            'ab5fd41c064b943e53877d0ba6106614e1983d9c0d2701e255'
+            'a632564b95f774',
+    }
+    M_COMPARED = {
+        'against':
+            'retained macOS external-FFmpeg decode of the same packet and '
+            'frame',
+        'frame_index': 0,
+        'macos_decoded_sha256':
+            'ab5fd41c064b943e53877d0ba6106614e1983d9c0d2701e255'
+            'a632564b95f774',
+        'match': True,
+        'source': 'docs/validation/metal-filmscan3-ffmpeg.json',
+    }
+    M_CONTAINER = {
+        'codec': 'cfhd',
+        'height': 1080,
+        'kind': 'single-frame AVI wrapper of the raw CFHD packet',
+        'pixel_format': 'yuv422p10le',
+        'width': 1920,
+    }
+    M_DECODER = {
+        'binary_sha256':
+            'e8a8d46f5225f3062cec7c07fb145d58ae73c603cb740dcd5bad34'
+            'bfb54e455a',
+        'host': 'Linux-6.12.107+deb13-amd64-x86_64-with-glibc2.41',
+        'id': 'ffmpeg-cfhd',
+        'version': 'ffmpeg version 7.1.5-0+deb13u1',
+    }
+    M_PLANES = [
+        {
+            'byte_length': 4147200,
+            'height': 1080,
+            'offset_bytes': 0,
+            'plane': 'y',
+            'stride_bytes': 3840,
+            'width': 1920,
+        },
+        {
+            'byte_length': 2073600,
+            'height': 1080,
+            'offset_bytes': 4147200,
+            'plane': 'u',
+            'stride_bytes': 1920,
+            'width': 960,
+        },
+        {
+            'byte_length': 2073600,
+            'height': 1080,
+            'offset_bytes': 6220800,
+            'plane': 'v',
+            'stride_bytes': 1920,
+            'width': 960,
+        },
+    ]
+    M_PLANES_DIGEST = (
+        'c94fae57a5906c784a09f8365a08ab9a1e63e5c39a9b1fe7c7c20c194666bf5f')
+    M_INTERPRETATION = {
+        'chroma_siting': 'not asserted by this packet',
+        'planes': M_PLANES,
+        'range': 'studio (64-940)',
+        'sample_domain': '0..1023 code values, peak 1023 for error metrics',
+        'storage': '16-bit little-endian per sample, tightly packed planes',
+    }
+    M_LIMITS = [
+        'One packet, one frame, one decoder executable and one host.',
+        'No committed encoder input and no committed macOS capture bytes, so '
+        'no sample-level difference against a source pattern is recomputed '
+        'here.',
+        'Decoder agreement on these bytes is not a HyperCine decoder, GoPro '
+        'product, SDK or SMPTE VC-5 conformance result.',
+    ]
+    M_NEGATIVES = {
+        'changed_capture': {
+            'applied': 'first sample raised by one code value',
+            'detected': True,
+            'max_error': 1,
+            'mismatches': 1,
+        },
+        'forged_metrics': {
+            'claim': 'identity (0 mismatches, 0 maximum error)',
+            'rejected': True,
+        },
+    }
+    M_PACKET = {
+        'artifact': 'macos-filmscan3/flat.cfhd',
+        'byte_length': 185648,
+        'frame_index': 0,
+        'producer': 'HyperCine Metal FilmScan3 encoder (macOS)',
+        'sha256':
+            'd75e6af7980558e42a520e8ce3bd3513626a854c3210da1c8b78'
+            '240f4d75d6df',
+    }
+    M_STABILITY = {
+        'digest':
+            'ab5fd41c064b943e53877d0ba6106614e1983d9c0d2701e255'
+            'a632564b95f774',
+        'distinct_digests': 1,
+        'identical': True,
+        'runs': 4,
+        'variants': [
+            'default',
+            'single-thread',
+            'four-thread',
+            'single-filter-thread',
+        ],
+    }
+    # Frozen reference gates Windows receipt (2026-12-09, issue 363).
+    F_LICENSE = 'MIT OR Apache-2.0'
+    F_STATUS = 'NATIVE_WINDOWS_STANDALONE_PASS'
+    F_SCOPE = (
+        'Native Windows acceptance of the merged #368 verifier, CMake '
+        'registration and CUDA path filters; no source, workflow or codec '
+        'change')
+    F_MAIN_AT_TEST = 'e76f8883e7cd83f9c632803fdb653fbda201c2ef'
+    F_TESTED_MERGE = '1836a4267ddffd9ca4ae2244ab262fcbd84bf285'
+    F_TESTED_TREE = '357a77c86834f7156494e6c88ce009cd99050794'
+    F_DOCUMENTATION = '8f11139b67852d6169ec40240b14a41d76a2e08d'
+    F_SOURCE_SCOPE = (
+        'Documentation receipt plus a forward merge of current main; no '
+        'bound implementation file changed')
+    F_SOURCE_SHA256 = {
+        'ci/check_upstream_immutable.py':
+            'eac0937cec683cca132e4e4a08af2d88dfec952ab8ae13403a1540'
+            '0dc43d1f1b',
+        'ci/test_upstream_immutable.py':
+            'e805335c1c1707eed90b7d3c54f3ba6f4ebc985ebfe1d500aa6dbc'
+            '23c357867a',
+        'ci/workflow_event_matrix.py':
+            '8a504b14d89051de9ce995b67ae53e741301c639ae4094fff834c4'
+            '97146044c9',
+        'ci/test_workflow_event_matrix.py':
+            'acf7f989efb0aacaa94e1e889fae02c76d77bbf22c21e2a53958fa'
+            'f29be4286c',
+        'ci/test_runner_capability.py':
+            '8c10a1187324e937effe25f8170d51d5061625c20b437070289ebe'
+            '044f9ec66d',
+        'ci/run_standalone.py':
+            '4a46e6efe01a5e770a9add07c2e00de70d0169a98170aebb31389c'
+            'c4bc9781d3',
+        'CMakeLists.txt':
+            '5f1d22e3ad51e5d9becd88e32cb7633cd0929f0da9366e320c0635'
+            '008dc9b357',
+        '.github/workflows/ci-cuda-build.yml':
+            '2dd57eb284468441c3aa9fa8b9f0eea9f004beee59082fa0699e0c'
+            'ec2cc9c867',
+        '.github/workflows/ci-cpu.yml':
+            '70c0ced538175bb380de3845acd81ce2253fca822e827364caa6f9e'
+            '47985fddf',
+        '.github/workflows/ci-standalone.yml':
+            '24dad95ebe84af5ec19b29731fd13f6f1747b4ac4176011e97a6b0'
+            'a4585624a4',
+    }
+    F_SOURCE_DIGEST = (
+        'd34cc49e318f734d36cb586066ecb21ddbb2c715b0412f057004426c194371aa')
+    F_ENVIRONMENT = {
+        'system': 'Windows',
+        'architecture': 'AMD64',
+        'os_version': '10.0.26100',
+        'logical_cpus': 16,
+        'compiler': 'MSVC 19.44 (Build Tools 14.44.35207)',
+        'generator': 'Visual Studio 17 2022',
+        'build_type': 'Release',
+        'cmake_ctest': '3.31.12',
+        'python': '3.12.10',
+        'git': '2.56.0.windows.2',
+        'ffmpeg': '9.0.2',
+    }
+    F_CMAKE_OPTIONS = {
+        'HYPERCINE_BUILD_STANDALONE': 'ON',
+        'HYPERCINE_BUILD_UPSTREAM': 'OFF',
+        'HYPERCINE_ENABLE_CUDA': 'OFF',
+        'HYPERCINE_ENABLE_METAL': 'OFF',
+        'HYPERCINE_BUILD_TESTS': 'ON',
+        'HYPERCINE_BUILD_BENCHMARKS': 'OFF',
+        'HYPERCINE_REQUIRE_EXTERNAL_DECODE': 'ON',
+    }
+    F_STANDALONE = {
+        'registered': 173,
+        'passed': 173,
+        'failed': 0,
+        'errors': 0,
+        'skipped': 0,
+        'seconds': 1822.94,
+        'gate_green': True,
+        'serial': True,
+    }
+    F_LEDGER_ENTRIES = {
+        'test_vc5_synthetic_ledger': {
+            'number': 16,
+            'result': 'PASS',
+            'seconds': 81.96,
+        },
+        'test_vc5_synthetic_ledger_optimized': {
+            'number': 17,
+            'result': 'PASS',
+            'seconds': 84.5,
+        },
+    }
+    F_CTEST_GUARD_ENTRIES = {
+        'upstream_immutable': {
+            'number': 27,
+            'result': 'PASS',
+            'seconds': 6.54,
+        },
+        'upstream_immutable_guardrails': {
+            'number': 28,
+            'result': 'PASS',
+            'seconds': 77.97,
+        },
+    }
+    F_IMMUTABLE_CONTROLS = {
+        'tests': 27,
+        'passed': 25,
+        'skipped': 2,
+        'seconds': 76.4,
+        'python_optimized_passed': 25,
+        'python_optimized_skipped': 2,
+        'python_optimized_seconds': 78.0,
+    }
+    F_SKIPS = [
+        {
+            'test': 'test_assume_unchanged_cannot_hide_executable_mode_drift',
+            'reason': 'native executable bits require POSIX',
+            'counted_as': 'SKIP',
+        },
+        {
+            'test': 'test_ignorecase_cannot_hide_a_distinct_extra_file',
+            'reason': 'filesystem cannot store both case variants',
+            'counted_as': 'SKIP',
+        },
+    ]
+    F_ROUTING_MODEL = {
+        'workflows': 7,
+        'events': 8,
+        'job_instances': 66,
+        'rules': 15,
+        'seconds': 1.2,
+    }
+    F_ROUTING_CAPABILITY = {
+        'tests': 63,
+        'passed': 63,
+        'seconds': 2.2,
+        'python_optimized_passed': 63,
+    }
+    F_VALIDATION_DIGEST = (
+        '43c78e7065b500b67f1772c67cafaa3a9b60fe9713eeb56a92ec039e73b540ba')
+    F_NATIVE_CONTROLS = {
+        'disposable_shared_clone': True,
+        'real_repository_modified': False,
+        'results': [
+            {
+                'mutation': 'committed byte change inside upstream/',
+                'result': 'REJECTED',
+                'message': 'committed upstream tree differs from the '
+                           'frozen SDK',
+            },
+            {
+                'mutation': 'staged-only change, nothing committed',
+                'result': 'REJECTED',
+                'message': 'upstream index differs from the frozen SDK',
+            },
+            {
+                'mutation': 'untracked file inside upstream/',
+                'result': 'REJECTED',
+                'message': 'upstream worktree contains untracked files',
+            },
+            {
+                'mutation': 'file hidden by an info/exclude pattern',
+                'result': 'REJECTED',
+                'message': 'upstream worktree contains untracked files',
+            },
+            {
+                'mutation': 'non-newline worktree byte change',
+                'result': 'REJECTED',
+                'message': 'upstream worktree bytes differ from the frozen '
+                           'SDK',
+            },
+            {
+                'mutation': 'restored tree',
+                'result': 'PASS',
+                'message': 'Frozen upstream committed tree, index and '
+                           'worktree: PASS',
+            },
+        ],
+    }
+    F_DEFECT_COVERED = {
+        'description':
+            'A committed upstream change keeps the checkout clean, so a '
+            'plain worktree/HEAD comparison accepts it. The merged verifier '
+            'rejects it natively on Windows.',
+        'native_rejected': True,
+    }
+    F_PRIOR_ATTEMPTS = {
+        'not_receipts': True,
+        'attempts': [
+            'Pre-merge tree b5c8f528: full gate 171/173 with '
+            'test_vc5_synthetic_ledger (#16) and _optimized (#17) at '
+            'TIMEOUT 120.06 s, no assertion failure and no ERROR.',
+            'Pre-merge tree b5c8f528: the ledger suite executed directly '
+            'was 10/10 OK in 123.74 s, i.e. above the registered budget '
+            'on that host.',
+            'Forward merge 1836a426 of main e76f888 (the integrated #451 '
+            'ledger cost-centre change) brought both entries to 81.96 s '
+            'and 84.50 s, and the same serial gate then passed 173/173.',
+        ],
+    }
+    F_NOT_CLAIMED = [
+        'No conformance, pixel, GoPro, SMPTE VC-5, codec or performance '
+        'result',
+        'No macOS or native GPU execution; CUDA stays compile-only and was '
+        'not run',
+        'No PowerShell-specific defect found or fixed',
+        'Hosted Actions checks for this documentation head are NOT_RUN, not '
+        'green',
+        'No merge, Ready transition or release',
+    ]
+    # Issue 303 synthetic-ledger cost-centre receipt (2026-12-09).
+    L_BASE_HEAD = 'fdd118dffa08985eb0ce8c70dba370bc65eff780'
+    L_CHANGE = {
+        'file': 'tests/test_vc5_synthetic_ledger.py',
+        'blob_sha1': 'eb2d7406af824b7614a13efdd1fc4d6e0ea286fb',
+        'sha256':
+            'f94ba781b6303638fd38647c83ad2cb168dafbf3d43f735d49d742f'
+            '67c89a1fa',
+        'bytes': 24899,
+        'what':
+            'test_negative_framing_tag_truncation_and_ambiguity emits the '
+            'CLI ledger and packet once per run instead of once per case',
+        'unchanged': [
+            'registered TIMEOUT 120 for both ledger tests',
+            'CTest names, count and listing',
+            'all assertions and the three per-case inspector subprocesses',
+            'the RED/GREEN causal controls and the strict deadline '
+            'controls',
+            'packet generator, ledger schema, inspector, docs, CI and '
+            'upstream/',
+        ],
+    }
+    L_DEFECT = {
+        'test': 'test_vc5_synthetic_ledger',
+        'symptom':
+            'reaches the registered TIMEOUT 120 on a slow guest and is '
+            'reported as a failure with no ledger defect behind it',
+        'cause':
+            'the negative-case loop re-emits a full ledger plus packet for '
+            'each of its three cases, although all three inspect bytes from '
+            'the same unchanged tree',
+        'observed_on':
+            'untouched origin/main fdd118dffa08985eb0ce8c70dba370bc65eff780, '
+            'no other change in the tree',
+    }
+    L_HOST = {
+        'os': 'Windows 11 Pro x86_64 QEMU guest, 16 logical CPUs',
+        'python': '3.12.10',
+        'toolchain': 'MSVC 19.44 / Visual Studio 17 2022',
+        'cmake': '3.31.12',
+        'ffmpeg': '9.0.2',
+        'note':
+            'slow guest storage makes interpreter and git startup dominate '
+            'this suite; the same registrations pass on hosted runners',
+    }
+    L_MEASURED = {
+        'negative_case_test_alone_seconds': {'before': 9.05, 'after': 3.72},
+        'causal_guard_test_alone_seconds': {'before': 55.60, 'after': 22.23},
+        'full_ledger_suite_seconds': {
+            'before': {'normal': 133.32, 'optimized': 125.77},
+            'after': {'normal': 85.53, 'optimized': 84.57},
+        },
+        'earlier_same_test_seconds': {'normal': 117.0, 'optimized': 121.0},
+        'avoided_cli_emissions_per_run': 6,
+        'avoided_cli_emissions_in_causal_guard': 42,
+    }
+    L_FULL_GATE = {
+        'configure':
+            'cmake -DHYPERCINE_BUILD_STANDALONE=ON '
+            '-DHYPERCINE_BUILD_UPSTREAM=OFF -DHYPERCINE_ENABLE_CUDA=OFF '
+            '-DHYPERCINE_ENABLE_METAL=OFF -DHYPERCINE_BUILD_TESTS=ON '
+            '-DHYPERCINE_BUILD_BENCHMARKS=OFF '
+            '-DHYPERCINE_REQUIRE_EXTERNAL_DECODE=ON',
+        'ctest': 'ctest --test-dir <build> -C Release --output-on-failure',
+        'ctest_parallel_jobs': 1,
+        'registered_tests': 173,
+        'passed_tests': 173,
+        'failed_tests': 0,
+        'skipped_tests': 0,
+        'external_decode_required': True,
+        'wall_seconds': 1786.03,
+        'ledger_tests_seconds': {
+            'test_vc5_synthetic_ledger': 83.88,
+            'test_vc5_synthetic_ledger_optimized': 83.28,
+        },
+        'exit_code': 0,
+    }
+    L_NOT_CLAIMED = [
+        'no conformance, pixel, GoPro or performance result',
+        'no hosted CI receipt for this head',
+        'no change to the registered budget, so a slower host can still '
+        'reach it',
+        'no qualification of the retained original-SDK compiler or corpus',
+    ]
+
+    @classmethod
+    def require(cls, condition, message):
+        if not condition:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_int(cls, value, expected, message):
+        if type(value) is not int or value != expected:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_hex(cls, value, length, message):
+        cls.require(
+            isinstance(value, str) and len(value) == length
+            and all(character in '0123456789abcdef' for character in value),
+            message)
+
+    @staticmethod
+    def canonical_digest(value):
+        return hashlib.sha256(json.dumps(
+            value, sort_keys=True, separators=(',', ':'),
+            ensure_ascii=False).encode('utf-8')).hexdigest()
+
+    @classmethod
+    def require_digest(cls, value, expected, message):
+        if cls.canonical_digest(value) != expected:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def path_parts(cls, relative):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative
+                or relative.startswith('/') or chr(92) in relative
+                or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError(cls.PREFIX + ' file path is unsafe: ' + label)
+        return parts
+
+    @classmethod
+    def normalize_file_bytes(cls, relative, raw):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(relative, str) or not relative:
+            raise ValueError(
+                cls.PREFIX + ' file path is unsafe: ' + label)
+        if not isinstance(raw, bytes):
+            raise ValueError(
+                cls.PREFIX + ' file content is not bytes: ' + label)
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError(
+                cls.PREFIX + ' file is a Git LFS pointer: ' + label)
+        if raw.count(b'\r') != raw.count(b'\r\n'):
+            raise ValueError(
+                cls.PREFIX + ' file has a lone carriage return: ' + label)
+        data = raw.replace(b'\r\n', b'\n')
+        if raw not in (data, data.replace(b'\n', b'\r\n')):
+            raise ValueError(
+                cls.PREFIX + ' file line ending drift: ' + label)
+        return data
+
+    @classmethod
+    def check_file_bytes(cls, relative, raw, byte_length, digest, line_count):
+        data = cls.normalize_file_bytes(relative, raw)
+        if not data:
+            raise ValueError(cls.PREFIX + ' file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError(cls.PREFIX + ' file size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(
+                cls.PREFIX + ' file digest mismatch: ' + relative)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                cls.PREFIX + ' file is not UTF-8: ' + relative) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                cls.PREFIX + ' file has no final newline: ' + relative)
+        lines = text[:-1].split('\n')
+        if len(lines) != line_count:
+            raise ValueError(
+                cls.PREFIX + ' file line count mismatch: ' + relative)
+        return data
+
+    @classmethod
+    def check_content_file(cls, root, relative):
+        parts = cls.path_parts(relative)
+        byte_length, digest, line_count = cls.FILES[relative]
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(cls.PREFIX + ' file is missing: ' + relative)
+        return cls.check_file_bytes(
+            relative, target.read_bytes(), byte_length, digest, line_count)
+
+    @classmethod
+    def load_json(cls, relative, text):
+        label = relative if isinstance(relative, str) else repr(relative)
+        prefix = cls.PREFIX
+
+        def reject_duplicates(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(
+                        prefix + ' JSON duplicate key: ' + label)
+                result[key] = value
+            return result
+
+        try:
+            return json.loads(text, object_pairs_hook=reject_duplicates)
+        except ValueError as caught:
+            if str(caught).startswith(prefix):
+                raise
+            raise ValueError(
+                prefix + ' is not valid JSON: ' + label) from None
+
+    @classmethod
+    def load_documents(cls, root):
+        documents = {}
+        total_bytes = 0
+        total_lines = 0
+        for relative in sorted(cls.FILES):
+            data = cls.check_content_file(root, relative)
+            total_bytes += len(data)
+            total_lines += cls.FILES[relative][2]
+            documents[relative] = cls.load_json(
+                relative, data.decode('utf-8'))
+        if total_bytes != cls.TOTAL_BYTES or total_lines != cls.TOTAL_LINES:
+            raise ValueError(cls.PREFIX + ' total size or line drift')
+        return documents
+
+    @classmethod
+    def check_repeatability(cls, documents):
+        require = cls.require
+        document = documents[cls.R]
+        require(document['schema'] == 'hypercine/standalone-repeatability/v1',
+                'repeatability schema drift')
+        require(document['issue'] == cls.R_ISSUE,
+                'repeatability issue drift')
+        cls.require_hex(document['base_head'], 40, 'repeatability base drift')
+        require(document['base_head'] == cls.R_BASE_HEAD,
+                'repeatability base pin drift')
+        require(document['base_head'] != cls.R_UNSAFE_HEAD,
+                'repeatability base equals unsafe head')
+        require(document['scope'] == cls.R_SCOPE,
+                'repeatability scope drift')
+        require(document['identical_pass_set'] is True,
+                'repeatability pass set drift')
+        require(document['defect'] == cls.R_DEFECT,
+                'repeatability defect drift')
+        require(document['fix'] == cls.R_FIX, 'repeatability fix drift')
+        require(document['host'] == cls.R_HOST,
+                'repeatability host drift')
+        require(document['limits'] == cls.R_LIMITS,
+                'repeatability limits drift')
+        require(document['targeted_repeats'] == cls.R_TARGETED,
+                'repeatability targeted repeats drift')
+        runs = document['full_gate_runs']
+        require(isinstance(runs, list) and len(runs) == 4,
+                'repeatability full gate run count drift')
+        require(runs == cls.R_FULL_GATE_RUNS,
+                'repeatability full gate runs drift')
+        cls.require_digest(
+            runs, cls.R_RUNS_DIGEST, 'repeatability full gate runs digest '
+            'drift')
+        require([entry['run'] for entry in runs] == ['A', 'B', 'C', 'D'],
+                'repeatability run letters drift')
+        require([entry['ctest_parallel_jobs'] for entry in runs]
+                == [1, 1, 2, 2],
+                'repeatability run jobs drift')
+        junit = [entry['junit_sha256'] for entry in runs]
+        for digest in junit:
+            cls.require_hex(digest, 64, 'repeatability junit digest format')
+        require(len(set(junit)) == 4, 'repeatability junit digests drift')
+        for entry in runs:
+            cls.require_int(entry['registered_tests'], 158,
+                            'repeatability registered tests drift')
+            cls.require_int(entry['failed_tests'], 0,
+                            'repeatability failed tests drift')
+            cls.require_int(entry['skipped_tests'], 0,
+                            'repeatability skipped tests drift')
+            if entry['ctest_parallel_jobs'] == 1:
+                require(round(entry['wall_seconds']
+                              - entry['summed_test_seconds'], 2) == 0.8,
+                        'repeatability serial overhead drift')
+            else:
+                require(round(2 * entry['wall_seconds']
+                              - entry['summed_test_seconds'], 2) == 1.5,
+                        'repeatability parallel overhead drift')
+
+    @classmethod
+    def check_packet_capture(cls, documents):
+        require = cls.require
+        document = documents[cls.M]
+        require(document['schema'] == cls.M_SCHEMA,
+                'packet capture schema drift')
+        require(document['issue'] == cls.M_ISSUE,
+                'packet capture issue drift')
+        require(document['question'] == cls.M_QUESTION,
+                'packet capture question drift')
+        require(document['capture'] == cls.M_CAPTURE,
+                'packet capture capture drift')
+        require(document['compared'] == cls.M_COMPARED,
+                'packet capture compared drift')
+        require(document['container'] == cls.M_CONTAINER,
+                'packet capture container drift')
+        require(document['decoder'] == cls.M_DECODER,
+                'packet capture decoder drift')
+        require(document['interpretation'] == cls.M_INTERPRETATION,
+                'packet capture interpretation drift')
+        require(document['limits'] == cls.M_LIMITS,
+                'packet capture limits drift')
+        require(document['negatives'] == cls.M_NEGATIVES,
+                'packet capture negatives drift')
+        require(document['packet'] == cls.M_PACKET,
+                'packet capture packet drift')
+        require(document['stability'] == cls.M_STABILITY,
+                'packet capture stability drift')
+        capture = document['capture']
+        cls.require_hex(capture['sha256'], 64,
+                        'packet capture capture digest format')
+        cls.require_hex(document['decoder']['binary_sha256'], 64,
+                        'packet capture decoder binary format')
+        cls.require_hex(document['packet']['sha256'], 64,
+                        'packet capture packet digest format')
+        planes = document['interpretation']['planes']
+        cls.require_digest(
+            planes, cls.M_PLANES_DIGEST, 'packet capture planes digest '
+            'drift')
+        require(len(planes) == 3, 'packet capture plane count drift')
+        require([plane['plane'] for plane in planes] == ['y', 'u', 'v'],
+                'packet capture plane names drift')
+        offset = 0
+        for plane in planes:
+            cls.require_int(plane['offset_bytes'], offset,
+                            'packet capture plane offset drift')
+            cls.require_int(
+                plane['byte_length'],
+                2 * plane['width'] * plane['height'],
+                'packet capture plane byte length drift')
+            cls.require_int(
+                plane['stride_bytes'], 2 * plane['width'],
+                'packet capture plane stride drift')
+            offset += plane['byte_length']
+        cls.require_int(offset, capture['byte_length'],
+                        'packet capture plane total drift')
+        cls.require_int(capture['byte_length'],
+                        2 * capture['samples'],
+                        'packet capture capture bytes drift')
+        container = document['container']
+        cls.require_int(
+            container['width'] * container['height'] * 2,
+            capture['samples'], 'packet capture sample count drift')
+        require(document['compared']['source']
+                == 'docs/validation/metal-filmscan3-ffmpeg.json',
+                'packet capture compared source drift')
+        require(document['compared']['frame_index']
+                == document['packet']['frame_index'] == 0,
+                'packet capture frame index drift')
+        require(capture['sha256']
+                == document['compared']['macos_decoded_sha256']
+                == document['stability']['digest'],
+                'packet capture cross digest drift')
+        require(document['packet']['sha256'] != capture['sha256'],
+                'packet capture packet equals decode')
+        require(document['compared']['match'] is True
+                and document['stability']['identical'] is True,
+                'packet capture match drift')
+        cls.require_int(document['stability']['runs'],
+                        len(document['stability']['variants']),
+                        'packet capture stability runs drift')
+        cls.require_int(document['stability']['distinct_digests'], 1,
+                        'packet capture distinct digests drift')
+
+    @classmethod
+    def check_frozen_reference(cls, documents):
+        require = cls.require
+        cls.require_hex(cls.FROZEN_UPSTREAM_TREE, 40,
+                        'frozen upstream tree pin missing')
+        cls.require_hex(cls.FROZEN_UPSTREAM_BASELINE, 40,
+                        'frozen upstream baseline pin missing')
+        document = documents[cls.F]
+        cls.require_int(document['schema_version'], 1,
+                        'frozen reference schema version drift')
+        cls.require_int(document['issue'], 363,
+                        'frozen reference issue drift')
+        require(document['license'] == cls.F_LICENSE,
+                'frozen reference license drift')
+        require(document['status'] == cls.F_STATUS,
+                'frozen reference status drift')
+        require(document['scope'] == cls.F_SCOPE,
+                'frozen reference scope drift')
+        binding = document['source_binding']
+        require(isinstance(binding, dict) and tuple(sorted(binding)) == (
+            'documentation_commit', 'main_at_test', 'merge_parents',
+            'post_run_fingerprints_verified', 'scope', 'source_sha256',
+            'tested_merge_commit', 'tested_tree'),
+            'frozen reference source binding keys drift')
+        for key, expected in (
+                ('main_at_test', cls.F_MAIN_AT_TEST),
+                ('tested_merge_commit', cls.F_TESTED_MERGE),
+                ('tested_tree', cls.F_TESTED_TREE),
+                ('documentation_commit', cls.F_DOCUMENTATION)):
+            cls.require_hex(binding[key], 40,
+                            'frozen reference binding format: ' + key)
+            require(binding[key] == expected,
+                    'frozen reference binding pin: ' + key)
+        require(binding['merge_parents']
+                == [cls.F_DOCUMENTATION, cls.F_MAIN_AT_TEST],
+                'frozen reference merge parents drift')
+        require(binding['scope'] == cls.F_SOURCE_SCOPE,
+                'frozen reference binding scope drift')
+        require(binding['post_run_fingerprints_verified'] is True,
+                'frozen reference fingerprints drift')
+        source_sha = binding['source_sha256']
+        require(source_sha == cls.F_SOURCE_SHA256,
+                'frozen reference source sha drift')
+        cls.require_digest(
+            source_sha, cls.F_SOURCE_DIGEST,
+            'frozen reference source sha digest drift')
+        for name, digest in source_sha.items():
+            require(isinstance(name, str) and name
+                    and chr(92) not in name and not name.startswith('/')
+                    and '..' not in name,
+                    'frozen reference source key drift')
+            cls.require_hex(digest, 64,
+                            'frozen reference source sha format: ' + name)
+        upstream = document['upstream']
+        require(isinstance(upstream, dict) and tuple(sorted(upstream)) == (
+            'files', 'modified', 'observed_crlf_checkout_accepted',
+            'original_commit', 'tree'),
+            'frozen reference upstream keys drift')
+        cls.require_hex(upstream['original_commit'], 40,
+                        'frozen reference upstream commit format')
+        cls.require_hex(upstream['tree'], 40,
+                        'frozen reference upstream tree format')
+        require(upstream['original_commit'] == cls.FROZEN_UPSTREAM_BASELINE,
+                'frozen reference upstream commit pin drift')
+        require(upstream['tree'] == cls.FROZEN_UPSTREAM_TREE,
+                'frozen reference upstream tree pin drift')
+        cls.require_int(upstream['files'], 222,
+                        'frozen reference upstream files drift')
+        require(upstream['modified'] is False,
+                'frozen reference upstream modified drift')
+        require(upstream['observed_crlf_checkout_accepted'] is True,
+                'frozen reference crlf acceptance drift')
+        require(document['environment'] == cls.F_ENVIRONMENT,
+                'frozen reference environment drift')
+        require(document['cmake_options'] == cls.F_CMAKE_OPTIONS,
+                'frozen reference cmake options drift')
+        validation = document['validation']
+        require(isinstance(validation, dict) and tuple(sorted(validation)) == (
+            'ctest_guard_entries', 'frozen_reference_verifier',
+            'immutable_controls', 'ledger_entries',
+            'platform_inherent_skips', 'routing_capability',
+            'routing_model', 'standalone'),
+            'frozen reference validation keys drift')
+        cls.require_digest(
+            validation, cls.F_VALIDATION_DIGEST,
+            'frozen reference validation digest drift')
+        require(validation['standalone'] == cls.F_STANDALONE,
+                'frozen reference standalone drift')
+        require(validation['ledger_entries'] == cls.F_LEDGER_ENTRIES,
+                'frozen reference ledger entries drift')
+        require(validation['ctest_guard_entries']
+                == cls.F_CTEST_GUARD_ENTRIES,
+                'frozen reference ctest guard entries drift')
+        verifier = validation['frozen_reference_verifier']
+        require(isinstance(verifier, dict) and tuple(sorted(verifier))
+                == ('result', 'tree', 'wall_seconds'),
+                'frozen reference verifier keys drift')
+        require(verifier['result'] == 'PASS',
+                'frozen reference verifier result drift')
+        cls.require_hex(verifier['tree'], 40,
+                        'frozen reference verifier tree format')
+        require(verifier['tree'] == cls.FROZEN_UPSTREAM_TREE,
+                'frozen reference verifier tree pin drift')
+        require(verifier['tree'] == upstream['tree'],
+                'frozen reference verifier tree mismatch')
+        require(verifier['wall_seconds'] == 10.0
+                and not isinstance(verifier['wall_seconds'], bool),
+                'frozen reference verifier seconds drift')
+        require(validation['immutable_controls']
+                == cls.F_IMMUTABLE_CONTROLS,
+                'frozen reference immutable controls drift')
+        require(validation['platform_inherent_skips'] == cls.F_SKIPS,
+                'frozen reference platform skips drift')
+        require(validation['routing_model'] == cls.F_ROUTING_MODEL,
+                'frozen reference routing model drift')
+        require(validation['routing_capability']
+                == cls.F_ROUTING_CAPABILITY,
+                'frozen reference routing capability drift')
+        require(document['native_negative_controls']
+                == cls.F_NATIVE_CONTROLS,
+                'frozen reference native negative controls drift')
+        results = document['native_negative_controls']['results']
+        require([entry['result'] for entry in results]
+                == ['REJECTED'] * 5 + ['PASS'],
+                'frozen reference native control outcomes drift')
+        require(document['defect_covered'] == cls.F_DEFECT_COVERED,
+                'frozen reference defect covered drift')
+        require(document['prior_attempts'] == cls.F_PRIOR_ATTEMPTS,
+                'frozen reference prior attempts drift')
+        require(document['not_claimed'] == cls.F_NOT_CLAIMED,
+                'frozen reference not claimed drift')
+        attempts = document['prior_attempts']['attempts']
+        require(document['source_binding']['tested_merge_commit'][:8]
+                == '1836a426'
+                and 'Forward merge 1836a426 of main e76f888'
+                in attempts[2],
+                'frozen reference forward merge pin drift')
+        require(document['source_binding']['main_at_test'][:7]
+                == 'e76f888'
+                and 'main e76f888' in attempts[2],
+                'frozen reference main pin drift')
+        require(document['source_binding']['merge_parents'][0]
+                == document['source_binding']['documentation_commit']
+                and document['source_binding']['merge_parents'][1]
+                == document['source_binding']['main_at_test'],
+                'frozen reference merge parents pins drift')
+
+    @classmethod
+    def check_ledger_cost_centre(cls, documents):
+        require = cls.require
+        document = documents[cls.L]
+        cls.require_int(document['issue'], 303, 'ledger cost issue drift')
+        cls.require_hex(document['base_head'], 40, 'ledger cost base format')
+        require(document['base_head'] == cls.L_BASE_HEAD,
+                'ledger cost base pin drift')
+        require(document['change'] == cls.L_CHANGE,
+                'ledger cost change drift')
+        require(document['defect'] == cls.L_DEFECT,
+                'ledger cost defect drift')
+        require(document['host'] == cls.L_HOST, 'ledger cost host drift')
+        require(document['measured'] == cls.L_MEASURED,
+                'ledger cost measured drift')
+        require(document['full_gate'] == cls.L_FULL_GATE,
+                'ledger cost full gate drift')
+        require(document['not_claimed'] == cls.L_NOT_CLAIMED,
+                'ledger cost not claimed drift')
+        change = document['change']
+        cls.require_hex(change['blob_sha1'], 40,
+                        'ledger cost blob sha1 format')
+        cls.require_hex(change['sha256'], 64,
+                        'ledger cost sha256 format')
+        cls.require_int(change['bytes'], 24899, 'ledger cost change bytes')
+        require(document['defect']['test']
+                == 'test_vc5_synthetic_ledger'
+                and change['file'] == 'tests/test_vc5_synthetic_ledger.py',
+                'ledger cost test file drift')
+        measured = document['measured']
+        for key in ('negative_case_test_alone_seconds',
+                    'causal_guard_test_alone_seconds'):
+            pair = measured[key]
+            require(isinstance(pair, dict) and set(pair) == {'before', 'after'},
+                    'ledger cost measured pair keys: ' + key)
+        require(set(measured['earlier_same_test_seconds'])
+                == {'normal', 'optimized'},
+                'ledger cost earlier suite keys drift')
+        for key in ('normal', 'optimized'):
+            require(measured['full_ledger_suite_seconds']['before'][key]
+                    > measured['full_ledger_suite_seconds']['after'][key],
+                    'ledger cost suite improvement drift: ' + key)
+            require(measured['earlier_same_test_seconds'][key]
+                    > measured['full_ledger_suite_seconds']['after'][key],
+                    'ledger cost earlier suite drift: ' + key)
+        require(measured['negative_case_test_alone_seconds']['before']
+                > measured['negative_case_test_alone_seconds']['after']
+                and measured['causal_guard_test_alone_seconds']['before']
+                > measured['causal_guard_test_alone_seconds']['after'],
+                'ledger cost alone improvement drift')
+        gate = document['full_gate']
+        cls.require_int(gate['registered_tests'], 173,
+                        'ledger cost registered tests drift')
+        cls.require_int(gate['passed_tests'], 173,
+                        'ledger cost passed tests drift')
+        cls.require_int(gate['failed_tests'], 0,
+                        'ledger cost failed tests drift')
+        cls.require_int(gate['skipped_tests'], 0,
+                        'ledger cost skipped tests drift')
+        cls.require_int(gate['ctest_parallel_jobs'], 1,
+                        'ledger cost jobs drift')
+        cls.require_int(gate['exit_code'], 0,
+                        'ledger cost exit code drift')
+        require(gate['external_decode_required'] is True,
+                'ledger cost external decode drift')
+        require(gate['wall_seconds'] > max(
+            gate['ledger_tests_seconds'].values()),
+            'ledger cost wall seconds drift')
+
+    @classmethod
+    def check_cross_references(cls, documents):
+        require = cls.require
+        repeatability = documents[cls.R]
+        packet = documents[cls.M]
+        frozen = documents[cls.F]
+        ledger = documents[cls.L]
+        require(repeatability['defect']['test']
+                == repeatability['targeted_repeats']['test'],
+                'repeatability test name drift')
+        require(repeatability['fix']['previous_unsafe_head']
+                == repeatability['targeted_repeats']['previous_head'],
+                'repeatability previous head drift')
+        require(repeatability['targeted_repeats']['consecutive_passes_in_one_tree']
+                == 3, 'repeatability consecutive passes drift')
+        require(packet['capture']['samples'] == 4147200
+                and sum(plane['byte_length']
+                        for plane in packet['interpretation']['planes'])
+                == packet['capture']['byte_length'],
+                'packet capture plane sum drift')
+        require(packet['stability']['variants']
+                == ['default', 'single-thread', 'four-thread',
+                    'single-filter-thread'],
+                'packet capture variants drift')
+        require(packet['negatives']['changed_capture']['max_error'] == 1
+                and packet['negatives']['changed_capture']['mismatches'] == 1
+                and packet['negatives']['changed_capture']['detected'] is True
+                and packet['negatives']['forged_metrics']['rejected'] is True,
+                'packet capture negative controls drift')
+        require(frozen['validation']['standalone']['registered']
+                == frozen['validation']['standalone']['passed'] == 173
+                and ledger['full_gate']['registered_tests']
+                == ledger['full_gate']['passed_tests'] == 173,
+                'frozen and ledger full gate counts drift')
+        require(set(frozen['validation']['ledger_entries'])
+                == set(ledger['full_gate']['ledger_tests_seconds']),
+                'frozen and ledger ledger test names drift')
+        require(frozen['source_binding']['source_sha256'] is not None
+                and 'ci/check_upstream_immutable.py'
+                in frozen['source_binding']['source_sha256'],
+                'frozen source binding verifier drift')
+        require(frozen['validation']['frozen_reference_verifier']['tree']
+                == frozen['upstream']['tree'],
+                'frozen verifier tree drift')
+        require(frozen['prior_attempts']['attempts'][2].find(
+            'Forward merge 1836a426 of main e76f888') >= 0,
+                'frozen prior attempt merge pin drift')
+        require(ledger['full_gate']['ledger_tests_seconds'][
+            'test_vc5_synthetic_ledger'] > 0
+                and ledger['full_gate']['ledger_tests_seconds'][
+            'test_vc5_synthetic_ledger_optimized'] > 0,
+                'ledger test seconds drift')
+
+    @classmethod
+    def check_structure(cls, root, documents):
+        require = cls.require
+        require(tuple(sorted(documents)) == tuple(sorted(cls.FILES)),
+                'document set drift')
+        for relative in cls.FILES:
+            document = documents[relative]
+            require(isinstance(document, dict),
+                    'JSON object drift: ' + relative)
+            require(tuple(sorted(document)) == cls.JSON_KEYS[relative],
+                    'top-level key drift: ' + relative)
+        cls.check_repeatability(documents)
+        cls.check_packet_capture(documents)
+        cls.check_frozen_reference(documents)
+        cls.check_ledger_cost_centre(documents)
+        cls.check_cross_references(documents)
+        return documents
+
+    @staticmethod
+    def apply_doc_mutation(documents, alias, path, value):
+        target = documents[
+            RequiredCommandNovemberDecemberReceiptTests.DOC_ALIASES[alias]]
+        for key in path[:-1]:
+            target = target[key]
+        last = path[-1]
+        if value == 'POP':
+            del target[last]
+        elif value == 'FLIP':
+            items = list(target[last])
+            items[0], items[1] = items[1], items[0]
+            target[last] = items
+        else:
+            target[last] = value
+
+    STRUCTURE_MUTATIONS = [
+        ('r', ('schema',), 'other'),
+        ('r', ('issue',), 'other'),
+        ('r', ('base_head',), '0' * 40),
+        ('r', ('scope',), 'other'),
+        ('r', ('identical_pass_set',), False),
+        ('r', ('defect', 'cause'), 'other'),
+        ('r', ('defect', 'first_execution'), '157/158 PASS'),
+        ('r', ('defect', 'observed_on'), 'other'),
+        ('r', ('defect', 'second_execution_same_tree'), 'other'),
+        ('r', ('defect', 'test'), 'other'),
+        ('r', ('defect',), 'POP'),
+        ('r', ('fix', 'strategy'), 'other'),
+        ('r', ('fix', 'oracle_source'), 'other'),
+        ('r', ('fix', 'ctest_entry'), 'other'),
+        ('r', ('fix', 'negative_controls'), 'other'),
+        ('r', ('fix', 'previously_claimed_report_key_ownership'),
+         'ACCEPTED'),
+        ('r', ('fix', 'previous_unsafe_head'), '0' * 40),
+        ('r', ('fix', 'candidate_status'), 'other'),
+        ('r', ('fix',), 'POP'),
+        ('r', ('host', 'architecture'), 'arm64'),
+        ('r', ('host', 'cmake'), 'other'),
+        ('r', ('host', 'compiler'), 'other'),
+        ('r', ('host', 'ffmpeg'), 'other'),
+        ('r', ('host', 'logical_cpus'), 47),
+        ('r', ('host', 'ninja'), 'other'),
+        ('r', ('host', 'os'), 'other'),
+        ('r', ('host', 'python'), 'other'),
+        ('r', ('host',), 'POP'),
+        ('r', ('limits',), 'FLIP'),
+        ('r', ('limits', 0), 'other'),
+        ('r', ('limits', 4), 'other'),
+        ('r', ('targeted_repeats', 'consecutive_passes_in_one_tree'), 2),
+        ('r', ('targeted_repeats', 'foreign_entry_negative_control'),
+         'other'),
+        ('r', ('targeted_repeats', 'test'), 'other'),
+        ('r', ('targeted_repeats', 'previous_head'), '0' * 40),
+        ('r', ('targeted_repeats', 'current_candidate_status'), 'other'),
+        ('r', ('targeted_repeats',), 'POP'),
+        ('r', ('full_gate_runs',), 'FLIP'),
+        ('r', ('full_gate_runs', 0, 'ctest_parallel_jobs'), 2),
+        ('r', ('full_gate_runs', 0, 'failed_tests'), 1),
+        ('r', ('full_gate_runs', 0, 'junit_sha256'), '0' * 64),
+        ('r', ('full_gate_runs', 0, 'registered_tests'), 157),
+        ('r', ('full_gate_runs', 0, 'run'), 'E'),
+        ('r', ('full_gate_runs', 0, 'skipped_tests'), 1),
+        ('r', ('full_gate_runs', 0, 'summed_test_seconds'), 463.7),
+        ('r', ('full_gate_runs', 0, 'wall_seconds'), 464.5),
+        ('r', ('full_gate_runs', 2, 'ctest_parallel_jobs'), 1),
+        ('r', ('full_gate_runs', 0), 'POP'),
+        ('m', ('schema',), 'other'),
+        ('m', ('issue',), '#380'),
+        ('m', ('question',), 'other'),
+        ('m', ('capture', 'bit_depth'), 8),
+        ('m', ('capture', 'byte_length'), 8294399),
+        ('m', ('capture', 'pixel_format'), 'yuv420p'),
+        ('m', ('capture', 'samples'), 4147199),
+        ('m', ('capture', 'sha256'), '0' * 64),
+        ('m', ('capture',), 'POP'),
+        ('m', ('compared', 'against'), 'other'),
+        ('m', ('compared', 'frame_index'), 1),
+        ('m', ('compared', 'macos_decoded_sha256'), '0' * 64),
+        ('m', ('compared', 'match'), False),
+        ('m', ('compared', 'source'), 'other'),
+        ('m', ('compared',), 'POP'),
+        ('m', ('container', 'codec'), 'other'),
+        ('m', ('container', 'height'), 2160),
+        ('m', ('container', 'kind'), 'other'),
+        ('m', ('container', 'pixel_format'), 'yuv420p'),
+        ('m', ('container', 'width'), 3840),
+        ('m', ('container',), 'POP'),
+        ('m', ('decoder', 'binary_sha256'), '0' * 64),
+        ('m', ('decoder', 'host'), 'other'),
+        ('m', ('decoder', 'id'), 'other'),
+        ('m', ('decoder', 'version'), 'other'),
+        ('m', ('decoder',), 'POP'),
+        ('m', ('interpretation', 'chroma_siting'), 'other'),
+        ('m', ('interpretation', 'planes'), 'FLIP'),
+        ('m', ('interpretation', 'planes', 0, 'byte_length'), 4147199),
+        ('m', ('interpretation', 'planes', 0, 'offset_bytes'), 1),
+        ('m', ('interpretation', 'planes', 0, 'stride_bytes'), 1920),
+        ('m', ('interpretation', 'planes', 0, 'width'), 960),
+        ('m', ('interpretation', 'planes', 1, 'plane'), 'v'),
+        ('m', ('interpretation', 'planes', 1, 'height'), 540),
+        ('m', ('interpretation', 'planes', 1), 'POP'),
+        ('m', ('interpretation', 'range'), 'other'),
+        ('m', ('interpretation', 'sample_domain'), 'other'),
+        ('m', ('interpretation', 'storage'), 'other'),
+        ('m', ('interpretation',), 'POP'),
+        ('m', ('limits',), 'FLIP'),
+        ('m', ('limits', 0), 'other'),
+        ('m', ('limits', 2), 'other'),
+        ('m', ('negatives', 'changed_capture', 'applied'), 'other'),
+        ('m', ('negatives', 'changed_capture', 'detected'), False),
+        ('m', ('negatives', 'changed_capture', 'max_error'), 2),
+        ('m', ('negatives', 'changed_capture', 'mismatches'), 2),
+        ('m', ('negatives', 'changed_capture'), 'POP'),
+        ('m', ('negatives', 'forged_metrics', 'claim'), 'other'),
+        ('m', ('negatives', 'forged_metrics', 'rejected'), False),
+        ('m', ('negatives',), 'POP'),
+        ('m', ('packet', 'artifact'), 'other'),
+        ('m', ('packet', 'byte_length'), 185649),
+        ('m', ('packet', 'frame_index'), 1),
+        ('m', ('packet', 'producer'), 'other'),
+        ('m', ('packet', 'sha256'), '0' * 64),
+        ('m', ('packet',), 'POP'),
+        ('m', ('stability', 'digest'), '0' * 64),
+        ('m', ('stability', 'distinct_digests'), 2),
+        ('m', ('stability', 'identical'), False),
+        ('m', ('stability', 'runs'), 3),
+        ('m', ('stability', 'variants'), 'FLIP'),
+        ('m', ('stability', 'variants', 0), 'other'),
+        ('m', ('stability',), 'POP'),
+        ('f', ('schema_version',), 2),
+        ('f', ('issue',), 364),
+        ('f', ('license',), 'MIT'),
+        ('f', ('status',), 'other'),
+        ('f', ('scope',), 'other'),
+        ('f', ('source_binding', 'main_at_test'), '0' * 40),
+        ('f', ('source_binding', 'tested_merge_commit'), '0' * 40),
+        ('f', ('source_binding', 'tested_tree'), '0' * 40),
+        ('f', ('source_binding', 'documentation_commit'), '0' * 40),
+        ('f', ('source_binding', 'merge_parents'), 'FLIP'),
+        ('f', ('source_binding', 'merge_parents', 1), '0' * 40),
+        ('f', ('source_binding', 'scope'), 'other'),
+        ('f', ('source_binding', 'post_run_fingerprints_verified'), False),
+        ('f', ('source_binding', 'source_sha256', 'CMakeLists.txt'),
+         '0' * 64),
+        ('f', ('source_binding', 'source_sha256', 'ci/run_standalone.py'),
+         '0' * 64),
+        ('f', ('source_binding', 'source_sha256'), 'POP'),
+        ('f', ('source_binding',), 'POP'),
+        ('f', ('upstream', 'original_commit'), '0' * 40),
+        ('f', ('upstream', 'tree'), '0' * 40),
+        ('f', ('upstream', 'files'), 221),
+        ('f', ('upstream', 'modified'), True),
+        ('f', ('upstream', 'observed_crlf_checkout_accepted'), False),
+        ('f', ('upstream',), 'POP'),
+        ('f', ('environment', 'system'), 'Linux'),
+        ('f', ('environment', 'architecture'), 'x86_64'),
+        ('f', ('environment', 'os_version'), 'other'),
+        ('f', ('environment', 'logical_cpus'), 15),
+        ('f', ('environment', 'compiler'), 'other'),
+        ('f', ('environment', 'generator'), 'other'),
+        ('f', ('environment', 'build_type'), 'Debug'),
+        ('f', ('environment', 'cmake_ctest'), 'other'),
+        ('f', ('environment', 'python'), '3.12.9'),
+        ('f', ('environment', 'git'), 'other'),
+        ('f', ('environment', 'ffmpeg'), 'other'),
+        ('f', ('environment',), 'POP'),
+        ('f', ('cmake_options', 'HYPERCINE_BUILD_STANDALONE'), 'OFF'),
+        ('f', ('cmake_options', 'HYPERCINE_BUILD_UPSTREAM'), 'ON'),
+        ('f', ('cmake_options', 'HYPERCINE_ENABLE_CUDA'), 'ON'),
+        ('f', ('cmake_options', 'HYPERCINE_ENABLE_METAL'), 'ON'),
+        ('f', ('cmake_options', 'HYPERCINE_BUILD_TESTS'), 'OFF'),
+        ('f', ('cmake_options', 'HYPERCINE_BUILD_BENCHMARKS'), 'ON'),
+        ('f', ('cmake_options', 'HYPERCINE_REQUIRE_EXTERNAL_DECODE'),
+         'OFF'),
+        ('f', ('cmake_options',), 'POP'),
+        ('f', ('validation', 'standalone', 'registered'), 174),
+        ('f', ('validation', 'standalone', 'passed'), 172),
+        ('f', ('validation', 'standalone', 'failed'), 1),
+        ('f', ('validation', 'standalone', 'errors'), 1),
+        ('f', ('validation', 'standalone', 'skipped'), 1),
+        ('f', ('validation', 'standalone', 'seconds'), 1822.93),
+        ('f', ('validation', 'standalone', 'gate_green'), False),
+        ('f', ('validation', 'standalone', 'serial'), False),
+        ('f', ('validation', 'standalone'), 'POP'),
+        ('f', ('validation', 'ledger_entries',
+               'test_vc5_synthetic_ledger', 'number'), 17),
+        ('f', ('validation', 'ledger_entries',
+               'test_vc5_synthetic_ledger', 'result'), 'FAIL'),
+        ('f', ('validation', 'ledger_entries',
+               'test_vc5_synthetic_ledger', 'seconds'), 81.95),
+        ('f', ('validation', 'ledger_entries'), 'POP'),
+        ('f', ('validation', 'ctest_guard_entries', 'upstream_immutable',
+               'number'), 28),
+        ('f', ('validation', 'ctest_guard_entries',
+               'upstream_immutable_guardrails', 'result'), 'FAIL'),
+        ('f', ('validation', 'ctest_guard_entries'), 'POP'),
+        ('f', ('validation', 'frozen_reference_verifier', 'result'),
+         'FAIL'),
+        ('f', ('validation', 'frozen_reference_verifier', 'tree'),
+         '0' * 40),
+        ('f', ('validation', 'frozen_reference_verifier', 'wall_seconds'),
+         9.0),
+        ('f', ('validation', 'frozen_reference_verifier'), 'POP'),
+        ('f', ('validation', 'immutable_controls', 'tests'), 26),
+        ('f', ('validation', 'immutable_controls', 'passed'), 24),
+        ('f', ('validation', 'immutable_controls', 'skipped'), 3),
+        ('f', ('validation', 'immutable_controls', 'seconds'), 76.3),
+        ('f', ('validation', 'immutable_controls',
+               'python_optimized_passed'), 24),
+        ('f', ('validation', 'immutable_controls',
+               'python_optimized_skipped'), 3),
+        ('f', ('validation', 'immutable_controls',
+               'python_optimized_seconds'), 78.1),
+        ('f', ('validation', 'immutable_controls'), 'POP'),
+        ('f', ('validation', 'platform_inherent_skips'), 'FLIP'),
+        ('f', ('validation', 'platform_inherent_skips', 0, 'test'),
+         'other'),
+        ('f', ('validation', 'platform_inherent_skips', 0, 'reason'),
+         'other'),
+        ('f', ('validation', 'platform_inherent_skips', 0, 'counted_as'),
+         'PASS'),
+        ('f', ('validation', 'platform_inherent_skips', 0), 'POP'),
+        ('f', ('validation', 'routing_model', 'workflows'), 6),
+        ('f', ('validation', 'routing_model', 'events'), 7),
+        ('f', ('validation', 'routing_model', 'job_instances'), 65),
+        ('f', ('validation', 'routing_model', 'rules'), 14),
+        ('f', ('validation', 'routing_model', 'seconds'), 1.1),
+        ('f', ('validation', 'routing_model'), 'POP'),
+        ('f', ('validation', 'routing_capability', 'tests'), 62),
+        ('f', ('validation', 'routing_capability', 'passed'), 62),
+        ('f', ('validation', 'routing_capability', 'seconds'), 2.1),
+        ('f', ('validation', 'routing_capability',
+               'python_optimized_passed'), 62),
+        ('f', ('validation', 'routing_capability'), 'POP'),
+        ('f', ('validation',), 'POP'),
+        ('f', ('native_negative_controls', 'disposable_shared_clone'),
+         False),
+        ('f', ('native_negative_controls', 'real_repository_modified'),
+         True),
+        ('f', ('native_negative_controls', 'results'), 'FLIP'),
+        ('f', ('native_negative_controls', 'results', 0, 'mutation'),
+         'other'),
+        ('f', ('native_negative_controls', 'results', 0, 'result'), 'PASS'),
+        ('f', ('native_negative_controls', 'results', 0, 'message'),
+         'other'),
+        ('f', ('native_negative_controls', 'results', 5, 'result'),
+         'REJECTED'),
+        ('f', ('native_negative_controls', 'results', 0), 'POP'),
+        ('f', ('native_negative_controls',), 'POP'),
+        ('f', ('defect_covered', 'description'), 'other'),
+        ('f', ('defect_covered', 'native_rejected'), False),
+        ('f', ('defect_covered',), 'POP'),
+        ('f', ('prior_attempts', 'not_receipts'), False),
+        ('f', ('prior_attempts', 'attempts'), 'FLIP'),
+        ('f', ('prior_attempts', 'attempts', 0), 'other'),
+        ('f', ('prior_attempts',), 'POP'),
+        ('f', ('not_claimed',), 'FLIP'),
+        ('f', ('not_claimed', 0), 'other'),
+        ('f', ('not_claimed', 4), 'other'),
+        ('l', ('issue',), 364),
+        ('l', ('base_head',), '0' * 40),
+        ('l', ('change', 'file'), 'other'),
+        ('l', ('change', 'blob_sha1'), '0' * 40),
+        ('l', ('change', 'sha256'), '0' * 64),
+        ('l', ('change', 'bytes'), 24898),
+        ('l', ('change', 'what'), 'other'),
+        ('l', ('change', 'unchanged'), 'FLIP'),
+        ('l', ('change', 'unchanged', 0), 'other'),
+        ('l', ('change',), 'POP'),
+        ('l', ('defect', 'test'), 'other'),
+        ('l', ('defect', 'symptom'), 'other'),
+        ('l', ('defect', 'cause'), 'other'),
+        ('l', ('defect', 'observed_on'), 'other'),
+        ('l', ('defect',), 'POP'),
+        ('l', ('host', 'os'), 'other'),
+        ('l', ('host', 'python'), 'other'),
+        ('l', ('host', 'toolchain'), 'other'),
+        ('l', ('host', 'cmake'), 'other'),
+        ('l', ('host', 'ffmpeg'), 'other'),
+        ('l', ('host', 'note'), 'other'),
+        ('l', ('host',), 'POP'),
+        ('l', ('measured', 'negative_case_test_alone_seconds', 'before'),
+         9.04),
+        ('l', ('measured', 'negative_case_test_alone_seconds', 'after'),
+         3.73),
+        ('l', ('measured', 'causal_guard_test_alone_seconds', 'before'),
+         55.59),
+        ('l', ('measured', 'causal_guard_test_alone_seconds', 'after'),
+         22.24),
+        ('l', ('measured', 'full_ledger_suite_seconds', 'before',
+               'normal'), 133.33),
+        ('l', ('measured', 'full_ledger_suite_seconds', 'before',
+               'optimized'), 125.76),
+        ('l', ('measured', 'full_ledger_suite_seconds', 'after',
+               'normal'), 85.54),
+        ('l', ('measured', 'full_ledger_suite_seconds', 'after',
+               'optimized'), 84.56),
+        ('l', ('measured', 'full_ledger_suite_seconds'), 'POP'),
+        ('l', ('measured', 'earlier_same_test_seconds', 'normal'), 117.1),
+        ('l', ('measured', 'earlier_same_test_seconds', 'optimized'),
+         121.1),
+        ('l', ('measured', 'earlier_same_test_seconds'), 'POP'),
+        ('l', ('measured', 'avoided_cli_emissions_per_run'), 5),
+        ('l', ('measured', 'avoided_cli_emissions_in_causal_guard'), 41),
+        ('l', ('measured',), 'POP'),
+        ('l', ('full_gate', 'configure'), 'other'),
+        ('l', ('full_gate', 'ctest'), 'other'),
+        ('l', ('full_gate', 'ctest_parallel_jobs'), 2),
+        ('l', ('full_gate', 'registered_tests'), 174),
+        ('l', ('full_gate', 'passed_tests'), 172),
+        ('l', ('full_gate', 'failed_tests'), 1),
+        ('l', ('full_gate', 'skipped_tests'), 1),
+        ('l', ('full_gate', 'external_decode_required'), False),
+        ('l', ('full_gate', 'wall_seconds'), 1786.04),
+        ('l', ('full_gate', 'ledger_tests_seconds',
+               'test_vc5_synthetic_ledger'), 83.87),
+        ('l', ('full_gate', 'ledger_tests_seconds',
+               'test_vc5_synthetic_ledger_optimized'), 83.29),
+        ('l', ('full_gate', 'ledger_tests_seconds'), 'POP'),
+        ('l', ('full_gate', 'exit_code'), 1),
+        ('l', ('full_gate',), 'POP'),
+        ('l', ('not_claimed',), 'FLIP'),
+        ('l', ('not_claimed', 0), 'other'),
+        ('l', ('not_claimed', 3), 'other'),
+    ]
+
+    def test_four_november_december_json_files_match_pinned_content(self):
+        documents = self.load_documents(self.root)
+        self.assertEqual(len(documents), 4)
+        self.assertEqual(tuple(sorted(documents)),
+                         tuple(sorted(self.FILES)))
+        for relative in sorted(documents):
+            self.assertEqual(
+                tuple(sorted(documents[relative])),
+                self.JSON_KEYS[relative])
+            self.assertTrue(relative.startswith('docs/validation/'))
+        rules = RequiredCommandDocsAttributeBindingTests
+        for relative in sorted(self.FILES):
+            with self.subTest(attribute=relative):
+                self.assertEqual(
+                    rules.docs_attribute_state(
+                        relative, rules.DOCS_RULES, rules.EVIDENCE_RULES),
+                    'unspecified')
+
+    def test_november_december_receipts_cross_references_and_pins_are_consistent(self):
+        documents = self.load_documents(self.root)
+        self.check_structure(self.root, documents)
+
+    def test_november_december_receipt_content_and_pin_drift_is_refused(self):
+        documents = self.load_documents(self.root)
+        cases = []
+
+        def expect_value_error(description, callback):
+            def run():
+                with self.assertRaises(ValueError) as caught:
+                    callback()
+                message = str(caught.exception)
+                self.assertTrue(message.startswith(self.PREFIX + ' '))
+                self.assertNotIn(str(self.root), message)
+                self.assertNotIn('C:' + chr(92), message)
+            cases.append((description, run))
+
+        for bad in ('', '/docs/x', 'docs' + chr(92) + 'x', 'C:/docs/x',
+                    'docs//x', 'docs/../x'):
+            expect_value_error(
+                'path safety ' + repr(bad),
+                lambda bad=bad: self.path_parts(bad))
+
+        for description, callback in (
+                ('non-bytes content',
+                 lambda: self.normalize_file_bytes('docs/x', 'text')),
+                ('non-string path',
+                 lambda: self.normalize_file_bytes(123, b'x')),
+                ('lfs pointer',
+                 lambda: self.normalize_file_bytes(
+                     'docs/x', self.LFS_PREFIX + b'x\n')),
+                ('lone carriage return',
+                 lambda: self.normalize_file_bytes('docs/x', b'a\rb')),
+                ('mixed line endings',
+                 lambda: self.normalize_file_bytes(
+                     'docs/x', b'a\r\nb\n'))):
+            expect_value_error(description, callback)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_root = Path(tmp)
+            for relative in sorted(self.FILES):
+                byte_length, digest, line_count = self.FILES[relative]
+                data = self.check_content_file(self.root, relative)
+                expect_value_error(
+                    'missing ' + relative,
+                    lambda relative=relative: self.check_content_file(
+                        missing_root, relative))
+                cases_for = (
+                    ('empty', b'',
+                     (0, hashlib.sha256(b'').hexdigest(), line_count)),
+                    ('lfs', self.LFS_PREFIX + b'x\n',
+                     (byte_length, digest, line_count)),
+                    ('size', data + b'x',
+                     (byte_length, digest, line_count)),
+                    ('digest', bytes([data[0] ^ 1]) + data[1:],
+                     (byte_length, digest, line_count)),
+                )
+                for label, raw, (size, sha, lines) in cases_for:
+                    expect_value_error(
+                        label + ' ' + relative,
+                        lambda relative=relative, raw=raw, size=size,
+                               sha=sha, lines=lines:
+                            self.check_file_bytes(
+                                relative, raw, size, sha, lines))
+                first_newline = data.find(b'\n')
+                without_line = data[first_newline + 1:]
+                expect_value_error(
+                    'line count ' + relative,
+                    lambda relative=relative, raw=without_line:
+                        self.check_file_bytes(
+                            relative, raw, len(raw),
+                            hashlib.sha256(raw).hexdigest(), line_count))
+                without_newline = data[:-1]
+                expect_value_error(
+                    'final newline ' + relative,
+                    lambda relative=relative, raw=without_newline:
+                        self.check_file_bytes(
+                            relative, raw, len(raw),
+                            hashlib.sha256(raw).hexdigest(), line_count))
+                expect_value_error(
+                    'lone cr ' + relative,
+                    lambda relative=relative, data=data:
+                        self.check_file_bytes(
+                            relative, data.replace(b'\n', b'\r', 1),
+                            byte_length, digest, line_count))
+
+        for relative in sorted(self.FILES):
+            expect_value_error(
+                'json syntax ' + relative,
+                lambda relative=relative: self.load_json(
+                    relative, 'not json'))
+            expect_value_error(
+                'json duplicate key ' + relative,
+                lambda relative=relative: self.load_json(
+                    relative, '{"x": 1, "x": 2}'))
+
+        for index, (alias, path, value) in enumerate(
+                self.STRUCTURE_MUTATIONS):
+            def mutate(alias=alias, path=path, value=value):
+                docs = copy.deepcopy(documents)
+                self.apply_doc_mutation(docs, alias, path, value)
+                self.check_structure(self.root, docs)
+            expect_value_error(
+                'structure %d %s %r' % (index, alias, path), mutate)
+
+        self.assertEqual(len(cases), 51 + len(self.STRUCTURE_MUTATIONS))
+        for description, run in cases:
+            with self.subTest(description=description):
+                run()
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)

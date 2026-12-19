@@ -1213,3 +1213,64 @@ subprocess and no Git command, writes no repository file (all negative cases
 are in memory or a temporary directory only), and makes no path-hygiene,
 configuration-time, reference or conformance claim; Part-7 metadata
 (`MISSING_COVERAGE`) and a qualified reference run (`BLOCKED`) remain open.
+
+The same read-only gate mirror now also binds the four remaining
+November/December 2026 JSON receipts under `docs/validation/`:
+`standalone_repeatability_20261116.json` (3291 B, 89 lines, SHA-256
+`cce99187...`), `metal-packet-capture-381-20261117.json` (3161 B, 100
+lines, `7bb27ecb...`), `frozen_reference_gates_363_windows_20261209.json`
+(6977 B, 190 lines, `9c74b140...`) and
+`issue303_ledger_cost_centre_20261209.json` (3013 B, 62 lines,
+`c38b8e3b...`); together 16,442 B, 441 lines (4 JSON). All four are stored
+LF, end with a newline, are accepted in LF and CRLF checkout form and are
+refused when empty, a Git LFS pointer, a lone carriage return, mixed endings
+or any size, digest, UTF-8, final-newline, line-count, top-level-key or
+duplicate-key drift; all four remain outside the two docs attribute rule
+sets (`text: unspecified`). The repeatability receipt pins base head
+`d8b6adc4...`, the occupied-destination defect (158/158 PASS then 157/158
+exit 8), the per-invocation exclusive `TemporaryDirectory` fix, previous
+unsafe head `0c80a9f7...`, the Linux host (GCC 14.2.0, CMake 3.31.6,
+Python 3.13.5, 48 logical CPUs, Ninja 1.13, FFmpeg 7.1.5), the four full
+gate runs A-D (158 registered tests, zero failed or skipped, four distinct
+JUnit digests, 0.8 s serial wall overhead and 1.5 s two-slot relation) and
+three consecutive passes in one tree. The metal packet-capture receipt pins
+issue #381, the 1920x1080 10-bit `yuv422p10le` capture (4,147,200 samples,
+8,294,400 bytes, SHA-256 `ab5fd41c...`), the 185,648-byte
+`macos-filmscan3/flat.cfhd` packet (`d75e6af7...`), FFmpeg 7.1.5
+(`e8a8d46f...`), the y/u/v planes (4,147,200/2,073,600/2,073,600 bytes at
+offsets 0/4,147,200/6,220,800, strides 3840/1920/1920), the identical
+decode digest across four stability variants, the one-sample changed-capture
+negative control and the rejected forged metrics. The frozen reference-gates
+Windows receipt pins issue #363, the Windows/MSVC 19.44/VS 17 2022/CMake
+3.31.12/Python 3.12.10/FFmpeg 9.0.2 host, main `e76f8883...`, merge
+`1836a426...`, tree `357a77c8...`, documentation `8f11139b...`, ten source
+SHA-256 pins, the frozen upstream baseline and tree (222 files, unmodified,
+CRLF checkout accepted), the 173/173 serial standalone gate in 1822.94 s,
+ledger entries #16/#17 at 81.96/84.50 s, guard entries #27/#28, the 25
+passed and two inherent platform skips of 27 immutable controls, the 10.0 s
+verifier, routing (7 workflows, 8 events, 66 job instances, 15 rules, 63
+tests), six native controls (five REJECTED, one restored PASS), the
+120.06/123.74 s pre-merge timeout history and the `not_claimed` list. The
+ledger cost-centre receipt pins issue #303, base `fdd118df...`, the
+`tests/test_vc5_synthetic_ledger.py` change (blob `eb2d7406...`, SHA-256
+`f94ba781...`, 24,899 B), the once-per-run CLI ledger emission fix, the
+173/173 serial gate in 1786.03 s (ledger entries 83.88/83.28 s), the
+measured reductions (negative case 9.05 to 3.72 s, causal guard 55.60 to
+22.23 s, suite 133.32/125.77 to 85.53/84.57 s), 6 and 42 avoided CLI
+emissions and the Windows guest host. Cross-file checks bind the shared
+173/173 gate counts, the two ledger test names, the forward merge and main
+prefix pins, the merge-parent order and the shared capture, decoded and
+stability digest. The 323 local negative cases (6 path-safety, 5
+normalization, 32 file/byte mutations, 8 JSON syntax/duplicate-key and 272
+structure/pin mutations) are refused with messages that carry no absolute
+paths, and no case is skipped; the LF/CRLF forms and the unmutated tree are
+the positive controls. S12-S30 stay unchanged; the standalone gate mirror
+now covers 123 checks at this stack (120 at S30, 117 at S29, 114 at S28,
+111 at S27, 108 at S26, 105 at S25, 102 at S24, 99 at S23, 96 at S22, 93
+at S21, 90 at S20, 87 at S19, 84 at S18, 81 at S17, 78 at S16, 75 at S15,
+73 at S14, 70 at S13 and 49 on `1828a46`). This walk is read-only, runs no
+subprocess and no Git command, writes no repository file (all negative
+cases are in memory or a temporary directory only), and makes no
+path-hygiene, configuration-time, reference or conformance claim; Part-7
+metadata (`MISSING_COVERAGE`) and a qualified reference run (`BLOCKED`)
+remain open.
