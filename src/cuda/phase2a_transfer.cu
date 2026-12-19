@@ -118,19 +118,27 @@ void Push(std::vector<HyperCineTransferSample>* out, const char* kind, const cha
 extern "C" int HyperCine_QueryDeviceLink(HyperCineDeviceLink* info) {
     if (!info) return -1;
     std::memset(info, 0, sizeof(*info));
+    int device = 0;
+    if (cudaGetDevice(&device) != cudaSuccess) {
+        cudaGetLastError();
+        return -2;
+    }
     cudaDeviceProp prop{};
-    if (cudaGetDeviceProperties(&prop, 0) != cudaSuccess) return -2;
+    if (cudaGetDeviceProperties(&prop, device) != cudaSuccess) {
+        cudaGetLastError();
+        return -2;
+    }
     SetName(info->name, 256, prop.name);
-    cudaDeviceGetAttribute(&info->async_engines, cudaDevAttrAsyncEngineCount, 0);
-    cudaDeviceGetAttribute(&info->can_map_host, cudaDevAttrCanMapHostMemory, 0);
-    cudaDeviceGetAttribute(&info->concurrent_kernels, cudaDevAttrConcurrentKernels, 0);
-    cudaDeviceGetAttribute(&info->gpu_overlap, cudaDevAttrGpuOverlap, 0);
-    cudaDeviceGetAttribute(&info->l2_bytes, cudaDevAttrL2CacheSize, 0);
-    cudaDeviceGetAttribute(&info->mem_bus_bits, cudaDevAttrGlobalMemoryBusWidth, 0);
-    cudaDeviceGetAttribute(&info->mem_clock_khz, cudaDevAttrMemoryClockRate, 0);
-    cudaDeviceGetAttribute(&info->pci_bus, cudaDevAttrPciBusId, 0);
-    cudaDeviceGetAttribute(&info->pci_device, cudaDevAttrPciDeviceId, 0);
-    cudaDeviceGetAttribute(&info->unified_addressing, cudaDevAttrUnifiedAddressing, 0);
+    cudaDeviceGetAttribute(&info->async_engines, cudaDevAttrAsyncEngineCount, device);
+    cudaDeviceGetAttribute(&info->can_map_host, cudaDevAttrCanMapHostMemory, device);
+    cudaDeviceGetAttribute(&info->concurrent_kernels, cudaDevAttrConcurrentKernels, device);
+    cudaDeviceGetAttribute(&info->gpu_overlap, cudaDevAttrGpuOverlap, device);
+    cudaDeviceGetAttribute(&info->l2_bytes, cudaDevAttrL2CacheSize, device);
+    cudaDeviceGetAttribute(&info->mem_bus_bits, cudaDevAttrGlobalMemoryBusWidth, device);
+    cudaDeviceGetAttribute(&info->mem_clock_khz, cudaDevAttrMemoryClockRate, device);
+    cudaDeviceGetAttribute(&info->pci_bus, cudaDevAttrPciBusId, device);
+    cudaDeviceGetAttribute(&info->pci_device, cudaDevAttrPciDeviceId, device);
+    cudaDeviceGetAttribute(&info->unified_addressing, cudaDevAttrUnifiedAddressing, device);
     cudaDriverGetVersion(&info->driver_version);
     cudaRuntimeGetVersion(&info->runtime_version);
     info->sm_count = prop.multiProcessorCount;
@@ -143,7 +151,10 @@ extern "C" int HyperCine_QueryDeviceLink(HyperCineDeviceLink* info) {
 extern "C" size_t HyperCine_QueryUsedVramBytes() {
     size_t free_bytes = 0;
     size_t total_bytes = 0;
-    if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) return 0;
+    if (cudaMemGetInfo(&free_bytes, &total_bytes) != cudaSuccess) {
+        cudaGetLastError();
+        return 0;
+    }
     return total_bytes >= free_bytes ? (total_bytes - free_bytes) : 0;
 }
 
@@ -152,8 +163,12 @@ extern "C" int HyperCine_BenchmarkTransfers(HyperCineTransferSample* out, int ca
     const size_t biggest = kSizes[5];
     void* device_a = nullptr;
     void* device_b = nullptr;
-    if (cudaMalloc(&device_a, biggest) != cudaSuccess) return -2;
+    if (cudaMalloc(&device_a, biggest) != cudaSuccess) {
+        cudaGetLastError();
+        return -2;
+    }
     if (cudaMalloc(&device_b, biggest) != cudaSuccess) {
+        cudaGetLastError();
         cudaFree(device_a);
         return -2;
     }
@@ -165,11 +180,13 @@ extern "C" int HyperCine_BenchmarkTransfers(HyperCineTransferSample* out, int ca
     void* alloc_host = nullptr;
     void* wc_host = nullptr;
     void* malloc_host_b = nullptr;
-    cudaMallocHost(&malloc_host, biggest);
-    cudaMallocHost(&malloc_host_b, biggest);
-    cudaHostAlloc(&alloc_host, biggest, cudaHostAllocDefault);
-    cudaHostAlloc(&wc_host, biggest, cudaHostAllocWriteCombined);
-    if (!malloc_host || !malloc_host_b || !alloc_host || !wc_host) {
+    const cudaError_t e0 = cudaMallocHost(&malloc_host, biggest);
+    const cudaError_t e1 = cudaMallocHost(&malloc_host_b, biggest);
+    const cudaError_t e2 = cudaHostAlloc(&alloc_host, biggest, cudaHostAllocDefault);
+    const cudaError_t e3 = cudaHostAlloc(&wc_host, biggest, cudaHostAllocWriteCombined);
+    if (e0 != cudaSuccess || e1 != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess ||
+        !malloc_host || !malloc_host_b || !alloc_host || !wc_host) {
+        cudaGetLastError();
         cudaFree(device_a);
         cudaFree(device_b);
         if (malloc_host) cudaFreeHost(malloc_host);
@@ -183,7 +200,16 @@ extern "C" int HyperCine_BenchmarkTransfers(HyperCineTransferSample* out, int ca
     std::memset(alloc_host, 6, biggest);
 
     cudaStream_t stream = nullptr;
-    cudaStreamCreate(&stream);
+    if (cudaStreamCreate(&stream) != cudaSuccess) {
+        cudaGetLastError();
+        cudaFreeHost(malloc_host);
+        cudaFreeHost(malloc_host_b);
+        cudaFreeHost(alloc_host);
+        cudaFreeHost(wc_host);
+        cudaFree(device_a);
+        cudaFree(device_b);
+        return -4;
+    }
     std::vector<HyperCineTransferSample> samples;
     for (size_t bytes : kSizes) {
         const int iters = bytes >= (64ull << 20) ? 4 : 8;
@@ -257,8 +283,12 @@ extern "C" int HyperCine_BenchmarkTransfersCanonical(HyperCineTransferStats* out
     const size_t biggest = kSizes[5];
     void* device_a = nullptr;
     void* device_b = nullptr;
-    if (cudaMalloc(&device_a, biggest) != cudaSuccess) return -2;
+    if (cudaMalloc(&device_a, biggest) != cudaSuccess) {
+        cudaGetLastError();
+        return -2;
+    }
     if (cudaMalloc(&device_b, biggest) != cudaSuccess) {
+        cudaGetLastError();
         cudaFree(device_a);
         return -2;
     }
@@ -270,11 +300,13 @@ extern "C" int HyperCine_BenchmarkTransfersCanonical(HyperCineTransferStats* out
     void* alloc_host = nullptr;
     void* wc_host = nullptr;
     void* malloc_host_b = nullptr;
-    cudaMallocHost(&malloc_host, biggest);
-    cudaMallocHost(&malloc_host_b, biggest);
-    cudaHostAlloc(&alloc_host, biggest, cudaHostAllocDefault);
-    cudaHostAlloc(&wc_host, biggest, cudaHostAllocWriteCombined);
-    if (!malloc_host || !malloc_host_b || !alloc_host || !wc_host) {
+    const cudaError_t e0 = cudaMallocHost(&malloc_host, biggest);
+    const cudaError_t e1 = cudaMallocHost(&malloc_host_b, biggest);
+    const cudaError_t e2 = cudaHostAlloc(&alloc_host, biggest, cudaHostAllocDefault);
+    const cudaError_t e3 = cudaHostAlloc(&wc_host, biggest, cudaHostAllocWriteCombined);
+    if (e0 != cudaSuccess || e1 != cudaSuccess || e2 != cudaSuccess || e3 != cudaSuccess ||
+        !malloc_host || !malloc_host_b || !alloc_host || !wc_host) {
+        cudaGetLastError();
         cudaFree(device_a);
         cudaFree(device_b);
         if (malloc_host) cudaFreeHost(malloc_host);
@@ -288,7 +320,16 @@ extern "C" int HyperCine_BenchmarkTransfersCanonical(HyperCineTransferStats* out
     std::memset(alloc_host, 6, biggest);
 
     cudaStream_t stream = nullptr;
-    cudaStreamCreate(&stream);
+    if (cudaStreamCreate(&stream) != cudaSuccess) {
+        cudaGetLastError();
+        cudaFreeHost(malloc_host);
+        cudaFreeHost(malloc_host_b);
+        cudaFreeHost(alloc_host);
+        cudaFreeHost(wc_host);
+        cudaFree(device_a);
+        cudaFree(device_b);
+        return -4;
+    }
     std::vector<HyperCineTransferStats> stats;
 
     auto collect_sync = [&](const char* kind, const char* dir, void* dst, void* src, size_t bytes, cudaMemcpyKind mkind) {
