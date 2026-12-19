@@ -9497,6 +9497,13 @@ class RequiredCommandFundamentalSafetyReceiptsTests(unittest.TestCase):
     FROZEN_UPSTREAM_TREE = (
         _frozen_match.group(1) if _frozen_match is not None else '')
     del _frozen_source, _frozen_match
+    _baseline_source = Path(__file__).resolve().parents[1].joinpath(
+        'ci', 'test_upstream_immutable.py').read_text(encoding='utf-8')
+    _baseline_match = re.search(
+        r"FROZEN_UPSTREAM_BASELINE = '([0-9a-f]{40})'", _baseline_source)
+    FROZEN_UPSTREAM_BASELINE = (
+        _baseline_match.group(1) if _baseline_match is not None else '')
+    del _baseline_source, _baseline_match
     COPYRIGHT = 'Copyright (c) 2026 HyperCine Contributors.'
     LICENSE = 'MIT OR Apache-2.0'
     FILES = {
@@ -10274,8 +10281,7 @@ class RequiredCommandFundamentalSafetyReceiptsTests(unittest.TestCase):
             'eight_k': 'PENDING_8K'},
             'fundamental external decode drift')
         require(fundamental.get('upstream') == {
-            'original_commit':
-                '11574d0295771edccadd17af14af74a539f924c7',
+            'original_commit': cls.FROZEN_UPSTREAM_BASELINE,
             'tree': cls.FROZEN_UPSTREAM_TREE, 'modified': False},
             'fundamental upstream drift')
         artifacts = fundamental.get('artifact_sha256')
@@ -10491,7 +10497,7 @@ class RequiredCommandFundamentalSafetyReceiptsTests(unittest.TestCase):
                 'Tracking: [#364](https://github.com/louis-0hrs/HyperCine/'
                 'issues/364).',
                 'original SDK commit: '
-                '11574d0295771edccadd17af14af74a539f924c7',
+                + cls.FROZEN_UPSTREAM_BASELINE,
                 'frozen tree:         ' + cls.FROZEN_UPSTREAM_TREE,
                 '| Unmodified baseline `dca0c07` | 127/127 PASS, zero '
                 'fail/skip | 393.90 s |',
