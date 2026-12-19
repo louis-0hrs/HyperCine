@@ -26,6 +26,10 @@ REQUIRED = {
     'independent_ffmpeg_1080_contract', 'independent_ffmpeg_1080_optimized',
     'compat_qualification_matrix', 'compat_qualification_matrix_optimized',
     'compat_qualification_committed_matrix',
+    # #381: losing this pair would leave the second host measurement unchecked
+    # against the Linux record and the committed fixtures.
+    'compat_qualification_windows_record',
+    'compat_qualification_windows_record_optimized',
     'ffmpeg_oracle_process_contract', 'ffmpeg_oracle_process_contract_optimized',
     # #381: bounded decoded-pixel capture; both Python modes plus evidence.
     'metal_packet_capture_contract', 'metal_packet_capture_contract_optimized',

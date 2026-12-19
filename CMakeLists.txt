@@ -146,7 +146,9 @@ function(hypercine_register_sdk_free_contracts)
             "${PROJECT_SOURCE_DIR}/tests/test_metal_packet_capture.py"
             "${PROJECT_SOURCE_DIR}/docs/validation/metal-packet-capture-381-20261117.json"
             "${PROJECT_SOURCE_DIR}/docs/validation/metal-packet-capture-381-20261118.json"
-            "${PROJECT_SOURCE_DIR}/tests/compatibility/matrix.json")
+            "${PROJECT_SOURCE_DIR}/tests/compatibility/matrix.json"
+            "${PROJECT_SOURCE_DIR}/tests/compatibility/matrix-windows-ffmpeg-9.0.2.json"
+            "${PROJECT_SOURCE_DIR}/tests/test_compat_windows_matrix.py")
         if(NOT EXISTS "${required_file}" OR IS_DIRECTORY "${required_file}")
             message(FATAL_ERROR "Required compatibility contract file missing: ${required_file}")
         endif()
@@ -160,6 +162,14 @@ function(hypercine_register_sdk_free_contracts)
             --verify "${contracts}/compatibility/matrix.json" --fixtures "${contracts}/fixtures")
     set_tests_properties(compat_qualification_matrix compat_qualification_matrix_optimized
         compat_qualification_committed_matrix PROPERTIES LABELS "contract" TIMEOUT 300)
+    # #381: the Windows FFmpeg 9.0.2 record is re-derived, never regenerated.
+    add_test(NAME compat_qualification_windows_record
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_compat_windows_matrix.py")
+    add_test(NAME compat_qualification_windows_record_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_compat_windows_matrix.py")
+    set_tests_properties(compat_qualification_windows_record
+        compat_qualification_windows_record_optimized PROPERTIES
+        LABELS "contract" TIMEOUT 120)
     # #381: one bounded decoded-pixel capture of the committed Metal packet.
     add_test(NAME metal_packet_capture_contract
         COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_metal_packet_capture.py")

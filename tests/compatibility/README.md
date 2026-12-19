@@ -105,6 +105,39 @@ What these numbers do and do not say:
   bytes is not a verdict: a comparison still needs committed input or capture
   bytes.
 
+## Second host record: FFmpeg 9.0.2 on Windows
+
+`matrix-windows-ffmpeg-9.0.2.json` is a separate host-scoped record; the Linux
+7.1.5 record above stays byte-identical and is not regenerated. It was measured
+on `Windows-11-10.0.26100-SP0` from the same committed fixtures with the local
+FFmpeg `9.0.2-essentials_build-www.gyan.dev`, whose executable SHA-256
+(`3256173f…`) is bound in every `local_decoder` comparison.
+
+| Row | Against | Verdict | Max err | Mismatches | PSNR dB |
+| :-- | :-- | :-- | --: | --: | --: |
+| `hypercine-packet-flat` | `flat.p10` | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-flat` | `flat.input-p10` | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-flat` | `flat.sdk-p10` | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-canonical` | `canonical.p10` | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-canonical` | `canonical.input-p10` | DIFFERENT | 4 | 18701/32768 | 61.2666 |
+| `hypercine-packet-canonical` | `canonical.sdk-p10` | DIFFERENT | 3 | 16380/32768 | 62.8427 |
+| `hypercine-packet-gradient` | `gradient.p10` | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-gradient` | `gradient.input-p10` | DIFFERENT | 5 | 19298/32768 | 60.7313 |
+| `hypercine-packet-gradient` | `gradient.sdk-p10` | DIFFERENT | 3 | 16633/32768 | 62.7055 |
+| `legacy-gopro-packet-control` | `control.sdk-p10` | DIFFERENT | 3 | 16821/32768 | 62.7518 |
+
+- **Every one of the ten local comparisons reproduces the 7.1.5 numbers**: the
+  same verdict, maximum error, mismatch count and the same PSNR to six
+  decimals. Two different FFmpeg major versions on two operating systems agree
+  on these packets, so the canonical/gradient differences are not one decoder
+  build drifting away from the other.
+- This is a decoder-build and host bound, **not** a correctness proof. It does
+  not re-decode the Metal packets, does not cover another geometry, format,
+  scan or GOP, and says nothing about SDK or FFmpeg builds it never ran.
+- Both records are cross-checked by `tests/test_compat_windows_matrix.py`,
+  which re-derives each row's status from its own comparison list and refuses a
+  record whose local measurements diverge from `matrix.json`.
+
 ## Reproduce
 
 Hash-only verification, no decoder required (also registered as the
@@ -112,9 +145,13 @@ Hash-only verification, no decoder required (also registered as the
 
 ```sh
 python3 tools/compat_qualification.py --verify tests/compatibility/matrix.json
+python3 tools/compat_qualification.py --verify tests/compatibility/matrix-windows-ffmpeg-9.0.2.json
 ```
 
-Regenerate with live cross-decoder measurements on a host with FFmpeg:
+Regenerate with live cross-decoder measurements on a host with FFmpeg. The
+recorded `measurement_context.command` names the `--out` path of the file it
+produced; an absolute `--out` is recorded as its file name so no host path
+enters committed evidence:
 
 ```sh
 python3 tools/compat_qualification.py \
@@ -122,10 +159,12 @@ python3 tools/compat_qualification.py \
   --out tests/compatibility/matrix.json --markdown
 ```
 
-Guard suite (corpus-free, synthetic fixtures only):
+Guard suite (corpus-free, synthetic fixtures only; the Windows record guards
+are also the `compat_qualification_windows_record` CTest):
 
 ```sh
 python3 tests/test_compat_qualification.py
+python3 tests/test_compat_windows_matrix.py
 python3 tests/test_metal_packet_capture.py
 ```
 
