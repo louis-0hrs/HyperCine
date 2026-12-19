@@ -14,6 +14,13 @@ struct Avx2 {
     static Reg Sub(Reg a,Reg b) { return _mm256_sub_epi32(a,b); }
     static Reg Mul(Reg a,int b) { return _mm256_mullo_epi32(a,Set(b)); }
     static Reg Shift3(Reg a) { return _mm256_srai_epi32(a,3); }
+    static Reg Shift1(Reg a) { return _mm256_srai_epi32(a,1); }
+    static void Interleave(int16_t* p, Reg a, Reg b) {
+        const auto even = _mm_packs_epi32(_mm256_castsi256_si128(a),_mm256_extracti128_si256(a,1));
+        const auto odd = _mm_packs_epi32(_mm256_castsi256_si128(b),_mm256_extracti128_si256(b,1));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(p),_mm_unpacklo_epi16(even,odd));
+        _mm_storeu_si128(reinterpret_cast<__m128i*>(p+8),_mm_unpackhi_epi16(even,odd));
+    }
     static Reg Load(const int16_t* p) {
         return _mm256_cvtepi16_epi32(_mm_loadu_si128(reinterpret_cast<const __m128i*>(p)));
     }
@@ -35,5 +42,11 @@ void Horizontal26_Avx2(const int16_t* p,int w,int h,int ss,int16_t* l,int ls,int
 }
 void Vertical26_Avx2(const int16_t* p,int w,int h,int ss,int16_t* l,int ls,int16_t* q,int hs) {
     Vertical<Avx2>(p,w,h,ss,l,ls,q,hs);
+}
+void RecordInverseAvx2() noexcept;
+void Inverse26_Avx2(bool vertical, const int16_t* l, int ls, const int16_t* q, int hs,
+                   int w, int h, int16_t* dst, int ds) {
+    RecordInverseAvx2();
+    Inverse<Avx2>(vertical,l,ls,q,hs,w,h,dst,ds);
 }
 }} // namespace hypercine::detail

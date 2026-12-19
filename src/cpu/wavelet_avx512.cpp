@@ -14,6 +14,15 @@ struct Avx512 {
     static Reg Sub(Reg a,Reg b) { return _mm512_sub_epi32(a,b); }
     static Reg Mul(Reg a,int b) { return _mm512_mullo_epi32(a,Set(b)); }
     static Reg Shift3(Reg a) { return _mm512_srai_epi32(a,3); }
+    static Reg Shift1(Reg a) { return _mm512_srai_epi32(a,1); }
+    static void Interleave(int16_t* p, Reg a, Reg b) {
+        // packs_epi32 yields four even then four odd values per 128-bit lane.
+        const auto pairs = _mm512_packs_epi32(a,b);
+        const auto order = _mm512_set_epi16(
+            31,27,30,26,29,25,28,24, 23,19,22,18,21,17,20,16,
+            15,11,14,10,13,9,12,8,   7,3,6,2,5,1,4,0);
+        _mm512_storeu_si512(p,_mm512_permutexvar_epi16(order,pairs));
+    }
     static Reg Load(const int16_t* p) {
         return _mm512_cvtepi16_epi32(_mm256_loadu_si256(reinterpret_cast<const __m256i*>(p)));
     }
@@ -33,5 +42,11 @@ void Horizontal26_Avx512(const int16_t* p,int w,int h,int ss,int16_t* l,int ls,i
 }
 void Vertical26_Avx512(const int16_t* p,int w,int h,int ss,int16_t* l,int ls,int16_t* q,int hs) {
     Vertical<Avx512>(p,w,h,ss,l,ls,q,hs);
+}
+void RecordInverseAvx512() noexcept;
+void Inverse26_Avx512(bool vertical, const int16_t* l, int ls, const int16_t* q, int hs,
+                   int w, int h, int16_t* dst, int ds) {
+    RecordInverseAvx512();
+    Inverse<Avx512>(vertical,l,ls,q,hs,w,h,dst,ds);
 }
 }} // namespace hypercine::detail
