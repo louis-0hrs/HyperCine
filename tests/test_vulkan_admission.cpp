@@ -15,10 +15,13 @@
 
 #include "../src/vulkan/vulkan_admission.h"
 
+#include <atomic>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
+#include <memory>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -571,6 +574,83 @@ void result_pointer_cases() {
     }
 }
 
+// ---------------------------------------------------------------------------
+// Concurrency contract: the three helpers above must keep no shared state.
+// Four threads start together with independent requests (different widths) and
+// call each helper with a null and with an explicit result pointer. With the
+// old function-local `static scratch`, every null-pointer call wrote the same
+// object; ThreadSanitizer reports that write/write race. With the per-call
+// scratch the same binary is clean, and each thread still sees its own peak.
+// ---------------------------------------------------------------------------
+template <typename MakeCall>
+void parallel_result_pointer_case(const char* tag, MakeCall make_call) {
+    constexpr int kThreads = 4;
+    constexpr int kIters = 2000;
+    std::atomic<int> ready{0};
+    std::atomic<int> go{0};
+    std::atomic<int> done{0};
+    std::atomic<int> failures{0};
+
+    std::vector<std::thread> threads;
+    for (int t = 0; t < kThreads; ++t) {
+        threads.emplace_back([&, t] {
+            auto call = make_call(t);
+            uint64_t expected = 0;
+            const bool accepted = call(&expected) == nullptr && expected != 0;
+            if (!accepted) failures.fetch_add(1);
+            ready.fetch_add(1);
+            while (go.load() == 0) std::this_thread::yield();
+            for (int i = 0; accepted && i < kIters; ++i) {
+                // Null pointer: the path that would write a shared static.
+                if (call(nullptr) != nullptr) {
+                    failures.fetch_add(1);
+                    break;
+                }
+                uint64_t peak = UINT64_MAX;
+                if (call(&peak) != nullptr || peak != expected) {
+                    failures.fetch_add(1);
+                    break;
+                }
+            }
+            done.fetch_add(1);
+        });
+    }
+    while (ready.load() != kThreads) std::this_thread::yield();
+    go.store(1);
+    for (auto& thread : threads) thread.join();
+
+    ++g_cases;
+    if (failures.load() != 0 || done.load() != kThreads) {
+        std::printf("FAIL %-52s %d threads, %d failures\n", tag, done.load(), failures.load());
+        ++g_failures;
+    } else {
+        std::printf("ok   %-52s %d threads x %d calls\n", tag, kThreads, kIters);
+    }
+}
+
+void result_pointer_parallel_cases() {
+    using namespace hypercine::vulkan::admission;
+    parallel_result_pointer_case("parallel color", [](int t) {
+        auto f = std::make_shared<ColorFixture>(64 + 32 * t, 64);
+        return [f](uint64_t* p) { return check_convert(f->req, p); };
+    });
+    parallel_result_pointer_case("parallel wavelet h", [](int t) {
+        auto f = std::make_shared<WaveletFixture>(64 + 32 * t, 64);
+        return [f](uint64_t* p) { return check_wavelet_horizontal(f->req, p); };
+    });
+    parallel_result_pointer_case("parallel wavelet v", [](int t) {
+        const int w = 64 + 32 * t;
+        auto f = std::make_shared<WaveletFixture>(w, 64);
+        f->low.assign(static_cast<size_t>(w) * 32, 0);
+        f->high.assign(static_cast<size_t>(w) * 32, 0);
+        f->req.low = f->low.data();
+        f->req.high = f->high.data();
+        f->req.low_stride = w;
+        f->req.high_stride = w;
+        return [f](uint64_t* p) { return check_wavelet_vertical(f->req, p); };
+    });
+}
+
 } // namespace
 
 int main() {
@@ -580,6 +660,7 @@ int main() {
     wavelet_horizontal_cases();
     wavelet_vertical_cases();
     result_pointer_cases();
+    result_pointer_parallel_cases();
 
     std::printf("admission cases: %d, failures: %d\n", g_cases, g_failures);
     if (g_failures) {

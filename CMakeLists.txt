@@ -834,7 +834,7 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_executable(test_vulkan_admission tests/test_vulkan_admission.cpp)
             target_sources(test_vulkan_admission PRIVATE src/vulkan/vulkan_admission.cpp)
             target_include_directories(test_vulkan_admission PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
-            target_link_libraries(test_vulkan_admission PRIVATE hypercine_standalone)
+            target_link_libraries(test_vulkan_admission PRIVATE hypercine_standalone Threads::Threads)
             add_test(NAME vulkan_admission_controls COMMAND test_vulkan_admission)
             set_tests_properties(vulkan_admission_controls PROPERTIES
                 LABELS "vulkan;negative-control" TIMEOUT 120)
