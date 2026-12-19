@@ -212,6 +212,8 @@ int main() {
         { 66, 64, 0, "66x64 (block + 2)" },
         { 128, 128, 32, "128x128 (large block)" },
         { 130, 128, 0, "130x128 (large + 2)" },
+        { 258, 34, 0, "258x34 (opt tile + 2 horiz/vert)" },
+        { 514, 66, 16, "514x66 (2x opt tile + 2 padded)" },
         { 1920, 1080, 0, "1920x1080 (1080p CineForm frame)" }
     };
 
