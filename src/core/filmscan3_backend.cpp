@@ -30,6 +30,7 @@ namespace {
 class BoundFrontend final : public Frontend {
     const std::shared_ptr<Frontend> inner_;
     const FilmScan3Geometry geometry_;
+    const BlockQuantizer quantize_;
 
     void RequireBoundGeometry() const {
         const auto current=inner_->Geometry();
@@ -44,8 +45,9 @@ class BoundFrontend final : public Frontend {
             throw std::invalid_argument("planes differ from the bound session geometry");
     }
 public:
-    BoundFrontend(std::shared_ptr<Frontend> inner, FilmScan3Geometry geometry)
-        : inner_(std::move(inner)), geometry_(geometry) {}
+    BoundFrontend(std::shared_ptr<Frontend> inner, FilmScan3Geometry geometry, BlockQuantizer quantize)
+        : inner_(std::move(inner)), geometry_(geometry), quantize_(quantize) {}
+    BlockQuantizer Quantizer() const noexcept override { return quantize_; }
     FilmScan3Geometry Geometry() const noexcept override { return geometry_; }
     FrontendBackend Backend() const noexcept override { return inner_->Backend(); }
     WaveletIsa Isa() const noexcept override { return inner_->Isa(); }
@@ -111,11 +113,16 @@ private:
     }
 };
 }
-std::shared_ptr<Frontend> BindFrontend(std::shared_ptr<Frontend> frontend) {
+std::shared_ptr<Frontend> BindFrontend(std::shared_ptr<Frontend> frontend,
+                                       hypercine::detail::CpuIsa quantization) {
+    using hypercine::detail::CpuIsa;
     if(!frontend)throw std::invalid_argument("null FilmScan3 frontend");
     const auto geometry=frontend->Geometry();
     ValidateFilmScan3Geometry(geometry);
-    return std::make_shared<BoundFrontend>(std::move(frontend),geometry);
+    if (quantization!=CpuIsa::Auto && frontend->Backend()!=FrontendBackend::Cpu)
+        throw std::invalid_argument("explicit quantization requires a CPU frontend");
+    const auto quantize=SelectQuantizer(quantization);
+    return std::make_shared<BoundFrontend>(std::move(frontend),geometry,quantize);
 }
 std::shared_ptr<Frontend> CpuFrontend() { static auto cpu=std::make_shared<Cpu>();return cpu; }
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry) {
