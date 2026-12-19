@@ -189,6 +189,14 @@ class StandaloneGateTests(unittest.TestCase):
             registered_tests({'tests': [{'name': n} for n in REQUIRED
                                        if n != 'reference_decode_contract']})
 
+    def test_entropy_pack_oracle_is_mandatory(self):
+        # #257 S2: dropping the frozen entropy byte oracle would let changed
+        # run coding or capacity boundaries leave the standalone gate green.
+        name = 'entropy_pack_oracle'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
     def test_each_simd_registration_is_mandatory(self):
         for missing in ('wavelet_simd_exact', 'wavelet_simd_packets'):
             self.assertIn(missing, REQUIRED)

@@ -445,6 +445,9 @@ if(HYPERCINE_BUILD_STANDALONE)
         if(WIN32)
             target_link_libraries(benchmark_wavelet_simd PRIVATE psapi)
         endif()
+        # #257 S2: entropy-writer measurement through the host timing seam.
+        add_executable(benchmark_entropy_pack benchmarks/benchmark_entropy_pack.cpp)
+        target_link_libraries(benchmark_entropy_pack PRIVATE hypercine_standalone)
     endif()
     if(HYPERCINE_ENABLE_CUDA)
         find_package(CUDAToolkit REQUIRED)
@@ -1038,6 +1041,12 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_entropy_bitexact tests/test_entropy_bitexact.cpp)
         target_link_libraries(test_entropy_bitexact PRIVATE hypercine_standalone)
         add_test(NAME entropy_bitexact COMMAND test_entropy_bitexact)
+        # #257 S2: frozen byte oracle for PackHighpass/EntropyBits. Losing the
+        # registration would let a changed run coding or capacity boundary
+        # pass without any exact-byte check.
+        add_executable(test_entropy_pack_oracle tests/test_entropy_pack_oracle.cpp)
+        target_link_libraries(test_entropy_pack_oracle PRIVATE hypercine_standalone)
+        add_test(NAME entropy_pack_oracle COMMAND test_entropy_pack_oracle)
         add_executable(test_standalone tests/test_standalone.cpp)
         target_link_libraries(test_standalone PRIVATE hypercine_standalone)
         foreach(stage color wavelet quantization entropy sample geometry)
