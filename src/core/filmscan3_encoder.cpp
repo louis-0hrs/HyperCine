@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "hypercine/filmscan3.h"
 #include "filmscan3_backend.h"
+#include "filmscan3_writer.h"
 #include "quality_profile_bridge.h"
 #include <algorithm>
 #include <atomic>
@@ -10,6 +11,7 @@
 #include <utility>
 #include <chrono>
 namespace hypercine { namespace standalone {
+using detail::Writer;
 FilmScan3Tables ComputeFilmScan3Tables(int limiter) {
     if(limiter<0 || limiter>20) throw std::invalid_argument("invalid FilmScan3 limiter");
     // Frozen quantize.h high tables; quantize.c FS3, progressive, 10-bit, GOP1.
@@ -29,44 +31,6 @@ FilmScan3Tables ComputeFilmScan3Tables(int limiter) {
     return out;
 }
 namespace {
-class Writer {
-    std::size_t capacity_;
-public:
-    explicit Writer(std::size_t capacity = 16384) : capacity_(capacity) {}
-    std::vector<uint8_t> bytes;
-    void Check(std::size_t extra) const {
-        if(bytes.size()>capacity_ || extra>capacity_-bytes.size())throw std::length_error("CFHD capacity exceeded");
-    }
-    void U16(unsigned v) { Check(2); bytes.push_back(static_cast<uint8_t>(v>>8));bytes.push_back(static_cast<uint8_t>(v)); }
-    void Tag(int key,unsigned v) {
-        if(v>65535) throw std::length_error("CFHD tag value overflow");
-        U16(static_cast<uint16_t>(key));U16(v);
-    }
-    void Patch(std::size_t at,uint32_t v) {
-        if(at>bytes.size() || bytes.size()-at<4)throw std::out_of_range("CFHD patch");
-        for(unsigned i=0;i<4;++i)bytes[at+i]=static_cast<uint8_t>(v>>(24-i*8));
-    }
-    void Append(const std::vector<uint8_t>& v) {
-        Check(v.size());
-        bytes.insert(bytes.end(),v.begin(),v.end());
-    }
-    std::size_t Begin(unsigned key) {auto n=bytes.size();Tag(key,0);return n;}
-    void End(std::size_t at,unsigned key) {
-        if(bytes.size()%4 || at>bytes.size() || bytes.size()-at<4)throw std::logic_error("unaligned CFHD chunk");
-        const auto words=(bytes.size()-at-4)/4;
-        if(words>0xffffff)throw std::length_error("CFHD chunk overflow");
-        Patch(at,(static_cast<uint32_t>(-static_cast<int>(key|(words>>16)))<<16)|(words&65535));
-    }
-    void Record(const char* key,char type,const void* data,unsigned size) {
-        if(size>0xffffff)throw std::length_error("CFHD metadata record overflow");
-        Check(8+((static_cast<std::size_t>(size)+3)&~std::size_t{3}));
-        const auto* p=static_cast<const uint8_t*>(data);
-        for(int i=0;i<4;++i)bytes.push_back(static_cast<uint8_t>(key[i]));
-        for(unsigned shift=0;shift<24;shift+=8)bytes.push_back(static_cast<uint8_t>(size>>shift));
-        bytes.push_back(static_cast<uint8_t>(type));
-        bytes.insert(bytes.end(),p,p+size);while(bytes.size()%4)bytes.push_back(0);
-    }
-};
 void Metadata(Writer& s,const FilmScan3Metadata& m,unsigned frame) {
     Writer values;
     values.Record("GUID",'G',m.guid.data(),16);values.Record("DATE",'c',m.date.data(),10);

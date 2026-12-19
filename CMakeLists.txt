@@ -1032,6 +1032,15 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_filmscan3_memory tests/test_filmscan3_memory.cpp)
         target_link_libraries(test_filmscan3_memory PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_memory COMMAND test_filmscan3_memory)
+        # #48 S4: bind the real FilmScan3 Writer to the 64-MiB chunk boundary.
+        add_executable(test_filmscan3_writer_overflow
+            tests/test_filmscan3_writer_overflow.cpp)
+        target_link_libraries(test_filmscan3_writer_overflow PRIVATE
+            hypercine_standalone)
+        add_test(NAME filmscan3_writer_overflow
+            COMMAND test_filmscan3_writer_overflow)
+        set_tests_properties(filmscan3_writer_overflow PROPERTIES
+            LABELS "geometry;chunk-cap" TIMEOUT 300)
 
         add_test(NAME filmscan3_fixture_integrity COMMAND "${CMAKE_COMMAND}"
             "-DROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/verify_filmscan3_fixtures.cmake")
