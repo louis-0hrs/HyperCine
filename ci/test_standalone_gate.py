@@ -10994,6 +10994,3045 @@ class RequiredCommandFundamentalSafetyReceiptsTests(unittest.TestCase):
             with self.subTest(description=description):
                 run()
 
+class RequiredCommandEvidenceJsonReceiptTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    _frozen_source = Path(__file__).resolve().parents[1].joinpath(
+        'ci', 'check_upstream_immutable.py').read_text(encoding='utf-8')
+    _frozen_match = re.search(
+        r"FROZEN_UPSTREAM_TREE = '([0-9a-f]{40})'", _frozen_source)
+    FROZEN_UPSTREAM_TREE = (
+        _frozen_match.group(1) if _frozen_match is not None else '')
+    del _frozen_source, _frozen_match
+    _baseline_source = Path(__file__).resolve().parents[1].joinpath(
+        'ci', 'test_upstream_immutable.py').read_text(encoding='utf-8')
+    _baseline_match = re.search(
+        r"FROZEN_UPSTREAM_BASELINE = '([0-9a-f]{40})'", _baseline_source)
+    FROZEN_UPSTREAM_BASELINE = (
+        _baseline_match.group(1) if _baseline_match is not None else '')
+    del _baseline_source, _baseline_match
+    COPYRIGHT = 'Copyright (c) 2026 HyperCine Contributors. ' \
+                'Dual-licensed MIT OR Apache-2.0.'
+    FILES = {
+        'docs/evidence/issue120-ffmpeg-1080-20261030.json': (
+            3211,
+            '26dab876af1d32355e859e7ca63bd5491fe71df70ed575b82a0a7a3c3c'
+            '82d77b', 103),
+        'docs/evidence/issue120-reference-lane-20261030.json': (
+            4764,
+            '459f4aa98b719eaee3e4e54aae464e3dd0b7bc1ffba78d318a67c4617b'
+            '524992', 171),
+        'docs/evidence/issue144-native-validation-20261030.json': (
+            12922,
+            '855d8208a606430cb132dfc66c7f4590220887e3ecfcb079fc115516a5'
+            '427c76', 418),
+        'docs/evidence/issue144-original-graph-asan-20261030.json': (
+            10667,
+            'e2a8cfc1391158151d1570976b43b7835a074b8a6a5bdc34ba44b8d20f'
+            'f41de9', 425),
+        'docs/evidence/issue144-original-graph-release-20261030.json': (
+            10667,
+            'f05a33bf4188a26bbf17f8f27faffc031e8e8b5c89198f25ac3aa6d7e6'
+            '674455', 425),
+        'docs/evidence/issue321-independent-replay-20261031.json': (
+            12416,
+            '23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b336'
+            '9d3d8d', 409),
+        'docs/evidence/issue321-independent-validation-20261031.json': (
+            4768,
+            '50b88348db59ca28b1f0fd432f9203028a3ef2973519cf8266af4b2ac7'
+            '839a7b', 188),
+        'docs/evidence/issue321-origin-inspection-20261031.json': (
+            37356,
+            '947f74d92993d77d48803f2cb43db504733d89aee0b468257d2f8a00c5'
+            '9be6d6', 1023),
+        'docs/evidence/issue321-path-normalization-20261031.json': (
+            5667,
+            'fc3007ba210e6af1f0b753f705520ab0dc872956a82a59beb77d4d117c'
+            'cf6151', 209),
+        'docs/evidence/issue321-retained-archive-20261030.json': (
+            491,
+            '0be2affcf1f2a59cb33b0fea4882bbca6c087f36ba26e78dc028b79927'
+            'baec45', 9),
+        'docs/evidence/issue321-retained-provenance-20261030.json': (
+            11973,
+            'f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5'
+            'c8ef2', 403),
+        'docs/evidence/issue321-retained-replay-20261102.json': (
+            12528,
+            '691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4'
+            'eaf7d2', 412),
+        'docs/evidence/issue321-toolchain-drift-20261102.json': (
+            1222,
+            'ceb707d135eee1016fecc4d5cc8f43ebd02400f71ad183b04dbe113cf3'
+            '467841', 25),
+        'docs/evidence/issue321-toolchain-validation-20261102.json': (
+            4853,
+            '43014993b8d9ea4be1868834563e55d0ccb790a4180a89ac7876fe6b6f'
+            '8e4003', 189),
+        'docs/evidence/issue321-windows-corpus.json': (
+            326334,
+            '951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a04139'
+            '70031f', 836),
+        'docs/evidence/pr337-independent-windows-20261101.json': (
+            43320,
+            '4fcbad6718fa6dbf1f3d9073e1e4d48b7f45181d2acaebfff1db145f84'
+            '93c8e4', 1405),
+    }
+    TOTAL_BYTES = 503159
+    TOTAL_LINES = 6650
+    FFMPEG_1080 = 'docs/evidence/issue120-ffmpeg-1080-20261030.json'
+    REFERENCE_LANE = 'docs/evidence/issue120-reference-lane-20261030.json'
+    NATIVE_VALIDATION = \
+        'docs/evidence/issue144-native-validation-20261030.json'
+    GRAPH_ASAN = \
+        'docs/evidence/issue144-original-graph-asan-20261030.json'
+    GRAPH_RELEASE = \
+        'docs/evidence/issue144-original-graph-release-20261030.json'
+    INDEPENDENT_REPLAY = \
+        'docs/evidence/issue321-independent-replay-20261031.json'
+    INDEPENDENT_VALIDATION = \
+        'docs/evidence/issue321-independent-validation-20261031.json'
+    ORIGIN_INSPECTION = \
+        'docs/evidence/issue321-origin-inspection-20261031.json'
+    PATH_NORMALIZATION = \
+        'docs/evidence/issue321-path-normalization-20261031.json'
+    RETAINED_ARCHIVE = \
+        'docs/evidence/issue321-retained-archive-20261030.json'
+    RETAINED_PROVENANCE = \
+        'docs/evidence/issue321-retained-provenance-20261030.json'
+    RETAINED_REPLAY = \
+        'docs/evidence/issue321-retained-replay-20261102.json'
+    TOOLCHAIN_DRIFT = \
+        'docs/evidence/issue321-toolchain-drift-20261102.json'
+    TOOLCHAIN_VALIDATION = \
+        'docs/evidence/issue321-toolchain-validation-20261102.json'
+    WINDOWS_CORPUS = 'docs/evidence/issue321-windows-corpus.json'
+    PR337 = 'docs/evidence/pr337-independent-windows-20261101.json'
+    DOC_ALIASES = {
+        'ffmpeg': FFMPEG_1080,
+        'reference_lane': REFERENCE_LANE,
+        'native': NATIVE_VALIDATION,
+        'graph_asan': GRAPH_ASAN,
+        'graph_release': GRAPH_RELEASE,
+        'independent_replay': INDEPENDENT_REPLAY,
+        'independent_validation': INDEPENDENT_VALIDATION,
+        'origin_inspection': ORIGIN_INSPECTION,
+        'path_normalization': PATH_NORMALIZATION,
+        'retained_archive': RETAINED_ARCHIVE,
+        'retained_provenance': RETAINED_PROVENANCE,
+        'retained_replay': RETAINED_REPLAY,
+        'toolchain_drift': TOOLCHAIN_DRIFT,
+        'toolchain_validation': TOOLCHAIN_VALIDATION,
+        'windows_corpus': WINDOWS_CORPUS,
+        'pr337': PR337,
+    }
+    JSON_KEYS = {
+        FFMPEG_1080: (
+            'arms', 'controls', 'oracle_qualified', 'plan',
+            'quant_mutation_evidence', 'release_gate', 'state', 'stream',
+            'zero_initial_tag_decoder_exit',
+            'zero_initial_tag_output_equal_original'),
+        REFERENCE_LANE: (
+            'counts', 'coverage', 'ctest_exit', 'gate_exit',
+            'independent_pixel_oracle', 'reference_lane', 'release_gate',
+            'schema_version', 'scope', 'tests'),
+        NATIVE_VALIDATION: (
+            'asan_options', 'asan_runtime_dependency_verified', 'base',
+            'cmake', 'configuration', 'copyright', 'date',
+            'frame_decoder_qualified', 'hash_basis',
+            'initial_invalid_asan_configuration', 'platform',
+            'protocol_unit_methods', 'python', 'runs',
+            'scalar_arithmetic_unchanged', 'scheduler_unchanged', 'scope',
+            'staged_test_source_sha256', 'tested_revision',
+            'unchanged_core_git_blobs', 'upstream_unchanged',
+            'working_test_source_sha256'),
+        GRAPH_ASAN: (
+            'copyright', 'frame_decoder_qualified', 'graph_profile',
+            'identity_rejections', 'json_sha_sidecars', 'observations',
+            'original_artifacts', 'original_cases', 'originals_unchanged',
+            'pins_sha256', 'positive_comparisons', 'probe_sha256',
+            'stage_only', 'status'),
+        GRAPH_RELEASE: (
+            'copyright', 'frame_decoder_qualified', 'graph_profile',
+            'identity_rejections', 'json_sha_sidecars', 'observations',
+            'original_artifacts', 'original_cases', 'originals_unchanged',
+            'pins_sha256', 'positive_comparisons', 'probe_sha256',
+            'stage_only', 'status'),
+        INDEPENDENT_REPLAY: (
+            'captures', 'checker_sha256', 'copyright', 'date',
+            'executed_from_head', 'independence_scope',
+            'indexed_files_verified', 'limitations',
+            'previous_observations_equal', 'replay', 'scope',
+            'sdk_build_record', 'sdk_library'),
+        INDEPENDENT_VALIDATION: (
+            'base_head', 'command', 'configuration', 'copyright', 'date',
+            'failed', 'file_sha256', 'file_sha256_basis', 'passed',
+            'platform', 'skipped', 'tests', 'unit_controls',
+            'wall_seconds'),
+        ORIGIN_INSPECTION: (
+            'archive_sha256', 'baseline_commit', 'compile_record_sha256',
+            'copyright', 'date', 'historical_source_to_binary', 'members',
+            'observed_checkout_head', 'scope', 'source_sha256', 'sources'),
+        PATH_NORMALIZATION: (
+            'base_head', 'copyright', 'ctest', 'date', 'file_sha256',
+            'file_sha256_basis', 'limitations',
+            'provenance_unit_controls', 'provenance_unit_result',
+            'regression_before_fix', 'retained_record_recheck', 'scope'),
+        RETAINED_ARCHIVE: (
+            'index_sha256', 'indexed_files', 'manifest_sha256',
+            'private_records', 'readback_files_including_index',
+            'relative_root', 'status'),
+        RETAINED_PROVENANCE: (
+            'captures', 'indexed_files_verified', 'limitations', 'replay',
+            'scope', 'sdk_build_record', 'sdk_library'),
+        RETAINED_REPLAY: (
+            'captures', 'checker_sha256', 'companion', 'copyright', 'date',
+            'executed_from_head', 'independence_scope',
+            'indexed_files_verified', 'limitations', 'replay', 'scope',
+            'sdk_build_record', 'sdk_library'),
+        TOOLCHAIN_DRIFT: (
+            'checker_sha256', 'compiler_record_sha256', 'copyright',
+            'current_compiler_sha256', 'date', 'executed_from_head',
+            'historical_compiler_identity', 'limitations',
+            'observed_version', 'platform', 'probe_arguments',
+            'probe_exit_code', 'recorded_version', 'scope', 'status',
+            'version_equal'),
+        TOOLCHAIN_VALIDATION: (
+            'base_head', 'command', 'configuration', 'copyright', 'date',
+            'elapsed_seconds', 'failed', 'file_sha256', 'file_sha256_basis',
+            'passed', 'platform', 'provenance_contract_controls',
+            'registered', 'skipped', 'tests'),
+        WINDOWS_CORPUS: (
+            'codec_equal_indices', 'comparison', 'differences', 'indexes',
+            'limitations', 'order_counts', 'packet_frmr_records',
+            'provenance_verified', 'scope', 'state_trace', 'validation',
+            'volatile_metadata_differences'),
+        PR337: (
+            'changed_file_blobs', 'cmake', 'compiler_version', 'copyright',
+            'crash_control', 'date', 'frame_decoder_qualified',
+            'graph_profile', 'platform', 'publication', 'python', 'runs',
+            'source_sha'),
+    }
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+    PREFIX = 'Evidence JSON receipts content'
+
+    @classmethod
+    def require(cls, condition, message):
+        if not condition:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_int(cls, value, expected, message):
+        if type(value) is not int or value != expected:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_hex(cls, value, length, message):
+        cls.require(
+            isinstance(value, str) and len(value) == length
+            and all(character in '0123456789abcdef' for character in value),
+            message)
+
+    @classmethod
+    def require_hashes(cls, mapping, label):
+        cls.require(isinstance(mapping, dict) and mapping,
+                    label + ' hash table type drift')
+        for key, value in mapping.items():
+            cls.require(isinstance(key, str) and key
+                        and chr(92) not in key and not key.startswith('/')
+                        and '..' not in key,
+                        label + ' hash key drift')
+            cls.require_hex(value, 64, label + ' hash format drift: ' + key)
+
+    @classmethod
+    def path_parts(cls, relative):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative
+                or relative.startswith('/') or chr(92) in relative
+                or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError(cls.PREFIX + ' file path is unsafe: ' + label)
+        return parts
+
+    @classmethod
+    def normalize_file_bytes(cls, relative, raw):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(relative, str) or not relative:
+            raise ValueError(
+                cls.PREFIX + ' file path is unsafe: ' + label)
+        if not isinstance(raw, bytes):
+            raise ValueError(
+                cls.PREFIX + ' file content is not bytes: ' + label)
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError(
+                cls.PREFIX + ' file is a Git LFS pointer: ' + label)
+        if raw.count(b'\r') != raw.count(b'\r\n'):
+            raise ValueError(
+                cls.PREFIX + ' file has a lone carriage return: ' + label)
+        data = raw.replace(b'\r\n', b'\n')
+        if raw not in (data, data.replace(b'\n', b'\r\n')):
+            raise ValueError(
+                cls.PREFIX + ' file line ending drift: ' + label)
+        return data
+
+    @classmethod
+    def check_file_bytes(cls, relative, raw, byte_length, digest, line_count):
+        data = cls.normalize_file_bytes(relative, raw)
+        if not data:
+            raise ValueError(cls.PREFIX + ' file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError(cls.PREFIX + ' file size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(
+                cls.PREFIX + ' file digest mismatch: ' + relative)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                cls.PREFIX + ' file is not UTF-8: ' + relative) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                cls.PREFIX + ' file has no final newline: ' + relative)
+        lines = text[:-1].split('\n')
+        if len(lines) != line_count:
+            raise ValueError(
+                cls.PREFIX + ' file line count mismatch: ' + relative)
+        return data
+
+    @classmethod
+    def check_content_file(cls, root, relative):
+        parts = cls.path_parts(relative)
+        byte_length, digest, line_count = cls.FILES[relative]
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(cls.PREFIX + ' file is missing: ' + relative)
+        return cls.check_file_bytes(
+            relative, target.read_bytes(), byte_length, digest, line_count)
+
+    @classmethod
+    def check_content_file_bytes(cls, root, relative):
+        parts = cls.path_parts(relative)
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(cls.PREFIX + ' file is missing: ' + relative)
+        return target.read_bytes()
+
+    @classmethod
+    def load_json(cls, relative, text):
+        label = relative if isinstance(relative, str) else repr(relative)
+        prefix = cls.PREFIX
+
+        def reject_duplicates(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(
+                        prefix + ' JSON duplicate key: ' + label)
+                result[key] = value
+            return result
+
+        try:
+            return json.loads(text, object_pairs_hook=reject_duplicates)
+        except ValueError as caught:
+            if str(caught).startswith(prefix):
+                raise
+            raise ValueError(
+                prefix + ' is not valid JSON: ' + label) from None
+
+    @staticmethod
+    def git_blob_sha1(data):
+        return hashlib.sha1(
+            b'blob %d\0' % len(data) + data).hexdigest()
+
+    @classmethod
+    def load_documents(cls, root):
+        documents = {}
+        total_bytes = 0
+        total_lines = 0
+        for relative in sorted(cls.FILES):
+            data = cls.check_content_file(root, relative)
+            total_bytes += len(data)
+            total_lines += cls.FILES[relative][2]
+            documents[relative] = cls.load_json(
+                relative, data.decode('utf-8'))
+        if total_bytes != cls.TOTAL_BYTES or total_lines != cls.TOTAL_LINES:
+            raise ValueError(cls.PREFIX + ' total size or line drift')
+        return documents
+
+    FFMPEG_DOCUMENT = {
+        'arms': {
+            'bt709_full_neighbor': {
+                'distinct': 1,
+                'output_sha256':
+                    'fd3e7b7207d4510e083945aab5a4e1a59fa6a1c4dd63d9654c0d'
+                    'ce781e476586',
+                'repeats': 5,
+                'source_rows_as_stored': {
+                    'alpha_equal': True, 'rgb_exact': False,
+                    'rgb_max_abs': 217,
+                    'rgb_psnr_db': 10.735392884780602},
+                'source_rows_reversed': {
+                    'alpha_equal': True, 'rgb_exact': False,
+                    'rgb_max_abs': 22,
+                    'rgb_psnr_db': 29.86866085286325},
+            },
+            'bt709_limited_neighbor': {
+                'distinct': 1,
+                'output_sha256':
+                    '584a661436701b446fb962a41db1830531693164d2a60ad539308e'
+                    '0761fdc67b',
+                'repeats': 5,
+                'source_rows_as_stored': {
+                    'alpha_equal': True, 'rgb_exact': False,
+                    'rgb_max_abs': 230,
+                    'rgb_psnr_db': 10.133647709398982},
+                'source_rows_reversed': {
+                    'alpha_equal': True, 'rgb_exact': False,
+                    'rgb_max_abs': 11,
+                    'rgb_psnr_db': 41.072952918488085},
+            },
+            'native_yuv422p10le': {
+                'distinct': 1,
+                'output_sha256':
+                    '70e62e689dffb9f33ea5ed1ebf17d651b12b1d583a0505aed9d40'
+                    '549f2b3d4ca',
+                'repeats': 5,
+            },
+        },
+        'controls': {
+            'quant_mutation': 'PIXELS_DIFFER',
+            'zero_initial_tag': 'ACCEPTED',
+        },
+        'oracle_qualified': False,
+        'plan': {
+            'arms': [
+                'native_yuv422p10le', 'bt709_limited_neighbor',
+                'bt709_full_neighbor'],
+            'avi_cadence':
+                'adapter synthetic 25 fps; NOT original playback '
+                'measurement',
+            'controls': {
+                'quant_mutation': 'reject or emit different valid pixels',
+                'zero_initial_tag':
+                    'require nonzero decoder exit; retain acceptance as '
+                    'failure'},
+            'harness_sha256':
+                'feb7e4d6a45fcbcdea35838c72abd8d51ad76f2b0f97c8c5e33a4'
+                'f2caf779f14',
+            'height': 1080,
+            'mutation': {
+                'original_quant': 16, 'tag': 53,
+                'value_byte_offset': 65671, 'xor': 1},
+            'orientation_hypotheses': [
+                'source_rows_as_stored', 'source_rows_reversed'],
+            'packet_sha256':
+                '2b9a28dec5b015bf76a1ba3bce5a458167bd07bd061dbb59a97c00'
+                'eece4fec52',
+            'qualification_policy':
+                'observation only; oracle remains unqualified',
+            'repeats_per_arm': 5,
+            'schema': 1,
+            'source_sha256':
+                '45c166c3d6a3710d620ff5d738980224edf53cf9ce1bceb87267e4'
+                '74294afff1',
+            'tools': {
+                'ffmpeg': {
+                    'sha256':
+                        'daeea959fd6a400eec29bf1ede560962e92546ec31fe5f60cc'
+                        'dc076a4c3db3fa',
+                    'version': 'n9.0.1-11-ge47273f4d9-20260831'},
+                'ffprobe': {
+                    'sha256':
+                        'fe3a94d2b2899191234870d95e85fd2bcc9c0cee830e7d8d78'
+                        'fcea8a2375155f',
+                    'version': 'n9.0.1-11-ge47273f4d9-20260831'},
+            },
+            'width': 1920,
+        },
+        'quant_mutation_evidence': {
+            'decoder_exit': 0,
+            'mutated_packet_sha256':
+                '0d75706b4cfe4b1f40abab982cb9ea1ca40581a9b6ea479e886de'
+                '5789ab74777',
+            'output_sha256':
+                '58bc157f2cc15f985bc6cd108f2bf02962834524edbb8481ccc3d8'
+                '7a3f62c7b6',
+        },
+        'release_gate': 'BLOCKED',
+        'state': 'CONTROL_NOT_DISCRIMINATED',
+        'stream': {
+            'codec_name': 'cfhd', 'height': 1080,
+            'pix_fmt': 'yuv422p10le', 'width': 1920},
+        'zero_initial_tag_decoder_exit': 0,
+        'zero_initial_tag_output_equal_original': True,
+    }
+    REFERENCE_LANE_COVERAGE = {
+        'complete': False,
+        'lane_registered': [
+            'ffmpeg_oracle_qualification',
+            'ffmpeg_oracle_qualification_contract',
+            'qualification_report_contract',
+            'standalone_sdk_decode_3_packets',
+            'test_compare_sdk_oracle',
+            'test_filmscan3_windows_decoder',
+            'test_reference_oracle',
+            'test_reference_release_inventory',
+            'windows_reference_process_contract',
+            'windows_sdk_corpus_contract'],
+        'registration_mismatch': [],
+        'registration_missing': [
+            'test_phase2a', 'test_phase2b', 'test_phase2c', 'test_phase2d'],
+        'required': 5,
+        'required_registered': ['test_reference_oracle'],
+        'results': [
+            'ffmpeg_oracle_qualification',
+            'ffmpeg_oracle_qualification_contract',
+            'qualification_report_contract',
+            'standalone_sdk_decode_3_packets',
+            'test_compare_sdk_oracle',
+            'test_filmscan3_windows_decoder',
+            'test_reference_oracle',
+            'test_reference_release_inventory',
+            'windows_reference_process_contract',
+            'windows_sdk_corpus_contract'],
+        'unregistered': [],
+    }
+    REFERENCE_LANE_TESTS = (
+        ('ffmpeg_oracle_qualification', 'REFERENCE_ORACLE_BLOCKED', 77,
+         False, 'BLOCKED',
+         'original-SDK pixel gate blocked via SKIP_RETURN_CODE=77'),
+        ('ffmpeg_oracle_qualification_contract', 'PASS_EXECUTION_ONLY', 0,
+         False, 'PASS', 'CTest executed successfully'),
+        ('qualification_report_contract', 'PASS_EXECUTION_ONLY', 0, False,
+         'PASS', 'CTest executed successfully'),
+        ('standalone_sdk_decode_3_packets', 'REFERENCE_ORACLE_BLOCKED', 77,
+         False, 'BLOCKED',
+         'original-SDK pixel gate blocked via SKIP_RETURN_CODE=77'),
+        ('test_compare_sdk_oracle', 'PASS_EXECUTION_ONLY', 0, False, 'PASS',
+         'CTest executed successfully'),
+        ('test_filmscan3_windows_decoder', 'PASS_EXECUTION_ONLY', 0, False,
+         'PASS', 'CTest executed successfully'),
+        ('test_phase2a', 'REGISTRATION_MISSING', 77, True, 'BLOCKED',
+         'required test is not registered on this build'),
+        ('test_phase2b', 'REGISTRATION_MISSING', 77, True, 'BLOCKED',
+         'required test is not registered on this build'),
+        ('test_phase2c', 'REGISTRATION_MISSING', 77, True, 'BLOCKED',
+         'required test is not registered on this build'),
+        ('test_phase2d', 'REGISTRATION_MISSING', 77, True, 'BLOCKED',
+         'required test is not registered on this build'),
+        ('test_reference_oracle', 'PASS_EXECUTION_ONLY', 0, True, 'PASS',
+         'CTest executed successfully'),
+        ('test_reference_release_inventory', 'PASS_EXECUTION_ONLY', 0,
+         False, 'PASS', 'CTest executed successfully'),
+        ('windows_reference_process_contract', 'PASS_EXECUTION_ONLY', 0,
+         False, 'PASS', 'CTest executed successfully'),
+        ('windows_sdk_corpus_contract', 'PASS_EXECUTION_ONLY', 0, False,
+         'PASS', 'CTest executed successfully'),
+    )
+    FAILED_16 = (
+        'decode_task_graph_workers_1', 'decode_task_graph_workers_2',
+        'decode_task_graph_workers_4', 'decode_task_graph_workers_16',
+        'scheduler_t1_t2_144_workers_1', 'scheduler_t1_t2_144_workers_2',
+        'scheduler_t1_t2_144_workers_4', 'scheduler_t1_t2_144_workers_16',
+        'scheduler_s2_output_144_workers_1',
+        'scheduler_s2_output_144_workers_2',
+        'scheduler_s2_output_144_workers_4',
+        'scheduler_s2_output_144_workers_16',
+        'scheduler_t4_plane_144_workers_1', 'scheduler_t4_plane_144_workers_2',
+        'scheduler_t4_plane_144_workers_4', 'scheduler_t4_plane_144_workers_8',
+    )
+    NATIVE_TESTS = (
+        'decoder_attachment_292_workers_1',
+        'decoder_attachment_292_workers_2',
+        'decoder_attachment_292_workers_4',
+        'decoder_attachment_292_workers_16',
+        's3_original_replay_protocol', 's3_original_stage_144',
+        'rca160_public_evidence',
+        'decode_task_graph_workers_1', 'decode_task_graph_workers_2',
+        'decode_task_graph_workers_4', 'decode_task_graph_workers_16',
+        'scheduler_contract_195_workers_1',
+        'scheduler_contract_195_workers_2',
+        'scheduler_contract_195_workers_4',
+        'scheduler_contract_195_workers_16',
+        'scheduler_t1_t2_144_workers_1', 'scheduler_t1_t2_144_workers_2',
+        'scheduler_t1_t2_144_workers_4', 'scheduler_t1_t2_144_workers_16',
+        'scheduler_s2_output_144_workers_1',
+        'scheduler_s2_output_144_workers_2',
+        'scheduler_s2_output_144_workers_4',
+        'scheduler_s2_output_144_workers_16',
+        'decode_s3_plane',
+        'scheduler_t4_plane_144_workers_1', 'scheduler_t4_plane_144_workers_2',
+        'scheduler_t4_plane_144_workers_4', 'scheduler_t4_plane_144_workers_8',
+        'scheduler_t5_publish_after_stop_144_workers_1',
+        'scheduler_t5_publish_after_stop_144_workers_2',
+        'scheduler_t5_publish_after_stop_144_workers_4',
+        'scheduler_t5_publish_after_stop_144_workers_16',
+    )
+    NATIVE_STAGED_PINS = {
+        'tests/decode_task_graph/CMakeLists.txt':
+            'aed6c3a2bfda0fc3df7ef0379de780d6c22a1a9189150c796db98'
+            '203ebb6ba9f',
+        'tests/decode_task_graph/replay_original_s3_144.cpp':
+            '698cb7a80adfbe366099b3dc1d342c65f1a38003a0c617d847a2a5'
+            'da0c726a54',
+        'tests/test_spatial_attachment_replay_144.py':
+            '1f6a230d63088a72670d4aeb8d941732e0deffc078eb7a5f56735d'
+            '68092c9d60',
+        'tests/validate_spatial_attachment_144.py':
+            '8916d5b7721b6733e7243e5aabd1e4c63c0a47e81dec39f4f393e6'
+            '7cffbf31ed',
+    }
+    NATIVE_WORKING_PINS = {
+        'tests/decode_task_graph/CMakeLists.txt':
+            '253732d86e61d77887a1f4ed392cd7df63c5c8814fd84186fe7bfb'
+            '49766af27c',
+        'tests/decode_task_graph/replay_original_s3_144.cpp':
+            '698cb7a80adfbe366099b3dc1d342c65f1a38003a0c617d847a2a5'
+            'da0c726a54',
+        'tests/test_spatial_attachment_replay_144.py':
+            '1f6a230d63088a72670d4aeb8d941732e0deffc078eb7a5f56735d'
+            '68092c9d60',
+        'tests/validate_spatial_attachment_144.py':
+            '8916d5b7721b6733e7243e5aabd1e4c63c0a47e81dec39f4f393e6'
+            '7cffbf31ed',
+    }
+    NATIVE_CORE_BLOBS = {
+        'src/core/decode_s3_attachment.cpp':
+            'e769c8124a827f35e8c398c0867e7eaea66da598',
+        'src/core/decode_s3_attachment.h':
+            '0e242148bbe82b632cc89d16164d114cba59b566',
+        'src/core/decode_s3_consumer.cpp':
+            '04ad06cb1dc7b09a0c33adecffde8bde768c991d',
+        'src/core/decode_s3_plane.h':
+            'ececa5dab535f23b2ab91252cea900b8d6e5784d',
+        'src/core/decode_task_graph.cpp':
+            '54794c8b78e6c10fdedc05398a4673da12b96893',
+        'src/core/decode_task_graph.h':
+            'd5a646f0d758276cbce58ade0da1d339206e1ca7',
+        'src/cpu/decode_spatial_scalar.cpp':
+            '7da29aec10e721e92487bc19fe670e354466fb5d',
+        'src/cpu/decode_spatial_scalar.h':
+            'b7219135f90a6eff15dcd94f5cb6988641620e7a',
+    }
+    GRAPH_ASAN_PROBE = \
+        'bbab694bee0991cba72fe509140bf70d753ca86e2ed92904456727dd3b16bc2d'
+    GRAPH_RELEASE_PROBE = \
+        '6a9d5a3b4e75f71beddcc714fa0627d8d6af50ad6ba9c22fa0737a7d381feebb'
+    GRAPH_ROW_KEYS = (
+        'byte_exact', 'expected_bytes', 'expected_sha256',
+        'identity_controls', 'packet_geometry', 'positive_exit',
+        'sdk_channel', 'workers', 'wrong_channel_source')
+    GRAPH_ROWS = {
+        (0, (1920, 1080)):
+            (259200,
+             '2bbf8b587e41553a0dd67a557532bb9b36aaae4fdd6a784f48dc9e'
+             '3a0591e629'),
+        (0, (3840, 2160)):
+            (1036800,
+             'e73cb854e786af0da3d333ba25cbd28572f80072d84251a9b67437'
+             '3dbcf305e2'),
+        (1, (1920, 1080)):
+            (129600,
+             '45017fd6f9e101e1abeb86d0b0fc85b797781ca44fdce1b2da0b09'
+             '4141dc99ce'),
+        (1, (3840, 2160)):
+            (518400,
+             'e448bf31fb36e7ae33e1d47f6476e8bcb5d9374a2f406d7a5e98a2'
+             '66070f03d4'),
+        (2, (1920, 1080)):
+            (129600,
+             '35172ece6d004ada9a592e108bc62b628d72f0f0785b1c8a1a0fea'
+             '9281608835'),
+        (2, (3840, 2160)):
+            (518400,
+             'b7660cf26a0f0fe8c28d74b8ce69b4ef1f3cf85646d98faba305b9'
+             '2dec630633'),
+    }
+    GRAPH_KEYS = tuple(sorted(
+        (sdk, workers, geometry)
+        for sdk in (0, 1, 2) for workers in (1, 2, 4, 16)
+        for geometry in ((1920, 1080), (3840, 2160))))
+    REPLAY_CAPTURES = {
+        'api': {
+            'binary': {
+                'bytes': 1021440,
+                'sha256':
+                    '6b1b88ddbfc45f56390e77e63ac4bcbb496723b86af292ac78'
+                    '8a1531f6924d53'},
+            'build_record': {
+                'compile_record_sha256':
+                    'f5711318a1d6777621e81589c50045e4c0d3df5b95a6de29cf'
+                    'f8aefef6fbb9d2',
+                'compiler_id': 'MSVC',
+                'compiler_record_sha256':
+                    '1ed505f284475901263f1eb5e215be5b0d8685e7955b1a987c4'
+                    '3cb94384a3bb2',
+                'compiler_version': '19.44.35229.0',
+                'evidence_class': 'retained_local_records_not_attestation',
+                'link_or_archive_record_sha256':
+                    'b23ea4cf280ca28c115acb4aedcc2645a565b930e14ef22a32'
+                    '80399abf3e79f8',
+                'selected_compile_flags': [
+                    '/O2', '/Ob2', '/MD', '/std:c++17']},
+            'cmake_recipe': {
+                'bytes': 446,
+                'sha256':
+                    '4ad8650b07f08f83b8d68c782cd029b985a2d94415cad4953a'
+                    'aa587d60a7ed77'},
+            'source': {
+                'bytes': 2950,
+                'sha256':
+                    '564d9813e91f05ca11c70c549c72343a4ad9601721936c7fc5'
+                    '3069a4c84cbdbe'},
+        },
+        'state': {
+            'binary': {
+                'bytes': 1021440,
+                'sha256':
+                    '6e218944b0a5724c3da4e3482a9efe11fdfd3447a204b81d44'
+                    '56b03847e7106a'},
+            'build_record': {
+                'compile_record_sha256':
+                    '510f335c66d0dce9886aa1a980c801d8e4a3adea4c37e95c07'
+                    '01072f302d5a63',
+                'compiler_id': 'MSVC',
+                'compiler_record_sha256':
+                    '1ed505f284475901263f1eb5e215be5b0d8685e7955b1a987c4'
+                    '3cb94384a3bb2',
+                'compiler_version': '19.44.35229.0',
+                'evidence_class': 'retained_local_records_not_attestation',
+                'link_or_archive_record_sha256':
+                    '72c092b04c0e9e841fd14bf8ef92a10fb659be6849e568c999'
+                    '7302b352195bec',
+                'selected_compile_flags': [
+                    '/O2', '/Ob2', '/MD', '/std:c++17']},
+            'cmake_recipe': {
+                'bytes': 739,
+                'sha256':
+                    'ed45ce71003c6eb8d8449cc1304580d1cd696fa85e58a900c15'
+                    '50c30943973f4'},
+            'source': {
+                'bytes': 3402,
+                'sha256':
+                    '63f1419cc0a7fcfbc57b3c00f732297379ab790253873aac84'
+                    '04981f11b9beb4'},
+        },
+    }
+    REPLAY_SDK_BUILD = {
+        'compile_record_sha256':
+            'eb4acfe3f833bbd2791c4d97c7b1d7aa453ab6c5f907a038da71'
+            '99ea94ea2b57',
+        'compiler_id': 'MSVC',
+        'compiler_record_sha256':
+            'a5c5754928e40e21838b2182d534a58cf6724a42251b864672dac5'
+            '13f899f233',
+        'compiler_version': '19.44.35228.0',
+        'evidence_class': 'retained_local_records_not_attestation',
+        'link_or_archive_record_sha256':
+            '849d50fe994d32bf29ec733dc969ca267ee1716ef369d7e0c4f958'
+            '3fbd9d88aa',
+        'selected_compile_flags': ['/O2', '/Ob2', '/MD', '/std:c++17'],
+    }
+    REPLAY_SDK_LIBRARY = {
+        'bytes': 2778866,
+        'sha256':
+            '65ba13a8f7d26f5c94cc18520a6e7ce1e4ca5b35ae084d65b5b1'
+            '6b022b7fc84f',
+    }
+    REPLAY_API = [
+        {'bytes': 163452, 'frame': 0, 'normalized_equal': True,
+         'normalized_sha256':
+             '1accc07424316f0e7a06f6298a7138bcf7f34720c8b41c0a6e4d48'
+             'c61257b4fa',
+         'profile': 'low', 'raw_equal': False},
+        {'bytes': 167256, 'frame': 0, 'normalized_equal': True,
+         'normalized_sha256':
+             '71a25181a3a23a489e2739d54128abcb7805c200fd2ac88a51fe2be'
+             '097e0cc6a',
+         'profile': 'medium', 'raw_equal': False},
+        {'bytes': 170824, 'frame': 0, 'normalized_equal': True,
+         'normalized_sha256':
+             'bf08c45d3194fbd8c8fdc8b3a1a01251bc9be2006530aadf277be0'
+             'f8711bad72',
+         'profile': 'high', 'raw_equal': False},
+        {'bytes': 173876, 'frame': 0, 'normalized_equal': True,
+         'normalized_sha256':
+             'adc11de12eb518d2b920f80929585d9aaed2d25e1f39fd6f4502a7'
+             '2af6b21a3a',
+         'profile': 'filmscan1', 'raw_equal': False},
+    ]
+    REPLAY_STATE_BYTES = {
+        'low': [1655372, 1655372, 440980, 440980, 440980, 163452, 163452],
+        'medium': [2117644, 1834008, 520400, 520400, 520400, 165024, 167256],
+        'high': [2712844, 2336132, 525552, 525552, 525552, 168408, 170824],
+    }
+    REPLAY_STATE_SHA = {
+        'low': [
+            '799f642a9168b747a2f5145bcb2fd657748f8da3a0f6913efb909f'
+            '01f7bb91f4',
+            'f2d7f848f4dd1152298b4aa097dd3f87bab0f810d4bc640d9ef78d'
+            'ef986a2b5d',
+            '02b7c98e904096a93a55f5af1a7f7967245cb85f412f27a2a58293'
+            '009e0d58d3',
+            '444e9900021bf4226967b3200b12728007e507ef29cb1318b38f0f'
+            'a24eee07a9',
+            '2267d6936a83e7f6d78dddc7d765149b1329985e9e5e4ab76ab54d'
+            'c52467bea0',
+            'e15efdc9e6643518ea5db203a7984011b590919debb5f27851515d'
+            'fe66e69280',
+            '0848a945a271534a2046d7020ec08890172b09943775200c64dc6b'
+            '34abe71175'],
+        'medium': [
+            '4a445c6745bad3b2677c6a2fbba9a790ddaf441e6397e9836934da'
+            '29a681b0f2',
+            'a5d6449c50c877b32aab0e34443e1b673484c8324e4532c7662ce5'
+            '7992a86bef',
+            'e4d75213977c103a9eb1b980778ffcead01fb54c83b0643c1fb204'
+            'f800003887',
+            '8b63b1baac40d3d18914e433a73d7b08aae205b26ee3db4af40f34'
+            '69167fb4fc',
+            'd232834d61a2d6d0cdc4454b4ba19891d2093864040942304e951f'
+            '6c8159a8a7',
+            '43f9844726444d9b7d26e0e076ca7f93751933233b9f2c64eb6ef0'
+            '794eb955d5',
+            '02316529dab1c4650f29c6132ca0073c4384859316d27ea51e5d93'
+            '52196962be'],
+        'high': [
+            'ce8f09ac9f9fe065cd2d6a29dec563178819c67ba1a485fe5e7932'
+            'bca8e03031',
+            '7fe05ecd1e6afeccbce32c178a016432b75968c5348a24a540a831'
+            '47bae444a6',
+            'a43d1e300013ee3f40f19001f3b7f1149d57f202fefc6e0b57dd3c'
+            '7b776cd038',
+            'db0267acfe8cf482d04320c183587c2b7ff1bd692be16d10237bf7'
+            'f026f1347b',
+            '923c38d0c3856604ef0c7926b8defce38c8af93041663b55f01c83'
+            '36fc3ac98c',
+            'f1590c78f3a132a33d4538ca566af5610a35825ef48a33074667b6'
+            '2ea1f5f22b',
+            'b1ca46a44e48efa031479da176c7fc697ed44dbe47854599d0efbf'
+            '2a2067bb95'],
+    }
+    REPLAY_LIMITATIONS = (
+        'Retained records are not a historical build or execution '
+        'attestation.',
+        'Archive-to-pristine-source reproduction remains NOT_ESTABLISHED.',
+        'Historical generator seed and actual playback cadence remain '
+        'NOT_MEASURED.',
+        '30 fps is the inspected SDK quantizer fallback, not measured '
+        'playback.',
+        'Replay covers four first frames and three seven-frame state '
+        'sequences only.',
+        'No independent pixel decoder, GPU or product qualification.',
+    )
+    REPLAY_KEYS = (
+        'captures', 'checker_sha256', 'copyright', 'date',
+        'executed_from_head', 'independence_scope',
+        'indexed_files_verified', 'limitations',
+        'previous_observations_equal', 'replay', 'scope',
+        'sdk_build_record', 'sdk_library')
+    PROVENANCE_KEYS = (
+        'captures', 'indexed_files_verified', 'limitations', 'replay',
+        'scope', 'sdk_build_record', 'sdk_library')
+    RETAINED_REPLAY_KEYS = (
+        'captures', 'checker_sha256', 'companion', 'copyright', 'date',
+        'executed_from_head', 'independence_scope',
+        'indexed_files_verified', 'limitations', 'replay', 'scope',
+        'sdk_build_record', 'sdk_library')
+    IV_TESTS = (
+        'issue321_provenance_contract',
+        'reference_decode_contract',
+        'diagnostic_summary_contract',
+        'decoder_differential_metrics',
+        'cpu_isa_selection',
+        'quality_state_unit',
+        'overbitrate_hysteresis_sdk_sequence',
+        'quality_state_probe_arguments',
+        'quality_cmake_mode_contract',
+        'decoder_attachment_292_workers_1',
+        'decoder_attachment_292_workers_2',
+        'decoder_attachment_292_workers_4',
+        'decoder_attachment_292_workers_16',
+        'rca160_public_evidence',
+        'decode_task_graph_workers_1',
+        'decode_task_graph_workers_2',
+        'decode_task_graph_workers_4',
+        'decode_task_graph_workers_16',
+        'scheduler_contract_195_workers_1',
+        'scheduler_contract_195_workers_2',
+        'scheduler_contract_195_workers_4',
+        'scheduler_contract_195_workers_16',
+        'scheduler_t1_t2_144_workers_1',
+        'scheduler_t1_t2_144_workers_2',
+        'scheduler_t1_t2_144_workers_4',
+        'scheduler_t1_t2_144_workers_16',
+        'scheduler_s2_output_144_workers_1',
+        'scheduler_s2_output_144_workers_2',
+        'scheduler_s2_output_144_workers_4',
+        'scheduler_s2_output_144_workers_16',
+        'decode_s3_plane',
+        'scheduler_t4_plane_144_workers_1',
+        'scheduler_t4_plane_144_workers_2',
+        'scheduler_t4_plane_144_workers_4',
+        'scheduler_t4_plane_144_workers_8',
+        'scheduler_t5_publish_after_stop_144_workers_1',
+        'scheduler_t5_publish_after_stop_144_workers_2',
+        'scheduler_t5_publish_after_stop_144_workers_4',
+        'scheduler_t5_publish_after_stop_144_workers_16',
+        'extreme_geometry_c0_arithmetic',
+        'extreme_geometry_c0_report',
+    )
+    IV_FILE_SHA = {
+        'CMakeLists.txt':
+            '1c4dcc96b25ecef860cafe1372b7ad1899b4c25b8294e288c5fe64'
+            'f5b01d3d89',
+        'docs/evidence/issue321-independent-replay-20261031.json':
+            '4099a91393c15ddce3b06fb9e35d908074ef42e78c2f0d40917ca2'
+            'e20f1f1c14',
+        'docs/evidence/issue321-origin-inspection-20261031.json':
+            '220236502c4948600f89f688ceea32a52b4ca8d3d3afe6a3290c2c'
+            '8cba10d86e',
+        'tests/test_issue321_provenance.py':
+            '62c8cb1c8c313e356ccf1b5a217e36d30ef4f0f6ece73dfc6557f3'
+            'e423059e42',
+        'tools/inspect_issue321_origin.py':
+            '47bc5bbfbfdbc8b188e56dbcfb48a14c5b9945367d163b10c2b0f7'
+            '63455b20d6',
+        'tools/verify_issue321_provenance.py':
+            '8d11939dbf4f3396c665d2705449a68a929a11c36f7a8520e15c0a'
+            '15ddbdbe34',
+    }
+    PN_FILE_SHA = {
+        'CMakeLists.txt':
+            '1c4dcc96b25ecef860cafe1372b7ad1899b4c25b8294e288c5fe64'
+            'f5b01d3d89',
+        'tests/test_issue321_provenance.py':
+            '174299020d23d2848d3c06ae32b9eaf957ff590e49506ec221dc5d'
+            'ee316a91dd',
+        'tools/verify_issue321_provenance.py':
+            '8d11939dbf4f3396c665d2705449a68a929a11c36f7a8520e15c0a'
+            '15ddbdbe34',
+    }
+    TV_FILE_SHA = {
+        'CMakeLists.txt':
+            '1c4dcc96b25ecef860cafe1372b7ad1899b4c25b8294e288c5fe64'
+            'f5b01d3d89',
+        'docs/evidence/issue321-retained-replay-20261102.json':
+            '977d3c6ec98422f8bc2146b2f36d868cf2cad0fd555070b817ae31'
+            '13b214f5b1',
+        'docs/evidence/issue321-toolchain-drift-20261102.json':
+            'cc1e5f73c5baa8a65f81ecaf4f6a4d80c9457346f32f6f1221aa00'
+            'fb8142a920',
+        'tests/test_issue321_provenance.py':
+            '334c57ea0880b2f0ca4791acc3fa23ecca98e118e196e64be48d66'
+            'a394d2fbe7',
+        'tools/verify_issue321_provenance.py':
+            '8d11939dbf4f3396c665d2705449a68a929a11c36f7a8520e15c0a'
+            '15ddbdbe34',
+        'tools/verify_issue321_toolchain.py':
+            '94a5c45b4845f9a484aa367c393b7494f5da736c8fc7973ff96395'
+            'e94aa30342',
+    }
+    PN_CTEST_CONFIG = {
+        'HYPERCINE_BUILD_BENCHMARKS': False,
+        'HYPERCINE_BUILD_QUALITY_STATE_ONLY': True,
+        'HYPERCINE_BUILD_TESTS': True,
+        'HYPERCINE_BUILD_UPSTREAM': False,
+        'HYPERCINE_ENABLE_CUDA': False,
+    }
+    PN_LIMITATIONS = (
+        'No new packet replay or historical execution attestation.',
+        'Hosted Windows/macOS/Linux CI has not been rerun for this local '
+        'correction.',
+        'PR remains draft and issue #321 remains open.',
+    )
+    PN_RECHECK = {
+        'archive_indexed_files_verified': 17,
+        'exact_library_inputs': 'PASS',
+        'expected_parent_components': 'PASS',
+        'private_paths_published': False,
+        'retained_link_records': 2,
+        'wrong_directory_same_basename_rejected': 'PASS',
+    }
+    TD_LIMITATIONS = (
+        'The retained record is not an authenticated historical process '
+        'log.',
+        'A current executable hash cannot recover the historical compiler '
+        'hash.',
+        'Matching versions alone do not bind source, headers, commands, '
+        'environment or binaries.',
+        'No compilation, corpus export or historical execution proof is '
+        'performed.',
+    )
+    OI_SOURCE_SHA = {
+        'tests/test_issue321_provenance.py':
+            '62c8cb1c8c313e356ccf1b5a217e36d30ef4f0f6ece73dfc6557f3'
+            'e423059e42',
+        'tools/inspect_issue321_origin.py':
+            '47bc5bbfbfdbc8b188e56dbcfb48a14c5b9945367d163b10c2b0f7'
+            '63455b20d6',
+    }
+    RETAINED_ARCHIVE_DOCUMENT = {
+        'index_sha256':
+            'dabb98270e8b8a11ebb02001bebd5f8077d8cc2d315732a4783862'
+            'ff65e1c424',
+        'indexed_files': 17,
+        'manifest_sha256':
+            '0ca042dae6cab669e2b47102665396de84b2fa97f5acfc78f48bb7'
+            '101a7d1a62',
+        'private_records':
+            'Retained raw compiler/compile/link records are PRIVATE; do '
+            'not upload to GitHub.',
+        'readback_files_including_index': 18,
+        'relative_root':
+            'golden/windows/qualities/2026-10-30-issue321-retained-build-'
+            'provenance',
+        'status': 'PASS_FULL_SHA256_AND_LENGTH_READBACK',
+    }
+    WC_COMPARISON = {
+        profile: {
+            'frames': 120, 'input_equal': 120,
+            'normalized_packet_equal': 120, 'quant_scale_equal': 120,
+            'raw_packet_equal': 0, 'size_equal': 120}
+        for profile in ('filmscan1', 'high', 'low', 'medium')
+    }
+    WC_INDEXES = {
+        'group-a-sequences': {
+            'bytes_ok': 1520292514, 'files_ok': 606,
+            'index_sha256':
+                '62c6f4c9297d760f1f14bde73ad15f62ca254371fa8b05f55c7dd'
+                'f68e1d2e0bc'},
+        'group-b-hysteresis': {
+            'bytes_ok': 390885680, 'files_ok': 177,
+            'index_sha256':
+                '72e7c314e0e28a9831d1e9270045642b28ade24aec9363f550c8'
+                '25a6a6fa5857'},
+        'group-c-sdk-state': {
+            'bytes_ok': 59385771, 'files_ok': 35,
+            'index_sha256':
+                'a718243eb1f0d9efdd1c8fb030720eff7d2321d20d24fad5860b'
+                '26bb8f91a4e5'},
+        'linux-sdk-gaps': {
+            'bytes_ok': 2024958339, 'files_ok': 776,
+            'index_sha256':
+                'dfb7cace17a73b7bfd1871be545d07acf14692adaafda2590737'
+                '0edec5b6dffb'},
+    }
+    WC_LIMITATIONS = (
+        'No FRMR in parsed metadata: actual playback framerate '
+        'NOT_MEASURED.',
+        '30 fps bitrate below is a source-fallback scenario, not measured '
+        'cadence.',
+        'overbitrate/FSratelimiter/lastgopbitcount come from indexed '
+        'trace, NOT packets.',
+        'Trace/source consistency does not authenticate historic process '
+        'execution.',
+        'Input bytes/order are bound by manifests; input-to-packet '
+        'causality needs replay.',
+        'Windows static library and capture executables absent; hashes are '
+        'assertions only.',
+        'Compiler, flags, link inputs, pristine source used by historic '
+        'build are unproven.',
+        'Original generator seed, build timestamps and capture host are '
+        'unproven.',
+        'Linux executable reproduction claim and generator hash cannot be '
+        'checked here.',
+    )
+    WC_FROZEN_SOURCE_PINS = {
+        'upstream/Codec/config.h':
+            '53d038c2850b878cf579ffbb4db3b76d83bb74964bbd0d4a358d57'
+            '9550fc477f',
+        'upstream/Codec/encoder.c':
+            '99478b9eafacc50b1fd96a7c09dd19ed19037bd6c86f4ebcb512c1'
+            'be12811be6',
+        'upstream/Codec/quantize.c':
+            'a02f10aa6fce80df378adda041a15583c90b9f3fe95ec52bb2bc20'
+            '2f53e1dfa5',
+        'upstream/EncoderSDK/CFHDEncoder.cpp':
+            '83d4ee8b21f4480911c97a02b1bffcc2c98206efb577396c743499'
+            'e51146cd48',
+        'upstream/EncoderSDK/SampleEncoder.cpp':
+            '910db27f55972026fb4842fd9002c6fc8d8fb78c84deadf6c5c96a'
+            '3140e22a38',
+    }
+    WC_PROVENANCE_REST = {
+        'capture_source_semantics':
+            'inspected separately; no execution of corpus source',
+        'frozen_source_sha256': WC_FROZEN_SOURCE_PINS,
+        'linux_capture_source_sha256':
+            '70633459c0243e2ddeebb59d94b06632ef117892d382fe0d9dd114'
+            '9d6ac6e1e7',
+    }
+    WC_VALIDATION = {
+        'ctest_failed': 0, 'ctest_passed': 55, 'ctest_registered': 56,
+        'ctest_skipped': 1, 'platform': 'Linux x86-64 CPU',
+        'skipped': ['ffmpeg_oracle_qualification'],
+        'synthetic_controls': 16,
+    }
+    WC_STATE_LIMITS = {
+        'low': 110000000, 'medium': 130000000, 'high': 150000000}
+    WC_STATE_OVERRATE = [0, 2, 3, 2, 1, 1, 0]
+    WC_STATE_KEYS = (
+        'bytes', 'frame', 'frame_number_tag_69', 'fs_rate_limiter_trace',
+        'lastgopbitcount_trace', 'limit', 'overbitrate_trace',
+        'prior_bitrate_at_fallback_30', 'profile', 'ufrm')
+    WC_STATE_LASTGOP = {
+        'low': [13242976, 13242976, 3527840, 3527840, 3527840, 1307616,
+                1307616],
+        'medium': [16941152, 14672064, 4163200, 4163200, 4163200, 1320192,
+                   1338048],
+        'high': [21702752, 18689056, 4204416, 4204416, 4204416, 1347264,
+                 1366592],
+    }
+    WC_STATE_PRIOR = {
+        'low': [None, 397289280, 397289280, 105835200, 105835200,
+                105835200, 39228480],
+        'medium': [None, 508234560, 440161920, 124896000, 124896000,
+                   124896000, 39605760],
+        'high': [None, 651082560, 560671680, 126132480, 126132480,
+                 126132480, 40417920],
+    }
+    WC_VOL_FIRST = {
+        'fields': [
+            {'field': 'GUID',
+             'linux_value_sha256':
+                 '5f9749402b13fa68632a25521186b07211cb50a35633b1b70cd'
+                 'c0b589a7ac039',
+             'windows_value_sha256':
+                 'b55fc1bbe2c3cb935c4c2ef00f23f81dea898d447a6187f631'
+                 '2ca734c8e18057'},
+            {'field': 'TIMC',
+             'linux_value_sha256':
+                 'd69c49cebb2d8466a7510d4e3cba1733982efc768ef60ca51be3'
+                 '53994da72f87',
+             'windows_value_sha256':
+                 'f7daccd7dc94a17c30ae839ac5e5ee1e6c881e88a55cc751de21'
+                 '58ff02e9c11a'},
+            {'field': 'TIME',
+             'linux_value_sha256':
+                 '15e5c8cf30f7102003a84b10ee4f8d2c9688a60f124e8071378f'
+                 '564242f5b935',
+             'windows_value_sha256':
+                 '35fb5e12ce534c34008552ff372477e8c35f9e8dd288619d75'
+                 '6bc3b8eee33061'},
+        ],
+        'frame': 0,
+        'profile': 'low',
+    }
+    WC_VOL_LAST = {
+        'fields': [
+            {'field': 'GUID',
+             'linux_value_sha256':
+                 '0615d8040f95c1ed6a44d933289ae963f4da7e29656cc9b7c3a3'
+                 '4bca51706c39',
+             'windows_value_sha256':
+                 'cebd65293eba6649cf152d12c77ad877042c00c3fd69e7972b44'
+                 'b2e2671c20b7'},
+            {'field': 'TIMC',
+             'linux_value_sha256':
+                 'ff2392410f670b91f9f7a1f6b0fdf4cf4bfe1f3a4bf9d1583f25'
+                 'e2b00af7c61a',
+             'windows_value_sha256':
+                 '8c08ca8a11cd995117b77211c9525608eb7d1608d5b54ee74127'
+                 'a2cdc4a8152e'},
+            {'field': 'TIME',
+             'linux_value_sha256':
+                 '0044a636f4b9b2326dd948a6ed89544060771a1f4b52c79bb3b2'
+                 '649efe2b7529',
+             'windows_value_sha256':
+                 '2514855f94abef71c4285c6aa80ae6f233ea364eebf4db79397d'
+                 'e0327b709e5e'},
+        ],
+        'frame': 119,
+        'profile': 'filmscan1',
+    }
+    PR337_CHANGED = {
+        'docs/evidence/issue144-native-validation-20261030.json': {
+            'git_blob':
+                'c741f572a3cd33d2ccf7492582469995d9aae392',
+            'working_sha256':
+                '6b2979a77ca9c5b0d03ae0980c4ac4f122bf642ebca9a9af405c'
+                'e08465f9c2b1'},
+        'docs/evidence/issue144-original-graph-asan-20261030.json': {
+            'git_blob':
+                '903d5539b298c9b81a71e2e97352458bc2873f40',
+            'working_sha256':
+                '56fde50d97393eebe665d1b10eafa83e34c9701d5e25842f496de5'
+                '661f68fb47'},
+        'docs/evidence/issue144-original-graph-release-20261030.json': {
+            'git_blob':
+                '9688d44d2b1485b9aea55a8562fb0402e2630a19',
+            'working_sha256':
+                'f8fa78f7d70685d5aca568733a4f5e4b86495712f56b72dc04b7'
+                '512be335126e'},
+        'docs/validation/ISSUE144_ORIGINAL_S3_GRAPH_20261030.md': {
+            'git_blob':
+                '1ff8f0b2c95c98963238c203969bdc666cf28497',
+            'working_sha256':
+                'a32288f72588fa2f2576cfe181bac832c5c00413b6ff72b82fcc'
+                '20d9c27bd8d2'},
+        'tests/decode_task_graph/CMakeLists.txt': {
+            'git_blob':
+                '2cd31e9d57495a65c49aacab1e1f2463c4af93a3',
+            'working_sha256':
+                '253732d86e61d77887a1f4ed392cd7df63c5c8814fd84186fe7b'
+                'fb49766af27c'},
+        'tests/decode_task_graph/replay_original_s3_144.cpp': {
+            'git_blob':
+                'cd8c5f62852a5989217e767e94342cb51f06b956',
+            'working_sha256':
+                'f1937af9d4ef1fa7b67ce28bd99c9a1d8ce1e85c76d70cd4cb94'
+                '9ee16a199a61'},
+        'tests/test_spatial_attachment_replay_144.py': {
+            'git_blob':
+                '37061c17ac3a1979f55cf9ce93c70c3f9f8ceb0e',
+            'working_sha256':
+                '0b7ac726a107fc6d81e27686d5fa5dd3042f62302fdd8717b820'
+                'c489def1fc1b'},
+        'tests/validate_spatial_attachment_144.py': {
+            'git_blob':
+                '1bbbe4b7333536fd188ff8331892f6fa3d1ecd53',
+            'working_sha256':
+                '48a506d8deb3e4fb1daa096a1717e41bfcbb83fc3f5793af250f'
+                '719a1edda011'},
+    }
+    PR337_ASAN_FLAGS = {
+        'CMAKE_CXX_FLAGS':
+            '/DWIN32 /D_WINDOWS /EHsc /fsanitize=address /Zi',
+        'CMAKE_CXX_FLAGS_RELEASE': '/O2 /Ob2 /DNDEBUG',
+        'CMAKE_EXE_LINKER_FLAGS': '/INCREMENTAL:NO /DEBUG',
+    }
+    PR337_RELEASE_FLAGS = {
+        'CMAKE_CXX_FLAGS': '/DWIN32 /D_WINDOWS /EHsc',
+        'CMAKE_CXX_FLAGS_RELEASE': '/O2 /Ob2 /DNDEBUG',
+        'CMAKE_EXE_LINKER_FLAGS': '/machine:x64',
+    }
+    PR337_INSTRUMENTED = {
+        'hypercine_decode_spatial_attachment': True,
+        'hypercine_decode_task_graph': True,
+        'replay_original_s3_144': True,
+    }
+    PR337_REPLAY_PROBES = {
+        'asan':
+            '735272f5d5d3679659b0b99cf5d3145aa5d1bc4338cd50501f29'
+            '2b225249c727',
+        'release':
+            '15ff03406945823a7029add33390e3e5c937096f2f1d95e93ec99544'
+            '6344e978',
+    }
+    PR337_TEST_KEYS = ('failure', 'name', 'seconds', 'skipped', 'status')
+    PR337_ASAN_TEST_KEYS = (
+        'asan_runtime_executed_help', 'asan_runtime_import',
+        'asan_runtime_startup_exit', 'build_exit', 'configure_exit',
+        'ctest_exit', 'failed', 'flags', 'instrumented_projects',
+        'junit_sha256', 'original_replay', 'passed', 'probe_sha256',
+        'skipped', 'tests')
+    PR337_RELEASE_TEST_KEYS = (
+        'build_exit', 'configure_exit', 'ctest_exit', 'failed', 'flags',
+        'junit_sha256', 'original_replay', 'passed', 'probe_sha256',
+        'skipped', 'tests')
+    @classmethod
+    def check_ffmpeg_1080(cls, document):
+        require = cls.require
+        require(document == cls.FFMPEG_DOCUMENT,
+                'issue120 ffmpeg-1080 document drift')
+        require(document['quant_mutation_evidence']['mutated_packet_sha256']
+                != document['plan']['packet_sha256'],
+                'issue120 mutated packet equals original')
+        require(document['quant_mutation_evidence']['output_sha256']
+                != document['arms']['native_yuv422p10le']['output_sha256'],
+                'issue120 mutated output equals original')
+
+    @classmethod
+    def check_reference_lane(cls, document):
+        require = cls.require
+        require_int = cls.require_int
+        require(document['counts'] == {'BLOCKED': 6, 'FAIL': 0, 'PASS': 8},
+                'reference lane counts drift')
+        require(document['coverage'] == cls.REFERENCE_LANE_COVERAGE,
+                'reference lane coverage drift')
+        require_int(document['ctest_exit'], 0, 'reference lane ctest exit')
+        require_int(document['gate_exit'], 77, 'reference lane gate exit')
+        require(document['independent_pixel_oracle'] == {
+            'qualified': False,
+            'reason': 'no reviewed independent pixel-oracle adapter '
+                      'implemented',
+            'state': 'BLOCKED'}, 'reference lane pixel oracle drift')
+        require(document['reference_lane'] == 'BLOCKED',
+                'reference lane state drift')
+        require(document['release_gate'] == 'BLOCKED',
+                'reference lane release gate drift')
+        require_int(document['schema_version'], 3,
+                    'reference lane schema drift')
+        require(document['scope'] == 'reference-oracle lane only',
+                'reference lane scope drift')
+        tests = document['tests']
+        require(isinstance(tests, list) and len(tests) == 14,
+                'reference lane tests drift')
+        rows = []
+        for row in tests:
+            require(isinstance(row, dict) and tuple(sorted(row)) == (
+                'classification', 'gate_exit', 'reason', 'required',
+                'state', 'test'), 'reference lane test row drift')
+            rows.append((
+                row['test'], row['classification'], row['gate_exit'],
+                row['required'], row['state'], row['reason']))
+        require(tuple(rows) == cls.REFERENCE_LANE_TESTS,
+                'reference lane test values drift')
+        counts = {'BLOCKED': 0, 'FAIL': 0, 'PASS': 0}
+        for row in rows:
+            counts[row[4]] += 1
+        require(counts == document['counts'],
+                'reference lane test counts drift')
+        require(tuple(row[0] for row in rows
+                      if row[1] != 'REGISTRATION_MISSING')
+                == tuple(cls.REFERENCE_LANE_COVERAGE['results']),
+                'reference lane test names drift')
+        require(sum(1 for row in rows if row[3] is True) == 5,
+                'reference lane required test count drift')
+
+    @classmethod
+    def check_native_validation(cls, document):
+        require = cls.require
+        require_int = cls.require_int
+        require(document['asan_options'] == 'halt_on_error=1',
+                'native asan options drift')
+        require(document['asan_runtime_dependency_verified'] is True,
+                'native asan dependency drift')
+        require(document['base'] ==
+                '04c348f848de1eb3a47d3b90fe191722c1ab559e',
+                'native base drift')
+        require(document['cmake'] == '3.31.6', 'native cmake drift')
+        require(document['configuration'] == {
+            'HYPERCINE_BUILD_BENCHMARKS': False,
+            'HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY': True,
+            'HYPERCINE_BUILD_UPSTREAM': False,
+            'HYPERCINE_S3_ORIGINAL_ROOT':
+                'explicit private binding; value redacted'},
+            'native configuration drift')
+        require(document['copyright'] == cls.COPYRIGHT,
+                'native copyright drift')
+        require(document['date'] == '2026-10-30', 'native date drift')
+        require(document['frame_decoder_qualified'] is False,
+                'native frame decoder qualified drift')
+        require(document['hash_basis'] ==
+                'Working bytes identify executed sources; staged hashes '
+                'record normalized Git bytes.', 'native hash basis drift')
+        require(document['platform'] ==
+                'native Windows x64 / MSVC 19.44.35229.0',
+                'native platform drift')
+        require_int(document['protocol_unit_methods'], 8,
+                    'native protocol unit methods drift')
+        require(document['python'] == '3.10.9', 'native python drift')
+        require(document['scalar_arithmetic_unchanged'] is True,
+                'native scalar arithmetic drift')
+        require(document['scheduler_unchanged'] is True,
+                'native scheduler drift')
+        require(document['scope'] ==
+                'Original coefficient stage replay through existing '
+                'Synthetic-profile S3 attachment; no frame decoder.',
+                'native scope drift')
+        require(document['tested_revision'] ==
+                'Modified pre-evidence working tree; final source hashes '
+                'recorded below.', 'native tested revision drift')
+        require(document['upstream_unchanged'] is True,
+                'native upstream unchanged drift')
+        initial = document['initial_invalid_asan_configuration']
+        require(initial == {
+            'CMAKE_CXX_FLAGS': '/fsanitize=address /Zi',
+            'compiler_C4530_warnings': 9,
+            'disposition':
+                'preserved invalid configuration result; restored baseline '
+                'compiler flags before final validation',
+            'failed': 16,
+            'failed_tests': list(cls.FAILED_16),
+            'missing_required_flag': '/EHsc',
+            'passed': 16}, 'native initial invalid configuration drift')
+        for run, flags in (
+                ('asan', {
+                    'CMAKE_CXX_FLAGS':
+                        '/DWIN32 /D_WINDOWS /EHsc /fsanitize=address /Zi',
+                    'CMAKE_CXX_FLAGS_RELEASE': '/O2 /Ob2 /DNDEBUG',
+                    'CMAKE_EXE_LINKER_FLAGS': '/INCREMENTAL:NO /DEBUG'}),
+                ('release', cls.PR337_RELEASE_FLAGS)):
+            data = document['runs'][run]
+            require(tuple(sorted(data)) == (
+                'failed', 'flags', 'passed', 'skipped', 'tests'),
+                'native run keys drift: ' + run)
+            require_int(data['failed'], 0, 'native failed drift: ' + run)
+            require_int(data['passed'], 32, 'native passed drift: ' + run)
+            require_int(data['skipped'], 0, 'native skipped drift: ' + run)
+            require(data['flags'] == flags, 'native flags drift: ' + run)
+            tests = data['tests']
+            require(isinstance(tests, list) and len(tests) == 32,
+                    'native tests drift: ' + run)
+            require(tuple(row['name'] for row in tests)
+                    == cls.NATIVE_TESTS, 'native test names drift: ' + run)
+            for row in tests:
+                require(tuple(sorted(row)) == ('name', 'result', 'seconds'),
+                        'native test row drift: ' + run)
+                require(row['result'] == 'PASS',
+                        'native test result drift: ' + run)
+                require(type(row['seconds']) in (int, float)
+                        and not isinstance(row['seconds'], bool)
+                        and row['seconds'] >= 0,
+                        'native test seconds drift: ' + run)
+        require(document['staged_test_source_sha256']
+                == cls.NATIVE_STAGED_PINS, 'native staged pins drift')
+        require(document['working_test_source_sha256']
+                == cls.NATIVE_WORKING_PINS, 'native working pins drift')
+        require(document['unchanged_core_git_blobs']
+                == cls.NATIVE_CORE_BLOBS, 'native core blobs drift')
+        require(document['staged_test_source_sha256'][
+                    'tests/decode_task_graph/CMakeLists.txt']
+                != document['working_test_source_sha256'][
+                    'tests/decode_task_graph/CMakeLists.txt'],
+                'native staged and working CMakeLists pins must differ')
+
+    @classmethod
+    def check_original_graph(cls, documents):
+        require = cls.require
+        require_int = cls.require_int
+        pairs = (('asan', documents[cls.GRAPH_ASAN], cls.GRAPH_ASAN_PROBE),
+                 ('release', documents[cls.GRAPH_RELEASE],
+                  cls.GRAPH_RELEASE_PROBE))
+        for label, document, probe in pairs:
+            require(document['copyright'] == cls.COPYRIGHT,
+                    'graph copyright drift: ' + label)
+            require(document['frame_decoder_qualified'] is False,
+                    'graph decoder drift: ' + label)
+            require(document['graph_profile'] == 'Synthetic',
+                    'graph profile drift: ' + label)
+            require_int(document['identity_rejections'], 48,
+                        'graph identity rejections drift: ' + label)
+            require_int(document['json_sha_sidecars'], 60,
+                        'graph json sidecars drift: ' + label)
+            require_int(document['original_artifacts'], 30,
+                        'graph original artifacts drift: ' + label)
+            require_int(document['original_cases'], 6,
+                        'graph original cases drift: ' + label)
+            require(document['originals_unchanged'] is True,
+                    'graph originals unchanged drift: ' + label)
+            require(document['pins_sha256'] ==
+                    'e71500661ccf26aaf2a74c623a3037fb899ec844b9dee1feeb'
+                    '8135bb2b9b0111', 'graph pins drift: ' + label)
+            require_int(document['positive_comparisons'], 24,
+                        'graph positive comparisons drift: ' + label)
+            require(document['stage_only'] is True,
+                    'graph stage only drift: ' + label)
+            require(document['status'] ==
+                    'ORIGINAL_STAGE_S3_GRAPH_REPLAY_PASS',
+                    'graph status drift: ' + label)
+            require_hex = cls.require_hex
+            require_hex(document['probe_sha256'], 64,
+                        'graph probe format drift: ' + label)
+            require(document['probe_sha256'] == probe,
+                    'graph probe drift: ' + label)
+            observations = document['observations']
+            require(isinstance(observations, list)
+                    and len(observations) == 24,
+                    'graph observations drift: ' + label)
+            seen = set()
+            for row in observations:
+                require(tuple(sorted(row)) == cls.GRAPH_ROW_KEYS,
+                        'graph observation keys drift: ' + label)
+                require(row['byte_exact'] is True
+                        and row['positive_exit'] == 0,
+                        'graph observation pass drift: ' + label)
+                require(row['identity_controls'] == {
+                    'wrong-band': 2, 'wrong-channel': 2},
+                    'graph identity controls drift: ' + label)
+                sdk = row['sdk_channel']
+                workers = row['workers']
+                geometry = row['packet_geometry']
+                require(type(sdk) is int and sdk in (0, 1, 2),
+                        'graph sdk channel drift: ' + label)
+                require(type(workers) is int and workers in (1, 2, 4, 16),
+                        'graph workers drift: ' + label)
+                require(geometry in ([1920, 1080], [3840, 2160]),
+                        'graph geometry drift: ' + label)
+                require(row['wrong_channel_source'] ==
+                        {0: 1, 1: 2, 2: 1}[sdk],
+                        'graph wrong channel source drift: ' + label)
+                require_hex(row['expected_sha256'], 64,
+                            'graph expected hash format drift: ' + label)
+                expected = cls.GRAPH_ROWS.get(
+                    (sdk, tuple(geometry)))
+                require(expected == (row['expected_bytes'],
+                                     row['expected_sha256']),
+                        'graph expected matrix drift: ' + label)
+                seen.add((sdk, workers, tuple(geometry)))
+            require(seen == set(cls.GRAPH_KEYS),
+                    'graph observation matrix drift: ' + label)
+        asan = documents[cls.GRAPH_ASAN]
+        release = documents[cls.GRAPH_RELEASE]
+        require(asan['probe_sha256'] != release['probe_sha256'],
+                'graph probe must differ between modes')
+        require({key: value for key, value in asan.items()
+                 if key != 'probe_sha256'}
+                == {key: value for key, value in release.items()
+                    if key != 'probe_sha256'},
+                'graph modes must differ only in probe')
+
+    @classmethod
+    def check_replay_family(cls, documents):
+        require = cls.require
+        require_int = cls.require_int
+        require_hex = cls.require_hex
+        independent = documents[cls.INDEPENDENT_REPLAY]
+        provenance = documents[cls.RETAINED_PROVENANCE]
+        retained = documents[cls.RETAINED_REPLAY]
+        require(tuple(sorted(independent)) == cls.REPLAY_KEYS,
+                'independent replay key set drift')
+        require(tuple(sorted(provenance)) == cls.PROVENANCE_KEYS,
+                'retained provenance key set drift')
+        require(tuple(sorted(retained)) == cls.RETAINED_REPLAY_KEYS,
+                'retained replay key set drift')
+        for key in ('captures', 'sdk_build_record', 'sdk_library',
+                    'replay'):
+            require(independent[key] == provenance[key] == retained[key],
+                    'issue321 shared block drift: ' + key)
+        require(independent['captures'] == cls.REPLAY_CAPTURES,
+                'issue321 captures drift')
+        require(independent['sdk_build_record'] == cls.REPLAY_SDK_BUILD,
+                'issue321 sdk build record drift')
+        require(independent['sdk_library'] == cls.REPLAY_SDK_LIBRARY,
+                'issue321 sdk library drift')
+        for document, label in ((independent, 'independent'),
+                                (provenance, 'provenance'),
+                                (retained, 'retained')):
+            require_int(document['indexed_files_verified'], 818,
+                        'issue321 indexed files drift: ' + label)
+            require(document['scope'] ==
+                    'retained Windows artifacts and bounded replay; no '
+                    'conformance claim',
+                    'issue321 scope drift: ' + label)
+            require(list(document['limitations']) ==
+                    list(cls.REPLAY_LIMITATIONS),
+                    'issue321 limitations drift: ' + label)
+        require(independent['checker_sha256']
+                == retained['checker_sha256'] ==
+                '8d11939dbf4f3396c665d2705449a68a929a11c36f7a8520e15'
+                'c0a15ddbdbe34', 'issue321 checker drift')
+        require(independent['copyright'] == cls.COPYRIGHT
+                == retained['copyright'], 'issue321 local copyright drift')
+        require(independent['date'] == '2026-10-31',
+                'independent replay date drift')
+        require(retained['date'] == '2026-11-02',
+                'retained replay date drift')
+        require(independent['executed_from_head']
+                == '9e263c2dbea86a8fee4c10e0372924a9346755f0',
+                'independent replay head drift')
+        require(retained['executed_from_head']
+                == '1554d403ff9b16dbbaa6bdace7853df5f9e5ab6a',
+                'retained replay head drift')
+        require(independent['independence_scope'] ==
+                'Fresh execution in the same Windows machine/trust '
+                'environment; not third-party historical attestation.',
+                'independent replay scope drift')
+        require(retained['independence_scope'] ==
+                'Fresh bounded execution in the same Windows machine/trust '
+                'environment; not third-party historical attestation.',
+                'retained replay scope drift')
+        require(independent['previous_observations_equal'] is True,
+                'independent replay previous observations drift')
+        require(retained['companion'] == {
+            'index_sha256':
+                'dabb98270e8b8a11ebb02001bebd5f8077d8cc2d315732a47838'
+                '62ff65e1c424',
+            'indexed_files_verified': 17}, 'retained replay companion '
+            'drift')
+        replay = independent['replay']
+        require(tuple(sorted(replay)) == ('frames', 'observations', 'status'),
+                'issue321 replay keys drift')
+        require_int(replay['frames'], 25, 'issue321 replay frames drift')
+        require(replay['status'] == 'PASS', 'issue321 replay status drift')
+        observations = replay['observations']
+        require(isinstance(observations, dict)
+                and tuple(sorted(observations)) == ('api', 'state'),
+                'issue321 replay observation keys drift')
+        require(observations['api'] == cls.REPLAY_API,
+                'issue321 api observations drift')
+        state = observations['state']
+        require(isinstance(state, list) and len(state) == 21,
+                'issue321 state observations drift')
+        for row in state:
+            require(tuple(sorted(row)) == (
+                'bytes', 'frame', 'normalized_equal', 'normalized_sha256',
+                'profile', 'raw_equal', 'sdk_state'),
+                'issue321 state row keys drift')
+            require(row['normalized_equal'] is True
+                    and row['raw_equal'] is False,
+                    'issue321 state row equality drift')
+            require_hex(row['normalized_sha256'], 64,
+                        'issue321 state hash format drift')
+            require(isinstance(row['sdk_state'], list)
+                    and len(row['sdk_state']) == 3
+                    and all(type(value) is int for value in row['sdk_state']),
+                    'issue321 state sdk_state drift')
+        for profile in ('low', 'medium', 'high'):
+            rows = [row for row in state if row['profile'] == profile]
+            require([row['frame'] for row in rows]
+                    == [0, 1, 2, 3, 4, 5, 6],
+                    'issue321 state frames drift: ' + profile)
+            require([row['bytes'] for row in rows]
+                    == cls.REPLAY_STATE_BYTES[profile],
+                    'issue321 state bytes drift: ' + profile)
+            require([row['normalized_sha256'] for row in rows]
+                    == cls.REPLAY_STATE_SHA[profile],
+                    'issue321 state hashes drift: ' + profile)
+
+    @classmethod
+    def check_validation_family(cls, documents):
+        require = cls.require
+        require_int = cls.require_int
+        require_hex = cls.require_hex
+        independent = documents[cls.INDEPENDENT_REPLAY]
+        validation = documents[cls.INDEPENDENT_VALIDATION]
+        path = documents[cls.PATH_NORMALIZATION]
+        toolchain_validation = documents[cls.TOOLCHAIN_VALIDATION]
+        drift = documents[cls.TOOLCHAIN_DRIFT]
+        archive = documents[cls.RETAINED_ARCHIVE]
+        inspection = documents[cls.ORIGIN_INSPECTION]
+        retained = documents[cls.RETAINED_REPLAY]
+        require(archive == cls.RETAINED_ARCHIVE_DOCUMENT,
+                'retained archive document drift')
+        require(path['retained_record_recheck'] == cls.PN_RECHECK,
+                'path normalization recheck drift')
+        require(archive['index_sha256']
+                == retained['companion']['index_sha256'],
+                'retained archive index pin drift')
+        require_int(archive['indexed_files'], 17,
+                    'retained archive indexed files drift')
+        require(archive['indexed_files']
+                == retained['companion']['indexed_files_verified']
+                == path['retained_record_recheck'][
+                    'archive_indexed_files_verified'],
+                'retained archive indexed file count drift')
+        require(archive['readback_files_including_index']
+                == archive['indexed_files'] + 1,
+                'retained archive readback count drift')
+
+        require(validation['base_head']
+                == independent['executed_from_head']
+                == '9e263c2dbea86a8fee4c10e0372924a9346755f0',
+                'independent validation base head drift')
+        require(validation['command']
+                == 'ctest --test-dir build -C Release --output-on-failure',
+                'independent validation command drift')
+        require(validation['configuration']
+                == 'Existing quality-state-only Release; tests ON; '
+                   'upstream/benchmarks/CUDA OFF',
+                'independent validation configuration drift')
+        require(validation['copyright'] == cls.COPYRIGHT,
+                'independent validation copyright drift')
+        require(validation['date'] == '2026-10-31',
+                'independent validation date drift')
+        require(validation['file_sha256_basis']
+                == 'Executed/read working-tree bytes; new committed head '
+                   'requires hosted CI.',
+                'independent validation hash basis drift')
+        require_int(validation['failed'], 0,
+                    'independent validation failed drift')
+        require_int(validation['passed'], 41,
+                    'independent validation passed drift')
+        require_int(validation['skipped'], 0,
+                    'independent validation skipped drift')
+        require_int(validation['unit_controls'], 21,
+                    'independent validation unit controls drift')
+        require(validation['platform'] == 'native Windows x64 CPU',
+                'independent validation platform drift')
+        require(validation['wall_seconds'] == 43.23,
+                'independent validation wall seconds drift')
+        require(validation['file_sha256'] == cls.IV_FILE_SHA,
+                'independent validation file pins drift')
+        require(validation['file_sha256'][
+                    'docs/evidence/issue321-independent-replay-'
+                    '20261031.json']
+                == hashlib.sha256(
+                    cls.check_content_file(
+                        cls.root, cls.INDEPENDENT_REPLAY)
+                    .replace(b'\n', b'\r\n')).hexdigest(),
+                'independent validation replay CRLF pin drift')
+        require(validation['file_sha256'][
+                    'docs/evidence/issue321-origin-inspection-'
+                    '20261031.json']
+                == hashlib.sha256(
+                    cls.check_content_file(
+                        cls.root, cls.ORIGIN_INSPECTION)
+                    .replace(b'\n', b'\r\n')).hexdigest(),
+                'independent validation origin CRLF pin drift')
+        require(cls.check_test_rows(validation['tests'], 41),
+                'independent validation tests drift')
+
+        require(path['base_head']
+                == 'ff57bd4693e1defd0e037269af15d5dcef28f9c0',
+                'path normalization base head drift')
+        require(path['copyright'] == cls.COPYRIGHT,
+                'path normalization copyright drift')
+        require(path['date'] == '2026-10-31',
+                'path normalization date drift')
+        require(path['file_sha256'] == cls.PN_FILE_SHA,
+                'path normalization file pins drift')
+        require(path['file_sha256_basis']
+                == 'Executed working-tree bytes; historical 2026-10-30 '
+                   'inventories are unchanged.',
+                'path normalization hash basis drift')
+        require(list(path['limitations']) == list(cls.PN_LIMITATIONS),
+                'path normalization limitations drift')
+        require_int(path['provenance_unit_controls'], 17,
+                    'path normalization unit controls drift')
+        require(path['provenance_unit_result'] == 'PASS',
+                'path normalization unit result drift')
+        require(path['regression_before_fix']
+                == 'Root-canonicalization control failed with '
+                   'ValueError: link input record differs.',
+                'path normalization regression drift')
+        require(path['scope']
+                == 'Local working-tree correction; hosted CI on a '
+                   'committed revised head remains required.',
+                'path normalization scope drift')
+        ctest = path['ctest']
+        require(tuple(sorted(ctest)) == (
+            'command', 'configuration', 'failed', 'passed', 'platform',
+            'skipped', 'tests', 'wall_seconds'),
+            'path normalization ctest keys drift')
+        require(ctest['command']
+                == 'ctest --test-dir build -C Release --output-on-failure',
+                'path normalization command drift')
+        require(ctest['configuration'] == cls.PN_CTEST_CONFIG,
+                'path normalization configuration drift')
+        require_int(ctest['failed'], 0,
+                    'path normalization ctest failed drift')
+        require_int(ctest['passed'], 41,
+                    'path normalization ctest passed drift')
+        require_int(ctest['skipped'], 0,
+                    'path normalization ctest skipped drift')
+        require(ctest['platform'] == 'native Windows x64 CPU',
+                'path normalization platform drift')
+        require(ctest['wall_seconds'] == 41.38,
+                'path normalization wall seconds drift')
+        require(cls.check_test_rows(ctest['tests'], 41),
+                'path normalization tests drift')
+
+        require(toolchain_validation['base_head']
+                == retained['executed_from_head']
+                == drift['executed_from_head']
+                == '1554d403ff9b16dbbaa6bdace7853df5f9e5ab6a',
+                'toolchain validation base head drift')
+        require(toolchain_validation['command']
+                == 'ctest --test-dir build -C Release --output-on-failure '
+                   '--output-junit issue321-20261102.xml',
+                'toolchain validation command drift')
+        require(toolchain_validation['configuration']
+                == 'Existing quality-state-only Release; tests ON; '
+                   'upstream/benchmarks/CUDA OFF',
+                'toolchain validation configuration drift')
+        require(toolchain_validation['copyright'] == cls.COPYRIGHT,
+                'toolchain validation copyright drift')
+        require(toolchain_validation['date'] == '2026-11-02',
+                'toolchain validation date drift')
+        require(toolchain_validation['elapsed_seconds'] == 43.12,
+                'toolchain validation elapsed seconds drift')
+        require_int(toolchain_validation['failed'], 0,
+                    'toolchain validation failed drift')
+        require_int(toolchain_validation['passed'], 41,
+                    'toolchain validation passed drift')
+        require_int(toolchain_validation['registered'], 41,
+                    'toolchain validation registered drift')
+        require_int(toolchain_validation['skipped'], 0,
+                    'toolchain validation skipped drift')
+        require_int(toolchain_validation['provenance_contract_controls'],
+                    31, 'toolchain validation controls drift')
+        require(toolchain_validation['platform']
+                == 'native Windows x64 CPU',
+                'toolchain validation platform drift')
+        require(toolchain_validation['file_sha256_basis']
+                == 'Executed/read working-tree bytes; committed revised '
+                   'head requires separate hosted CI.',
+                'toolchain validation hash basis drift')
+        require(toolchain_validation['file_sha256'] == cls.TV_FILE_SHA,
+                'toolchain validation file pins drift')
+        require(toolchain_validation['file_sha256'][
+                    'docs/evidence/issue321-retained-replay-20261102.json']
+                == hashlib.sha256(
+                    cls.check_content_file(cls.root, cls.RETAINED_REPLAY)
+                    .replace(b'\n', b'\r\n')).hexdigest(),
+                'toolchain validation retained replay CRLF pin drift')
+        require(toolchain_validation['file_sha256'][
+                    'docs/evidence/issue321-toolchain-drift-20261102.json']
+                == hashlib.sha256(
+                    cls.check_content_file(root=cls.root,
+                                           relative=cls.TOOLCHAIN_DRIFT)
+                    .replace(b'\n', b'\r\n')).hexdigest(),
+                'toolchain validation drift CRLF pin drift')
+        require(cls.check_test_rows(toolchain_validation['tests'], 41),
+                'toolchain validation tests drift')
+
+        require(drift['checker_sha256']
+                == toolchain_validation['file_sha256'][
+                    'tools/verify_issue321_toolchain.py']
+                == '94a5c45b4845f9a484aa367c393b7494f5da736c8fc7973ff9'
+                   '6395e94aa30342', 'toolchain drift checker pin drift')
+        require(drift['compiler_record_sha256']
+                == independent['sdk_build_record'][
+                    'compiler_record_sha256'],
+                'toolchain drift compiler record drift')
+        require(drift['current_compiler_sha256'] ==
+                'fe251ef50a1545b1b0835ee17b1e785459712b38d79e45b5c1d3d2'
+                '8970a36619',
+                'toolchain drift current compiler pin drift')
+        require(drift['copyright'] == cls.COPYRIGHT,
+                'toolchain drift copyright drift')
+        require(drift['date'] == '2026-11-02',
+                'toolchain drift date drift')
+        require(drift['historical_compiler_identity']
+                == 'NOT_ESTABLISHED',
+                'toolchain drift historical identity drift')
+        require(list(drift['limitations']) == list(cls.TD_LIMITATIONS),
+                'toolchain drift limitations drift')
+        require(drift['observed_version'] == '19.44.35229.0'
+                == independent['captures']['api']['build_record'][
+                    'compiler_version']
+                == independent['captures']['state']['build_record'][
+                    'compiler_version'],
+                'toolchain drift observed version drift')
+        require(drift['recorded_version'] == '19.44.35228.0'
+                == independent['sdk_build_record']['compiler_version'],
+                'toolchain drift recorded version drift')
+        require(drift['version_equal'] is False,
+                'toolchain drift version equality drift')
+        require(drift['status'] == 'TOOLCHAIN_VERSION_DRIFT',
+                'toolchain drift status drift')
+        require(drift['platform'] == 'native Windows x64 CPU',
+                'toolchain drift platform drift')
+        require(drift['probe_arguments'] == ['/Bv'],
+                'toolchain drift probe arguments drift')
+        require_int(drift['probe_exit_code'], 2,
+                    'toolchain drift probe exit drift')
+        require(drift['scope']
+                == 'Current local compiler probe versus retained CMake '
+                   'version; not historical attestation.',
+                'toolchain drift scope drift')
+
+        require(inspection['archive_sha256']
+                == independent['sdk_library']['sha256'],
+                'origin inspection archive pin drift')
+        require(inspection['baseline_commit']
+                == cls.FROZEN_UPSTREAM_BASELINE,
+                'origin inspection upstream baseline drift')
+        require(inspection['compile_record_sha256']
+                == independent['sdk_build_record'][
+                    'compile_record_sha256'],
+                'origin inspection compile record drift')
+        require(inspection['copyright'] == cls.COPYRIGHT,
+                'origin inspection copyright drift')
+        require(inspection['date'] == '2026-10-31',
+                'origin inspection date drift')
+        require(inspection['historical_source_to_binary']
+                == 'NOT_ESTABLISHED',
+                'origin inspection historical binding drift')
+        require(inspection['observed_checkout_head']
+                == 'aec37c1f990a4b3dda3e3103154ec2b4e3bdfa2b',
+                'origin inspection observed head drift')
+        require(inspection['scope']
+                == 'Current retained source/object observations; not '
+                   'historical source-to-binary attestation.',
+                'origin inspection scope drift')
+        require(inspection['source_sha256'] == cls.OI_SOURCE_SHA
+                == {key: validation['file_sha256'][key]
+                    for key in cls.OI_SOURCE_SHA},
+                'origin inspection source pins drift')
+        members = inspection['members']
+        require(isinstance(members, list) and len(members) == 67,
+                'origin inspection members drift')
+        member_bytes = 0
+        for index, member in enumerate(members):
+            require(tuple(sorted(member)) == (
+                'bytes', 'machine', 'member_index',
+                'retained_object_equal', 'retained_object_exists',
+                'sha256'), 'origin inspection member keys drift')
+            require_int(member['member_index'], index,
+                        'origin inspection member index drift')
+            require(type(member['bytes']) is int and member['bytes'] > 0,
+                    'origin inspection member bytes drift')
+            require_int(member['machine'], 34404,
+                        'origin inspection member machine drift')
+            require(member['retained_object_equal'] is True
+                    and member['retained_object_exists'] is True,
+                    'origin inspection member equality drift')
+            require_hex(member['sha256'], 64,
+                        'origin inspection member hash format drift')
+            member_bytes += member['bytes']
+        require(members[0] == {
+            'bytes': 6218, 'machine': 34404, 'member_index': 0,
+            'retained_object_equal': True,
+            'retained_object_exists': True,
+            'sha256':
+                'd5fbffc61d8210b1ebcd59cb97b69e225ae3c9b1240a2914630'
+                '6a072c2653f88'}, 'origin inspection first member drift')
+        require(members[-1] == {
+            'bytes': 100110, 'machine': 34404, 'member_index': 66,
+            'retained_object_equal': True,
+            'retained_object_exists': True,
+            'sha256':
+                '3f234e2c284fb3981cdf45fcc53460ad31f58ea48d0b24157c92a7'
+                '34cdbe79c0'}, 'origin inspection last member drift')
+        require_int(member_bytes, 2642583,
+                    'origin inspection member byte sum drift')
+        sources = inspection['sources']
+        require(isinstance(sources, list) and len(sources) == 67,
+                'origin inspection sources drift')
+        for source in sources:
+            require(tuple(sorted(source)) == (
+                'baseline_blob_sha256', 'current_sha256',
+                'lf_normalized_equal', 'raw_equal', 'source'),
+                'origin inspection source keys drift')
+            require(source['lf_normalized_equal'] is True
+                    and source['raw_equal'] is True,
+                    'origin inspection source equality drift')
+            require(source['baseline_blob_sha256']
+                    == source['current_sha256'],
+                    'origin inspection source hash drift')
+            require_hex(source['current_sha256'], 64,
+                        'origin inspection source hash format drift')
+            require(isinstance(source['source'], str)
+                    and source['source'],
+                    'origin inspection source name drift')
+        require(sources[0] == {
+            'baseline_blob_sha256':
+                'e81bcdee9bdcdcc6f99059e67361ad3f2152a6b3fd5d39c13070'
+                'c9db079de372',
+            'current_sha256':
+                'e81bcdee9bdcdcc6f99059e67361ad3f2152a6b3fd5d39c13070'
+                'c9db079de372',
+            'lf_normalized_equal': True, 'raw_equal': True,
+            'source': 'Codec/DemoasicFrames.cpp'},
+            'origin inspection first source drift')
+        require(sources[-1] == {
+            'baseline_blob_sha256':
+                '922a35da6d4f775f7d513978c87473fd006e0c997c079f4aa7e8'
+                'a8b8ddd4ff5d',
+            'current_sha256':
+                '922a35da6d4f775f7d513978c87473fd006e0c997c079f4aa7e8'
+                'a8b8ddd4ff5d',
+            'lf_normalized_equal': True, 'raw_equal': True,
+            'source': 'WarpLib/GeoMeshYuy2.c'},
+            'origin inspection last source drift')
+
+    @classmethod
+    def check_test_rows(cls, rows, expected_count):
+        require = cls.require
+        require(isinstance(rows, list) and len(rows) == expected_count,
+                'validation test row count drift')
+        names = []
+        for row in rows:
+            require(isinstance(row, dict)
+                    and tuple(sorted(row)) == ('name', 'result'),
+                    'validation test row drift')
+            require(row['result'] == 'PASS',
+                    'validation test result drift')
+            require(isinstance(row['name'], str) and row['name'],
+                    'validation test name drift')
+            names.append(row['name'])
+        require(tuple(names) == cls.IV_TESTS,
+                'validation test names drift')
+        return True
+
+    @classmethod
+    def check_windows_corpus(cls, documents):
+        require = cls.require
+        require_int = cls.require_int
+        require_hex = cls.require_hex
+        corpus = documents[cls.WINDOWS_CORPUS]
+        replay = documents[cls.INDEPENDENT_REPLAY]
+        require(corpus['comparison'] == cls.WC_COMPARISON,
+                'windows corpus comparison drift')
+        require(corpus['differences'] == [],
+                'windows corpus differences drift')
+        require(corpus['indexes'] == cls.WC_INDEXES,
+                'windows corpus indexes drift')
+        require(list(corpus['limitations']) == list(cls.WC_LIMITATIONS),
+                'windows corpus limitations drift')
+        require(corpus['order_counts'] == {
+            'linux_compared': 480, 'windows': 646},
+            'windows corpus order counts drift')
+        require(corpus['packet_frmr_records'] == [],
+                'windows corpus frmr records drift')
+        provenance = corpus['provenance_verified']
+        require({key: value for key, value in provenance.items()
+                 if key != 'upstream_tree'}
+                == cls.WC_PROVENANCE_REST,
+                'windows corpus provenance drift')
+        require(provenance['upstream_tree']
+                == cls.FROZEN_UPSTREAM_TREE,
+                'windows corpus upstream tree drift')
+        require(corpus['scope'] ==
+                'integrity and independent bounded packet observations; '
+                'not codec conformance', 'windows corpus scope drift')
+        require(corpus['validation'] == cls.WC_VALIDATION,
+                'windows corpus validation drift')
+        require(corpus['codec_equal_indices'] == {
+            profile: list(range(120))
+            for profile in ('filmscan1', 'high', 'low', 'medium')},
+            'windows corpus codec equal indices drift')
+        require(sum(item['files_ok']
+                    for item in corpus['indexes'].values()) == 1594,
+                'windows corpus index file sum drift')
+
+        state_trace = corpus['state_trace']
+        require(isinstance(state_trace, list) and len(state_trace) == 21,
+                'windows corpus state trace drift')
+        state_replay = replay['replay']['observations']['state']
+        require(len(state_replay) == len(state_trace),
+                'windows corpus state trace length drift')
+        for order, (row, observed) in enumerate(
+                zip(state_trace, state_replay)):
+            require(tuple(sorted(row)) == cls.WC_STATE_KEYS,
+                    'windows corpus state keys drift')
+            profile = row['profile']
+            frame = row['frame']
+            require(profile in cls.WC_STATE_LIMITS,
+                    'windows corpus state profile drift')
+            require_int(frame, order % 7, 'windows corpus state frame drift')
+            require_int(row['ufrm'], frame, 'windows corpus ufrm drift')
+            require_int(row['frame_number_tag_69'], frame + 1,
+                        'windows corpus frame tag drift')
+            require_int(row['limit'], cls.WC_STATE_LIMITS[profile],
+                        'windows corpus state limit drift')
+            require_int(row['fs_rate_limiter_trace'], 0,
+                        'windows corpus fs rate limiter drift')
+            require_int(row['overbitrate_trace'],
+                        cls.WC_STATE_OVERRATE[frame],
+                        'windows corpus overbitrate drift')
+            require_int(row['lastgopbitcount_trace'],
+                        cls.WC_STATE_LASTGOP[profile][frame],
+                        'windows corpus lastgop drift')
+            require(row['prior_bitrate_at_fallback_30']
+                    == cls.WC_STATE_PRIOR[profile][frame],
+                    'windows corpus prior bitrate drift')
+            require_int(row['bytes'], observed['bytes'],
+                        'windows corpus replay bytes drift')
+            require(observed['profile'] == profile
+                    and observed['frame'] == frame,
+                    'windows corpus replay identity drift')
+            require(observed['sdk_state'] == [
+                row['overbitrate_trace'],
+                row['fs_rate_limiter_trace'],
+                row['lastgopbitcount_trace']],
+                'windows corpus replay sdk_state drift')
+
+        volatile = corpus['volatile_metadata_differences']
+        require(isinstance(volatile, list) and len(volatile) == 480,
+                'windows corpus volatile rows drift')
+        require(volatile[0] == cls.WC_VOL_FIRST,
+                'windows corpus volatile first row drift')
+        require(volatile[-1] == cls.WC_VOL_LAST,
+                'windows corpus volatile last row drift')
+        positions = set()
+        for row in volatile:
+            require(tuple(sorted(row)) == ('fields', 'frame', 'profile'),
+                    'windows corpus volatile row keys drift')
+            require(row['profile'] in
+                    ('filmscan1', 'high', 'low', 'medium'),
+                    'windows corpus volatile profile drift')
+            require(type(row['frame']) is int and 0 <= row['frame'] < 120,
+                    'windows corpus volatile frame drift')
+            fields = row['fields']
+            require(isinstance(fields, list) and len(fields) == 3,
+                    'windows corpus volatile fields drift')
+            require([entry.get('field') for entry in fields]
+                    == ['GUID', 'TIMC', 'TIME'],
+                    'windows corpus volatile field names drift')
+            for entry in fields:
+                require(tuple(sorted(entry)) == (
+                    'field', 'linux_value_sha256',
+                    'windows_value_sha256'),
+                    'windows corpus volatile entry keys drift')
+                require_hex(entry['linux_value_sha256'], 64,
+                            'windows corpus volatile linux hash drift')
+                require_hex(entry['windows_value_sha256'], 64,
+                            'windows corpus volatile windows hash drift')
+            positions.add((row['profile'], row['frame']))
+        require(len(positions) == 480,
+                'windows corpus volatile positions drift')
+
+    @classmethod
+    def check_pr337(cls, root, documents):
+        require = cls.require
+        require_int = cls.require_int
+        require_hex = cls.require_hex
+        document = documents[cls.PR337]
+        require(document['changed_file_blobs'] == cls.PR337_CHANGED,
+                'pr337 changed file blobs drift')
+        require(document['compiler_version'] == '19.44.35229',
+                'pr337 compiler version drift')
+        require(document['copyright'] == cls.COPYRIGHT,
+                'pr337 copyright drift')
+        require(document['frame_decoder_qualified'] is False,
+                'pr337 decoder drift')
+        require(document['graph_profile'] == 'Synthetic',
+                'pr337 graph profile drift')
+        require(document['platform'] == 'native Windows x64',
+                'pr337 platform drift')
+        require(document['publication'] == 'local sanitized receipt only',
+                'pr337 publication drift')
+        require(document['source_sha'] ==
+                '0429eebe99cbe92551e960dc49d705f4003f1442',
+                'pr337 source sha drift')
+        require(document['date'] == '2026-11-01', 'pr337 date drift')
+        require(document['cmake'] == 'cmake version 3.31.6-msvc6',
+                'pr337 cmake drift')
+        require(document['python'] == 'Python 3.10.9',
+                'pr337 python drift')
+        for relative in (cls.NATIVE_VALIDATION, cls.GRAPH_ASAN,
+                         cls.GRAPH_RELEASE):
+            data = cls.check_content_file(root, relative)
+            meta = cls.PR337_CHANGED[relative]
+            prov = document['changed_file_blobs'][relative]
+            require(cls.git_blob_sha1(data) == meta['git_blob']
+                    == prov['git_blob'],
+                    'pr337 git blob drift: ' + relative)
+            require(hashlib.sha256(
+                        data.replace(b'\n', b'\r\n')).hexdigest()
+                    == meta['working_sha256']
+                    == prov['working_sha256'],
+                    'pr337 working sha drift: ' + relative)
+        native = documents[cls.NATIVE_VALIDATION]
+        require(native['working_test_source_sha256'][
+                    'tests/decode_task_graph/CMakeLists.txt']
+                == cls.PR337_CHANGED[
+                    'tests/decode_task_graph/CMakeLists.txt'][
+                    'working_sha256'],
+                'pr337 and native CMakeLists working pin drift')
+        for relative in (
+                'tests/decode_task_graph/replay_original_s3_144.cpp',
+                'tests/test_spatial_attachment_replay_144.py',
+                'tests/validate_spatial_attachment_144.py'):
+            require(native['staged_test_source_sha256'][relative]
+                    == native['working_test_source_sha256'][relative],
+                    'native test source staging drift: ' + relative)
+        require_hex(document['source_sha'], 40, 'pr337 source sha format')
+        crash = document['crash_control']
+        require(crash == {
+            'copyright': cls.COPYRIGHT,
+            'control':
+                'Real native non-decoder subprocess terminates with '
+                'access-violation status after forged valid rejection '
+                'witness',
+            'exit_hex': '0xC0000005',
+            'witness_observed': True,
+            'rejected_by_harness_modes': [
+                'normal', 'wrong-band', 'wrong-channel'],
+            'false_positive_count': 0,
+            'source_sha256':
+                'b678fbf032c6e3008cb0c12c691a677b858457b4458d785892b2'
+                '76009ffcf63a',
+            'probe_sha256':
+                '7702e8d445f46c71cca1e1521d2bf80074b9526c86ec0738465c'
+                '8835b0f4f7bf',
+            'source':
+                '// Copyright (c) 2026 HyperCine Contributors.\n'
+                '// Dual-licensed MIT OR Apache-2.0. See LICENSE-MIT and '
+                'LICENSE-APACHE.\n'
+                '#include <windows.h>\n'
+                '#include <cstdio>\n'
+                'int main() {\n'
+                '  std::puts("S3_IDENTITY_REJECTED '
+                'no_output_access=1 drained=1 source_channel=1");\n'
+                '  std::fflush(stdout);\n'
+                '  TerminateProcess(GetCurrentProcess(), 0xC0000005u);\n'
+                '  return 2;\n'
+                '}\n'}, 'pr337 crash control drift')
+        runs = document['runs']
+        require(tuple(sorted(runs)) == ('asan', 'release'),
+                'pr337 run keys drift')
+        asan = runs['asan']
+        release = runs['release']
+        require(tuple(sorted(asan)) == cls.PR337_ASAN_TEST_KEYS,
+                'pr337 asan keys drift')
+        require(tuple(sorted(release)) == cls.PR337_RELEASE_TEST_KEYS,
+                'pr337 release keys drift')
+        require_int(asan['asan_runtime_startup_exit'], 1,
+                    'pr337 asan runtime startup drift')
+        require(asan['asan_runtime_executed_help'] is True,
+                'pr337 asan runtime help drift')
+        require(asan['asan_runtime_import']
+                == ['clang_rt.asan_dynamic-x86_64.dll'],
+                'pr337 asan runtime import drift')
+        require(asan['instrumented_projects'] == cls.PR337_INSTRUMENTED,
+                'pr337 instrumented projects drift')
+        for run, data, flags, probe, junit in (
+                ('asan', asan, cls.PR337_ASAN_FLAGS,
+                 cls.PR337_REPLAY_PROBES['asan'],
+                 'be5e7c9d95964c53759c92b7bfb339d5dc8b2e3fe74987271fee4'
+                 'd3ea9480c2f'),
+                ('release', release, cls.PR337_RELEASE_FLAGS,
+                 cls.PR337_REPLAY_PROBES['release'],
+                 '41f334e9e3f513d3500e9b98cebd6bc299d14309f6510b3e258d7'
+                 '3bd5349b39f')):
+            require_int(data['build_exit'], 0,
+                        'pr337 build exit drift: ' + run)
+            require_int(data['configure_exit'], 0,
+                        'pr337 configure exit drift: ' + run)
+            require_int(data['ctest_exit'], 0,
+                        'pr337 ctest exit drift: ' + run)
+            require_int(data['failed'], 0, 'pr337 failed drift: ' + run)
+            require_int(data['passed'], 32, 'pr337 passed drift: ' + run)
+            require_int(data['skipped'], 0, 'pr337 skipped drift: ' + run)
+            require(data['flags'] == flags, 'pr337 flags drift: ' + run)
+            require(data['junit_sha256'] == junit,
+                    'pr337 junit drift: ' + run)
+            require(data['probe_sha256'] == probe,
+                    'pr337 probe drift: ' + run)
+            tests = data['tests']
+            require(isinstance(tests, list) and len(tests) == 32,
+                    'pr337 tests drift: ' + run)
+            require(tuple(row['name'] for row in tests)
+                    == cls.NATIVE_TESTS,
+                    'pr337 test names drift: ' + run)
+            for row in tests:
+                require(tuple(sorted(row)) == cls.PR337_TEST_KEYS,
+                        'pr337 test row keys drift: ' + run)
+                require(row['failure'] is False
+                        and row['skipped'] is False
+                        and row['status'] == 'run',
+                        'pr337 test row status drift: ' + run)
+                seconds = row['seconds']
+                try:
+                    valid_seconds = (isinstance(seconds, str)
+                                     and bool(seconds)
+                                     and float(seconds) >= 0)
+                except ValueError:
+                    valid_seconds = False
+                require(valid_seconds,
+                        'pr337 test seconds drift: ' + run)
+            expected = dict(documents[
+                cls.GRAPH_ASAN if run == 'asan' else cls.GRAPH_RELEASE])
+            expected['probe_sha256'] = probe
+            require(data['original_replay'] == expected,
+                    'pr337 original replay drift: ' + run)
+
+    @classmethod
+    def check_structure(cls, root, documents):
+        require = cls.require
+        require(tuple(sorted(documents)) == tuple(sorted(cls.FILES)),
+                'document set drift')
+        for relative in cls.FILES:
+            document = documents[relative]
+            require(isinstance(document, dict),
+                    'JSON object drift: ' + relative)
+            require(tuple(sorted(document)) == cls.JSON_KEYS[relative],
+                    'top-level key drift: ' + relative)
+        cls.check_ffmpeg_1080(documents[cls.FFMPEG_1080])
+        cls.check_reference_lane(documents[cls.REFERENCE_LANE])
+        cls.check_native_validation(documents[cls.NATIVE_VALIDATION])
+        cls.check_original_graph(documents)
+        cls.check_replay_family(documents)
+        cls.check_validation_family(documents)
+        cls.check_windows_corpus(documents)
+        cls.check_pr337(cls.root, documents)
+        return documents
+
+    @staticmethod
+    def apply_doc_mutation(documents, alias, path, value):
+        target = documents[
+            RequiredCommandEvidenceJsonReceiptTests.DOC_ALIASES[alias]]
+        for key in path[:-1]:
+            target = target[key]
+        last = path[-1]
+        if value == 'POP':
+            del target[last]
+        elif value == 'FLIP':
+            items = list(target[last])
+            items[0], items[1] = items[1], items[0]
+            target[last] = items
+        else:
+            target[last] = value
+
+    STRUCTURE_MUTATIONS = [
+        ('ffmpeg', ('state',), 'PASS'),
+        ('ffmpeg', ('release_gate',), 'PASS'),
+        ('ffmpeg', ('oracle_qualified',), True),
+        ('ffmpeg', ('controls', 'quant_mutation'), 'SAME'),
+        ('ffmpeg', ('controls', 'zero_initial_tag'), 'REJECTED'),
+        ('ffmpeg', ('stream', 'width'), 3840),
+        ('ffmpeg', ('stream', 'pix_fmt'), 'yuv420p'),
+        ('ffmpeg', ('plan', 'packet_sha256'), '0' * 64),
+        ('ffmpeg', ('plan', 'source_sha256'), '0' * 64),
+        ('ffmpeg', ('plan', 'harness_sha256'), '0' * 64),
+        ('ffmpeg', ('plan', 'mutation', 'original_quant'), 17),
+        ('ffmpeg', ('plan', 'mutation', 'value_byte_offset'), 65670),
+        ('ffmpeg', ('plan', 'tools', 'ffmpeg', 'sha256'), '0' * 64),
+        ('ffmpeg', ('plan', 'tools', 'ffprobe', 'version'), 'other'),
+        ('ffmpeg', ('arms', 'native_yuv422p10le', 'output_sha256'),
+         '0' * 64),
+        ('ffmpeg', ('arms', 'native_yuv422p10le', 'repeats'), 4),
+        ('ffmpeg', ('arms', 'bt709_full_neighbor', 'output_sha256'),
+         '0' * 64),
+        ('ffmpeg', ('arms', 'bt709_full_neighbor',
+                    'source_rows_as_stored', 'rgb_psnr_db'), 1.0),
+        ('ffmpeg', ('arms', 'bt709_limited_neighbor',
+                    'source_rows_reversed', 'rgb_max_abs'), 12),
+        ('ffmpeg', ('quant_mutation_evidence', 'decoder_exit'), 1),
+        ('ffmpeg', ('quant_mutation_evidence', 'mutated_packet_sha256'),
+         '0' * 64),
+        ('ffmpeg', ('quant_mutation_evidence', 'output_sha256'), '0' * 64),
+        ('ffmpeg', ('zero_initial_tag_output_equal_original',), False),
+        ('ffmpeg', ('zero_initial_tag_decoder_exit',), 1),
+        ('ffmpeg', ('plan', 'arms'), 'POP'),
+        ('ffmpeg', ('arms',), 'POP'),
+        ('reference_lane', ('counts', 'PASS'), 7),
+        ('reference_lane', ('counts', 'BLOCKED'), 5),
+        ('reference_lane', ('counts', 'FAIL'), 1),
+        ('reference_lane', ('coverage', 'complete'), True),
+        ('reference_lane', ('coverage', 'required'), 4),
+        ('reference_lane', ('coverage', 'required_registered'), 'POP'),
+        ('reference_lane', ('coverage', 'registration_missing'), 'FLIP'),
+        ('reference_lane', ('coverage', 'lane_registered'), 'FLIP'),
+        ('reference_lane', ('coverage', 'unregistered'), [1]),
+        ('reference_lane', ('ctest_exit',), 1),
+        ('reference_lane', ('gate_exit',), 0),
+        ('reference_lane', ('independent_pixel_oracle', 'qualified'), True),
+        ('reference_lane', ('independent_pixel_oracle', 'state'), 'PASS'),
+        ('reference_lane', ('reference_lane',), 'PASS'),
+        ('reference_lane', ('release_gate',), 'PASS'),
+        ('reference_lane', ('schema_version',), 2),
+        ('reference_lane', ('scope',), 'other'),
+        ('reference_lane', ('tests',), 'POP'),
+        ('reference_lane', ('tests', 0, 'state'), 'PASS'),
+        ('reference_lane', ('tests', 0, 'gate_exit'), 0),
+        ('reference_lane', ('tests', 0, 'classification'),
+         'PASS_EXECUTION_ONLY'),
+        ('reference_lane', ('tests', 0, 'reason'), 'other'),
+        ('reference_lane', ('tests', 0, 'required'), True),
+        ('reference_lane', ('tests', 0, 'test'), 'other'),
+        ('reference_lane', ('tests', 13, 'state'), 'BLOCKED'),
+        ('reference_lane', ('tests', 6, 'required'), False),
+        ('native', ('base',), '0' * 40),
+        ('native', ('date',), '2026-10-31'),
+        ('native', ('platform',), 'other'),
+        ('native', ('python',), '3.11.0'),
+        ('native', ('cmake',), '3.31.5'),
+        ('native', ('scope',), 'other'),
+        ('native', ('hash_basis',), 'other'),
+        ('native', ('tested_revision',), 'other'),
+        ('native', ('copyright',), 'other'),
+        ('native', ('asan_options',), 'other'),
+        ('native', ('asan_runtime_dependency_verified',), False),
+        ('native', ('frame_decoder_qualified',), True),
+        ('native', ('scalar_arithmetic_unchanged',), False),
+        ('native', ('scheduler_unchanged',), False),
+        ('native', ('upstream_unchanged',), False),
+        ('native', ('protocol_unit_methods',), 7),
+        ('native', ('configuration', 'HYPERCINE_BUILD_UPSTREAM'), True),
+        ('native', ('configuration',
+                    'HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY'), False),
+        ('native', ('configuration', 'HYPERCINE_BUILD_BENCHMARKS'), True),
+        ('native', ('configuration', 'HYPERCINE_S3_ORIGINAL_ROOT'),
+         'other'),
+        ('native', ('initial_invalid_asan_configuration', 'passed'), 15),
+        ('native', ('initial_invalid_asan_configuration', 'failed'), 15),
+        ('native', ('initial_invalid_asan_configuration',
+                    'compiler_C4530_warnings'), 8),
+        ('native', ('initial_invalid_asan_configuration',
+                    'CMAKE_CXX_FLAGS'), 'other'),
+        ('native', ('initial_invalid_asan_configuration',
+                    'missing_required_flag'), '/x'),
+        ('native', ('initial_invalid_asan_configuration',
+                    'disposition'), 'other'),
+        ('native', ('initial_invalid_asan_configuration',
+                    'failed_tests'), 'POP'),
+        ('native', ('initial_invalid_asan_configuration',
+                    'failed_tests'), 'FLIP'),
+        ('native', ('runs', 'asan', 'passed'), 31),
+        ('native', ('runs', 'asan', 'failed'), 1),
+        ('native', ('runs', 'asan', 'skipped'), 1),
+        ('native', ('runs', 'asan', 'flags', 'CMAKE_CXX_FLAGS'), 'other'),
+        ('native', ('runs', 'asan', 'tests'), 'POP'),
+        ('native', ('runs', 'asan', 'tests', 0, 'result'), 'FAIL'),
+        ('native', ('runs', 'asan', 'tests', 0, 'seconds'), -1),
+        ('native', ('runs', 'asan', 'tests', 0, 'name'), 'other'),
+        ('native', ('runs', 'asan', 'tests', 0), 'POP'),
+        ('native', ('runs', 'release', 'passed'), 31),
+        ('native', ('runs', 'release', 'flags',
+                    'CMAKE_EXE_LINKER_FLAGS'), 'other'),
+        ('native', ('runs', 'release', 'tests', 31, 'name'), 'other'),
+        ('native', ('staged_test_source_sha256',
+                    'tests/decode_task_graph/CMakeLists.txt'), '0' * 64),
+        ('native', ('staged_test_source_sha256', 'unlisted.txt'),
+         '0' * 64),
+        ('native', ('working_test_source_sha256',
+                    'tests/decode_task_graph/CMakeLists.txt'), '0' * 64),
+        ('native', ('working_test_source_sha256', 'unlisted.txt'),
+         '0' * 64),
+        ('native', ('unchanged_core_git_blobs',
+                    'src/core/decode_s3_attachment.cpp'), '0' * 40),
+        ('native', ('unchanged_core_git_blobs', 'unlisted.h'), '0' * 40),
+        ('native', ('unchanged_core_git_blobs',), 'POP'),
+        ('native', ('staged_test_source_sha256',), 'POP'),
+        ('graph_asan', ('copyright',), 'other'),
+        ('graph_asan', ('frame_decoder_qualified',), True),
+        ('graph_asan', ('graph_profile',), 'other'),
+        ('graph_asan', ('identity_rejections',), 47),
+        ('graph_asan', ('json_sha_sidecars',), 59),
+        ('graph_asan', ('original_artifacts',), 29),
+        ('graph_asan', ('original_cases',), 5),
+        ('graph_asan', ('originals_unchanged',), False),
+        ('graph_asan', ('pins_sha256',), '0' * 64),
+        ('graph_asan', ('positive_comparisons',), 23),
+        ('graph_asan', ('probe_sha256',), '0' * 64),
+        ('graph_asan', ('stage_only',), False),
+        ('graph_asan', ('status',), 'other'),
+        ('graph_asan', ('observations',), 'POP'),
+        ('graph_asan', ('observations', 0, 'byte_exact'), False),
+        ('graph_asan', ('observations', 0, 'positive_exit'), 1),
+        ('graph_asan', ('observations', 0, 'identity_controls',
+                        'wrong-band'), 3),
+        ('graph_asan', ('observations', 0, 'sdk_channel'), 3),
+        ('graph_asan', ('observations', 0, 'workers'), 8),
+        ('graph_asan', ('observations', 0, 'packet_geometry'), 'FLIP'),
+        ('graph_asan', ('observations', 0, 'expected_bytes'), 1),
+        ('graph_asan', ('observations', 0, 'expected_sha256'), '0' * 64),
+        ('graph_asan', ('observations', 0, 'wrong_channel_source'), 9),
+        ('graph_asan', ('observations', 0), 'POP'),
+        ('graph_asan', ('observations', 0, 'unexpected'), 1),
+        ('graph_release', ('probe_sha256',), '0' * 64),
+        ('graph_release', ('probe_sha256',),
+         'bbab694bee0991cba72fe509140bf70d753ca86e2ed92904456727dd3b'
+         '16bc2d'),
+        ('graph_release', ('observations', 0, 'expected_sha256'),
+         '0' * 64),
+        ('graph_release', ('status',), 'other'),
+        ('independent_replay', ('indexed_files_verified',), 817),
+        ('independent_replay', ('executed_from_head',), '0' * 40),
+        ('independent_replay', ('date',), '2026-11-01'),
+        ('independent_replay', ('copyright',), 'other'),
+        ('independent_replay', ('scope',), 'other'),
+        ('independent_replay', ('checker_sha256',), '0' * 64),
+        ('independent_replay', ('independence_scope',), 'other'),
+        ('independent_replay', ('previous_observations_equal',), False),
+        ('independent_replay', ('limitations',), 'POP'),
+        ('independent_replay', ('limitations',), 'FLIP'),
+        ('independent_replay', ('sdk_library', 'bytes'), 1),
+        ('independent_replay', ('sdk_library', 'sha256'), '0' * 64),
+        ('independent_replay', ('sdk_build_record',
+                                'compiler_version'), 'other'),
+        ('independent_replay', ('sdk_build_record',
+                                'compile_record_sha256'), '0' * 64),
+        ('independent_replay', ('sdk_build_record',
+                                'compiler_record_sha256'), '0' * 64),
+        ('independent_replay', ('sdk_build_record',
+                                'link_or_archive_record_sha256'),
+         '0' * 64),
+        ('independent_replay', ('sdk_build_record',
+                                'evidence_class'), 'other'),
+        ('independent_replay', ('sdk_build_record',
+                                'selected_compile_flags'), 'FLIP'),
+        ('independent_replay', ('captures', 'api', 'binary', 'bytes'), 1),
+        ('independent_replay', ('captures', 'api', 'binary', 'sha256'),
+         '0' * 64),
+        ('independent_replay', ('captures', 'api', 'build_record',
+                                'compiler_version'), 'other'),
+        ('independent_replay', ('captures', 'api', 'build_record',
+                                'compile_record_sha256'), '0' * 64),
+        ('independent_replay', ('captures', 'api', 'build_record',
+                                'compiler_record_sha256'), '0' * 64),
+        ('independent_replay', ('captures', 'api', 'build_record',
+                                'link_or_archive_record_sha256'),
+         '0' * 64),
+        ('independent_replay', ('captures', 'api', 'cmake_recipe',
+                                'bytes'), 1),
+        ('independent_replay', ('captures', 'api', 'source', 'bytes'),
+         1),
+        ('independent_replay', ('captures', 'state', 'binary', 'sha256'),
+         '0' * 64),
+        ('independent_replay', ('captures', 'state', 'build_record',
+                                'compile_record_sha256'), '0' * 64),
+        ('independent_replay', ('captures', 'state', 'cmake_recipe',
+                                'bytes'), 1),
+        ('independent_replay', ('captures', 'state', 'source', 'bytes'),
+         1),
+        ('independent_replay', ('replay', 'frames'), 24),
+        ('independent_replay', ('replay', 'status'), 'FAIL'),
+        ('independent_replay', ('replay', 'observations', 'api'), 'POP'),
+        ('independent_replay', ('replay', 'observations', 'api', 0,
+                                'bytes'), 1),
+        ('independent_replay', ('replay', 'observations', 'api', 0,
+                                'frame'), 1),
+        ('independent_replay', ('replay', 'observations', 'api', 0,
+                                'normalized_equal'), False),
+        ('independent_replay', ('replay', 'observations', 'api', 0,
+                                'raw_equal'), True),
+        ('independent_replay', ('replay', 'observations', 'api', 0,
+                                'profile'), 'other'),
+        ('independent_replay', ('replay', 'observations', 'api', 0,
+                                'normalized_sha256'), '0' * 64),
+        ('independent_replay', ('replay', 'observations', 'api', 3,
+                                'profile'), 'other'),
+        ('independent_replay', ('replay', 'observations', 'state'), 'POP'),
+        ('independent_replay', ('replay', 'observations', 'state', 0,
+                                'bytes'), 1),
+        ('independent_replay', ('replay', 'observations', 'state', 0,
+                                'frame'), 1),
+        ('independent_replay', ('replay', 'observations', 'state', 0,
+                                'normalized_equal'), False),
+        ('independent_replay', ('replay', 'observations', 'state', 0,
+                                'raw_equal'), True),
+        ('independent_replay', ('replay', 'observations', 'state', 0,
+                                'profile'), 'other'),
+        ('independent_replay', ('replay', 'observations', 'state', 0,
+                                'sdk_state'), 'POP'),
+        ('independent_replay', ('replay', 'observations', 'state', 0,
+                                'sdk_state'), [0, 1, 13242976]),
+        ('independent_replay', ('replay', 'observations', 'state', 0,
+                                'normalized_sha256'), '0' * 64),
+        ('independent_replay', ('replay', 'observations', 'state', 20,
+                                'bytes'), 1),
+        ('retained_provenance', ('indexed_files_verified',), 817),
+        ('retained_provenance', ('scope',), 'other'),
+        ('retained_provenance', ('limitations',), 'POP'),
+        ('retained_provenance', ('captures', 'api', 'binary', 'sha256'),
+         '0' * 64),
+        ('retained_provenance', ('replay', 'frames'), 24),
+        ('retained_provenance', ('sdk_library', 'bytes'), 1),
+        ('retained_replay', ('indexed_files_verified',), 817),
+        ('retained_replay', ('executed_from_head',), '0' * 40),
+        ('retained_replay', ('date',), '2026-10-31'),
+        ('retained_replay', ('copyright',), 'other'),
+        ('retained_replay', ('scope',), 'other'),
+        ('retained_replay', ('checker_sha256',), '0' * 64),
+        ('retained_replay', ('independence_scope',), 'other'),
+        ('retained_replay', ('companion', 'index_sha256'), '0' * 64),
+        ('retained_replay', ('companion', 'indexed_files_verified'), 16),
+        ('retained_replay', ('companion',), 'POP'),
+        ('retained_replay', ('limitations',), 'FLIP'),
+        ('retained_replay', ('replay', 'observations', 'state', 0,
+                             'sdk_state', 0), 1),
+        ('retained_replay', ('captures', 'state', 'source', 'sha256'),
+         '0' * 64),
+        ('retained_replay', ('sdk_build_record',
+                             'compiler_record_sha256'), '0' * 64),
+        ('independent_validation', ('base_head',), '0' * 40),
+        ('independent_validation', ('command',), 'other'),
+        ('independent_validation', ('configuration',), 'other'),
+        ('independent_validation', ('copyright',), 'other'),
+        ('independent_validation', ('date',), '2026-11-01'),
+        ('independent_validation', ('platform',), 'other'),
+        ('independent_validation', ('passed',), 40),
+        ('independent_validation', ('failed',), 1),
+        ('independent_validation', ('skipped',), 1),
+        ('independent_validation', ('unit_controls',), 20),
+        ('independent_validation', ('wall_seconds',), 43.24),
+        ('independent_validation', ('file_sha256_basis',), 'other'),
+        ('independent_validation', ('file_sha256', 'CMakeLists.txt'),
+         '0' * 64),
+        ('independent_validation', ('file_sha256',
+                                    'docs/evidence/issue321-'
+                                    'independent-replay-20261031.json'),
+         '0' * 64),
+        ('independent_validation', ('file_sha256',
+                                    'docs/evidence/issue321-origin-'
+                                    'inspection-20261031.json'),
+         '0' * 64),
+        ('independent_validation', ('file_sha256',
+                                    'tests/test_issue321_provenance.py'),
+         '0' * 64),
+        ('independent_validation', ('file_sha256',
+                                    'tools/inspect_issue321_origin.py'),
+         '0' * 64),
+        ('independent_validation', ('file_sha256',
+                                    'tools/verify_issue321_provenance.py'),
+         '0' * 64),
+        ('independent_validation', ('file_sha256', 'unlisted'), '0' * 64),
+        ('independent_validation', ('tests',), 'POP'),
+        ('independent_validation', ('tests', 0, 'result'), 'FAIL'),
+        ('independent_validation', ('tests', 0, 'name'), 'other'),
+        ('independent_validation', ('tests', 0), 'POP'),
+        ('path_normalization', ('base_head',), '0' * 40),
+        ('path_normalization', ('copyright',), 'other'),
+        ('path_normalization', ('date',), '2026-11-01'),
+        ('path_normalization', ('ctest', 'command'), 'other'),
+        ('path_normalization', ('ctest', 'configuration',
+                                'HYPERCINE_ENABLE_CUDA'), True),
+        ('path_normalization', ('ctest', 'configuration',
+                                'HYPERCINE_BUILD_QUALITY_STATE_ONLY'),
+         False),
+        ('path_normalization', ('ctest', 'failed'), 1),
+        ('path_normalization', ('ctest', 'passed'), 40),
+        ('path_normalization', ('ctest', 'skipped'), 1),
+        ('path_normalization', ('ctest', 'platform'), 'other'),
+        ('path_normalization', ('ctest', 'wall_seconds'), 41.39),
+        ('path_normalization', ('ctest', 'tests', 0, 'name'), 'other'),
+        ('path_normalization', ('ctest', 'tests', 40, 'result'), 'FAIL'),
+        ('path_normalization', ('ctest', 'tests'), 'POP'),
+        ('path_normalization', ('file_sha256', 'CMakeLists.txt'),
+         '0' * 64),
+        ('path_normalization', ('file_sha256',
+                                'tests/test_issue321_provenance.py'),
+         '0' * 64),
+        ('path_normalization', ('file_sha256',
+                                'tools/verify_issue321_provenance.py'),
+         '0' * 64),
+        ('path_normalization', ('file_sha256', 'unlisted'), '0' * 64),
+        ('path_normalization', ('file_sha256_basis',), 'other'),
+        ('path_normalization', ('limitations',), 'POP'),
+        ('path_normalization', ('limitations',), 'FLIP'),
+        ('path_normalization', ('provenance_unit_controls',), 16),
+        ('path_normalization', ('provenance_unit_result',), 'FAIL'),
+        ('path_normalization', ('regression_before_fix',), 'other'),
+        ('path_normalization', ('scope',), 'other'),
+        ('path_normalization', ('retained_record_recheck',
+                                'archive_indexed_files_verified'), 16),
+        ('path_normalization', ('retained_record_recheck',
+                                'exact_library_inputs'), 'FAIL'),
+        ('path_normalization', ('retained_record_recheck',
+                                'expected_parent_components'), 'FAIL'),
+        ('path_normalization', ('retained_record_recheck',
+                                'private_paths_published'), True),
+        ('path_normalization', ('retained_record_recheck',
+                                'retained_link_records'), 1),
+        ('path_normalization', ('retained_record_recheck',
+                                'wrong_directory_same_basename_rejected'),
+         'FAIL'),
+        ('path_normalization', ('retained_record_recheck',), 'POP'),
+        ('toolchain_validation', ('base_head',), '0' * 40),
+        ('toolchain_validation', ('command',), 'other'),
+        ('toolchain_validation', ('configuration',), 'other'),
+        ('toolchain_validation', ('copyright',), 'other'),
+        ('toolchain_validation', ('date',), '2026-11-01'),
+        ('toolchain_validation', ('elapsed_seconds',), 43.13),
+        ('toolchain_validation', ('failed',), 1),
+        ('toolchain_validation', ('passed',), 40),
+        ('toolchain_validation', ('registered',), 40),
+        ('toolchain_validation', ('skipped',), 1),
+        ('toolchain_validation', ('provenance_contract_controls',), 30),
+        ('toolchain_validation', ('platform',), 'other'),
+        ('toolchain_validation', ('file_sha256_basis',), 'other'),
+        ('toolchain_validation', ('file_sha256', 'CMakeLists.txt'),
+         '0' * 64),
+        ('toolchain_validation', ('file_sha256',
+                                  'docs/evidence/issue321-retained-'
+                                  'replay-20261102.json'), '0' * 64),
+        ('toolchain_validation', ('file_sha256',
+                                  'docs/evidence/issue321-toolchain-'
+                                  'drift-20261102.json'), '0' * 64),
+        ('toolchain_validation', ('file_sha256',
+                                  'tests/test_issue321_provenance.py'),
+         '0' * 64),
+        ('toolchain_validation', ('file_sha256',
+                                  'tools/verify_issue321_provenance.py'),
+         '0' * 64),
+        ('toolchain_validation', ('file_sha256',
+                                  'tools/verify_issue321_toolchain.py'),
+         '0' * 64),
+        ('toolchain_validation', ('file_sha256', 'unlisted'), '0' * 64),
+        ('toolchain_validation', ('tests',), 'POP'),
+        ('toolchain_validation', ('tests', 0, 'name'), 'other'),
+        ('toolchain_validation', ('tests', 40, 'result'), 'FAIL'),
+        ('toolchain_drift', ('checker_sha256',), '0' * 64),
+        ('toolchain_drift', ('compiler_record_sha256',), '0' * 64),
+        ('toolchain_drift', ('copyright',), 'other'),
+        ('toolchain_drift', ('current_compiler_sha256',), '0' * 64),
+        ('toolchain_drift', ('date',), '2026-11-01'),
+        ('toolchain_drift', ('executed_from_head',), '0' * 40),
+        ('toolchain_drift', ('historical_compiler_identity',),
+         'ESTABLISHED'),
+        ('toolchain_drift', ('limitations',), 'POP'),
+        ('toolchain_drift', ('limitations',), 'FLIP'),
+        ('toolchain_drift', ('observed_version',), 'other'),
+        ('toolchain_drift', ('platform',), 'other'),
+        ('toolchain_drift', ('probe_arguments',), ['/Bv', '/x']),
+        ('toolchain_drift', ('probe_exit_code',), 0),
+        ('toolchain_drift', ('recorded_version',), 'other'),
+        ('toolchain_drift', ('scope',), 'other'),
+        ('toolchain_drift', ('status',), 'other'),
+        ('toolchain_drift', ('version_equal',), True),
+        ('retained_archive', ('index_sha256',), '0' * 64),
+        ('retained_archive', ('indexed_files',), 16),
+        ('retained_archive', ('manifest_sha256',), '0' * 64),
+        ('retained_archive', ('private_records',), 'other'),
+        ('retained_archive', ('readback_files_including_index',), 17),
+        ('retained_archive', ('relative_root',), 'other'),
+        ('retained_archive', ('status',), 'other'),
+        ('origin_inspection', ('archive_sha256',), '0' * 64),
+        ('origin_inspection', ('baseline_commit',), '0' * 40),
+        ('origin_inspection', ('compile_record_sha256',), '0' * 64),
+        ('origin_inspection', ('copyright',), 'other'),
+        ('origin_inspection', ('date',), '2026-11-01'),
+        ('origin_inspection', ('historical_source_to_binary',),
+         'ESTABLISHED'),
+        ('origin_inspection', ('observed_checkout_head',), '0' * 40),
+        ('origin_inspection', ('scope',), 'other'),
+        ('origin_inspection', ('source_sha256',
+                               'tests/test_issue321_provenance.py'),
+         '0' * 64),
+        ('origin_inspection', ('source_sha256',
+                               'tools/inspect_issue321_origin.py'),
+         '0' * 64),
+        ('origin_inspection', ('source_sha256', 'unlisted'), '0' * 64),
+        ('origin_inspection', ('members',), 'POP'),
+        ('origin_inspection', ('members', 0, 'bytes'), 1),
+        ('origin_inspection', ('members', 0, 'machine'), 1),
+        ('origin_inspection', ('members', 0, 'member_index'), 1),
+        ('origin_inspection', ('members', 0, 'retained_object_equal'),
+         False),
+        ('origin_inspection', ('members', 0, 'retained_object_exists'),
+         False),
+        ('origin_inspection', ('members', 0, 'sha256'), '0' * 64),
+        ('origin_inspection', ('members', 0), 'POP'),
+        ('origin_inspection', ('members', 66, 'sha256'), '0' * 64),
+        ('origin_inspection', ('sources',), 'POP'),
+        ('origin_inspection', ('sources', 0, 'baseline_blob_sha256'),
+         '0' * 64),
+        ('origin_inspection', ('sources', 0, 'current_sha256'), '0' * 64),
+        ('origin_inspection', ('sources', 0, 'lf_normalized_equal'),
+         False),
+        ('origin_inspection', ('sources', 0, 'raw_equal'), False),
+        ('origin_inspection', ('sources', 0, 'source'), 'other'),
+        ('origin_inspection', ('sources', 0), 'POP'),
+        ('origin_inspection', ('sources', 66, 'current_sha256'),
+         '0' * 64),
+        ('windows_corpus', ('scope',), 'other'),
+        ('windows_corpus', ('differences',), [1]),
+        ('windows_corpus', ('packet_frmr_records',), [1]),
+        ('windows_corpus', ('order_counts', 'linux_compared'), 479),
+        ('windows_corpus', ('order_counts', 'windows'), 645),
+        ('windows_corpus', ('comparison', 'low', 'frames'), 119),
+        ('windows_corpus', ('comparison', 'low', 'input_equal'), 119),
+        ('windows_corpus', ('comparison', 'low', 'normalized_packet_equal'),
+         119),
+        ('windows_corpus', ('comparison', 'low', 'quant_scale_equal'),
+         119),
+        ('windows_corpus', ('comparison', 'low', 'raw_packet_equal'), 1),
+        ('windows_corpus', ('comparison', 'low', 'size_equal'), 119),
+        ('windows_corpus', ('comparison', 'filmscan1', 'frames'), 119),
+        ('windows_corpus', ('comparison',), 'POP'),
+        ('windows_corpus', ('indexes', 'group-a-sequences', 'bytes_ok'),
+         1),
+        ('windows_corpus', ('indexes', 'group-a-sequences', 'files_ok'),
+         605),
+        ('windows_corpus', ('indexes', 'group-a-sequences',
+                            'index_sha256'), '0' * 64),
+        ('windows_corpus', ('indexes', 'group-b-hysteresis', 'files_ok'),
+         176),
+        ('windows_corpus', ('indexes', 'group-c-sdk-state', 'bytes_ok'),
+         1),
+        ('windows_corpus', ('indexes', 'linux-sdk-gaps', 'index_sha256'),
+         '0' * 64),
+        ('windows_corpus', ('indexes', 'unlisted'), {}),
+        ('windows_corpus', ('limitations',), 'POP'),
+        ('windows_corpus', ('limitations',), 'FLIP'),
+        ('windows_corpus', ('provenance_verified',
+                            'capture_source_semantics'), 'other'),
+        ('windows_corpus', ('provenance_verified',
+                            'linux_capture_source_sha256'), '0' * 64),
+        ('windows_corpus', ('provenance_verified', 'upstream_tree'),
+         '0' * 40),
+        ('windows_corpus', ('provenance_verified',
+                            'frozen_source_sha256',
+                            'upstream/Codec/config.h'), '0' * 64),
+        ('windows_corpus', ('provenance_verified',
+                            'frozen_source_sha256', 'unlisted'),
+         '0' * 64),
+        ('windows_corpus', ('provenance_verified',), 'POP'),
+        ('windows_corpus', ('state_trace',), 'POP'),
+        ('windows_corpus', ('state_trace', 0, 'bytes'), 1),
+        ('windows_corpus', ('state_trace', 0, 'frame'), 1),
+        ('windows_corpus', ('state_trace', 0, 'frame_number_tag_69'), 2),
+        ('windows_corpus', ('state_trace', 0, 'fs_rate_limiter_trace'),
+         1),
+        ('windows_corpus', ('state_trace', 0, 'lastgopbitcount_trace'),
+         1),
+        ('windows_corpus', ('state_trace', 0, 'limit'), 1),
+        ('windows_corpus', ('state_trace', 0, 'overbitrate_trace'), 1),
+        ('windows_corpus', ('state_trace', 0,
+                            'prior_bitrate_at_fallback_30'), 1),
+        ('windows_corpus', ('state_trace', 0, 'profile'), 'other'),
+        ('windows_corpus', ('state_trace', 0, 'ufrm'), 1),
+        ('windows_corpus', ('state_trace', 0), 'POP'),
+        ('windows_corpus', ('state_trace', 20, 'overbitrate_trace'), 1),
+        ('windows_corpus', ('validation', 'ctest_failed'), 1),
+        ('windows_corpus', ('validation', 'ctest_passed'), 54),
+        ('windows_corpus', ('validation', 'ctest_registered'), 55),
+        ('windows_corpus', ('validation', 'ctest_skipped'), 0),
+        ('windows_corpus', ('validation', 'platform'), 'other'),
+        ('windows_corpus', ('validation', 'skipped'), 'POP'),
+        ('windows_corpus', ('validation', 'synthetic_controls'), 15),
+        ('windows_corpus', ('codec_equal_indices', 'low'), 'POP'),
+        ('windows_corpus', ('codec_equal_indices', 'low', 0), 1),
+        ('windows_corpus', ('codec_equal_indices', 'high'), [0] * 120),
+        ('windows_corpus', ('codec_equal_indices', 'unlisted'), []),
+        ('windows_corpus', ('volatile_metadata_differences',), 'POP'),
+        ('windows_corpus', ('volatile_metadata_differences', 0, 'frame'),
+         1),
+        ('windows_corpus', ('volatile_metadata_differences', 0,
+                            'profile'), 'other'),
+        ('windows_corpus', ('volatile_metadata_differences', 0,
+                            'fields'), 'POP'),
+        ('windows_corpus', ('volatile_metadata_differences', 0,
+                            'fields', 0, 'field'), 'other'),
+        ('windows_corpus', ('volatile_metadata_differences', 0,
+                            'fields', 0, 'linux_value_sha256'),
+         '0' * 64),
+        ('windows_corpus', ('volatile_metadata_differences', 0,
+                            'fields', 0, 'windows_value_sha256'),
+         '0' * 64),
+        ('windows_corpus', ('volatile_metadata_differences', 0,
+                            'fields', 0), 'POP'),
+        ('windows_corpus', ('volatile_metadata_differences', 0,
+                            'fields'), 'FLIP'),
+        ('windows_corpus', ('volatile_metadata_differences', 479,
+                            'frame'), 1),
+        ('pr337', ('compiler_version',), 'other'),
+        ('pr337', ('copyright',), 'other'),
+        ('pr337', ('frame_decoder_qualified',), True),
+        ('pr337', ('graph_profile',), 'other'),
+        ('pr337', ('platform',), 'other'),
+        ('pr337', ('publication',), 'other'),
+        ('pr337', ('source_sha',), '0' * 40),
+        ('pr337', ('date',), '2026-11-02'),
+        ('pr337', ('cmake',), 'other'),
+        ('pr337', ('python',), 'other'),
+        ('pr337', ('changed_file_blobs',), 'POP'),
+        ('pr337', ('changed_file_blobs', 'unlisted'),
+         {'git_blob': '0' * 40, 'working_sha256': '0' * 64}),
+        ('pr337', ('changed_file_blobs',
+                   'docs/evidence/issue144-native-validation-20261030.json',
+                   'git_blob'), '0' * 40),
+        ('pr337', ('changed_file_blobs',
+                   'docs/evidence/issue144-native-validation-20261030.json',
+                   'working_sha256'), '0' * 64),
+        ('pr337', ('changed_file_blobs',
+                   'docs/evidence/issue144-original-graph-asan-20261030'
+                   '.json', 'git_blob'), '0' * 40),
+        ('pr337', ('changed_file_blobs',
+                   'docs/evidence/issue144-original-graph-asan-20261030'
+                   '.json', 'working_sha256'), '0' * 64),
+        ('pr337', ('changed_file_blobs',
+                   'docs/evidence/issue144-original-graph-release-'
+                   '20261030.json', 'git_blob'), '0' * 40),
+        ('pr337', ('changed_file_blobs',
+                   'docs/evidence/issue144-original-graph-release-'
+                   '20261030.json', 'working_sha256'), '0' * 64),
+        ('pr337', ('changed_file_blobs',
+                   'docs/validation/ISSUE144_ORIGINAL_S3_GRAPH_20261030.md',
+                   'git_blob'), '0' * 40),
+        ('pr337', ('changed_file_blobs',
+                   'docs/validation/ISSUE144_ORIGINAL_S3_GRAPH_20261030.md',
+                   'working_sha256'), '0' * 64),
+        ('pr337', ('changed_file_blobs',
+                   'tests/decode_task_graph/CMakeLists.txt',
+                   'working_sha256'), '0' * 64),
+        ('pr337', ('changed_file_blobs',
+                   'tests/decode_task_graph/replay_original_s3_144.cpp',
+                   'git_blob'), '0' * 40),
+        ('pr337', ('changed_file_blobs',
+                   'tests/decode_task_graph/replay_original_s3_144.cpp',
+                   'working_sha256'), '0' * 64),
+        ('pr337', ('changed_file_blobs',
+                   'tests/test_spatial_attachment_replay_144.py',
+                   'git_blob'), '0' * 40),
+        ('pr337', ('changed_file_blobs',
+                   'tests/test_spatial_attachment_replay_144.py',
+                   'working_sha256'), '0' * 64),
+        ('pr337', ('changed_file_blobs',
+                   'tests/validate_spatial_attachment_144.py',
+                   'git_blob'), '0' * 40),
+        ('pr337', ('changed_file_blobs',
+                   'tests/validate_spatial_attachment_144.py',
+                   'working_sha256'), '0' * 64),
+        ('pr337', ('changed_file_blobs',
+                   'docs/evidence/issue144-native-validation-20261030.json'),
+         'POP'),
+        ('pr337', ('crash_control', 'copyright'), 'other'),
+        ('pr337', ('crash_control', 'control'), 'other'),
+        ('pr337', ('crash_control', 'exit_hex'), 'other'),
+        ('pr337', ('crash_control', 'witness_observed'), False),
+        ('pr337', ('crash_control', 'rejected_by_harness_modes'), 'FLIP'),
+        ('pr337', ('crash_control', 'false_positive_count'), 1),
+        ('pr337', ('crash_control', 'source_sha256'), '0' * 64),
+        ('pr337', ('crash_control', 'probe_sha256'), '0' * 64),
+        ('pr337', ('crash_control', 'source'), 'other'),
+        ('pr337', ('crash_control',), 'POP'),
+        ('pr337', ('runs', 'asan', 'asan_runtime_executed_help'), False),
+        ('pr337', ('runs', 'asan', 'asan_runtime_import'), ['other.dll']),
+        ('pr337', ('runs', 'asan', 'asan_runtime_startup_exit'), 0),
+        ('pr337', ('runs', 'asan', 'build_exit'), 1),
+        ('pr337', ('runs', 'asan', 'configure_exit'), 1),
+        ('pr337', ('runs', 'asan', 'ctest_exit'), 1),
+        ('pr337', ('runs', 'asan', 'failed'), 1),
+        ('pr337', ('runs', 'asan', 'passed'), 31),
+        ('pr337', ('runs', 'asan', 'skipped'), 1),
+        ('pr337', ('runs', 'asan', 'flags', 'CMAKE_CXX_FLAGS'), 'other'),
+        ('pr337', ('runs', 'asan', 'junit_sha256'), '0' * 64),
+        ('pr337', ('runs', 'asan', 'probe_sha256'), '0' * 64),
+        ('pr337', ('runs', 'asan', 'instrumented_projects',
+                   'hypercine_decode_spatial_attachment'), False),
+        ('pr337', ('runs', 'asan', 'instrumented_projects', 'unlisted'),
+         True),
+        ('pr337', ('runs', 'asan', 'tests'), 'POP'),
+        ('pr337', ('runs', 'asan', 'tests', 0, 'status'), 'other'),
+        ('pr337', ('runs', 'asan', 'tests', 0, 'failure'), True),
+        ('pr337', ('runs', 'asan', 'tests', 0, 'skipped'), True),
+        ('pr337', ('runs', 'asan', 'tests', 0, 'seconds'), 'x'),
+        ('pr337', ('runs', 'asan', 'tests', 0, 'name'), 'other'),
+        ('pr337', ('runs', 'asan', 'tests', 0), 'POP'),
+        ('pr337', ('runs', 'asan', 'original_replay', 'probe_sha256'),
+         '0' * 64),
+        ('pr337', ('runs', 'asan', 'original_replay', 'status'),
+         'other'),
+        ('pr337', ('runs', 'asan', 'original_replay', 'observations'),
+         'POP'),
+        ('pr337', ('runs', 'asan', 'original_replay', 'observations',
+                   0, 'byte_exact'), False),
+        ('pr337', ('runs', 'asan', 'original_replay', 'pins_sha256'),
+         '0' * 64),
+        ('pr337', ('runs', 'asan', 'original_replay',), 'POP'),
+        ('pr337', ('runs', 'release', 'build_exit'), 1),
+        ('pr337', ('runs', 'release', 'configure_exit'), 1),
+        ('pr337', ('runs', 'release', 'ctest_exit'), 1),
+        ('pr337', ('runs', 'release', 'failed'), 1),
+        ('pr337', ('runs', 'release', 'passed'), 31),
+        ('pr337', ('runs', 'release', 'skipped'), 1),
+        ('pr337', ('runs', 'release', 'flags',
+                   'CMAKE_EXE_LINKER_FLAGS'), 'other'),
+        ('pr337', ('runs', 'release', 'junit_sha256'), '0' * 64),
+        ('pr337', ('runs', 'release', 'probe_sha256'), '0' * 64),
+        ('pr337', ('runs', 'release', 'tests', 0, 'name'), 'other'),
+        ('pr337', ('runs', 'release', 'tests'), 'POP'),
+        ('pr337', ('runs', 'release', 'original_replay', 'probe_sha256'),
+         '0' * 64),
+        ('pr337', ('runs', 'release', 'original_replay', 'status'),
+         'other'),
+        ('pr337', ('runs', 'release', 'original_replay',), 'POP'),
+        ('pr337', ('runs',), 'POP'),
+        ('pr337', ('runs', 'asan'), 'POP'),
+        ('pr337', ('runs', 'release'), 'POP'),
+    ]
+
+    def test_sixteen_evidence_json_files_match_pinned_content(self):
+        documents = self.load_documents(self.root)
+        self.assertEqual(len(documents), 16)
+        self.assertEqual(tuple(sorted(documents)),
+                         tuple(sorted(self.FILES)))
+        for relative in sorted(documents):
+            self.assertEqual(
+                tuple(sorted(documents[relative])),
+                self.JSON_KEYS[relative])
+
+    def test_evidence_json_receipts_cross_references_and_pins_are_consistent(self):
+        documents = self.load_documents(self.root)
+        self.check_structure(self.root, documents)
+
+    def test_evidence_json_receipt_content_and_pin_drift_is_refused(self):
+        documents = self.load_documents(self.root)
+        cases = []
+
+        def expect_value_error(description, callback):
+            def run():
+                with self.assertRaises(ValueError) as caught:
+                    callback()
+                message = str(caught.exception)
+                self.assertTrue(message.startswith(self.PREFIX + ' '))
+                self.assertNotIn(str(self.root), message)
+                self.assertNotIn('C:' + chr(92), message)
+            cases.append((description, run))
+
+        for bad in ('', '/docs/x', 'docs' + chr(92) + 'x', 'C:/docs/x',
+                    'docs//x', 'docs/../x'):
+            expect_value_error(
+                'path safety ' + repr(bad),
+                lambda bad=bad: self.path_parts(bad))
+
+        for description, callback in (
+                ('non-bytes content',
+                 lambda: self.normalize_file_bytes('docs/x', 'text')),
+                ('non-string path',
+                 lambda: self.normalize_file_bytes(123, b'x')),
+                ('lfs pointer',
+                 lambda: self.normalize_file_bytes(
+                     'docs/x', self.LFS_PREFIX + b'x\n')),
+                ('lone carriage return',
+                 lambda: self.normalize_file_bytes('docs/x', b'a\rb')),
+                ('mixed line endings',
+                 lambda: self.normalize_file_bytes(
+                     'docs/x', b'a\r\nb\n'))):
+            expect_value_error(description, callback)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_root = Path(tmp)
+            for relative in sorted(self.FILES):
+                byte_length, digest, line_count = self.FILES[relative]
+                data = self.check_content_file(self.root, relative)
+                expect_value_error(
+                    'missing ' + relative,
+                    lambda relative=relative: self.check_content_file(
+                        missing_root, relative))
+                cases_for = (
+                    ('empty', b'',
+                     (0, hashlib.sha256(b'').hexdigest(), line_count)),
+                    ('lfs', self.LFS_PREFIX + b'x\n',
+                     (byte_length, digest, line_count)),
+                    ('size', data + b'x',
+                     (byte_length, digest, line_count)),
+                    ('digest', bytes([data[0] ^ 1]) + data[1:],
+                     (byte_length, digest, line_count)),
+                )
+                for label, raw, (size, sha, lines) in cases_for:
+                    expect_value_error(
+                        label + ' ' + relative,
+                        lambda relative=relative, raw=raw, size=size,
+                               sha=sha, lines=lines:
+                            self.check_file_bytes(
+                                relative, raw, size, sha, lines))
+                first_newline = data.find(b'\n')
+                without_line = data[first_newline + 1:]
+                expect_value_error(
+                    'line count ' + relative,
+                    lambda relative=relative, raw=without_line:
+                        self.check_file_bytes(
+                            relative, raw, len(raw),
+                            hashlib.sha256(raw).hexdigest(), line_count))
+                without_newline = data[:-1]
+                expect_value_error(
+                    'final newline ' + relative,
+                    lambda relative=relative, raw=without_newline:
+                        self.check_file_bytes(
+                            relative, raw, len(raw),
+                            hashlib.sha256(raw).hexdigest(), line_count))
+                expect_value_error(
+                    'lone cr ' + relative,
+                    lambda relative=relative, data=data:
+                        self.check_file_bytes(
+                            relative, data.replace(b'\n', b'\r', 1),
+                            byte_length, digest, line_count))
+
+        for relative in sorted(self.FILES):
+            expect_value_error(
+                'json syntax ' + relative,
+                lambda relative=relative: self.load_json(
+                    relative, 'not json'))
+            expect_value_error(
+                'json duplicate key ' + relative,
+                lambda relative=relative: self.load_json(
+                    relative, '{"x": 1, "x": 2}'))
+
+        for index, (alias, path, value) in enumerate(
+                self.STRUCTURE_MUTATIONS):
+            def mutate(alias=alias, path=path, value=value):
+                docs = copy.deepcopy(documents)
+                self.apply_doc_mutation(docs, alias, path, value)
+                self.check_structure(self.root, docs)
+            expect_value_error(
+                'structure %d %s %r' % (index, alias, path), mutate)
+
+        self.assertEqual(len(cases), 644)
+        for description, run in cases:
+            with self.subTest(description=description):
+                run()
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
