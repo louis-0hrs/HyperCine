@@ -79,6 +79,12 @@ MAX_ARTIFACT_BYTES = 128 * 1024 * 1024
 MAX_MANIFEST_BYTES = 1024 * 1024
 FRAME_BYTES = 65536
 SAMPLE_COUNT = FRAME_BYTES // 2
+# The packets a live decoder measurement consumes; each is admitted from its
+# own manifest declaration before any decoder executable is touched.
+LIVE_SAMPLES = (('standalone', 'flat.cfhd'),
+                ('standalone', 'canonical.cfhd'),
+                ('standalone', 'gradient.cfhd'),
+                ('windows-oracle', 'control.cfhd'))
 HEX64 = re.compile(r'^[0-9a-f]{64}$')
 GIT_ID = re.compile(r'^[0-9a-f]{40}([0-9a-f]{24})?$')
 
@@ -143,6 +149,20 @@ def manifest_files(manifest):
         require(isinstance(digest, str) and HEX64.match(digest),
                 'manifest artifact without a SHA-256')
     return records
+
+
+def manifest_record(manifest, name):
+    """Return the one declaration for a named fixture in this tree."""
+    records = [record for record in manifest_files(manifest) if record[0] == name]
+    require(len(records) == 1, 'fixture manifest declares no such artifact')
+    return records[0]
+
+
+def bound_sample(root, name):
+    """Read one fixture packet at the extent its own manifest declares."""
+    manifest = load_manifest(root / 'manifest.json')
+    _, declared_bytes, declared_sha = manifest_record(manifest, name)
+    return bound_artifact(root, name, declared_bytes, declared_sha)
 
 
 ROLE_SUFFIXES = (
@@ -275,7 +295,14 @@ def diff_metrics(left, right, samples):
 
 
 def live_measurements(fixtures, ffmpeg, ffprobe):
-    """Decode the committed packets with one named local FFmpeg build."""
+    """Decode the committed packets with one named local FFmpeg build.
+
+    Every packet is admitted from its own manifest declaration before the
+    decoder executable is touched, so an inadmissible fixture never turns into
+    decoder work and never has to be buffered in full first.
+    """
+    packets = {(group, name): bound_sample(fixtures / group, name)
+               for group, name in LIVE_SAMPLES}
     sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tests'))
     import compare_sdk_oracle as oracle
 
@@ -290,11 +317,8 @@ def live_measurements(fixtures, ffmpeg, ffprobe):
     workspace = tempfile.mkdtemp(prefix='hypercine-compat-')
     results = {}
     try:
-        for group, name in (('standalone', 'flat.cfhd'),
-                            ('standalone', 'canonical.cfhd'),
-                            ('standalone', 'gradient.cfhd'),
-                            ('windows-oracle', 'control.cfhd')):
-            packet = (fixtures / group / name).read_bytes()
+        for group, name in LIVE_SAMPLES:
+            packet = packets[(group, name)]
             container = Path(workspace) / (name + '.avi')
             container.write_bytes(oracle.avi(packet))
             stream_row = json.loads(run_bounded(
