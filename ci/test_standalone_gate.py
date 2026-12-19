@@ -9485,6 +9485,1509 @@ class RequiredCommandSafetyContinuationContentTests(unittest.TestCase):
             with self.subTest(description=description):
                 run()
 
+class RequiredCommandFundamentalSafetyReceiptsTests(unittest.TestCase):
+    root = Path(__file__).resolve().parents[1]
+    MAIN_BASE = 'dca0c0707a0d460fb8cb7ca7d198c0a7aa4be8e7'
+    AUDIT_PARENT = '5b1724c3097da12ca655000c688e2251278bd9aa'
+    ORACLE_COMMIT = 'b7933c842c3459ee0553a6b4f22f0dde29c8b02c'
+    _frozen_source = Path(__file__).resolve().parents[1].joinpath(
+        'ci', 'check_upstream_immutable.py').read_text(encoding='utf-8')
+    _frozen_match = re.search(
+        r"FROZEN_UPSTREAM_TREE = '([0-9a-f]{40})'", _frozen_source)
+    FROZEN_UPSTREAM_TREE = (
+        _frozen_match.group(1) if _frozen_match is not None else '')
+    del _frozen_source, _frozen_match
+    COPYRIGHT = 'Copyright (c) 2026 HyperCine Contributors.'
+    LICENSE = 'MIT OR Apache-2.0'
+    FILES = {
+        'docs/FUNDAMENTAL_SAFETY_AUDIT_20261111.md': (
+            22891,
+            'bd8283ecdcb8648f1c0a8343ae387d867d45a3b157988c31037be99756b9b3ee',
+            369, 'markdown'),
+        'docs/validation/CPU_API_BOUNDARIES_20261111.md': (
+            7684,
+            'e183a09ccc078689ba2671175a36065211a0d1f9b133187358c7b798f8170ee7',
+            126, 'markdown'),
+        'docs/validation/cpu-api-boundaries-20261111.json': (
+            19012,
+            '4671ac433a33551eab6934970fe306d4e2a44a382c41910240743cf3a964b1e7',
+            731, 'json'),
+        'docs/validation/fundamental-integration-20261111.json': (
+            11365,
+            'ddc11cf442851ffc1f041af631b1f1f36bd695f2b458a33432aed0b964631ed7',
+            278, 'json'),
+        'docs/validation/INTEGRATION370_LINUX_20261112.json': (
+            3929,
+            'c5301e3e0435c497cb174994385e9a10a9cf811ffddbb3776aa6ea910e92924b',
+            110, 'json'),
+        'docs/validation/ENCODER_OWNERSHIP_371_20261212.json': (
+            3742,
+            '7ab3e4e9c67f0632bd222842c60f98dfcff3aef779aef570674ba57946602dc8',
+            58, 'json'),
+    }
+    MARKDOWN_FILES = tuple(sorted(
+        path for path, meta in FILES.items() if meta[3] == 'markdown'))
+    JSON_FILES = tuple(sorted(
+        path for path, meta in FILES.items() if meta[3] == 'json'))
+    TOTAL_BYTES = 68623
+    TOTAL_LINES = 1672
+    CPU_JSON = 'docs/validation/cpu-api-boundaries-20261111.json'
+    FUNDAMENTAL_JSON = 'docs/validation/fundamental-integration-20261111.json'
+    INTEGRATION_JSON = 'docs/validation/INTEGRATION370_LINUX_20261112.json'
+    ENCODER_JSON = 'docs/validation/ENCODER_OWNERSHIP_371_20261212.json'
+    DOC_ALIASES = {
+        'cpu': CPU_JSON,
+        'fundamental': FUNDAMENTAL_JSON,
+        'integration370': INTEGRATION_JSON,
+        'encoder371': ENCODER_JSON,
+    }
+    JSON_KEYS = {
+        CPU_JSON: ('copyright', 'date', 'excluded_claims', 'focused',
+                   'header_smoke', 'inventory_guard', 'issue', 'license',
+                   'platform', 'sanitizers', 'scope', 'source_binding',
+                   'strict_standalone'),
+        FUNDAMENTAL_JSON: ('artifact_sha256', 'audit_issue', 'cmake_options',
+                           'copyright', 'environment', 'execution_date_utc',
+                           'external_decode', 'integration_provenance',
+                           'license', 'not_run_or_not_claimed',
+                           'receipt_notes', 'schema_version',
+                           'source_binding', 'status', 'upstream',
+                           'validation'),
+        INTEGRATION_JSON: ('copyright', 'environment', 'excluded_attempt',
+                           'focused', 'license', 'not_run', 'pr', 'privacy',
+                           'review_date', 'sanitized_log_sha256',
+                           'schema_version', 'source', 'status',
+                           'strict_standalone'),
+        ENCODER_JSON: ('base_commit', 'copyright', 'environment',
+                       'focused_gate', 'full_gate',
+                       'independent_linux_receipt',
+                       'independent_linux_receipt_scope', 'license',
+                       'limitations', 'measurement',
+                       'registered_since_recorded_base',
+                       'runtime_evidence_basis', 'slice', 'source_sha256',
+                       'source_sha256_basis', 'superseded_record',
+                       'tracking_issue'),
+    }
+    CPU_SOURCE_PINS = {
+        'CMakeLists.txt':
+            '483f02456868576a78977cfc8c64a096e6638c0c5b0097dd7476609ef4feaf73',
+        'ci/run_standalone.py':
+            '630cde442523ceb253ac54722d3a4b17be3cc34e7c3272d13c0e016432842775',
+        'ci/test_standalone_gate.py':
+            '55bf392b64ecb8a17b61a92c8ce774d6e91ad3f4c8a21fb6faac01a3b1c43ea1',
+        'include/hypercine/hypercine.h':
+            'dd2047386531356690ed9d00790dbe7d36191ced1a63e82cc059733e84e2f75e',
+        'include/hypercine/wavelet.h':
+            '535be0c705d2ccc45321e78875e34e39c1cf23650e85f83ac5ef8e5b5047d96a',
+        'src/cpu/wavelet_cpu.cpp':
+            '5d2ad326532558fbae9dc30655707bc68cd21c606738a08e8ed25f20163d32c3',
+        'tests/test_public_header.c':
+            '14260242ad7ab40e7bd6d8a83800cefbf4f70086629d82a5ad89d68899af19c0',
+        'tests/test_public_header.cpp':
+            '5ababc31e72d67637ed972199013acfa268586d5b3261d859681f8610d0652b6',
+        'tests/test_wavelet_cpu_bounds.cpp':
+            'e51b767094a56e63e7ce3de246a025d761891a80923b5de0fde8ec3f0256237d',
+    }
+    FUNDAMENTAL_SOURCE_PINS = {
+        '.github/workflows/ci-cpu.yml':
+            '186989eab5231388afdbd51469e86ded58e53099e01ef7d61dba9617fa34d975',
+        '.github/workflows/ci-cuda-build.yml':
+            '70cff2ae0fa343eb2555a3acad1914d0f403bd0b7e8389f880c513ef5808cfc7',
+        'CMakeLists.txt':
+            '9d77baeee88ea05b44756b1b19311003f5c0d6cca2391c3125b85df895465967',
+        'ci/check_upstream_immutable.py':
+            '05ae7acdb61d501b499e023b2fd1e0de967fc1224cc75258817c853004541ca1',
+        'ci/compute_policy/tests/hosted_non_mac_baseline.json':
+            'da0aaf50582dac72c0bfaf502c02656354a231c2ca56cc7d372f69a562ccf468',
+        'ci/compute_policy/tests/test_routing_scope.py':
+            '30b74aa84ad8fbd82bba83e4ad1d924aef9cd71463997ad12f5a180489da5c40',
+        'ci/run_standalone.py':
+            '08c544b747a42207c74524343c6aacb446904acb03caf2626366d197b7e03cdc',
+        'ci/test_standalone_gate.py':
+            '9ad3cc5430c04f9d9f1549b1b718bceff2fe3f8edfc61ae85185820157060346',
+        'ci/test_upstream_immutable.py':
+            'cd1090b1b34545c91d9c081d668695340f0cd2266d48d18b98c6bd27aa2e177d',
+        'ci/test_workflow_event_matrix.py':
+            'f8f659fc4edf113f98936656a60a3c709feabd2cb43f0d0ad527142b70a703d2',
+        'ci/workflow_event_matrix.py':
+            '2668ecc2f44b138f853b3b97ec733cbe057c0457030a51ca10ff0d7a98503c1f',
+        'include/hypercine/hypercine.h':
+            'dd2047386531356690ed9d00790dbe7d36191ced1a63e82cc059733e84e2f75e',
+        'include/hypercine/wavelet.h':
+            '535be0c705d2ccc45321e78875e34e39c1cf23650e85f83ac5ef8e5b5047d96a',
+        'src/core/filmscan3_backend.cpp':
+            '4a17a34e29abb07bc0f14341a2fe130daaacc34406f680662015fef2d57b1271',
+        'src/core/filmscan3_backend.h':
+            '66c3fc8f7f4197cefdc32ba659aad819b348addfcc48367e5af3a3000df688a8',
+        'src/core/filmscan3_encoder.cpp':
+            '0e7cc034c24c2fc95ad9b855cd0000933841faf093730da1a009d43001474ffe',
+        'src/cpu/wavelet_cpu.cpp':
+            '5d2ad326532558fbae9dc30655707bc68cd21c606738a08e8ed25f20163d32c3',
+        'tests/test_filmscan3_geometry.cpp':
+            '3f9bbeb405aa11bba38007037cb5f5903196f9063098dc32e426d9db8fdce252',
+        'tests/test_public_header.c':
+            '14260242ad7ab40e7bd6d8a83800cefbf4f70086629d82a5ad89d68899af19c0',
+        'tests/test_public_header.cpp':
+            '5ababc31e72d67637ed972199013acfa268586d5b3261d859681f8610d0652b6',
+        'tests/test_wavelet_cpu_bounds.cpp':
+            'e51b767094a56e63e7ce3de246a025d761891a80923b5de0fde8ec3f0256237d',
+    }
+    ENCODER_SOURCE_PINS = {
+        'CMakeLists.txt':
+            '4e3692d68c6ec608006ece8d081f1c29c4344acce49be4c30382d97ff5b4b1c0',
+        'ci/run_standalone.py':
+            '283a6d502f8d078d593b05afd9ad5544acfb71ef496726716ede565d7973f5fe',
+        'ci/test_standalone_gate.py':
+            'd97d6729cf337dc39f5a368addbf045462822146e578333438346c743f18e50e',
+        'include/hypercine/filmscan3.h':
+            '5c801b77eccff07c8d68b4e5ce25e23ba587a63d5db0e2a668946d6cb3decf45',
+        'src/core/encoder_backend_selection.cpp':
+            '5486e3a30683e6f6a3f8dbf585142891854ed2f8633699bc20d1412f349697be',
+        'src/core/encoder_backend_selection.h':
+            '3b25d4a2270c9b6129ec5fd6616622102858b6542958e1cc551445222d6e0bf3',
+        'src/core/filmscan3_backend.h':
+            '743b784502b5ef5fccccbc085fd233970e65ccdbf8ec681c9d588e47390dded2',
+        'src/core/filmscan3_encoder.cpp':
+            '3a9cf2562eaf2e211fd2c55c9d324c7b6dbe5c4cddcd21d673985a5e351a00a9',
+        'tests/test_encoder_ownership.cpp':
+            '433cfe05d744a148f2df311f6e84b402255a0896fdcba39f0acf379333a135cf',
+    }
+    SHARED_BUILD_KEYS = (
+        'CMakeLists.txt', 'ci/run_standalone.py',
+        'ci/test_standalone_gate.py')
+    SHARED_EVIDENCE_KEYS = (
+        'include/hypercine/hypercine.h', 'include/hypercine/wavelet.h',
+        'src/cpu/wavelet_cpu.cpp', 'tests/test_public_header.c',
+        'tests/test_public_header.cpp', 'tests/test_wavelet_cpu_bounds.cpp')
+    SUPERSEDED_RECORD = (
+        'docs/validation/ENCODER_OWNERSHIP_371_20261112.json',
+        6000,
+        'c0437e56e945aaa6195da59bd2ac88b1ffeb1078b3e859b950f8a6f3b82cfbc4',
+        133)
+    CPU_PLATFORM = {
+        'os': 'Linux', 'architecture': 'x86_64',
+        'compiler': 'g++ (Debian 14.2.0-19) 14.2.0',
+        'cmake': 'cmake version 3.31.6', 'python': '3.12.14',
+        'ffmpeg': 'ffmpeg version 7.1.5-0+deb13u1'}
+    CPU_SANITIZER_FLAGS = [
+        '-O1', '-g', '-fsanitize=address,undefined',
+        '-fno-sanitize-recover=all', '-fno-omit-frame-pointer']
+    CPU_EXCLUDED_CLAIMS = [
+        'Native Windows/MSVC execution', 'Native ARM64/NEON execution',
+        'CUDA/Metal execution', 'GoPro SDK qualification',
+        'Private golden corpus replay',
+        'SMPTE VC-5 or product-release qualification',
+        'Performance improvement']
+    FUNDAMENTAL_ENVIRONMENT = {
+        'system': 'Linux', 'architecture': 'x86_64',
+        'compiler': 'GCC 14.2.0', 'cmake_ctest': '3.31.6',
+        'python': '3.12.14', 'ffmpeg_ffprobe': '7.1.5-0+deb13u1',
+        'generator': 'Unix Makefiles', 'build_type': 'Release',
+        'ctest_parallel_level': 2,
+        'temporary_media': 'Dedicated filesystem-backed directory; local '
+                           'value not published'}
+    FUNDAMENTAL_CMAKE_OPTIONS = {
+        'HYPERCINE_BUILD_STANDALONE': 'ON',
+        'HYPERCINE_BUILD_UPSTREAM': 'OFF',
+        'HYPERCINE_ENABLE_CUDA': 'OFF',
+        'HYPERCINE_ENABLE_METAL': 'OFF',
+        'HYPERCINE_ENABLE_VULKAN': 'OFF',
+        'HYPERCINE_BUILD_TESTS': 'ON',
+        'HYPERCINE_BUILD_BENCHMARKS': 'OFF',
+        'HYPERCINE_REQUIRE_EXTERNAL_DECODE': 'ON',
+        'CMAKE_EXPORT_COMPILE_COMMANDS': 'ON'}
+    FUNDAMENTAL_SOURCES = [
+        {'pr': 365,
+         'commit': '8dcb15c2e82e1d1dd7757ad68d4a9655ac54250e',
+         'tree': '1c9633fa145edec42b299d92a9cb4e8305fc49e4',
+         'changed_files': 5},
+        {'pr': 366,
+         'commit': 'cc8e11159fe37d01e7950feb5160bf4735bf4225',
+         'tree': '274d3822da35ac651478b50ddf9c54952409fa77',
+         'changed_files': 11},
+        {'pr': 368,
+         'commit': 'a0afd29703f006b84f5d662de7c701c9bd7638c6',
+         'tree': '21a3a12ff5fc1ff4f4505e743cc770fc4e78f596',
+         'changed_files': 13},
+    ]
+    FUNDAMENTAL_ARTIFACTS = {
+        'standalone-results.xml':
+            '62adddb277e6303d134c1ae3292a5d9e7639fd1281d3ed01f504c46c58fef835',
+        'standalone-gate.json':
+            '994ef6a7f162d439b1934adb79136ab2c5cc59dfe951ffa2d39d3d3a21ed536d',
+        'geometry-p4/geometry.json':
+            '62e2611a99f3b12a6b1e94dee7f13ebbf14414720ad394f65965bcb40533e15e',
+        'sanitized_full_ctest_log':
+            '9ed269c90fff0fb57cfd5c47cb17d87da1f4fb0a4bea16f2acfb16eb7e84ec53'}
+    FUNDAMENTAL_NOT_RUN = [
+        'Native Windows/MSVC', 'Native ARM64/NEON',
+        'Native Metal/CUDA/Vulkan execution',
+        'Private original-SDK replay', 'LeakSanitizer',
+        'Full-suite ASan/UBSan (focused CPU evidence belongs to PR366)',
+        'Hosted GitHub Actions acceptance', 'Performance improvement',
+        'SMPTE VC-5 conformance', 'Main merge or release']
+    FUNDAMENTAL_RECEIPT_NOTES = [
+        '130 is the combined CTest registration count, not the sum of '
+        'overlapping candidate runs.',
+        'Raw logs and synthetic media remain outside Git.',
+        'Source union independently reviewed; all 23 nonshared contributed '
+        'files are byte-identical and three shared files preserve the '
+        'additive gate union.']
+    INTEGRATION_ENVIRONMENT = {
+        'system': 'Linux', 'architecture': 'x86_64',
+        'compiler': 'GCC 14.2.0', 'cmake': '3.31.6',
+        'python': '3.12.14', 'ffmpeg': '7.1.5-0+deb13u1'}
+    INTEGRATION_FOCUSED = {
+        'oracle_normal': 23, 'oracle_optimized': 23,
+        'upstream_normal': 26, 'upstream_optimized': 26,
+        'routing_policy': 57, 'workflow_event_matrix': 48,
+        'all_passed': True,
+        'replay_and_mutation': {
+            'retained': {
+                'exit': 0, 'samples': 3,
+                'log_sha256': 'b957a8dfd3f15624aa984ae55c5f2d05867f4d40'
+                              '896b6d2b6902ac443bfeac1c'},
+            'eight-record-log': {
+                'exit': 0, 'samples': 3,
+                'log_sha256': '5e92330e17d33318df346cdf7737c8c677f1a7f7'
+                              'c25830351c8c742fc9f1463c'},
+            'ffmpeg-failure': {
+                'exit': 1, 'child_secrets_suppressed': True,
+                'report_absent': True},
+            'ffprobe-failure': {
+                'exit': 1, 'child_secrets_suppressed': True,
+                'report_absent': True},
+            'mutation_controls': {
+                'double_read': 'KILLED_expected_second_read_assertion',
+                'overwrite': 'KILLED_expected_no_clobber_assertion',
+                'source_files_modified': False}}}
+    INTEGRATION_LOG_HASHES = {
+        '370-full-ctest.log':
+            '222213f3ba4bdc8240601666f124aa16983418833122e87bc40323bac1e2c251',
+        '370-oracle-normal.log':
+            '75ad69161f3c55f557abc03bd59bd4c536c3ecbaa5e9500a62e73d2c20ad6949',
+        '370-oracle-optimized.log':
+            '1c7e3b26097e933817c37747be23411fc7b097878a5147c7d2f22310047de6a6',
+        '370-upstream.log':
+            '4b05811b5e32998ef5e3e0a713352e8856daf42129376b2368d229b8625dbd2e',
+        '370-upstream-optimized.log':
+            'c2f3e50539fdec2b8727cbcf616a9f523a2346efd54b62320b41b123a331f046',
+        '370-routing-qualified-temp.log':
+            '20394e86b01986ead8de5d16596d8e5e04a50fb29dc97892229e1e0fe276ebef',
+        '370-event-matrix.log':
+            '95e649dfc0ddfbef772cf265ab35394dc27c73ba0694e32c1fd458d9172ef149',
+        '370-privacy.log':
+            'b665ea0f3c439cfb3fd3ce82169e47bfe5a575540a66ad980329f15a22ae67e5'}
+    INTEGRATION_PRIVACY = {
+        'status': 'BLOCKED', 'commits_scanned': 31,
+        'finding': 'POSSIBLE_CREDENTIAL',
+        'historical_commit':
+            'ec35f3c59ee11cfbb69a46657f97c4a57f597451',
+        'path': 'tests/test_compare_sdk_oracle.py', 'line': 214,
+        'classification':
+            'Synthetic URL-rejection test marker; no live secret identified',
+        'current_head_uses_accepted_placeholder': True,
+        'historical_added_text_still_rejected': True,
+        'guard_bypassed': False, 'history_rewritten': False}
+    INTEGRATION_EXCLUDED_ATTEMPT = {
+        'routing_initial': '38 errors from untrusted workspace ancestor '
+                           'permissions; rerun only these small tests in '
+                           'owner-private temporary directory passed; no '
+                           'shared permission changes'}
+    INTEGRATION_NOT_RUN = [
+        'Windows/MSVC', 'macOS/ARM64/NEON/Metal', 'CUDA/Vulkan',
+        'private original-SDK replay', 'hosted Actions']
+    ENCODER_ENVIRONMENT = {
+        'system': 'Windows', 'architecture': 'x86_64',
+        'compiler': 'MSVC 19.44.35229.0', 'configuration': 'Release',
+        'python': '3.12.10', 'cmake': '3.31.12',
+        'ffmpeg': '9.0.2-essentials_build-www.gyan.dev'}
+    ENCODER_FULL_GATE = {
+        'registered': 181, 'passed': 181, 'failed': 0, 'errors': 0,
+        'skipped': 0, 'ctest_seconds': 2081.48, 'wall_seconds': 2096,
+        'ctest_parallel_jobs': 1, 'external_decode_required': True,
+        'source_unchanged': True, 'fingerprints_verified': 9,
+        'log_sha256':
+            '3ebc7616d56e2277e26e96a161c665f08c06ce2725d0bd89c5ee61e9f3e13333',
+        'command': 'python ci/run_standalone.py --build-dir build-371-s1 '
+                   '--system Windows --machine x86_64',
+        'timing_context': 'Serial local qualification on an otherwise idle '
+                          'host; not a throughput benchmark'}
+    ENCODER_LIMITATIONS = [
+        'Native Metal move and resource destruction are NOT_RUN on this '
+        'CPU-only host.',
+        'Native CUDA move, device switching and completion-failure transfer '
+        'are NOT_RUN.',
+        'Cross-thread moves and same-object concurrency stay outside the '
+        'contract.',
+        'The 120-frame manifest replay, the Windows-SDK oracle and macOS '
+        'are NOT_RUN.',
+        'The marker is a gate re-baseline on a second host, not a '
+        're-measurement of the Linux record, and no codec, performance or '
+        'conformance claim follows.']
+    LINKS = {
+        'docs/FUNDAMENTAL_SAFETY_AUDIT_20261111.md': (
+            'https://github.com/louis-0hrs/HyperCine/issues/364',
+            'https://github.com/louis-0hrs/HyperCine/pull/366',
+            'https://github.com/louis-0hrs/HyperCine/pull/365',
+            'https://github.com/louis-0hrs/HyperCine/pull/368',
+            'https://github.com/louis-0hrs/HyperCine/issues/367',
+            'https://github.com/louis-0hrs/HyperCine/issues/367',
+            'https://github.com/louis-0hrs/HyperCine/pull/361',
+            'https://github.com/louis-0hrs/HyperCine/pull/365',
+            'ENCODER_GEOMETRY_BINDING.md',
+            'https://github.com/louis-0hrs/HyperCine/pull/366',
+            'validation/CPU_API_BOUNDARIES_20261111.md',
+            'validation/cpu-api-boundaries-20261111.json',
+            'https://github.com/louis-0hrs/HyperCine/pull/368',
+            'validation/frozen_reference_gates_363.md',
+            'validation/frozen_reference_gates_363.json',
+            'validation/fundamental-integration-20261111.json',
+        ),
+        'docs/validation/CPU_API_BOUNDARIES_20261111.md': (
+            'https://github.com/louis-0hrs/HyperCine/issues/362',
+            'cpu-api-boundaries-20261111.json',
+        ),
+    }
+    LFS_PREFIX = b'version https://git-lfs.github.com/spec/'
+    PREFIX = 'Fundamental safety receipts content'
+
+    @classmethod
+    def require(cls, condition, message):
+        if not condition:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_int(cls, value, expected, message):
+        if type(value) is not int or value != expected:
+            raise ValueError(cls.PREFIX + ' ' + message)
+
+    @classmethod
+    def require_hex(cls, value, length, message):
+        cls.require(
+            isinstance(value, str) and len(value) == length
+            and all(character in '0123456789abcdef' for character in value),
+            message)
+
+    @classmethod
+    def require_hashes(cls, mapping, label):
+        cls.require(isinstance(mapping, dict) and mapping,
+                    label + ' hash table type drift')
+        for key, value in mapping.items():
+            cls.require(isinstance(key, str) and key
+                        and chr(92) not in key and not key.startswith('/')
+                        and '..' not in key,
+                        label + ' hash key drift')
+            cls.require_hex(value, 64, label + ' hash format drift: ' + key)
+
+    @classmethod
+    def path_parts(cls, relative):
+        label = relative if isinstance(relative, str) else repr(relative)
+        parts = relative.split('/') if isinstance(relative, str) else []
+        if (not isinstance(relative, str) or not relative
+                or relative.startswith('/') or chr(92) in relative
+                or PureWindowsPath(relative).drive
+                or any(part in ('', '.', '..') for part in parts)):
+            raise ValueError(cls.PREFIX + ' file path is unsafe: ' + label)
+        return parts
+
+    @classmethod
+    def normalize_file_bytes(cls, relative, raw):
+        label = relative if isinstance(relative, str) else repr(relative)
+        if not isinstance(relative, str) or not relative:
+            raise ValueError(
+                cls.PREFIX + ' file path is unsafe: ' + label)
+        if not isinstance(raw, bytes):
+            raise ValueError(
+                cls.PREFIX + ' file content is not bytes: ' + label)
+        if raw.startswith(cls.LFS_PREFIX):
+            raise ValueError(
+                cls.PREFIX + ' file is a Git LFS pointer: ' + label)
+        if raw.count(b'\r') != raw.count(b'\r\n'):
+            raise ValueError(
+                cls.PREFIX + ' file has a lone carriage return: ' + label)
+        data = raw.replace(b'\r\n', b'\n')
+        if raw not in (data, data.replace(b'\n', b'\r\n')):
+            raise ValueError(
+                cls.PREFIX + ' file line ending drift: ' + label)
+        return data
+
+    @classmethod
+    def check_file_bytes(cls, relative, raw, byte_length, digest, line_count):
+        data = cls.normalize_file_bytes(relative, raw)
+        if not data:
+            raise ValueError(cls.PREFIX + ' file is empty: ' + relative)
+        if len(data) != byte_length:
+            raise ValueError(cls.PREFIX + ' file size mismatch: ' + relative)
+        if hashlib.sha256(data).hexdigest() != digest:
+            raise ValueError(cls.PREFIX + ' file digest mismatch: ' + relative)
+        try:
+            text = data.decode('utf-8')
+        except UnicodeDecodeError:
+            raise ValueError(
+                cls.PREFIX + ' file is not UTF-8: ' + relative) from None
+        if not text.endswith('\n'):
+            raise ValueError(
+                cls.PREFIX + ' file has no final newline: ' + relative)
+        lines = text[:-1].split('\n')
+        if len(lines) != line_count:
+            raise ValueError(
+                cls.PREFIX + ' file line count mismatch: ' + relative)
+        return data
+
+    @classmethod
+    def check_content_file(cls, root, relative):
+        parts = cls.path_parts(relative)
+        byte_length, digest, line_count, _kind = cls.FILES[relative]
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(cls.PREFIX + ' file is missing: ' + relative)
+        return cls.check_file_bytes(
+            relative, target.read_bytes(), byte_length, digest, line_count)
+
+    @classmethod
+    def load_json(cls, relative, text):
+        label = relative if isinstance(relative, str) else repr(relative)
+        prefix = cls.PREFIX
+
+        def reject_duplicates(pairs):
+            result = {}
+            for key, value in pairs:
+                if key in result:
+                    raise ValueError(
+                        prefix + ' JSON duplicate key: ' + label)
+                result[key] = value
+            return result
+
+        try:
+            return json.loads(text, object_pairs_hook=reject_duplicates)
+        except ValueError as caught:
+            if str(caught).startswith(prefix):
+                raise
+            raise ValueError(prefix + ' is not valid JSON: ' + label) from None
+
+    @classmethod
+    def check_links(cls, root, relative, text):
+        links = tuple(re.findall(r'\[[^\]]*\]\(([^)]+)\)', text))
+        if links != cls.LINKS[relative]:
+            raise ValueError(cls.PREFIX + ' markdown link drift: ' + relative)
+        base = root.joinpath(*relative.split('/')[:-1])
+        root_resolved = root.resolve()
+        for link in links:
+            if link.startswith('https://') or link.startswith('http://'):
+                continue
+            parts = link.split('/')
+            if (not link or link.startswith('/') or chr(92) in link
+                    or any(part in ('', '.', '..') for part in parts)):
+                raise ValueError(
+                    cls.PREFIX + ' markdown link path drift: ' + relative)
+            target = base.joinpath(*parts)
+            if target.is_symlink() or not target.is_file():
+                raise ValueError(
+                    cls.PREFIX + ' markdown link target missing: '
+                    + relative + ' -> ' + link)
+            resolved = target.resolve()
+            if (resolved != root_resolved
+                    and root_resolved not in resolved.parents):
+                raise ValueError(
+                    cls.PREFIX + ' markdown link escapes root: ' + relative)
+        return links
+
+    @classmethod
+    def require_needles(cls, relative, text, needles):
+        for needle in needles:
+            if needle not in text:
+                raise ValueError(
+                    cls.PREFIX + ' content pin drift: ' + relative + ': '
+                    + needle[:48])
+
+    @classmethod
+    def load_documents(cls, root):
+        texts = {}
+        documents = {}
+        total_bytes = 0
+        total_lines = 0
+        for relative in sorted(cls.FILES):
+            data = cls.check_content_file(root, relative)
+            meta = cls.FILES[relative]
+            total_bytes += len(data)
+            total_lines += meta[2]
+            text = data.decode('utf-8')
+            if meta[3] == 'markdown':
+                texts[relative] = text
+            else:
+                documents[relative] = cls.load_json(relative, text)
+        if total_bytes != cls.TOTAL_BYTES or total_lines != cls.TOTAL_LINES:
+            raise ValueError(cls.PREFIX + ' total size or line drift')
+        return documents, texts
+
+    @classmethod
+    def check_superseded_record(cls, root):
+        relative, byte_length, digest, line_count = cls.SUPERSEDED_RECORD
+        data = cls.check_file_bytes(
+            relative, cls.check_content_file_bytes(root, relative),
+            byte_length, digest, line_count)
+        record = cls.load_json(relative, data.decode('utf-8'))
+        sources = record.get('source_sha256')
+        cls.require_hashes(sources, 'superseded encoder source')
+        cls.require(tuple(sorted(sources)) == tuple(sorted(
+            cls.ENCODER_SOURCE_PINS)),
+            'superseded encoder source key set drift')
+        gate = record.get('full_gate')
+        cls.require(isinstance(gate, dict)
+                    and gate.get('registered') == 128
+                    and gate.get('passed') == 128
+                    and gate.get('ctest_seconds') == 355.83,
+                    'superseded encoder full gate drift')
+        return record
+
+    @classmethod
+    def check_content_file_bytes(cls, root, relative):
+        parts = cls.path_parts(relative)
+        target = root.joinpath(*parts)
+        if target.is_symlink() or not target.is_file():
+            raise ValueError(cls.PREFIX + ' file is missing: ' + relative)
+        return target.read_bytes()
+
+    @classmethod
+    def check_cpu_receipt(cls, documents):
+        require = cls.require
+        require_int = cls.require_int
+        cpu = documents[cls.CPU_JSON]
+        require(cpu.get('copyright') == cls.COPYRIGHT,
+                'cpu copyright drift')
+        require(cpu.get('license') == cls.LICENSE, 'cpu license drift')
+        require_int(cpu.get('issue'), 362, 'cpu issue drift')
+        require(cpu.get('date') == '2026-11-11', 'cpu date drift')
+        require(cpu.get('scope')
+                == 'Direct public scalar CPU wavelet bounds/allocation '
+                   'status and main-header C/C++ compatibility; no NEON or '
+                   'GPU runtime edits.',
+                'cpu scope drift')
+        binding = cpu.get('source_binding')
+        require(isinstance(binding, dict), 'cpu binding type drift')
+        require(binding.get('base_commit') == cls.MAIN_BASE,
+                'cpu base commit drift')
+        require(binding.get('candidate')
+                == 'Uncommitted candidate bound by the changed-file SHA-256 '
+                   'inventory below; base commit alone is not the tested '
+                   'source.',
+                'cpu candidate drift')
+        require(binding.get('branch')
+                == 'audit/cpu-wavelet-boundaries-20261111',
+                'cpu branch drift')
+        sources = binding.get('changed_files_sha256')
+        cls.require_hashes(sources, 'cpu source')
+        require_int(len(sources), 9, 'cpu source count drift')
+        for relative, digest in cls.CPU_SOURCE_PINS.items():
+            require(sources.get(relative) == digest,
+                    'cpu source pin drift: ' + relative)
+        require(binding.get('upstream_unchanged') is True,
+                'cpu upstream unchanged drift')
+        require(cpu.get('platform') == cls.CPU_PLATFORM,
+                'cpu platform drift')
+        standalone = cpu.get('strict_standalone')
+        require(isinstance(standalone, dict),
+                'cpu standalone type drift')
+        require(standalone.get('status') == 'PASS',
+                'cpu standalone status drift')
+        require(standalone.get('build') == 'Release',
+                'cpu standalone build drift')
+        require(standalone.get('external_decode_required') is True,
+                'cpu standalone external decode drift')
+        require_int(standalone.get('registered'), 128,
+                    'cpu standalone registered')
+        require_int(standalone.get('passed'), 128,
+                    'cpu standalone passed')
+        require_int(standalone.get('failed'), 0,
+                    'cpu standalone failed')
+        require_int(standalone.get('skipped'), 0,
+                    'cpu standalone skipped')
+        require(standalone.get('elapsed_seconds') == 222.67,
+                'cpu standalone seconds drift')
+        require(standalone.get('sanitized_ctest_summary_sha256')
+                == 'fb39815304e7f02068233727c0f389c2ba1a5fb0e5dc47f3a70'
+                   'b591c8086c455',
+                'cpu standalone summary drift')
+        tests = standalone.get('tests')
+        require(isinstance(tests, list) and len(tests) == 128,
+                'cpu standalone tests drift')
+        names = []
+        for row in tests:
+            require(isinstance(row, dict)
+                    and tuple(sorted(row))
+                    == ('name', 'seconds', 'status'),
+                    'cpu standalone test row drift')
+            require(isinstance(row.get('name'), str) and row['name'],
+                    'cpu standalone test name drift')
+            require(row.get('status') == 'PASS',
+                    'cpu standalone test status drift')
+            require(isinstance(row.get('seconds'), (int, float))
+                    and type(row.get('seconds')) is not bool
+                    and row['seconds'] >= 0,
+                    'cpu standalone test seconds drift')
+            names.append(row['name'])
+        require(len(set(names)) == 128
+                and names[0] == 'independent_ffmpeg_1080_contract'
+                and names[-1] == 'scalar_inverse_replay_contract'
+                and 'wavelet_cpu_bounds' in names
+                and 'public_header_c' not in names,
+                'cpu standalone test names drift')
+        focused = cpu.get('focused')
+        require(focused == {
+            'status': 'PASS', 'rejected_calls': 116,
+            'valid_padded_transforms': 6,
+            'scratch_allocation_failures_with_cleanup_and_retry': 4,
+            'stdout': 'PASS: 116 rejected calls before allocation/stores, '
+                      'six valid padded transforms, four scratch allocation '
+                      'failures with cleanup and retry',
+            'stdout_sha256': 'ea855299d85e525fb897e6be08e55f01460aad69b'
+                             '44c2f447a7193fc86ce92ce'},
+            'cpu focused drift')
+        sanitizers = cpu.get('sanitizers')
+        require(isinstance(sanitizers, dict),
+                'cpu sanitizers type drift')
+        require(sanitizers.get('address_sanitizer') == 'PASS'
+                and sanitizers.get('undefined_behavior_sanitizer') == 'PASS'
+                and sanitizers.get('flags') == cls.CPU_SANITIZER_FLAGS
+                and sanitizers.get('environment') == {
+                    'ASAN_OPTIONS': 'detect_leaks=0'}
+                and sanitizers.get('stdout_sha256')
+                == 'ea855299d85e525fb897e6be08e55f01460aad69b44c2f447a71'
+                   '93fc86ce92ce'
+                and sanitizers.get('leak_sanitizer')
+                == 'NOT RUN: runtime reports LeakSanitizer does not work '
+                   'under ptrace. Only leak detection was disabled; '
+                   'test-local live-allocation accounting passed.',
+                'cpu sanitizers drift')
+        header = cpu.get('header_smoke')
+        require(header == {
+            'C11_O0_compile_link_run': 'PASS',
+            'CXX17_O0_compile_link_run': 'PASS',
+            'sdk_mode_ctest_registration': [
+                'public_header_c', 'public_header_cpp'],
+            'standalone_registration':
+                'Intentionally absent because the main header exposes '
+                'frozen SDK types; standalone remains SDK-free.'},
+            'cpu header smoke drift')
+        require(cpu.get('inventory_guard') == {
+            'status': 'PASS', 'unittest_methods': 32},
+            'cpu inventory guard drift')
+        require(cpu.get('excluded_claims') == cls.CPU_EXCLUDED_CLAIMS,
+                'cpu excluded claims drift')
+
+    @classmethod
+    def check_fundamental_receipt(cls, documents):
+        require = cls.require
+        require_int = cls.require_int
+        fundamental = documents[cls.FUNDAMENTAL_JSON]
+        require(fundamental.get('schema_version') == 1,
+                'fundamental schema drift')
+        require(fundamental.get('license') == cls.LICENSE,
+                'fundamental license drift')
+        require(fundamental.get('copyright') == cls.COPYRIGHT,
+                'fundamental copyright drift')
+        require_int(fundamental.get('audit_issue'), 364,
+                    'fundamental audit issue drift')
+        require(fundamental.get('execution_date_utc') == '2026-11-11',
+                'fundamental date drift')
+        require(fundamental.get('status') == 'LOCAL_LINUX_STANDALONE_PASS',
+                'fundamental status drift')
+        binding = fundamental.get('source_binding')
+        require(isinstance(binding, dict),
+                'fundamental binding type drift')
+        require(binding.get('base_commit') == cls.MAIN_BASE,
+                'fundamental base commit drift')
+        require(binding.get('scope')
+                == 'Combined working-tree source bytes tested before '
+                   'documentation-only finalization; publication verifies '
+                   'exact Git tree identity.',
+                'fundamental binding scope drift')
+        sources = binding.get('source_sha256')
+        cls.require_hashes(sources, 'fundamental source')
+        require_int(len(sources), 21, 'fundamental source count drift')
+        for relative, digest in cls.FUNDAMENTAL_SOURCE_PINS.items():
+            require(sources.get(relative) == digest,
+                    'fundamental source pin drift: ' + relative)
+        require(binding.get('post_run_fingerprints_verified') is True,
+                'fundamental post-run fingerprints drift')
+        provenance = fundamental.get('integration_provenance')
+        require(isinstance(provenance, dict),
+                'fundamental provenance type drift')
+        require(provenance.get('sources') == cls.FUNDAMENTAL_SOURCES,
+                'fundamental provenance sources drift')
+        require_int(provenance.get('contributed_files'), 26,
+                    'fundamental contributed files drift')
+        require_int(provenance.get('byte_exact_files'), 23,
+                    'fundamental byte exact files drift')
+        require(provenance.get('shared_reconciled_files')
+                == list(cls.SHARED_BUILD_KEYS),
+                'fundamental shared reconciled drift')
+        require(provenance.get('independent_union_review') == 'SCOPED_ACCEPT',
+                'fundamental union review drift')
+        require_int(provenance.get('required_names'), 88,
+                    'fundamental required names drift')
+        require_int(provenance.get('standalone_guard_methods'), 34,
+                    'fundamental guard methods drift')
+        require_int(provenance.get('standalone_guard_tests'), 33,
+                    'fundamental guard tests drift')
+        require(fundamental.get('environment') == cls.FUNDAMENTAL_ENVIRONMENT,
+                'fundamental environment drift')
+        require(fundamental.get('cmake_options')
+                == cls.FUNDAMENTAL_CMAKE_OPTIONS,
+                'fundamental cmake options drift')
+        validation = fundamental.get('validation')
+        require(isinstance(validation, dict),
+                'fundamental validation type drift')
+        for key in ('registered', 'passed', 'required_names',
+                    'standalone_guard_methods', 'standalone_guard_tests'):
+            expected = {'registered': 130, 'passed': 130,
+                        'required_names': 88,
+                        'standalone_guard_methods': 34,
+                        'standalone_guard_tests': 33}[key]
+            require_int(validation.get(key), expected,
+                        'fundamental validation ' + key)
+        for key in ('failed', 'errors', 'skipped'):
+            require_int(validation.get(key), 0,
+                        'fundamental validation ' + key)
+        require(validation.get('wall_seconds') == 188.3,
+                'fundamental validation seconds drift')
+        require(validation.get('registered_and_completed_names_equal') is True,
+                'fundamental validation names equal drift')
+        require(validation.get('all_test_status_run') is True,
+                'fundamental validation status drift')
+        names = validation.get('test_names')
+        require(isinstance(names, list) and len(names) == 130
+                and names == sorted(names) and len(set(names)) == 130
+                and names[0] == 'cpu_isa_selection'
+                and names[-1] == 'windows_sdk_corpus_contract'
+                and 'wavelet_cpu_bounds' in names
+                and 'public_header_c' not in names,
+                'fundamental validation test names drift')
+        external = fundamental.get('external_decode')
+        require(external == {
+            'geometry': [3840, 2160], 'independent_4k_decodes': 19,
+            'sequence_frames': 16, 'sequence_pixel_identity': 'PASS',
+            'minimum_finite_p10_psnr_db': 52.32134949615484,
+            'sequence_120_frame_manifest': 'PASS',
+            'source_sdk': 'REFERENCE_BLOCKED',
+            'eight_k': 'PENDING_8K'},
+            'fundamental external decode drift')
+        require(fundamental.get('upstream') == {
+            'original_commit':
+                '11574d0295771edccadd17af14af74a539f924c7',
+            'tree': cls.FROZEN_UPSTREAM_TREE, 'modified': False},
+            'fundamental upstream drift')
+        artifacts = fundamental.get('artifact_sha256')
+        cls.require_hashes(artifacts, 'fundamental artifact')
+        require(artifacts == cls.FUNDAMENTAL_ARTIFACTS,
+                'fundamental artifact pins drift')
+        require(fundamental.get('not_run_or_not_claimed')
+                == cls.FUNDAMENTAL_NOT_RUN,
+                'fundamental not run drift')
+        require(fundamental.get('receipt_notes')
+                == cls.FUNDAMENTAL_RECEIPT_NOTES,
+                'fundamental receipt notes drift')
+
+    @classmethod
+    def check_integration_receipt(cls, documents):
+        require = cls.require
+        require_int = cls.require_int
+        integration = documents[cls.INTEGRATION_JSON]
+        require(integration.get('schema_version') == 1,
+                'integration schema drift')
+        require(integration.get('copyright') == cls.COPYRIGHT,
+                'integration copyright drift')
+        require(integration.get('license') == cls.LICENSE,
+                'integration license drift')
+        require(integration.get('review_date') == '2026-11-12',
+                'integration date drift')
+        require_int(integration.get('pr'), 370, 'integration pr drift')
+        source = integration.get('source')
+        require(source == {
+            'head': '5eb3ac9b8543ab155782a7e962a66cff6d984a02',
+            'tree': '503fc5824c9937b763f69c842bcf2b2da5bc7433',
+            'main': cls.MAIN_BASE,
+            'audit_parent': cls.AUDIT_PARENT,
+            'oracle_parent': cls.ORACLE_COMMIT,
+            'only_changes_from_audit': [
+                'docs/WINDOWS_STANDALONE_ORACLE.md',
+                'tests/compare_sdk_oracle.py',
+                'tests/test_compare_sdk_oracle.py'],
+            'oracle_files_byte_identical': True,
+            'frozen_upstream_tree': cls.FROZEN_UPSTREAM_TREE,
+            'source_unchanged_after_run': True},
+            'integration source drift')
+        require(integration.get('environment')
+                == cls.INTEGRATION_ENVIRONMENT,
+                'integration environment drift')
+        require(integration.get('strict_standalone') == {
+            'registered': 130, 'completed': 130, 'passed': 130,
+            'failed': 0, 'skipped': 0, 'errors': 0,
+            'wall_seconds': 220.18, 'external_decode_required': True},
+            'integration standalone drift')
+        require(integration.get('focused') == cls.INTEGRATION_FOCUSED,
+                'integration focused drift')
+        logs = integration.get('sanitized_log_sha256')
+        cls.require_hashes(logs, 'integration log')
+        require(logs == cls.INTEGRATION_LOG_HASHES,
+                'integration log pins drift')
+        require(integration.get('privacy') == cls.INTEGRATION_PRIVACY,
+                'integration privacy drift')
+        require(integration.get('excluded_attempt')
+                == cls.INTEGRATION_EXCLUDED_ATTEMPT,
+                'integration excluded attempt drift')
+        require(integration.get('not_run') == cls.INTEGRATION_NOT_RUN,
+                'integration not run drift')
+        require(integration.get('status') == 'LINUX_PASS_PUBLICATION_BLOCKED',
+                'integration status drift')
+
+    @classmethod
+    def check_encoder_receipt(cls, root, documents):
+        require = cls.require
+        require_int = cls.require_int
+        encoder = documents[cls.ENCODER_JSON]
+        require(encoder.get('copyright') == cls.COPYRIGHT,
+                'encoder copyright drift')
+        require(encoder.get('license') == cls.LICENSE,
+                'encoder license drift')
+        require_int(encoder.get('tracking_issue'), 371,
+                    'encoder tracking issue drift')
+        require(encoder.get('slice') == 'S1', 'encoder slice drift')
+        require(encoder.get('base_commit')
+                == '6a3924844fa2455bc271f6e6ddffca64faf7b366',
+                'encoder base commit drift')
+        require(encoder.get('source_sha256_basis')
+                == 'Windows worktree bytes at base_commit with CRLF line '
+                   'endings',
+                'encoder source basis drift')
+        require(encoder.get('runtime_evidence_basis')
+                == 'Author-recorded Windows execution, timings and retained '
+                   'raw-log hash at base_commit. The private raw log was '
+                   'not independently reviewed here.',
+                'encoder runtime basis drift')
+        require(encoder.get('independent_linux_receipt')
+                == 'https://github.com/louis-0hrs/HyperCine/pull/510'
+                   '#issuecomment-7661372465',
+                'encoder linux receipt drift')
+        require(encoder.get('independent_linux_receipt_scope')
+                == 'Linux/GCC, 181/181 at earlier Draft head '
+                   'ff8694a0e02fd125eae2fc46eb65b0501fd532b9; a separate '
+                   'source tree and platform.',
+                'encoder linux scope drift')
+        sources = encoder.get('source_sha256')
+        cls.require_hashes(sources, 'encoder source')
+        require_int(len(sources), 9, 'encoder source count drift')
+        for relative, digest in cls.ENCODER_SOURCE_PINS.items():
+            require(sources.get(relative) == digest,
+                    'encoder source pin drift: ' + relative)
+        require(encoder.get('environment') == cls.ENCODER_ENVIRONMENT,
+                'encoder environment drift')
+        require(encoder.get('full_gate') == cls.ENCODER_FULL_GATE,
+                'encoder full gate drift')
+        require(encoder.get('focused_gate') == 'encoder_move_ownership',
+                'encoder focused gate drift')
+        require(encoder.get('superseded_record') == cls.SUPERSEDED_RECORD[0],
+                'encoder superseded record drift')
+        require(encoder.get('registered_since_recorded_base')
+                == 'The 2026-11-12 record counts 128 CTests at base '
+                   'dca0c07; this run registers 181 at main 6a39248. This '
+                   'slice adds no test, registration or source change, '
+                   'and does not investigate the delta.',
+                'encoder registered delta drift')
+        require(encoder.get('limitations') == cls.ENCODER_LIMITATIONS,
+                'encoder limitations drift')
+        require(encoder.get('measurement')
+                == 'The Windows run at base_commit predates #506. The '
+                   'registered and passed counts are '
+                   'ci/run_standalone.py\'s own registration check and '
+                   'JUnit report; the gate refuses a missing, duplicate or '
+                   'skipped test and verifies the frozen upstream tree '
+                   'before running. The raw log stays outside Git; only '
+                   'its SHA-256 is recorded.',
+                'encoder measurement drift')
+        superseded = cls.check_superseded_record(root)
+        require(superseded.get('source_sha256') != sources
+                and all(superseded['source_sha256'][key] != digest
+                        for key, digest in sources.items()),
+                'encoder superseded source overlap drift')
+        require(superseded.get('tracking_issue') == 371
+                and superseded.get('focused_gate')
+                == 'encoder_move_ownership',
+                'encoder superseded identity drift')
+
+    @classmethod
+    def check_shared_pins(cls, documents):
+        require = cls.require
+        cpu = documents[cls.CPU_JSON]
+        fundamental = documents[cls.FUNDAMENTAL_JSON]
+        integration = documents[cls.INTEGRATION_JSON]
+        encoder = documents[cls.ENCODER_JSON]
+        cpu_sources = cpu.get('source_binding', {}).get(
+            'changed_files_sha256', {})
+        fundamental_sources = fundamental.get('source_binding', {}).get(
+            'source_sha256', {})
+        require(cpu.get('source_binding', {}).get('base_commit')
+                == cls.MAIN_BASE
+                and fundamental.get('source_binding', {}).get('base_commit')
+                == cls.MAIN_BASE
+                and integration.get('source', {}).get('main') == cls.MAIN_BASE
+                and integration.get('source', {}).get('audit_parent')
+                == cls.AUDIT_PARENT,
+                'shared main base drift')
+        require(fundamental.get('upstream', {}).get('tree')
+                == cls.FROZEN_UPSTREAM_TREE
+                and integration.get('source', {}).get('frozen_upstream_tree')
+                == cls.FROZEN_UPSTREAM_TREE,
+                'shared frozen upstream drift')
+        require(tuple(sorted(cpu_sources)) == tuple(sorted(
+            cls.CPU_SOURCE_PINS))
+                and tuple(sorted(fundamental_sources)) == tuple(sorted(
+                    cls.FUNDAMENTAL_SOURCE_PINS)),
+                'shared source key set drift')
+        require(all(cpu_sources.get(relative)
+                    == cls.CPU_SOURCE_PINS[relative]
+                    for relative in cls.CPU_SOURCE_PINS),
+                'cpu source pins not bound')
+        require(all(fundamental_sources.get(relative)
+                    == cls.FUNDAMENTAL_SOURCE_PINS[relative]
+                    for relative in cls.FUNDAMENTAL_SOURCE_PINS),
+                'fundamental source pins not bound')
+        require(all(cpu_sources.get(relative)
+                    == fundamental_sources.get(relative)
+                    for relative in cls.SHARED_EVIDENCE_KEYS),
+                'shared cpu/fundamental evidence pins drift')
+        require(all(cpu_sources.get(relative)
+                    != fundamental_sources.get(relative)
+                    for relative in cls.SHARED_BUILD_KEYS),
+                'shared cpu/fundamental build pins drift')
+        require(tuple(sorted(encoder.get('source_sha256', {})))
+                == tuple(sorted(cls.ENCODER_SOURCE_PINS)),
+                'encoder source key set drift')
+        require(cpu.get('strict_standalone', {}).get(
+                    'sanitized_ctest_summary_sha256')
+                == 'fb39815304e7f02068233727c0f389c2ba1a5fb0e5dc47f3a70'
+                   'b591c8086c455'
+                and cpu.get('strict_standalone', {}).get('registered')
+                == cpu.get('strict_standalone', {}).get('passed') == 128,
+                'cpu summary pin drift')
+        require(fundamental.get('validation', {}).get('registered')
+                == fundamental.get('validation', {}).get('passed') == 130
+                and integration.get('strict_standalone', {}).get(
+                    'registered') == 130
+                and integration.get('strict_standalone', {}).get(
+                    'passed') == 130
+                and encoder.get('full_gate', {}).get('registered') == 181
+                and encoder.get('full_gate', {}).get('passed') == 181,
+                'shared standalone count drift')
+
+    @classmethod
+    def check_markdowns(cls, root, texts):
+        cls.require_needles(
+            'docs/FUNDAMENTAL_SAFETY_AUDIT_20261111.md',
+            texts['docs/FUNDAMENTAL_SAFETY_AUDIT_20261111.md'], (
+                '# Fundamental safety audit \u2014 11 November 2026',
+                'Baseline: `main` commit `' + cls.MAIN_BASE + '`.',
+                'Tracking: [#364](https://github.com/louis-0hrs/HyperCine/'
+                'issues/364).',
+                'original SDK commit: '
+                '11574d0295771edccadd17af14af74a539f924c7',
+                'frozen tree:         ' + cls.FROZEN_UPSTREAM_TREE,
+                '| Unmodified baseline `dca0c07` | 127/127 PASS, zero '
+                'fail/skip | 393.90 s |',
+                '| CPU API candidate #366 | 128/128 PASS, zero fail/skip '
+                '| 222.67 s |',
+                '| Combined candidate | 130/130 PASS, zero fail/skip | '
+                '188.30 s |',
+                'The coordinator branch `audit/fundamental-hardening-'
+                '20261111` combines these',
+                'independent source-union review verified all 26 '
+                'contributed paths: 23 retain',
+                'All 88 required test names',
+                '`5cb19b6203a2a4ef8b9faed0a7b185d567b0b4ec11e224ccc6ce43b'
+                '22815f0f9`',
+                '`a498c795c82a57066bd0edc457957e0ff6dc24bca9a4e0a1d50d2'
+                'e8039777e12`',
+                'The FilmScan3 session stops after 65,535 frames: 36 '
+                'minutes 24.5 seconds at',
+                'Automatic TIMC currently admits only 30/1.',
+                'ID `25220927`',
+                '`' + cls.ORACLE_COMMIT + '`',
+                '23 unittest methods passed normally and 23 passed under '
+                '`-O`.',
+            ))
+        cls.require_needles(
+            'docs/validation/CPU_API_BOUNDARIES_20261111.md',
+            texts['docs/validation/CPU_API_BOUNDARIES_20261111.md'], (
+                '# CPU API boundary audit and validation \u2014 2026-11-11',
+                '`' + cls.MAIN_BASE + '`.',
+                '| Strict full standalone runner with external decode '
+                'required | **128 registered, 128 PASS, 0 FAIL, 0 SKIP** |',
+                '| Direct CPU boundary regression | **116 rejected calls**, '
+                'six valid padded transforms, four injected scratch '
+                'allocation failures with cleanup and successful retry |',
+                'The full suite completed in 222.67 seconds;',
+                '`wavelet_cpu_bounds` is mandatory in',
+                'LeakSanitizer is NOT RUN',
+                'Receipt SHA-256: `4671ac433a33551eab6934970fe306d4e2a44'
+                'a382c41910240743cf3a964b1e7`.',
+                '`fb39815304e7f02068233727c0f389c2ba1a5fb0e5dc47f3a70b591'
+                'c8086c455`.',
+                'The [sanitized execution receipt](cpu-api-boundaries-'
+                '20261111.json) records the',
+            ))
+        for relative in cls.MARKDOWN_FILES:
+            cls.check_links(root, relative, texts[relative])
+
+    @classmethod
+    def check_structure(cls, root, documents, texts):
+        require = cls.require
+        require(isinstance(documents, dict)
+                and tuple(sorted(documents)) == cls.JSON_FILES,
+                'receipt document set drift')
+        require(isinstance(texts, dict)
+                and tuple(sorted(texts)) == cls.MARKDOWN_FILES,
+                'markdown document set drift')
+        for relative in cls.JSON_FILES:
+            document = documents[relative]
+            require(isinstance(document, dict),
+                    'JSON object drift: ' + relative)
+            require(tuple(sorted(document)) == cls.JSON_KEYS[relative],
+                    'top-level key drift: ' + relative)
+        for relative in cls.MARKDOWN_FILES:
+            require(isinstance(texts[relative], str),
+                    'markdown type drift: ' + relative)
+        cls.check_cpu_receipt(documents)
+        cls.check_fundamental_receipt(documents)
+        cls.check_integration_receipt(documents)
+        cls.check_encoder_receipt(root, documents)
+        cls.check_shared_pins(documents)
+        cls.check_markdowns(root, texts)
+        return documents, texts
+
+    STRUCTURE_MUTATIONS = [
+        ('cpu', ('issue',), 363),
+        ('cpu', ('date',), '2026-11-12'),
+        ('cpu', ('scope',), 'other'),
+        ('cpu', ('source_binding', 'base_commit'), '0' * 40),
+        ('cpu', ('source_binding', 'candidate'), 'other'),
+        ('cpu', ('source_binding', 'branch'), 'other'),
+        ('cpu', ('source_binding', 'changed_files_sha256',
+                 'CMakeLists.txt'), '0' * 64),
+        ('cpu', ('source_binding', 'changed_files_sha256', 'unlisted.txt'),
+         '0' * 64),
+        ('cpu', ('source_binding', 'upstream_unchanged'), False),
+        ('cpu', ('platform', 'compiler'), 'other'),
+        ('cpu', ('platform', 'ffmpeg'), 'other'),
+        ('cpu', ('strict_standalone', 'status'), 'FAIL'),
+        ('cpu', ('strict_standalone', 'build'), 'Debug'),
+        ('cpu', ('strict_standalone', 'external_decode_required'), False),
+        ('cpu', ('strict_standalone', 'registered'), 127),
+        ('cpu', ('strict_standalone', 'passed'), 127),
+        ('cpu', ('strict_standalone', 'failed'), 1),
+        ('cpu', ('strict_standalone', 'skipped'), 1),
+        ('cpu', ('strict_standalone', 'elapsed_seconds'), 222.68),
+        ('cpu', ('strict_standalone', 'sanitized_ctest_summary_sha256'),
+         '0' * 64),
+        ('cpu', ('strict_standalone', 'tests'), 'POP'),
+        ('cpu', ('strict_standalone', 'tests', 0, 'status'), 'FAIL'),
+        ('cpu', ('strict_standalone', 'tests', 0, 'seconds'), -1),
+        ('cpu', ('strict_standalone', 'tests', 0, 'name'), 'other'),
+        ('cpu', ('strict_standalone', 'tests', 5, 'name'), 'other'),
+        ('cpu', ('strict_standalone', 'tests', 0), 'POP'),
+        ('cpu', ('focused', 'status'), 'FAIL'),
+        ('cpu', ('focused', 'rejected_calls'), 115),
+        ('cpu', ('focused', 'valid_padded_transforms'), 5),
+        ('cpu', ('focused',
+                 'scratch_allocation_failures_with_cleanup_and_retry'), 3),
+        ('cpu', ('focused', 'stdout'), 'other'),
+        ('cpu', ('focused', 'stdout_sha256'), '0' * 64),
+        ('cpu', ('sanitizers', 'address_sanitizer'), 'FAIL'),
+        ('cpu', ('sanitizers', 'undefined_behavior_sanitizer'), 'FAIL'),
+        ('cpu', ('sanitizers', 'flags'), 'POP'),
+        ('cpu', ('sanitizers', 'environment', 'ASAN_OPTIONS'), 'other'),
+        ('cpu', ('sanitizers', 'stdout_sha256'), '0' * 64),
+        ('cpu', ('sanitizers', 'leak_sanitizer'), 'other'),
+        ('cpu', ('header_smoke', 'C11_O0_compile_link_run'), 'FAIL'),
+        ('cpu', ('header_smoke', 'CXX17_O0_compile_link_run'), 'FAIL'),
+        ('cpu', ('header_smoke', 'sdk_mode_ctest_registration'), 'POP'),
+        ('cpu', ('header_smoke', 'sdk_mode_ctest_registration'), 'FLIP'),
+        ('cpu', ('header_smoke', 'standalone_registration'), 'other'),
+        ('cpu', ('inventory_guard', 'status'), 'FAIL'),
+        ('cpu', ('inventory_guard', 'unittest_methods'), 31),
+        ('cpu', ('excluded_claims',), 'POP'),
+        ('cpu', ('excluded_claims',), 'FLIP'),
+        ('cpu', ('source_binding',), 'POP'),
+        ('cpu', ('platform',), 'POP'),
+        ('fundamental', ('schema_version',), 2),
+        ('fundamental', ('license',), 'other'),
+        ('fundamental', ('copyright',), 'other'),
+        ('fundamental', ('audit_issue',), 363),
+        ('fundamental', ('execution_date_utc',), '2026-11-12'),
+        ('fundamental', ('status',), 'PASS'),
+        ('fundamental', ('source_binding', 'base_commit'), '0' * 40),
+        ('fundamental', ('source_binding', 'scope'), 'other'),
+        ('fundamental', ('source_binding', 'source_sha256',
+                         'CMakeLists.txt'), '0' * 64),
+        ('fundamental', ('source_binding', 'source_sha256', 'unlisted.txt'),
+         '0' * 64),
+        ('fundamental', ('source_binding', 'post_run_fingerprints_verified'),
+         False),
+        ('fundamental', ('integration_provenance', 'sources'), 'POP'),
+        ('fundamental', ('integration_provenance', 'sources', 0, 'commit'),
+         '0' * 40),
+        ('fundamental', ('integration_provenance', 'sources', 1, 'tree'),
+         '0' * 40),
+        ('fundamental', ('integration_provenance', 'sources', 2,
+                         'changed_files'), 12),
+        ('fundamental', ('integration_provenance', 'contributed_files'), 25),
+        ('fundamental', ('integration_provenance', 'byte_exact_files'), 22),
+        ('fundamental', ('integration_provenance',
+                         'shared_reconciled_files'), 'POP'),
+        ('fundamental', ('integration_provenance',
+                         'shared_reconciled_files'), 'FLIP'),
+        ('fundamental', ('integration_provenance',
+                         'independent_union_review'), 'REJECT'),
+        ('fundamental', ('integration_provenance', 'required_names'), 87),
+        ('fundamental', ('integration_provenance',
+                         'standalone_guard_methods'), 33),
+        ('fundamental', ('integration_provenance',
+                         'standalone_guard_tests'), 32),
+        ('fundamental', ('environment', 'compiler'), 'GCC 13.0'),
+        ('fundamental', ('environment', 'ctest_parallel_level'), 1),
+        ('fundamental', ('environment', 'temporary_media'), 'other'),
+        ('fundamental', ('cmake_options', 'HYPERCINE_ENABLE_CUDA'), 'ON'),
+        ('fundamental', ('validation', 'registered'), 129),
+        ('fundamental', ('validation', 'passed'), 129),
+        ('fundamental', ('validation', 'failed'), 1),
+        ('fundamental', ('validation', 'errors'), 1),
+        ('fundamental', ('validation', 'skipped'), 1),
+        ('fundamental', ('validation', 'wall_seconds'), 188.4),
+        ('fundamental', ('validation',
+                         'registered_and_completed_names_equal'), False),
+        ('fundamental', ('validation', 'required_names'), 87),
+        ('fundamental', ('validation', 'standalone_guard_methods'), 33),
+        ('fundamental', ('validation', 'standalone_guard_tests'), 32),
+        ('fundamental', ('validation', 'all_test_status_run'), False),
+        ('fundamental', ('validation', 'test_names'), 'POP'),
+        ('fundamental', ('validation', 'test_names'), 'FLIP'),
+        ('fundamental', ('external_decode', 'geometry'), 'POP'),
+        ('fundamental', ('external_decode', 'independent_4k_decodes'), 18),
+        ('fundamental', ('external_decode', 'sequence_frames'), 15),
+        ('fundamental', ('external_decode', 'sequence_pixel_identity'),
+         'FAIL'),
+        ('fundamental', ('external_decode', 'minimum_finite_p10_psnr_db'),
+         52.321),
+        ('fundamental', ('external_decode', 'sequence_120_frame_manifest'),
+         'FAIL'),
+        ('fundamental', ('external_decode', 'source_sdk'), 'PASS'),
+        ('fundamental', ('external_decode', 'eight_k'), 'PASS'),
+        ('fundamental', ('upstream', 'original_commit'), '0' * 40),
+        ('fundamental', ('upstream', 'tree'), '0' * 40),
+        ('fundamental', ('upstream', 'modified'), True),
+        ('fundamental', ('artifact_sha256', 'standalone-results.xml'),
+         '0' * 64),
+        ('fundamental', ('artifact_sha256', 'extra'), '0' * 64),
+        ('fundamental', ('not_run_or_not_claimed',), 'POP'),
+        ('fundamental', ('not_run_or_not_claimed',), 'FLIP'),
+        ('fundamental', ('receipt_notes',), 'POP'),
+        ('fundamental', ('receipt_notes',), 'FLIP'),
+        ('fundamental', ('integration_provenance',), 'POP'),
+        ('fundamental', ('source_binding',), 'POP'),
+        ('integration370', ('schema_version',), 2),
+        ('integration370', ('review_date',), '2026-11-13'),
+        ('integration370', ('pr',), 371),
+        ('integration370', ('source', 'head'), '0' * 40),
+        ('integration370', ('source', 'tree'), '0' * 40),
+        ('integration370', ('source', 'main'), '0' * 40),
+        ('integration370', ('source', 'audit_parent'), '0' * 40),
+        ('integration370', ('source', 'oracle_parent'), '0' * 40),
+        ('integration370', ('source', 'only_changes_from_audit'), 'POP'),
+        ('integration370', ('source', 'only_changes_from_audit'), 'FLIP'),
+        ('integration370', ('source', 'oracle_files_byte_identical'),
+         False),
+        ('integration370', ('source', 'frozen_upstream_tree'), '0' * 40),
+        ('integration370', ('source', 'source_unchanged_after_run'), False),
+        ('integration370', ('environment', 'compiler'), 'other'),
+        ('integration370', ('environment', 'python'), 'other'),
+        ('integration370', ('strict_standalone', 'registered'), 129),
+        ('integration370', ('strict_standalone', 'completed'), 129),
+        ('integration370', ('strict_standalone', 'passed'), 129),
+        ('integration370', ('strict_standalone', 'failed'), 1),
+        ('integration370', ('strict_standalone', 'skipped'), 1),
+        ('integration370', ('strict_standalone', 'errors'), 1),
+        ('integration370', ('strict_standalone', 'wall_seconds'), 220.19),
+        ('integration370', ('strict_standalone',
+                            'external_decode_required'), False),
+        ('integration370', ('focused', 'oracle_normal'), 22),
+        ('integration370', ('focused', 'oracle_optimized'), 22),
+        ('integration370', ('focused', 'upstream_normal'), 25),
+        ('integration370', ('focused', 'upstream_optimized'), 25),
+        ('integration370', ('focused', 'routing_policy'), 56),
+        ('integration370', ('focused', 'workflow_event_matrix'), 47),
+        ('integration370', ('focused', 'all_passed'), False),
+        ('integration370', ('focused', 'replay_and_mutation', 'retained',
+                            'log_sha256'), '0' * 64),
+        ('integration370', ('focused', 'replay_and_mutation', 'retained',
+                            'exit'), 1),
+        ('integration370', ('focused', 'replay_and_mutation', 'retained',
+                            'samples'), 2),
+        ('integration370', ('focused', 'replay_and_mutation',
+                            'eight-record-log', 'log_sha256'), '0' * 64),
+        ('integration370', ('focused', 'replay_and_mutation',
+                            'ffmpeg-failure', 'exit'), 0),
+        ('integration370', ('focused', 'replay_and_mutation',
+                            'ffmpeg-failure', 'child_secrets_suppressed'),
+         False),
+        ('integration370', ('focused', 'replay_and_mutation',
+                            'ffmpeg-failure', 'report_absent'), False),
+        ('integration370', ('focused', 'replay_and_mutation',
+                            'ffprobe-failure', 'exit'), 0),
+        ('integration370', ('focused', 'replay_and_mutation',
+                            'mutation_controls', 'double_read'), 'other'),
+        ('integration370', ('focused', 'replay_and_mutation',
+                            'mutation_controls', 'overwrite'), 'other'),
+        ('integration370', ('focused', 'replay_and_mutation',
+                            'mutation_controls', 'source_files_modified'),
+         True),
+        ('integration370', ('sanitized_log_sha256', '370-full-ctest.log'),
+         '0' * 64),
+        ('integration370', ('sanitized_log_sha256', 'extra.log'), '0' * 64),
+        ('integration370', ('privacy', 'status'), 'PASS'),
+        ('integration370', ('privacy', 'commits_scanned'), 30),
+        ('integration370', ('privacy', 'finding'), 'NONE'),
+        ('integration370', ('privacy', 'historical_commit'), '0' * 40),
+        ('integration370', ('privacy', 'path'), 'other'),
+        ('integration370', ('privacy', 'line'), 213),
+        ('integration370', ('privacy',
+                            'current_head_uses_accepted_placeholder'),
+         False),
+        ('integration370', ('privacy',
+                            'historical_added_text_still_rejected'), False),
+        ('integration370', ('privacy', 'guard_bypassed'), True),
+        ('integration370', ('privacy', 'history_rewritten'), True),
+        ('integration370', ('excluded_attempt', 'routing_initial'), 'other'),
+        ('integration370', ('not_run',), 'POP'),
+        ('integration370', ('not_run',), 'FLIP'),
+        ('integration370', ('status',), 'PASS'),
+        ('integration370', ('privacy',), 'POP'),
+        ('encoder371', ('tracking_issue',), 370),
+        ('encoder371', ('slice',), 'S2'),
+        ('encoder371', ('base_commit',), '0' * 40),
+        ('encoder371', ('source_sha256_basis',), 'other'),
+        ('encoder371', ('runtime_evidence_basis',), 'other'),
+        ('encoder371', ('independent_linux_receipt',), 'other'),
+        ('encoder371', ('independent_linux_receipt_scope',), 'other'),
+        ('encoder371', ('source_sha256', 'CMakeLists.txt'), '0' * 64),
+        ('encoder371', ('source_sha256', 'unlisted.txt'), '0' * 64),
+        ('encoder371', ('environment', 'configuration'), 'Debug'),
+        ('encoder371', ('environment', 'compiler'), 'other'),
+        ('encoder371', ('full_gate', 'registered'), 180),
+        ('encoder371', ('full_gate', 'passed'), 180),
+        ('encoder371', ('full_gate', 'failed'), 1),
+        ('encoder371', ('full_gate', 'errors'), 1),
+        ('encoder371', ('full_gate', 'skipped'), 1),
+        ('encoder371', ('full_gate', 'ctest_seconds'), 2081.49),
+        ('encoder371', ('full_gate', 'wall_seconds'), 2095),
+        ('encoder371', ('full_gate', 'ctest_parallel_jobs'), 2),
+        ('encoder371', ('full_gate', 'external_decode_required'), False),
+        ('encoder371', ('full_gate', 'source_unchanged'), False),
+        ('encoder371', ('full_gate', 'fingerprints_verified'), 8),
+        ('encoder371', ('full_gate', 'log_sha256'), '0' * 64),
+        ('encoder371', ('full_gate', 'command'), 'ctest'),
+        ('encoder371', ('full_gate', 'timing_context'), 'other'),
+        ('encoder371', ('focused_gate',), 'other'),
+        ('encoder371', ('superseded_record',), 'other'),
+        ('encoder371', ('registered_since_recorded_base',), 'other'),
+        ('encoder371', ('limitations',), 'POP'),
+        ('encoder371', ('limitations',), 'FLIP'),
+        ('encoder371', ('measurement',), 'other'),
+        ('encoder371', ('full_gate',), 'POP'),
+    ]
+    MARKDOWN_NEEDLES = {
+        'docs/FUNDAMENTAL_SAFETY_AUDIT_20261111.md':
+            '# Fundamental safety audit \u2014 11 November 2026',
+        'docs/validation/CPU_API_BOUNDARIES_20261111.md':
+            '# CPU API boundary audit and validation \u2014 2026-11-11',
+    }
+
+    @staticmethod
+    def apply_doc_mutation(documents, alias, path, value):
+        target = documents[RequiredCommandFundamentalSafetyReceiptsTests
+                           .DOC_ALIASES[alias]]
+        for key in path[:-1]:
+            target = target[key]
+        last = path[-1]
+        if value == 'POP':
+            del target[last]
+        elif value == 'DUP':
+            target[last] = target[last] + [target[last][0]]
+        elif value == 'FLIP':
+            items = list(target[last])
+            items[0], items[1] = items[1], items[0]
+            target[last] = items
+        else:
+            target[last] = value
+
+    def test_six_fundamental_safety_receipt_files_match_pinned_content(self):
+        documents, texts = self.load_documents(self.root)
+        self.assertEqual(len(documents), 4)
+        self.assertEqual(len(texts), 2)
+        self.assertEqual(tuple(sorted(documents)), self.JSON_FILES)
+        self.assertEqual(tuple(sorted(texts)), self.MARKDOWN_FILES)
+        for relative in self.JSON_FILES:
+            self.assertEqual(
+                tuple(sorted(documents[relative])), self.JSON_KEYS[relative])
+
+    def test_fundamental_safety_receipts_cross_references_and_links_are_consistent(self):
+        documents, texts = self.load_documents(self.root)
+        self.check_structure(self.root, documents, texts)
+
+    def test_fundamental_safety_receipt_content_and_link_drift_is_refused(self):
+        documents, texts = self.load_documents(self.root)
+        cases = []
+
+        def expect_value_error(description, callback):
+            def run():
+                with self.assertRaises(ValueError) as caught:
+                    callback()
+                message = str(caught.exception)
+                self.assertTrue(message.startswith(self.PREFIX + ' '))
+                self.assertNotIn(str(self.root), message)
+                self.assertNotIn('C:' + chr(92), message)
+            cases.append((description, run))
+
+        for bad in ('', '/docs/x', 'docs' + chr(92) + 'x', 'C:/docs/x',
+                    'docs//x', 'docs/../x'):
+            expect_value_error(
+                'path safety ' + repr(bad),
+                lambda bad=bad: self.path_parts(bad))
+
+        for description, callback in (
+                ('non-bytes content',
+                 lambda: self.normalize_file_bytes('docs/x', 'text')),
+                ('non-string path',
+                 lambda: self.normalize_file_bytes(123, b'x')),
+                ('lfs pointer',
+                 lambda: self.normalize_file_bytes(
+                     'docs/x', self.LFS_PREFIX + b'x\n')),
+                ('lone carriage return',
+                 lambda: self.normalize_file_bytes('docs/x', b'a\rb')),
+                ('mixed line endings',
+                 lambda: self.normalize_file_bytes(
+                     'docs/x', b'a\r\nb\n'))):
+            expect_value_error(description, callback)
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_root = Path(tmp)
+            for relative in sorted(self.FILES):
+                byte_length, digest, line_count, _kind = self.FILES[relative]
+                data = self.check_content_file(self.root, relative)
+                expect_value_error(
+                    'missing ' + relative,
+                    lambda relative=relative: self.check_content_file(
+                        missing_root, relative))
+                cases_for = (
+                    ('empty', b'', (0, hashlib.sha256(b'').hexdigest(),
+                                    line_count)),
+                    ('lfs', self.LFS_PREFIX + b'x\n',
+                     (byte_length, digest, line_count)),
+                    ('size', data + b'x', (byte_length, digest, line_count)),
+                    ('digest', bytes([data[0] ^ 1]) + data[1:],
+                     (byte_length, digest, line_count)),
+                )
+                for label, raw, (size, sha, lines) in cases_for:
+                    expect_value_error(
+                        label + ' ' + relative,
+                        lambda relative=relative, raw=raw, size=size,
+                               sha=sha, lines=lines:
+                            self.check_file_bytes(
+                                relative, raw, size, sha, lines))
+                first_newline = data.find(b'\n')
+                without_line = data[first_newline + 1:]
+                expect_value_error(
+                    'line count ' + relative,
+                    lambda relative=relative, raw=without_line:
+                        self.check_file_bytes(
+                            relative, raw, len(raw),
+                            hashlib.sha256(raw).hexdigest(), line_count))
+                without_newline = data[:-1]
+                expect_value_error(
+                    'final newline ' + relative,
+                    lambda relative=relative, raw=without_newline:
+                        self.check_file_bytes(
+                            relative, raw, len(raw),
+                            hashlib.sha256(raw).hexdigest(), line_count))
+                expect_value_error(
+                    'lone cr ' + relative,
+                    lambda relative=relative, data=data:
+                        self.check_file_bytes(
+                            relative, data.replace(b'\n', b'\r', 1),
+                            byte_length, digest, line_count))
+
+            superseded_relative = self.SUPERSEDED_RECORD[0]
+            superseded_data = self.check_content_file_bytes(
+                self.root, superseded_relative)
+            corrupted_root = Path(tmp) / 'docs' / 'validation'
+            corrupted_root.mkdir(parents=True, exist_ok=True)
+            (corrupted_root / superseded_relative.split('/')[-1]).write_bytes(
+                superseded_data + b'x')
+            expect_value_error(
+                'superseded record drift',
+                lambda: self.check_superseded_record(Path(tmp)))
+
+        for relative in self.JSON_FILES:
+            expect_value_error(
+                'json syntax ' + relative,
+                lambda relative=relative: self.load_json(relative, 'not json'))
+            expect_value_error(
+                'json duplicate key ' + relative,
+                lambda relative=relative: self.load_json(
+                    relative, '{"x": 1, "x": 2}'))
+
+        for index, (alias, path, value) in enumerate(self.STRUCTURE_MUTATIONS):
+            def mutate(alias=alias, path=path, value=value):
+                docs = copy.deepcopy(documents)
+                texts_copy = copy.deepcopy(texts)
+                self.apply_doc_mutation(docs, alias, path, value)
+                self.check_structure(self.root, docs, texts_copy)
+            expect_value_error(
+                'structure %d %s %r' % (index, alias, path), mutate)
+
+        for relative in self.MARKDOWN_FILES:
+            def needle_drift(relative=relative):
+                texts_copy = copy.deepcopy(texts)
+                needle = self.MARKDOWN_NEEDLES[relative]
+                texts_copy[relative] = texts_copy[relative].replace(
+                    needle, 'DRIFT', 1)
+                self.check_markdowns(self.root, texts_copy)
+            expect_value_error('needle ' + relative, needle_drift)
+
+            def link_drift(relative=relative):
+                texts_copy = copy.deepcopy(texts)
+                text = texts_copy[relative]
+                target = next(link for link in self.LINKS[relative]
+                              if not link.startswith('http'))
+                texts_copy[relative] = text.replace(
+                    '](' + target + ')', '](validation/missing.json)', 1)
+                self.check_links(self.root, relative, texts_copy[relative])
+            expect_value_error('link drift ' + relative, link_drift)
+
+            def link_escape(relative=relative):
+                texts_copy = copy.deepcopy(texts)
+                text = texts_copy[relative]
+                target = next(link for link in self.LINKS[relative]
+                              if not link.startswith('http'))
+                texts_copy[relative] = text.replace(
+                    '](' + target + ')', '](../outside.json)', 1)
+                self.check_links(self.root, relative, texts_copy[relative])
+            expect_value_error('link escape ' + relative, link_escape)
+
+        self.assertEqual(len(cases), 272)
+        for description, run in cases:
+            with self.subTest(description=description):
+                run()
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
