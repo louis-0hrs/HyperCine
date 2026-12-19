@@ -891,6 +891,72 @@ only), and makes no path-hygiene, configuration-time, reference or
 conformance claim; Part-7 metadata (`MISSING_COVERAGE`) and a qualified
 reference run (`BLOCKED`) remain open.
 
+The same read-only gate mirror now also binds the seven remaining docs
+mirror and RCA content files: the Markdown mirrors
+`docs/PROFILE_BACKEND_INTEGRATION_259.md` (5286 B, 66 lines, SHA-256
+`65fe8dd9...`) and `docs/SDK_GOLDENS_REFRESH_46.md` (10230 B, 179 lines,
+`f7122d8c...`), the three remaining `docs/evidence/` files
+`README_RCA160.md` (5327 B, 95 lines, `40832c50...`),
+`GOLDEN_RCA160_PRESERVATION.md` (5525 B, 95 lines, `49adddc8...`) and
+`golden_rca160_preservation_receipt.json` (976 B, 21 lines,
+`c6c35945...`), plus the two October RCA reports
+`docs/SDK_RCA_2026-10-28.md` (15292 B, 230 lines, `8461728e...`) and
+`docs/SDK_RCA_ALL_CHANNELS_2026-10-28.md` (9771 B, 180 lines,
+`144c6ce0...`); together 51,431 B, 845 lines (6 Markdown + 1 JSON). All
+seven are stored LF, end with a newline, are accepted in LF and CRLF
+checkout form and are refused when empty, a Git LFS pointer, a lone
+carriage return, mixed endings or any size, digest, UTF-8, final-newline
+or line-count drift; all are outside the 11 attribute rules
+(`text: unspecified`). The receipt JSON rejects duplicate keys and pins
+its 15 top-level keys, status `COMPLETE_SHA256_VERIFIED`, directory
+`rca160-2026-10-28-preservation-01`, 2,034 files, 1,713,257,925 bytes,
+the three manifest hashes `4cda2e52...`/`4036b7ba...`/`c9a68688...`,
+the historical checks 600/28/96, `MATCH`, `RECORDED_LEDGER_AUDIT_PASS`,
+both false flags, copyright, license and scope. Cross-references bind: the
+#259 Markdown's four pins `04c348f8...`/`a1861102...`/`31b9c8f0...`/
+`d34eefd0...` to the adjacent JSON, its suite counters 130/130,
+114/114, 58/59 (with `ffmpeg_oracle_qualification`), 129/129, 122/122,
+480/480, 145/145, 21/21, 42/42, 606/606, 28/28, 240 frames/6,480
+dispatches/240 color/command-buffer/wait operations, PR #320 link,
+`HYPERCINE_GOLDEN_DIR` and `Keep #259/#46 open and #320 Draft.`; the
+refresh Markdown's ten token pins (unchanged base, main, #325
+dependency, transfer index twice, Windows A/B/C transfer indexes, the
+frozen SDK commit extracted from the verifier docstring and the static
+library hash `65ba13a8...`), toolchain GCC 14.2.0/CMake 3.31.6/Python
+3.13.5, suites 55/56, 55/56, 118/118 and 125/125 with wall seconds
+74.27/75.50/199.18/432.69, corpus rows 776/606/177/35, 120/78/78/120,
+frame 17, 43/39/41, 16/16, 21/21, counters `0,1,1,1,1,1,0` versus
+`0,2,3,2,1,1,0`, hold bitrates 105,835,200/124,896,000/126,132,480,
+`NON_QUALIFYING_NO_HOLD`, `30 fps` and `Issues #46/#321 stay open.`; the
+preservation document's receipt values 2,034, 1,713,257,925, 2,018 + 16,
+three hashes, 600/28/96 and `HYPERCINE_GOLDEN_DIR`; the #160 README's
+S24 raw-byte pins `786a4d46...`/`f68e73fc...`, 96-call/28-call, eleven
+records, two `tests/rca160/` scripts and three links; and both RCA
+reports' `fc046231...` input hash, 900396 bytes, `0x1337BEEF`, 4096-byte
+guard, `BANDS_ALL_VALID` at `upstream/Codec/image.h:230`, 96/96 calls,
+six arm rows, 6,195,775 bytes/238 delta, 47 tests/1883.24 s, 28 decodes,
+28/28 calls, `ROOT_CAUSE_CONFIRMED`, first-difference values
+2700/1063/709 and relative evidence links. Every relative Markdown link
+is resolved inside the repository root; the
+`docs/PROFILE_BACKEND_INTEGRATION_259.json` and
+`docs/SDK_GOLDENS_REFRESH_46.json` adjacent records are cross-checked
+for the shared pins, counters, toolchain and suite rows. The 141 local
+negative cases (4 path-safety, 4 normalization, 56 file/byte mutations,
+2 JSON syntax/duplicate-key and 75 structure/link/pin mutations) are
+refused with messages that carry no absolute paths, and no case is skipped
+on Linux; the LF/CRLF forms and the restored files are the positive
+controls. S12-S25 stay unchanged; the 151/151 binding, the nine-file
+inventory, the 12 `test_vc5*` names and the CTest totals 194 overall, 12
+`test_vc5*` and 6 `test_vc5_artifact_scan*` remain unchanged. The
+standalone gate mirror now covers 108 checks at this stack (105 at S25,
+102 at S24, 99 at S23, 96 at S22, 93 at S21, 90 at S20, 87 at S19, 84 at
+S18, 81 at S17, 78 at S16, 75 at S15, 73 at S14, 70 at S13 and 49 on
+`1828a46`). This walk is read-only, runs no subprocess and no Git
+command, writes no repository file (all negative cases are in memory or a
+temporary directory only), and makes no path-hygiene, configuration-time,
+reference or conformance claim; Part-7 metadata (`MISSING_COVERAGE`) and a
+qualified reference run (`BLOCKED`) remain open.
+
 The new mutation suite registers 16 in-memory scanner mutants: the 10 refusal
 `require(...)` removals (every literal refusal site once, checked by AST span)
 and 6 semantic changes to verdict precedence, empty/`PASS` fallback, reason
