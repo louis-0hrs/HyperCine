@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "hypercine/standalone.h"
 #include "hypercine/canonical.h"
+#include "hypercine/filmscan3.h"
 #include "hypercine/wavelet.h"
 #include <cstdlib>
 #include <algorithm>
@@ -13,6 +14,12 @@ using namespace hypercine::standalone;
 namespace {
 void Require(bool ok,const char* message) { if(!ok) throw std::runtime_error(message); }
 template<class F> void Reject(F f) { bool caught=false; try{f();}catch(const std::exception&){caught=true;} Require(caught,"invalid input accepted"); }
+template<class E,class F> void RejectWith(F f,const char* expected) {
+    bool caught=false;
+    try{f();}
+    catch(const E& e){caught=true;Require(std::string(e.what())==expected,"unexpected refusal message");}
+    Require(caught,"invalid input accepted");
+}
 AlignedVector<uint8_t> Frame(hypercine::CanonicalPattern p) {
     auto raw=hypercine::MakeFrame(128,128,p); return {raw.begin(),raw.end()};
 }
@@ -94,6 +101,9 @@ void InspectSample(const std::vector<uint8_t>& sample,int width,int height) {
     for(std::size_t at=20;at<sample.size();) {
         const auto raw=static_cast<int16_t>(U16(sample,at));
         const unsigned tag=raw<0 ? -raw:raw, value=U16(sample,at+2); at+=4;
+        // FilmScan3 sessions write variable metadata records under tag 0x4002;
+        // the legacy fixed-Q2 samples do not. Skip both the same way.
+        if(tag==0x4002) { Require(value<=(sample.size()-at)/4,"metadata extent"); at+=4*value; continue; }
         if(tag==68) first_channel=at;
         if(tag==62) { channel=value;Require(channel<3,"channel number"); }
         if(tag==38) { wavelet=value;Require(wavelet>=1 && wavelet<=3,"wavelet number"); }
@@ -163,6 +173,19 @@ void Geometry() {
     Require(EncodeBgra(f.data(),f.size(),128,128,512)==EncodeBgra128(f.data(),f.size(),512),"compatibility wrapper");
     for(auto size:{std::array<int,2>{0,128},{-128,128},{127,128},{64,128},{192,128},{128,16},{128,25},{128,1079},{65536,128},{4096,4096},{2147483647,2147483647}})
         Reject([&]{EncodeBgra(f.data(),f.size(),size[0],size[1],512);});
+    // Legacy fixed-Q2 keeps its 2,097,152-pixel budget: UHD 4K is refused by
+    // the geometry preflight before conversion or allocation. A null pointer
+    // proves the budget check precedes the pointer/byte-extent check too. The
+    // separate geometry-bearing FilmScan3 session encodes the same 4K frame.
+    constexpr const char* legacy_4k_refusal="frame exceeds 2097152-pixel allocation budget";
+    RejectWith<std::length_error>([&]{EncodeBgra(f.data(),f.size(),3840,2160,3840*4);},legacy_4k_refusal);
+    RejectWith<std::length_error>([&]{EncodeBgra(nullptr,0,3840,2160,3840*4);},legacy_4k_refusal);
+    auto raw4k=hypercine::MakeFrame(3840,2160,hypercine::CanonicalPattern::Flat128);
+    AlignedVector<uint8_t> input4k(raw4k.begin(),raw4k.end());
+    raw4k.clear(); raw4k.shrink_to_fit();
+    FilmScan3Encoder session4k(FilmScan3Geometry{3840,2160});
+    const auto sample4k=session4k.Encode(input4k.data(),input4k.size(),3840*4).sample;
+    InspectSample(sample4k,3840,2160);
     Reject([&]{ConvertBgra(f.data(),f.size(),128,128,std::numeric_limits<std::size_t>::max()-15);});
     Reject([&]{ConvertBgra(f.data()+1,f.size()-1,128,128,512);});
     Reject([&]{ConvertBgra(f.data(),f.size(),128,128,511);});
