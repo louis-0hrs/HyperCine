@@ -253,6 +253,12 @@ class OutputOwnership(unittest.TestCase):
         self.update_manifest()
         self.sentinel = self.root / "previous-evidence.bin"
         self.sentinel.write_bytes(b"retained evidence")
+        self.previous = self.root / "previous-run"
+        (self.previous / "filmscan3" / "samples").mkdir(parents=True)
+        (self.previous / "filmscan3" / "samples" / "frame_0000.cfhd").write_bytes(b"previous packet")
+        (self.previous / "filmscan3" / "samples" / "trace.json").write_bytes(b'{"frames": []}')
+        (self.previous / "report.json").write_bytes(b'{"status": "FAIL", "failures": ["previous"]}')
+        self.previous_before = self.tree(self.previous)
         self.args = argparse.Namespace(corpus=self.corpus, work=self.work,
             encoder=self.root / "synthetic-encoder", geometry="1080p-16f",
             profiles="filmscan3", max_frames=2, report=self.report)
@@ -266,9 +272,29 @@ class OutputOwnership(unittest.TestCase):
     def snapshot(self):
         return {p: gate.sha_file(p) for p in self.corpus.rglob("*") if p.is_file()}
 
+    def tree(self, directory):
+        return {p.relative_to(directory).as_posix(): gate.sha_file(p)
+                for p in sorted(directory.rglob("*")) if p.is_file()}
+
+    def foreign_evidence(self):
+        """Staging shapes an interrupted run leaves; this process owns neither."""
+        incomplete = self.root / ".hypercine-incomplete-999-0"
+        (incomplete / "nested").mkdir(parents=True)
+        (incomplete / "frame_0000.cfhd").write_bytes(b"prior interrupted frame")
+        (incomplete / "nested" / "trace.json").write_bytes(b"prior incomplete trace")
+        staged = self.root / (".p6-report-" + "0" * 32)
+        staged.mkdir()
+        (staged / "report.json").write_bytes(b"prior staged report")
+        return {p: self.tree(p) for p in (incomplete, staged)}
+
     def preserved(self, snapshot):
         self.assertEqual(snapshot, self.snapshot())
         self.assertEqual(self.sentinel.read_bytes(), b"retained evidence")
+        self.assertEqual(self.previous_before, self.tree(self.previous))
+
+    def preserved_foreign(self, evidence):
+        for path, before in evidence.items():
+            self.assertEqual(self.tree(path), before)
 
     def tree_snapshot(self):
         entries = {}
@@ -360,8 +386,13 @@ class OutputOwnership(unittest.TestCase):
         old = self.work / "filmscan3" / "samples" / "frame_0000.cfhd"
         old.parent.mkdir(parents=True)
         old.write_bytes(b"previous sample")
+        stale = self.work / ".hypercine-incomplete-999-0"
+        stale.mkdir()
+        (stale / "frame_0000.cfhd").write_bytes(b"previous interrupted frame")
+        before = self.tree(self.work)
         self.refused().assert_not_called()
         self.assertEqual(old.read_bytes(), b"previous sample")
+        self.assertEqual(self.tree(self.work), before)
 
     def test_existing_work_file_is_not_replaced(self):
         self.work.write_bytes(b"previous file")
@@ -491,13 +522,61 @@ class OutputOwnership(unittest.TestCase):
 
     def test_encoder_failure_does_not_publish_or_echo_untrusted_child_text(self):
         def failed(command, **kwargs):
-            output = Path(command[command.index("--quality") + 2])
-            output.mkdir()
-            (output / "frame_0000.cfhd").write_bytes(b"partial owned data")
+            # A failed child can still leave a complete-looking trace; the
+            # non-zero status alone must publish nothing and echo no text.
+            self.emit(command, **kwargs)
             return mock.Mock(returncode=17, stderr="status=PASS credential=SYNTHETIC_CHILD_CANARY")
         self.refused(failed).assert_called_once()
         self.assertFalse(self.report.exists())
         self.assertNotIn("SYNTHETIC_CHILD_CANARY", self.stdout.getvalue() + self.stderr.getvalue())
+
+    def test_truncated_trace_never_publishes_a_report(self):
+        def truncated(command, **kwargs):
+            done = self.emit(command, **kwargs)
+            output = Path(command[command.index("--quality") + 2])
+            (output / "trace.json").write_bytes(b'{"frames": [{"frame_index": 0')
+            return done
+        self.refused(truncated).assert_called_once()
+        self.assertFalse(self.report.exists())
+        self.assertEqual((self.work / "filmscan3" / "samples" / "trace.json").read_bytes(),
+                         b'{"frames": [{"frame_index": 0')
+
+    def test_foreign_staging_evidence_survives_a_published_run(self):
+        evidence = self.foreign_evidence()
+        with self.harness():
+            self.assertEqual(gate._run(self.args), 0)
+        self.preserved_foreign(evidence)
+        self.assertEqual(json.loads(self.report.read_text())["status"], "PASS")
+
+    def test_foreign_staging_evidence_survives_a_refused_run(self):
+        evidence = self.foreign_evidence()
+        self.work.mkdir()
+        (self.work / "previous.bin").write_bytes(b"previous evidence")
+        self.refused().assert_not_called()
+        self.preserved_foreign(evidence)
+
+    def test_main_failure_preserves_foreign_staging_previous_run_and_report(self):
+        evidence = self.foreign_evidence()
+        before = self.snapshot()
+        original = gate.Directory.file
+        @contextlib.contextmanager
+        def fail(directory, name, create=False):
+            if create and name == "input_0001.bgra":
+                raise OSError("injected write failure")
+            with original(directory, name, create=create) as stream:
+                yield stream
+        argv = ["p6_writer_parity.py", "--corpus", str(self.corpus),
+                "--work", str(self.work), "--encoder", str(self.args.encoder),
+                "--geometry", self.args.geometry, "--profiles", self.args.profiles,
+                "--max-frames", str(self.args.max_frames), "--report", str(self.report)]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(gate.Directory, "file", fail), self.harness() as child:
+            with self.assertRaises(SystemExit):
+                gate.main()
+        child.assert_not_called()
+        self.assertFalse(self.report.exists())
+        self.preserved(before)
+        self.preserved_foreign(evidence)
 
     def test_input_copy_write_failure_preserves_prior_evidence(self):
         original = gate.Directory.file
