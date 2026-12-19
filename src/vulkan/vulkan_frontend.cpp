@@ -229,9 +229,13 @@ bool open_instance(InstanceBundle& out, std::string& why) {
 }
 
 uint32_t find_host_memory_type(const VkPhysicalDeviceMemoryProperties& mem) {
-    const VkMemoryPropertyFlags want = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const VkMemoryPropertyFlags base = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const VkMemoryPropertyFlags cached = base | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
     for (uint32_t i = 0; i < mem.memoryTypeCount; ++i) {
-        if ((mem.memoryTypes[i].propertyFlags & want) == want) return i;
+        if ((mem.memoryTypes[i].propertyFlags & cached) == cached) return i;
+    }
+    for (uint32_t i = 0; i < mem.memoryTypeCount; ++i) {
+        if ((mem.memoryTypes[i].propertyFlags & base) == base) return i;
     }
     return kInvalid;
 }
