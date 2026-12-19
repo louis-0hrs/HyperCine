@@ -813,6 +813,12 @@ if(HYPERCINE_BUILD_STANDALONE)
             target_link_libraries(hypercine_encode_filmscan3_metal PRIVATE hypercine_standalone)
         endif()
         if(HYPERCINE_ENABLE_VULKAN)
+            add_executable(test_vulkan_packet_parity tests/test_vulkan_packet_parity.cpp)
+            target_link_libraries(test_vulkan_packet_parity PRIVATE hypercine_standalone)
+            add_test(NAME vulkan_packet_parity COMMAND test_vulkan_packet_parity)
+            set_tests_properties(vulkan_packet_parity PROPERTIES
+                LABELS "vulkan;encoder" SKIP_RETURN_CODE 77)
+
             # CPU<->Vulkan parity. GPU-required run fails closed when no Vulkan
             # compute device is usable; the same binary is a skip when not required.
             add_executable(test_vulkan_filmscan3 tests/test_vulkan_filmscan3.cpp)

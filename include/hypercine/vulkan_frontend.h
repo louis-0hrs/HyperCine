@@ -9,10 +9,8 @@
 // standalone CPU build remain free of the Vulkan SDK. Callers pass plain
 // int16_t planes, exactly as the SDK-free CPU path does.
 //
-// Only the first P1 slice is exposed: headless device discovery, the frozen
-// BGRA8 -> CG709 Y/Cr/Cb p10 color conversion, and the L1 1D horizontal 2-6
-// forward wavelet. Everything beyond P1 (L2/L3, quantization, entropy,
-// framing) is intentionally out of scope here.
+// These are individual compute stages. The internal level adapter also
+// supports the signed L2 prescale. No encoder session is selected here.
 
 #ifndef HYPERCINE_VULKAN_FRONTEND_H
 #define HYPERCINE_VULKAN_FRONTEND_H
@@ -23,6 +21,7 @@
 #include <vector>
 
 namespace hypercine {
+namespace standalone { struct Plane; struct WaveletLevel; }
 namespace vulkan {
 
 // Human-readable report of the selected physical device and the runtime ICD.
@@ -57,6 +56,11 @@ bool IsAvailable();
 class VulkanFrontend {
 public:
     VulkanFrontend();
+    // Optional physical-device enumeration index for reproducible hardware runs.
+    // UINT32_MAX uses the default preference. Other indices never fall back.
+    explicit VulkanFrontend(uint32_t physical_device_index);
+    bool is_hardware_gpu() const noexcept;
+    uint64_t completed_dispatches() const noexcept;
     ~VulkanFrontend();
     VulkanFrontend(const VulkanFrontend&) = delete;
     VulkanFrontend& operator=(const VulkanFrontend&) = delete;
@@ -97,6 +101,9 @@ public:
     double last_dispatch_gpu_ns() const;
 
 private:
+    friend standalone::WaveletLevel ForwardLevel26(VulkanFrontend&, const standalone::Plane&, int);
+    void forward_horizontal(const int16_t*, int, int, int, int16_t*, int, int16_t*, int, int prescale);
+
     struct Impl;
     Impl* impl_;
     DeviceInfo info_;
