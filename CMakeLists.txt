@@ -535,6 +535,14 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_property(TARGET benchmark_neon_wavelet PROPERTY INCLUDE_DIRECTORIES
             "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
             "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        # Issue #257, slice S1: hashing cost matrix benchmark. Measurement
+        # only, never a gate in ctest; the benchmark itself fails closed on
+        # a full/off sample mismatch and verifies the true default.
+        add_executable(benchmark_hash_cost benchmarks/benchmark_hash_cost.cpp)
+        target_link_libraries(benchmark_hash_cost PRIVATE hypercine_standalone)
+        set_property(TARGET benchmark_hash_cost PROPERTY INCLUDE_DIRECTORIES
+            "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include")
     endif()
     if(HYPERCINE_BUILD_TESTS)
         enable_testing()
