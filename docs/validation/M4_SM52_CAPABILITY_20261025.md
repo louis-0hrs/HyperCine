@@ -2,14 +2,14 @@
      Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE. -->
 # Tesla M4 / SM 5.2 capability matrix and 1080p repeatability (2026-10-25)
 
-Status: read-only native evidence. Issue: #116.
+Status: read-only native evidence (historical, 2026-10-25; see §10). Issue: #116.
 Base: protected `main` `55b0e9c32567a8494c06725f24e2b7d7aa75deda`.
 
 This note records the two evidence items that `docs/TESLA_M4_SM52_SUPPORT_POLICY.md`
 still listed as unrecorded — an embedded-code-verified capability matrix and a
-bounded repeated 1080p measurement — at the current `main` rather than at the
-older heads the policy document cites. It adds no production-code change and
-does not qualify any configuration for release.
+bounded repeated 1080p measurement — at the then-current `main` (`55b0e9c`)
+rather than at the older heads the policy document cites. It adds no
+production-code change and does not qualify any configuration for release.
 
 ## 1. Source, toolchain and device
 
@@ -190,3 +190,30 @@ substitute for it.
 - Not a performance result; no FPS target is claimed for this device class.
 - No codec, kernel, allocator, threshold, gate, CTest property or `upstream/`
   change accompanies this note.
+
+## 10. Evidence age and hardware status (2026-12-19)
+
+This note is historical evidence at its tested commit
+`55b0e9c32567a8494c06725f24e2b7d7aa75deda` (protected `main` of
+2026-10-25), not a measurement of current `main` (`1828a46`). The recorded
+toolchain, embedded-code and repeat-matrix results remain what that run
+observed; they have not been re-run at current `main` by this status
+record.
+
+On a host without an SM 5.2 device the native M4 gates (capability matrix,
+`cuobjdump` `sm_52` inspection, launch-blocking A/B, repeated 1080p matrix
+and 8K 3-slot × 4-stream confirmation) are `BLOCKED_HARDWARE_MISSING`:
+never a skip and never a pass. The VM reachable from the 2026-10-25
+planning lane had carried a single NVIDIA A2 (SM 8.6, 15,356 MiB) since
+its Tesla M4 was removed on 2026-09-27 ([#116
+comment](https://github.com/louis-0hrs/HyperCine/issues/116#issuecomment-6397885216));
+an A2 run measures SM 8.6, is not an SM 5.2 substitute and cannot fill
+these gates. The Windows x64 QEMU guest used for this note still reports
+one Tesla M4 on 2026-12-19 (`nvidia-smi -L`; driver 582.78, 3,840 MiB
+class), so the hardware status is host-specific ([clarification](https://github.com/louis-0hrs/HyperCine/issues/116#issuecomment-6399045103)).
+
+The 8K 3-slot × 4-stream row remains **Unsupported (hard failure)**:
+`state=FAIL`, `gate_exit=1`, never `SKIP` or `PASS`.
+`STRICT_FAILURE_CAPACITY_BOUND` remains the observed marker classification
+of the historical run, not a general root-cause proof, and no 8K envelope is
+inferred. No hardware, runtime or pixel-oracle claim is added.
