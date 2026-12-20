@@ -11,10 +11,12 @@ shared-destination refusal and repeated CTest run selection are exercised
 together without mocks or private fixtures.
 """
 import argparse
+import ctypes
 import hashlib
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import sys
 import tempfile
@@ -25,6 +27,360 @@ import reference_sample
 
 class IntegrationFailure(Exception):
     pass
+
+
+CLEANUP_TIMEOUT = 10.0
+JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
+JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
+
+
+if os.name == "nt":
+    from ctypes import wintypes
+
+    class _BasicLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("PerProcessUserTimeLimit", wintypes.LARGE_INTEGER),
+            ("PerJobUserTimeLimit", wintypes.LARGE_INTEGER),
+            ("LimitFlags", wintypes.DWORD),
+            ("MinimumWorkingSetSize", ctypes.c_size_t),
+            ("MaximumWorkingSetSize", ctypes.c_size_t),
+            ("ActiveProcessLimit", wintypes.DWORD),
+            ("Affinity", ctypes.c_size_t),
+            ("PriorityClass", wintypes.DWORD),
+            ("SchedulingClass", wintypes.DWORD),
+        ]
+
+    class _IoCounters(ctypes.Structure):
+        _fields_ = [(name, ctypes.c_ulonglong) for name in (
+            "ReadOperationCount", "WriteOperationCount", "OtherOperationCount",
+            "ReadTransferCount", "WriteTransferCount", "OtherTransferCount")]
+
+    class _ExtendedLimitInformation(ctypes.Structure):
+        _fields_ = [
+            ("BasicLimitInformation", _BasicLimitInformation),
+            ("IoInfo", _IoCounters),
+            ("ProcessMemoryLimit", ctypes.c_size_t),
+            ("JobMemoryLimit", ctypes.c_size_t),
+            ("PeakProcessMemoryUsed", ctypes.c_size_t),
+            ("PeakJobMemoryUsed", ctypes.c_size_t),
+        ]
+
+    _KERNEL32 = ctypes.WinDLL("kernel32", use_last_error=True)
+    _KERNEL32.CreateJobObjectW.restype = wintypes.HANDLE
+    _KERNEL32.CreateJobObjectW.argtypes = [wintypes.LPVOID, wintypes.LPCWSTR]
+    _KERNEL32.SetInformationJobObject.restype = wintypes.BOOL
+    _KERNEL32.SetInformationJobObject.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD]
+    _KERNEL32.AssignProcessToJobObject.restype = wintypes.BOOL
+    _KERNEL32.AssignProcessToJobObject.argtypes = [wintypes.HANDLE, wintypes.HANDLE]
+    _KERNEL32.TerminateJobObject.restype = wintypes.BOOL
+    _KERNEL32.TerminateJobObject.argtypes = [wintypes.HANDLE, wintypes.UINT]
+    _KERNEL32.CloseHandle.restype = wintypes.BOOL
+    _KERNEL32.CloseHandle.argtypes = [wintypes.HANDLE]
+    _KERNEL32.OpenProcess.restype = wintypes.HANDLE
+    _KERNEL32.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL, wintypes.DWORD]
+    _KERNEL32.WaitForSingleObject.restype = wintypes.DWORD
+    _KERNEL32.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
+
+
+def _process_job():
+    """Kill-on-close Windows Job Object; every owned peer tree dies with it."""
+    if os.name != "nt":
+        return None
+    handle = _KERNEL32.CreateJobObjectW(None, None)
+    if not handle:
+        raise OSError(ctypes.get_last_error(), "CreateJobObjectW failed")
+    try:
+        information = _ExtendedLimitInformation()
+        information.BasicLimitInformation.LimitFlags = JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE
+        if not _KERNEL32.SetInformationJobObject(
+                handle, JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS,
+                ctypes.byref(information), ctypes.sizeof(information)):
+            raise OSError(ctypes.get_last_error(), "SetInformationJobObject failed")
+    except BaseException:
+        _KERNEL32.CloseHandle(handle)
+        raise
+    return handle
+
+
+def _assign_to_job(job, process):
+    if job is None:
+        return
+    handle = getattr(process, "_handle", None)
+    opened = False
+    if not handle:
+        handle = _KERNEL32.OpenProcess(0x1F0FFF, False, process.pid)
+        if not handle:
+            if process.poll() is not None:
+                return
+            raise OSError(ctypes.get_last_error(), "OpenProcess failed")
+        opened = True
+    try:
+        if not _KERNEL32.AssignProcessToJobObject(job, handle):
+            if process.poll() is None:
+                raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
+    finally:
+        if opened:
+            _KERNEL32.CloseHandle(handle)
+
+
+def _pid_running(pid):
+    if os.name == "nt":
+        handle = _KERNEL32.OpenProcess(0x100000 | 0x1000, False, pid)
+        if not handle:
+            return False
+        try:
+            return _KERNEL32.WaitForSingleObject(handle, 0) == 0x102
+        finally:
+            _KERNEL32.CloseHandle(handle)
+    try:
+        os.kill(pid, 0)
+    except ProcessLookupError:
+        return False
+    except PermissionError:
+        return True
+    if not os.path.isdir("/proc"):
+        return True
+    try:
+        state = Path("/proc/%d/stat" % pid).read_text(encoding="ascii").rsplit(")", 1)[1].split()[0]
+        return state != "Z"
+    except FileNotFoundError:
+        return False
+    except (OSError, IndexError):
+        return True
+
+
+def _wait_for_pid_exit(pid, timeout=CLEANUP_TIMEOUT):
+    deadline = time.monotonic() + timeout
+    while _pid_running(pid):
+        if time.monotonic() > deadline:
+            return False
+        time.sleep(0.02)
+    return True
+
+
+class _PeerPair:
+    """Two real peer processes with one exception-safe, bounded lifecycle.
+
+    Every exit path terminates the whole owned process tree (Windows
+    kill-on-close Job Object, POSIX process group) and reaps both peers.
+    Cleanup closes pipe handles instead of calling an unbounded
+    communicate(), so a descendant that inherited stdout/stderr cannot
+    extend it even when the direct peer was killed.
+    """
+
+    def __init__(self, label, commands, environments=None, cleanup_timeout=CLEANUP_TIMEOUT):
+        self.label = label
+        self.commands = list(commands)
+        self.environments = (list(environments) if environments is not None
+                             else [None] * len(self.commands))
+        if len(self.commands) != len(self.environments):
+            raise ValueError("each peer command needs one environment entry")
+        self.cleanup_timeout = cleanup_timeout
+        self.job = None
+        self.processes = []
+        self.pgids = []
+
+    def __enter__(self):
+        self.start()
+        return self
+
+    def __exit__(self, exc_type, exc, tb):
+        self.close()
+        return False
+
+    def start(self):
+        if self.processes:
+            raise RuntimeError("peer pair already started")
+        if len(self.commands) != 2:
+            raise ValueError("a peer pair requires exactly two commands")
+        self.job = _process_job()
+        try:
+            for command, environment in zip(self.commands, self.environments):
+                options = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                               stdin=subprocess.DEVNULL)
+                if os.name != "nt":
+                    options["start_new_session"] = True
+                if environment is not None:
+                    options["env"] = environment
+                process = subprocess.Popen(command, **options)
+                self.processes.append(process)
+                self.pgids.append(process.pid)
+                _assign_to_job(self.job, process)
+        except BaseException:
+            self.close()
+            raise
+
+    def wait_for_condition(self, condition, timeout, early_exit_message, timeout_message):
+        deadline = time.monotonic() + timeout
+        while not condition():
+            for index, process in enumerate(self.processes):
+                code = process.poll()
+                if code is not None:
+                    raise IntegrationFailure(early_exit_message % (index, code))
+            if time.monotonic() > deadline:
+                raise IntegrationFailure(timeout_message)
+            time.sleep(0.005)
+
+    def communicate_all(self, timeout=45):
+        results = []
+        deadline = time.monotonic() + timeout
+        for process in self.processes:
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise IntegrationFailure(self.label + " timed out")
+            try:
+                stdout, stderr = process.communicate(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                raise IntegrationFailure(self.label + " timed out") from None
+            results.append((process.returncode, stdout, stderr))
+        return results
+
+    def close(self):
+        if os.name == "nt":
+            if self.job is not None:
+                _KERNEL32.TerminateJobObject(self.job, 1)
+        else:
+            for pgid in self.pgids:
+                try:
+                    os.killpg(pgid, signal.SIGKILL)
+                except OSError:
+                    pass
+        for process in self.processes:
+            if process.poll() is None:
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+        deadline = time.monotonic() + self.cleanup_timeout
+        for process in self.processes:
+            remaining = max(0.0, deadline - time.monotonic())
+            try:
+                process.wait(timeout=remaining)
+            except subprocess.TimeoutExpired:
+                pass
+            if os.name == "nt" and getattr(process, "_communication_started", False):
+                # communicate() started daemon reader threads that hold the
+                # buffered pipe lock until EOF.  Closing the stream here can
+                # block on a descendant that inherited the pipe; leave it to
+                # the reader, which sees EOF once the owned tree is gone.
+                continue
+            for stream in (process.stdin, process.stdout, process.stderr):
+                if stream is not None:
+                    try:
+                        stream.close()
+                    except OSError:
+                        pass
+        if os.name == "nt" and self.job is not None:
+            _KERNEL32.CloseHandle(self.job)
+            self.job = None
+
+
+def lifecycle_control(root, timeout=2.0, bound=30.0, cleanup_timeout=CLEANUP_TIMEOUT):
+    """Short deterministic timeout/early-exit control for the peer lifecycle.
+
+    Each arm starts two real peers; the waiting peer spawns a child that
+    inherits its stdout/stderr and the owned process tree.  A communicate
+    timeout and an early exit before the shared barrier must both fail in
+    bounded time, reap both peers and leave no owned child alive.  A partial
+    launch must reap the already-started peer as well.
+    """
+    control = root / "lifecycle-control"
+    control.mkdir()
+    peer = control / "lifecycle_peer.py"
+    peer.write_text(
+        "import pathlib, subprocess, sys, time\n"
+        "mode, ready_self, ready_other, go, child_pid = sys.argv[1:6]\n"
+        "if mode == 'early-exit':\n"
+        "    deadline = time.monotonic() + 30\n"
+        "    while not pathlib.Path(ready_other).exists():\n"
+        "        if time.monotonic() > deadline:\n"
+        "            raise SystemExit(8)\n"
+        "        time.sleep(0.001)\n"
+        "    raise SystemExit(9)\n"
+        "child = subprocess.Popen([sys.executable, '-c', 'import time; time.sleep(120)'])\n"
+        "pathlib.Path(child_pid).write_text(str(child.pid), encoding='ascii')\n"
+        "pathlib.Path(ready_self).write_bytes(b'ready')\n"
+        "if mode == 'hang':\n"
+        "    time.sleep(120)\n"
+        "    raise SystemExit(0)\n"
+        "deadline = time.monotonic() + 120\n"
+        "while not pathlib.Path(go).exists():\n"
+        "    if time.monotonic() > deadline:\n"
+        "        raise SystemExit(8)\n"
+        "    time.sleep(0.001)\n"
+        "raise SystemExit(0)\n",
+        encoding="utf-8")
+
+    def arm(name, modes, expected_failure):
+        arm_root = control / name
+        arm_root.mkdir()
+        ready = [arm_root / ("ready-%d" % index) for index in range(2)]
+        go = arm_root / "go"
+        children = [arm_root / ("child-%d.pid" % index) for index in range(2)]
+        commands = [[sys.executable, "-B", str(peer), mode, str(ready[index]),
+                     str(ready[1 - index]), str(go), str(children[index])]
+                    for index, mode in enumerate(modes)]
+        pair = _PeerPair("lifecycle control " + name, commands,
+                         cleanup_timeout=cleanup_timeout)
+        started = time.monotonic()
+        failure = None
+        with pair:
+            try:
+                pair.wait_for_condition(
+                    lambda: all(path.exists() for path in ready) and
+                            (modes[0] == "early-exit" or
+                             all(path.exists() for path in children)),
+                    30,
+                    "lifecycle %s peer %%d exited before ready (%%d)" % name,
+                    "lifecycle %s peers did not reach ready" % name)
+                if any(mode != "early-exit" for mode in modes):
+                    go.write_bytes(b"go")
+                pair.communicate_all(timeout)
+            except IntegrationFailure as error:
+                failure = str(error)
+        elapsed = time.monotonic() - started
+        require(failure is not None and expected_failure in failure,
+                "lifecycle control %s did not fail as expected: %r" % (name, failure))
+        require(elapsed < bound,
+                "lifecycle control %s cleanup took %.1f s" % (name, elapsed))
+        for process in pair.processes:
+            require(process.returncode is not None,
+                    "lifecycle control %s left a peer unreaped" % name)
+        for path in children:
+            if path.exists():
+                pid = int(path.read_text(encoding="ascii"))
+                require(_wait_for_pid_exit(pid, cleanup_timeout),
+                        "lifecycle control %s left an owned child alive" % name)
+        return elapsed
+
+    timed_out = arm("timeout", ["wait-go", "hang"], " timed out")
+    early = arm("early-exit", ["early-exit", "wait-go"],
+                "exited before ready")
+
+    partial_root = control / "partial-launch"
+    partial_root.mkdir()
+    first_ready = partial_root / "ready-0"
+    first_child = partial_root / "child-0.pid"
+    first = [sys.executable, "-B", str(peer), "wait-go", str(first_ready),
+             str(partial_root / "ready-other"), str(partial_root / "go"), str(first_child)]
+    missing = str(partial_root / "missing-executable")
+    pair = _PeerPair("lifecycle control partial launch", [first, [missing]],
+                     cleanup_timeout=cleanup_timeout)
+    started = time.monotonic()
+    try:
+        pair.start()
+    except OSError:
+        pass
+    else:
+        raise IntegrationFailure("lifecycle control partial launch did not raise")
+    elapsed = time.monotonic() - started
+    require(pair.processes and pair.processes[0].returncode is not None,
+            "lifecycle control partial launch left the first peer unreaped")
+    require(elapsed < bound,
+            "lifecycle control partial launch cleanup took %.1f s" % (elapsed))
+    partial = elapsed
+    return timed_out, early, partial
 
 
 def require(condition, message):
@@ -54,16 +410,6 @@ def run(label, command, success=True):
     return result
 
 
-def finish(label, process, timeout=45):
-    try:
-        stdout, stderr = process.communicate(timeout=timeout)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate()
-        raise IntegrationFailure(label + " timed out") from None
-    return process.returncode, stdout, stderr
-
-
 def verify_report(path):
     report = json.loads(path.read_text(encoding="utf-8"))
     require(report.get("status") == "PASS" and report.get("failures") == [],
@@ -88,6 +434,7 @@ def main():
     runner = source / "tests" / "run_p6_writer_parity.py"
     with tempfile.TemporaryDirectory(prefix="p6-real-output-") as temporary:
         root = Path(temporary).resolve()
+        lifecycle_control(root)
         seed_inputs = root / "seed-inputs"
         seed_inputs.mkdir()
         inputs = []
@@ -198,9 +545,9 @@ def main():
         concurrent_root.mkdir()
         concurrent_wrapped = [sys.executable, "-B", str(runner), *common,
                               "--work-root", str(concurrent_root)]
-        processes = [subprocess.Popen(concurrent_wrapped, stdout=subprocess.PIPE,
-                                      stderr=subprocess.PIPE) for _ in range(2)]
-        results = [finish("concurrent adapter replay", process) for process in processes]
+        with _PeerPair("concurrent adapter replay",
+                       [concurrent_wrapped, concurrent_wrapped]) as pair:
+            results = pair.communicate_all(45)
         require(all(code == 0 for code, _, _ in results),
                 "concurrent adapter runs did not both succeed")
         concurrent_runs = sorted(concurrent_root.glob("p6-parity-*"))
@@ -240,34 +587,23 @@ def main():
             "gate._plan = synchronized\n"
             "sys.exit(gate.main())\n" % (str(parity.parent), str(go)),
             encoding="utf-8")
-        processes = []
+        synchronized_commands = []
+        environments = []
         for index in range(2):
             environment = dict(os.environ)
             environment["P6_CONCURRENT_READY"] = str(ready_paths[index])
-            processes.append(subprocess.Popen(
+            environments.append(environment)
+            synchronized_commands.append(
                 [sys.executable, "-B", str(launcher), *common,
-                 "--work", str(shared_work), "--report", str(reports[index])],
-                stdout=subprocess.PIPE, stderr=subprocess.PIPE, env=environment))
-        deadline = time.monotonic() + 30
-        while not all(path.exists() for path in ready_paths):
-            for index, process in enumerate(processes):
-                if process.poll() is not None:
-                    code = process.returncode
-                    for pending in processes:
-                        if pending.poll() is None:
-                            pending.kill()
-                    for pending in processes:
-                        pending.communicate()
-                    raise IntegrationFailure(
-                        "synchronized run %d exited before the shared barrier (%d)" % (index, code))
-            if time.monotonic() > deadline:
-                for process in processes:
-                    process.kill()
-                    process.communicate()
-                raise IntegrationFailure("synchronized runs did not reach the shared barrier")
-            time.sleep(0.005)
-        go.write_bytes(b"go")
-        results = [finish("synchronized shared-work run", process) for process in processes]
+                 "--work", str(shared_work), "--report", str(reports[index])])
+        with _PeerPair("synchronized shared-work run", synchronized_commands,
+                       environments) as pair:
+            pair.wait_for_condition(
+                lambda: all(path.exists() for path in ready_paths), 30,
+                "synchronized run %d exited before the shared barrier (%d)",
+                "synchronized runs did not reach the shared barrier")
+            go.write_bytes(b"go")
+            results = pair.communicate_all(45)
         codes = [code for code, _, _ in results]
         winners = [index for index, code in enumerate(codes) if code == 0]
         losers = [index for index, code in enumerate(codes) if code != 0]
@@ -291,10 +627,11 @@ def main():
         require(snapshot(corpus) == corpus_hashes, "real replay changed retained corpus bytes")
         require(snapshot(reference) == reference_hashes, "real replay changed reference packets")
         require(snapshot(seed_inputs) == seed_hashes, "real replay changed retained seed inputs")
-    print("p6_output_integration: PASS (real 2-frame CLI/P6 replay, occupied-run preservation, "
-          "corpus-boundary SHA-256 preservation, two separate adapter runs, concurrent "
-          "adapter runs and one-winner shared-work refusal; "
-          "SYNTHETIC interoperability only, NOT original-SDK parity)")
+    print("p6_output_integration: PASS (bounded peer-pair lifecycle with timeout, "
+          "early exit, inherited-pipe child and partial launch; real 2-frame CLI/P6 "
+          "replay, occupied-run preservation, corpus-boundary SHA-256 preservation, "
+          "two separate adapter runs, concurrent adapter runs and one-winner "
+          "shared-work refusal; SYNTHETIC interoperability only, NOT original-SDK parity)")
     return 0
 
 
