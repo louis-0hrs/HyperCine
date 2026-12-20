@@ -701,6 +701,9 @@ if(HYPERCINE_BUILD_STANDALONE)
         # Issue #17 S2: research-only scalar reference from synthetic quantized
         # bands to p12 source pixels. It binds the measured B_QUANT/B_SCALE table
         # and the p12 prescale sequence, and pins only hashes, lengths and offsets.
+        # Issue #17 S3: research-only entropy frontend for the frozen public
+        # sample; it decodes the runlength-coded highpass bands (codebook set 17)
+        # and the raw int16 lowpass bands and pins the 720 coefficient hashes.
         add_subdirectory(tests/rgb444_reference)
         add_executable(test_filmscan3_backend tests/test_filmscan3_backend.cpp)
         target_link_libraries(test_filmscan3_backend PRIVATE hypercine_standalone)
