@@ -375,6 +375,7 @@ class DescendantWitness:
     RUN_TIMEOUT = 5
     PARENT_GUARD = 2
     OBSERVATION_WINDOW = 10
+    CLEANUP_POLL = .05
 
     def __init__(self, *, inherit_capture=False, answer_delay=0,
                  run_timeout=None):
@@ -427,6 +428,10 @@ class DescendantWitness:
         self.parent_pid = self.descendant_pid = None
         self.parent_identity = self.descendant_identity = None
         self.close_evidence = self.cleanup_error = None
+        # Set once command() has produced a launcher: a caller may then
+        # already have started a synthetic parent against this fixture,
+        # even if the channel deadline expired before it reported.
+        self.commanded = False
         self.parent_thread = threading.Thread(target=self._accept_parent, daemon=True)
 
     def __enter__(self):
@@ -515,6 +520,100 @@ def _report(suffix):
         if not self.wait_until(lambda: reported() is not None, 2):
             return None
         return reported()
+
+    def read_report(self, suffix):
+        """Read a reported PID and instance token without waiting.
+
+        Both synthetic processes write their identity token before the
+        PID that names it, so a PID on disk has its identity next to it.
+        An empty, partial or unreadable report is never a PID.
+        """
+        path = Path(str(self.marker) + suffix)
+        try:
+            pid = int(path.read_text(encoding='utf-8'))
+        except (OSError, ValueError):
+            return None
+        try:
+            identity = Path(str(self.marker) + suffix + '.id').read_text(
+                encoding='utf-8').strip() or None
+        except OSError:
+            identity = None
+        return pid, identity
+
+    def wait_for_report(self, suffix, deadline):
+        """Wait, bounded, for a synthetic process to report itself."""
+        while True:
+            report = self.read_report(suffix)
+            if report is not None:
+                return report
+            if time.monotonic() >= deadline:
+                return None
+            time.sleep(self.CLEANUP_POLL)
+
+    def wait_for_started_processes(self, deadline):
+        """Bound the synthetic processes a prepared ``command`` may still start.
+
+        A control that expires the channel deadline before the descendant
+        connects leaves the caller's synthetic parent and descendant
+        still starting. Each writes its own PID and instance token into
+        the marker directory before it connects, and the parent records
+        the descendant's PID right after it spawns it and before it can
+        exit. Removing that directory while either is writing makes
+        ``rmdir`` see an entry it could not have listed.
+
+        Wait up to ``deadline`` for the parent's report, observe the
+        parent's exit and, where it recorded a descendant, wait for that
+        descendant's own report and exit. An exited parent that left no
+        record never spawned a descendant. A report that never appears
+        is never read as an exit; this wait only orders the directory
+        removal and decides no test verdict.
+        """
+        if not self.commanded:
+            return
+        parent = self.wait_for_report('.parent', deadline)
+        if parent is None:
+            return
+        parent_pid, parent_identity = parent
+        observe_process_exit(parent_pid,
+                             max(0.0, deadline - time.monotonic()),
+                             identity=parent_identity or '')
+        # The parent writes this record after spawning the descendant and
+        # before it can exit, so an exited parent without it never
+        # spawned a descendant; a parent still alive at the bound may
+        # not have written it, and nothing more is claimed here.
+        child = self.read_report('.child')
+        if child is None:
+            return
+        child_pid = child[0]
+        while True:
+            descendant = self.read_report('.pid')
+            identity = descendant[1] if descendant else None
+            remaining = max(0.0, deadline - time.monotonic())
+            if observe_process_exit(child_pid, min(remaining, self.CLEANUP_POLL),
+                                    identity=identity or ''):
+                return
+            if time.monotonic() >= deadline:
+                return
+
+    def remove_marker_directory(self, deadline):
+        """Remove the marker directory, retrying inside the bound.
+
+        A report written by a starting synthetic process after the
+        directory was listed and before it was removed makes ``rmdir``
+        raise a non-empty-directory error (observed hosted on Linux),
+        and the directory stays because the removal stopped before it
+        finished. Retry until the directory is gone; when the bound is
+        reached the last error is raised, so a removal that cannot
+        succeed is never reported as success.
+        """
+        while True:
+            try:
+                self.temp.cleanup()
+                return
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(self.CLEANUP_POLL)
 
     def witness_channel_close(self, connection, seconds):
         """Send STOP and report whether the peer closed its own endpoint.
@@ -610,6 +709,7 @@ def _report(suffix):
         # ``hold_on_stop`` models a peer that closes its endpoint and keeps
         # running, as an aborted host socket does; only the direct exit
         # observation can tell those apart.
+        self.commanded = True
         child = self.report_source() + ('''import socket, sys, time
 _report('.pid')
 s = socket.create_connection(('127.0.0.1', %d), timeout=5)
@@ -667,6 +767,13 @@ stop.settimeout(30)
 stop.sendall(b'P')
 child = subprocess.Popen([sys.executable] + %r + ['-c', %r],
     stdin=subprocess.DEVNULL%s, close_fds=True)
+# The descendant's identifier is recorded right after it is spawned and
+# before this parent can exit, so cleanup knows whether a descendant was
+# started and which process to wait for when the channel expires early.
+try:
+    pathlib.Path(%r).write_text(str(child.pid))
+except OSError:
+    pass
 # Waiting only orders the parent's exit after readiness. The witness
 # socket, not this process, decides whether the descendant really
 # started, so a slow child is never misreported as a launch failure.
@@ -684,7 +791,7 @@ while time.monotonic() < deadline:
     time.sleep(.005)
 sys.stdout.write('ready')
 ''' % (self.stop_listener.getsockname()[1], flags, child, capture,
-       self.PARENT_GUARD, str(self.marker)))
+       str(self.marker) + '.child', self.PARENT_GUARD, str(self.marker)))
         return [sys.executable] + flags + ['-c', parent]
 
     def _accept_parent(self):
@@ -862,7 +969,13 @@ sys.stdout.write('ready')
         finally:
             if connection is not None:
                 connection.close()
-            self.temp.cleanup()
+            # Closing the channel releases a descendant that is waiting on
+            # it; the marker directory is then removed only after the
+            # bounded wait for any synthetic process still starting and
+            # after a bounded retry of the removal itself.
+            deadline = time.monotonic() + self.RUN_TIMEOUT
+            self.wait_for_started_processes(deadline)
+            self.remove_marker_directory(deadline)
 
 
 class ProcessControls(unittest.TestCase):
@@ -1240,6 +1353,67 @@ time.sleep(10)
             with self.assertRaisesRegex(
                     AssertionError, 'descendant readiness handshake failed'):
                 self.start_witness_parent(witness)
+
+    @requires_process_identity
+    def test_cleanup_waits_for_a_starting_report_before_removal(self):
+        # A control that expires the channel deadline leaves the synthetic
+        # parent and descendant still starting: each writes its report
+        # into the marker directory before it connects. Cleanup must wait,
+        # bounded, for that process to finish and exit before removing
+        # the directory; removing it first races the report write and can
+        # turn a passed control into an OSError from rmdir.
+        witness = DescendantWitness()
+        witness.command()
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        status = Path(outside.name) / 'status'
+        script = witness.report_source() + ('''import os, pathlib, time
+time.sleep(.2)
+try:
+    _report('.parent')
+    pathlib.Path(%r).write_text(str(os.getpid()))
+    _report('.pid')
+    pathlib.Path(%r).write_text('ok', encoding='utf-8')
+except OSError:
+    pathlib.Path(%r).write_text('failed', encoding='utf-8')
+''' % (str(witness.marker) + '.child', str(status), str(status)))
+        with witness:
+            process = subprocess.Popen([sys.executable, '-B', '-c', script],
+                                       stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            self.addCleanup(process.wait, 10)
+            self.addCleanup(process.kill)
+        self.assertEqual(process.wait(timeout=10), 0, 'starting process failed')
+        self.assertEqual(status.read_text(encoding='utf-8'), 'ok',
+                         'marker directory was removed while the process reported')
+        self.assertFalse(Path(witness.temp.name).exists(),
+                         'marker directory survived cleanup')
+
+    def test_cleanup_retries_a_report_written_during_removal(self):
+        # A starting synthetic process can write its report after the
+        # marker directory was listed and before it was removed; the
+        # hosted Linux failure was OSError [Errno 39] Directory not
+        # empty raised by rmdir. Cleanup must retry the removal within
+        # its bound instead of failing the test that already passed.
+        witness = DescendantWitness()
+        self.addCleanup(witness.temp.cleanup)
+        marker = os.path.normcase(os.path.abspath(str(witness.temp.name)))
+        real_rmdir = os.rmdir
+        injected = []
+        def racing_rmdir(path, *args, **kwargs):
+            if (not injected
+                    and os.path.normcase(os.path.abspath(os.fspath(path))) == marker):
+                injected.append(True)
+                (Path(witness.temp.name) / 'late-report').write_text(
+                    'late', encoding='utf-8')
+            return real_rmdir(path, *args, **kwargs)
+        with mock.patch('os.rmdir', side_effect=racing_rmdir):
+            with witness:
+                pass
+        self.assertEqual(injected, [True], 'cleanup never removed the marker directory')
+        self.assertFalse(Path(witness.temp.name).exists(),
+                         'late report kept the marker directory alive')
 
     @requires_process_identity
     def test_instance_token_never_names_another_instance(self):
