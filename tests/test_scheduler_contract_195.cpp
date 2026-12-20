@@ -14,6 +14,7 @@
 // Scope: the *wrapper* scheduler. Nothing here grades the frozen reference
 // decoder in upstream/, and nothing here proves memory ordering.
 #include "decode_task_graph.h"
+#include "scheduler_wait_195.h"
 
 #include <atomic>
 #include <chrono>
@@ -273,17 +274,13 @@ void rule_s2_predicate_reads_owned_storage(std::size_t workers) {
              "publishes correctly and its consumer sees the written value");
 }
 
-// Bounded spin shared by the S3 cancel handshake and the S6 witness waits.
-// A handshake that cannot complete fails its rule instead of wedging the gate.
-template <typename Predicate>
-bool wait_for(Predicate predicate, int seconds) {
-    const auto deadline = std::chrono::steady_clock::now() + std::chrono::seconds(seconds);
-    while (!predicate()) {
-        if (std::chrono::steady_clock::now() >= deadline) return false;
-        std::this_thread::yield();
-    }
-    return true;
-}
+// Bounded wait shared by the S3 cancel handshake and the S6 witness waits.
+// It is a condition-variable wait (tests/scheduler_wait_195.h), not a
+// std::this_thread::yield() spin: the gate that is supposed to prove
+// "beyond diagnostic spin" may not burn a core while it waits. The measured
+// witness is test_scheduler_no_spin_195. A handshake that cannot complete
+// fails its rule instead of wedging the gate.
+using hypercine::rca195::wait_for;
 
 // ---------------------------------------------------------------------------
 // S3 -- cancellation drains and never reports success.
