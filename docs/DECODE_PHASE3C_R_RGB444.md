@@ -181,6 +181,55 @@ machine paths. The first band digests match the structural probe:
 lowpass payload `c9a2c5b37499be763b8860eec5dc348fb9f557b9bba148fd0ee1cb7adf3a5cfb`,
 first highpass payload `4d317463dbcbada627800f866d782a821c81884b61f8af3e8d7e77cd0985d746`.
 
+## Negative and mutation controls (S4, research reference only)
+
+`tests/rgb444_reference/test_rgb444_p12_negative.cpp` (CTest
+`rgb444_p12_negative`) exercises six malformed inputs against the S2 reference
+model and the S3 entropy frontend. The unmodified inputs are accepted first,
+so each refusal is meaningful:
+
+| Negative case | S2 reference model | S3 entropy frontend / scan |
+| --- | --- | --- |
+| Truncated payload | band coefficients cut by one (`coefficients are truncated`) | highpass cut by 4 bytes (`truncated entropy payload`), lowpass cut by 2 bytes (`lowpass payload length mismatch`), half packet (`exceeds parent`) |
+| One extra byte | — | highpass +1 byte (`entropy payload length mismatch`), +4 zero bytes (`not consumed`), lowpass +1 byte (`lowpass payload length mismatch`), packet +1 byte (`truncated tag`) |
+| `num_channels = 4` | `requires 3 channels` | NUM_CHANNELS tag 12 = 4 (`outside the RGB444 p12 contract`) |
+| `precision = 10` on RGB444 | `accepts only p12 precision` | PRECISION tag 70 = 10 (`outside the RGB444 p12 contract`) |
+| Wrong subband count | `num_subbands = 9` (`requires 3 channels, 3 levels and 10 subbands`) | NUM_SUBBANDS tag 14 = 9 (`band count differs from declared channels and subbands`) |
+| Wrong band geometry | band 1 width +1 (`band geometry mismatch`) | first highpass BAND_WIDTH tag 49 doubled (`level orientation geometry differs`) |
+
+Measured with `rgb444_p12_negative` on Windows x86_64 MSVC Ninja Release:
+6/6 negative cases rejected, 23 checks passed, 0.64 s.
+
+`tests/reference_formats/run_rgb444_p12_mutants.py` (CTest
+`rgb444_p12_mutants`) compiles single-rule mutants of the S2 reference model
+in throwaway copies under a temporary CMake project outside the source tree.
+No repository file is written: the copied sources are checksummed before and
+after, the unmodified copy must stay green before and after the mutants, and
+a comment-only no-op edit must survive so that a non-mutated red result is
+never counted as a kill. Each mutant must make `test_rgb444_p12_reference`
+exit non-zero with the mapped witness message:
+
+| Mutant | Rule removed | Mapped witness |
+| --- | --- | --- |
+| `gr_swap` | stream G/R source order -> R/G | `stream channel leaked into another source channel` |
+| `level3_prescale_removed` | level-3 prescale restore skipped | `reference model report drifted from the committed hash pins` |
+| `p10_quality_table_on_p12` | p12 band table replaced by the p10 YUV calculator table | `does not bind to the measured profile table` |
+| `band_geometry_off_by_one` | expected band width reduced by one | `band geometry mismatch at band 0` |
+| `three_channel_check_removed` | `num_channels == 3` check removed | `four channels must be rejected` |
+| `precision_10_accepted` | precision 10 accepted on RGB444 p12 | `p10 precision must be rejected` |
+| `truncation_accepted` | truncated band coefficients read as zero | `truncated band payload must be rejected` |
+| `clamp_signed_boundary_removed` | signed int16 saturation replaced by narrowing cast | `reference model report drifted from the committed hash pins` |
+
+Measured with `run_rgb444_p12_mutants.py` on Windows x86_64 MSVC/Ninja
+Release (316 s): 8/8 mutants killed, 0 survivors; the no-op control
+survived; 6/6 negative cases rejected. The committed output is
+`benchmarks/results/issue17_rgb444_p12_mutation.json`; it records only
+mutant names, files, rules, witnesses, the negative-case names, and the
+SHA-256 of the mutated source and frozen sample, never payload bytes or
+machine paths. The six negative cases and the eight mutants cover the S2
+reference model and the S3 rejections only; they are not a decoder, pixel
+or SDK conformance result.
+
 ## Remaining work and limits
 
 - **F1/F2 differential:** not performed in this run. The private

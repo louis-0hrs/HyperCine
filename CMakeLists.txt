@@ -704,6 +704,8 @@ if(HYPERCINE_BUILD_STANDALONE)
         # Issue #17 S3: research-only entropy frontend for the frozen public
         # sample; it decodes the runlength-coded highpass bands (codebook set 17)
         # and the raw int16 lowpass bands and pins the 720 coefficient hashes.
+        # Issue #17 S4: negative controls for the S2/S3 refusals and single-rule
+        # mutants compiled in throwaway copies outside the source tree.
         add_subdirectory(tests/rgb444_reference)
         add_executable(test_filmscan3_backend tests/test_filmscan3_backend.cpp)
         target_link_libraries(test_filmscan3_backend PRIVATE hypercine_standalone)
@@ -1195,6 +1197,12 @@ if(HYPERCINE_BUILD_STANDALONE)
         # F1 root is configured through HYPERCINE_RGB444_F1_ROOT.
         add_test(NAME rgb444_p12_quality_pin COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_p12_quality.py")
+        # Issue #17 S4: the mutation runner compiles single-rule mutants of the
+        # p12 reference model in throwaway copies outside the source tree and
+        # requires a witnessed red predicate for each; a survivor fails.
+        add_test(NAME rgb444_p12_mutants COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/run_rgb444_p12_mutants.py"
+            --build-dir "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME windows_reference_sdk_coefficients COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_sample.py"
             --probe $<TARGET_FILE:hypercine_reference_probe>)
@@ -1459,6 +1467,10 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(windows_reference_report_provenance PROPERTIES LABELS "report-provenance;validation" TIMEOUT 60)
         set_tests_properties(rgb444_rg48_replay_contract PROPERTIES LABELS "rg48;rgb444;validation" TIMEOUT 120)
         set_tests_properties(rgb444_packet_probe PROPERTIES LABELS "rgb444;validation" TIMEOUT 60)
+        # The mutation runner was measured at 316 s on Windows (nine MSVC
+        # rebuilds); 900 s leaves less than 3x headroom on a slower runner.
+        set_tests_properties(rgb444_p12_mutants PROPERTIES
+            LABELS "cpu;mutation-control;rgb444;reference" TIMEOUT 1800 RUN_SERIAL TRUE)
         set_tests_properties(rgba4444_family_identity PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
         set_tests_properties(original_descale_review_contract
             PROPERTIES LABELS "scheduler;validation" TIMEOUT 900)

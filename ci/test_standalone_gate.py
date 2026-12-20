@@ -504,8 +504,8 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        # 137 after #17 S3 added rgb444_p12_entropy to the mandatory set.
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 137)
+        # 139 after #17 S4 added rgb444_p12_negative and rgb444_p12_mutants.
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 139)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -856,6 +856,22 @@ class StandaloneGateTests(unittest.TestCase):
         # frozen sample's payload consumption and coefficient pins vanish
         # from the standalone gate.
         name = 'rgb444_p12_entropy'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_rgb444_p12_negative_registration_is_mandatory(self):
+        # #17 S4: losing the negative-control registration would let the
+        # six malformed-input refusals vanish from the standalone gate.
+        name = 'rgb444_p12_negative'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_rgb444_p12_mutants_registration_is_mandatory(self):
+        # #17 S4: losing the mutation-control registration would let the
+        # single-rule mutants survive without failing the standalone gate.
+        name = 'rgb444_p12_mutants'
         self.assertIn(name, REQUIRED)
         with self.assertRaisesRegex(ValueError, name):
             registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
