@@ -67,8 +67,9 @@
     ],
     "production_paths_diff_files_vs_origin_main": 0,
     "upstream_diff_files_vs_origin_main": 0,
-    "upstream_tree_origin_main": "837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8",
-    "upstream_tree_head": "837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8",
+    "upstream_tree_unchanged": true,
+    "upstream_immutable_verifier": "PASS (exit 0)",
+    "upstream_immutable_tests": "OK (40 tests, 2 skipped)",
     "upstream_status_porcelain_lines": 0,
     "option_flags": {
       "names_unchanged": true,
