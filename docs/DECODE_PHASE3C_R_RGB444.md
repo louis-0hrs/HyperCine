@@ -230,6 +230,23 @@ machine paths. The six negative cases and the eight mutants cover the S2
 reference model and the S3 rejections only; they are not a decoder, pixel
 or SDK conformance result.
 
+## Production boundary and readiness (S5, research reference only)
+
+`benchmarks/results/issue17_rgb444_p12_readiness.json` records the production
+boundary of the S2-S4 research stack: `git diff --name-only origin/main..HEAD -- src include`
+is empty, the `upstream/` tree is unchanged (`837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8`),
+the ten `option(...)` names and the 24 `HYPERCINE_ENABLE_*` references are
+unchanged, and no capability or feature flag is added.
+`encoder_capability_contract` (1/1 Passed) still classifies RGB444 as
+`ValidButNotImplemented` ("codec family is outside the FilmScan3 session
+writer"), so the production path stays fail-closed for these packets. The
+private F1 corpus tests `rgb444_band_contract` and `rgb444_p12_quality_pin`
+each report one skip because `HYPERCINE_RGB444_F1_ROOT` is unset; S6 is
+NOT RUN, so Outcome A (complete reference model, production-ready) is not
+established. This readiness summary is not a decoder, pixel parity, VC-5
+conformance or promotion result; no merge, release or production promotion
+is claimed.
+
 ## Remaining work and limits
 
 - **F1/F2 differential:** not performed in this run. The private

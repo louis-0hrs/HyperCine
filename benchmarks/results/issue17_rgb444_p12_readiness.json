@@ -1,0 +1,158 @@
+{
+  "copyright": "Copyright (c) 2026 HyperCine Contributors.",
+  "license": "MIT OR Apache-2.0",
+  "issue": 17,
+  "slice": "S5",
+  "status": "RESEARCH_PRODUCTION_BOUNDARY_READINESS_SUMMARY_ONLY",
+  "scope": "Production-boundary and readiness summary for the research-only RGB444 p12 stack (S1-S4). It records that the research work changes no production source and adds no capability or feature flag, and that RGB444 remains ValidButNotImplemented in the encoder capability contract. No decoder, SDK comparison, pixel parity, VC-5 conformance or production promotion is claimed.",
+  "model": "rgb444_p12_readiness_v1",
+  "sample": {
+    "path": "upstream/Example/videos/CFHDsample444.AVI",
+    "bytes": 9558660,
+    "sha256": "ce018f56f9b1aa29d8844722be506315837d948eaa5da3d5c7e4cbd53818c5ea"
+  },
+  "stack": {
+    "origin_main": "4023f8f9661a0de52e9e09132ab7fe00a6038229",
+    "origin_main_tree": "44b64953c9229c6b7235fbca3bd1ae6c89caccef",
+    "s3_head": "95d7578cbde042c69af33cba21b0de126aba96cd",
+    "s3_tree": "6c5729c6bffba2a796261700b9f2aacc29e08255",
+    "s4_head": "9d73bebd3f0641ff180a0ddd71d510bc0872415a",
+    "s4_tree": "0580ae1d7fc093aea1b9cc377d0e1a354c36475c",
+    "s1_baseline": "no_file_change",
+    "slices": [
+      {
+        "slice": "probe",
+        "pr": 286,
+        "state": "merged",
+        "merged_commit": "9d17d265ea22eefb68325cbc3f554de02ac3db82",
+        "receipt": "benchmarks/results/issue17_rgb444_p12_structural_probe.json",
+        "receipt_git_blob": "cb7741d7844b25a041bd54c069a45d815a579591",
+        "kind": "structural_probe_only"
+      },
+      {
+        "slice": "S2",
+        "pr": 572,
+        "state": "merged",
+        "merged_commit": "aaf8292250cdb62da7822db1c375884367999d02",
+        "receipt": "benchmarks/results/issue17_rgb444_p12_reference_model.json",
+        "receipt_git_blob": "01a9687500728488c8cc9f87d0dba64309ad1472",
+        "kind": "research_reference_model_only"
+      },
+      {
+        "slice": "S3",
+        "pr": 691,
+        "state": "draft_open",
+        "head": "95d7578cbde042c69af33cba21b0de126aba96cd",
+        "head_tree": "6c5729c6bffba2a796261700b9f2aacc29e08255",
+        "receipt": "benchmarks/results/issue17_rgb444_p12_entropy_model.json",
+        "receipt_git_blob": "b77acd206bd1202ed773b65add8a676dc07af807",
+        "kind": "research_entropy_frontend_only"
+      },
+      {
+        "slice": "S4",
+        "pr": 692,
+        "state": "draft_open",
+        "head": "9d73bebd3f0641ff180a0ddd71d510bc0872415a",
+        "head_tree": "0580ae1d7fc093aea1b9cc377d0e1a354c36475c",
+        "receipt": "benchmarks/results/issue17_rgb444_p12_mutation.json",
+        "receipt_git_blob": "fd0713b0239869e92556bbea0577ec3e377ec23d",
+        "kind": "research_negative_mutation_control_only"
+      }
+    ]
+  },
+  "production_boundary": {
+    "production_paths": [
+      "src/",
+      "include/"
+    ],
+    "production_paths_diff_files_vs_origin_main": 0,
+    "upstream_diff_files_vs_origin_main": 0,
+    "upstream_tree_origin_main": "837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8",
+    "upstream_tree_head": "837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8",
+    "upstream_status_porcelain_lines": 0,
+    "option_flags": {
+      "names_unchanged": true,
+      "count_origin_main": 10,
+      "count_head": 10,
+      "added_option_lines": 0
+    },
+    "hypercine_enable_references": {
+      "origin_main": 24,
+      "head": 24
+    },
+    "hypercine_rgb444_f1_root_present_on_origin_main": true,
+    "new_capability_or_feature_flags": 0,
+    "rgb444_production_path_added": false
+  },
+  "capability_contract": {
+    "test": "encoder_capability_contract",
+    "ctest_passed": 1,
+    "ctest_total": 1,
+    "exit": 0,
+    "seconds": 9.89,
+    "direct_exit": 0,
+    "summary_line": "PASS capability contract and encoded matrix",
+    "rgb444_line": "CAPABILITY rgb444 primary=ValidButNotImplemented allocation=0 validator=0 validator_invoked=0 pixel_budget=1 envelope=0 evidence=1 unqualified=0 memory=0 unimplemented=1 missing_backend=0 format=0 reference_missing=1 reference_qualified=0 fallback=0 experimental=0 detail=codec family is outside the FilmScan3 session writer",
+    "rgb444_primary": "ValidButNotImplemented",
+    "rgb444_detail": "codec family is outside the FilmScan3 session writer",
+    "source": {
+      "path": "tests/test_encoder_capability.cpp",
+      "lines": "535-537"
+    }
+  },
+  "registered_tests": {
+    "ctest_total": 202,
+    "rgb444_named": 19
+  },
+  "private_f1_gate": {
+    "env": "HYPERCINE_RGB444_F1_ROOT",
+    "set": false,
+    "tests": [
+      {
+        "name": "rgb444_band_contract",
+        "result": "Passed",
+        "skipped": 1,
+        "seconds": 0.61
+      },
+      {
+        "name": "rgb444_p12_quality_pin",
+        "result": "Passed",
+        "skipped": 1,
+        "seconds": 0.58
+      }
+    ],
+    "status": "NOT_RUN_PRIVATE_CORPUS_MISSING"
+  },
+  "readiness": {
+    "production_ready": false,
+    "outcome_a_established": false,
+    "outcome_a_note": "Outcome A (complete reference model, production-ready) needs S6; it is NOT RUN on this host.",
+    "rgb444_production_capability": "ValidButNotImplemented",
+    "production_gate": "fail_closed",
+    "s6_private_f1_corpus": "NOT_RUN",
+    "s6_upstream_sdk_oracle": "NOT_RUN",
+    "s6_cuda_gpu": "NOT_RUN",
+    "s6_windows_macos": "NOT_RUN",
+    "merge_or_release": false,
+    "next_action": "S6: run the private F1 corpus differential (HYPERCINE_RGB444_F1_ROOT) and the upstream original-SDK/decoder comparison on a host that has them; until then RGB444 stays ValidButNotImplemented and this stack is not promotion evidence."
+  },
+  "pinned_lf_sha256": {
+    "benchmarks/results/issue17_rgb444_p12_structural_probe.json": "b94c76d396ec6fb7b3e731948b55fd1b22548f4244e9f9195a058f319785c23d",
+    "benchmarks/results/issue17_rgb444_p12_reference_model.json": "dcf186f10355441843af3fe5264bc42a59c447aba5c68201b2c201bcfdf43ddd",
+    "benchmarks/results/issue17_rgb444_p12_entropy_model.json": "ffca384dfccd775f1abc5c402e4f050f8bfb9ce9fb2120418f03e51ffc1df091",
+    "benchmarks/results/issue17_rgb444_p12_mutation.json": "3e487322879c43c91f7cb9e338ca31e39127bbabc53e13c2eff5a1679c1f73ce",
+    "tests/rgb444_reference/rgb444_p12_reference.cpp": "9e38ce688fdcbb1fedea7888ad99526dda9554565db464e9878b81fdc05cd677",
+    "tests/rgb444_reference/rgb444_p12_entropy.cpp": "65fd141a9dcd2f195b70d8d814b3dc668c4a66a7e782a0b98b6a9211640a3da7",
+    "tests/rgb444_reference/test_rgb444_p12_negative.cpp": "694ab92d4dc933dd5ee1853655942886220bdc5a410213bbd913e79d2798fd77",
+    "tests/reference_formats/run_rgb444_p12_mutants.py": "fbab236b33835c3c15fd06e49a58aa052000c787af32491c6c289e1957a82987",
+    "tests/test_encoder_capability.cpp": "4e9a769d9bf5a71bf2e5c1c65428368958d426eba187bf5ad5772b65b112f0d9",
+    "CMakeLists.txt": "4d2d153d62a7dd921836ec1aa36659c93a05e1afda167ae9586b969c25355745"
+  },
+  "limits": [
+    "Readiness summary only: no decoder, pixel parity, SDK comparison or VC-5 conformance is claimed.",
+    "S6 (private F1 corpus, upstream original-SDK/decoder oracle, CUDA/GPU, Windows/macOS) is NOT RUN, so Outcome A and production readiness are not established.",
+    "RGB444 stays ValidButNotImplemented and the production path stays fail-closed for these packets.",
+    "The option(...) names and HYPERCINE_ENABLE_* reference counts are text comparisons between origin/main and this head; they are not a capability proof by themselves.",
+    "No merge, no Ready transition, no release and no production promotion."
+  ]
+}
