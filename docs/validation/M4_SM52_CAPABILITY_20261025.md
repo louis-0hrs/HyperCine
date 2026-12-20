@@ -195,22 +195,23 @@ substitute for it.
 
 This note is historical evidence at its tested commit
 `55b0e9c32567a8494c06725f24e2b7d7aa75deda` (protected `main` of
-2026-10-25), not a measurement of current `main` (`1828a46`). The recorded
-toolchain, embedded-code and repeat-matrix results remain what that run
-observed; they have not been re-run at current `main` by this status
-record.
+2026-10-25), not a measurement of the then-current `main` (`1828a46`,
+2026-12-19). The recorded toolchain, embedded-code and repeat-matrix
+results remain what that run observed; this status record does not report
+a new native gate run.
 
 On a host without an SM 5.2 device the native M4 gates (capability matrix,
 `cuobjdump` `sm_52` inspection, launch-blocking A/B, repeated 1080p matrix
 and 8K 3-slot × 4-stream confirmation) are `BLOCKED_HARDWARE_MISSING`:
-never a skip and never a pass. The VM reachable from the 2026-10-25
-planning lane had carried a single NVIDIA A2 (SM 8.6, 15,356 MiB) since
-its Tesla M4 was removed on 2026-09-27 ([#116
+never a skip and never a pass. One test environment reported on
+2026-10-25 that it had an NVIDIA A2 (SM 8.6) instead of a Tesla M4 since
+2026-09-27 ([#116
 comment](https://github.com/louis-0hrs/HyperCine/issues/116#issuecomment-6397885216));
 an A2 run measures SM 8.6, is not an SM 5.2 substitute and cannot fill
-these gates. The Windows x64 QEMU guest used for this note still reports
-one Tesla M4 on 2026-12-19 (`nvidia-smi -L`; driver 582.78, 3,840 MiB
-class), so the hardware status is host-specific ([clarification](https://github.com/louis-0hrs/HyperCine/issues/116#issuecomment-6399045103)).
+these gates. A separate Windows test environment reported one Tesla M4
+on 2026-12-19 (`nvidia-smi -L`; [dated presence report](https://github.com/louis-0hrs/HyperCine/issues/116#issuecomment-7860801118)).
+This is host-specific presence evidence, not a new driver or runtime
+qualification.
 
 The 8K 3-slot × 4-stream row remains **Unsupported (hard failure)**:
 `state=FAIL`, `gate_exit=1`, never `SKIP` or `PASS`.

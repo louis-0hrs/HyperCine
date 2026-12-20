@@ -57,20 +57,20 @@ native evidence in either direction.
 
 The measurements in this document and in the October capability note are
 **historical records at the heads listed above**, not measurements of
-current `main` (`1828a46`). No native SM 5.2 gate has been re-run at
-current `main` by this status record; every SM 5.2 result below keeps its
-dated source.
+the then-current `main` (`1828a46`, 2026-12-19). This status record
+does not report a new native SM 5.2 gate run; every SM 5.2 result below
+keeps its dated source.
 
-The hardware boundary reported on 2026-10-25 for the VM reachable from
-that planning lane is that, since 2026-09-27, it carried a single NVIDIA
-A2 (SM 8.6, 15,356 MiB) and its Tesla M4 had been removed ([#116
+The hardware boundary reported on 2026-10-25 for one test environment
+is that, since 2026-09-27, it had an NVIDIA A2 (SM 8.6) instead of a
+Tesla M4 ([#116
 comment](https://github.com/louis-0hrs/HyperCine/issues/116#issuecomment-6397885216)).
 On a host without an SM 5.2 device the native M4 gates in §6 (N1-N3, N5)
 are `BLOCKED_HARDWARE_MISSING`: not a skip and not a failure, and not
 replaceable by an A2 run, because SM 8.6 is not an SM 5.2 substitute.
-The Windows x64 QEMU guest described in §1 still reports one Tesla M4 on
-2026-12-19 (`nvidia-smi -L`; driver 582.78, 3,840 MiB class), as clarified
-on 2026-10-25 ([comment](https://github.com/louis-0hrs/HyperCine/issues/116#issuecomment-6399045103));
+A separate Windows test environment reported one Tesla M4 on
+2026-12-19 (`nvidia-smi -L`; [dated presence report](https://github.com/louis-0hrs/HyperCine/issues/116#issuecomment-7860801118)).
+This is a device-presence report, not a new driver or runtime qualification;
 the `BLOCKED_HARDWARE_MISSING` status is host-specific and only each
 host's own device query decides it.
 
