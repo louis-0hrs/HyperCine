@@ -66,6 +66,7 @@ std::atomic<uint64_t> g_objects_destroyed{0};
 std::atomic<uint64_t> g_faults_fired{0};
 std::atomic<uint64_t> g_objects_abandoned{0};
 std::atomic<uint64_t> g_objects_lost{0};
+std::atomic<uint64_t> g_queue_idle_waits{0};
 
 // Handles are opaque to the ledger. A dispatchable handle is a pointer, a
 // non-dispatchable one is an integer, so the conversion has to branch.
@@ -903,6 +904,7 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         if (wait_reported_failure) {
             wait_result = static_cast<VkResult>(injected_wait);
         } else {
+            g_queue_idle_waits.fetch_add(1, std::memory_order_relaxed);
             wait_result = vkQueueWaitIdle(queue);
             wait_reported_failure = wait_result != VK_SUCCESS;
         }
@@ -921,6 +923,7 @@ struct VulkanFrontend::Impl : lifetime::Sink {
             if (take_retry_fault(detail::Stage::QueueWaitIdle, &injected_retry)) {
                 second = static_cast<VkResult>(injected_retry);
             } else {
+                g_queue_idle_waits.fetch_add(1, std::memory_order_relaxed);
                 second = vkQueueWaitIdle(queue);
             }
             if (second != VK_SUCCESS) {
@@ -1078,15 +1081,27 @@ struct VulkanFrontend::Impl : lifetime::Sink {
     // Single teardown path for both the destructor and a failed constructor.
     // Idempotent: every handle is nulled and the ledger ends empty.
     void teardown() {
-        if (ledger.completion() == lifetime::Completion::Unknown && vkQueueWaitIdle &&
-            queue != VK_NULL_HANDLE) {
+        if (vkQueueWaitIdle && queue != VK_NULL_HANDLE &&
+            ledger.completion() == lifetime::Completion::Unknown) {
             // Deferred disposal: the bundle was retained because completion could
             // not be established. One more idle observation is the only thing
             // that can make the release legal; it feeds the shared completion
             // observer so a teardown device loss is not discarded.
+            g_queue_idle_waits.fetch_add(1, std::memory_order_relaxed);
             lifetime::observe_teardown_result(
                 ledger, completion_observer,
                 static_cast<int32_t>(vkQueueWaitIdle(queue)));
+        } else if (vkQueueWaitIdle && queue != VK_NULL_HANDLE &&
+                   ledger.completion() == lifetime::Completion::DeviceLost) {
+            // A wait that reported VK_ERROR_DEVICE_LOST never returned from a
+            // successful idle observation: the submission it covered may still
+            // be executing in the driver (a real loss invalidates it, but an
+            // injected loss does not). Complete the idle observation before
+            // the child-first cleanup so no command buffer or pipeline is
+            // freed under pending work. The result is deliberately ignored:
+            // the session stays lost and nothing is reopened.
+            g_queue_idle_waits.fetch_add(1, std::memory_order_relaxed);
+            (void)vkQueueWaitIdle(queue);
         }
         // While the ledger is still quarantined (unknown completion), drain()
         // performs no driver call and retains the whole bundle. A confirmed
@@ -1165,6 +1180,7 @@ Counters counters() {
     c.faults = g_faults_fired.load(std::memory_order_relaxed);
     c.abandoned = g_objects_abandoned.load(std::memory_order_relaxed);
     c.lost = g_objects_lost.load(std::memory_order_relaxed);
+    c.idle_waits = g_queue_idle_waits.load(std::memory_order_relaxed);
     return c;
 }
 
@@ -1174,6 +1190,7 @@ void reset_counters() {
     g_faults_fired.store(0, std::memory_order_relaxed);
     g_objects_abandoned.store(0, std::memory_order_relaxed);
     g_objects_lost.store(0, std::memory_order_relaxed);
+    g_queue_idle_waits.store(0, std::memory_order_relaxed);
     g_fail_stage.store(static_cast<int>(Stage::None), std::memory_order_relaxed);
     g_fail_result.store(0, std::memory_order_relaxed);
     g_fail_retry_stage.store(static_cast<int>(Stage::None), std::memory_order_relaxed);

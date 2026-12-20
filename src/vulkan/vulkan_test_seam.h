@@ -75,6 +75,10 @@ struct Counters {
     // recorded object is accounted for and no leak is silent.
     uint64_t abandoned = 0;
     uint64_t lost = 0;
+    // Real (not injected) vkQueueWaitIdle calls issued by the frontend. A
+    // device-loss teardown must observe the queue idle once before it starts
+    // its child-first cleanup, so the test can assert that call deterministically.
+    uint64_t idle_waits = 0;
 };
 
 Counters counters();

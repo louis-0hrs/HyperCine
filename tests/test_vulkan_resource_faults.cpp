@@ -138,6 +138,7 @@ void sweep_stage(VulkanFrontend& vk, Stage stage, bool expect_recovery = false) 
 void device_lost_arm(Stage where, const char* name) {
     const auto base = counters();
     char label[160];
+    uint64_t idle_waits_before_teardown = 0;
     {
         VulkanFrontend vk;
         if (!vk.info().available) {
@@ -175,6 +176,7 @@ void device_lost_arm(Stage where, const char* name) {
             why2 = e.what();
         }
         const auto after_second = counters();
+        idle_waits_before_teardown = after_second.idle_waits;
         std::snprintf(label, sizeof(label), "%s: lost session refuses a second request", name);
         check(label, threw2, why2.c_str());
         std::snprintf(label, sizeof(label), "%s: refusal precedes any driver object", name);
@@ -190,6 +192,9 @@ void device_lost_arm(Stage where, const char* name) {
     }
 
     const auto after = counters();
+    std::snprintf(label, sizeof(label), "%s: teardown observes the queue idle once", name);
+    check(label, after.idle_waits == idle_waits_before_teardown + 1,
+          ("idle_waits=" + std::to_string(after.idle_waits - idle_waits_before_teardown)).c_str());
     const uint64_t created = after.created - base.created;
     const uint64_t destroyed = after.destroyed - base.destroyed;
     const uint64_t lost = after.lost - base.lost;
