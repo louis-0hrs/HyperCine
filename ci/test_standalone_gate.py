@@ -504,7 +504,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 136)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 137)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -906,7 +906,8 @@ class StandaloneGateTests(unittest.TestCase):
         # A merge that drops either lane must fail even if its other tests pass.
         merged = {'gop2_original_stage_contract', 'gop2_reference_inventory_integrity',
                   'scalar_inverse_arithmetic', 'scalar_inverse_rejection',
-                  'scalar_inverse_vectors', 'scalar_inverse_replay_contract'}
+                  'scalar_inverse_vectors', 'scalar_inverse_replay_contract',
+                  'scalar_inverse_oracle_derivation_contract'}
         merged |= {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
         self.assertTrue(merged <= REQUIRED)
         for missing in sorted(merged):

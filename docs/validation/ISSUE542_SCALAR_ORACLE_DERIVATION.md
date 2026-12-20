@@ -1,0 +1,183 @@
+<!-- Copyright (c) 2026 HyperCine Contributors.
+     Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE. -->
+# Issue #542 scalar-oracle derivation — resolved with signed-narrowing/wrap steps
+
+Status: **documentation, derivation contract and test only.** No production
+source, codec, CMake build logic, workflow, Draft branch or frozen reference
+tree is changed. This resolves the open item named by the 2026-12-20 review
+([issue #542 comment 7886923073](https://github.com/louis-0hrs/HyperCine/issues/542#issuecomment-7886923073)):
+the five samples on which an independent scalar reimplementation disagreed
+with `tests/reference_scalar_inverse/synthetic_vectors.h`.
+
+- `tools/issue542_scalar_oracle_derivation.py` re-derives the arithmetic of
+  `src/cpu/decode_spatial_scalar.cpp` from its structural anchors
+  (whitespace-normalised, comment-stripped), models it in Python and compares
+  the model against all 896 samples of the three synthetic vectors. It derives
+  each disputed cell's step trace and requires the reported independent values
+  to be exactly the one-step `+4` rounding deviation. `--check` is the default
+  and exits 1 on drift; `--self-test` proves each mutation is refused for its
+  stated reason.
+- `tests/test_issue542_scalar_oracle_derivation.py` holds the committed-record,
+  refusal, drift and subprocess controls.
+- CTest `scalar_inverse_oracle_derivation_contract` runs that file from
+  `tests/scalar_inverse_research/CMakeLists.txt`; the standalone gate inventory
+  lists it as mandatory.
+
+## Source anchors
+
+Only these three files are read; no path in the frozen reference tree is cited
+and the vectors are not modified.
+
+| File | LF SHA-256 | Lines |
+| --- | --- | ---: |
+| `src/cpu/decode_spatial_scalar.cpp` | `9c435223eb7cb5edff314b985e11c3ff3345435d07cc0fc373e11e7e436267d4` | 171 |
+| `tests/reference_scalar_inverse/synthetic_vectors.h` | `37bd93da27183e8bed4a93d2cd66d04e524f121e615f6c269378c4d2966640ca` | 14 |
+
+| Rule id | Function | Signature line | Anchor lines |
+| --- | --- | ---: | --- |
+| `narrowing-primitives` | `floor_shift` / `saturate` / `wrap` | 23 / 26 / 29 | floor 23, saturate 26, wrap 29 |
+| `vertical-stage` | `vertical()` | 51 | `source_y` 57, pair 58, top branch 59, top E/O 61-62, endpoint branch 63, taps 64, E/O 65-66, interior 67-70, stores 72-73 |
+| `horizontal-stage` | `horizontal()` | 76 | `post` 79, left branch 83, E/O 84-85, `wrap` store 87, right branch 88, E/O 89-90, `saturate` store 91, saturating branch 92, E/O 94-95, out 96-97, wrapping branch 98, E/O 100-101, out 102-103 |
+| `stage-compose` | `InverseWavelet5To4()` | 134 | `vertical` LL 161, `vertical` LH 162, `horizontal` 165, padding 166-167 |
+
+The vertical region contains no `wrap(`; the horizontal `x <= post` branch
+contains no `wrap(` and the wrapping `else` branch contains no saturated-stage
+pattern. The tool refuses any drift of these anchors, their order or their
+membership.
+
+## Model derived from the source anchors
+
+The model is the documented scalar arithmetic, written with explicit wide
+integers:
+
+- `F(v,k) = floor(v / 2^k)`, `S(v) = clamp(v,-32768,32767)`,
+  `W(v) = ((v + 32768) mod 65536) - 32768`.
+- **Vertical** is wide int32 until the final `S`: border convolutions
+  `11,-4,1` / `5,4,-1`, `+4`, `F` by 3, highpass correction, `F` by 1 and
+  `S`. The LL pair `(band0,band2)` reads `source_y = y-1` at the last row
+  (the original one-row pointer quirk); the LH pair `(band1,band3)` is
+  symmetric.
+- **Horizontal** is position-dependent at width `n`, `post = 8*floor((n-1)/8)`:
+  `x=0` uses the wide border filter and `W` at the store (low 16 bits);
+  `x=1..post` emulates the saturated SSE add/subtract chain; `x=post+1..n-2`
+  uses the original `short` compound assignments, so **W after every
+  assignment including `+4`**, then `F` by 3, `W` after the centre and the
+  highpass correction, then `F` by 1; `x=n-1` uses the wide right border and
+  `S` at the store.
+- Output padding is zero-filled; the synthetic inputs are the checked-in
+  fixture rows.
+
+The model reproduces the checked-in vectors: **896 samples, 896 equal** to
+the expected values (case 0: 256 of 256; case 1: 384 of 384; case 2: 256 of
+256). The independent model with the wide-rounding step equals **891 of 896**
+and differs at the **five** samples below.
+
+## The five reported deviations
+
+Each cell is an `odd` (second) output of a wrapping horizontal tail pair
+(`x > post`). The initial difference wraps because the operands overflow
+signed 16 bits, and then the rounding step `+4` overflows too. In the source
+it is a `short` compound assignment (`odd += 4; odd >>= 3;`): the sum is
+wrapped to signed 16 bits before the arithmetic shift, so the shift gives
+**-4096**. Wide arithmetic would give **+4096**, a constant `+4096` shift of
+the final sample.
+
+| Case | Size | Output index | Row, col | `x`, lane | `L[x-1], L[x], L[x+1]` | `H[x]` | Expected | Independent |
+| ---: | --- | ---: | --- | --- | --- | ---: | ---: | ---: |
+| 1 | 24x4 | 327 | 6, 39 | 19, odd | 16385, -8186, -16385 | 10237 | -11260 | -7164 |
+| 2 | 16x4 | 27 | 0, 27 | 13, odd | 0, -32768, 32767 | 32767 | -2048 | 2048 |
+| 2 | 16x4 | 91 | 2, 27 | 13, odd | 0, -32768, 32767 | 32767 | -2048 | 2048 |
+| 2 | 16x4 | 155 | 4, 27 | 13, odd | 0, -32768, 32767 | 32767 | -2048 | 2048 |
+| 2 | 16x4 | 219 | 6, 27 | 13, odd | 0, -32768, 32767 | 32767 | -2048 | 2048 |
+
+`post` is 16 for the 24-wide row and 8 for the 16-wide row; every listed
+`x` is in the wrapping tail.
+
+### Step trace — case 1, index 327
+
+| Step | Source (`short`) | Wide rounding |
+| --- | ---: | ---: |
+| `wrap(-low[x-1])` | -16385 | -16385 |
+| `wrap(v+low[x+1])` | 32766 | 32766 |
+| `wrap(v+4)` | **-32766** | 32770 |
+| `floor_shift(v,3)` | **-4096** | **4096** |
+| `wrap(v+low[x])` | -12282 | -4090 |
+| `wrap(v-high[x])` | -22519 | -14327 |
+| `floor_shift(v,1)` | **-11260** | **-7164** |
+
+### Step trace — case 2, index 27 (identical for 91, 155, 219)
+
+| Step | Source (`short`) | Wide rounding |
+| --- | ---: | ---: |
+| `wrap(-low[x-1])` | 0 | 0 |
+| `wrap(v+low[x+1])` | 32767 | 32767 |
+| `wrap(v+4)` | **-32765** | 32771 |
+| `floor_shift(v,3)` | **-4096** | **4096** |
+| `wrap(v+low[x])` | 28672 | -28672 |
+| `wrap(v-high[x])` | -4095 | 4097 |
+| `floor_shift(v,1)` | **-2048** | **2048** |
+
+The independent values are reproduced exactly by that one-step deviation:
+`wrap(32766 + 4)` and `wrap(32767 + 4)` are the wrapping `short` assignments,
+while the independent model rounds `+4` and shifts in wide arithmetic, so
+`-4096` becomes `+4096` and the final result moves by `+4096`
+(`-11260 + 4096 = -7164`, `-2048 + 4096 = 2048`). With that single rounding
+step changed, the model differs from the checked-in vectors at **exactly**
+these five indices and nowhere else.
+
+## Resolution
+
+The expected values are the source-faithful signed-narrowing/wrap values:
+the `short` compound assignment wraps the `+4` overflow to `-32766`/`-32765`
+and the following arithmetic shift yields `-4096`. The five reported
+independent values are the same arithmetic pipeline with the odd tail `+4`
+rounding computed wide (a one-step narrowing omission); they are not a defect
+in `synthetic_vectors.h`. An independent scalar oracle used for the combined
+`#544/#651` review should wrap that `+4` step as well. This derivation does
+not resolve GPU emission, engine parity, the combined-candidate decision or
+any product qualification.
+
+## Mutations and self-test
+
+`--self-test` copies the source, the vectors and this record into a scratch
+tree, accepts the control, then applies one mutation per case and requires the
+contract to refuse it for its stated reason. 18 cases: 13 source mutations
+(`narrowing-primitives` 2, `vertical-stage` 2, `horizontal-stage` 6,
+`stage-compose` 3), 3 vector mutations (one expected sample altered, a
+required anchor dropped), 3 documentation-record mutations (reference-tree
+path, unsanitized host path, required marker dropped) and 1 machine-record
+mutation (reference-tree path). All mutations restore nothing: each runs in
+its own scratch tree.
+
+## Evidence on this head
+
+Windows 11 Pro x86_64 CPU, CPython 3.12.10, CMake 3.31.12, Ninja 1.13.2,
+MSVC 19.44; CUDA, Vulkan and Metal off; base `main`
+`95191fed728afab17bc580e384092fdef4a0a345` (tree
+`f3a3ef1ecec5e0ea05581a03fd8f79cacca75ca3`).
+
+| Command | Result |
+| --- | --- |
+| `python -B tools/issue542_scalar_oracle_derivation.py --check` | `CONTRACT_VALID` (896 samples, 896 derived equal; independent 891 equal / 5 differing; `scalar_inverse_oracle_derivation_contract`), exit 0 |
+| `python -B tools/issue542_scalar_oracle_derivation.py --self-test` | `ISSUE542-SELFTEST: PASS (18 cases refused for their stated reason)`, exit 0 |
+| `python -B -m unittest tests.test_issue542_scalar_oracle_derivation` | 20 tests, OK, 4.54 s, exit 0 |
+| `python -B -O -m unittest tests.test_issue542_scalar_oracle_derivation` | 20 tests, OK, 5.71 s, exit 0 |
+| `python -B ci/test_standalone_gate.py` | 65 tests OK, 28.93 s, exit 0 |
+| `python -B -O ci/test_standalone_gate.py` | 65 tests OK, 26.27 s, exit 0 |
+| `cmake -G Ninja -DCMAKE_BUILD_TYPE=Release ... -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_VULKAN=OFF` | exit 0 (65.2 s); `ctest -N` **200** tests, `scalar_inverse_oracle_derivation_contract` registered once as #196 |
+| `cmake --build ... --target test_decode_spatial_scalar` | 6/6 steps, exit 0 |
+| `ctest -R "^scalar_inverse" --output-on-failure` | **9/9 Passed** (13.78 s), exit 0; `scalar_inverse_arithmetic` and `scalar_inverse_rejection` pass at the same head |
+
+The registration lives in `tests/scalar_inverse_research/CMakeLists.txt`, which
+the regular and standalone configurations process, so the test is registered
+exactly once in each. The graph-only configuration (`HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON`)
+does not process that directory. The regular standalone gate and the hosted
+workflows were not run here; they stay `NOT_RUN`.
+
+## Non-claims and NOT_RUN
+
+No decoder, pixel, conformance, GoPro, GPU, Metal, CUDA, private corpus or
+product/release result is claimed. The frozen reference tree is not modified
+and the synthetic vectors are not changed. `NOT_RUN`: the full standalone
+gate, hosted CI at handoff, Linux and macOS native runs, and the combined
+`#544/#651` review candidate.
