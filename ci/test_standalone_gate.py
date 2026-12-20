@@ -504,7 +504,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 136)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 137)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -921,6 +921,7 @@ class StandaloneGateTests(unittest.TestCase):
                         'test_compare_sdk_oracle_optimized',
                         'test_generation_control', 'test_generation_control_optimized',
                         'test_rca159_witness_contract',
+                        'test_rca195_band0_relation_contract',
                         'filmscan3_geometry_reference_p10'):
             self.assertIn(missing, REQUIRED)
             with self.subTest(missing=missing), self.assertRaises(ValueError):

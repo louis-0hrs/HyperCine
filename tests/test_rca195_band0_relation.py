@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 HyperCine Contributors.
+# Dual-licensed under the MIT License or Apache License, Version 2.0.
+# See LICENSE-MIT and LICENSE-APACHE for details.
+"""The #195 S4 band-0 producer relation contract must stay derived and fail closed.
+
+These tests do not decode anything. They pin the source-level relation the
+wrapper task graph admits on this tree, so a loosened guard shows up as a red
+test instead of a stale handoff.
+"""
+from copy import deepcopy
+import importlib.util
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import tempfile
+import unittest
+
+sys.dont_write_bytecode = True
+
+ROOT = Path(__file__).resolve().parents[1]
+TOOL = ROOT / "tools/rca195_band0_relation_contract.py"
+spec = importlib.util.spec_from_file_location("rca195_band0_relation_contract", TOOL)
+contract = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(contract)
+
+
+def copy_tree(destination):
+    for relative in contract.SOURCE_FILES + (contract.RECORD_FILE,):
+        target = destination / relative
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / relative, target)
+    return destination
+
+
+def write_lf(path, text):
+    with path.open("w", encoding="utf-8", newline="\n") as handle:
+        handle.write(text)
+
+
+class CommittedRecordTests(unittest.TestCase):
+    def test_committed_records_validate(self):
+        record = contract.validate()
+        self.assertEqual(record["issue"], 195)
+        self.assertEqual(record["slice"], "S4")
+        self.assertEqual(record["schema"], contract.SCHEMA)
+
+    def test_plane_key_bounds_are_derived_from_source(self):
+        record = contract.validate()
+        self.assertEqual(record["plane_key"], {
+            "max_channel": 2, "max_band": 3, "transform": 0,
+            "levels": [4, 5], "lowpass_level": 4, "lowpass_band": 0})
+
+    def test_plane_space_exhausts_the_derived_relation(self):
+        record = contract.validate()
+        space = record["plane_space"]
+        self.assertEqual(space["examined"], 560)
+        self.assertEqual(space["admitted"], 30)
+        self.assertEqual(space["refused"], 530)
+        self.assertTrue(all(space["examples"].values()))
+
+    def test_band0_is_admitted_only_at_the_relation_bounds(self):
+        bounds = contract.validate()["plane_key"]
+        self.assertTrue(contract.plane_key_admitted(bounds, (0, 0, 5, 0, 0)))
+        self.assertTrue(contract.plane_key_admitted(bounds, (2, 0, 4, 1, 0)))
+        self.assertFalse(contract.plane_key_admitted(bounds, (3, 0, 5, 0, 0)))
+        self.assertFalse(contract.plane_key_admitted(bounds, (0, 1, 5, 0, 0)))
+        self.assertFalse(contract.plane_key_admitted(bounds, (0, 0, 4, 0, 1)))
+        self.assertFalse(contract.plane_key_admitted(bounds, (0, 0, 6, 0, 0)))
+
+    def test_producer_relation_and_joint_admission_models(self):
+        record = contract.validate()
+        relation = record["producer_relation"]
+        self.assertEqual(relation["cases"], 9)
+        self.assertEqual(relation["accepted"], 3)
+        self.assertEqual(relation["rejected"], 6)
+        joint = record["joint_admission"]
+        self.assertEqual(joint["admitted"], 1)
+        self.assertEqual(joint["refused"], 10)
+        self.assertEqual(len(joint["refused_fields"]), 10)
+
+    def test_source_region_lines_match_the_documented_anchors(self):
+        record = contract.validate()
+        self.assertEqual(record["validate"]["signature_line"], 26)
+        self.assertEqual(record["validate"]["missing_producer_line"], 53)
+        self.assertEqual(record["admitted_input"]["signature_line"], 324)
+        self.assertEqual(record["admitted_input"]["joint_admission_line"], 344)
+        self.assertEqual(record["publish_plane"]["signature_line"], 221)
+        self.assertEqual(record["publish_plane"]["key_guard_line"], 233)
+        self.assertEqual(record["input_plane"]["identity_line"], 272)
+        self.assertEqual(record["task_key"]["equality_line"], 43)
+
+
+class RecordRefusalTests(unittest.TestCase):
+    def test_reference_tree_path_is_refused_in_the_documentation_record(self):
+        text = (ROOT / contract.RECORD_FILE).read_text(encoding="utf-8")
+        with self.assertRaisesRegex(contract.ContractError, "frozen reference-tree path"):
+            contract.check_documentation_text(text + "\n`upstream/Codec/decoder.c`\n")
+
+    def test_reference_tree_path_is_refused_in_the_machine_record(self):
+        mutated = deepcopy(contract.validate())
+        mutated["sources"][contract.SOURCE_CPP]["path"] = "upstream/Codec/decoder.c"
+        with self.assertRaisesRegex(contract.ContractError, "frozen reference-tree path"):
+            contract.check_machine_record(mutated)
+
+    def test_unsanitized_host_path_is_refused_in_the_documentation_record(self):
+        text = (ROOT / contract.RECORD_FILE).read_text(encoding="utf-8")
+        hostile = "C:" + chr(92) + "Users" + chr(92) + "example" + chr(92) + "out"
+        with self.assertRaisesRegex(contract.ContractError, "unsanitized host path"):
+            contract.check_documentation_text(text + "\n" + hostile + "\n")
+
+    def test_required_marker_is_enforced(self):
+        text = (ROOT / contract.RECORD_FILE).read_text(encoding="utf-8")
+        with self.assertRaisesRegex(contract.ContractError, "missing required marker"):
+            contract.check_documentation_text(text.replace("publish_plane", "publish_gate"))
+
+
+class ScratchDriftTests(unittest.TestCase):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory(prefix="rca195-test-")
+        self.addCleanup(self.temp.cleanup)
+        self.root = copy_tree(Path(self.temp.name))
+
+    def test_each_guard_mutation_is_rejected_for_its_rule(self):
+        mutations = (
+            (contract.SOURCE_CPP,
+             "if (producer == tasks.end()) return GraphError::InvalidGraph;",
+             "if (producer == tasks.end()) return GraphError::None;",
+             "producer-existence"),
+            (contract.SOURCE_CPP,
+             "if (!(source.published_generation == generation_)) return view;",
+             "if (false) return view;",
+             "joint-admission"),
+            (contract.SOURCE_CPP,
+             "if (key.channel > 2 || key.band > 3 || key.transform != 0 ||",
+             "if (key.channel > 3 || key.band > 3 || key.transform != 0 ||",
+             "plane-key"),
+            (contract.SOURCE_CPP,
+             "if (check_signed_plane(claimed, true, key.level == 4) != PlaneStatus::Ok) return false;",
+             "if (false) return false;",
+             "plane-publication"),
+            (contract.SOURCE_CPP,
+             "if (source.task.key.channel != expected.channel || source.task.key.band != expected.band ||",
+             "if (source.task.key.channel != expected.channel ||",
+             "typed-plane"),
+            (contract.SOURCE_H,
+             "frame == b.frame && band == b.band;", "frame == b.frame;",
+             "producer-relation"),
+            (contract.RECORD_FILE,
+             "publish_plane", "publish_gate", "missing required marker"),
+        )
+        for relative, old, new, rule in mutations:
+            with self.subTest(rule=rule):
+                copy_tree(self.root)
+                path = self.root / relative
+                text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+                self.assertIn(old, text)
+                write_lf(path, text.replace(old, new))
+                with self.assertRaisesRegex(contract.ContractError, rule):
+                    contract.validate(self.root)
+
+    def test_line_movement_alone_does_not_break_the_contract(self):
+        path = self.root / contract.SOURCE_CPP
+        text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+        marker = "// Admission control (T1)."
+        self.assertEqual(text.count(marker), 1)
+        write_lf(path, text.replace(marker, "// extra note\n" + marker, 1))
+        record = contract.validate(self.root)
+        self.assertEqual(record["validate"]["signature_line"], 27)
+        self.assertEqual(record["publish_plane"]["key_guard_line"], 234)
+
+
+class SelfTestTests(unittest.TestCase):
+    def test_every_mutation_is_refused_for_its_stated_reason(self):
+        result = subprocess.run([sys.executable, "-B", str(TOOL), "--self-test"],
+                                capture_output=True, text=True, timeout=300)
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+        self.assertIn("control accepted", result.stdout)
+        self.assertIn("RCA195-SELFTEST: PASS (19 cases refused for their stated reason)",
+                      result.stdout)
+        self.assertNotIn("WRONG-REASON", result.stdout)
+        self.assertNotIn("SURVIVED", result.stdout)
+
+    def test_cli_fails_closed_on_source_drift(self):
+        with tempfile.TemporaryDirectory(prefix="rca195-cli-") as directory:
+            root = copy_tree(Path(directory))
+            path = root / contract.SOURCE_CPP
+            text = path.read_text(encoding="utf-8").replace("\r\n", "\n")
+            self.assertEqual(text.count("if (key.channel > 2"), 1)
+            write_lf(path, text.replace("if (key.channel > 2", "if (key.channel > 3", 1))
+            result = subprocess.run(
+                [sys.executable, "-B", str(TOOL), "--root", str(root)],
+                capture_output=True, text=True, timeout=60)
+            self.assertEqual(result.returncode, 1)
+            self.assertEqual(result.stdout, "")
+            self.assertIn("plane-key", result.stderr)
+
+
+if __name__ == "__main__":
+    unittest.main()
