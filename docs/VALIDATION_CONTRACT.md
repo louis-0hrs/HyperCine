@@ -203,6 +203,13 @@ command succeeds precisely because it observes that blocked verdict. This checks
 synthetic structure and evidence consistency, not normative VC-5 conformance,
 CFHD interoperability or decoded-pixel equality. It does not replace full CTest.
 
+The [partial artifact-scan guide](validation/VC5_INSPECTOR_303.md#artifact-scan)
+describes a bounded deterministic directory scan that reuses the inspector's
+evidence. It is partial and non-oracle: it does not decode, does not validate
+legacy CFHD payload structure, does not compare pixels and does not run a
+qualified reference decoder. A scan result is not a conformance PASS and does
+not replace the synthetic check, a decoder or full CTest.
+
 ### Save the inspector report for review
 
 The tests discard their temporary files. To keep the packet, ledger, context and

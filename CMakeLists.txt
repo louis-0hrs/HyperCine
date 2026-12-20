@@ -124,6 +124,19 @@ function(hypercine_register_sdk_free_contracts)
         PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
     set_tests_properties(test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
         PROPERTIES TIMEOUT 120)
+    add_test(NAME test_vc5_artifact_scan COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan.py")
+    add_test(NAME test_vc5_artifact_scan_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan.py")
+    add_test(NAME test_vc5_artifact_scan_mutations COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan_mutations.py")
+    add_test(NAME test_vc5_artifact_scan_mutations_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan_mutations.py")
+    set_tests_properties(test_vc5_artifact_scan test_vc5_artifact_scan_optimized
+        test_vc5_artifact_scan_mutations test_vc5_artifact_scan_mutations_optimized
+        PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
+    set_tests_properties(test_vc5_artifact_scan_mutations
+        test_vc5_artifact_scan_mutations_optimized PROPERTIES TIMEOUT 45)
     # #381: the oracle subprocess and privacy controls are mandatory in both
     # Python modes; actual Debian identity remains host-dependent, never fake PASS.
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/tests/test_ffmpeg_oracle_qualification.py" OR
@@ -279,13 +292,17 @@ if(HYPERCINE_BUILD_TESTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_observe_ffmpeg_1080.py")
         add_test(NAME independent_ffmpeg_1080_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_observe_ffmpeg_1080.py")
+        # Issue #303 S10: bind both Python modes to labels and timeout.
+        set_tests_properties(independent_ffmpeg_1080_contract independent_ffmpeg_1080_optimized
+            PROPERTIES LABELS "external-decode;validation" TIMEOUT 120)
         # Corpus-free Windows provenance/origin/toolchain adversarial controls (#321).
         add_test(NAME issue321_provenance_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_issue321_provenance.py")
         # Strict test-only decoder evidence classifier, no original SDK needed.
         add_test(NAME reference_decode_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_decode/test_contract.py")
-        set_tests_properties(reference_decode_contract PROPERTIES LABELS "synthetic;reference-decoder-contract")
+        set_tests_properties(reference_decode_contract PROPERTIES
+            LABELS "synthetic;reference-decoder-contract" TIMEOUT 120)
         add_test(NAME diagnostic_summary_contract COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_diagnostic_summary.py")
         add_test(NAME decoder_differential_metrics COMMAND "${Python3_EXECUTABLE}"
@@ -551,6 +568,30 @@ if(HYPERCINE_BUILD_STANDALONE)
         # This branch returns before add_subdirectory(tests), so the SDK-free
         # contracts must be registered here as well.
         hypercine_register_sdk_free_contracts()
+        # Issue #303 S4: bind the real standalone encoder artifact to the
+        # real scanner. These two CTests live only in the standalone test
+        # block; the regular build returns before add_subdirectory(tests).
+        # No SKIP_RETURN_CODE and no skip-as-pass: a missing target or a
+        # missing encoder argument fails instead of hiding the tests.
+        # The guard is fail-closed so renaming/removing the target cannot
+        # silently drop the encoder scan. Measured on this lane: encoder
+        # writes 3444 bytes with prefix 00 01 00 09 (flat, 128x128).
+        if(TARGET hypercine_encode_smoke)
+            add_test(NAME test_vc5_artifact_scan_encoder
+                COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan_encoder.py"
+                $<TARGET_FILE:hypercine_encode_smoke>)
+            add_test(NAME test_vc5_artifact_scan_encoder_optimized
+                COMMAND "${Python3_EXECUTABLE}" -B -O
+                "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan_encoder.py"
+                $<TARGET_FILE:hypercine_encode_smoke>)
+            set_tests_properties(test_vc5_artifact_scan_encoder
+                test_vc5_artifact_scan_encoder_optimized
+                PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
+        else()
+            message(FATAL_ERROR
+                "Required VC-5 artifact-scan encoder target hypercine_encode_smoke is missing")
+        endif()
         # Issue #70: NEON proof. Registered from the SDK-free block so it runs in
         # the configuration CI actually uses.
         #
@@ -1165,8 +1206,20 @@ if(HYPERCINE_BUILD_STANDALONE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_sample.py")
         add_test(NAME optimized_standalone_acceptance COMMAND "${Python3_EXECUTABLE}" -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_optimized_standalone_acceptance.py")
-        add_test(NAME standalone_gate_guardrails COMMAND "${Python3_EXECUTABLE}"
+        # Issue #303 S9: the mandatory gate binds its own source files. A
+        # missing runner or gate file must fail configuration, not stay
+        # invisible until CTest finally tries to run the registration.
+        foreach(guard_file IN ITEMS
+                "${PROJECT_SOURCE_DIR}/ci/run_standalone.py"
+                "${PROJECT_SOURCE_DIR}/ci/test_standalone_gate.py")
+            if(NOT EXISTS "${guard_file}" OR IS_DIRECTORY "${guard_file}")
+                message(FATAL_ERROR "Required standalone gate source missing: ${guard_file}")
+            endif()
+        endforeach()
+        add_test(NAME standalone_gate_guardrails COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/ci/test_standalone_gate.py")
+        set_tests_properties(standalone_gate_guardrails PROPERTIES
+            LABELS "validation;gate-integrity" TIMEOUT 60)
         add_test(NAME rgb444_packet_probe COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_probe.py")
         # Issue #37: the measured band contract of original RGB444 packets. This
@@ -1343,6 +1396,19 @@ if(HYPERCINE_BUILD_STANDALONE)
                 "-B" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_isolated_oracle_replay.py")
             set_tests_properties(standalone_oracle_replay_isolation PROPERTIES
                 LABELS "validation;reference-oracle;negative-control" TIMEOUT 60)
+            # Issue #303 S10: labels/timeouts for the mandatory names that
+            # depend on the configured FFmpeg/ffprobe pair.
+            set_tests_properties(filmscan3_external_decode
+                PROPERTIES LABELS "external-decode;filmscan3;validation" TIMEOUT 300)
+            set_tests_properties(filmscan3_geometry_external_decode
+                PROPERTIES LABELS "external-decode;filmscan3;geometry;validation")
+            set_tests_properties(standalone_external_128x24 standalone_external_128x4096
+                standalone_external_1920x1080 standalone_external_2048x1024
+                standalone_external_256x256 standalone_external_384x40
+                standalone_external_4096x24 standalone_external_decode
+                PROPERTIES LABELS "external-decode;validation" TIMEOUT 300)
+            set_tests_properties(standalone_windows_oracle_replay
+                PROPERTIES LABELS "external-decode;reference-oracle;validation" TIMEOUT 300)
         else()
             message(STATUS "Optional standalone external decode test not registered: FFmpeg/ffprobe unavailable")
         endif()
@@ -1386,6 +1452,69 @@ if(HYPERCINE_BUILD_STANDALONE)
                     ENVIRONMENT "HYPERCINE_TEST_COMPILER=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (${CMAKE_CXX_COMPILER})")
             endif()
         endforeach()
+        # Issue #303 S10: bind the remaining mandatory standalone names to
+        # their CTest labels and timeouts. Timeouts are provisional ceilings:
+        # 60 s for single-stage targets and static contracts, 120 s for
+        # subprocess/integration contracts, 300 s for encoder/FFmpeg and
+        # multi-pattern codec harnesses, and 900 s for the four Git-fixture
+        # contract tests whose subprocesses measured 103-295 s on Windows.
+        # Labels follow the existing families.
+        set_tests_properties(dialect_capability_proof PROPERTIES LABELS "api;cpu" TIMEOUT 60)
+        set_tests_properties(filmscan3_backend_selection PROPERTIES LABELS "cpu;encoder;filmscan3" TIMEOUT 120)
+        set_tests_properties(profile_enter_contract PROPERTIES LABELS "cpu;encoder;profile" TIMEOUT 120)
+        set_tests_properties(entropy_bitexact PROPERTIES LABELS "cpu;entropy" TIMEOUT 300)
+        set_tests_properties(filmscan3_api PROPERTIES LABELS "cpu;filmscan3" TIMEOUT 300)
+        set_tests_properties(filmscan3_geometry_budget PROPERTIES LABELS "cpu;filmscan3;geometry" TIMEOUT 120)
+        set_tests_properties(filmscan3_geometry PROPERTIES LABELS "cpu;filmscan3;geometry" TIMEOUT 300)
+        set_tests_properties(filmscan3_planes_domain PROPERTIES LABELS "cpu;filmscan3;planes" TIMEOUT 300)
+        set_tests_properties(cpu_isa_selection PROPERTIES LABELS "cpu;isa" TIMEOUT 60)
+        set_tests_properties(rgb444_rg48_rejection PROPERTIES LABELS "cpu;negative-control;rg48;rgb444" TIMEOUT 60)
+        set_tests_properties(rgb444_frame_rejection PROPERTIES LABELS "cpu;negative-control;rgb444" TIMEOUT 60)
+        set_tests_properties(quality_state_unit PROPERTIES LABELS "cpu;quality" TIMEOUT 60)
+        set_tests_properties(overbitrate_hysteresis_sdk_sequence PROPERTIES LABELS "cpu;quality" TIMEOUT 120)
+        set_tests_properties(rgb444_rg48_import PROPERTIES LABELS "cpu;rg48;rgb444" TIMEOUT 60)
+        set_tests_properties(rgb444_frame_storage PROPERTIES LABELS "cpu;rgb444" TIMEOUT 60)
+        set_tests_properties(wavelet_simd_exact wavelet_simd_packets
+            PROPERTIES LABELS "cpu;simd;wavelet" TIMEOUT 300)
+        set_tests_properties(standalone_color standalone_entropy standalone_geometry standalone_quantization standalone_sample standalone_wavelet
+            PROPERTIES LABELS "cpu;standalone" TIMEOUT 60)
+        set_tests_properties(cuda_output_dir_platform_contract PROPERTIES LABELS "cuda;no-gpu;output-dir;platform-required" TIMEOUT 120)
+        set_tests_properties(filmscan3_geometry_reference_p10 PROPERTIES LABELS "filmscan3;geometry;reference-oracle;validation" TIMEOUT 120)
+        set_tests_properties(filmscan3_geometry_validation PROPERTIES LABELS "filmscan3;geometry;validation" TIMEOUT 120)
+        set_tests_properties(filmscan3_autonomous_manifest filmscan3_sequence_manifest
+            PROPERTIES LABELS "filmscan3;reference-oracle;validation" TIMEOUT 300)
+        set_tests_properties(filmscan3_fixture_integrity PROPERTIES LABELS "filmscan3;validation" TIMEOUT 60)
+        set_tests_properties(filmscan3_4k_gate_contract PROPERTIES LABELS "filmscan3;validation" TIMEOUT 120)
+        set_tests_properties(standalone_oracle_fixtures PROPERTIES LABELS "fixtures;validation" TIMEOUT 120)
+        set_tests_properties(gop2_original_stage_contract
+            PROPERTIES LABELS "gop2;validation" TIMEOUT 60)
+        # Git-fixture contracts spawn many git subprocesses (measured 103-295 s
+        # on Windows); 60 s timed out, so bound them at 900 s.
+        set_tests_properties(gop2_reference_inventory_integrity gop2_stage_seal_contract
+            PROPERTIES LABELS "gop2;validation" TIMEOUT 900)
+        set_tests_properties(p6_writer_trace_contract p6_writer_trace_optimized
+            PROPERTIES LABELS "output-safety;validation" TIMEOUT 120)
+        set_tests_properties(rgb444_p12_quality_pin PROPERTIES LABELS "p12;rgb444;validation" TIMEOUT 120)
+        set_tests_properties(windows_reference_parser PROPERTIES LABELS "reference-oracle;validation" TIMEOUT 60)
+        set_tests_properties(windows_reference_guardrails windows_reference_inputs windows_reference_sdk_coefficients
+            PROPERTIES LABELS "reference-oracle;validation" TIMEOUT 120)
+        set_tests_properties(windows_reference_report_provenance PROPERTIES LABELS "report-provenance;validation" TIMEOUT 60)
+        set_tests_properties(rgb444_rg48_replay_contract PROPERTIES LABELS "rg48;rgb444;validation" TIMEOUT 120)
+        set_tests_properties(rgb444_packet_probe PROPERTIES LABELS "rgb444;validation" TIMEOUT 60)
+        set_tests_properties(rgba4444_family_identity PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
+        set_tests_properties(original_descale_review_contract
+            PROPERTIES LABELS "scheduler;validation" TIMEOUT 900)
+        set_tests_properties(optimized_standalone_acceptance PROPERTIES LABELS "standalone;validation" TIMEOUT 120)
+        set_tests_properties(rgb444_rg48_allocation_failure PROPERTIES LABELS "cpu;negative-control;rgb444")
+        set_tests_properties(rgb444_p12_quality_table PROPERTIES LABELS "cpu;p12;quality;rgb444")
+        set_tests_properties(windows_reference_report_artifact PROPERTIES LABELS "report-provenance;validation")
+        set_tests_properties(test_rca159_witness_contract test_rca160_ledger_audit test_reference_release_inventory
+            PROPERTIES TIMEOUT 60)
+        set_tests_properties(test_rca160_all_channel_contract
+            PROPERTIES TIMEOUT 900)
+        set_tests_properties(qualification_report_contract test_compare_sdk_oracle test_compare_sdk_oracle_optimized windows_reference_process_contract
+            PROPERTIES TIMEOUT 120)
+        set_tests_properties(wavelet_cpu_bounds PROPERTIES TIMEOUT 300)
     endif()
     return()
 endif()

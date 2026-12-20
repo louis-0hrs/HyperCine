@@ -247,10 +247,9 @@ class SyntheticLedgerTests(unittest.TestCase):
         guard = ROOT / "cmake" / "vc5_contract_inventory.cmake"
         with tempfile.TemporaryDirectory() as temp:
             source_root = Path(temp) / "source"
-            guarded_files = ("tests/test_vc5_inspect.py", "tests/test_vc5_inspect_mutations.py",
-                             "tests/test_vc5_synthetic_ledger.py", "tools/vc5_inspect.py",
-                             "tools/vc5_synthetic_packet.py")
-            for name in guarded_files:
+            required_files = runner.vc5_inventory_entries(ROOT, "cmake")
+            for entry in required_files:
+                name = entry.relative_to(ROOT)
                 target = source_root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("fixture\n", encoding="utf-8")
@@ -260,13 +259,15 @@ class SyntheticLedgerTests(unittest.TestCase):
                               encoding="utf-8")
             good = subprocess.run(["cmake", "-P", str(driver)], capture_output=True, text=True, timeout=10)
             self.assertEqual(good.returncode, 0, good.stderr)
-            for missing in ("tests/test_vc5_synthetic_ledger.py", "tools/vc5_synthetic_packet.py"):
-                target = source_root / missing
+            for entry in required_files:
+                name = entry.relative_to(ROOT)
+                target = source_root / name
                 target.unlink()
-                with self.subTest(missing=missing):
+                with self.subTest(missing=name.as_posix()):
                     refusal = subprocess.run(["cmake", "-P", str(driver)], capture_output=True, text=True, timeout=10)
                     self.assertNotEqual(refusal.returncode, 0)
-                    self.assertIn("Required VC-5 contract source missing: " + missing, refusal.stderr)
+                    self.assertIn("Required VC-5 contract source missing: " + name.as_posix(),
+                                  " ".join(refusal.stderr.split()))
                 target.write_text("fixture\n", encoding="utf-8")
 
     def test_named_source_mutants_are_caught(self):
