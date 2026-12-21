@@ -422,17 +422,21 @@ def main():
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--work', required=True)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--only', default=None, help='comma-separated case-label substrings (including sequence)')
+    p.add_argument('--only', help='comma-separated nonempty case-label substrings (including sequence)')
     p.add_argument('--skip-sequence', action='store_true')
     p.add_argument('--sequence-indices', default=','.join(map(str, SEQUENCE_INDICES)),
                    help='comma-separated unique frame indices (reported in decode order)')
     args = p.parse_args()
+    wanted = ()
+    if args.only is not None:
+        wanted = tuple(term.strip() for term in args.only.split(','))
+        if not all(wanted):
+            p.error('--only requires nonempty case-label substrings')
     # Windows CreateProcess does not resolve forward-slash relative executables.
     args.sdk_dump = str(Path(args.sdk_dump).resolve())
     for name in ('ffmpeg', 'ffprobe'):
         resolved = shutil.which(getattr(args, name)) or str(Path(getattr(args, name)).resolve())
         setattr(args, name, resolved)
-    wanted = [x for x in (args.only or '').split(',') if x]
     def selected(label):
         return not wanted or any(x in label for x in wanted)
 

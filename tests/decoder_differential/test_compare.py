@@ -37,11 +37,13 @@ class SelectionTest(unittest.TestCase):
         return dict(label=label, stable_gopro=True, stable_ffmpeg=True,
                     planes={plane: dict(max_abs=0) for plane in ('Y', 'Cb', 'Cr')})
 
-    def invoke(self, selector):
+    def invoke(self, selector=None):
         argv = ['compare.py', '--corpus', str(self.corpus), '--sdk-dump', 'fake-sdk',
                 '--ffmpeg', 'fake-ffmpeg', '--ffprobe', 'fake-ffprobe',
                 '--work', str(self.root/'work'), '--output', str(self.output),
-                '--skip-sequence', '--only', selector]
+                '--skip-sequence']
+        if selector is not None:
+            argv += ['--only', selector]
         with patch.object(differential.sys, 'argv', argv), redirect_stdout(io.StringIO()):
             differential.main()
 
@@ -68,6 +70,42 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(self.audit.call_args.args[1:4], (128, 128, 'historical-gradient'))
         self.assertEqual(json.loads(self.output.read_text(encoding='utf-8'))['corpus']['inventory'],
                          ['historical-gradient'])
+
+    def test_only_rejects_empty_terms_before_audit_io(self):
+        for selector in ('', ' \t', ',,', 'historical-gradient,',
+                         'historical-gradient, ,historical-flat'):
+            with self.subTest(selector=selector), redirect_stderr(io.StringIO()) as stderr, \
+                    patch.object(differential, 'manifest_root',
+                                 side_effect=AssertionError('unexpected corpus lookup')) as discover:
+                with self.assertRaises(SystemExit) as failure:
+                    self.invoke(selector)
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn('--only requires nonempty case-label substrings', stderr.getvalue())
+                discover.assert_not_called()
+                self.audit.assert_not_called()
+                self.run_tool.assert_not_called()
+                self.assertFalse((self.root/'work').exists())
+                self.assertFalse(self.output.exists())
+
+    def test_only_trims_terms_and_preserves_inventory_order(self):
+        self.invoke(' historical-gradient, historical-flat ')
+        self.assertEqual([call.args[3] for call in self.audit.call_args_list],
+                         ['historical-flat', 'historical-gradient'])
+        self.assertEqual(json.loads(self.output.read_text(encoding='utf-8'))['corpus']['inventory'],
+                         ['historical-flat', 'historical-gradient'])
+
+    def test_omitting_only_runs_default_inventory(self):
+        (self.root/'manifest.json').write_text('{}', encoding='utf-8')
+        frames = [dict(frame_index=i, width=1920, height=1080, pattern='test') for i in (0, 3, 6)]
+        with patch.object(differential, 'manifest_root', return_value=self.root), \
+                patch.object(differential, 'load_manifest', return_value=dict(frames=frames)), \
+                patch.object(differential, 'verified_packet', return_value=b'test'):
+            self.invoke()
+        expected = [f'{quality}-{i}' for quality in ('low', 'filmscan2', 'filmscan3') for i in (0, 3, 6)]
+        expected += ['low-4k-flat', 'filmscan3-4k-flat', 'low-8k-flat', 'filmscan3-8k-flat',
+                     'historical-flat', 'historical-gradient', 'historical-canonical', 'historical-sdk-control']
+        self.assertEqual([call.args[3] for call in self.audit.call_args_list], expected)
+        self.assertEqual(json.loads(self.output.read_text(encoding='utf-8'))['corpus']['inventory'], expected)
 
     def test_only_unmatched_refuses_without_tools_or_report(self):
         for selector in ('no-such-case', 'sequence'):
