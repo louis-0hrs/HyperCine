@@ -35,6 +35,11 @@ from compat_process import run_bounded
 import process_identity
 from process_identity import instance_token, observe_process_exit
 
+# A process identifier is a DWORD on Windows and a signed 32-bit pid_t on
+# Linux and macOS. Report text is bounded to this range, and its digit count
+# is checked before int(), so an overlong number is never converted.
+MAXIMUM_PID = 2 ** 32 - 1 if sys.platform == 'win32' else 2 ** 31 - 1
+
 FRAME = bytes(range(256)) * 256
 OTHER = bytes(reversed(bytes(range(256)))) * 256
 
@@ -504,16 +509,33 @@ def _report(suffix):
     def _parse_pid(text):
         """The positive PID a report line names, or None.
 
-        Only canonical ASCII decimal digits naming a positive number are a
-        PID: a sign, whitespace, an underscore, a leading zero, a non-ASCII
-        digit or a shorter number is never read as one.
+        Only canonical ASCII decimal digits naming a positive number within
+        this platform's representable PID range are a PID: a sign, whitespace,
+        an underscore, a leading zero, a non-ASCII digit, a shorter number
+        or one longer than the range is never read as one. The digit count
+        is checked before conversion, so an overlong number cannot raise.
         """
         if not (text and text.isascii() and text.isdigit()):
             return None
+        if len(text) > len(str(MAXIMUM_PID)):
+            return None
         value = int(text)
-        if value < 1 or str(value) != text:
+        if value < 1 or value > MAXIMUM_PID or str(value) != text:
             return None
         return value
+
+    @staticmethod
+    def _read_text(path):
+        """Read a published report, or None when it is absent or unreadable.
+
+        Invalid UTF-8 or an unreadable file is unresolved, just like a
+        missing report: it is never a malformed pair to parse and never
+        an exception that escapes the cleanup wait.
+        """
+        try:
+            return path.read_text(encoding='utf-8')
+        except (OSError, UnicodeDecodeError):
+            return None
 
     @classmethod
     def _parse_report(cls, text):
@@ -544,10 +566,10 @@ def _report(suffix):
         """
         path = Path(str(self.marker) + suffix)
         def reported():
-            try:
-                lines = path.read_text(encoding='utf-8').splitlines()
-            except OSError:
+            text = self._read_text(path)
+            if text is None:
                 return None
+            lines = text.splitlines()
             return self._parse_pid(lines[0]) if lines else None
         if not self.wait_until(lambda: reported() is not None, 2):
             return None
@@ -563,10 +585,10 @@ def _report(suffix):
         """
         path = Path(str(self.marker) + suffix)
         def reported():
-            try:
-                report = self._parse_report(path.read_text(encoding='utf-8'))
-            except OSError:
+            text = self._read_text(path)
+            if text is None:
                 return None
+            report = self._parse_report(text)
             return report[1] if report is not None else None
         if not self.wait_until(lambda: reported() is not None, 2):
             return None
@@ -576,13 +598,13 @@ def _report(suffix):
         """Read a reported PID and instance token without waiting.
 
         A report is one complete pair published atomically, so it is either
-        complete or absent. A tokenless, numeric-prefix, non-positive or
-        otherwise malformed report is unresolved and never read as a PID.
+        complete or absent. A tokenless, numeric-prefix, non-positive,
+        undecodable or otherwise malformed report is unresolved and never
+        read as a PID.
         """
         path = Path(str(self.marker) + suffix)
-        try:
-            text = path.read_text(encoding='utf-8')
-        except OSError:
+        text = self._read_text(path)
+        if text is None:
             return None
         return self._parse_report(text)
 
@@ -593,15 +615,15 @@ def _report(suffix):
         spawn and the complete child record after it. Returns
         ``('pending', token)`` for a published phase, ``('absent', None)``
         when no phase was published and ``('invalid', None)`` for an
-        unreadable or malformed one; only an absent phase after an
-        observed parent exit proves no spawn was started.
+        unreadable, undecodable or malformed one; only an absent phase
+        after an observed parent exit proves no spawn was started.
         """
         path = Path(str(self.marker) + '.child.state')
         try:
             text = path.read_text(encoding='utf-8')
         except FileNotFoundError:
             return 'absent', None
-        except OSError:
+        except (OSError, UnicodeDecodeError):
             return 'invalid', None
         lines = text.splitlines()
         if len(lines) != 2 or lines[0] != 'spawning':
@@ -1670,6 +1692,91 @@ pathlib.Path(%r).write_text(
                           'a tokenless report was observed as the child')
         self.assertIsNone(witness.read_report('.pid'),
                           'a tokenless report was read as a PID/token pair')
+
+    def test_malformed_or_out_of_range_pid_report_is_unresolved(self):
+        # A report line is a canonical positive PID within this platform's
+        # representable range, checked before conversion. Invalid UTF-8,
+        # an overlong digit string and a PID above that range are
+        # unresolved, never an exception and never an identity.
+        witness = DescendantWitness()
+        self.addCleanup(witness.stop_listener.close)
+        self.addCleanup(witness.listener.close)
+        self.addCleanup(witness.temp.cleanup)
+        path = Path(str(witness.marker) + '.pid')
+        state = Path(str(witness.marker) + '.child.state')
+        payloads = (
+            b'42\n\xff\n',
+            ('9' * 5000 + '\nwindows:x\n').encode('utf-8'),
+            ('%d\nwindows:x\n' % (MAXIMUM_PID + 1)).encode('utf-8'),
+        )
+        with mock.patch.object(witness, 'wait_until',
+                               lambda predicate, seconds=2: predicate()):
+            for payload in payloads:
+                with self.subTest(payload=payload[:12]):
+                    path.write_bytes(payload)
+                    self.assertIsNone(witness.read_report('.pid'),
+                                      'accepted an unrepresentable PID report')
+                    self.assertIsNone(witness.reported_pid('.pid'),
+                                      'read an unrepresentable PID')
+                    self.assertIsNone(witness.reported_identity('.pid'),
+                                      'read an identity from an unrepresentable report')
+        for payload in (b'spawning\n\xff\n', b'\xff'):
+            with self.subTest(spawn_phase=payload[:12]):
+                state.write_bytes(payload)
+                self.assertEqual(witness.read_spawn_phase(), ('invalid', None),
+                                 'an undecodable spawn phase was not invalid')
+
+    @requires_process_identity
+    def test_cleanup_bounds_a_malformed_child_report_and_removes_the_marker_directory(self):
+        # Invalid UTF-8, an overlong digit string, a PID above the
+        # representable range or an undecodable spawn phase is unresolved
+        # within the deadline: the observer is never called for the child,
+        # wait_for_started_processes raises nothing, and cleanup's finally
+        # block still removes the marker directory within its bound.
+        parent_token = 'windows:parent-instance'
+        child_pid = 424242
+        payloads = (
+            ('invalid-bytes', b'424242\n\xff\n', False),
+            ('overlong',
+             ('9' * 5000 + '\nwindows:child-instance\n').encode('utf-8'),
+             False),
+            ('out-of-range',
+             ('%d\nwindows:child-instance\n' % (MAXIMUM_PID + 1)).encode('utf-8'),
+             False),
+            ('invalid-spawn-phase', None, True),
+        )
+        for name, payload, spawn_phase in payloads:
+            with self.subTest(case=name):
+                witness = DescendantWitness()
+                self.addCleanup(witness.temp.cleanup)
+                witness.RUN_TIMEOUT = .3
+                witness.command()
+                Path(str(witness.marker) + '.parent').write_text(
+                    '424241\n%s\n' % parent_token, encoding='utf-8')
+                Path(str(witness.marker) + '.child').write_text(
+                    '%d\n%s\n' % (child_pid, parent_token), encoding='utf-8')
+                if spawn_phase:
+                    Path(str(witness.marker) + '.child.state').write_bytes(
+                        b'spawning\n\xff\n')
+                else:
+                    Path(str(witness.marker) + '.pid').write_bytes(payload)
+                calls = []
+                with self.mocked_observation(sys.modules[__name__], calls):
+                    with witness:
+                        started = time.monotonic()
+                        witness.wait_for_started_processes(time.monotonic() + .15)
+                        elapsed = time.monotonic() - started
+                self.assertEqual({pid for pid, _ in calls}, {424241},
+                                 'a malformed report reached the observer')
+                self.assertNotIn(child_pid, [pid for pid, _ in calls],
+                                 'the recorded child was observed from a malformed report')
+                self.assertGreaterEqual(elapsed, .1,
+                                        'a malformed report was read as an exit')
+                self.assertLess(elapsed, 1.0,
+                                'a malformed report ended the wait unbounded')
+                self.assertIsNone(witness.cleanup_error, 'cleanup failed')
+                self.assertFalse(Path(witness.temp.name).exists(),
+                                 'marker directory survived cleanup')
 
     @requires_process_identity
     def test_cleanup_does_not_infer_no_child_from_a_missing_spawn_record(self):
