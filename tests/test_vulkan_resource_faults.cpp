@@ -88,6 +88,178 @@ std::string balance_text(uint64_t created, uint64_t destroyed) {
            " destroyed=" + std::to_string(destroyed);
 }
 
+bool plane_untouched(const std::vector<int16_t>& p) {
+    for (int16_t v : p) if (v != kSentinel) return false;
+    return true;
+}
+
+bool plane_written(const std::vector<int16_t>& p) {
+    for (int16_t v : p) if (v != kSentinel) return true;
+    return false;
+}
+
+// Fake per-axis device limits: exact-at-limit runs normally; one-beyond is
+// refused by admission before any buffer, pipeline or output write exists, so
+// no invalid native dispatch can ever be issued.
+void fake_limit_color_arm() {
+    using hypercine::vulkan::detail::force_next_dispatch_axis_limits;
+
+    {
+        force_next_dispatch_axis_limits(8, 2, 1); // 64x16 -> ceil(64/8)=8, ceil(16/8)=2
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check("fake-limit color exact has a device", false, vk.info().notes.c_str());
+            return;
+        }
+        Request r = make_request();
+        const auto base = counters();
+        bool ok = true;
+        std::string why;
+        try {
+            run(vk, r);
+        } catch (const std::exception& e) {
+            ok = false;
+            why = e.what();
+        }
+        const auto after = counters();
+        check("fake-limit color exact 8x2x1 succeeds", ok, why.c_str());
+        check("fake-limit color exact writes output", !outputs_untouched(r));
+        check("fake-limit color exact balances",
+              after.created - base.created == after.destroyed - base.destroyed,
+              balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
+    }
+
+    struct Refusal {
+        const char* name;
+        uint64_t x, y, z;
+        const char* reason;
+    };
+    const Refusal refusals[] = {
+        {"fake-limit color X=7 refuses X=8", 7, 2, 1, "exceeds-max-compute-work-group-count-x"},
+        {"fake-limit color Y=1 refuses Y=2", 8, 1, 1, "exceeds-max-compute-work-group-count-y"},
+    };
+    for (const auto& c : refusals) {
+        force_next_dispatch_axis_limits(c.x, c.y, c.z);
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check(c.name, false, vk.info().notes.c_str());
+            continue;
+        }
+        Request r = make_request();
+        const auto base = counters();
+        bool threw = false;
+        std::string why;
+        try {
+            run(vk, r);
+        } catch (const std::exception& e) {
+            threw = true;
+            why = e.what();
+        }
+        const auto after = counters();
+        check(c.name, threw && why.find(c.reason) != std::string::npos, why.c_str());
+        check("fake-limit color refusal allocates nothing",
+              after.created == base.created && after.destroyed == base.destroyed,
+              balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
+        check("fake-limit color refusal writes no output", outputs_untouched(r));
+    }
+}
+
+void fake_limit_wavelet_success() {
+    using hypercine::vulkan::detail::force_next_dispatch_axis_limits;
+
+    {
+        force_next_dispatch_axis_limits(2, 2, 1); // 32x16 half width 16 -> 2x2x1
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check("fake-limit wavelet h exact has a device", false, vk.info().notes.c_str());
+            return;
+        }
+        const int w = 32, h = 16;
+        std::vector<int16_t> src(static_cast<size_t>(w) * h, 0x11);
+        std::vector<int16_t> low(static_cast<size_t>(w / 2) * h, kSentinel);
+        std::vector<int16_t> high(static_cast<size_t>(w / 2) * h, kSentinel);
+        const auto base = counters();
+        bool ok = true;
+        std::string why;
+        try {
+            vk.ForwardHorizontal26(src.data(), w, h, w, low.data(), w / 2, high.data(), w / 2);
+        } catch (const std::exception& e) {
+            ok = false;
+            why = e.what();
+        }
+        const auto after = counters();
+        check("fake-limit wavelet h exact 2x2x1 succeeds", ok, why.c_str());
+        check("fake-limit wavelet h exact writes output", plane_written(low) && plane_written(high));
+        check("fake-limit wavelet h exact balances",
+              after.created - base.created == after.destroyed - base.destroyed,
+              balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
+    }
+    {
+        force_next_dispatch_axis_limits(2, 2, 1); // 16x32 half height 16 -> 2x2x1
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check("fake-limit wavelet v exact has a device", false, vk.info().notes.c_str());
+            return;
+        }
+        const int w = 16, h = 32;
+        std::vector<int16_t> src(static_cast<size_t>(w) * h, 0x11);
+        std::vector<int16_t> low(static_cast<size_t>(w) * (h / 2), kSentinel);
+        std::vector<int16_t> high(static_cast<size_t>(w) * (h / 2), kSentinel);
+        const auto base = counters();
+        bool ok = true;
+        std::string why;
+        try {
+            vk.ForwardVertical26(src.data(), w, h, w, low.data(), w, high.data(), w);
+        } catch (const std::exception& e) {
+            ok = false;
+            why = e.what();
+        }
+        const auto after = counters();
+        check("fake-limit wavelet v exact 2x2x1 succeeds", ok, why.c_str());
+        check("fake-limit wavelet v exact writes output", plane_written(low) && plane_written(high));
+        check("fake-limit wavelet v exact balances",
+              after.created - base.created == after.destroyed - base.destroyed,
+              balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
+    }
+}
+
+void fake_limit_wavelet_refusal(const char* name, bool horizontal,
+                                uint64_t lx, uint64_t ly, uint64_t lz,
+                                const char* reason) {
+    using hypercine::vulkan::detail::force_next_dispatch_axis_limits;
+    force_next_dispatch_axis_limits(lx, ly, lz);
+    VulkanFrontend vk;
+    if (!vk.info().available) {
+        check(name, false, vk.info().notes.c_str());
+        return;
+    }
+    const int w = horizontal ? 32 : 16;
+    const int h = horizontal ? 16 : 32;
+    std::vector<int16_t> src(static_cast<size_t>(w) * h, 0x11);
+    std::vector<int16_t> low(static_cast<size_t>(horizontal ? w / 2 : w) * (horizontal ? h : h / 2), kSentinel);
+    std::vector<int16_t> high(low.size(), kSentinel);
+    const auto base = counters();
+    bool threw = false;
+    std::string why;
+    try {
+        if (horizontal) {
+            vk.ForwardHorizontal26(src.data(), w, h, w, low.data(), w / 2, high.data(), w / 2);
+        } else {
+            vk.ForwardVertical26(src.data(), w, h, w, low.data(), w, high.data(), w);
+        }
+    } catch (const std::exception& e) {
+        threw = true;
+        why = e.what();
+    }
+    const auto after = counters();
+    check(name, threw && why.find(reason) != std::string::npos, why.c_str());
+    check("fake-limit wavelet refusal allocates nothing",
+          after.created == base.created && after.destroyed == base.destroyed,
+          balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
+    check("fake-limit wavelet refusal writes no output",
+          plane_untouched(low) && plane_untouched(high));
+}
+
 // One stage: install the fault, run, verify the three properties.
 //
 // `expect_recovery` covers the one stage where a single failure is not fatal by
@@ -335,12 +507,23 @@ int main() {
     std::printf("device: %s (%s, software=%d)\n", info.device_name.c_str(),
                 hypercine::vulkan::DeviceTypeName(info.device_type),
                 info.software_device ? 1 : 0);
-
+    std::printf("device axis limits: maxComputeWorkGroupCount=%llu,%llu,%llu\n",
+                static_cast<unsigned long long>(info.max_compute_work_group_count[0]),
+                static_cast<unsigned long long>(info.max_compute_work_group_count[1]),
+                static_cast<unsigned long long>(info.max_compute_work_group_count[2]));
+    check("discover reports non-zero X/Y/Z axis limits",
+          info.max_compute_work_group_count[0] != 0 &&
+              info.max_compute_work_group_count[1] != 0 &&
+              info.max_compute_work_group_count[2] != 0);
     VulkanFrontend vk;
     if (!vk.info().available) {
         std::printf("SKIP (frontend unavailable: %s)\n", vk.info().notes.c_str());
         return 77;
     }
+    check("frontend reports the same X/Y/Z axis limits",
+          vk.info().max_compute_work_group_count[0] == info.max_compute_work_group_count[0] &&
+              vk.info().max_compute_work_group_count[1] == info.max_compute_work_group_count[1] &&
+              vk.info().max_compute_work_group_count[2] == info.max_compute_work_group_count[2]);
 
     // Positive control first: the same request must succeed with no fault, and
     // must leave the counters balanced.
@@ -381,6 +564,19 @@ int main() {
               balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
         check("rejected request writes no output", outputs_untouched(r));
     }
+
+    // Fake per-axis limits: exact-at-limit and one-beyond X/Y for color and
+    // both wavelets, with no allocation, dispatch or output write on refusal.
+    fake_limit_color_arm();
+    fake_limit_wavelet_success();
+    fake_limit_wavelet_refusal("fake-limit wavelet h X=1 refuses X=2", true,
+                               1, 2, 1, "exceeds-max-compute-work-group-count-x");
+    fake_limit_wavelet_refusal("fake-limit wavelet h Y=1 refuses Y=2", true,
+                               2, 1, 1, "exceeds-max-compute-work-group-count-y");
+    fake_limit_wavelet_refusal("fake-limit wavelet v X=1 refuses X=2", false,
+                               1, 2, 1, "exceeds-max-compute-work-group-count-x");
+    fake_limit_wavelet_refusal("fake-limit wavelet v Y=1 refuses Y=2", false,
+                               2, 1, 1, "exceeds-max-compute-work-group-count-y");
 
     // Every stage that can fail inside one conversion.
     const Stage stages[] = {

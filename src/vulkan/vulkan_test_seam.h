@@ -84,6 +84,13 @@ struct Counters {
 Counters counters();
 void reset_counters();
 
+// Replace the next constructed frontend session's maxComputeWorkGroupCount
+// axes with these test values, consumed once when the limits are copied. Zero
+// axes keep the "unknown/not checked" meaning. Used to prove that an
+// axis-limit refusal allocates nothing, dispatches nothing and writes no output
+// without ever issuing an invalid native dispatch.
+void force_next_dispatch_axis_limits(uint64_t x, uint64_t y, uint64_t z);
+
 } // namespace detail
 } // namespace vulkan
 } // namespace hypercine

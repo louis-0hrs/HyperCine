@@ -148,8 +148,15 @@ each is covered by a gate that runs without a GPU:
    the row width, an input shorter than its last row, and any size whose checked
    32-bit→byte arithmetic would overflow. Reason codes are stable literals
    (`"chroma-stride-too-small"`, `"odd-color-width"`, `"size-overflow"`, ...).
-   The device-storage limit (`maxStorageBufferRange`) and the shaders' 8x8
-   workgroup size are checked against the reported device limits as well.
+   The device-storage limit (`maxStorageBufferRange`), the shaders' 8x8x1
+   workgroup size and all three `maxComputeWorkGroupCount` axes are checked
+   against the reported device limits. `plan_dispatch` computes the exact
+   ceiling group counts once; admission returns that `DispatchGeometry` and
+   `vkCmdDispatch` records the same value, so the recording path cannot
+   recompute a different geometry. Zero work items are refused
+   (`"zero-work-items"`), ceil overflow is `"dispatch-overflow"`, and each
+   non-zero axis limit has its own stable code
+   (`"exceeds-max-compute-work-group-count-x"`, `"...-y"`, `"...-z"`).
 2. **Per-buffer memory type.** `select_memory_type` intersects the process-wide
    host-visible/coherent requirement with *this buffer's*
    `VkMemoryRequirements::memoryTypeBits`. Previously one global type was chosen

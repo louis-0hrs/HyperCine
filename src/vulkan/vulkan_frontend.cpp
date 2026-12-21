@@ -67,6 +67,20 @@ std::atomic<uint64_t> g_faults_fired{0};
 std::atomic<uint64_t> g_objects_abandoned{0};
 std::atomic<uint64_t> g_objects_lost{0};
 std::atomic<uint64_t> g_queue_idle_waits{0};
+// One-shot test-only override for maxComputeWorkGroupCount[0..2].
+std::atomic<uint64_t> g_forced_group_count_x{0};
+std::atomic<uint64_t> g_forced_group_count_y{0};
+std::atomic<uint64_t> g_forced_group_count_z{0};
+std::atomic<bool> g_force_dispatch_axis_limits{false};
+
+bool take_forced_dispatch_axis_limits(uint64_t out[3]) {
+    if (!g_force_dispatch_axis_limits.exchange(false, std::memory_order_relaxed))
+        return false;
+    out[0] = g_forced_group_count_x.load(std::memory_order_relaxed);
+    out[1] = g_forced_group_count_y.load(std::memory_order_relaxed);
+    out[2] = g_forced_group_count_z.load(std::memory_order_relaxed);
+    return true;
+}
 
 // Handles are opaque to the ledger. A dispatchable handle is a pointer, a
 // non-dispatchable one is an integer, so the conversion has to branch.
@@ -781,7 +795,7 @@ struct VulkanFrontend::Impl : lifetime::Sink {
                        std::vector<VkDeviceSize> sizes,
                        const std::vector<Buffer>& buffers,
                        const void* push, uint32_t push_bytes,
-                       uint32_t gx, uint32_t gy, uint32_t gz) {
+                       const admission::DispatchGeometry& geometry) {
         // descriptor set
         VkDescriptorSetAllocateInfo ai{};
         ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -861,7 +875,11 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe.pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe.layout, 0, 1, &set, 0, nullptr);
         if (push_bytes) vkCmdPushConstants(cmd, pipe.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
-        vkCmdDispatch(cmd, gx, gy, gz);
+        // Record exactly the geometry admission accepted; never recompute or
+        // independently clamp the axis counts here.
+        vkCmdDispatch(cmd, static_cast<uint32_t>(geometry.x),
+                      static_cast<uint32_t>(geometry.y),
+                      static_cast<uint32_t>(geometry.z));
         if (timestamps)
             vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query_pool, 1);
         if (take_fault(detail::Stage::EndCommandBuffer))
@@ -1173,6 +1191,13 @@ void fail_retry_result(Stage s, int32_t result) {
     g_fail_retry_stage.store(static_cast<int>(s), std::memory_order_relaxed);
 }
 
+void force_next_dispatch_axis_limits(uint64_t x, uint64_t y, uint64_t z) {
+    g_forced_group_count_x.store(x, std::memory_order_relaxed);
+    g_forced_group_count_y.store(y, std::memory_order_relaxed);
+    g_forced_group_count_z.store(z, std::memory_order_relaxed);
+    g_force_dispatch_axis_limits.store(true, std::memory_order_relaxed);
+}
+
 Counters counters() {
     Counters c;
     c.created = g_objects_created.load(std::memory_order_relaxed);
@@ -1248,6 +1273,15 @@ VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
         impl_->limits.max_storage_buffer_range = b.props.limits.maxStorageBufferRange;
         impl_->limits.max_compute_workgroup_invocations =
             b.props.limits.maxComputeWorkGroupInvocations;
+        impl_->limits.max_compute_work_group_count[0] = b.props.limits.maxComputeWorkGroupCount[0];
+        impl_->limits.max_compute_work_group_count[1] = b.props.limits.maxComputeWorkGroupCount[1];
+        impl_->limits.max_compute_work_group_count[2] = b.props.limits.maxComputeWorkGroupCount[2];
+        uint64_t forced_limits[3] = {0, 0, 0};
+        if (take_forced_dispatch_axis_limits(forced_limits)) {
+            impl_->limits.max_compute_work_group_count[0] = forced_limits[0];
+            impl_->limits.max_compute_work_group_count[1] = forced_limits[1];
+            impl_->limits.max_compute_work_group_count[2] = forced_limits[2];
+        }
         impl_->create_device(b);
     } catch (const std::exception& e) {
         info_.available = false;
@@ -1288,6 +1322,9 @@ DeviceInfo DiscoverDevice() {
     out.compute_queue_family = b.compute_family;
     out.max_storage_buffer_range = b.props.limits.maxStorageBufferRange;
     out.max_compute_workgroup_invocations = b.props.limits.maxComputeWorkGroupInvocations;
+    out.max_compute_work_group_count[0] = b.props.limits.maxComputeWorkGroupCount[0];
+    out.max_compute_work_group_count[1] = b.props.limits.maxComputeWorkGroupCount[1];
+    out.max_compute_work_group_count[2] = b.props.limits.maxComputeWorkGroupCount[2];
     if (b.instance && g_api.vkDestroyInstance) {
         g_api.vkDestroyInstance(b.instance, nullptr);
         g_objects_destroyed.fetch_add(1, std::memory_order_relaxed);
@@ -1339,7 +1376,8 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
     req.c_stride = c_stride;
     req.limits = impl_->limits;
     uint64_t peak = 0;
-    if (const char* why = admission::check_convert(req, &peak)) {
+    admission::DispatchGeometry geometry;
+    if (const char* why = admission::check_convert(req, &peak, &geometry)) {
         throw std::runtime_error(std::string("color request rejected: ") + why);
     }
 
@@ -1392,8 +1430,7 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
         ~PipeGuard() { self->destroy_pipeline(*p); }
     } pipe_guard{impl_, &pipe};
 
-    impl_->run(pipe, 4, {}, bufs, &push, sizeof(Push),
-               (static_cast<uint32_t>(width) + 7u) / 8u, (static_cast<uint32_t>(height) + 7u) / 8u, 1u);
+    impl_->run(pipe, 4, {}, bufs, &push, sizeof(Push), geometry);
 
     // Download int16 planes from the int32 device planes.
     auto copy_out = [&](const Impl::Buffer& src, int16_t* dst, int dw, int dh, int dstride) {
@@ -1426,11 +1463,11 @@ void VulkanFrontend::ForwardHorizontal26(const int16_t* src, int width, int heig
     req.high_stride = high_stride;
     req.limits = impl_->limits;
     uint64_t peak = 0;
-    if (const char* why = admission::check_wavelet_horizontal(req, &peak)) {
+    admission::DispatchGeometry geometry;
+    if (const char* why = admission::check_wavelet_horizontal(req, &peak, &geometry)) {
         throw std::runtime_error(std::string("horizontal wavelet request rejected: ") + why);
     }
 
-    const uint32_t half_w = static_cast<uint32_t>(width / 2);
     const uint32_t src_str = static_cast<uint32_t>(src_stride);
     const uint32_t low_str = static_cast<uint32_t>(low_stride);
     const uint32_t high_str = static_cast<uint32_t>(high_stride);
@@ -1469,8 +1506,7 @@ void VulkanFrontend::ForwardHorizontal26(const int16_t* src, int width, int heig
         ~PipeGuard() { self->destroy_pipeline(*p); }
     } pipe_guard{impl_, &pipe};
 
-    impl_->run(pipe, 3, {}, bufs, &push, sizeof(Push),
-               (half_w + 7u) / 8u, (static_cast<uint32_t>(height) + 7u) / 8u, 1u);
+    impl_->run(pipe, 3, {}, bufs, &push, sizeof(Push), geometry);
 
     auto download = [&](const Impl::Buffer& b, int16_t* dst, int dw, int dh, int dstride) {
         const int32_t* mp = static_cast<const int32_t*>(b.mapped);
@@ -1501,7 +1537,8 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
     req.high_stride = high_stride;
     req.limits = impl_->limits;
     uint64_t peak = 0;
-    if (const char* why = admission::check_wavelet_vertical(req, &peak)) {
+    admission::DispatchGeometry geometry;
+    if (const char* why = admission::check_wavelet_vertical(req, &peak, &geometry)) {
         throw std::runtime_error(std::string("vertical wavelet request rejected: ") + why);
     }
 
@@ -1544,8 +1581,7 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
         ~PipeGuard() { self->destroy_pipeline(*p); }
     } pipe_guard{impl_, &pipe};
 
-    impl_->run(pipe, 3, {}, bufs, &push, sizeof(Push),
-               (static_cast<uint32_t>(width) + 7u) / 8u, (half_h + 7u) / 8u, 1u);
+    impl_->run(pipe, 3, {}, bufs, &push, sizeof(Push), geometry);
 
     auto download = [&](const Impl::Buffer& b, int16_t* dst, int dw, int dh, int dstride) {
         const int32_t* mp = static_cast<const int32_t*>(b.mapped);
