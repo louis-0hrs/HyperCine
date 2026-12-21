@@ -113,7 +113,8 @@ def compare_plane(a, b, width, height, margins, peak=1023):
         ra, rb = a[start:start+width], b[start:start+width]
         parity[f'0,{y&1}'].update(map(operator.sub, ra[0::2], rb[0::2]))
         parity[f'1,{y&1}'].update(map(operator.sub, ra[1::2], rb[1::2]))
-        if y < my or y >= height-my:
+        # When the horizontal margins meet or overlap, the whole row is border.
+        if width <= 2*mx or y < my or y >= height-my:
             border.update(map(operator.sub, ra, rb))
         else:
             border.update(map(operator.sub, ra[:mx], rb[:mx]))
@@ -346,6 +347,10 @@ def select_filter(indices):
 
 
 def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
+    if not indices or len(set(indices)) != len(indices):
+        raise ValueError('Sequence indices must be nonempty and unique')
+    # FFmpeg's select filter preserves decode order, not predicate term order.
+    indices = sorted(indices)
     root = manifest_root(corpus, quality, tier)
     manifest = load_manifest(root)
     frames = sorted(manifest['frames'], key=lambda f: f['frame_order'])
@@ -417,36 +422,54 @@ def main():
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--work', required=True)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--only', default=None, help='comma-separated label substrings')
+    p.add_argument('--only', help='comma-separated nonempty case-label substrings (including sequence)')
     p.add_argument('--skip-sequence', action='store_true')
-    p.add_argument('--sequence-indices', default=','.join(map(str, SEQUENCE_INDICES)))
+    p.add_argument('--sequence-indices', default=','.join(map(str, SEQUENCE_INDICES)),
+                   help='comma-separated nonempty unique non-negative frame indices (decode order)')
     args = p.parse_args()
+    wanted = ()
+    if args.only is not None:
+        wanted = tuple(term.strip() for term in args.only.split(','))
+        if not all(wanted):
+            p.error('--only requires nonempty case-label substrings')
+    sequence_indices = None
+    if args.sequence_indices is not None:
+        message = '--sequence-indices requires nonempty unique non-negative integer frame indices'
+        terms = [term.strip() for term in args.sequence_indices.split(',')]
+        try:
+            sequence_indices = [int(term) for term in terms]
+        except ValueError:
+            p.error(message)
+        if any(index < 0 for index in sequence_indices) or \
+                len(set(sequence_indices)) != len(sequence_indices):
+            p.error(message)
     # Windows CreateProcess does not resolve forward-slash relative executables.
     args.sdk_dump = str(Path(args.sdk_dump).resolve())
     for name in ('ffmpeg', 'ffprobe'):
         resolved = shutil.which(getattr(args, name)) or str(Path(getattr(args, name)).resolve())
         setattr(args, name, resolved)
-    wanted = [x for x in (args.only or '').split(',') if x]
     def selected(label):
         return not wanted or any(x in label for x in wanted)
 
     records = []
     def add(record, **extra):
-        if not selected(record['label']):
-            return
         record.update(extra)
         records.append(record)
         print(record['label'], [record['planes'][plane]['max_abs'] for plane in ('Y', 'Cb', 'Cr')], flush=True)
 
     for quality in ('low', 'filmscan2', 'filmscan3'):
+        cases = [(index, f'{quality}-{index}') for index in (0, 3, 6)]
+        cases = [(index, label) for index, label in cases if selected(label)]
+        if not cases:
+            continue
         root = manifest_root(args.corpus, quality, '1080p-16f')
         manifest = load_manifest(root)
-        for index in (0, 3, 6):
+        for index, label in cases:
             frame = next(f for f in manifest['frames'] if f['frame_index'] == index and f['width'] == 1920 and f['height'] == 1080)
             packet = verified_packet(root, manifest, frame)
             run_extra = dict(run_range=quality == 'low' and index == 0,
                              run_bgra=(quality, index) in {('low', 0), ('filmscan3', 3), ('filmscan3', 6)})
-            add(audit_case(packet, 1920, 1080, f'{quality}-{index}', args, **run_extra),
+            add(audit_case(packet, 1920, 1080, label, args, **run_extra),
                 quality=quality, frame_index=index, pattern=frame['pattern'],
                 corpus_manifest_sha256=digest((root/'manifest.json').read_bytes()))
 
@@ -474,18 +497,22 @@ def main():
 
     sequence = None
     if not args.skip_sequence and selected('sequence'):
-        indices = [int(x) for x in args.sequence_indices.split(',') if x]
-        sequence = sequence_arm(args.corpus, 'filmscan3', 'sequence-120f', indices, args)
+        sequence = sequence_arm(args.corpus, 'filmscan3', 'sequence-120f', sequence_indices, args)
         print('sequence', [f"{f['frame_index']}:{max(f['planes'][p]['max_abs'] for p in ('Y', 'Cb', 'Cr'))}"
                            for f in sequence['frames']], flush=True)
 
     fixtures = Path(__file__).resolve().parents[1]/'fixtures'
-    if selected('historical'):
-        for pattern in ('flat', 'gradient', 'canonical'):
-            add(audit_case((fixtures/'standalone'/f'{pattern}.cfhd').read_bytes(),
-                           128, 128, 'historical-'+pattern, args))
-        add(audit_case((fixtures/'windows-oracle'/'control.cfhd').read_bytes(),
-                       128, 128, 'historical-sdk-control', args))
+    for label, relative in (
+        ('historical-flat', 'standalone/flat.cfhd'),
+        ('historical-gradient', 'standalone/gradient.cfhd'),
+        ('historical-canonical', 'standalone/canonical.cfhd'),
+        ('historical-sdk-control', 'windows-oracle/control.cfhd'),
+    ):
+        if selected(label):
+            add(audit_case((fixtures/relative).read_bytes(), 128, 128, label, args))
+
+    if not records and sequence is None:
+        p.error('--only matched no enabled audit cases')
 
     report = dict(copyright='Copyright (c) 2026 HyperCine Contributors.', license='MIT OR Apache-2.0',
                   schema_version=2, ffmpeg_version=run([args.ffmpeg, '-version']),
