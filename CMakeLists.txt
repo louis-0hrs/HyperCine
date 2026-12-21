@@ -876,6 +876,16 @@ if(HYPERCINE_BUILD_STANDALONE)
                 set_tests_properties(vulkan_host_cached_memory_4k_a2_ceilings PROPERTIES
                     LABELS "vulkan;linux" TIMEOUT 660 RUN_SERIAL TRUE)
             endif()
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(test_vulkan_host_memory_type tests/test_vulkan_host_memory_type.cpp)
+                target_link_libraries(test_vulkan_host_memory_type PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_host_memory_type
+                    COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_memory_type_devices.py"
+                        "$<TARGET_FILE:test_vulkan_host_memory_type>")
+                set_tests_properties(vulkan_host_memory_type PROPERTIES
+                    LABELS "vulkan;linux" TIMEOUT 180 RUN_SERIAL TRUE)
+            endif()
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)

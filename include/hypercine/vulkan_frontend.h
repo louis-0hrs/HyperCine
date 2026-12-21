@@ -38,6 +38,8 @@ struct DeviceInfo {
     uint32_t compute_queue_family = 0;
     uint64_t max_storage_buffer_range = 0;
     uint64_t max_compute_workgroup_invocations = 0;
+    uint32_t host_memory_type_index = 0xFFFFFFFFu;  // chosen host-visible memory type, 0xFFFFFFFF if none
+    bool host_memory_cached = false;                // chosen type advertises VK_MEMORY_PROPERTY_HOST_CACHED_BIT
     std::string notes;            // e.g. why discovery failed
 };
 

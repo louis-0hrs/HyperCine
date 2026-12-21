@@ -651,6 +651,10 @@ DeviceInfo DiscoverDevice() {
     out.compute_queue_family = b.compute_family;
     out.max_storage_buffer_range = b.props.limits.maxStorageBufferRange;
     out.max_compute_workgroup_invocations = b.props.limits.maxComputeWorkGroupInvocations;
+    out.host_memory_type_index = find_host_memory_type(b.mem);
+    out.host_memory_cached = out.host_memory_type_index != kInvalid &&
+        (b.mem.memoryTypes[out.host_memory_type_index].propertyFlags &
+         VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
     g_api.vkDestroyInstance(b.instance, nullptr);
     return out;
 }
