@@ -901,18 +901,18 @@ def check_contract(docs: dict[str, dict[str, Any]]) -> list[Finding]:
         for path in ("cmake/cuda_host_compiler.cmake", "cmake/wavelet_simd.cmake",
                      "cmake/threaded_encoder_prefix.h"):
             toolchain_plan = plan(docs, replace(event, changed=[path]))
-            for job in ("cuda-build", "inventory-gate-selftest"):
+            for job in ("cuda-build", "inventory-gate-selftest", "cuda-build-sm52"):
                 if not _by(toolchain_plan, "ci-cuda-build.yml", job):
                     violation("R15", f"{event.label}: {path} omits CUDA job {job}")
 
-    # R17: upstream-only edits must also exercise both CUDA gates. Check a
+    # R17: upstream-only edits must also exercise all CUDA gates. Check a
     # root-level SDK file and a nested source so a narrowed glob cannot hide either.
     for event in events:
         if event.name != "pull_request" and event.label != "main push":
             continue
         for path in ("upstream/CMakeLists.txt", "upstream/Codec/allocator.c"):
             sdk_plan = plan(docs, replace(event, changed=[path]))
-            for job in ("cuda-build", "inventory-gate-selftest"):
+            for job in ("cuda-build", "inventory-gate-selftest", "cuda-build-sm52"):
                 if not _by(sdk_plan, "ci-cuda-build.yml", job):
                     violation("R17", f"{event.label}: {path} omits CUDA job {job}")
 
