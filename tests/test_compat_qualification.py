@@ -1753,12 +1753,14 @@ pathlib.Path(%r).write_text(
                 witness.command()
                 Path(str(witness.marker) + '.parent').write_text(
                     '424241\n%s\n' % parent_token, encoding='utf-8')
-                Path(str(witness.marker) + '.child').write_text(
-                    '%d\n%s\n' % (child_pid, parent_token), encoding='utf-8')
                 if spawn_phase:
+                    # No complete child record: the undecodable spawn phase
+                    # is what stands between the parent's exit and cleanup.
                     Path(str(witness.marker) + '.child.state').write_bytes(
                         b'spawning\n\xff\n')
                 else:
+                    Path(str(witness.marker) + '.child').write_text(
+                        '%d\n%s\n' % (child_pid, parent_token), encoding='utf-8')
                     Path(str(witness.marker) + '.pid').write_bytes(payload)
                 calls = []
                 with self.mocked_observation(sys.modules[__name__], calls):
