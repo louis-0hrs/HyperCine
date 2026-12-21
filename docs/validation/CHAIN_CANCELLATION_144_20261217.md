@@ -131,3 +131,66 @@ Not executed here: full strict standalone gate, Linux/macOS/sanitizer lanes,
 SDK, CUDA, Vulkan, Metal, original corpus replay, any decoder or pixel
 oracle, and any fix for the #195 SDK races. This is synthetic chain
 cancellation only.
+
+## Current-main composition addendum — 2026-12-22
+
+This addendum supersedes the stack and identity statements above for the
+current-main composition. On 2026-12-22 slices 2–5 were rebased onto current
+`main` `deb22fdb94641c625fd1c7434a2a3ef36a3719ee` (tree
+`038b7f61a04af8140ea070568cf984eb4d50ab8a`): the old slice-1 base merge was
+dropped and every slice keeps only its own delta. The
+`tests/decode_task_graph/CMakeLists.txt` overlap with main's `#160 S3` block
+was resolved by keeping both blocks; main-side files are unchanged.
+
+The 19 names added to `REQUIRED` by slices 2–5 now have matching
+`REQUIRED_COMMAND_SPECS` entries bound to their exact CMake commands, labels
+and timeouts: `spatial_descale_*` 7 at slice 2, `temporal_attachment_144_*` 4
+at slice 3, `scheduler_generation_budget_144_*` 4 at slice 4 and
+`scheduler_t6_chain_144_*` 4 at slice 5. Slice 5's test and gate logic is
+unchanged; no production codec, decoder, scheduler, corpus, workflow or
+frozen `upstream/` file changed.
+
+Rebased heads and trees:
+
+- Slice 2 (#577, `feat/issue144-descale-unit-20261215`): head
+  `374c3cc2720f28e286e01d0e21f283a0ea21c7f3`, tree
+  `ea618dad9c347f234fd8d7c0ec3c6d1fb3817d09`; code commit `58d690f0`,
+  binding commit `374c3cc`; 8 files vs main, +1321/−1.
+- Slice 3 (#618, `feat/issue144-temporal-attachment-20261217`): head
+  `f4fd89c6d8d36ee26bce8d29b88f4ebbdc8914ad`, tree
+  `cebeb062aa7afcf6f4c178886b74a9338e4ad002`; code commit `4349999`, binding
+  commit `f4fd89c`; 13 files vs slice 2, +521/−26.
+- Slice 4 (#620, `feat/issue144-generation-budget-20261217`): head
+  `f6b947066e141497612445b5e87f81f7371cba8a`, tree
+  `2da2cfc1523e06c08af4514c7d924e1a1aa4ca56`; code commit `a653474`, binding
+  commit `f6b9470`; 8 files vs slice 3, +628/−13.
+- Slice 5 (#621, `feat/issue144-chain-cancellation-20261217`): rebased source
+  head `5b9afd25c8558c9a3297aa2cf73d589e58b0f39c` (tree
+  `d23d0323dfc7ba27eaa73a53d3e6a3bcf197a5a1`) before this addendum's
+  docs-only commit; code commit `d1c4db2`, docs commit `ad4b2cc`, binding
+  commit `5b9afd2`; 6 files vs slice 4, +846/−1.
+
+Checks actually run on the rebased trees (Windows 11 x86_64, CPython 3.12.10,
+MSVC 19.44.35229.0, CMake 3.31.12, Ninja 1.13.2; graph-only Release build,
+upstream OFF, CUDA OFF; `git status --porcelain upstream/` empty and frozen
+`upstream/` tree `837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8`):
+
+- Slice 2: Ninja build exit 0; full graph-only CTest **45/45 passed** (21.80 s,
+  exit 0); `python -B ci/test_standalone_gate.py` **66 tests OK**, `-O` **66 OK**;
+  upstream immutable **40 tests OK**, 2 skipped; `check_upstream_immutable` PASS.
+- Slice 3: Ninja build exit 0; full graph-only CTest **49/49 passed** (26.23 s,
+  exit 0); gate **67 tests OK**, `-O` **67 OK**; upstream **40 OK**, 2 skipped;
+  `check_upstream_immutable` PASS.
+- Slice 4: Ninja build exit 0; full graph-only CTest **53/53 passed** (25.65 s,
+  exit 0); gate **68 tests OK**, `-O` **68 OK**; upstream **40 OK**, 2 skipped;
+  `check_upstream_immutable` PASS.
+- Slice 5: Ninja build exit 0; full graph-only CTest **57/57 passed** (27.43 s,
+  exit 0); gate **69 tests OK**, `-O` **69 OK**; upstream **40 OK**, 2 skipped;
+  `check_upstream_immutable` PASS.
+
+The slice 2–4 receipts above record their pre-rebase deliveries and remain in
+history; the identities and check totals in this addendum describe the current
+branches. Not executed on the rebased trees: full strict standalone gate,
+Linux/macOS/sanitizer lanes, SDK, CUDA, Vulkan, Metal, corpus replay, decoder
+or pixel oracle. Hosted checks on the rebased heads are recorded in the
+issue/PR handoff after the push.
