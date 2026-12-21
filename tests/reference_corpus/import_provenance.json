@@ -24,5 +24,17 @@
       "Caller generates archetype at index=pattern then restamps sequence index",
       "Aligned uint32 storage serialized in explicit little-endian BGRA byte order"
     ]
+  },
+  "input_hash_boundary": {
+    "measured": "2026-12-21",
+    "host": "Windows x86_64, MSVC 19.44.35229.0, x64 Release",
+    "procedure": "archetype at index=pattern, then StampFrameIdentityBlocks with the sequence index (as tools/hypercine_reference_probe.cpp generate)",
+    "tier_a_1080p_matched": "16/16",
+    "sequence_120_matched": "120/120",
+    "single_step_frame_index_matched": "5/16 (frames 0-4 only)",
+    "unstamped_archetype_matched": "5/16 (frames 0-4 only)",
+    "restamped_with_frame_index_plus_16_matched": "0/16",
+    "body_index_independent_patterns": ["FlatBlack", "FlatMidGray", "FlatWhite"],
+    "linux_gcc": "NOT_RUN"
   }
 }
