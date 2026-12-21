@@ -468,38 +468,87 @@ class DescendantWitness:
         A PID alone is reused, so the process also reports the identity of
         its own instance, read through the observer's own ``instance_token``:
         one definition, so the two sides cannot disagree about the format.
+        One report is one complete PID/token pair, published atomically: a
+        temporary sibling is written and replaced into place, so a reader
+        never sees a numeric prefix, a tokenless or a half-written report.
         The synthetic process loads only that small identity module, not this
         whole test module, so its readiness bootstrap no longer consumes the
         deadline that the inherited-pipe run also uses as its timeout.
-        The identity file is written before the PID file, so a reader that
-        waits for the PID never sees an identity that is still missing.
         """
-        return '''import importlib.util, os, pathlib
+        return '''import importlib.util, os, pathlib, time
+
+def _publish(path, text):
+    path = pathlib.Path(path)
+    temporary = pathlib.Path(str(path) + '.tmp')
+    temporary.write_text(text, encoding='utf-8')
+    deadline = time.monotonic() + 1
+    while True:
+        try:
+            os.replace(temporary, path)
+            return
+        except PermissionError:
+            if time.monotonic() >= deadline:
+                raise
+            time.sleep(.01)
 
 def _report(suffix):
     spec = importlib.util.spec_from_file_location('_process_identity', %r)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     token = module.instance_token(os.getpid())
-    pathlib.Path(%r + suffix + '.id').write_text(token)
-    pathlib.Path(%r + suffix).write_text(str(os.getpid()))
-''' % (str(Path(process_identity.__file__).resolve()),
-       str(self.marker), str(self.marker))
+    _publish(%r + suffix, str(os.getpid()) + '\\n' + token + '\\n')
+    return token
+''' % (str(Path(process_identity.__file__).resolve()), str(self.marker))
+
+    @staticmethod
+    def _parse_pid(text):
+        """The positive PID a report line names, or None.
+
+        Only canonical ASCII decimal digits naming a positive number are a
+        PID: a sign, whitespace, an underscore, a leading zero, a non-ASCII
+        digit or a shorter number is never read as one.
+        """
+        if not (text and text.isascii() and text.isdigit()):
+            return None
+        value = int(text)
+        if value < 1 or str(value) != text:
+            return None
+        return value
+
+    @classmethod
+    def _parse_report(cls, text):
+        """The complete PID/token pair a report holds, or None.
+
+        A report is exactly one positive PID line and one instance-token
+        line. A tokenless, empty, partial or otherwise malformed report is
+        unresolved: it is never a PID and never an instance token.
+        """
+        lines = text.splitlines()
+        if len(lines) != 2:
+            return None
+        pid = cls._parse_pid(lines[0])
+        token = lines[1]
+        if pid is None or not token or any(ch.isspace() for ch in token):
+            return None
+        return pid, token
 
     def reported_pid(self, suffix):
         """Read the PID a synthetic process reported, bounded and never guessed.
 
-        Both synthetic processes write their own PID before they announce
-        themselves, so this is their identity rather than an inference from
-        the channel. Without a report nothing is claimed: ``None`` keeps the
-        caller from promising an exit it cannot observe.
+        Both synthetic processes publish their PID and identity before they
+        announce themselves, so this is their identity rather than an
+        inference from the channel. Only a canonical positive PID line is a
+        reported PID; a partial, non-positive or unreadable report is
+        unresolved and claims nothing: ``None`` keeps the caller from
+        promising an exit it cannot observe.
         """
         path = Path(str(self.marker) + suffix)
         def reported():
             try:
-                return int(path.read_text(encoding='utf-8'))
-            except (OSError, ValueError):
+                lines = path.read_text(encoding='utf-8').splitlines()
+            except OSError:
                 return None
+            return self._parse_pid(lines[0]) if lines else None
         if not self.wait_until(lambda: reported() is not None, 2):
             return None
         return reported()
@@ -507,16 +556,18 @@ def _report(suffix):
     def reported_identity(self, suffix):
         """Read the instance token a synthetic process reported for itself.
 
-        The token is written before the PID that names it, so a PID on disk
-        always has its identity next to it. An empty report is never a
-        token: without one nothing binds the number to the started child.
+        The token is published in the same atomic pair as the PID that
+        names it, so a token always belongs to a reported positive PID.
+        A tokenless, empty or malformed report is never a token: without
+        one nothing binds the number to the started child.
         """
-        path = Path(str(self.marker) + suffix + '.id')
+        path = Path(str(self.marker) + suffix)
         def reported():
             try:
-                return path.read_text(encoding='utf-8').strip() or None
+                report = self._parse_report(path.read_text(encoding='utf-8'))
             except OSError:
                 return None
+            return report[1] if report is not None else None
         if not self.wait_until(lambda: reported() is not None, 2):
             return None
         return reported()
@@ -524,21 +575,41 @@ def _report(suffix):
     def read_report(self, suffix):
         """Read a reported PID and instance token without waiting.
 
-        Both synthetic processes write their identity token before the
-        PID that names it, so a PID on disk has its identity next to it.
-        An empty, partial or unreadable report is never a PID.
+        A report is one complete pair published atomically, so it is either
+        complete or absent. A tokenless, numeric-prefix, non-positive or
+        otherwise malformed report is unresolved and never read as a PID.
         """
         path = Path(str(self.marker) + suffix)
         try:
-            pid = int(path.read_text(encoding='utf-8'))
-        except (OSError, ValueError):
-            return None
-        try:
-            identity = Path(str(self.marker) + suffix + '.id').read_text(
-                encoding='utf-8').strip() or None
+            text = path.read_text(encoding='utf-8')
         except OSError:
-            identity = None
-        return pid, identity
+            return None
+        return self._parse_report(text)
+
+    def read_spawn_phase(self):
+        """Read the spawn phase a parent published before it spawned.
+
+        The parent publishes this complete phase atomically before the
+        spawn and the complete child record after it. Returns
+        ``('pending', token)`` for a published phase, ``('absent', None)``
+        when no phase was published and ``('invalid', None)`` for an
+        unreadable or malformed one; only an absent phase after an
+        observed parent exit proves no spawn was started.
+        """
+        path = Path(str(self.marker) + '.child.state')
+        try:
+            text = path.read_text(encoding='utf-8')
+        except FileNotFoundError:
+            return 'absent', None
+        except OSError:
+            return 'invalid', None
+        lines = text.splitlines()
+        if len(lines) != 2 or lines[0] != 'spawning':
+            return 'invalid', None
+        token = lines[1]
+        if not token or any(ch.isspace() for ch in token):
+            return 'invalid', None
+        return 'pending', token
 
     def wait_for_report(self, suffix, deadline):
         """Wait, bounded, for a synthetic process to report itself."""
@@ -550,50 +621,78 @@ def _report(suffix):
                 return None
             time.sleep(self.CLEANUP_POLL)
 
+    def wait_for_child_exit(self, child_pid, deadline):
+        """Wait, bounded, for the descendant's own report and exit.
+
+        The descendant publishes its own complete PID/token pair before it
+        connects. Where the parent recorded the descendant's PID, the
+        self-report must carry that same PID before its token is passed to
+        the observer. A report that is absent, malformed or names another
+        PID is unresolved within the same deadline: it is never proof of
+        exit and never ends this wait early.
+        """
+        while True:
+            descendant = self.read_report('.pid')
+            if (descendant is not None
+                    and (child_pid is None or descendant[0] == child_pid)):
+                remaining = max(0.0, deadline - time.monotonic())
+                if observe_process_exit(
+                        descendant[0], min(remaining, self.CLEANUP_POLL),
+                        identity=descendant[1]):
+                    return
+            if time.monotonic() >= deadline:
+                return
+            time.sleep(self.CLEANUP_POLL)
+
     def wait_for_started_processes(self, deadline):
         """Bound the synthetic processes a prepared ``command`` may still start.
 
         A control that expires the channel deadline before the descendant
         connects leaves the caller's synthetic parent and descendant
-        still starting. Each writes its own PID and instance token into
-        the marker directory before it connects, and the parent records
-        the descendant's PID right after it spawns it and before it can
-        exit. Removing that directory while either is writing makes
-        ``rmdir`` see an entry it could not have listed.
+        still starting. Each publishes its complete PID/token pair into
+        the marker directory before it connects, and the parent publishes
+        its spawn record atomically in two phases: the pending phase
+        before the spawn, and the child's PID paired with the parent's
+        own token after it. Removing that directory while either is
+        writing makes ``rmdir`` see an entry it could not have listed.
 
         Wait up to ``deadline`` for the parent's report, observe the
-        parent's exit and, where it recorded a descendant, wait for that
-        descendant's own report and exit. An exited parent that left no
-        record never spawned a descendant. A report that never appears
-        is never read as an exit; this wait only orders the directory
-        removal and decides no test verdict.
+        parent's exit and, where the parent published a spawn phase,
+        wait for the descendant's own report and exit. Only a parent
+        that exited before publishing any spawn phase never spawned a
+        descendant: a pending, malformed or failed spawn record is never
+        read as childless, and an absent, malformed or mismatched
+        descendant report is unresolved, never proof of exit. This wait
+        only orders the directory removal and decides no test verdict.
         """
         if not self.commanded:
             return
         parent = self.wait_for_report('.parent', deadline)
         if parent is None:
             return
-        parent_pid, parent_identity = parent
-        observe_process_exit(parent_pid,
-                             max(0.0, deadline - time.monotonic()),
-                             identity=parent_identity or '')
-        # The parent writes this record after spawning the descendant and
-        # before it can exit, so an exited parent without it never
-        # spawned a descendant; a parent still alive at the bound may
-        # not have written it, and nothing more is claimed here.
+        parent_pid, parent_token = parent
+        parent_exited = observe_process_exit(
+            parent_pid, max(0.0, deadline - time.monotonic()),
+            identity=parent_token)
         child = self.read_report('.child')
-        if child is None:
+        if child is not None and child[1] == parent_token:
+            self.wait_for_child_exit(child[0], deadline)
             return
-        child_pid = child[0]
-        while True:
-            descendant = self.read_report('.pid')
-            identity = descendant[1] if descendant else None
-            remaining = max(0.0, deadline - time.monotonic())
-            if observe_process_exit(child_pid, min(remaining, self.CLEANUP_POLL),
-                                    identity=identity or ''):
-                return
-            if time.monotonic() >= deadline:
-                return
+        if not parent_exited:
+            # The parent was still running at the bound, so a spawn may
+            # still follow: only the deadline ends this wait.
+            self.wait_for_child_exit(None, deadline)
+            return
+        phase, _ = self.read_spawn_phase()
+        if child is None and phase == 'absent':
+            # The parent exited before it published any pending spawn
+            # phase, and a spawn only follows that phase: no child was
+            # started.
+            return
+        # A pending or malformed spawn phase, or a record not bound to
+        # this parent's instance: only the descendant's own report can
+        # name it, so wait for that report within the same deadline.
+        self.wait_for_child_exit(None, deadline)
 
     def remove_marker_directory(self, deadline):
         """Remove the marker directory, retrying inside the bound.
@@ -753,7 +852,7 @@ while True:
         capture = ('' if self.inherit_capture else
                    ', stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL')
         parent = self.report_source() + ('''import socket, subprocess, sys, time
-_report('.parent')
+token = _report('.parent')
 def _hold(stop):
     while True:
         try:
@@ -765,15 +864,14 @@ def _hold(stop):
 stop = socket.create_connection(('127.0.0.1', %d), timeout=5)
 stop.settimeout(30)
 stop.sendall(b'P')
+# The spawn record is one complete pair published atomically in two
+# phases: the pending phase is published before the spawn, so a parent
+# that never published it never reached Popen, and the complete record
+# pairs the descendant's PID with this parent's own instance token.
+_publish(%r, 'spawning\\n' + token + '\\n')
 child = subprocess.Popen([sys.executable] + %r + ['-c', %r],
     stdin=subprocess.DEVNULL%s, close_fds=True)
-# The descendant's identifier is recorded right after it is spawned and
-# before this parent can exit, so cleanup knows whether a descendant was
-# started and which process to wait for when the channel expires early.
-try:
-    pathlib.Path(%r).write_text(str(child.pid))
-except OSError:
-    pass
+_publish(%r, str(child.pid) + '\\n' + token + '\\n')
 # Waiting only orders the parent's exit after readiness. The witness
 # socket, not this process, decides whether the descendant really
 # started, so a slow child is never misreported as a launch failure.
@@ -790,7 +888,8 @@ while time.monotonic() < deadline:
         pass
     time.sleep(.005)
 sys.stdout.write('ready')
-''' % (self.stop_listener.getsockname()[1], flags, child, capture,
+''' % (self.stop_listener.getsockname()[1],
+       str(self.marker) + '.child.state', flags, child, capture,
        str(self.marker) + '.child', self.PARENT_GUARD, str(self.marker)))
         return [sys.executable] + flags + ['-c', parent]
 
@@ -1286,9 +1385,9 @@ time.sleep(10)
         self.addCleanup(parent.kill)
         witness.wait_for_readiness(self)
         pid = witness.reported_pid('.pid')
-        if pid is not None:
-            self.addCleanup(self.wait_for_reported_exit, pid,
-                            witness.reported_identity('.pid'))
+        identity = witness.reported_identity('.pid')
+        if pid is not None and identity is not None:
+            self.addCleanup(self.wait_for_reported_exit, pid, identity)
         return parent
 
     def wait_for_reported_exit(self, pid, identity):
@@ -1326,7 +1425,11 @@ time.sleep(10)
         # missing report is red rather than a silent PID-only observation.
         with DescendantWitness() as witness:
             self.start_witness_parent(witness, hold_after_ready=True)
-            Path(str(witness.marker) + '.pid.id').unlink()
+            report = witness.read_report('.pid')
+            self.assertIsNotNone(report,
+                                 'descendant never reported its own process')
+            Path(str(witness.marker) + '.pid').write_text(
+                str(report[0]) + '\n', encoding='utf-8')
             with self.assertRaisesRegex(
                     AssertionError, 'descendant never reported its own identity'):
                 witness.stop_descendant(self)
@@ -1370,13 +1473,15 @@ time.sleep(10)
         script = witness.report_source() + ('''import os, pathlib, time
 time.sleep(.2)
 try:
-    _report('.parent')
-    pathlib.Path(%r).write_text(str(os.getpid()))
+    token = _report('.parent')
+    _publish(%r, 'spawning\\n' + token + '\\n')
+    _publish(%r, str(os.getpid()) + '\\n' + token + '\\n')
     _report('.pid')
     pathlib.Path(%r).write_text('ok', encoding='utf-8')
 except OSError:
     pathlib.Path(%r).write_text('failed', encoding='utf-8')
-''' % (str(witness.marker) + '.child', str(status), str(status)))
+''' % (str(witness.marker) + '.child.state', str(witness.marker) + '.child',
+       str(status), str(status)))
         with witness:
             process = subprocess.Popen([sys.executable, '-B', '-c', script],
                                        stdin=subprocess.DEVNULL,
@@ -1414,6 +1519,219 @@ except OSError:
         self.assertEqual(injected, [True], 'cleanup never removed the marker directory')
         self.assertFalse(Path(witness.temp.name).exists(),
                          'late report kept the marker directory alive')
+
+    def test_read_report_requires_one_complete_positive_pair(self):
+        # One report is exactly one positive PID line and one instance
+        # token line. A truncated numeric prefix, a tokenless, empty,
+        # signed, padded, zero, negative or non-canonical report is
+        # unresolved: it is never read as a PID or as an identity.
+        witness = DescendantWitness()
+        self.addCleanup(witness.temp.cleanup)
+        path = Path(str(witness.marker) + '.pid')
+        cases = ('', '42', '42\n', '\n42\nwindows:x\n', '0\nwindows:x\n',
+                 '-42\nwindows:x\n', '+42\nwindows:x\n', ' 42\nwindows:x\n',
+                 '42 \nwindows:x\n', '4_2\nwindows:x\n', '042\nwindows:x\n',
+                 '42\n\n', '42\nwindows:x\nwindows:y\n', '42\nwindows:x \n',
+                 'windows:x\n42\n', '4.2\nwindows:x\n', '\u0664\u0662\nwindows:x\n')
+        for text in cases:
+            path.write_text(text, encoding='utf-8')
+            self.assertIsNone(witness.read_report('.pid'),
+                              'accepted a malformed report %r' % (text,))
+        path.write_text('42\nwindows:x\n', encoding='utf-8')
+        self.assertEqual(witness.read_report('.pid'), (42, 'windows:x'))
+
+    def test_report_publication_is_a_complete_atomic_pair(self):
+        # A report is published as a temporary sibling replaced into
+        # place. When the replacement does not happen the complete pair
+        # is never visible under the report name, so a reader sees
+        # neither a numeric prefix nor a tokenless report.
+        with DescendantWitness() as witness:
+            script = witness.report_source() + '''import os, pathlib
+def _interrupted(*args, **kwargs):
+    raise OSError('publication interrupted')
+os.replace = _interrupted
+try:
+    _report('.probe')
+except OSError:
+    pass
+pathlib.Path(%r).write_text(str(os.getpid()), encoding='utf-8')
+''' % (str(witness.marker) + '.probe.pid',)
+            self.assertEqual(run_bounded([sys.executable, '-B', '-c', script],
+                                         timeout=witness.RUN_TIMEOUT), b'')
+            self.assertIsNone(witness.read_report('.probe'),
+                              'an unreplaced report was visible as a PID')
+            self.assertFalse(Path(str(witness.marker) + '.probe').exists(),
+                             'a partial report was published in place')
+            temporary = Path(str(witness.marker) + '.probe.tmp')
+            self.assertTrue(temporary.exists(),
+                            'no complete temporary sibling was written')
+            report = DescendantWitness._parse_report(
+                temporary.read_text(encoding='utf-8'))
+            self.assertIsNotNone(report, 'the temporary sibling is not a complete pair')
+            self.assertEqual(report[0],
+                             int(Path(str(witness.marker) + '.probe.pid').read_text(
+                                 encoding='utf-8')),
+                             'the temporary sibling names another PID')
+
+    @requires_process_identity
+    def test_report_publishes_the_reported_pid_and_instance_token(self):
+        # The published pair names the reporting process itself and its
+        # own instance token, read through the shared definition.
+        with DescendantWitness() as witness:
+            pid_path = Path(str(witness.marker) + '.probe.pid')
+            script = witness.report_source() + '''import os, pathlib, time
+_report('.probe')
+pathlib.Path(%r).write_text(str(os.getpid()), encoding='utf-8')
+''' % (str(pid_path),)
+            self.assertEqual(run_bounded([sys.executable, '-B', '-c', script],
+                                         timeout=witness.RUN_TIMEOUT), b'')
+            report = witness.read_report('.probe')
+            self.assertIsNotNone(report, 'the published report is not a complete pair')
+            self.assertEqual(report[0],
+                             int(pid_path.read_text(encoding='utf-8')),
+                             'the report names another PID')
+            self.assertEqual(report[1], instance_token(report[0]),
+                             'the report carries another identity token')
+
+    @staticmethod
+    def mocked_observation(module, calls, *, running=()):
+        """Patch the observer in this test module; no PID is probed."""
+        def observe(pid, seconds, *, identity=None):
+            calls.append((pid, identity))
+            return pid not in running
+        return mock.patch.object(module, 'observe_process_exit', side_effect=observe)
+
+    @requires_process_identity
+    def test_cleanup_never_takes_a_truncated_or_mismatched_child_report(self):
+        # The descendant's own report is one complete PID/token pair and
+        # it must name the PID the parent recorded. A shorter numeric
+        # prefix or another PID is unresolved within the deadline: its
+        # token is never passed to the observer for the recorded child,
+        # and the matching pair is what ends the wait.
+        witness = DescendantWitness()
+        self.addCleanup(witness.temp.cleanup)
+        witness.command()
+        parent_token = 'windows:parent-instance'
+        child_token = 'windows:child-instance'
+        child_pid = 424242
+        prefix = int(str(child_pid)[:-1])
+        Path(str(witness.marker) + '.parent').write_text(
+            '424241\n%s\n' % parent_token, encoding='utf-8')
+        Path(str(witness.marker) + '.child').write_text(
+            '%d\n%s\n' % (child_pid, parent_token), encoding='utf-8')
+        report = Path(str(witness.marker) + '.pid')
+        report.write_text('%d\n%s\n' % (prefix, child_token), encoding='utf-8')
+        calls = []
+        with self.mocked_observation(sys.modules[__name__], calls):
+            witness.wait_for_started_processes(time.monotonic() + 0.15)
+            self.assertNotIn((child_pid, child_token), calls,
+                             'a truncated PID report named the recorded child')
+            self.assertNotIn((prefix, child_token), calls,
+                             'a truncated PID report was observed as the child')
+            report.write_text('%d\n%s\n' % (child_pid, child_token), encoding='utf-8')
+            started = time.monotonic()
+            witness.wait_for_started_processes(time.monotonic() + 2)
+            elapsed = time.monotonic() - started
+        self.assertIn((child_pid, child_token), calls,
+                      'the matching child report was never observed')
+        self.assertLess(elapsed, 1.0, 'the matching child report did not end the wait')
+
+    @requires_process_identity
+    def test_cleanup_never_takes_a_tokenless_child_report_for_the_child(self):
+        # A child report without its instance token is never an identity
+        # and never proof of exit: the number alone is not passed to the
+        # observer while the same deadline still runs.
+        witness = DescendantWitness()
+        self.addCleanup(witness.temp.cleanup)
+        witness.command()
+        parent_token = 'windows:parent-instance'
+        child_pid = 424242
+        Path(str(witness.marker) + '.parent').write_text(
+            '424241\n%s\n' % parent_token, encoding='utf-8')
+        Path(str(witness.marker) + '.child').write_text(
+            '%d\n%s\n' % (child_pid, parent_token), encoding='utf-8')
+        Path(str(witness.marker) + '.pid').write_text(
+            '%d\n' % child_pid, encoding='utf-8')
+        calls = []
+        with self.mocked_observation(sys.modules[__name__], calls):
+            witness.wait_for_started_processes(time.monotonic() + 0.15)
+        self.assertNotIn(child_pid, [pid for pid, _ in calls],
+                          'a tokenless report was observed as the child')
+        self.assertIsNone(witness.read_report('.pid'),
+                          'a tokenless report was read as a PID/token pair')
+
+    @requires_process_identity
+    def test_cleanup_does_not_infer_no_child_from_a_missing_spawn_record(self):
+        # The parent published its pending spawn phase and then exited
+        # without leaving the complete child record: a child may still be
+        # starting, so the missing record is never read as "no child".
+        # Cleanup waits, bounded, for the descendant's own report and
+        # observes that instance's exit.
+        witness = DescendantWitness()
+        self.addCleanup(witness.temp.cleanup)
+        witness.command()
+        parent_token = 'windows:parent-instance'
+        child_token = 'windows:child-instance'
+        child_pid = 424242
+        Path(str(witness.marker) + '.parent').write_text(
+            '424241\n%s\n' % parent_token, encoding='utf-8')
+        Path(str(witness.marker) + '.child.state').write_text(
+            'spawning\n%s\n' % parent_token, encoding='utf-8')
+        calls = []
+        def publish():
+            time.sleep(.1)
+            Path(str(witness.marker) + '.pid').write_text(
+                '%d\n%s\n' % (child_pid, child_token), encoding='utf-8')
+        writer = threading.Thread(target=publish, daemon=True)
+        writer.start()
+        with self.mocked_observation(sys.modules[__name__], calls):
+            started = time.monotonic()
+            witness.wait_for_started_processes(time.monotonic() + 2)
+            elapsed = time.monotonic() - started
+        writer.join(timeout=2)
+        self.assertIn((child_pid, child_token), calls,
+                      'the descendant report after a pending spawn was never observed')
+        self.assertGreaterEqual(elapsed, 0.08,
+                                'a missing spawn record was read as no child')
+
+    @requires_process_identity
+    def test_cleanup_waits_for_a_delayed_spawn_record_and_child_report(self):
+        # Both the complete spawn record and the descendant's own report
+        # may be published after cleanup began. Cleanup waits within its
+        # deadline and observes the matching child instance only once
+        # that complete report is visible.
+        witness = DescendantWitness()
+        self.addCleanup(witness.temp.cleanup)
+        witness.command()
+        parent_token = 'windows:parent-instance'
+        child_token = 'windows:child-instance'
+        child_pid = 424242
+        Path(str(witness.marker) + '.parent').write_text(
+            '424241\n%s\n' % parent_token, encoding='utf-8')
+        calls = []
+        running = {424241}
+        def publish():
+            time.sleep(.1)
+            Path(str(witness.marker) + '.child.state').write_text(
+                'spawning\n%s\n' % parent_token, encoding='utf-8')
+            time.sleep(.05)
+            Path(str(witness.marker) + '.child').write_text(
+                '%d\n%s\n' % (child_pid, parent_token), encoding='utf-8')
+            time.sleep(.05)
+            Path(str(witness.marker) + '.pid').write_text(
+                '%d\n%s\n' % (child_pid, child_token), encoding='utf-8')
+            running.discard(424241)
+        writer = threading.Thread(target=publish, daemon=True)
+        writer.start()
+        with self.mocked_observation(sys.modules[__name__], calls, running=running):
+            started = time.monotonic()
+            witness.wait_for_started_processes(time.monotonic() + 2)
+            elapsed = time.monotonic() - started
+        writer.join(timeout=2)
+        self.assertIn((child_pid, child_token), calls,
+                      'the delayed complete child report was never observed')
+        self.assertGreaterEqual(elapsed, 0.18,
+                                'cleanup did not wait for the delayed publication')
 
     @requires_process_identity
     def test_instance_token_never_names_another_instance(self):
@@ -1544,9 +1862,10 @@ pathlib.Path(%r).write_text('\\n'.join(_executed), encoding='utf-8')
                              'synthetic bootstrap loaded the qualification module')
             self.assertIn(str(Path(process_identity.__file__).resolve()), sources,
                           'bootstrap did not load the shared identity module')
-            token = Path(str(witness.marker) + '.probe.id').read_text(
-                encoding='utf-8')
-            self.assertTrue(token.strip(), 'bootstrap reported no identity token')
+            report = witness.read_report('.probe')
+            self.assertIsNotNone(report,
+                                 'bootstrap reported no complete PID/token pair')
+            self.assertTrue(report[1].strip(), 'bootstrap reported no identity token')
 
 
 class WindowsCleanupModelControls(unittest.TestCase):
