@@ -35,7 +35,7 @@ and the vectors are not modified.
 
 | Rule id | Function | Signature line | Anchor lines |
 | --- | --- | ---: | --- |
-| `narrowing-primitives` | `floor_shift` / `saturate` / `wrap` | 23 / 26 / 29 | floor 23, saturate 26, wrap 29 |
+| `narrowing-primitives` | `floor_shift` / `saturate` / `wrap` | 21 / 25 / 28 | floor 23, saturate 26, wrap 29 |
 | `vertical-stage` | `vertical()` | 51 | `source_y` 57, pair 58, top branch 59, top E/O 61-62, endpoint branch 63, taps 64, E/O 65-66, interior 67-70, stores 72-73 |
 | `horizontal-stage` | `horizontal()` | 76 | `post` 79, left branch 83, E/O 84-85, `wrap` store 87, right branch 88, E/O 89-90, `saturate` store 91, saturating branch 92, E/O 94-95, out 96-97, wrapping branch 98, E/O 100-101, out 102-103 |
 | `stage-compose` | `InverseWavelet5To4()` | 134 | `vertical` LL 161, `vertical` LH 162, `horizontal` 165, padding 166-167 |
@@ -143,11 +143,10 @@ any product qualification.
 tree, accepts the control, then applies one mutation per case and requires the
 contract to refuse it for its stated reason. 18 cases: 13 source mutations
 (`narrowing-primitives` 2, `vertical-stage` 2, `horizontal-stage` 6,
-`stage-compose` 3), 3 vector mutations (one expected sample altered, a
-required anchor dropped), 3 documentation-record mutations (reference-tree
-path, unsanitized host path, required marker dropped) and 1 machine-record
-mutation (reference-tree path). All mutations restore nothing: each runs in
-its own scratch tree.
+`stage-compose` 3), 1 vector mutation (one expected sample altered),
+3 documentation-record mutations (reference-tree path, unsanitized host
+path, required marker dropped) and 1 machine-record mutation (reference-tree
+path). Each mutation runs in its own scratch tree; nothing is left modified.
 
 ## Evidence on this head
 
