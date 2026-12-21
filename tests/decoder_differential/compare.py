@@ -425,13 +425,24 @@ def main():
     p.add_argument('--only', help='comma-separated nonempty case-label substrings (including sequence)')
     p.add_argument('--skip-sequence', action='store_true')
     p.add_argument('--sequence-indices', default=','.join(map(str, SEQUENCE_INDICES)),
-                   help='comma-separated unique frame indices (reported in decode order)')
+                   help='comma-separated nonempty unique non-negative frame indices (decode order)')
     args = p.parse_args()
     wanted = ()
     if args.only is not None:
         wanted = tuple(term.strip() for term in args.only.split(','))
         if not all(wanted):
             p.error('--only requires nonempty case-label substrings')
+    sequence_indices = None
+    if args.sequence_indices is not None:
+        message = '--sequence-indices requires nonempty unique non-negative integer frame indices'
+        terms = [term.strip() for term in args.sequence_indices.split(',')]
+        try:
+            sequence_indices = [int(term) for term in terms]
+        except ValueError:
+            p.error(message)
+        if any(index < 0 for index in sequence_indices) or \
+                len(set(sequence_indices)) != len(sequence_indices):
+            p.error(message)
     # Windows CreateProcess does not resolve forward-slash relative executables.
     args.sdk_dump = str(Path(args.sdk_dump).resolve())
     for name in ('ffmpeg', 'ffprobe'):
@@ -486,8 +497,7 @@ def main():
 
     sequence = None
     if not args.skip_sequence and selected('sequence'):
-        indices = [int(x) for x in args.sequence_indices.split(',') if x]
-        sequence = sequence_arm(args.corpus, 'filmscan3', 'sequence-120f', indices, args)
+        sequence = sequence_arm(args.corpus, 'filmscan3', 'sequence-120f', sequence_indices, args)
         print('sequence', [f"{f['frame_index']}:{max(f['planes'][p]['max_abs'] for p in ('Y', 'Cb', 'Cr'))}"
                            for f in sequence['frames']], flush=True)
 
