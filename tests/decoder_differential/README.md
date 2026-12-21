@@ -79,6 +79,13 @@ are errors. No substitution or inferred PASS.
 
 ## Fixed inventory
 
+Omit `--only` to run the default inventory (`--skip-sequence` disables the
+stateful arm). To select cases, pass comma-separated, case-sensitive label
+substrings, for example `--only 'low-3, historical-gradient'`. Surrounding
+whitespace is ignored. A supplied blank value or any empty list entry is a
+usage error before the audit starts; a valid selector that matches no enabled
+case is also a usage error. Selection does not change inventory order.
+
 - **1080p, full detail:** Low/FilmScan2/FilmScan3, frame indices 0/3/6
   (FlatBlack/HorizontalGradient/DeterministicNoise).
 - **4K geometry probe:** Low and FilmScan3, frame 0.
