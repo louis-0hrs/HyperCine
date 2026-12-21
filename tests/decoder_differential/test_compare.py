@@ -37,15 +37,18 @@ class SelectionTest(unittest.TestCase):
         return dict(label=label, stable_gopro=True, stable_ffmpeg=True,
                     planes={plane: dict(max_abs=0) for plane in ('Y', 'Cb', 'Cr')})
 
-    def invoke(self, selector=None):
+    def invoke_argv(self, extra):
         argv = ['compare.py', '--corpus', str(self.corpus), '--sdk-dump', 'fake-sdk',
                 '--ffmpeg', 'fake-ffmpeg', '--ffprobe', 'fake-ffprobe',
-                '--work', str(self.root/'work'), '--output', str(self.output),
-                '--skip-sequence']
-        if selector is not None:
-            argv += ['--only', selector]
+                '--work', str(self.root/'work'), '--output', str(self.output)] + extra
         with patch.object(differential.sys, 'argv', argv), redirect_stdout(io.StringIO()):
             differential.main()
+
+    def invoke(self, selector=None):
+        extra = ['--skip-sequence']
+        if selector is not None:
+            extra += ['--only', selector]
+        self.invoke_argv(extra)
 
     def test_only_1080p_uses_only_selected_inputs(self):
         root = self.corpus/'low'/'1080p-16f'
@@ -117,6 +120,58 @@ class SelectionTest(unittest.TestCase):
                 self.assertFalse(self.output.exists())
                 self.audit.assert_not_called()
                 self.run_tool.assert_not_called()
+
+    def test_sequence_indices_rejects_malformed_terms_before_audit_io(self):
+        for selector in ('', ' \t', ',,', '17,', '1,,17', '1, ,17', 'abc', '1,x',
+                         '-1', '1,17,1', '1, 17, 1', '1.5'):
+            with self.subTest(selector=selector), redirect_stderr(io.StringIO()) as stderr, \
+                    patch.object(differential, 'manifest_root',
+                                 side_effect=AssertionError('unexpected corpus lookup')) as discover:
+                with self.assertRaises(SystemExit) as failure:
+                    self.invoke_argv(['--sequence-indices', selector])
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn('--sequence-indices requires nonempty unique non-negative integer frame indices',
+                              stderr.getvalue())
+                discover.assert_not_called()
+                self.audit.assert_not_called()
+                self.run_tool.assert_not_called()
+                self.assertFalse((self.root/'work').exists())
+                self.assertFalse(self.output.exists())
+
+    def test_sequence_indices_is_rejected_even_when_the_arm_does_not_run(self):
+        for extra in (['--skip-sequence', '--only', 'historical-gradient'],
+                      ['--only', 'historical-gradient']):
+            with self.subTest(extra=extra), redirect_stderr(io.StringIO()) as stderr, \
+                    patch.object(differential, 'manifest_root',
+                                 side_effect=AssertionError('unexpected corpus lookup')) as discover:
+                with self.assertRaises(SystemExit) as failure:
+                    self.invoke_argv(extra + ['--sequence-indices', '17,,34'])
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn('--sequence-indices requires nonempty unique non-negative integer frame indices',
+                              stderr.getvalue())
+                discover.assert_not_called()
+                self.audit.assert_not_called()
+                self.run_tool.assert_not_called()
+                self.assertFalse((self.root/'work').exists())
+                self.assertFalse(self.output.exists())
+
+    def test_sequence_indices_trims_terms_and_keeps_the_requested_order(self):
+        arm = patch.object(differential, 'sequence_arm',
+                           return_value=dict(decoded_frames=120, frames=[]))
+        with arm as sequence:
+            self.invoke_argv(['--only', 'sequence', '--sequence-indices', ' 17 , 0 '])
+        self.assertEqual(sequence.call_args.args[0:2], (self.corpus, 'filmscan3'))
+        self.assertEqual(sequence.call_args.args[2], 'sequence-120f')
+        self.assertEqual(sequence.call_args.args[3], [17, 0])
+        report = json.loads(self.output.read_text(encoding='utf-8'))
+        self.assertEqual(report['corpus']['sequence_frames_decoded'], 120)
+
+    def test_default_sequence_indices_are_unchanged(self):
+        arm = patch.object(differential, 'sequence_arm',
+                           return_value=dict(decoded_frames=120, frames=[]))
+        with arm as sequence:
+            self.invoke_argv(['--only', 'sequence'])
+        self.assertEqual(sequence.call_args.args[3], list(differential.SEQUENCE_INDICES))
 
 
 class MetricsTest(unittest.TestCase):
