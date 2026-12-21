@@ -826,7 +826,8 @@ sys.stdout.write('ready')
                     connection.shutdown(socket.SHUT_RDWR)
                 except OSError:
                     pass
-                connection.close()
+                # Keep the descriptor valid while the reader wakes from recv.
+                # The finally block closes it after the bounded join.
             self.thread.join(timeout=2)
             if self.parent_connection is not None:
                 self.parent_connection.close()
@@ -1325,7 +1326,18 @@ time.sleep(10)
             self.addCleanup(peer.close)
             self.assertTrue(witness.accepted.wait(timeout=2), 'witness did not accept peer')
             # Keep the peer open without sending READY until __exit__ runs.
+            # Check ownership at join even if the OS wakes recv immediately.
+            join = witness.thread.join
+            descriptors = []
+
+            def observe_join(timeout):
+                descriptors.append(witness.connection.fileno())
+                join(timeout)
+
+            witness.thread.join = observe_join
         self.assertFalse(witness.thread.is_alive(), 'witness reader survived cleanup')
+        self.assertTrue(descriptors and descriptors[0] >= 0, 'socket closed before join')
+        self.assertEqual(witness.connection.fileno(), -1)
 
     @requires_process_identity
     def test_inherited_pipe_descendant(self):
