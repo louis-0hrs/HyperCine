@@ -500,6 +500,38 @@ class RequiredCommandBindingTests(unittest.TestCase):
                     changed['tests'].remove(self.entry(changed, name))
                 check(name, 'missing', missing)
 
+    def test_required_timeouts_match_cmake_registration(self):
+        # The hosted standalone gate compares the registered CTest TIMEOUT with
+        # REQUIRED_COMMAND_SPECS before any test runs; a one-sided CMake change
+        # fails all three full-decode jobs at once. Bind both at source level.
+        cmake = (Path(__file__).resolve().parent.parent / 'CMakeLists.txt').read_text(encoding='utf-8')
+        registered = {}
+        for block in re.findall(r'set_tests_properties\((.*?)\)', cmake, re.S):
+            tokens = block.split()
+            if 'PROPERTIES' not in tokens:
+                continue
+            split = tokens.index('PROPERTIES')
+            properties = tokens[split + 1:]
+            for index, token in enumerate(properties):
+                if token == 'TIMEOUT' and index + 1 < len(properties):
+                    value = properties[index + 1]
+                    self.assertTrue(value.isdigit(), value)
+                    for name in tokens[:split]:
+                        registered[name] = int(value)
+        specs = {name: spec[2] for name, spec in runner.REQUIRED_COMMAND_SPECS.items()}
+        specs.update({name: spec[2] for name, spec in runner.VC5_TEST_SPECS.items()})
+        specs.update({name: timeout
+                      for name, (_, timeout) in runner.COMPAT_COMMAND_PROPERTIES.items()})
+        compared = 0
+        for name, timeout in sorted(specs.items()):
+            if name not in registered:
+                continue
+            compared += 1
+            self.assertEqual(registered[name], timeout, name)
+        self.assertGreaterEqual(compared, 120)
+        for name in ('test_generation_control', 'test_generation_control_optimized'):
+            self.assertEqual(registered[name], 300)
+
     def test_required_command_coverage_and_runner_order(self):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
