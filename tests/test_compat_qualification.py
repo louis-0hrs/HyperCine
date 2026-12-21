@@ -1576,21 +1576,32 @@ pathlib.Path(%r).write_text(str(os.getpid()), encoding='utf-8')
     @requires_process_identity
     def test_report_publishes_the_reported_pid_and_instance_token(self):
         # The published pair names the reporting process itself and its
-        # own instance token, read through the shared definition.
+        # own instance token, read through the shared definition. The
+        # process writes both values while it is still alive: a reaped
+        # process has no instance left to read afterwards.
         with DescendantWitness() as witness:
             pid_path = Path(str(witness.marker) + '.probe.pid')
-            script = witness.report_source() + '''import os, pathlib, time
+            token_path = Path(str(witness.marker) + '.probe.token')
+            script = witness.report_source() + '''import os, pathlib, sys
+sys.path.insert(0, %r)
+import process_identity
 _report('.probe')
 pathlib.Path(%r).write_text(str(os.getpid()), encoding='utf-8')
-''' % (str(pid_path),)
+pathlib.Path(%r).write_text(
+    str(process_identity.instance_token(os.getpid())), encoding='utf-8')
+''' % (str(Path(process_identity.__file__).resolve().parent), str(pid_path),
+       str(token_path))
             self.assertEqual(run_bounded([sys.executable, '-B', '-c', script],
                                          timeout=witness.RUN_TIMEOUT), b'')
             report = witness.read_report('.probe')
             self.assertIsNotNone(report, 'the published report is not a complete pair')
+            expected_token = token_path.read_text(encoding='utf-8')
+            self.assertTrue(expected_token and expected_token != 'None',
+                            'the reporting process had no instance token')
             self.assertEqual(report[0],
                              int(pid_path.read_text(encoding='utf-8')),
                              'the report names another PID')
-            self.assertEqual(report[1], instance_token(report[0]),
+            self.assertEqual(report[1], expected_token,
                              'the report carries another identity token')
 
     @staticmethod
