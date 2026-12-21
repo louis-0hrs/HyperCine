@@ -39,11 +39,13 @@ class FilmScan3ReportProvenance(unittest.TestCase):
         self.arguments = ['--probe', str(self.probe), f'--encoder={self.encoder}',
                           '--report', str(self.report), '--output-dir', str(self.output)]
 
-    def write_report(self, arguments, compiler):
-        # Only the comparison and optional private inventory are replaced.
-        # The production entry point parses argv and serializes its report.
+    def write_report(self, arguments, compiler, provenance=('a' * 40, False)):
+        # Only the comparison, git provenance and optional private inventory
+        # are replaced. The production entry point parses argv and serializes
+        # its report.
         with patch.object(sys, 'argv', [str(self.root / VALIDATOR.name), *arguments]), \
                 patch.dict(os.environ, {'HYPERCINE_TEST_COMPILER': compiler}), \
+                patch.object(filmscan3, 'source_provenance', return_value=provenance), \
                 patch.object(filmscan3.gate, 'inspect_inventory', return_value={'status': 'PASS'}), \
                 patch.object(filmscan3, 'compare_run', return_value={'frames': [], 'status': 'PASS'}) as compare, \
                 redirect_stdout(io.StringIO()):
@@ -82,8 +84,57 @@ class FilmScan3ReportProvenance(unittest.TestCase):
         result, compare_args = self.write_report(self.arguments, str(self.root / 'compiler'))
         self.assertNotIn('--geometry', result['command_template'])
         self.assertEqual(result['compiler'], 'NOT_RECORDED')
+        self.assertEqual(result['source_commit'], 'a' * 40)
+        self.assertIs(result['source_dirty'], False)
         self.assertEqual(result['same_input_cpu_encoder_sha256'], 'NOT_USED')
         self.assertEqual(compare_args[-1], (1920, 1080))
+
+    def test_written_report_records_dirty_source_provenance(self):
+        commit = '0123456789abcdef' * 2 + '01234567'
+        result, _ = self.write_report(self.arguments, str(self.root / 'compiler'),
+                                      provenance=(commit, True))
+        self.assertEqual(result['source_commit'], commit)
+        self.assertIs(result['source_dirty'], True)
+
+    def test_source_provenance_reads_git_without_publishing_output(self):
+        commit = 'b' * 40
+        outputs = {('rev-parse', 'HEAD'): commit + '\r\n',
+                   ('status', '--porcelain'): ' M ' + SENTINEL + '/file\n'}
+        def check_output(command, **kwargs):
+            self.assertEqual(command[:3], ['git', '-C', str(filmscan3.gate.ROOT)])
+            self.assertTrue(kwargs['text'])
+            return outputs[tuple(command[3:])]
+        with patch.object(filmscan3.subprocess, 'check_output', side_effect=check_output):
+            self.assertEqual(filmscan3.source_provenance(), (commit, True))
+        outputs[('status', '--porcelain')] = ''
+        with patch.object(filmscan3.subprocess, 'check_output', side_effect=check_output):
+            self.assertEqual(filmscan3.source_provenance(), (commit, False))
+        outputs[('status', '--porcelain')] = ' M ' + SENTINEL + '/file\n'
+        self.assertNotIn(SENTINEL, json.dumps(filmscan3.source_provenance()))
+
+    def test_source_provenance_unavailable_git_returns_not_recorded(self):
+        for error in (FileNotFoundError(SENTINEL), subprocess.CalledProcessError(128, ['git'])):
+            with self.subTest(error=type(error).__name__), \
+                    patch.object(filmscan3.subprocess, 'check_output', side_effect=error):
+                self.assertEqual(filmscan3.source_provenance(),
+                                 ('NOT_RECORDED', 'NOT_RECORDED'))
+
+    def test_source_provenance_rejects_unqualified_commit_text(self):
+        for output in (SENTINEL, '', 'g' * 40, 'a' * 39, 'a' * 41, 'a' * 40 + ' ' + SENTINEL):
+            with self.subTest(output=output):
+                def check_output(command, **kwargs):
+                    return output if command[3] == 'rev-parse' else ''
+                with patch.object(filmscan3.subprocess, 'check_output', side_effect=check_output):
+                    self.assertEqual(filmscan3.source_provenance(),
+                                     ('NOT_RECORDED', 'NOT_RECORDED'))
+
+    def test_source_provenance_is_computed_before_comparison_or_report_write(self):
+        import inspect
+        source = inspect.getsource(filmscan3.main)
+        provenance = source.index('source_provenance()')
+        self.assertLess(provenance, source.index('compare_run('))
+        self.assertLess(provenance, source.index('write_text('))
+        self.assertIn("'source_commit': source_commit, 'source_dirty': source_dirty", source)
 
     def test_invalid_arguments_are_rejected_before_report_or_encode(self):
         for extra, reason in (

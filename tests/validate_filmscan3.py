@@ -86,6 +86,24 @@ def cmake_version():
     return first if re.fullmatch(r'cmake version [0-9]+(?:\.[0-9]+){1,3}', first) else 'NOT_RECORDED'
 
 
+def source_provenance():
+    """Record the validated tree's commit and dirty state without git output.
+
+    Missing git, a non-repository tree or an unqualified commit yields the
+    fixed NOT_RECORDED sentinel for both fields instead of raw command text.
+    """
+    try:
+        commit = subprocess.check_output(['git', '-C', str(gate.ROOT), 'rev-parse', 'HEAD'],
+                                         text=True, stderr=subprocess.DEVNULL).strip()
+        status = subprocess.check_output(['git', '-C', str(gate.ROOT), 'status', '--porcelain'],
+                                         text=True, stderr=subprocess.DEVNULL)
+    except (OSError, subprocess.CalledProcessError):
+        return 'NOT_RECORDED', 'NOT_RECORDED'
+    if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit):
+        return 'NOT_RECORDED', 'NOT_RECORDED'
+    return commit, bool(status.strip())
+
+
 def compare_run(probe, encoder, manifest, corpus, directory, ffmpeg=None, inject=False, cpu_encoder=None, geometry=(1920, 1080)):
     directory.mkdir(parents=True, exist_ok=True)
     # Keep retained inputs/explicit metadata outside the encoder's fresh output
@@ -230,6 +248,7 @@ def main():
         parser.exit(2, f'{error}\n')
     if args.inject_metadata and not args.corpus_root:
         parser.exit(2, 'explicit metadata injection requires verified actual originals\n')
+    source_commit, source_dirty = source_provenance()
     command_template = portable_command('validate_filmscan3.py', sys.argv[1:])
     name = 'phase3a_1080p_120_manifest.json' if args.sequence else 'manifest.json'
     manifest = gate.load_manifest(gate.CORPUS/name)
@@ -243,6 +262,7 @@ def main():
         directory = (args.output_dir or Path(tmp)).resolve()
         result = compare_run(args.probe, args.encoder, manifest, args.corpus_root, directory, args.ffmpeg, args.inject_metadata, args.cpu_encoder, args.geometry)
     result.update({'copyright': 'Copyright (c) 2026 HyperCine Contributors.', 'license': 'MIT OR Apache-2.0',
+                   'source_commit': source_commit, 'source_dirty': source_dirty,
                    'manifest': name, 'inventory': inventory, 'machine': platform.platform(), 'architecture': platform.machine(),
                    'encoder_sha256': gate.sha(args.encoder.read_bytes()),
                    'probe_sha256': gate.sha(args.probe.read_bytes()),
