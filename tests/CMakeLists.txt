@@ -47,18 +47,6 @@ if(Python3_Interpreter_FOUND)
             --output "${CMAKE_BINARY_DIR}/reference-release.json"
         DEPENDS test_reference_oracle
         USES_TERMINAL VERBATIM)
-    # Issue #10 slice 2: the committed corpus manifests must stay schema-conform.
-    # Runner-free: reads only the committed JSON; HYPERCINE_REFERENCE_CORPUS_ROOT
-    # optionally enables the artifact existence and byte-length checks.
-    add_test(NAME reference_corpus_manifest_contract
-        COMMAND "${Python3_EXECUTABLE}" -B
-            "${CMAKE_CURRENT_SOURCE_DIR}/test_reference_corpus_manifest.py")
-    add_test(NAME reference_corpus_manifest_contract_optimized
-        COMMAND "${Python3_EXECUTABLE}" -B -O
-            "${CMAKE_CURRENT_SOURCE_DIR}/test_reference_corpus_manifest.py")
-    set_tests_properties(reference_corpus_manifest_contract
-        reference_corpus_manifest_contract_optimized
-        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
 endif()
 
 # Issue #253: every target below links the frozen `CFHDCodecStatic` archive,

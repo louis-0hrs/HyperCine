@@ -26,6 +26,12 @@ MANIFEST_PATHS = (
 )
 ROOT_ENV = "HYPERCINE_REFERENCE_CORPUS_ROOT"
 
+
+def configured_root():
+    """Return the resolved optional corpus root from the environment."""
+    value = os.environ.get(ROOT_ENV)
+    return Path(value).resolve() if value else None
+
 QUALITY_ENUM = {
     "low": 1,
     "medium": 2,
@@ -235,8 +241,7 @@ class CommittedManifestGate(unittest.TestCase):
             (path, json.loads(path.read_text(encoding="utf-8")))
             for path in MANIFEST_PATHS
         ]
-        root_value = os.environ.get(ROOT_ENV)
-        cls.root = Path(root_value).resolve() if root_value else None
+        cls.root = configured_root()
 
     def test_both_committed_manifests_are_present(self):
         self.assertEqual([path.name for path, _ in self.manifests],
@@ -264,6 +269,73 @@ class CommittedManifestGate(unittest.TestCase):
                 errors, bytes_checked = check_manifest(document, self.schema, self.root, path.name)
                 self.assertEqual(errors, [])
                 self.assertEqual(bytes_checked, self.root is not None)
+
+    def test_synthetic_root_enables_artifact_byte_checks(self):
+        """HYPERCINE_REFERENCE_CORPUS_ROOT turns NOT_CHECKED into a real check.
+
+        The root is generated here from the committed declarations and contains
+        no real corpus bytes. Only the one-frame/one-artifact view is materialized
+        so the test stays bounded while both manifests exercise the byte path.
+        """
+        previous = os.environ.get(ROOT_ENV)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for _, document in self.manifests:
+                for artifact in _minimal(document)["artifacts"]:
+                    target = root / artifact["path"]
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with target.open("wb") as handle:
+                        handle.truncate(artifact["byte_length"])
+            os.environ[ROOT_ENV] = str(root)
+            try:
+                self.assertEqual(configured_root(), root)
+                for path, document in self.manifests:
+                    with self.subTest(manifest=path.name):
+                        errors, bytes_checked = check_manifest(
+                            _minimal(document), self.schema, configured_root(), path.name)
+                        self.assertEqual(errors, [])
+                        self.assertTrue(bytes_checked)
+            finally:
+                if previous is None:
+                    os.environ.pop(ROOT_ENV, None)
+                else:
+                    os.environ[ROOT_ENV] = previous
+
+    def test_synthetic_root_rejects_missing_file_and_wrong_length(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            _, document = self.manifests[0]
+            good = _minimal(document)
+            artifact = good["artifacts"][0]
+            target = root / artifact["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("wb") as handle:
+                handle.truncate(artifact["byte_length"])
+            self.assertEqual(manifest_errors(good, root), [])
+
+            target.unlink()
+            missing = manifest_errors(good, root)
+            self.assertTrue(any("missing artifact file" in error for error in missing))
+
+            with target.open("wb") as handle:
+                handle.truncate(artifact["byte_length"] + 1)
+            wrong_length = manifest_errors(good, root)
+            self.assertTrue(any("differs from file length" in error
+                                for error in wrong_length))
+
+    def test_without_root_reports_not_checked(self):
+        previous = os.environ.pop(ROOT_ENV, None)
+        try:
+            self.assertIsNone(configured_root())
+            for path, document in self.manifests:
+                with self.subTest(manifest=path.name):
+                    errors, bytes_checked = check_manifest(
+                        _minimal(document), self.schema, configured_root(), path.name)
+                    self.assertEqual(errors, [])
+                    self.assertFalse(bytes_checked)
+        finally:
+            if previous is not None:
+                os.environ[ROOT_ENV] = previous
 
     def test_schema_version_two_is_rejected(self):
         path, document = self.manifests[0]
