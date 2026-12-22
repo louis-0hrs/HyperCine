@@ -1,12 +1,14 @@
 # Copyright (c) 2026 HyperCine Contributors.
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
+import io
 import json
 import math
 import struct
 import tempfile
 import unittest
 from collections import Counter
+from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
@@ -14,6 +16,162 @@ from compare import (align_bgra_orientation, avi_sequence, compare, compare_bgra
                      flip_vertical, manifest_root, select_filter, summarize, unpack,
                      unpack_bgra, verified_packet)
 import compare as differential
+
+
+class SelectionTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.root = Path(scratch.name)
+        self.corpus = self.root/'corpus'
+        self.output = self.root/'report.json'
+        audit = patch.object(differential, 'audit_case', side_effect=self.record)
+        run_tool = patch.object(differential, 'run', return_value='test version\n')
+        self.audit = audit.start()
+        self.addCleanup(audit.stop)
+        self.run_tool = run_tool.start()
+        self.addCleanup(run_tool.stop)
+
+    @staticmethod
+    def record(packet, width, height, label, args, **kwargs):
+        return dict(label=label, stable_gopro=True, stable_ffmpeg=True,
+                    planes={plane: dict(max_abs=0) for plane in ('Y', 'Cb', 'Cr')})
+
+    def invoke_argv(self, extra):
+        argv = ['compare.py', '--corpus', str(self.corpus), '--sdk-dump', 'fake-sdk',
+                '--ffmpeg', 'fake-ffmpeg', '--ffprobe', 'fake-ffprobe',
+                '--work', str(self.root/'work'), '--output', str(self.output)] + extra
+        with patch.object(differential.sys, 'argv', argv), redirect_stdout(io.StringIO()):
+            differential.main()
+
+    def invoke(self, selector=None):
+        extra = ['--skip-sequence']
+        if selector is not None:
+            extra += ['--only', selector]
+        self.invoke_argv(extra)
+
+    def test_only_1080p_uses_only_selected_inputs(self):
+        root = self.corpus/'low'/'1080p-16f'
+        relative = 'frames/low-sequence-1920x1080/frame_0003/sdk.cfhd'
+        path = root/relative
+        path.parent.mkdir(parents=True)
+        packet = b'synthetic selected packet'
+        path.write_bytes(packet)
+        sha = digest(packet)
+        frame = dict(frame_index=3, width=1920, height=1080, pattern='Gradient', sdk_sha256=sha)
+        artifact = dict(path=relative, byte_length=len(packet), sha256=sha)
+        (root/'manifest.json').write_text(json.dumps(dict(profile=dict(quality='low'),
+                                                           frames=[frame], artifacts=[artifact])), encoding='utf-8')
+        self.invoke('low-3')
+        self.audit.assert_called_once()
+        self.assertEqual(self.audit.call_args.args[:4], (packet, 1920, 1080, 'low-3'))
+        self.assertEqual(json.loads(self.output.read_text(encoding='utf-8'))['corpus']['inventory'], ['low-3'])
+
+    def test_only_exact_historical_label_needs_no_corpus(self):
+        self.invoke('historical-gradient')
+        self.audit.assert_called_once()
+        self.assertEqual(self.audit.call_args.args[1:4], (128, 128, 'historical-gradient'))
+        self.assertEqual(json.loads(self.output.read_text(encoding='utf-8'))['corpus']['inventory'],
+                         ['historical-gradient'])
+
+    def test_only_rejects_empty_terms_before_audit_io(self):
+        for selector in ('', ' \t', ',,', 'historical-gradient,',
+                         'historical-gradient, ,historical-flat'):
+            with self.subTest(selector=selector), redirect_stderr(io.StringIO()) as stderr, \
+                    patch.object(differential, 'manifest_root',
+                                 side_effect=AssertionError('unexpected corpus lookup')) as discover:
+                with self.assertRaises(SystemExit) as failure:
+                    self.invoke(selector)
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn('--only requires nonempty case-label substrings', stderr.getvalue())
+                discover.assert_not_called()
+                self.audit.assert_not_called()
+                self.run_tool.assert_not_called()
+                self.assertFalse((self.root/'work').exists())
+                self.assertFalse(self.output.exists())
+
+    def test_only_trims_terms_and_preserves_inventory_order(self):
+        self.invoke(' historical-gradient, historical-flat ')
+        self.assertEqual([call.args[3] for call in self.audit.call_args_list],
+                         ['historical-flat', 'historical-gradient'])
+        self.assertEqual(json.loads(self.output.read_text(encoding='utf-8'))['corpus']['inventory'],
+                         ['historical-flat', 'historical-gradient'])
+
+    def test_omitting_only_runs_default_inventory(self):
+        (self.root/'manifest.json').write_text('{}', encoding='utf-8')
+        frames = [dict(frame_index=i, width=1920, height=1080, pattern='test') for i in (0, 3, 6)]
+        with patch.object(differential, 'manifest_root', return_value=self.root), \
+                patch.object(differential, 'load_manifest', return_value=dict(frames=frames)), \
+                patch.object(differential, 'verified_packet', return_value=b'test'):
+            self.invoke()
+        expected = [f'{quality}-{i}' for quality in ('low', 'filmscan2', 'filmscan3') for i in (0, 3, 6)]
+        expected += ['low-4k-flat', 'filmscan3-4k-flat', 'low-8k-flat', 'filmscan3-8k-flat',
+                     'historical-flat', 'historical-gradient', 'historical-canonical', 'historical-sdk-control']
+        self.assertEqual([call.args[3] for call in self.audit.call_args_list], expected)
+        self.assertEqual(json.loads(self.output.read_text(encoding='utf-8'))['corpus']['inventory'], expected)
+
+    def test_only_unmatched_refuses_without_tools_or_report(self):
+        for selector in ('no-such-case', 'sequence'):
+            with self.subTest(selector=selector), redirect_stderr(io.StringIO()) as stderr:
+                with self.assertRaises(SystemExit) as failure:
+                    self.invoke(selector)
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn('--only matched no enabled audit cases', stderr.getvalue())
+                self.assertFalse(self.output.exists())
+                self.audit.assert_not_called()
+                self.run_tool.assert_not_called()
+
+    def test_sequence_indices_rejects_malformed_terms_before_audit_io(self):
+        for selector in ('', ' \t', ',,', '17,', '1,,17', '1, ,17', 'abc', '1,x',
+                         '-1', '1,17,1', '1, 17, 1', '1.5'):
+            with self.subTest(selector=selector), redirect_stderr(io.StringIO()) as stderr, \
+                    patch.object(differential, 'manifest_root',
+                                 side_effect=AssertionError('unexpected corpus lookup')) as discover:
+                with self.assertRaises(SystemExit) as failure:
+                    self.invoke_argv(['--sequence-indices', selector])
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn('--sequence-indices requires nonempty unique non-negative integer frame indices',
+                              stderr.getvalue())
+                discover.assert_not_called()
+                self.audit.assert_not_called()
+                self.run_tool.assert_not_called()
+                self.assertFalse((self.root/'work').exists())
+                self.assertFalse(self.output.exists())
+
+    def test_sequence_indices_is_rejected_even_when_the_arm_does_not_run(self):
+        for extra in (['--skip-sequence', '--only', 'historical-gradient'],
+                      ['--only', 'historical-gradient']):
+            with self.subTest(extra=extra), redirect_stderr(io.StringIO()) as stderr, \
+                    patch.object(differential, 'manifest_root',
+                                 side_effect=AssertionError('unexpected corpus lookup')) as discover:
+                with self.assertRaises(SystemExit) as failure:
+                    self.invoke_argv(extra + ['--sequence-indices', '17,,34'])
+                self.assertEqual(failure.exception.code, 2)
+                self.assertIn('--sequence-indices requires nonempty unique non-negative integer frame indices',
+                              stderr.getvalue())
+                discover.assert_not_called()
+                self.audit.assert_not_called()
+                self.run_tool.assert_not_called()
+                self.assertFalse((self.root/'work').exists())
+                self.assertFalse(self.output.exists())
+
+    def test_sequence_indices_trims_terms_and_keeps_the_requested_order(self):
+        arm = patch.object(differential, 'sequence_arm',
+                           return_value=dict(decoded_frames=120, frames=[]))
+        with arm as sequence:
+            self.invoke_argv(['--only', 'sequence', '--sequence-indices', ' 17 , 0 '])
+        self.assertEqual(sequence.call_args.args[0:2], (self.corpus, 'filmscan3'))
+        self.assertEqual(sequence.call_args.args[2], 'sequence-120f')
+        self.assertEqual(sequence.call_args.args[3], [17, 0])
+        report = json.loads(self.output.read_text(encoding='utf-8'))
+        self.assertEqual(report['corpus']['sequence_frames_decoded'], 120)
+
+    def test_default_sequence_indices_are_unchanged(self):
+        arm = patch.object(differential, 'sequence_arm',
+                           return_value=dict(decoded_frames=120, frames=[]))
+        with arm as sequence:
+            self.invoke_argv(['--only', 'sequence'])
+        self.assertEqual(sequence.call_args.args[3], list(differential.SEQUENCE_INDICES))
 
 
 class MetricsTest(unittest.TestCase):

@@ -617,5 +617,31 @@
       },
       "index_after": 1
     }
+  ],
+  "job_additions": [
+    {
+      "pr": 116,
+      "source": "1075c814ae757b5dcb649c7653f285573218ed48",
+      "workflow": "ci-cuda-build.yml",
+      "job": "cuda-build-sm52",
+      "anchor": [
+        "ci-cuda-build.yml",
+        "inventory-gate-selftest"
+      ],
+      "events": [
+        "push:refs/heads/main",
+        "pull_request:refs/pull/42/merge",
+        "pull_request:refs/pull/7/merge",
+        "workflow_dispatch:refs/heads/main"
+      ],
+      "row": [
+        "ci-cuda-build.yml",
+        "cuda-build-sm52",
+        "",
+        [
+          "ubuntu-24.04"
+        ]
+      ]
+    }
   ]
 }
