@@ -2270,6 +2270,22 @@ class IndependentReviewControls(unittest.TestCase):
   with self.assertRaisesRegex(ValueError,'row id comparison set mismatch'):
    cq.validate_matrix(broken)
   self.assertEqual(broken['rows'][4]['direction'],'legacy-gopro-packet-to-external-decoder')
+ def test_legacy_committed_comparison_required(self):
+  m,_,_=self.legacy_external()
+  broken=copy.deepcopy(m)
+  r=next(r for r in broken['rows'] if r['id']=='legacy-gopro-packet-control')
+  r['comparisons']=[c for c in r['comparisons'] if c['basis']!=cq.BASIS_COMMITTED]
+  r['status']=cq.derive_status(r['comparisons'])
+  with self.assertRaisesRegex(ValueError,'row id missing mandatory committed comparison'):
+   cq.validate_matrix(broken,self.root)
+ def test_legacy_committed_comparison_alone_validates(self):
+  m,_,_=self.legacy_external()
+  trimmed=copy.deepcopy(m)
+  r=next(r for r in trimmed['rows'] if r['id']=='legacy-gopro-packet-control')
+  r['comparisons']=[c for c in r['comparisons'] if c['basis']==cq.BASIS_COMMITTED]
+  r['status']=cq.derive_status(r['comparisons'])
+  out=cq.validate_matrix(trimmed,self.root)
+  self.assertEqual(out['rows'][3]['replay_status'],'COMPLETE')
  def test_legacy_sdk_row_id_swap_refused(self):
   m,_,_=self.legacy_external()
   broken=copy.deepcopy(m)

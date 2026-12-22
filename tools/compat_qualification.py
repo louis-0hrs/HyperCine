@@ -728,6 +728,9 @@ def _validate_row_binding(row):
         require(signature in binding['comparisons'], 'row id comparison set mismatch')
         require(signature not in seen, 'duplicate comparison in row')
         seen.add(signature)
+    committed = {signature for signature in binding['comparisons']
+                 if signature[0] == BASIS_COMMITTED}
+    require(committed <= seen, 'row id missing mandatory committed comparison')
 
 
 def _validate_backlog(backlog):
