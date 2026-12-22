@@ -210,6 +210,13 @@ inline std::int64_t ExtentCoordinate(const std::string& text, const std::string&
                                      std::size_t line) {
     const auto at = "matrix document line " + std::to_string(line) + ": ";
     Require(!text.empty(), at + "geometry '" + original + "' is not WxH");
+    // #653: a decimal extent is canonical: no leading zeroes, the literal "0"
+    // stays valid. "01920x1080" parsed to the same session request as
+    // "1920x1080" while the raw token kept a distinct row identity, so a
+    // document could repeat a numeric request without the duplicate-row check
+    // seeing it.
+    Require(text.size() == 1 || text[0] != '0',
+            at + "geometry '" + original + "' is not canonical WxH");
     std::int64_t value = 0;
     for (const char c : text) {
         // stoll() would accept '1080junk' as 1080; every character of both

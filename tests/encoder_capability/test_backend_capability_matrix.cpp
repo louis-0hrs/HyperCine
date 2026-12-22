@@ -102,6 +102,39 @@ void ParserNegativeControls() {
     Require(geometry_at != std::string::npos, "negative-control geometry is absent");
     partial_extent.replace(geometry_at, std::string("128x24").size(), "1920x1080junk");
     RequireParseRejected(partial_extent, "is not WxH", "partial extent 1920x1080junk");
+
+    // #653: same-count replacement from the review. The canonical filmscan2
+    // row is already present, so "01920x1080" spells the same numeric request
+    // as "1920x1080". While the row identity was the raw geometry token this
+    // replacement stayed a distinct row; the noncanonical extent must be
+    // refused instead of hiding a numeric duplicate behind its spelling.
+    {
+        const std::string numeric_pair =
+            "```capability-matrix\n"
+            "# device backend geometry format quality verdict primary\n"
+            "cpu cpu 1920x1080 bgra8 low ADMITTED ExperimentallySupported\n"
+            "cpu cpu 1920x1080 bgra8 filmscan2 ADMITTED ExperimentallySupported\n"
+            "```\n"
+            "```source-domains\n"
+            "# format presence\n"
+            "bgra8 present\n"
+            "yuv422p10 present\n"
+            "yuy2 absent\n"
+            "rgb48 absent\n"
+            "rgba4444 absent\n"
+            "```\n";
+        (void)Parse(numeric_pair);
+        const std::string low_row =
+            "cpu cpu 1920x1080 bgra8 low ADMITTED ExperimentallySupported\n";
+        const auto low_at = numeric_pair.find(low_row);
+        Require(low_at != std::string::npos, "numeric-duplicate control row is absent");
+        std::string noncanonical = numeric_pair;
+        noncanonical.replace(low_at, low_row.size(),
+                             "cpu cpu 01920x1080 bgra8 filmscan2 ADMITTED "
+                             "ExperimentallySupported\n");
+        RequireParseRejected(noncanonical, "is not canonical WxH",
+                             "noncanonical 01920x1080 replacing a row");
+    }
 }
 
 }  // namespace
