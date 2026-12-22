@@ -39,6 +39,13 @@ struct Limits {
     uint64_t max_compute_work_group_count[3] = {0, 0, 0};
 };
 
+// Restrict one device dispatch axis to a test-supplied ceiling. A positive
+// ceiling may only lower a known positive device limit (a larger value is
+// clamped to it); a zero ceiling adds no restriction and never disables a known
+// device limit. A zero device limit means "unknown" and takes the positive
+// ceiling as the conservative limit.
+uint64_t restrict_axis_limit(uint64_t device_limit, uint64_t ceiling);
+
 // Checked unsigned arithmetic. Return true when the operation overflowed.
 bool mul_overflows_u64(uint64_t a, uint64_t b, uint64_t* out);
 bool add_overflows_u64(uint64_t a, uint64_t b, uint64_t* out);
@@ -56,8 +63,10 @@ struct DispatchGeometry {
 // shader local size (8, 8, 1). Writes zero to `geometry_out` on every refusal.
 //
 // Stable reason codes: "zero-work-items" (a dimension has no invocations),
-// "dispatch-overflow" (ceil addition overflowed), and
-// "exceeds-max-compute-work-group-count-x/y/z" for each non-zero device axis.
+// "dispatch-overflow" (ceil addition overflowed),
+// "exceeds-max-compute-work-group-count-x/y/z" for each non-zero device axis,
+// and "dispatch-geometry-overflow" when a checked group count exceeds
+// UINT32_MAX and therefore cannot be recorded by vkCmdDispatch.
 const char* plan_dispatch(uint64_t work_items_x, uint64_t work_items_y,
                           uint64_t work_items_z, const Limits& limits,
                           DispatchGeometry* geometry_out);

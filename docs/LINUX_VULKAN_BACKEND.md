@@ -154,9 +154,12 @@ each is covered by a gate that runs without a GPU:
    ceiling group counts once; admission returns that `DispatchGeometry` and
    `vkCmdDispatch` records the same value, so the recording path cannot
    recompute a different geometry. Zero work items are refused
-   (`"zero-work-items"`), ceil overflow is `"dispatch-overflow"`, and each
+   (`"zero-work-items"`), ceil overflow is `"dispatch-overflow"`, each
    non-zero axis limit has its own stable code
-   (`"exceeds-max-compute-work-group-count-x"`, `"...-y"`, `"...-z"`).
+   (`"exceeds-max-compute-work-group-count-x"`, `"...-y"`, `"...-z"`), and a
+   checked group count above `UINT32_MAX` is refused as
+   `"dispatch-geometry-overflow"` even when the device limits are unknown,
+   because `vkCmdDispatch` records `uint32_t` group counts.
 2. **Per-buffer memory type.** `select_memory_type` intersects the process-wide
    host-visible/coherent requirement with *this buffer's*
    `VkMemoryRequirements::memoryTypeBits`. Previously one global type was chosen
@@ -243,7 +246,14 @@ injects a failed ledger reservation (`Stage::ReserveLedger`): the frontend is
 unavailable, no device child is created, both probe instances are released, and
 nothing is retained. The binary prints its exact case count for each host run;
 it requires a Vulkan device and otherwise skips with exit code 77. A host with no
-Vulkan device therefore records SKIP, not PASS, for these arms.
+Vulkan device therefore records SKIP, not PASS, for these arms. The same binary
+also exercises the test-only dispatch-axis ceiling
+(`force_next_dispatch_axis_limits`): it is thread-local and restriction-only,
+so it can lower the actual `maxComputeWorkGroupCount` axes but never raise or
+disable them, and a zero axis adds no restriction. A zero or above-real ceiling
+leaves the actual limits in force, a below-real ceiling refuses before the
+driver, and only the next session constructed on the same thread consumes the
+tuple.
 
 `tests/test_vulkan_lifetime.cpp` covers the arms that must never be provoked on a
 live driver — a double wait failure and its teardown retry, device loss at submit

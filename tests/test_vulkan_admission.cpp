@@ -540,6 +540,16 @@ void expect_geometry_zero(const char* name, const char* got, const char* want,
     }
 }
 
+void expect_u64(const char* name, uint64_t got, uint64_t want) {
+    ++g_cases;
+    if (got != want) {
+        std::printf("FAIL %-52s expected %llu, got %llu\n", name,
+                    static_cast<unsigned long long>(want),
+                    static_cast<unsigned long long>(got));
+        ++g_failures;
+    }
+}
+
 Limits axis_limits(uint64_t x, uint64_t y, uint64_t z,
                    uint64_t storage = 1ull << 27, uint64_t invocations = 64) {
     Limits lim;
@@ -590,11 +600,55 @@ void dispatch_geometry_cases() {
     lim = axis_limits(2, 3, 2);
     expect_geometry("plan Z at limit", plan_dispatch(16, 24, 2, lim, &g), g, 2, 3, 2);
 
+    // vkCmdDispatch records uint32 group counts. UINT32_MAX groups is the
+    // largest representable geometry; one more must be refused even when the
+    // device limits are unknown (or above UINT32_MAX).
+    constexpr uint64_t kMaxU32Groups = UINT32_MAX;
+    const uint64_t x_items_at_max = (uint64_t{1} << 35) - kLocalSizeX;
+    expect_geometry("plan X UINT32_MAX groups",
+                    plan_dispatch(x_items_at_max, 8, 1, Limits{}, &g), g,
+                    kMaxU32Groups, 1, 1);
+    g = DispatchGeometry{7, 7, 7};
+    expect_geometry_zero("plan X UINT32_MAX+1 groups",
+                         plan_dispatch(x_items_at_max + 1, 8, 1, Limits{}, &g),
+                         "dispatch-geometry-overflow", g);
+    expect_geometry("plan Y UINT32_MAX groups",
+                    plan_dispatch(8, x_items_at_max, 1, Limits{}, &g), g,
+                    1, kMaxU32Groups, 1);
+    g = DispatchGeometry{7, 7, 7};
+    expect_geometry_zero("plan Y UINT32_MAX+1 groups",
+                         plan_dispatch(8, x_items_at_max + 1, 1, Limits{}, &g),
+                         "dispatch-geometry-overflow", g);
+    expect_geometry("plan Z UINT32_MAX groups",
+                    plan_dispatch(8, 8, kMaxU32Groups, Limits{}, &g), g,
+                    1, 1, kMaxU32Groups);
+    g = DispatchGeometry{7, 7, 7};
+    expect_geometry_zero("plan Z UINT32_MAX+1 groups",
+                         plan_dispatch(8, 8, static_cast<uint64_t>(kMaxU32Groups) + 1u,
+                                       Limits{}, &g),
+                         "dispatch-geometry-overflow", g);
+    lim = axis_limits(1ull << 33, 1ull << 33, 1ull << 33);
+    g = DispatchGeometry{7, 7, 7};
+    expect_geometry_zero("plan X above UINT32_MAX under huge limit",
+                         plan_dispatch(x_items_at_max + 1, 8, 1, lim, &g),
+                         "dispatch-geometry-overflow", g);
+
     ++g_cases;
     if (plan_dispatch(8, 8, 1, Limits{}, nullptr) != nullptr) {
         std::printf("FAIL %-52s null geometry pointer rejected\n", "plan null output pointer");
         ++g_failures;
     }
+}
+
+void restrict_axis_limit_cases() {
+    using namespace hypercine::vulkan::admission;
+    expect_u64("restrict zero ceiling keeps actual", restrict_axis_limit(65535, 0), 65535);
+    expect_u64("restrict ceiling below actual lowers", restrict_axis_limit(65535, 2), 2);
+    expect_u64("restrict ceiling equal actual", restrict_axis_limit(65535, 65535), 65535);
+    expect_u64("restrict ceiling above actual clamps", restrict_axis_limit(65535, 65536), 65535);
+    expect_u64("restrict unknown actual takes ceiling", restrict_axis_limit(0, 2), 2);
+    expect_u64("restrict unknown actual zero ceiling", restrict_axis_limit(0, 0), 0);
+    expect_u64("restrict one above actual clamps", restrict_axis_limit(1, 2), 1);
 }
 
 void color_axis_limit_cases() {
@@ -1031,6 +1085,7 @@ int main() {
     wavelet_horizontal_cases();
     wavelet_vertical_cases();
     dispatch_geometry_cases();
+    restrict_axis_limit_cases();
     color_axis_limit_cases();
     wavelet_horizontal_axis_limit_cases();
     wavelet_vertical_axis_limit_cases();

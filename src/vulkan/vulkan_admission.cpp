@@ -44,6 +44,12 @@ const char* ceil_groups(uint64_t items, uint64_t local, uint64_t* out) {
 
 } // namespace
 
+uint64_t restrict_axis_limit(uint64_t device_limit, uint64_t ceiling) {
+    if (ceiling == 0) return device_limit;
+    if (device_limit == 0) return ceiling;
+    return ceiling < device_limit ? ceiling : device_limit;
+}
+
 bool mul_overflows_u64(uint64_t a, uint64_t b, uint64_t* out) {
     if (a != 0 && b > UINT64_MAX / a) return true;
     *out = a * b;
@@ -83,6 +89,12 @@ const char* plan_dispatch(uint64_t work_items_x, uint64_t work_items_y,
     if (limits.max_compute_work_group_count[2] != 0 &&
         z > limits.max_compute_work_group_count[2])
         return "exceeds-max-compute-work-group-count-z";
+
+    // vkCmdDispatch records uint32_t group counts. Refuse an unrepresentable
+    // count here, even when the device limits are unknown or above UINT32_MAX,
+    // so the recording path can never narrow silently.
+    if (x > UINT32_MAX || y > UINT32_MAX || z > UINT32_MAX)
+        return "dispatch-geometry-overflow";
 
     out->x = x;
     out->y = y;

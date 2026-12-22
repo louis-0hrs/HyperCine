@@ -67,18 +67,21 @@ std::atomic<uint64_t> g_faults_fired{0};
 std::atomic<uint64_t> g_objects_abandoned{0};
 std::atomic<uint64_t> g_objects_lost{0};
 std::atomic<uint64_t> g_queue_idle_waits{0};
-// One-shot test-only override for maxComputeWorkGroupCount[0..2].
-std::atomic<uint64_t> g_forced_group_count_x{0};
-std::atomic<uint64_t> g_forced_group_count_y{0};
-std::atomic<uint64_t> g_forced_group_count_z{0};
-std::atomic<bool> g_force_dispatch_axis_limits{false};
+// One-shot test-only ceiling for maxComputeWorkGroupCount[0..2]. The tuple is
+// thread-local, so a session construction consumes the complete tuple set by
+// the same thread and no other thread can observe or mix its axes.
+struct ForcedDispatchAxisLimits {
+    bool pending = false;
+    uint64_t values[3] = {0, 0, 0};
+};
+thread_local ForcedDispatchAxisLimits t_forced_dispatch_axis_limits;
 
 bool take_forced_dispatch_axis_limits(uint64_t out[3]) {
-    if (!g_force_dispatch_axis_limits.exchange(false, std::memory_order_relaxed))
-        return false;
-    out[0] = g_forced_group_count_x.load(std::memory_order_relaxed);
-    out[1] = g_forced_group_count_y.load(std::memory_order_relaxed);
-    out[2] = g_forced_group_count_z.load(std::memory_order_relaxed);
+    if (!t_forced_dispatch_axis_limits.pending) return false;
+    out[0] = t_forced_dispatch_axis_limits.values[0];
+    out[1] = t_forced_dispatch_axis_limits.values[1];
+    out[2] = t_forced_dispatch_axis_limits.values[2];
+    t_forced_dispatch_axis_limits.pending = false;
     return true;
 }
 
@@ -1192,10 +1195,10 @@ void fail_retry_result(Stage s, int32_t result) {
 }
 
 void force_next_dispatch_axis_limits(uint64_t x, uint64_t y, uint64_t z) {
-    g_forced_group_count_x.store(x, std::memory_order_relaxed);
-    g_forced_group_count_y.store(y, std::memory_order_relaxed);
-    g_forced_group_count_z.store(z, std::memory_order_relaxed);
-    g_force_dispatch_axis_limits.store(true, std::memory_order_relaxed);
+    t_forced_dispatch_axis_limits.values[0] = x;
+    t_forced_dispatch_axis_limits.values[1] = y;
+    t_forced_dispatch_axis_limits.values[2] = z;
+    t_forced_dispatch_axis_limits.pending = true;
 }
 
 Counters counters() {
@@ -1278,9 +1281,14 @@ VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
         impl_->limits.max_compute_work_group_count[2] = b.props.limits.maxComputeWorkGroupCount[2];
         uint64_t forced_limits[3] = {0, 0, 0};
         if (take_forced_dispatch_axis_limits(forced_limits)) {
-            impl_->limits.max_compute_work_group_count[0] = forced_limits[0];
-            impl_->limits.max_compute_work_group_count[1] = forced_limits[1];
-            impl_->limits.max_compute_work_group_count[2] = forced_limits[2];
+            for (int axis = 0; axis < 3; ++axis) {
+                const uint64_t effective = admission::restrict_axis_limit(
+                    impl_->limits.max_compute_work_group_count[axis], forced_limits[axis]);
+                impl_->limits.max_compute_work_group_count[axis] = effective;
+                // The test seam only ever lowers the limits; report the
+                // effective session limits so the seam tests can observe them.
+                info_.max_compute_work_group_count[axis] = effective;
+            }
         }
         impl_->create_device(b);
     } catch (const std::exception& e) {
