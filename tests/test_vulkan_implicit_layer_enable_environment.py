@@ -236,6 +236,26 @@ def check_child_environment(env, resolved, label):
         raise RowFailure(f"{label}: VK_LOADER_DEBUG is not exactly layer")
 
 
+def check_qualification_environment_controls():
+    """The named lane is required verbatim; the OS never substitutes for it."""
+    require_qualified_environment({QUALIFICATION_ENV: QUALIFICATION_VALUE})
+    for environ in (
+        {},
+        {QUALIFICATION_ENV: ""},
+        {QUALIFICATION_ENV: "linux"},
+        {QUALIFICATION_ENV: "device=21"},
+    ):
+        try:
+            require_qualified_environment(environ)
+        except RowFailure:
+            pass
+        else:
+            raise RowFailure(
+                "qualification environment control: accepted "
+                f"{environ.get(QUALIFICATION_ENV)!r}"
+            )
+
+
 def check_inherited_environment_controls():
     """Exercise the parent-environment cleaning without starting Vulkan."""
     plain_parent = {"PATH": "/usr/bin", "HOME": "/tmp"}
@@ -400,6 +420,7 @@ def main(argv=None):
     base = base_env()
     try:
         check_base_environment(base)
+        check_qualification_environment_controls()
         check_inherited_environment_controls()
     except RowFailure as exc:
         print(f"S23 RESULT: FAIL ({exc})")
