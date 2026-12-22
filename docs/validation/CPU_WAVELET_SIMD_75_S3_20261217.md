@@ -7,6 +7,27 @@ unveraenderten Draft [#615](https://github.com/louis-0hrs/HyperCine/pull/615)
 (S2). Kein Produktionscodec, keine `Auto`-Dispatch-Aenderung, kein Merge, kein
 Ready-Flip, kein Release.
 
+> **Nachtrag 2026-12-22 — Alignment-Befund (#62): Zahlen alignment-unverified.**
+> Die in diesem Receipt dokumentierten S3-Zeiten und Streifen-Tabellen wurden
+> mit dem Produktions-Allocator `AlignedVector<int16_t>` (32-Byte-Alignment)
+> gemessen. Der Guard von 32 `int16`-Samples (64 Bytes) erhaelt die
+> Zeiger-Residue mod 64; `StripBoundaries` pruefte relative Offsets
+> (`(b*stride) % 32 == 0`), nicht die tatsaechlichen Adressen von `src`, `low`
+> und `high`. Die behauptete 64-Byte-Cache-Line-Trennung war daher nicht
+> garantiert. **Alle Zeit- und Streifen-Tabellen in diesem Dokument sind
+> alignment-unverified** und duerfen nicht als 64-Byte-cache-line-separiert
+> gelesen werden. Der Benchmark enthaelt jetzt einen benchmark-only
+> 64-Byte-Allocator fuer `src`/`low`/`high` (Produktions-`AlignedVector`
+> unveraendert) und prueft an jedem Strip- und Guard-Start die echte Adresse
+> modulo 64; Fix-Commit `6dffbcea6d25860d2ae7c370c550a20f2a5210ad` (Tree
+> `10637f74c03b74b882e25f31f956108664216878`) aendert nur
+> `benchmarks/benchmark_wavelet_simd.cpp`. Eine Neumessung der S3-Tabelle
+> wurde nicht durchgefuehrt (geteilter Linux-VM-Host, nicht ruhig und anderer
+> Host als das Windows-Receipt). Keine Multithread-Aussage ohne ausgerichtete
+> Worker-Splits; die S4-Worker-Zahlen in #654 sind ebenfalls
+> alignment-unverified und werden dort nur als Folge genannt, nicht in diesem
+> Dokument editiert. Details und Exit-Codes: PR-Kommentar vom 2026-12-22.
+
 ## Identitaeten und Umfang
 
 - Basis: S2-Head `d5e016c4a859747b3da2b53f2361c9db4024acd4`,
@@ -34,12 +55,14 @@ Ready-Flip, kein Release.
 
 - **Streifenplan:** `StripBoundaries(extent, strips, vertical, stride, output_stride)`
   schneidet die Stage entlang der Zeilen (horizontal) oder Spalten (vertikal).
-  Jede Grenze wird auf eine 64-Byte-Cache-Line ausgerichtet: vertikal sind das
+  Die relative Grenze wird auf eine 64-Byte-Cache-Line ausgerichtet: vertikal sind das
   32 `int16`-Samples, horizontal gilt `(b*stride) % 32 == 0` und
   `(b*output_stride) % 32 == 0` (Quelle und Low/High-Ebenen). Nicht
   ausgerichtete oder das Extent nicht teilende Grenzen brechen mit
   `strip boundary is not cache-line aligned` ab. Fuer 4K/1080p mit 1/2/4
-  Streifen sind alle Grenzen exakt ausgerichtet.
+  Streifen sind alle relativen Grenzen exakt ausgerichtet; die tatsaechlichen
+  Adressen waren auf diesem Stand nicht geprueft (alignment-unverified,
+  siehe Nachtrag und Fix-Commit `6dffbcea`).
 - **API unveraendert:** Jeder Streifen ruft die bestehende
   `ForwardHorizontal26`- bzw. `ForwardVertical26`-API auf den vorhandenen
   Puffern auf; die Low/High-Materialisierung (volle Ebenen, 4 Bytes/Pixel
@@ -273,9 +296,11 @@ hier wird kein Hosted-Gruen behauptet.
   [#69](https://github.com/louis-0hrs/HyperCine/issues/69), keine neuen
   Qualitaets-, Profil- oder Bit-Exaktheitsbehauptungen ueber die vorhandenen
   Tests hinaus.
-- NOT_RUN: Linux-x86_64-Ausfuehrung, macOS, ARM64 NEON, Xeon-v4/v2 Bare
-  Metal, AVX-512, CUDA/Metal/Vulkan, Upstream-SDK, private Korpora,
-  externes Decode, Hosted CI, Release und Produktqualifikation.
+- NOT_RUN fuer die urspruengliche Windows-Zeitmessung: Linux-x86_64-Ausfuehrung
+  (nur Alignment-Verifikation vom 2026-12-22, siehe letzter Nachtrag), macOS,
+  ARM64 NEON, Xeon-v4/v2 Bare Metal, AVX-512, CUDA/Metal/Vulkan,
+  Upstream-SDK, private Korpora, externes Decode, Hosted CI, Release und
+  Produktqualifikation.
 - NOT_RUN: Worker-Skalierung mit Streifen (`workers` 12/24/48) und die
   Reproduktion des 8.0×-Worker-Deckels; dieser Slice misst `workers=1`.
 - S1-Draft [#613](https://github.com/louis-0hrs/HyperCine/pull/613),
@@ -285,3 +310,41 @@ hier wird kein Hosted-Gruen behauptet.
 - Der offene S1-Punkt (w=1-Stabilitaet 2 % auf ruhigem Bare-Metal-Host) und
   die VM-Streuung bleiben offen; die Stage-Aussagen dieses Slices sind die
   Streifen-/Arbeits-Set-Beobachtung, keine Geschwindigkeitszusage.
+
+## Nachtrag 2026-12-22 — 64-Byte-Adresspruefung (Linux, keine Zeitmessung)
+
+Der Fix-Commit `6dffbcea` wurde auf Linux x86_64 (AMD EPYC 7601, GCC 14.2.0,
+48 logische Threads, AVX2, keine AVX-512) gebaut: Ninja Release, Standalone
+ON, Upstream OFF, Tests ON, Benchmarks ON, CUDA/Metal/Vulkan OFF. Config
+Exit 0, Build Exit 0 (`benchmark_wavelet_simd`, `test_wavelet_simd`,
+`test_wavelet_simd_packets`).
+
+```sh
+./<build>/benchmark_wavelet_simd 1 1   # Exit 0, 12 Zeilen, 8x strip_reference_match:1
+./<build>/benchmark_wavelet_simd 1 2   # Exit 0, 12 Zeilen, 8x strip_reference_match:1
+./<build>/benchmark_wavelet_simd 1 4   # Exit 0, 12 Zeilen, 8x strip_reference_match:1
+./<build>/benchmark_wavelet_simd 1 1 --misalign32
+# Exit 1: actual src guard start is not 64-byte aligned (address mod 64 = 32)
+ctest --test-dir <build> -R '^wavelet_simd' --output-on-failure
+# 2/2 PASS (wavelet_simd_exact 13.43 s, wavelet_simd_packets 3.02 s), Exit 0
+```
+
+- **Adresspruefung:** `StripStore` ist ein benchmark-only 64-Byte-Allocator.
+  `CheckAlignment()` prueft `guard start`, `active start` und `guard end` fuer
+  `src`/`low`/`high`; `StripBoundaries` prueft zusaetzlich jeden
+  Streifenstart `src + b*stride`, `low + b*output_stride` und
+  `high + b*output_stride` mit `reinterpret_cast<std::uintptr_t>(p) % 64`.
+  Alle drei positiven Laeufe (Strips 1/2/4) bestehen die echte Adresspruefung
+  und behalten 8/8 `strip_reference_match:1`.
+- **Negativkontrolle:** `--misalign32` versetzt die Puffer absichtlich um
+  32 Byte; der Lauf endet mit Exit 1 und
+  `actual src guard start is not 64-byte aligned (address mod 64 = 32)`.
+- **Mutant:** Mit entfernten Adresspruefungen (`RequireAddressAligned` und
+  `RequireStripStartAligned` als No-op) endet derselbe `--misalign32`-Lauf
+  mit Exit 0 und 8/8 `strip_reference_match:1`; die Negativkontroll-Assertion
+  (`Exit != 0`) wird damit rot. Die Lane-Quelle wurde danach wiederhergestellt
+  und der restaurierte Bau lieferte fuer `--misalign32` wieder Exit 1.
+- **Grenzen:** Diese Linux-Laeufe belegen nur die Adresspruefung und die
+  Bitgleichheit der Streifen; sie ersetzen keine Zeitmessung. Die alten
+  S3-Zahlen bleiben alignment-unverified. Keine Worker-Skalierung, keine
+  Multithread-Aussage und keine Aenderung an #654.
