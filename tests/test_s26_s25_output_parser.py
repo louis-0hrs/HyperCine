@@ -280,7 +280,7 @@ class OptInLaneTest(unittest.TestCase):
             "VK_ICD_FILENAMES": "/inherited/nvidia/nvidia_icd.json",
         }
         proc = subprocess.run(
-            [sys.executable, "-B", wrapper.__file__, "/bin/true"],
+            [sys.executable, "-B", wrapper.__file__, sys.executable],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
