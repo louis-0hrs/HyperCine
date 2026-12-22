@@ -379,7 +379,7 @@ CTests remain ignored. On current main the CTest totals are 199 overall,
 
 The mandatory gate binds its own registration: `standalone_gate_guardrails`
 runs `ci/test_standalone_gate.py` with `-B`, labels `validation;gate-integrity`
-and a 60 s timeout, and `validate_gate_guardrails` requires exactly that one
+and a 180 s timeout, and `validate_gate_guardrails` requires exactly that one
 CTest entry, its exact command, the exact two-label set and a numeric timeout.
 `CMakeLists.txt` fails configuration when `ci/run_standalone.py` or
 `ci/test_standalone_gate.py` is missing or a directory (`Required standalone
@@ -1395,3 +1395,28 @@ exit 0; frozen upstream unchanged. The consolidation is a review artifact:
 internal test infrastructure only, no decoded-pixel, SDK product or SMPTE
 VC-5 conformance claim. Independent Linux replay of this consolidated head
 remains required.
+
+### Guardrails timeout correction (2026-12-22)
+
+The 2026-12-20 review of Draft #690 recorded the registered 60 s ceiling
+for `standalone_gate_guardrails` as already reached or exceeded by the
+measured native Windows runtime (60.06 s normal / 57.48 s optimized), so a
+slow-host run could be killed as a failure with no gate defect behind it.
+The registered ceiling is now 180 s in `CMakeLists.txt`, `validate_gate_guardrails`
+in `ci/run_standalone.py` and the S9 mirror tests in
+`ci/test_standalone_gate.py`; no test, assertion or coverage was removed.
+
+Native Windows repetitions on this branch (Windows 11 x86_64, 16 logical
+CPUs, CPython 3.12.10, MSVC 19.44, CMake 3.31.12, Ninja Release,
+standalone ON, upstream OFF, CUDA OFF, external decode required): the
+registered `ctest -R '^standalone_gate_guardrails$'` command passed six
+times, 47.25 / 45.36 / 45.87 s before and 46.26 / 45.39 / 45.40 s after
+the timeout change; the direct module `python -B ci/test_standalone_gate.py`
+passed in 51.66 / 47.86 / 49.61 s and `python -B -O
+ci/test_standalone_gate.py` in 49.09 / 48.92 / 47.52 s before the change
+and 47.59 / 47.02 s after it (128/128 OK in each run). The slowest measured
+runtime including the earlier receipt is 60.06 s, so 180 s is a bounded
+ceiling of about 3x that value, while the rejected 60 s ceiling left no
+headroom for the 60.06 s observation. The fresh strict serial gate on the
+exact final head is recorded on the pull request; the host-specific gate
+log and build directory stay outside the repository.

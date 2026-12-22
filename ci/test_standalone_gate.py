@@ -309,7 +309,7 @@ class GateSelfBindingTests(unittest.TestCase):
             'command': [str(python), '-B',
                         str(path_class(root) / 'ci' / 'test_standalone_gate.py')],
             'properties': [{'name': 'LABELS', 'value': ['validation', 'gate-integrity']},
-                           {'name': 'TIMEOUT', 'value': 60}]}]}
+                           {'name': 'TIMEOUT', 'value': 180}]}]}
 
     def test_gate_guardrails_command_and_properties_are_bound(self):
         name = 'standalone_gate_guardrails'
@@ -337,8 +337,8 @@ class GateSelfBindingTests(unittest.TestCase):
                         'value', ['validation', 'gate-integrity', 'extra']),
                     'labels-unknown': lambda tests: tests[0]['properties'][0].__setitem__(
                         'value', ['validation', 'unknown-label']),
-                    'timeout-int': lambda tests: tests[0]['properties'][1].__setitem__('value', 61),
-                    'timeout-float': lambda tests: tests[0]['properties'][1].__setitem__('value', 60.5),
+                    'timeout-int': lambda tests: tests[0]['properties'][1].__setitem__('value', 181),
+                    'timeout-float': lambda tests: tests[0]['properties'][1].__setitem__('value', 180.5),
                     'duplicate': lambda tests: tests.append(copy.deepcopy(tests[0])),
                     'missing': lambda tests: tests.pop(0),
                 }
@@ -366,7 +366,7 @@ class GateSelfBindingTests(unittest.TestCase):
         self.assertIn('"${CMAKE_CURRENT_SOURCE_DIR}/ci/test_standalone_gate.py"', registration)
         properties = cmake.split('set_tests_properties(standalone_gate_guardrails', 1)[1].split(')', 1)[0]
         self.assertIn('LABELS "validation;gate-integrity"', properties)
-        self.assertIn('TIMEOUT 60', properties)
+        self.assertIn('TIMEOUT 180', properties)
         guard = cmake.split('# Issue #303 S9:', 1)[1].split('add_test(NAME standalone_gate_guardrails', 1)[0]
         for filename in ('ci/run_standalone.py', 'ci/test_standalone_gate.py'):
             self.assertIn('"${PROJECT_SOURCE_DIR}/' + filename + '"', guard)

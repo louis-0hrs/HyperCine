@@ -447,7 +447,7 @@ def validate_gate_guardrails(document, source, python, path_class=Path):
             or set(labels) != {'validation', 'gate-integrity'}):
         raise ValueError('invalid mandatory gate CTest labels: ' + name)
     value = properties.get('TIMEOUT')
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != 60:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != 180:
         raise ValueError('invalid mandatory gate CTest timeout: ' + name)
 
 

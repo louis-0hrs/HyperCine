@@ -1173,8 +1173,10 @@ if(HYPERCINE_BUILD_STANDALONE)
         endforeach()
         add_test(NAME standalone_gate_guardrails COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/ci/test_standalone_gate.py")
+        # #303: the mirrored gate measured 45-60 s on the Windows host, so the
+        # 60 s ceiling was reached or exceeded; bound it at 180 s.
         set_tests_properties(standalone_gate_guardrails PROPERTIES
-            LABELS "validation;gate-integrity" TIMEOUT 60)
+            LABELS "validation;gate-integrity" TIMEOUT 180)
         # Issue #303 S11: the upstream verifier sources the runner imports
         # and the gate requires must also fail configuration when missing;
         # a deleted verifier is not left to fail only when the gate runs.
