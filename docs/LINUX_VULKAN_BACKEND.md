@@ -387,5 +387,10 @@ ctest --test-dir build-vulkan -C Release -R '^vulkan_inverse_spatial26' --output
 The parity test uses `HyperCine_InverseSpatial2D_CPU` for every active sample
 and separately checks zero output padding. It treats missing hardware as a
 CTest skip unless invoked with `--gpu-required`. The invalid-input and
-no-device CTests force a loader with no ICD and cannot skip. This is a
-stage-level arithmetic check, not external decoder or codec qualification.
+no-device CTests force a loader with no ICD and cannot skip. Before parity,
+the same binary also runs the lost-device and unresolved-wait quarantine
+controls through the existing fault seam (or run only those with
+`--quarantine-only`). They require any usable Vulkan frontend, including a
+software device, and assert that `InverseSpatial26` refuses before creating a
+buffer or pipeline or reaching the queue. This is a stage-level arithmetic
+check, not external decoder or codec qualification.

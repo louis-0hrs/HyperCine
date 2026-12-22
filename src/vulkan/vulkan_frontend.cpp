@@ -1596,6 +1596,7 @@ standalone::Plane InverseSpatial26(VulkanFrontend& frontend, const standalone::W
     auto* impl = frontend.impl_;
     if (!impl)
         throw InverseSpatial26Unavailable("Vulkan inverse has no usable device: " + frontend.info().notes);
+    impl->require_usable();
     const auto type = impl->props.deviceType;
     if (type != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && type != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
         throw InverseSpatial26Unavailable(std::string("Vulkan inverse requires a physical GPU; selected ") +

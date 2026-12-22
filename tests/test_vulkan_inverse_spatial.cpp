@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 
 #include "vulkan_inverse.h"
+#include "vulkan_test_seam.h"
 #include "hypercine/wavelet.h"
 
 #include <algorithm>
@@ -11,6 +12,7 @@
 #include <limits>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 using hypercine::standalone::Plane;
@@ -156,12 +158,109 @@ void gpu_parity(VulkanFrontend& gpu, Coverage& coverage) {
     if (base.width != 1920 || base.height != 1080 || base.pixels == perturbed.pixels)
         throw std::runtime_error("coarsest LL perturbation must propagate to 1920x1080");
 }
+
+// A forward call creates the full session bundle and dispatches once. Its wait
+// is where the existing fault seam makes the session lost or quarantines it.
+void forward_convert(VulkanFrontend& gpu) {
+    constexpr int width = 64, height = 16, c_stride = 32;
+    std::vector<uint8_t> bgra(static_cast<std::size_t>(width) * 4u * height, 0x40);
+    std::vector<int16_t> y(static_cast<std::size_t>(width) * height, 0);
+    std::vector<int16_t> cr(static_cast<std::size_t>(c_stride) * height, 0);
+    std::vector<int16_t> cb(static_cast<std::size_t>(c_stride) * height, 0);
+    gpu.ConvertBgra(bgra.data(), bgra.size(), width, height,
+                    static_cast<std::size_t>(width) * 4u,
+                    y.data(), width, cr.data(), cb.data(), c_stride);
+}
+
+void quarantine_arm(bool lost) {
+    using hypercine::vulkan::detail::Stage;
+    using hypercine::vulkan::detail::counters;
+    const std::string name = lost ? "lost-wait" : "unknown-wait";
+    const auto base = counters();
+    {
+        VulkanFrontend session;
+        if (!session.info().available)
+            throw std::runtime_error(name + ": a second frontend session is unavailable: " +
+                                     session.info().notes);
+
+        if (lost) {
+            hypercine::vulkan::detail::fail_next_result(Stage::QueueWaitIdle, -4);
+        } else {
+            hypercine::vulkan::detail::fail_next_result(Stage::QueueWaitIdle, -1);
+            hypercine::vulkan::detail::fail_retry_result(Stage::QueueWaitIdle, -1);
+        }
+        bool forward_threw = false;
+        std::string forward_why;
+        try {
+            forward_convert(session);
+        } catch (const std::exception& e) {
+            forward_threw = true;
+            forward_why = e.what();
+        }
+        if (!forward_threw)
+            throw std::runtime_error(name + ": forward wait fault did not throw");
+        const auto after_forward = counters();
+        const uint64_t faults = after_forward.faults - base.faults;
+        if (faults != (lost ? 1u : 2u))
+            throw std::runtime_error(name + ": wait faults fired=" + std::to_string(faults));
+        const std::string forward_marker = lost ? "VK_ERROR_DEVICE_LOST" : "completion is unknown";
+        if (forward_why.find(forward_marker) == std::string::npos)
+            throw std::runtime_error(name + ": forward refusal did not name '" + forward_marker +
+                                     "': " + forward_why);
+
+        // The entry guard must refuse before any driver object is created and
+        // before a submit or wait can reach the queue.
+        const auto before = counters();
+        bool threw = false;
+        std::string why;
+        try {
+            (void)InverseSpatial26(session, fixture(9, 5, 0x1337beefu));
+        } catch (const std::exception& e) {
+            threw = true;
+            why = e.what();
+        }
+        const auto after = counters();
+        if (!threw)
+            throw std::runtime_error(name + ": inverse accepted a quarantined session");
+        const std::string marker = lost ? "VK_ERROR_DEVICE_LOST" : "unresolved wait";
+        if (why.find(marker) == std::string::npos)
+            throw std::runtime_error(name + ": inverse refusal did not name '" + marker + "': " + why);
+        if (after.created != before.created || after.destroyed != before.destroyed ||
+            after.abandoned != before.abandoned)
+            throw std::runtime_error(name + ": inverse refusal touched a driver object: created " +
+                                     std::to_string(after.created - before.created) + " destroyed " +
+                                     std::to_string(after.destroyed - before.destroyed) + " abandoned " +
+                                     std::to_string(after.abandoned - before.abandoned));
+        if (after.idle_waits != before.idle_waits || after.faults != before.faults)
+            throw std::runtime_error(name + ": inverse refusal reached the queue: idle_waits " +
+                                     std::to_string(after.idle_waits - before.idle_waits) + " faults " +
+                                     std::to_string(after.faults - before.faults));
+    }
+
+    const auto after = counters();
+    const uint64_t created = after.created - base.created;
+    const uint64_t destroyed = after.destroyed - base.destroyed;
+    const uint64_t lost_objects = after.lost - base.lost;
+    const uint64_t abandoned = after.abandoned - base.abandoned;
+    if (created != destroyed + lost_objects + abandoned || created != 20 ||
+        lost_objects != 0 || abandoned != 0)
+        throw std::runtime_error(name + ": teardown accounting does not close: created=" +
+                                 std::to_string(created) + " destroyed=" + std::to_string(destroyed) +
+                                 " lost=" + std::to_string(lost_objects) + " abandoned=" +
+                                 std::to_string(abandoned));
+    std::cout << "PASS " << name << " quarantine control created=" << created << '\n';
+}
+
+void quarantine_controls() {
+    quarantine_arm(true);
+    quarantine_arm(false);
+}
 } // namespace
 
 int main(int argc, char** argv) {
     const std::string mode = argc == 2 ? argv[1] : "";
     if (argc > 2 || (argc == 2 && mode != "--invalid-only" && mode != "--expect-no-device" &&
-                     mode != "--gpu-required")) {
+                     mode != "--gpu-required" && mode != "--quarantine-only")) {
         std::cerr << "invalid test argument\n";
         return 1;
     }
@@ -181,6 +280,14 @@ int main(int argc, char** argv) {
             }
             throw std::runtime_error("valid inverse succeeded without a device");
         }
+        if (mode == "--quarantine-only") {
+            if (!gpu.info().available)
+                throw InverseSpatial26Unavailable("Vulkan quarantine controls have no usable device: " +
+                                                  gpu.info().notes);
+            quarantine_controls();
+            return 0;
+        }
+        if (gpu.info().available) quarantine_controls();
         Coverage coverage;
         gpu_parity(gpu, coverage);
         if (!coverage.positive || !coverage.negative || !coverage.padding ||
@@ -198,7 +305,7 @@ int main(int argc, char** argv) {
         std::cout << '\n';
         return 0;
     } catch (const InverseSpatial26Unavailable& e) {
-        const bool optional = argc == 1;
+        const bool optional = argc == 1 || mode == "--quarantine-only";
         std::cerr << (optional ? "SKIP: " : "FAIL: ") << e.what() << '\n';
         return optional ? 77 : 1;
     } catch (const std::exception& e) {

@@ -17,8 +17,11 @@ namespace hypercine::vulkan {
 // Strides are in samples, multiples of 8, and must cover every row in the
 // owning vector. Malformed inputs throw invalid_argument, even without a device.
 // Requires a discrete or integrated GPU; no software device, CPU fallback,
-// or partial result. Like the forward methods, calls on one frontend are serial.
-// Multilevel callers supply the previous result as the next LL themselves.
+// or partial result. Like the forward methods, a session made unusable by a
+// device loss, an unresolved wait or a failed cleanup throws runtime_error
+// from the entry guard before any buffer or pipeline is created. Like the
+// forward methods, calls on one frontend are serial. Multilevel callers
+// supply the previous result as the next LL themselves.
 struct InverseSpatial26Unavailable : std::runtime_error {
     using std::runtime_error::runtime_error;
 };
