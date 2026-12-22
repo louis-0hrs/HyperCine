@@ -359,9 +359,8 @@ uint32_t pick_buffer_memory_type(const VkPhysicalDeviceMemoryProperties& mem,
     const uint32_t n = mem.memoryTypeCount > 32u ? 32u : mem.memoryTypeCount;
     for (uint32_t i = 0; i < n; ++i) flags[i] = mem.memoryTypes[i].propertyFlags;
     const uint32_t base = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    const uint32_t cached = base | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-    int32_t idx = admission::select_memory_type(n, flags, memory_type_bits, cached, 0u);
-    if (idx < 0) idx = admission::select_memory_type(n, flags, memory_type_bits, base, 0u);
+    const int32_t idx = admission::select_preferred_memory_type(
+        n, flags, memory_type_bits, base, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0u);
     return idx < 0 ? kInvalid : static_cast<uint32_t>(idx);
 }
 

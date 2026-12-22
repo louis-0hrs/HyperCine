@@ -176,15 +176,26 @@ bool run_wavelet_v_parity(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
     return ok;
 }
 
-double median_wall_ms(int reps, const std::function<void()>& fn) {
-    fn(); // warmup
+// Each timed repetition starts from poisoned outputs and is checked after the
+// clock stops. A call that became a no-op after warm-up therefore leaves the
+// poison in place and fails the gate; the check itself is never timed.
+double median_wall_ms(int reps, const std::function<void()>& poison,
+                      const std::function<void()>& fn,
+                      const std::function<bool()>& verify) {
+    poison();
+    fn(); // warmup with the same preparation as every measured call
     std::vector<double> ms;
     ms.reserve(static_cast<size_t>(reps));
     for (int i = 0; i < reps; ++i) {
+        poison();
         auto t0 = std::chrono::steady_clock::now();
         fn();
         auto t1 = std::chrono::steady_clock::now();
         ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
+        if (!verify()) {
+            std::printf("S24 NOOP measured call left poisoned output unchanged\n");
+            ++g_failures;
+        }
     }
     std::sort(ms.begin(), ms.end());
     return ms[ms.size() / 2];
@@ -204,6 +215,10 @@ int main() {
         std::printf("S24 RESULT: FAIL (no Vulkan device)\n");
         return 1;
     }
+    // Parity is portable across a real device (llvmpipe included). The wall
+    // ceilings below are an explicit NVIDIA A2 measurement; another host gets
+    // NOT_RUN for that section, never a timing claim or a fabricated pass.
+    const bool is_a2 = std::strstr(vk.info().device_name.c_str(), "NVIDIA A2") != nullptr;
 
     const int geometries[3][2] = {{128, 24}, {256, 256}, {1920, 1088}};
     uint64_t samples = 0;
@@ -222,46 +237,79 @@ int main() {
     const double ceiling_color = 100.0;
     const double ceiling_h = 60.0;
     const double ceiling_v = 60.0;
+    const int16_t poison16 = static_cast<int16_t>(0x5A5A);
 
     double color_ms = 0.0, h_ms = 0.0, v_ms = 0.0;
-    {
-        const size_t stride = static_cast<size_t>(W) * 4;
-        auto bgra = make_bgra(W, H, stride, 0x52435701u);
-        const int y_stride = (W + 7) & ~7;
-        const int c_stride = ((W / 2) + 7) & ~7;
-        std::vector<int16_t> y(static_cast<size_t>(y_stride) * H, 0);
-        std::vector<int16_t> cr(static_cast<size_t>(c_stride) * H, 0);
-        std::vector<int16_t> cb(static_cast<size_t>(c_stride) * H, 0);
-        color_ms = median_wall_ms(reps, [&]() {
-            vk.ConvertBgra(bgra.data(), bgra.size(), W, H, stride,
-                           y.data(), y_stride, cr.data(), cb.data(), c_stride);
-        });
+    bool wall_ok = true;
+    if (is_a2) {
+        {
+            const size_t stride = static_cast<size_t>(W) * 4;
+            auto bgra = make_bgra(W, H, stride, 0x52435701u);
+            const int y_stride = (W + 7) & ~7;
+            const int c_stride = ((W / 2) + 7) & ~7;
+            std::vector<int16_t> y(static_cast<size_t>(y_stride) * H, 0);
+            std::vector<int16_t> cr(static_cast<size_t>(c_stride) * H, 0);
+            std::vector<int16_t> cb(static_cast<size_t>(c_stride) * H, 0);
+            auto poison = [&]() {
+                std::fill(y.begin(), y.end(), poison16);
+                std::fill(cr.begin(), cr.end(), poison16);
+                std::fill(cb.begin(), cb.end(), poison16);
+            };
+            auto verify = [&]() {
+                return std::any_of(y.begin(), y.end(), [&](int16_t v) { return v != poison16; }) ||
+                       std::any_of(cr.begin(), cr.end(), [&](int16_t v) { return v != poison16; }) ||
+                       std::any_of(cb.begin(), cb.end(), [&](int16_t v) { return v != poison16; });
+            };
+            color_ms = median_wall_ms(reps, poison, [&]() {
+                vk.ConvertBgra(bgra.data(), bgra.size(), W, H, stride,
+                               y.data(), y_stride, cr.data(), cb.data(), c_stride);
+            }, verify);
+        }
+        {
+            auto src = make_plane(W, H, W, 0x52435702u);
+            const int half = W / 2;
+            const int ostride = (half + 7) & ~7;
+            std::vector<int16_t> low(static_cast<size_t>(ostride) * H, 0);
+            std::vector<int16_t> high(static_cast<size_t>(ostride) * H, 0);
+            auto poison = [&]() {
+                std::fill(low.begin(), low.end(), poison16);
+                std::fill(high.begin(), high.end(), poison16);
+            };
+            auto verify = [&]() {
+                return std::any_of(low.begin(), low.end(), [&](int16_t v) { return v != poison16; }) ||
+                       std::any_of(high.begin(), high.end(), [&](int16_t v) { return v != poison16; });
+            };
+            h_ms = median_wall_ms(reps, poison, [&]() {
+                vk.ForwardHorizontal26(src.data(), W, H, W,
+                                       low.data(), ostride, high.data(), ostride);
+            }, verify);
+        }
+        {
+            const int stride = W;
+            auto src = make_plane(W, H, stride, 0x52435703u);
+            const int half_h = H / 2;
+            const int ostride = (W + 7) & ~7;
+            std::vector<int16_t> low(static_cast<size_t>(ostride) * half_h, 0);
+            std::vector<int16_t> high(static_cast<size_t>(ostride) * half_h, 0);
+            auto poison = [&]() {
+                std::fill(low.begin(), low.end(), poison16);
+                std::fill(high.begin(), high.end(), poison16);
+            };
+            auto verify = [&]() {
+                return std::any_of(low.begin(), low.end(), [&](int16_t v) { return v != poison16; }) ||
+                       std::any_of(high.begin(), high.end(), [&](int16_t v) { return v != poison16; });
+            };
+            v_ms = median_wall_ms(reps, poison, [&]() {
+                vk.ForwardVertical26(src.data(), W, H, stride,
+                                     low.data(), ostride, high.data(), ostride);
+            }, verify);
+        }
+        wall_ok = color_ms <= ceiling_color && h_ms <= ceiling_h && v_ms <= ceiling_v;
+        std::printf("S24 A2_PERF: RUN (device=%s)\n", vk.info().device_name.c_str());
+    } else {
+        std::printf("S24 A2_PERF: NOT_RUN (device=%s is not the requested NVIDIA A2; "
+                    "no timing claim, parity only)\n", vk.info().device_name.c_str());
     }
-    {
-        auto src = make_plane(W, H, W, 0x52435702u);
-        const int half = W / 2;
-        const int ostride = (half + 7) & ~7;
-        std::vector<int16_t> low(static_cast<size_t>(ostride) * H, 0);
-        std::vector<int16_t> high(static_cast<size_t>(ostride) * H, 0);
-        h_ms = median_wall_ms(reps, [&]() {
-            vk.ForwardHorizontal26(src.data(), W, H, W,
-                                   low.data(), ostride, high.data(), ostride);
-        });
-    }
-    {
-        const int stride = W;
-        auto src = make_plane(W, H, stride, 0x52435703u);
-        const int half_h = H / 2;
-        const int ostride = (W + 7) & ~7;
-        std::vector<int16_t> low(static_cast<size_t>(ostride) * half_h, 0);
-        std::vector<int16_t> high(static_cast<size_t>(ostride) * half_h, 0);
-        v_ms = median_wall_ms(reps, [&]() {
-            vk.ForwardVertical26(src.data(), W, H, stride,
-                                 low.data(), ostride, high.data(), ostride);
-        });
-    }
-
-    const bool wall_ok = color_ms <= ceiling_color && h_ms <= ceiling_h && v_ms <= ceiling_v;
 
     const uint64_t cases = 9;
     const uint64_t wall_checks = 3;
@@ -271,8 +319,10 @@ int main() {
                 static_cast<unsigned long long>(samples),
                 static_cast<unsigned long long>(wall_checks),
                 static_cast<unsigned long long>(checks));
-    std::printf("S24 wall_ms color=%.1f wavelet_h=%.1f wavelet_v=%.1f ceilings=%.1f/%.1f/%.1f\n",
-                color_ms, h_ms, v_ms, ceiling_color, ceiling_h, ceiling_v);
+    if (is_a2) {
+        std::printf("S24 wall_ms color=%.1f wavelet_h=%.1f wavelet_v=%.1f ceilings=%.1f/%.1f/%.1f\n",
+                    color_ms, h_ms, v_ms, ceiling_color, ceiling_h, ceiling_v);
+    }
 
     if (!parity_ok || !wall_ok || g_failures != 0 || samples != 8630272ull) {
         std::printf("S24 RESULT: FAIL (parity_ok=%d wall_ok=%d failures=%d samples=%llu)\n",
@@ -281,7 +331,12 @@ int main() {
         return 1;
     }
 
-    std::printf("S24 RESULT: PASS (9 parity cases, 8630272 samples, 3 host-cached wall ceilings; host-specific %s)\n",
-                vk.info().device_name.c_str());
+    if (is_a2) {
+        std::printf("S24 RESULT: PASS (9 parity cases, 8630272 samples, 3 poisoned-output A2 wall ceilings; host-specific %s)\n",
+                    vk.info().device_name.c_str());
+    } else {
+        std::printf("S24 RESULT: PASS (9 parity cases, 8630272 samples; A2 performance NOT_RUN on %s)\n",
+                    vk.info().device_name.c_str());
+    }
     return 0;
 }
