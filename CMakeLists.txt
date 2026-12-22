@@ -137,6 +137,12 @@ function(hypercine_register_sdk_free_contracts)
         PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
     set_tests_properties(test_vc5_artifact_scan_mutations
         test_vc5_artifact_scan_mutations_optimized PROPERTIES TIMEOUT 45)
+    add_test(NAME s26_s25_output_parser COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_s26_s25_output_parser.py")
+    add_test(NAME s26_s25_output_parser_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_s26_s25_output_parser.py")
+    set_tests_properties(s26_s25_output_parser s26_s25_output_parser_optimized
+        PROPERTIES LABELS "validation;s26-llvmpipe-parser" TIMEOUT 30)
     # #381: the oracle subprocess and privacy controls are mandatory in both
     # Python modes; actual Debian identity remains host-dependent, never fake PASS.
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/tests/test_ffmpeg_oracle_qualification.py" OR
@@ -341,6 +347,18 @@ if(HYPERCINE_BUILD_TESTS)
 endif()
 
 option(HYPERCINE_ENABLE_VULKAN "Enable experimental Vulkan compute FilmScan3 frontend" OFF)
+# S26 is an opt-in llvmpipe qualification lane, not a generic Linux test. The
+# manifest path comes only from an explicit cache value or environment variable;
+# when neither is set, the live test is not registered at all. The wrapper
+# still fails closed (Exit 1, never 77) if it is invoked without that variable.
+set(HYPERCINE_LLVMPIPE_ICD "" CACHE FILEPATH
+    "Explicit llvmpipe Vulkan ICD manifest for the opt-in S26 software gate")
+if(NOT HYPERCINE_LLVMPIPE_ICD AND DEFINED ENV{HYPERCINE_LLVMPIPE_ICD})
+    if(NOT "$ENV{HYPERCINE_LLVMPIPE_ICD}" STREQUAL "")
+        set(HYPERCINE_LLVMPIPE_ICD "$ENV{HYPERCINE_LLVMPIPE_ICD}" CACHE FILEPATH
+            "Explicit llvmpipe Vulkan ICD manifest for the opt-in S26 software gate" FORCE)
+    endif()
+endif()
 option(HYPERCINE_REQUIRE_EXTERNAL_DECODE "Require standalone FFmpeg decode tests" OFF)
 # This path intentionally returns before any SDK include directory or target.
 set(HYPERCINE_QUALITY_ORACLE_ROOT "" CACHE PATH "Optional verified Windows quality-profile corpus root")
@@ -947,13 +965,18 @@ if(HYPERCINE_BUILD_STANDALONE)
                 set_tests_properties(vulkan_host_cached_memory_4k PROPERTIES
                     LABELS "vulkan;linux" TIMEOUT 600 RUN_SERIAL TRUE)
             endif()
-            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+            # S26: opt-in llvmpipe qualification lane. On a host without an
+            # explicit HYPERCINE_LLVMPIPE_ICD the test is not registered, so
+            # it cannot pass for a generic Linux Vulkan test. There is no
+            # SKIP_RETURN_CODE: a missing lane or device is red, never skip.
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HYPERCINE_LLVMPIPE_ICD)
                 add_test(NAME vulkan_host_cached_memory_4k_llvmpipe
                     COMMAND "${Python3_EXECUTABLE}" -B
                         "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_llvmpipe.py"
                         "$<TARGET_FILE:test_vulkan_host_cached_memory_4k>")
                 set_tests_properties(vulkan_host_cached_memory_4k_llvmpipe PROPERTIES
-                    LABELS "vulkan;linux;software" TIMEOUT 600 RUN_SERIAL TRUE)
+                    LABELS "vulkan;linux;software;llvmpipe-opt-in" TIMEOUT 600 RUN_SERIAL TRUE
+                    ENVIRONMENT "HYPERCINE_LLVMPIPE_ICD=${HYPERCINE_LLVMPIPE_ICD}")
             endif()
         endif()
         if(HYPERCINE_ENABLE_CUDA)
