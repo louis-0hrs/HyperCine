@@ -7,15 +7,20 @@
 Read-only. Extracts the band quant/scale tags the SDK wrote and compares them
 against the SDK-free calculator (`quality_state_probe`). Nothing here is an
 encoder: this only states whether the shared calculator reproduces the bytes
-the SDK actually emitted for every profile, and if not, at which slot.
+the SDK actually emitted for every profile, and if not, at which slot. An
+optional report must be a new file outside the corpus in an existing directory.
+Publication leaves its private staging directory in place, including on error.
 """
 import argparse
+import contextlib
 import hashlib
 import json
 import subprocess
 import struct
 import sys
 from pathlib import Path
+
+from p6_output_paths import Directory, absolute_path, component, within
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 import reference_sample as sample  # noqa: E402
@@ -114,10 +119,36 @@ def main():
     p.add_argument("--corpus", required=True, type=Path)
     p.add_argument("--probe", required=True, type=Path)
     p.add_argument("--geometry", default="1080p-16f")
-    p.add_argument("--report", type=Path)
+    p.add_argument("--report", type=Path,
+                   help="new report outside the corpus; parent directory must exist "
+                        "(private staging directory is retained)")
     args = p.parse_args()
 
-    root = args.corpus.resolve()
+    try:
+        with contextlib.ExitStack() as stack:
+            root = args.corpus.resolve()
+            destination = None
+            if args.report is not None:
+                output = absolute_path(args.report)
+                component(output.name)
+                corpus = stack.enter_context(Directory.open(args.corpus))
+                parent = stack.enter_context(Directory.open(output.parent))
+                root = corpus.path
+                if within(parent.path / output.name, corpus.path) or corpus.identity in parent.ancestors:
+                    raise ValueError("report destination must be outside the corpus")
+                parent.require_absent(output.name)
+                corpus.visible()
+                destination = (corpus, parent, output.name)
+            measure(args, root, destination)
+        return 0
+    except (OSError, ValueError):
+        # Filesystem errors can contain private corpus or report paths.
+        print("FAIL profile measurement (missing, changed, or unsafe evidence or report)",
+              file=sys.stderr)
+        return 1
+
+
+def measure(args, root, destination):
     result = {"geometry": args.geometry, "profiles": {}, "inventory": {}}
 
     # Fail closed on the transfer index before any packet is read.
@@ -226,10 +257,18 @@ def main():
               flush=True)
 
     text = json.dumps(result, indent=1, sort_keys=False)
-    if args.report:
-        args.report.parent.mkdir(parents=True, exist_ok=True)
-        args.report.write_text(text + "\n")
-        print("wrote", args.report)
+    if destination is not None:
+        corpus, parent, name = destination
+        corpus.visible()
+        # A pinned parent could have moved into the corpus while measuring.
+        # Reopen its requested path and verify both identity and ancestry.
+        with Directory.open(parent.requested) as current_parent:
+            if (current_parent.identity != parent.identity or
+                    within(current_parent.path / name, corpus.path) or
+                    corpus.identity in current_parent.ancestors):
+                raise ValueError("report parent changed or entered corpus")
+            current_parent.publish(name, (text + "\n").encode("utf-8"))
+        print("wrote report")
     else:
         print(text)
 
@@ -239,4 +278,4 @@ def sha_bytes(data):
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())

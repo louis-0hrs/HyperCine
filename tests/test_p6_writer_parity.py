@@ -19,6 +19,7 @@ from unittest import mock
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
 import p6_writer_parity as gate
 import p6_output_paths as paths
+from test_p6_profile_measure import P6ProfileReportSafety
 
 
 class RawPathSpelling(unittest.TestCase):
@@ -269,6 +270,24 @@ class OutputOwnership(unittest.TestCase):
         self.assertEqual(snapshot, self.snapshot())
         self.assertEqual(self.sentinel.read_bytes(), b"retained evidence")
 
+    def tree_snapshot(self):
+        entries = {}
+        for path in sorted(self.root.rglob("*")):
+            relative = path.relative_to(self.root).as_posix()
+            if path.is_symlink():
+                entries[relative] = "link:" + os.readlink(path)
+            elif path.is_dir():
+                entries[relative] = "directory"
+            else:
+                entries[relative] = "file:" + gate.sha_file(path)
+        return entries
+
+    def refused_before_creation(self, emit=None):
+        before = self.tree_snapshot()
+        child = self.refused(emit)
+        self.assertEqual(self.tree_snapshot(), before)
+        return child
+
     def emit(self, command, **kwargs):
         output = Path(command[command.index("--quality") + 2])
         output.mkdir()
@@ -312,6 +331,8 @@ class OutputOwnership(unittest.TestCase):
         report = json.loads(self.report.read_text())
         self.assertEqual(report["status"], "PASS")
         self.assertEqual(report["failures"], [])
+        self.assertEqual(set(report["profiles"]), {"filmscan3"})
+        self.assertEqual(report["profiles"]["filmscan3"]["requested_frames"], 2)
         self.assertTrue((self.work / "filmscan3" / "inputs" / "input_0000.bgra").is_file())
         self.assertTrue((self.work / "filmscan3" / "samples" / "trace.json").is_file())
         self.preserved(before)
@@ -400,15 +421,22 @@ class OutputOwnership(unittest.TestCase):
 
     def test_invalid_selectors_fail_before_any_output_creation(self):
         cases = [("profiles", value) for value in ("", "../filmscan3", "filmscan3,filmscan3", "C:escape", "filmscan3,")]
-        cases += [("geometry", value) for value in ("../1080p-16f", "a/b", "a\\b", "C:escape", "CON", "name.")]
+        cases += [("geometry", value) for value in (
+            "../1080p-16f", "a/b", "a\\b", "C:escape", "CON", "name.",
+            "_hidden", "-hidden", ".hidden")]
         cases += [("max_frames", value) for value in (0, -1)]
-        for field, value in cases:
+        for position, (field, value) in enumerate(cases):
             old = getattr(self.args, field)
+            old_work, old_report = self.args.work, self.args.report
+            self.args.work = self.root / ("refused-work-%d" % position)
+            self.args.report = self.root / ("refused-report-%d.json" % position)
             with self.subTest(field=field, value=value):
                 setattr(self.args, field, value)
-                self.refused().assert_not_called()
-                self.assertFalse(self.work.exists())
+                self.refused_before_creation().assert_not_called()
+                self.assertFalse(self.args.work.exists())
+                self.assertFalse(self.args.report.exists())
             setattr(self.args, field, old)
+            self.args.work, self.args.report = old_work, old_report
 
     def test_windows_special_report_components_are_rejected_portably(self):
         for name in ("NUL", "CON.json", "file:stream", "trailing.", "trailing "):
@@ -422,8 +450,24 @@ class OutputOwnership(unittest.TestCase):
             with self.subTest(value=value):
                 self.frames[0]["frame_index"] = value
                 self.update_manifest()
-                self.refused().assert_not_called()
+                self.refused_before_creation().assert_not_called()
                 self.assertFalse(self.work.exists())
+
+    def test_manifest_frame_pins_disagreeing_with_transfer_index_are_refused(self):
+        for field, value in (("input_byte_length", 65), ("sdk_sha256", "0" * 64)):
+            original = self.frames[0][field]
+            with self.subTest(field=field):
+                self.frames[0][field] = value
+                self.update_manifest()
+                before = self.tree_snapshot()
+                with self.harness() as child:
+                    with self.assertRaisesRegex(SystemExit, "disagrees with the transfer index"):
+                        gate._run(self.args)
+                child.assert_not_called()
+                self.assertEqual(self.tree_snapshot(), before)
+                self.assertFalse(self.work.exists())
+            self.frames[0][field] = original
+            self.update_manifest()
 
     def test_tampered_original_input_and_sdk_rejected_before_creation(self):
         folder = self.base / "frames" / "filmscan3-sequence-1920x1080" / "frame_0000"
@@ -432,7 +476,7 @@ class OutputOwnership(unittest.TestCase):
             original = path.read_bytes()
             with self.subTest(name=name):
                 path.write_bytes(bytes([99]) + original[1:])
-                self.refused().assert_not_called()
+                self.refused_before_creation().assert_not_called()
                 self.assertFalse(self.work.exists())
             path.write_bytes(original)
 
@@ -442,7 +486,7 @@ class OutputOwnership(unittest.TestCase):
         for rel in ("../escape", "C:escape", "a\\b", "/absolute", "a//b", "NUL"):
             with self.subTest(rel=rel):
                 path.write_bytes(original + (rel + "\t1\t" + "0" * 64 + "\n").encode("ascii"))
-                self.refused().assert_not_called()
+                self.refused_before_creation().assert_not_called()
                 self.assertFalse(self.work.exists())
 
     def test_encoder_failure_does_not_publish_or_echo_untrusted_child_text(self):
@@ -567,18 +611,25 @@ class OutputOwnership(unittest.TestCase):
 
     def test_transfer_index_growth_rejected_before_parsing_or_work_creation(self):
         index = self.corpus / "TRANSFER_SHA256.tsv"
-        limit = index.stat().st_size
+        original = index.read_bytes()
+        limit = len(original)
+        before = self.tree_snapshot()
         def grow():
             with index.open("ab") as writer:
                 writer.write(b"extra" * 20)
-        with mock.patch.object(gate, "MAX_TRANSFER_INDEX_BYTES", limit), \
-                probe_reads(index.name, before_first=grow) as probes, \
-                mock.patch.object(gate, "parse_transfer_index") as parse, self.harness() as child:
-            with self.assertRaisesRegex(ValueError, "grew beyond"):
-                gate._run(self.args)
+        try:
+            with mock.patch.object(gate, "MAX_TRANSFER_INDEX_BYTES", limit), \
+                    probe_reads(index.name, before_first=grow) as probes, \
+                    mock.patch.object(gate, "parse_transfer_index") as parse, self.harness() as child:
+                with self.assertRaisesRegex(ValueError, "grew beyond"):
+                    gate._run(self.args)
+        finally:
+            index.write_bytes(original)
         parse.assert_not_called()
         child.assert_not_called()
         self.assertFalse(self.work.exists())
+        self.assertFalse(self.report.exists())
+        self.assertEqual(self.tree_snapshot(), before)
         self.assertEqual(probes[0].returned, limit + 1)
 
     def test_transfer_index_parser_and_report_hash_share_the_same_snapshot(self):
@@ -594,23 +645,30 @@ class OutputOwnership(unittest.TestCase):
 
     def test_manifest_growth_after_fstat_rejected_before_json_or_work(self):
         manifest = self.base / "manifest.json"
-        length = manifest.stat().st_size
+        original = manifest.read_bytes()
+        length = len(original)
+        before = self.tree_snapshot()
         def grow():
             with manifest.open("ab") as writer:
                 writer.write(b" " * 100)
-        with probe_reads(manifest.name, before_first=grow) as probes, \
-                mock.patch.object(gate.json, "loads") as parse, self.harness() as child:
-            with self.assertRaisesRegex(ValueError, "grew beyond"):
-                gate._run(self.args)
+        try:
+            with probe_reads(manifest.name, before_first=grow) as probes, \
+                    mock.patch.object(gate.json, "loads") as parse, self.harness() as child:
+                with self.assertRaisesRegex(ValueError, "grew beyond"):
+                    gate._run(self.args)
+        finally:
+            manifest.write_bytes(original)
         parse.assert_not_called()
         child.assert_not_called()
         self.assertFalse(self.work.exists())
+        self.assertFalse(self.report.exists())
+        self.assertEqual(self.tree_snapshot(), before)
         self.assertEqual(probes[0].returned, length + 1)
 
     def test_transfer_manifest_trace_and_packet_budgets_are_enforced(self):
         for constant in ("MAX_TRANSFER_INDEX_BYTES", "MAX_MANIFEST_BYTES", "MAX_INPUT_BYTES", "MAX_PACKET_BYTES"):
             with self.subTest(budget=constant), mock.patch.object(gate, constant, 1):
-                self.refused().assert_not_called()
+                self.refused_before_creation().assert_not_called()
                 self.assertFalse(self.work.exists())
         with mock.patch.object(gate, "MAX_TRACE_BYTES", 1):
             self.refused().assert_called_once()
@@ -659,6 +717,19 @@ class OutputOwnership(unittest.TestCase):
         data = b"artifact.bin\t" + b"9" * 10000 + b"\t" + b"0" * 64 + b"\n"
         with self.assertRaisesRegex(SystemExit, "invalid transfer size/hash"):
             gate.parse_transfer_index(data)
+
+    def test_overlong_transfer_size_rejected_before_work_creation(self):
+        index = self.corpus / "TRANSFER_SHA256.tsv"
+        original = index.read_bytes()
+        before = self.tree_snapshot()
+        try:
+            index.write_bytes(b"artifact.bin\t" + b"9" * 10000 + b"\t" + b"0" * 64 + b"\n")
+            self.refused_before_creation().assert_not_called()
+            self.assertFalse(self.work.exists())
+            self.assertFalse(self.report.exists())
+        finally:
+            index.write_bytes(original)
+        self.assertEqual(self.tree_snapshot(), before)
 
 
 if __name__ == "__main__":

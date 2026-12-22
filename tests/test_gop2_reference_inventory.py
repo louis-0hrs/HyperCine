@@ -3,16 +3,432 @@
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Negative integrity/path tests; synthetic bytes never qualify an SDK oracle."""
+import contextlib
+import hashlib
 import importlib.util
+import inspect
 import json
+import os
 from pathlib import Path
+import subprocess
+import sys
 import tempfile
+import textwrap
 import unittest
+from unittest import mock
 
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / 'tools'))
 spec = importlib.util.spec_from_file_location(
-    'gop2_inventory', Path(__file__).resolve().parents[1] / 'tools/gop2_reference_inventory.py')
+    'gop2_inventory', ROOT / 'tools' / 'gop2_reference_inventory.py')
 module = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(module)
+
+
+class ReadProbe:
+    """Real file descriptor with deterministic producer changes."""
+    def __init__(self, source, before_first=None, after_eof=None):
+        self.source = source
+        self.before_first = before_first
+        self.after_eof = after_eof
+        self.requests = []
+        self.returned = 0
+
+    def fileno(self):
+        return self.source.fileno()
+
+    def read(self, size=-1):
+        if not isinstance(size, int) or size < 0:
+            raise AssertionError('unbounded payload read')
+        self.requests.append(size)
+        if self.before_first is not None:
+            callback, self.before_first = self.before_first, None
+            callback()
+        result = self.source.read(size)
+        self.returned += len(result)
+        if not result and self.after_eof is not None:
+            callback, self.after_eof = self.after_eof, None
+            callback()
+        return result
+
+
+@contextlib.contextmanager
+def probe_reads(name, **options):
+    original = module.Directory.file
+    probes = []
+
+    @contextlib.contextmanager
+    def controlled(directory, filename, create=False):
+        with original(directory, filename, create=create) as source:
+            if filename == name and not create:
+                probe = ReadProbe(source, **options)
+                probes.append(probe)
+                yield probe
+            else:
+                yield source
+    with mock.patch.object(module.Directory, 'file', controlled):
+        yield probes
+
+
+class ManifestSnapshotTests(unittest.TestCase):
+    """Synthetic manifests exercise discovery reads, never SDK qualification."""
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='gop2-manifest-read-')
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+        self.path = self.root / 'manifest.json'
+
+    def test_oversized_manifest_refused_before_parsing(self):
+        self.path.write_bytes(b'{"claim":"FIELDPLUS","artifacts":[]}')
+        limit = self.path.stat().st_size - 1
+        with mock.patch.object(module, 'MAX_MANIFEST_BYTES', limit), \
+                mock.patch.object(module.json, 'loads') as parse:
+            with self.assertRaisesRegex(ValueError, 'read budget'):
+                module.inventory(self.root)
+        parse.assert_not_called()
+
+    def test_manifest_within_the_budget_is_still_inventoried(self):
+        payload = json.dumps({'claim': 'FIELDPLUS', 'artifacts': []}).encode()
+        self.path.write_bytes(payload)
+        with mock.patch.object(module, 'MAX_MANIFEST_BYTES', len(payload)):
+            result = module.inventory(self.root)
+        self.assertEqual(result['gop2_manifest_candidates'], ['manifest.json'])
+        self.assertEqual(result['manifests'][0]['sha256'], hashlib.sha256(payload).hexdigest())
+
+    def test_actual_four_mib_boundary_is_inclusive(self):
+        budget = 4 * 1024 * 1024
+        self.assertEqual(module.MAX_MANIFEST_BYTES, budget)
+        body = b'{"claim":"FIELDPLUS","artifacts":[]}'
+        payload = body + b' ' * (budget - len(body))
+        self.path.write_bytes(payload)
+        result = module.inventory(self.root)
+        self.assertEqual(result['file_count'], 1)
+        self.assertEqual(result['total_byte_length'], budget)
+        self.assertEqual(result['manifests'][0]['byte_length'], budget)
+        self.assertEqual(result['manifests'][0]['sha256'], hashlib.sha256(payload).hexdigest())
+        self.assertEqual(result['gop2_manifest_candidates'], ['manifest.json'])
+
+    def test_growth_after_the_size_check_refused_before_parsing(self):
+        payload = json.dumps({'claim': 'FIELDPLUS'}).encode()
+        self.path.write_bytes(payload)
+
+        def grow():
+            with self.path.open('ab') as writer:
+                writer.write(b' ' * 100)
+        with probe_reads(self.path.name, before_first=grow) as probes, \
+                mock.patch.object(module.json, 'loads') as parse:
+            with self.assertRaisesRegex(ValueError, 'grew beyond'):
+                module.inventory(self.root)
+        parse.assert_not_called()
+        self.assertEqual(probes[0].returned, len(payload) + 1)
+        self.assertEqual(probes[0].requests, [len(payload), 1])
+
+    def test_truncation_after_the_size_check_refused_before_parsing(self):
+        payload = b'{"claim":"FIELDPLUS"}'
+        shortened = b'{"cl'
+        self.path.write_bytes(payload)
+        with probe_reads(self.path.name,
+                         before_first=lambda: self.path.write_bytes(shortened)) as probes, \
+                mock.patch.object(module.json, 'loads') as parse:
+            with self.assertRaisesRegex(ValueError, '^file ended before declared byte length$'):
+                module.inventory(self.root)
+        parse.assert_not_called()
+        self.assertEqual(len(probes), 1)
+        self.assertEqual(probes[0].returned, len(shortened))
+
+    def test_digest_and_parse_share_one_recorded_snapshot(self):
+        payload = b'{"claim":"FIELDPLUS","artifacts":[]}'
+        replacement = b'{"claim":"2FRAME","artifacts":[]}'
+        self.path.write_bytes(payload)
+        with probe_reads(self.path.name,
+                         after_eof=lambda: self.path.write_bytes(replacement)):
+            result = module.inventory(self.root)
+        row = result['manifests'][0]
+        self.assertEqual(row['sha256'], hashlib.sha256(payload).hexdigest())
+        self.assertEqual(row['byte_length'], len(payload))
+        self.assertEqual(row['gop2_candidate'], True)
+        self.assertEqual(self.path.read_bytes(), replacement)
+
+    def test_renamed_root_keeps_its_pin_until_inventory_returns(self):
+        corpus, moved = self.root / 'corpus', self.root / 'moved'
+        corpus.mkdir()
+        payload = b'{"claim":"FIELDPLUS"}'
+        replacement = b'{"claim":"ORDINARY0"}'
+        manifest = corpus / 'manifest.json'
+        manifest.write_bytes(payload)
+        attempted = []
+
+        def rename_root():
+            attempted.append(True)
+            if os.name == 'nt':
+                # Windows retains handles without FILE_SHARE_DELETE.
+                with self.assertRaises(PermissionError):
+                    corpus.rename(moved)
+            else:
+                # One deterministic callback operates only on this fixture.
+                corpus.rename(moved)
+                corpus.mkdir()
+                (corpus / 'manifest.json').write_bytes(replacement)
+
+        with probe_reads(manifest.name, before_first=rename_root):
+            result = module.inventory(corpus)
+        self.assertEqual(attempted, [True])
+        row = result['manifests'][0]
+        self.assertEqual(row['sha256'], hashlib.sha256(payload).hexdigest())
+        self.assertEqual(row['byte_length'], len(payload))
+        self.assertEqual(result['gop2_manifest_candidates'], ['manifest.json'])
+        if os.name == 'nt':
+            # The identical rename is allowed after inventory closes its pins.
+            corpus.rename(moved)
+        self.assertTrue(moved.is_dir())
+
+    def test_same_size_classification_does_not_identify_consumed_bytes(self):
+        # Discovery binds the returned snapshot, not an earlier leaf identity.
+        # Model different same-size classification metadata without a path race.
+        corpus = self.root / 'corpus'
+        corpus.mkdir()
+        classified = b'{"claim":"FIELDPLUS"}'
+        consumed = b'{"claim":"ORDINARY0"}'
+        self.assertEqual(len(classified), len(consumed))
+        self.path.write_bytes(classified)
+        (corpus / 'manifest.json').write_bytes(consumed)
+        info = self.path.stat()
+        with mock.patch.object(module.Directory, 'info', return_value=info):
+            result = module.inventory(corpus)
+        row = result['manifests'][0]
+        self.assertEqual(row['sha256'], hashlib.sha256(consumed).hexdigest())
+        self.assertEqual(row['byte_length'], len(consumed))
+        self.assertFalse(row['gop2_candidate'])
+        self.assertEqual(result['gop2_manifest_candidates'], [])
+
+    def test_empty_manifest_remains_unparsed(self):
+        self.path.write_bytes(b'')
+        result = module.inventory(self.root)
+        self.assertEqual(result['file_count'], 1)
+        self.assertEqual(result['total_byte_length'], 0)
+        self.assertEqual(result['unparsed_manifests'], ['manifest.json'])
+        self.assertEqual(result['manifests'], [{
+            'id': 'manifest.json', 'byte_length': 0,
+            'sha256': hashlib.sha256(b'').hexdigest(),
+            'parse_status': 'INVALID_JSON'}])
+        self.assertEqual(result['gop2_manifest_candidates'], [])
+
+    def test_unparseable_manifest_keeps_a_per_file_status(self):
+        (self.root / 'manifest.json').write_bytes(b'{"claim":"FIELDPLUS"}')
+        (self.root / 'second.json').write_bytes(b'{"claim":"2FRAME"}')
+        with mock.patch.object(module.json, 'loads', side_effect=RecursionError()):
+            result = module.inventory(self.root)
+        self.assertEqual(sorted(result['unparsed_manifests']),
+                         ['manifest.json', 'second.json'])
+        self.assertEqual(result['gop2_manifest_candidates'], [])
+
+    def test_inventory_never_reopens_a_classified_name_by_path(self):
+        source = inspect.getsource(module.inventory)
+        self.assertIn('Directory.open', source)
+        self.assertIn('directory.read', source)
+        self.assertNotIn('read_bytes', source)
+        self.assertNotIn('read_text', source)
+
+
+if os.name == 'nt':
+    import ctypes
+
+    _kernel32 = ctypes.WinDLL('kernel32', use_last_error=True)
+    _kernel32.GetCurrentProcess.restype = ctypes.c_void_p
+    _kernel32.GetProcessHandleCount.argtypes = [ctypes.c_void_p,
+                                                ctypes.POINTER(ctypes.c_ulong)]
+    _kernel32.GetProcessHandleCount.restype = ctypes.c_bool
+
+    def process_handles():
+        """Live Windows handles of this process, including our pinned ones."""
+        count = ctypes.c_ulong()
+        if not _kernel32.GetProcessHandleCount(_kernel32.GetCurrentProcess(),
+                                               ctypes.byref(count)):
+            raise OSError('cannot read the process handle count')
+        return count.value
+else:
+    def process_handles():
+        return 0
+
+
+class DirectoryLifetimeProbe:
+    """Wrap the reviewed pinned directories and count them while live."""
+    original = module.Directory
+    live = 0
+    peak = 0
+    handle_growth = 0
+    baseline_handles = 0
+
+    def __init__(self, directory):
+        self.directory = directory
+        self.closed = False
+        type(self).live += 1
+        type(self).peak = max(type(self).peak, type(self).live)
+        grown = process_handles() - type(self).baseline_handles
+        type(self).handle_growth = max(type(self).handle_growth, grown)
+
+    @classmethod
+    def open(cls, value):
+        return cls(cls.original.open(value))
+
+    @classmethod
+    def reset(cls):
+        cls.live = 0
+        cls.peak = 0
+        cls.handle_growth = 0
+        cls.baseline_handles = process_handles()
+
+    def child(self, name, create=False):
+        return type(self)(self.directory.child(name, create=create))
+
+    def close(self):
+        if not self.closed:
+            self.closed = True
+            type(self).live -= 1
+            self.directory.close()
+
+    def __getattr__(self, attribute):
+        return getattr(self.directory, attribute)
+
+
+class InventoryLifetimeTests(unittest.TestCase):
+    """Synthetic corpora exercise the walk's pinned-directory lifetime only."""
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='gop2-inventory-walk-')
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+
+    def inventory(self):
+        DirectoryLifetimeProbe.reset()
+        with mock.patch.object(module, 'Directory', DirectoryLifetimeProbe):
+            return module.inventory(self.root)
+
+    def test_flat_corpus_holds_only_the_current_path(self):
+        for index in range(256):
+            child = self.root / f'd{index:03d}'
+            child.mkdir()
+            (child / 'manifest.json').write_bytes(b'{}')
+        result = self.inventory()
+        self.assertEqual(result['file_count'], 256)
+        self.assertEqual(len(result['manifests']), 256)
+        expected = hashlib.sha256(b'{}').hexdigest()
+        self.assertTrue(all(row['byte_length'] == 2 and row['sha256'] == expected
+                            for row in result['manifests']))
+        # One live directory per level of the current path, never per sibling.
+        self.assertEqual(DirectoryLifetimeProbe.peak, 2)
+        self.assertEqual(DirectoryLifetimeProbe.live, 0)
+
+    def test_nested_chain_pins_each_ancestor(self):
+        current = self.root
+        for depth in range(5):
+            current = current / f'level{depth}'
+            current.mkdir()
+            (current / 'manifest.json').write_bytes(b'{}')
+        result = self.inventory()
+        self.assertEqual(len(result['manifests']), 5)
+        self.assertEqual(DirectoryLifetimeProbe.peak, 6)
+        self.assertEqual(DirectoryLifetimeProbe.live, 0)
+
+    def test_record_order_matches_the_previous_traversal(self):
+        (self.root / 'm.json').write_bytes(b'{}')
+        (self.root / 'a.json').write_bytes(b'{}')
+        for name in ('b', 'c'):
+            (self.root / name).mkdir()
+            (self.root / name / 'x.json').write_bytes(b'{}')
+        result = self.inventory()
+        self.assertEqual([row['id'] for row in result['manifests']],
+                         ['a.json', 'm.json', 'c/x.json', 'b/x.json'])
+
+    def test_rejected_leaf_closes_every_pinned_directory(self):
+        current = self.root
+        for depth in range(4):
+            current = current / f'level{depth}'
+            current.mkdir()
+            (current / 'manifest.json').write_bytes(b'{}')
+        (current / 'too-large.json').write_bytes(b'{}')
+        with mock.patch.object(module, 'MAX_MANIFEST_BYTES', 1):
+            with self.assertRaisesRegex(ValueError, 'read budget'):
+                self.inventory()
+        self.assertEqual(DirectoryLifetimeProbe.live, 0)
+
+    def test_depth_budget_refuses_a_deeper_corpus(self):
+        (self.root / 'a').mkdir()
+        (self.root / 'a' / 'b').mkdir()
+        with mock.patch.object(module, 'MAX_INVENTORY_DEPTH', 1):
+            with self.assertRaisesRegex(ValueError, 'depth budget'):
+                self.inventory()
+        self.assertEqual(DirectoryLifetimeProbe.live, 0)
+
+    def test_root_enumeration_failure_closes_the_opened_directory(self):
+        def fail_names(probe):
+            raise OSError('synthetic enumeration failure')
+
+        with mock.patch.object(DirectoryLifetimeProbe, 'names', fail_names,
+                               create=True):
+            with self.assertRaisesRegex(ValueError, 'missing or unsafe corpus entry'):
+                self.inventory()
+        self.assertEqual(DirectoryLifetimeProbe.peak, 1)
+        self.assertEqual(DirectoryLifetimeProbe.live, 0)
+
+    def test_child_enumeration_failure_closes_child_and_ancestors(self):
+        child = self.root / 'child'
+        child.mkdir()
+
+        def fail_child_names(probe):
+            if probe.directory.path == child:
+                raise OSError('synthetic enumeration failure')
+            return probe.directory.names()
+
+        with mock.patch.object(DirectoryLifetimeProbe, 'names', fail_child_names,
+                               create=True):
+            with self.assertRaisesRegex(ValueError, 'missing or unsafe corpus entry'):
+                self.inventory()
+        self.assertEqual(DirectoryLifetimeProbe.peak, 2)
+        self.assertEqual(DirectoryLifetimeProbe.live, 0)
+
+    @unittest.skipIf(os.name != 'nt',
+                     'the process handle count is a Windows API')
+    def test_wide_corpus_holds_a_bounded_handle_count(self):
+        for index in range(256):
+            child = self.root / f'd{index:03d}'
+            child.mkdir()
+            (child / 'manifest.json').write_bytes(b'{}')
+        result = self.inventory()
+        self.assertEqual(len(result['manifests']), 256)
+        self.assertGreater(DirectoryLifetimeProbe.handle_growth, 0)
+        self.assertLessEqual(DirectoryLifetimeProbe.handle_growth, 32)
+
+    @unittest.skipIf(os.name == 'nt',
+                     'the descriptor limit is a POSIX resource')
+    def test_wide_corpus_completes_under_a_small_descriptor_limit(self):
+        for index in range(256):
+            child = self.root / f'd{index:03d}'
+            child.mkdir()
+            (child / 'manifest.json').write_bytes(b'{}')
+        script = textwrap.dedent('''
+            import hashlib
+            import importlib.util
+            import resource
+            import sys
+            tools, root = sys.argv[1], sys.argv[2]
+            sys.path.insert(0, tools)
+            spec = importlib.util.spec_from_file_location(
+                'gop2_inventory_limit', tools + '/gop2_reference_inventory.py')
+            inventory_module = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(inventory_module)
+            resource.setrlimit(resource.RLIMIT_NOFILE, (64, 64))
+            rows = inventory_module.inventory(root)['manifests']
+            expected = hashlib.sha256(b'{}').hexdigest()
+            if len(rows) != 256 or any(row['byte_length'] != 2 or
+                                      row['sha256'] != expected for row in rows):
+                raise SystemExit('manifest snapshot count or digest mismatch')
+            print(len(rows))
+        ''')
+        completed = subprocess.run([sys.executable, '-I', '-c', script,
+                                    str(ROOT / 'tools'), str(self.root)],
+                                   capture_output=True, text=True, timeout=300)
+        self.assertEqual(completed.returncode, 0, completed.stderr)
+        self.assertEqual(completed.stdout.strip(), '256')
 
 
 class InventoryTests(unittest.TestCase):

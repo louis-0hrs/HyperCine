@@ -133,9 +133,39 @@ class SyntheticLedgerTests(unittest.TestCase):
                          ledger["build"]["manifest_sha256"])
         self.assertEqual(ledger["source"]["files"], generator.working_manifest()[0])
         self.assertEqual(ledger["source"]["dirty"], bool(subprocess.check_output(
-            ["git", "-C", str(ROOT), "status", "--porcelain"], text=True, timeout=3).strip()))
+            ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=normal"],
+            text=True, timeout=3).strip()))
         self.assertEqual(ledger["build"]["python_executable_sha256"],
                          hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest())
+
+    def test_untracked_files_mark_checkout_dirty_despite_status_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp) / "repo"
+            subprocess.run(["git", "clone", "--shared", "--quiet", "--no-tags",
+                            str(ROOT), str(root)],
+                           check=True, capture_output=True, timeout=60)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(root), *args],
+                                               text=True, timeout=8).strip()
+
+            git("config", "--local", "status.showUntrackedFiles", "no")
+            clean = generator.ledger(root)
+            self.assertFalse(clean["source"]["dirty"])
+            self.assertEqual(clean["source"]["commit"], git("rev-parse", "HEAD"))
+            self.assertEqual(clean["source"]["committed_tree"], git("rev-parse", "HEAD^{tree}"))
+
+            with (root / ".git" / "info" / "exclude").open("a", encoding="utf-8") as ignore:
+                ignore.write("\n/vc5-test-ignored.tmp\n")
+            (root / "vc5-test-ignored.tmp").write_bytes(b"ignored fixture\n")
+            self.assertFalse(generator.ledger(root)["source"]["dirty"])
+
+            (root / "vc5-test-untracked.tmp").write_bytes(b"untracked fixture\n")
+            self.assertEqual(git("status", "--porcelain"), "")
+            dirty = generator.ledger(root)
+            self.assertTrue(dirty["source"]["dirty"], "non-ignored untracked file was hidden")
+            self.assertEqual(dirty["packet"], clean["packet"])
+            self.assertEqual(dirty["source"], dict(clean["source"], dirty=True))
 
     def test_manifest_changes_with_working_source_bytes(self):
         self.assertEqual(len(generator.SOURCE_FILES), len(PINNED_SOURCE_FILES))
@@ -217,10 +247,9 @@ class SyntheticLedgerTests(unittest.TestCase):
         guard = ROOT / "cmake" / "vc5_contract_inventory.cmake"
         with tempfile.TemporaryDirectory() as temp:
             source_root = Path(temp) / "source"
-            guarded_files = ("tests/test_vc5_inspect.py", "tests/test_vc5_inspect_mutations.py",
-                             "tests/test_vc5_synthetic_ledger.py", "tools/vc5_inspect.py",
-                             "tools/vc5_synthetic_packet.py")
-            for name in guarded_files:
+            required_files = runner.vc5_inventory_entries(ROOT, "cmake")
+            for entry in required_files:
+                name = entry.relative_to(ROOT)
                 target = source_root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("fixture\n", encoding="utf-8")
@@ -230,13 +259,15 @@ class SyntheticLedgerTests(unittest.TestCase):
                               encoding="utf-8")
             good = subprocess.run(["cmake", "-P", str(driver)], capture_output=True, text=True, timeout=10)
             self.assertEqual(good.returncode, 0, good.stderr)
-            for missing in ("tests/test_vc5_synthetic_ledger.py", "tools/vc5_synthetic_packet.py"):
-                target = source_root / missing
+            for entry in required_files:
+                name = entry.relative_to(ROOT)
+                target = source_root / name
                 target.unlink()
-                with self.subTest(missing=missing):
+                with self.subTest(missing=name.as_posix()):
                     refusal = subprocess.run(["cmake", "-P", str(driver)], capture_output=True, text=True, timeout=10)
                     self.assertNotEqual(refusal.returncode, 0)
-                    self.assertIn("Required VC-5 contract source missing: " + missing, refusal.stderr)
+                    self.assertIn("Required VC-5 contract source missing: " + name.as_posix(),
+                                  " ".join(refusal.stderr.split()))
                 target.write_text("fixture\n", encoding="utf-8")
 
     def test_named_source_mutants_are_caught(self):
@@ -308,18 +339,21 @@ class SyntheticLedgerTests(unittest.TestCase):
                     assert_artifact()
 
     def test_negative_framing_tag_truncation_and_ambiguity(self):
-        _, packet = self.cli_artifacts()
+        # All three cases mutate one CLI emission and inspect the same tree, so a
+        # per-case re-emission only re-hashes identical bytes; the real inspector
+        # still runs as its own subprocess for every case.
+        ledger, packet = self.cli_artifacts()
+        context = context_for(ledger)
         cases = [("wrong framing", b"NOPE" + packet[4:], "UNKNOWN_FRAMING", "FAIL", 1),
                  ("invalid header tag", packet[:8] + b"\x03\xe7\x00\x01" + packet[12:],
                   "HEADER_TAG", "UNQUALIFIED", 3),
                  ("truncated chunk", packet[:-1], "TRUNCATED_SEGMENT", "FAIL", 1)]
         for label, data, reason, verdict, expected_exit in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as temp:
-                ledger, _ = self.cli_artifacts()
                 packet_path = Path(temp) / "packet"
                 context_path = Path(temp) / "context.json"
                 packet_path.write_bytes(data)
-                context_path.write_text(json.dumps(context_for(ledger)), encoding="utf-8")
+                context_path.write_text(json.dumps(context), encoding="utf-8")
                 result = subprocess.run([sys.executable, "-B", str(INSPECTOR),
                                          "--input", str(packet_path), "--context", str(context_path)],
                                         capture_output=True, timeout=8)
