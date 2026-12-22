@@ -16,12 +16,16 @@
 // Every rule is required. A BROKEN line exits non-zero. There is no partial pass.
 //   S1-ordinal-hazard      untyped read of index 0 is band 1, not band 0
 //   S1-typed-band0         a typed read that names band 0 is band 0
+//   S1-typed-publication-state  typed read/probe/wait select the producer key
+//                               when only one declared producer published
 //   S1-typed-undeclared    a typed read of an undeclared band is fail-closed
 //
 // The S1-ordinal-hazard rule is the "before" witness: it must keep holding
 // after the fix, because the untyped overload is unchanged for callers that
 // still use it. S1-typed-band0 goes red when the typed read falls back to the
-// ordinal path (see gen_mutation in the report).
+// ordinal path (see gen_mutation in the report). S1-typed-publication-state
+// uses a deterministic differing publication state so that a wait or probe
+// which validates the key and then uses the ordinal source is also red.
 #include "decode_task_graph.h"
 
 #include <atomic>
@@ -184,7 +188,7 @@ void rule_typed_band0(std::size_t workers) {
                  const auto elapsed = std::chrono::duration_cast<std::chrono::milliseconds>(
                                           std::chrono::steady_clock::now() - began)
                                           .count();
-                 if (elapsed < 3000) ++waits_ok;
+                 if (elapsed < 250) ++waits_ok;
              } catch (const PublicationTimeout&) {
                  ++waits_threw;
              }
@@ -213,7 +217,10 @@ void rule_typed_band0(std::size_t workers) {
 // this consumer and is never published for it. The typed read is empty, the
 // probe is false, and the bounded wait throws PublicationTimeout without
 // parking. An ordinal outside the declared inputs is the same fail-closed
-// answer. A declared key keeps working after both refusals.
+// answer. A declared key keeps working after both refusals. Both waits request
+// a deliberately long 2000 ms budget; the assertion window stays below 250 ms,
+// so a wait that parks for the full deadline instead of refusing immediately is
+// red, not hidden under a loose 3000 ms bound.
 // ---------------------------------------------------------------------------
 void rule_typed_undeclared(std::size_t workers) {
     const auto band1 = payload(kBand1Marker);
@@ -246,7 +253,7 @@ void rule_typed_undeclared(std::size_t workers) {
              if (!context.input_published(5, band_key(1))) ++probes_false;
              const auto began = std::chrono::steady_clock::now();
              try {
-                 context.wait_for_input(0, band_key(2), std::chrono::milliseconds(50));
+                 context.wait_for_input(0, band_key(2), std::chrono::milliseconds(2000));
              } catch (const PublicationTimeout&) {
                  ++timeouts;
                  waited_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -255,7 +262,7 @@ void rule_typed_undeclared(std::size_t workers) {
              }
              const auto began_oob = std::chrono::steady_clock::now();
              try {
-                 context.wait_for_input(5, band_key(1), std::chrono::milliseconds(50));
+                 context.wait_for_input(5, band_key(1), std::chrono::milliseconds(2000));
              } catch (const std::out_of_range&) {
                  ++timeouts;
                  out_of_range_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
@@ -276,12 +283,114 @@ void rule_typed_undeclared(std::size_t workers) {
                   probes_false.load(), timeouts.load(), unexpected.load(),
                   static_cast<long long>(waited_ms.load()),
                   static_cast<long long>(out_of_range_ms.load()), still_reads_band0.load());
-    const bool prompt = waited_ms.load() >= 0 && waited_ms.load() < 3000 &&
-                        out_of_range_ms.load() >= 0 && out_of_range_ms.load() < 3000;
+    const bool prompt = waited_ms.load() >= 0 && waited_ms.load() < 250 &&
+                        out_of_range_ms.load() >= 0 && out_of_range_ms.load() < 250;
     required("S1-typed-undeclared",
              ran && graph.error() == GraphError::None && empties.load() == 2 &&
                  probes_false.load() == 2 && timeouts.load() == 2 && unexpected.load() == 0 &&
                  prompt && still_reads_band0.load() == 1,
+             detail);
+}
+
+// ---------------------------------------------------------------------------
+// S1-typed-publication-state. The producers have DIFFERENT publication state:
+// band 1 publishes, band 0 completes without publishing. Both have completed
+// when the consumer runs, so the state is deterministic at every worker count
+// (require_published_output is off for this synthetic pool). A typed read,
+// probe or wait that validates the expected key but then uses the ordinal
+// source would consult band 1 for ordinal 0 and answer for band 0 wrongly.
+// S1-typed-band0 cannot see that mutation because both of its producers have
+// already published.
+//
+// The declared, unpublished band 0 is also the deadline witness: its 50 ms
+// typed wait must park and throw PublicationTimeout after at least the
+// requested 50 ms and before 250 ms. It is not an undeclared key.
+// ---------------------------------------------------------------------------
+void rule_typed_publication_state(std::size_t workers) {
+    const auto band1 = payload(kBand1Marker);
+    const auto band0 = payload(kBand0Marker);
+    std::atomic<int> wrong_reads{0};
+    std::atomic<int> probes_false{0};
+    std::atomic<int> probes_true{0};
+    std::atomic<int> wrong_probes{0};
+    std::atomic<int> deadline_timeouts{0};
+    std::atomic<int> unexpected{0};
+    std::atomic<long long> waited_ms{-1};
+    std::atomic<long long> published_ms{-1};
+    DecodeTaskGraph graph(kGeneration, GraphProfile::Synthetic, {
+        {band_key(1), {},
+         [&](const TaskContext& context) {
+             if (!context.publish(band1.data(), band1.size()))
+                 throw std::runtime_error("band 1 publish failed");
+         },
+         {[] { return true; }}},
+        {band_key(0), {},
+         [&](const TaskContext&) {
+             // Completes without publishing: require_published_output is off.
+         },
+         {[] { return true; }}},
+        {TaskKey{0, 0, 6, 0, 4}, {band_key(1), band_key(0)},
+         [&](const TaskContext& context) {
+             // Typed reads: band 0 is unpublished under either ordinal; the
+             // published band 1 is reachable under either declared ordinal.
+             if (!empty_view(context.input(0, band_key(0)))) ++wrong_reads;
+             if (!empty_view(context.input(1, band_key(0)))) ++wrong_reads;
+             if (!carries(context.input(0, band_key(1)), kBand1Marker)) ++wrong_reads;
+             if (!carries(context.input(1, band_key(1)), kBand1Marker)) ++wrong_reads;
+             // Typed probes: same publication state, selected by key.
+             if (!context.input_published(0, band_key(0))) ++probes_false;
+             if (!context.input_published(1, band_key(0))) ++probes_false;
+             if (context.input_published(0, band_key(1))) ++probes_true;
+             if (context.input_published(1, band_key(1))) ++probes_true;
+             if (context.input_published(0, band_key(0))) ++wrong_probes;
+             if (context.input_published(1, band_key(0))) ++wrong_probes;
+             if (!context.input_published(0, band_key(1))) ++wrong_probes;
+             if (!context.input_published(1, band_key(1))) ++wrong_probes;
+             // The published producer returns at once at ordinal 1 too: the
+             // key selects band 1 although ordinal 1 holds band 0.
+             const auto published_began = std::chrono::steady_clock::now();
+             try {
+                 context.wait_for_input(1, band_key(1), std::chrono::milliseconds(50));
+             } catch (...) {
+                 ++unexpected;
+             }
+             published_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now() - published_began)
+                                     .count());
+             // Declared but unpublished: the wait must honor the 50 ms deadline.
+             const auto deadline_began = std::chrono::steady_clock::now();
+             try {
+                 context.wait_for_input(0, band_key(0), std::chrono::milliseconds(50));
+             } catch (const PublicationTimeout&) {
+                 ++deadline_timeouts;
+                 waited_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                     std::chrono::steady_clock::now() - deadline_began)
+                                     .count());
+             } catch (...) {
+                 ++unexpected;
+             }
+         },
+         {[] { return true; }}}},
+        consumer_limits());
+    const bool ran = graph.run(workers);
+    char detail[448];
+    std::snprintf(detail, sizeof(detail),
+                  "run=%d error=%d wrong_reads=%d (expected 0) probes_false=%d "
+                  "(expected 2) probes_true=%d (expected 2) wrong_probes=%d "
+                  "(expected 0) deadline_timeouts=%d (expected 1) unexpected=%d "
+                  "waited_ms=%lld (>=50,<250) published_ms=%lld (<250)",
+                  static_cast<int>(ran), static_cast<int>(graph.error()), wrong_reads.load(),
+                  probes_false.load(), probes_true.load(), wrong_probes.load(),
+                  deadline_timeouts.load(), unexpected.load(),
+                  static_cast<long long>(waited_ms.load()),
+                  static_cast<long long>(published_ms.load()));
+    const bool window = waited_ms.load() >= 50 && waited_ms.load() < 250 &&
+                        published_ms.load() >= 0 && published_ms.load() < 250;
+    required("S1-typed-publication-state",
+             ran && graph.error() == GraphError::None && wrong_reads.load() == 0 &&
+                 probes_false.load() == 2 && probes_true.load() == 2 &&
+                 wrong_probes.load() == 0 && deadline_timeouts.load() == 1 &&
+                 unexpected.load() == 0 && window,
              detail);
 }
 
@@ -299,6 +408,7 @@ int main(int argc, char** argv) {
                 workers);
     rule_ordinal_hazard(workers);
     rule_typed_band0(workers);
+    rule_typed_publication_state(workers);
     rule_typed_undeclared(workers);
     std::printf("SUMMARY %d rule(s) hold, %d broken\n", holds, failures);
     if (failures) {
