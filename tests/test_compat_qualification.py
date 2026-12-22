@@ -575,15 +575,44 @@ def _report(suffix):
                 self.connection = connection
                 self.accepted.set()
             deadline = self.started + self.run_timeout
-            if self.receive(self.connection, 5, deadline) != b'READY':
+            ready = self._receive_handshake(5, deadline)
+            if ready is None:
+                return
+            if ready != b'READY':
                 raise AssertionError('descendant readiness missing')
             self.connection.sendall(b'P')
-            if self.receive(self.connection, 1, deadline) != b'A':
+            answer = self._receive_handshake(1, deadline)
+            if answer is None:
+                return
+            if answer != b'A':
                 raise AssertionError('descendant readiness challenge failed')
             self.ready = True
             self.connection.sendall(b'G')
         except Exception:
             self.readiness_error = 'descendant readiness handshake failed'
+
+    def _receive_handshake(self, count, deadline):
+        # shutdown() need not wake a recv() blocked in another thread on
+        # every platform; Winsock leaves the pending read until its timeout.
+        # Read in short slices so cleanup's closing flag ends the handshake
+        # reader within the bounded join, keeping the original deadline.
+        value = bytearray()
+        while len(value) < count:
+            with self.lock:
+                if self.closing:
+                    return None
+            remaining = deadline - time.monotonic()
+            if remaining <= 0:
+                raise AssertionError('descendant witness deadline expired')
+            self.connection.settimeout(min(0.1, remaining))
+            try:
+                chunk = self.connection.recv(count - len(value))
+            except socket.timeout:
+                continue
+            if not chunk:
+                break
+            value.extend(chunk)
+        return bytes(value)
 
     def wait_for_readiness(self, test):
         """Wait on the readiness handshake itself, not a separate short poll.
