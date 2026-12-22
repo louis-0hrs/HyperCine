@@ -504,7 +504,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 136)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 139)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -725,6 +725,76 @@ class StandaloneGateTests(unittest.TestCase):
         self.assertIn(name, REQUIRED)
         with self.assertRaisesRegex(ValueError, name):
             registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_backend_capability_gates_require_exit_zero_and_marker(self):
+        # #653: PASS_REGULAR_EXPRESSION alone makes CTest ignore a failing exit
+        # code once the marker matches. The registrations must run the wrapper
+        # that prints the marker only after exit 0 and a marker hit, and must
+        # keep the marker property it checks.
+        root = Path(__file__).resolve().parent.parent
+        cmake_text = (root / 'CMakeLists.txt').read_text()
+        self.assertTrue((root / 'cmake' / 'require_success_marker.cmake').is_file())
+        gates = (
+            ('backend_capability_matrix', 'test_backend_capability_matrix',
+             'CAPABILITY-MATRIX PASS'),
+            ('backend_capability_selection', 'test_backend_capability_selection',
+             'CAPABILITY-SELECTION PASS'),
+            ('backend_capability_refusals', 'test_backend_capability_refusals',
+             'CAPABILITY-REFUSALS PASS'),
+        )
+        for name, target, marker in gates:
+            with self.subTest(name=name):
+                block = cmake_text.split(f'add_test(NAME {name}', 1)[1]
+                block = block.split(f'set_tests_properties({name}', 1)[0]
+                self.assertIn('require_success_marker.cmake', block)
+                self.assertIn(f'-DTEST_EXECUTABLE=$<TARGET_FILE:{target}>', block)
+                self.assertIn(f'-DTEST_MARKER={marker}', block)
+                self.assertNotIn(f'COMMAND {target}', block)
+                properties = cmake_text.split(f'set_tests_properties({name}', 1)[1]
+                properties = properties.split(')', 1)[0]
+                self.assertIn(f'PASS_REGULAR_EXPRESSION "{marker}"', properties)
+
+    def test_marker_wrapper_rejects_exit_one_even_with_marker(self):
+        # Real negative controls for the wrapper itself. CMake -P is the child so
+        # the test stays portable and needs no codec build. A child that exits 1
+        # after printing the marker, or exits 0 without the marker, must fail;
+        # on failure the marker must be redacted so PASS_REGULAR_EXPRESSION on
+        # the outer CTest registration cannot match a failed child.
+        cmake = shutil.which('cmake')
+        self.assertIsNotNone(cmake, 'cmake is required to verify the marker wrapper')
+        root = Path(__file__).resolve().parent.parent
+        wrapper = root / 'cmake' / 'require_success_marker.cmake'
+        marker = 'CAPABILITY-MATRIX PASS'
+        cases = (
+            ('success',
+             'execute_process(COMMAND "${CMAKE_COMMAND}" -E echo '
+             '"CAPABILITY-MATRIX PASS")\n', True),
+            ('exit-one-with-marker',
+             'execute_process(COMMAND "${CMAKE_COMMAND}" -E echo '
+             '"CAPABILITY-MATRIX PASS")\n'
+             'message(FATAL_ERROR "forced exit 1")\n', False),
+            ('exit-zero-without-marker',
+             'execute_process(COMMAND "${CMAKE_COMMAND}" -E echo '
+             '"something else")\n', False),
+        )
+        for label, script, success in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temp:
+                fake = Path(temp) / 'fake_gate.cmake'
+                fake.write_text(script, encoding='utf-8')
+                result = subprocess.run(
+                    [cmake, f'-DTEST_EXECUTABLE={cmake}',
+                     f'-DTEST_ARGUMENTS=-P;{fake}', f'-DTEST_MARKER={marker}',
+                     '-DTEST_NAME=negative-control', '-P', str(wrapper)],
+                    capture_output=True, text=True, timeout=60)
+                output = result.stdout + result.stderr
+                if success:
+                    self.assertEqual(result.returncode, 0, output)
+                    # CMake message() writes to stderr; CTest's marker property
+                    # matches the combined stdout/stderr output.
+                    self.assertIn(marker, output)
+                else:
+                    self.assertNotEqual(result.returncode, 0, output)
+                    self.assertNotIn(marker, output)
 
     def test_metal_4k_gate_invokes_mandatory_metal_binary(self):
         # Reviewable source guard: otherwise a green FFmpeg 4K decode could be CPU-only.

@@ -460,6 +460,26 @@ def validate_gate_guardrails(document, source, python, path_class=Path):
 # The map is explicit, not derived from REQUIRED: a new mandatory name must fail
 # validation until its command and properties are bound here.
 REQUIRED_COMMAND_SPECS = {
+    # #653: the capability gates run through the marker wrapper, so the bound
+    # command is the wrapper invocation and not the bare test executable.
+    'backend_capability_matrix': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:test_backend_capability_matrix}',
+        '-DTEST_MARKER=CAPABILITY-MATRIX PASS',
+        '-DTEST_NAME=backend_capability_matrix',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('cpu', 'capability', 'matrix'), 120),
+    'backend_capability_selection': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:test_backend_capability_selection}',
+        '-DTEST_MARKER=CAPABILITY-SELECTION PASS',
+        '-DTEST_NAME=backend_capability_selection',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('cpu', 'capability', 'selection'), 120),
+    'backend_capability_refusals': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:test_backend_capability_refusals}',
+        '-DTEST_MARKER=CAPABILITY-REFUSALS PASS',
+        '-DTEST_NAME=backend_capability_refusals',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('cpu', 'capability', 'refusals'), 120),
     'cpu_isa_selection': (('{target:test_cpu_isa}',), ('cpu', 'isa',), 60),
     'cuda_output_dir_platform_contract': (('{python}', '-B', '{source}/tests/test_cuda_output_dir_platform.py',), ('cuda', 'no-gpu', 'output-dir', 'platform-required',), 120),
     'dialect_capability_proof': (('{target:test_dialect_capability_proof}',), ('api', 'cpu',), 60),
