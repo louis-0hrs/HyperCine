@@ -11,6 +11,7 @@
 #include <functional>
 #include <iostream>
 #include <mutex>
+#include <new>
 #include <numeric>
 #include <string>
 #include <thread>
@@ -168,20 +169,87 @@ uint64_t Fnv64Update(uint64_t hash,const void* data,std::size_t bytes) {
 }
 
 // One guard is one 64-byte cache line of int16 samples; strip boundaries use
-// the same cache-line unit in the source and output planes.
-constexpr std::size_t kStripAlignSamples=32;
+// the same cache-line unit in the source and output planes. The production
+// AlignedVector allocator stays at 32-byte alignment; the strip probe below
+// is the only place that requests 64-byte alignment and verifies real
+// addresses instead of offsets relative to a possibly misaligned plane.
+constexpr std::size_t kStripAlignmentBytes=64;
+constexpr std::size_t kStripAlignSamples=kStripAlignmentBytes/sizeof(int16_t);
 constexpr std::size_t kStripGuardSamples=kStripAlignSamples;
+constexpr std::size_t kStripMisalignBytes=32;
+constexpr std::size_t kStripMisalignSamples=kStripMisalignBytes/sizeof(int16_t);
 constexpr int16_t kStripCanary=12345;
+static_assert(kStripAlignSamples==32,"strip unit must be one 64-byte line");
+static_assert(kStripMisalignSamples==16,"32-byte negative control must be 16 int16 samples");
+
+// Benchmark-only sample store. The active plane and both guards are placed
+// behind a 64-byte-aligned allocation base. misalign_samples exists only for
+// the intentional 32-byte-offset negative control; production buffers never
+// use this class.
+class StripStore {
+public:
+    StripStore(std::size_t active_samples,int misalign_samples):
+        samples_(active_samples) {
+        const std::size_t total=active_samples+2*kStripGuardSamples+
+            static_cast<std::size_t>(misalign_samples);
+        const std::size_t bytes=total*sizeof(int16_t);
+        const std::size_t allocation=
+            (bytes+kStripAlignmentBytes-1)&~(kStripAlignmentBytes-1);
+        base_=static_cast<int16_t*>(::operator new(
+            allocation,std::align_val_t{kStripAlignmentBytes}));
+        guard_begin_=base_+static_cast<std::size_t>(misalign_samples);
+        active_=guard_begin_+kStripGuardSamples;
+        std::fill(guard_begin_,guard_begin_+samples_+2*kStripGuardSamples,
+                  kStripCanary);
+    }
+    ~StripStore() {
+        ::operator delete(base_,std::align_val_t{kStripAlignmentBytes});
+    }
+    StripStore(const StripStore&)=delete;
+    StripStore& operator=(const StripStore&)=delete;
+    int16_t* data() const { return guard_begin_; }
+    std::size_t size() const { return samples_+2*kStripGuardSamples; }
+    int16_t* active() const { return active_; }
+private:
+    int16_t* base_=nullptr;
+    int16_t* guard_begin_=nullptr;
+    int16_t* active_=nullptr;
+    std::size_t samples_=0;
+};
+
+void RequireAddressAligned(const char* plane,const char* what,
+                           const int16_t* pointer) {
+    const std::uintptr_t address=reinterpret_cast<std::uintptr_t>(pointer);
+    const std::uintptr_t residue=address%kStripAlignmentBytes;
+    if (residue!=0) {
+        throw std::logic_error(std::string("actual ")+plane+" "+what+
+            " is not 64-byte aligned (address mod 64 = "+
+            std::to_string(residue)+")");
+    }
+}
+
+void RequireStripStartAligned(const char* plane,int boundary,
+                              const int16_t* pointer) {
+    const std::uintptr_t address=reinterpret_cast<std::uintptr_t>(pointer);
+    const std::uintptr_t residue=address%kStripAlignmentBytes;
+    if (residue!=0) {
+        throw std::logic_error(std::string("actual ")+plane+
+            " strip start at sample "+std::to_string(boundary)+
+            " is not 64-byte aligned (address mod 64 = "+
+            std::to_string(residue)+")");
+    }
+}
 
 class StageWorkspace {
 public:
-    StageWorkspace(int width,int height):w_(width),h_(height),
-        src_store_(std::size_t(width)*height+2*kStripGuardSamples,kStripCanary),
-        low_store_(std::size_t(width)*height+2*kStripGuardSamples,kStripCanary),
-        high_store_(std::size_t(width)*height+2*kStripGuardSamples,kStripCanary),
-        src_(src_store_.data()+kStripGuardSamples),
-        low_(low_store_.data()+kStripGuardSamples),
-        high_(high_store_.data()+kStripGuardSamples),
+    StageWorkspace(int width,int height,int misalign_samples=0):
+        w_(width),h_(height),
+        src_store_(std::size_t(width)*height,misalign_samples),
+        low_store_(std::size_t(width)*height,misalign_samples),
+        high_store_(std::size_t(width)*height,misalign_samples),
+        src_(src_store_.active()),
+        low_(low_store_.active()),
+        high_(high_store_.active()),
         output_samples_(std::size_t(width)*height/2) {
         uint32_t seed=0x1337beefu;
         for (int y=0;y<h_;++y) for (int x=0;x<w_;++x) {
@@ -202,20 +270,36 @@ public:
         CheckCanaries(low_store_,low_,output_samples_);
         CheckCanaries(high_store_,high_,output_samples_);
     }
+    void CheckAlignment() const {
+        RequireAddressAligned("src","guard start",src_store_.data());
+        RequireAddressAligned("low","guard start",low_store_.data());
+        RequireAddressAligned("high","guard start",high_store_.data());
+        RequireAddressAligned("src","active start",src_);
+        RequireAddressAligned("low","active start",low_);
+        RequireAddressAligned("high","active start",high_);
+        RequireAddressAligned("src","guard end",
+            src_store_.data()+src_store_.size()-kStripGuardSamples);
+        RequireAddressAligned("low","guard end",
+            low_store_.data()+low_store_.size()-kStripGuardSamples);
+        RequireAddressAligned("high","guard end",
+            high_store_.data()+high_store_.size()-kStripGuardSamples);
+    }
     uint64_t OutputHash() const {
         uint64_t hash=Fnv64Update(14695981039346656037ULL,low_,output_samples_*sizeof(int16_t));
         return Fnv64Update(hash,high_,output_samples_*sizeof(int16_t));
     }
 private:
-    static void CheckCanaries(const AlignedVector<int16_t>& store,const int16_t* active,
+    static void CheckCanaries(const StripStore& store,const int16_t* active,
                               std::size_t written) {
         const std::size_t active_samples=store.size()-2*kStripGuardSamples;
         if (written>active_samples) throw std::logic_error("stage output exceeds guarded plane");
+        const int16_t* store_data=store.data();
         for (std::size_t i=0;i<kStripGuardSamples;++i) {
-            if (store[i]!=kStripCanary || store[store.size()-kStripGuardSamples+i]!=kStripCanary)
+            if (store_data[i]!=kStripCanary ||
+                store_data[store.size()-kStripGuardSamples+i]!=kStripCanary)
                 throw std::logic_error("stage canary changed outside the guarded plane");
         }
-        const int16_t* begin=store.data()+kStripGuardSamples;
+        const int16_t* begin=store_data+kStripGuardSamples;
         for (std::size_t i=written;i<active_samples;++i) {
             if (begin[i]!=kStripCanary)
                 throw std::logic_error("stage canary changed after the written region");
@@ -224,9 +308,9 @@ private:
     }
     int w_;
     int h_;
-    AlignedVector<int16_t> src_store_;
-    AlignedVector<int16_t> low_store_;
-    AlignedVector<int16_t> high_store_;
+    StripStore src_store_;
+    StripStore low_store_;
+    StripStore high_store_;
     int16_t* src_;
     int16_t* low_;
     int16_t* high_;
@@ -243,8 +327,11 @@ int StripUnitAlignment(int stride,int output_stride) {
 
 // Boundaries are sample offsets along the strip axis: rows for horizontal
 // stages, columns for vertical stages. Every boundary starts on a 64-byte cache
-// line in the source plane and in the low/high output planes.
-std::vector<int> StripBoundaries(int extent,int strips,bool vertical,int stride,int output_stride) {
+// line in the source plane and in the low/high output planes. The relative
+// stride test is necessary but not sufficient: the actual pointers handed to
+// the stage are checked modulo 64 as well.
+std::vector<int> StripBoundaries(int extent,int strips,bool vertical,int stride,int output_stride,
+                                 const int16_t* src,const int16_t* low,const int16_t* high) {
     if (strips<1 || extent<strips) throw std::logic_error("strip count does not fit the stage extent");
     const int align=static_cast<int>(kStripAlignSamples);
     const int unit=vertical?align:StripUnitAlignment(stride,output_stride);
@@ -263,6 +350,11 @@ std::vector<int> StripBoundaries(int extent,int strips,bool vertical,int stride,
     }
     if (!aligned(extent)) throw std::logic_error("strip boundary is not cache-line aligned");
     bounds.push_back(extent);
+    for (int b:bounds) {
+        RequireStripStartAligned("src",b,src+std::size_t(b)*stride);
+        RequireStripStartAligned("low",b,low+std::size_t(b)*output_stride);
+        RequireStripStartAligned("high",b,high+std::size_t(b)*output_stride);
+    }
     return bounds;
 }
 
@@ -343,13 +435,15 @@ void PrintRow(const char* stage,int isa,int w,int h,int workers,int frames,
 }
 
 void MeasureStage(const char* stage,int isa,int w,int h,int workers,int frames,
-                  int strips,bool vertical) {
-    StageWorkspace ws(w,h);
+                  int strips,bool vertical,bool misalign32) {
+    StageWorkspace ws(w,h,misalign32?static_cast<int>(kStripMisalignSamples):0);
+    ws.CheckAlignment();
     const auto cpu_isa=static_cast<CpuIsa>(isa);
     const int extent=vertical?w:h;
     const int stride=vertical?1:w;
     const int output_stride=vertical?1:w/2;
-    const std::vector<int> boundaries=StripBoundaries(extent,strips,vertical,stride,output_stride);
+    const std::vector<int> boundaries=StripBoundaries(extent,strips,vertical,stride,
+        output_stride,ws.src(),ws.low(),ws.high());
     const std::vector<int> reference{0,extent};
     const AlignedVector<int16_t> source_original(ws.src(),ws.src()+ws.samples());
     const auto source_unchanged=[&] {
@@ -496,19 +590,27 @@ int main(int argc,char** argv) { try {
     const int workers=argc>1?std::stoi(argv[1]):1;
     const int strips=argc>2?std::stoi(argv[2]):1;
     if (workers<1 || workers>64 || strips<1 || strips>8) return 2;
+    bool misalign32=false;
+    for (int i=3;i<argc;++i) {
+        if (std::string(argv[i])=="--misalign32") misalign32=true;
+        else return 2;
+    }
 #ifdef _WIN32
     int regs[4]; char brand[49]={};
     for (int i=0;i<3;++i) { __cpuid(regs,static_cast<int>(0x80000002u+i));std::copy_n(reinterpret_cast<char*>(regs),16,brand+16*i); }
     std::cout<<"CPU: "<<brand<<"; logical_threads="<<std::thread::hardware_concurrency()<<'\n';
 #endif
     std::cout<<"Worker threads are created once per configuration before warmups; timed calls reuse the persistent pool and include dispatch/wait. Clocks/power OS-managed, affinity unpinned.\n";
-    std::cout<<"Stage strips: "<<strips<<" per call along rows (horizontal) or columns (vertical); boundaries are 64-byte cache-line aligned in the source and low/high planes; the full-plane output is hashed and compared with the 1-strip reference.\n";
+    std::cout<<"Stage strips: "<<strips<<" per call along rows (horizontal) or columns (vertical); the benchmark-only allocator requests 64-byte alignment and each actual src/low/high strip and guard start is checked modulo 64; the full-plane output is hashed and compared with the 1-strip reference.\n";
+    if (misalign32)
+        std::cout<<"Negative control: stage buffers are intentionally offset by 32 bytes; address checks must fail.\n";
     for (auto size:{std::pair<int,int>{1920,1080},{3840,2160}}) {
         const int w=size.first,h=size.second;
         for (auto isa:{CpuIsa::Scalar,CpuIsa::Avx2,CpuIsa::Avx512}) {
             if (!WaveletSimdAvailable(isa)) continue;
             for (bool vertical:{false,true})
-                MeasureStage(vertical?"vertical":"horizontal",int(isa),w,h,workers,31,strips,vertical);
+                MeasureStage(vertical?"vertical":"horizontal",int(isa),w,h,workers,31,
+                             strips,vertical,misalign32);
         }
     }
     // Complete FS3 sessions via test-only frontend injection, separately from
