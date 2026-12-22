@@ -21,7 +21,10 @@ import subprocess
 import sys
 import tempfile
 import time
+from unittest import mock
 
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+import compat_process
 import reference_sample
 
 
@@ -30,6 +33,7 @@ class IntegrationFailure(Exception):
 
 
 CLEANUP_TIMEOUT = 10.0
+CREATE_SUSPENDED = 0x4
 JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE = 0x2000
 JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS = 9
 
@@ -111,14 +115,11 @@ def _assign_to_job(job, process):
     if not handle:
         handle = _KERNEL32.OpenProcess(0x1F0FFF, False, process.pid)
         if not handle:
-            if process.poll() is not None:
-                return
             raise OSError(ctypes.get_last_error(), "OpenProcess failed")
         opened = True
     try:
         if not _KERNEL32.AssignProcessToJobObject(job, handle):
-            if process.poll() is None:
-                raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
+            raise OSError(ctypes.get_last_error(), "AssignProcessToJobObject failed")
     finally:
         if opened:
             _KERNEL32.CloseHandle(handle)
@@ -199,14 +200,21 @@ class _PeerPair:
             for command, environment in zip(self.commands, self.environments):
                 options = dict(stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                stdin=subprocess.DEVNULL)
-                if os.name != "nt":
+                if os.name == "nt":
+                    options["creationflags"] = CREATE_SUSPENDED
+                else:
                     options["start_new_session"] = True
                 if environment is not None:
                     options["env"] = environment
                 process = subprocess.Popen(command, **options)
                 self.processes.append(process)
                 self.pgids.append(process.pid)
-                _assign_to_job(self.job, process)
+                if os.name == "nt":
+                    # The peer is still suspended, so it cannot spawn an
+                    # escaping descendant before the job assignment.
+                    _assign_to_job(self.job, process)
+                    if not compat_process._windows_resume(process):
+                        raise OSError("NtResumeProcess failed")
         except BaseException:
             self.close()
             raise
@@ -274,6 +282,126 @@ class _PeerPair:
         if os.name == "nt" and self.job is not None:
             _KERNEL32.CloseHandle(self.job)
             self.job = None
+
+
+def windows_suspend_start_control():
+    """Windows code-path control only; this is NOT a native Windows run.
+
+    Injects os.name == "nt" on this host and replaces Popen plus the Win32
+    job/resume calls. Verifies that each peer is created with
+    CREATE_SUSPENDED, assigned to the job while suspended, and only then
+    resumed. Also verifies that a failed assignment is not skipped and that
+    start() closes the job and reaps the launched peer.
+    """
+    events = []
+    popen_options = []
+    handles = {}
+    assignment_succeeds = [True]
+
+    class FakeProcess:
+        def __init__(self, pid):
+            self.pid = pid
+            self.returncode = None
+            self._handle = "process-%d" % pid
+            self._communication_started = False
+            self.stdin = self.stdout = self.stderr = None
+            handles[self._handle] = pid
+
+        def poll(self):
+            return self.returncode
+
+        def kill(self):
+            events.append(("kill", self.pid))
+
+        def wait(self, timeout=None):
+            if self.returncode is None:
+                self.returncode = 1
+                events.append(("wait", self.pid))
+            return self.returncode
+
+    class FakeKernel:
+        def AssignProcessToJobObject(self, job, handle):
+            events.append(("assign", job, handles.get(handle, handle)))
+            return 1 if assignment_succeeds[0] else 0
+
+        def TerminateJobObject(self, job, code):
+            events.append(("terminate_job", job))
+            return 1
+
+        def CloseHandle(self, handle):
+            events.append(("close", handle))
+            return 1
+
+    def fake_popen(command, **options):
+        popen_options.append(options)
+        return FakeProcess(1000 + len(popen_options))
+
+    def fake_process_job():
+        events.append(("create_job", "job-handle"))
+        return "job-handle"
+
+    def fake_resume(process):
+        events.append(("resume", process.pid))
+        return True
+
+    module = sys.modules[__name__]
+    pair = _PeerPair("windows suspended start control", [["peer-a"], ["peer-b"]])
+    with mock.patch.object(module.os, "name", "nt"), \
+            mock.patch.object(module, "_process_job", fake_process_job), \
+            mock.patch.object(module, "_KERNEL32", FakeKernel(), create=True), \
+            mock.patch.object(compat_process, "_windows_resume", fake_resume), \
+            mock.patch.object(subprocess, "Popen", fake_popen):
+        pair.start()
+        require(len(pair.processes) == 2,
+                "windows control did not launch both peers")
+        pair.close()
+
+    require(len(popen_options) == 2,
+            "windows control did not observe both Popen calls")
+    for options in popen_options:
+        require(options.get("creationflags") == CREATE_SUSPENDED,
+                "windows start did not pass CREATE_SUSPENDED (creationflags=0x4)")
+        require("start_new_session" not in options,
+                "windows start used the POSIX start_new_session path")
+    for pid in (1001, 1002):
+        assigned = [index for index, event in enumerate(events)
+                    if event == ("assign", "job-handle", pid)]
+        resumed = [index for index, event in enumerate(events)
+                   if event == ("resume", pid)]
+        require(len(assigned) == 1 and len(resumed) == 1,
+                "windows control did not assign and resume peer %d once" % pid)
+        require(assigned[0] < resumed[0],
+                "windows control resumed peer %d before job assignment" % pid)
+    require(all(process.returncode is not None for process in pair.processes),
+            "windows control did not reap both peers on close")
+    require(pair.job is None, "windows control left the job open")
+
+    # A failed assignment must raise, not silently resume an uncontained peer.
+    events.clear()
+    popen_options.clear()
+    handles.clear()
+    assignment_succeeds[0] = False
+    failed = _PeerPair("windows failed assignment control", [["peer-a"], ["peer-b"]])
+    with mock.patch.object(module.os, "name", "nt"), \
+            mock.patch.object(module, "_process_job", fake_process_job), \
+            mock.patch.object(module, "_KERNEL32", FakeKernel(), create=True), \
+            mock.patch.object(module.ctypes, "get_last_error", lambda: 5, create=True), \
+            mock.patch.object(compat_process, "_windows_resume", fake_resume), \
+            mock.patch.object(subprocess, "Popen", fake_popen):
+        try:
+            failed.start()
+        except OSError:
+            pass
+        else:
+            raise IntegrationFailure(
+                "windows control silently skipped failed job assignment")
+    require(len(failed.processes) == 1 and
+            failed.processes[0].returncode is not None,
+            "windows control did not reap the peer after assignment failure")
+    require("terminate_job" in [event[0] for event in events],
+            "windows control did not terminate the job after assignment failure")
+    require(not any(event[0] == "resume" for event in events),
+            "windows control resumed a peer whose assignment failed")
 
 
 def lifecycle_control(root, timeout=2.0, bound=30.0, cleanup_timeout=CLEANUP_TIMEOUT):
@@ -426,12 +554,22 @@ def verify_report(path):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--encoder", required=True, type=Path)
+    parser.add_argument("--encoder", type=Path)
+    parser.add_argument("--windows-suspend-control", action="store_true",
+                        help="run only the injected os.name='nt' launch-order control")
     args = parser.parse_args()
+    if args.windows_suspend_control:
+        windows_suspend_start_control()
+        print("p6_output_integration: PASS (windows suspended start code-path control; "
+              "NOT a native Windows run)")
+        return 0
+    if args.encoder is None:
+        parser.error("--encoder is required unless --windows-suspend-control is used")
     encoder = args.encoder.resolve(strict=True)
     source = Path(__file__).resolve().parents[1]
     parity = source / "tools" / "p6_writer_parity.py"
     runner = source / "tests" / "run_p6_writer_parity.py"
+    windows_suspend_start_control()
     with tempfile.TemporaryDirectory(prefix="p6-real-output-") as temporary:
         root = Path(temporary).resolve()
         lifecycle_control(root)
