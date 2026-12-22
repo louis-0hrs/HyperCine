@@ -57,15 +57,25 @@ def events():
             w.Event('push','refs/heads/feature/x','feature/x','branch',changed=c)]
 
 
-def expected_non_mac(event):
+def expected_non_mac(event, additions=None):
     # The frozen inventory predates #350's reviewed feature-push dedup.
     # Keep its full PR/main/manual assertions; only the redundant feature
     # builds and the optional Windows hook job are intentionally removed.
-    rows=BASE['non_mac_jobs'][f'{event.name}:{event.ref}']
+    rows=copy.deepcopy(BASE['non_mac_jobs'][f'{event.name}:{event.ref}'])
     if event.name == 'push' and event.ref != 'refs/heads/main':
         rows=[r for r in rows if (r[0],r[1]) in {
             ('ci-workflow-routing.yml','routing-contract'),
             ('privacy-guard.yml','publication-privacy')}]
+    if additions is None:
+        additions=REVIEWED.get('job_additions',[])
+    for addition in additions:
+        if f'{event.name}:{event.ref}' not in addition['events']:
+            continue
+        anchors=[i for i,row in enumerate(rows)
+                 if [row[0],row[1]]==addition['anchor']]
+        if len(anchors)!=1:
+            raise ValueError((addition['job'],'anchor missing or ambiguous'))
+        rows.insert(anchors[0]+1,copy.deepcopy(addition['row']))
     return rows
 
 
@@ -80,6 +90,20 @@ class MacScopeTests(unittest.TestCase):
                         inputs={'mac_hosted_fallback':mode=='owner-authorized-hosted','mac_candidate_sha':'0'*40})
                     actual=[[i.workflow,i.job_id,i.matrix_name,i.labels] for i in w.plan(self.docs,changed) if i.labels != ['macos-15']]
                     self.assertEqual(expected_non_mac(event),actual)
+    def test_reviewed_job_addition_requires_an_existing_unique_anchor(self):
+        additions=copy.deepcopy(REVIEWED['job_additions'])
+        self.assertEqual(1,len(additions))
+        missing=copy.deepcopy(additions)
+        missing[0]['anchor']=['ci-cuda-build.yml','not-a-job']
+        with self.assertRaises(ValueError):
+            expected_non_mac(events()[0],missing)
+        duplicate=copy.deepcopy(additions)
+        duplicate[0]['anchor']=['quality-state.yml','quality-state']
+        with self.assertRaises(ValueError):
+            expected_non_mac(events()[0],duplicate)
+        # Dropping the reviewed addition returns the frozen rows unchanged.
+        self.assertEqual(BASE['non_mac_jobs']['push:refs/heads/main'],
+                         expected_non_mac(events()[0],[]))
     def test_offline_has_no_hosted_mac_fallback_but_non_mac_jobs(self):
         for event in events():
             jobs=w.plan(self.docs,replace(event,vars={'MAC_MODE':'paused/host-unavailable'}))
