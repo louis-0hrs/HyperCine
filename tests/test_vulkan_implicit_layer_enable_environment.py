@@ -11,6 +11,18 @@
 # and the main test_vulkan_filmscan3 binary in fresh processes with a fixed
 # base environment (VK_LOADER_DEBUG=layer) plus exactly the case's overrides.
 #
+# Qualification lane: this is not "some Linux". The Vulkan device path is
+# qualified only when the caller explicitly names this environment with
+# HYPERCINE_S23_QUALIFIED_ENV=device=22 (22 S23 rows on the NVIDIA A2 host
+# lane). Without that exact value the run fails closed with exit 1 before any
+# case runs; there is no generic Linux acceptance and no silent skip.
+#
+# Inherited environment: every S23_* variable is removed from the parent
+# environment before the per-case overrides are applied, so a parent
+# S23_ENABLE/S23_OFF/S23_OTHER_OFF (or any other S23_* name) cannot flip a
+# row. The built-in controls below check both the removal and a deliberately
+# leaked S23_* value; no own setting behaves exactly like an empty parent.
+#
 # There is no skip: a missing host manifest, a missing binary, a timeout, a
 # wrong exit code, a wrong insert order/list, a wrong device order/count or a
 # missing RESULT line makes the case red. Exit 0 only when all 22 cases pass.
@@ -38,6 +50,13 @@ EXPECTED_BINARY_RESULT = "RESULT: PASS (all samples bit-exact)"
 HOST_LIBRARY = "/usr/lib/x86_64-linux-gnu/libVkLayer_MESA_overlay.so"
 HOST_IMPLICIT_DIR = "/usr/share/vulkan/implicit_layer.d"
 HOST_DEVICE_SELECT = "VkLayer_MESA_device_select.json"
+
+# Explicit, documented qualification lane. The value names the host lane and
+# its expected S23 row count; it is required verbatim and is never inferred
+# from the OS.
+QUALIFICATION_ENV = "HYPERCINE_S23_QUALIFIED_ENV"
+QUALIFICATION_VALUE = "device=22"
+S23_ENV_PREFIX = "S23_"
 
 USER_EXPLICIT_DIR = os.path.join(
     os.path.expanduser("~"), ".local", "share", "vulkan", "explicit_layer.d"
@@ -149,22 +168,35 @@ def not_under(path, directory):
     return common != os.path.realpath(directory)
 
 
-def base_env():
+def require_qualified_environment(environ=None):
+    source = os.environ if environ is None else environ
+    actual = source.get(QUALIFICATION_ENV)
+    if actual != QUALIFICATION_VALUE:
+        raise RowFailure(
+            f"unnamed environment: {QUALIFICATION_ENV}={actual!r} != "
+            f"{QUALIFICATION_VALUE!r}"
+        )
+
+
+def base_env(environ=None):
+    source = os.environ if environ is None else environ
     env = {
         key: value
-        for key, value in os.environ.items()
-        if not key.startswith(("VK_", "MESA_VK_DEVICE_SELECT", "DRI_PRIME"))
-        and key != "NODEVICE_SELECT"
+        for key, value in source.items()
+        if not key.startswith(("VK_", S23_ENV_PREFIX, "MESA_VK_DEVICE_SELECT", "DRI_PRIME"))
+        and key not in ("NODEVICE_SELECT", QUALIFICATION_ENV)
     }
     return env
 
 
 def check_base_environment(env):
     for key in env:
-        if key.startswith(("VK_", "MESA_VK_DEVICE_SELECT", "DRI_PRIME")):
+        if key.startswith(("VK_", S23_ENV_PREFIX, "MESA_VK_DEVICE_SELECT", "DRI_PRIME")):
             raise RowFailure(f"base environment leaked {key}")
         if key == "NODEVICE_SELECT":
             raise RowFailure("base environment leaked NODEVICE_SELECT")
+        if key == QUALIFICATION_ENV:
+            raise RowFailure(f"base environment leaked {QUALIFICATION_ENV}")
 
 
 def resolve_env(overrides, g_dir, h_dir):
@@ -181,20 +213,74 @@ def resolve_env(overrides, g_dir, h_dir):
 def check_child_environment(env, resolved, label):
     expected = {"VK_LOADER_DEBUG": "layer"}
     for key, value in resolved.items():
-        if key.startswith("VK_"):
-            expected[key] = value
-    actual = {key: value for key, value in env.items() if key.startswith("VK_")}
+        expected[key] = value
+    actual = {
+        key: value
+        for key, value in env.items()
+        if key.startswith(("VK_", S23_ENV_PREFIX))
+    }
     if actual != expected:
-        raise RowFailure(f"{label}: unexpected VK environment {actual!r} != {expected!r}")
+        raise RowFailure(
+            f"{label}: unexpected child environment {actual!r} != {expected!r}"
+        )
     for key in env:
         if key == "NODEVICE_SELECT":
             raise RowFailure(f"{label}: NODEVICE_SELECT leaked")
+        if key == QUALIFICATION_ENV:
+            raise RowFailure(f"{label}: {QUALIFICATION_ENV} leaked")
         if key.startswith(("MESA_VK_DEVICE_SELECT", "DRI_PRIME")):
             raise RowFailure(f"{label}: {key} leaked")
         if key in ("VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE"):
             raise RowFailure(f"{label}: {key} leaked")
     if "VK_LOADER_DEBUG" not in env or env["VK_LOADER_DEBUG"] != "layer":
         raise RowFailure(f"{label}: VK_LOADER_DEBUG is not exactly layer")
+
+
+def check_inherited_environment_controls():
+    """Exercise the parent-environment cleaning without starting Vulkan."""
+    plain_parent = {"PATH": "/usr/bin", "HOME": "/tmp"}
+    polluted_parent = dict(plain_parent)
+    polluted_parent.update({
+        "S23_ENABLE": "1",
+        "S23_OFF": "other-sentinel",
+        "S23_OTHER_OFF": "1",
+        "S23_LOADER_ENABLE": "1",
+        "VK_LOADER_DEBUG": "info",
+        "VK_LOADER_LAYERS_ENABLE": EN,
+        "MESA_VK_DEVICE_SELECT": "1",
+        "DRI_PRIME": "1",
+        "NODEVICE_SELECT": "1",
+        QUALIFICATION_ENV: QUALIFICATION_VALUE,
+    })
+    cleaned_plain = base_env(plain_parent)
+    cleaned_polluted = base_env(polluted_parent)
+    if cleaned_plain != cleaned_polluted:
+        raise RowFailure(
+            "inherited environment controls: parent S23_* changes the base"
+        )
+    check_base_environment(cleaned_plain)
+    check_base_environment(cleaned_polluted)
+
+    # Positive: a case's own S23_ENABLE survives while the parent value does not.
+    resolved = resolve_env(
+        (("VK_IMPLICIT_LAYER_PATH", G), ("S23_ENABLE", "1")), "/g", "/h"
+    )
+    env = dict(cleaned_polluted)
+    env["VK_LOADER_DEBUG"] = "layer"
+    env.update(resolved)
+    check_child_environment(env, resolved, "inherited env control")
+
+    # Negative: a leaked unsolicited S23_* variable must be rejected.
+    leaked = dict(env)
+    leaked["S23_OFF"] = "other-sentinel"
+    try:
+        check_child_environment(leaked, resolved, "leaked env control")
+    except RowFailure:
+        pass
+    else:
+        raise RowFailure(
+            "inherited environment controls: leaked S23_OFF was accepted"
+        )
 
 
 def run_child(cmd, cwd, env, timeout, label):
@@ -285,6 +371,12 @@ def main(argv=None):
                         help="vulkaninfo executable (default: from PATH)")
     args = parser.parse_args(argv)
 
+    try:
+        require_qualified_environment()
+    except RowFailure as exc:
+        print(f"S23 RESULT: FAIL ({exc})")
+        return 1
+
     filmscan3 = os.path.abspath(args.filmscan3)
     vulkaninfo = args.vulkaninfo
     if vulkaninfo is None:
@@ -308,6 +400,7 @@ def main(argv=None):
     base = base_env()
     try:
         check_base_environment(base)
+        check_inherited_environment_controls()
     except RowFailure as exc:
         print(f"S23 RESULT: FAIL ({exc})")
         return 1
