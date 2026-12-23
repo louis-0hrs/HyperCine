@@ -92,17 +92,23 @@ void ConvertCg709NeonRow(const uint8_t* src, int width, int16_t* y, int16_t* cr,
     for (; x <= width - 16; x += 16) {
         const auto bgra = vld4q_u8(src + static_cast<std::size_t>(x) * 4);
         const auto b = bgra.val[0], g = bgra.val[1], r = bgra.val[2];
-        vst1q_s16(y + x, Cg709ChannelNeon<1499, 5029, 507, 1024>(
+        // Stores are kept separate: vst1q_s16 is a function-like macro on
+        // Apple arm64, so template commas must not appear inside its argument.
+        const auto ylo = Cg709ChannelNeon<1499, 5029, 507, 1024>(
             ScaleCg709Pixels(vget_low_u8(r)), ScaleCg709Pixels(vget_low_u8(g)),
-            ScaleCg709Pixels(vget_low_u8(b))));
-        vst1q_s16(y + x + 8, Cg709ChannelNeon<1499, 5029, 507, 1024>(
+            ScaleCg709Pixels(vget_low_u8(b)));
+        vst1q_s16(y + x, ylo);
+        const auto yhi = Cg709ChannelNeon<1499, 5029, 507, 1024>(
             ScaleCg709Pixels(vget_high_u8(r)), ScaleCg709Pixels(vget_high_u8(g)),
-            ScaleCg709Pixels(vget_high_u8(b))));
+            ScaleCg709Pixels(vget_high_u8(b)));
+        vst1q_s16(y + x + 8, yhi);
         const auto re = ScaleCg709Pixels(EvenCg709Pixels(r));
         const auto ge = ScaleCg709Pixels(EvenCg709Pixels(g));
         const auto be = ScaleCg709Pixels(EvenCg709Pixels(b));
-        vst1q_s16(cr + x / 2, Cg709ChannelNeon<3596, -3268, -327, 8192>(re, ge, be));
-        vst1q_s16(cb + x / 2, Cg709ChannelNeon<-827, -2768, 3596, 8192>(re, ge, be));
+        const auto vcr = Cg709ChannelNeon<3596, -3268, -327, 8192>(re, ge, be);
+        vst1q_s16(cr + x / 2, vcr);
+        const auto vcb = Cg709ChannelNeon<-827, -2768, 3596, 8192>(re, ge, be);
+        vst1q_s16(cb + x / 2, vcb);
     }
     // Current frame geometry has width divisible by 128; keep the row kernel
     // correct for any even width without reading SIMD lanes beyond the row.
