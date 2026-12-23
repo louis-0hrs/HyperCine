@@ -1980,6 +1980,36 @@ pathlib.Path(%r).write_text(
         self.assertTrue(descriptors and descriptors[0] >= 0, 'socket closed before join')
         self.assertEqual(witness.connection.fileno(), -1)
 
+    def test_cleanup_stops_blocked_handshake_recv_without_shutdown(self):
+        # shutdown() does not wake a pending recv() on every platform, as
+        # Winsock leaves the read blocked until its timeout. Cleanup must
+        # still end the handshake reader within its bounded join: the
+        # <=0.1 s read slices and the closing check both matter.
+        witness = DescendantWitness()
+        self.addCleanup(witness.temp.cleanup)
+        self.addCleanup(witness.stop_listener.close)
+        self.addCleanup(witness.listener.close)
+        entered = threading.Event()
+        class Blocking:
+            timeout = 0.0
+            def settimeout(self, seconds):
+                self.timeout = seconds
+            def recv(self, count):
+                entered.set()
+                time.sleep(self.timeout)
+                raise socket.timeout()
+        witness.connection = Blocking()
+        reader = threading.Thread(
+            target=witness._receive_handshake,
+            args=(1, time.monotonic() + 2), daemon=True)
+        reader.start()
+        self.assertTrue(entered.wait(timeout=1), 'handshake reader never blocked on recv')
+        with witness.lock:
+            witness.closing = True
+        reader.join(timeout=1)
+        self.assertFalse(reader.is_alive(),
+                         'handshake reader did not stop when cleanup closed')
+
     @requires_process_identity
     def test_inherited_pipe_descendant(self):
         # The parent exits once its descendant is ready, but that descendant
