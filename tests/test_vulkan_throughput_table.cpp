@@ -15,15 +15,23 @@
 //     vertical wavelet.
 //   * Median gpu_kernel_ms (VkQueryPool timestamp window), median wall_ms
 //     (steady_clock around the call), and fps = 1000 / median_wall_ms.
-//   * Every measured iteration is bound to a fresh execution rather than a
-//     stale last_dispatch_gpu_ns from an earlier path: the input changes per
+//   * Every measured iteration is bound to a fresh execution by output
+//     freshness, not by timestamp variation: the input changes per
 //     iteration, the outputs are poisoned before the call, and the output is
 //     compared bit-exact against the CPU reference after the timing window.
 //     Input/output fingerprints must also change from one iteration to the
-//     next. A no-op dispatch cannot leave the poisoned output matching the
-//     CPU reference.
+//     next. A no-op or partial-write dispatch cannot leave the poisoned
+//     output matching the CPU reference. A valid dispatch may report the
+//     same quantized GPU duration as the preceding dispatch, so an equal
+//     last_dispatch_gpu_ns value is not treated as evidence of staleness.
 //   * Every individual timing sample must be finite and positive, GPU time
 //     must not exceed wall time, and the 50 samples may not all be constant.
+//   * Deterministic host-only controls run before device discovery against
+//     the real measurement loop and CPU references with a test-local
+//     timestamp sequence (no Vulkan seam and no production change): two
+//     valid adjacent dispatches with equal quantized durations are accepted,
+//     while a no-op (stale or fresh timestamp) and a post-warm-up partial
+//     write are rejected by the output proof.
 //   * No FPS threshold and no FPS prediction. A software device (llvmpipe and
 //     friends) is reported as software=yes and its rows are software timing,
 //     not a hardware qualification. Unsupported device timestamps produce no
@@ -95,17 +103,20 @@ uint64_t hash_plane(uint64_t hash, const int16_t* plane, int width, int height,
 }
 
 bool compare_plane(const int16_t* ref, int ref_stride, const int16_t* got,
-                   int got_stride, int width, int height, const char* what) {
+                   int got_stride, int width, int height, const char* what,
+                   bool quiet = false) {
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             const int16_t e = ref[static_cast<size_t>(y) * ref_stride + x];
             const int16_t a = got[static_cast<size_t>(y) * got_stride + x];
             if (e != a) {
-                std::fprintf(stderr,
-                             "S5 throughput ERROR: %s output mismatch "
-                             "x=%d y=%d expected=%d actual=%d\n",
-                             what, x, y, static_cast<int>(e),
-                             static_cast<int>(a));
+                if (!quiet) {
+                    std::fprintf(stderr,
+                                 "S5 throughput ERROR: %s output mismatch "
+                                 "x=%d y=%d expected=%d actual=%d\n",
+                                 what, x, y, static_cast<int>(e),
+                                 static_cast<int>(a));
+                }
                 return false;
             }
         }
@@ -164,7 +175,8 @@ void print_samples(const char* path, const Timing& t) {
     std::fprintf(stderr, "\n");
 }
 
-MeasureStatus measure(hypercine::vulkan::VulkanFrontend& vk, const char* path,
+template <typename Frontend>
+MeasureStatus measure(Frontend& vk, const char* path,
                       const std::function<void(int)>& arm,
                       const std::function<void()>& call,
                       const std::function<bool(int)>& verify, Timing& out) {
@@ -199,7 +211,6 @@ MeasureStatus measure(hypercine::vulkan::VulkanFrontend& vk, const char* path,
     for (int i = 0; i < kReps; ++i) {
         const int gen = i + 1;
         arm(gen);
-        const double before_ns = vk.last_dispatch_gpu_ns();
         const auto t0 = std::chrono::steady_clock::now();
         call();
         const auto t1 = std::chrono::steady_clock::now();
@@ -218,13 +229,6 @@ MeasureStatus measure(hypercine::vulkan::VulkanFrontend& vk, const char* path,
                          "S5 throughput ERROR: %s non-positive or non-finite "
                          "wall sample (wall_ms=%.6f at iteration %d)\n",
                          path, ms, i);
-            return MeasureStatus::Failed;
-        }
-        if (ns == before_ns) {
-            std::fprintf(stderr,
-                         "S5 throughput ERROR: %s stale execution timestamp "
-                         "(gpu_ns=%.6f unchanged at iteration %d)\n",
-                         path, ns, i);
             return MeasureStatus::Failed;
         }
         const double gpu_ms = ns / 1e6;
@@ -274,7 +278,8 @@ bool emit_row(const char* path, const hypercine::vulkan::DeviceInfo& info,
     return true;
 }
 
-MeasureStatus record(const char* path, hypercine::vulkan::VulkanFrontend& vk,
+template <typename Frontend>
+MeasureStatus record(const char* path, Frontend& vk,
                      const std::function<void(int)>& arm,
                      const std::function<void()>& call,
                      const std::function<bool(int)>& verify, int& rows) {
@@ -335,19 +340,19 @@ struct ColorPath {
                        cr.data(), cb.data(), c_stride);
     }
 
-    bool verify() {
+    bool verify(bool quiet = false) {
         const auto ref = hypercine::standalone::ConvertFilmScan3Bgra(
             bgra.data(), bgra.size(), w, h, static_cast<size_t>(w) * 4u);
         if (!compare_plane(ref[0].pixels.data(), ref[0].stride, y.data(),
-                           y_stride, w, h, "color Y")) {
+                           y_stride, w, h, "color Y", quiet)) {
             return false;
         }
         if (!compare_plane(ref[1].pixels.data(), ref[1].stride, cr.data(),
-                           c_stride, w / 2, h, "color Cr")) {
+                           c_stride, w / 2, h, "color Cr", quiet)) {
             return false;
         }
         if (!compare_plane(ref[2].pixels.data(), ref[2].stride, cb.data(),
-                           c_stride, w / 2, h, "color Cb")) {
+                           c_stride, w / 2, h, "color Cb", quiet)) {
             return false;
         }
         const uint64_t in_hash = fnv1a64(bgra.data(), bgra.size());
@@ -407,20 +412,22 @@ struct WaveletHPath {
                                high.data(), out_stride);
     }
 
-    bool verify() {
+    bool verify(bool quiet = false) {
         if (HyperCine_ForwardHorizontal26_CPU(
                 src.data(), w, h, w, ref_low.data(), out_stride,
                 ref_high.data(), out_stride) != HYPERCINE_STATUS_SUCCESS) {
-            std::fprintf(stderr,
-                         "S5 throughput ERROR: wavelet_h CPU reference failed\n");
+            if (!quiet) {
+                std::fprintf(stderr,
+                             "S5 throughput ERROR: wavelet_h CPU reference failed\n");
+            }
             return false;
         }
         if (!compare_plane(ref_low.data(), out_stride, low.data(), out_stride,
-                           w / 2, h, "wavelet_h low")) {
+                           w / 2, h, "wavelet_h low", quiet)) {
             return false;
         }
         if (!compare_plane(ref_high.data(), out_stride, high.data(), out_stride,
-                           w / 2, h, "wavelet_h high")) {
+                           w / 2, h, "wavelet_h high", quiet)) {
             return false;
         }
         const uint64_t in_hash =
@@ -466,20 +473,22 @@ struct WaveletVPath {
                              high.data(), out_stride);
     }
 
-    bool verify() {
+    bool verify(bool quiet = false) {
         if (HyperCine_ForwardVertical26_CPU(
                 src.data(), w, h, w, ref_low.data(), out_stride,
                 ref_high.data(), out_stride) != HYPERCINE_STATUS_SUCCESS) {
-            std::fprintf(stderr,
-                         "S5 throughput ERROR: wavelet_v CPU reference failed\n");
+            if (!quiet) {
+                std::fprintf(stderr,
+                             "S5 throughput ERROR: wavelet_v CPU reference failed\n");
+            }
             return false;
         }
         if (!compare_plane(ref_low.data(), out_stride, low.data(), out_stride,
-                           w, out_height, "wavelet_v low")) {
+                           w, out_height, "wavelet_v low", quiet)) {
             return false;
         }
         if (!compare_plane(ref_high.data(), out_stride, high.data(), out_stride,
-                           w, out_height, "wavelet_v high")) {
+                           w, out_height, "wavelet_v high", quiet)) {
             return false;
         }
         const uint64_t in_hash =
@@ -491,9 +500,170 @@ struct WaveletVPath {
     }
 };
 
+// Host-only timestamp source for the deterministic controls. It is not a
+// Vulkan seam: the real frontend and its driver calls stay untouched, and
+// only the measurement loop, its acceptance checks and the CPU references
+// run against a controlled sequence of quantized dispatch durations.
+struct DeterministicTimestamps {
+    std::vector<double> dispatch_ns; // completed calls: warm-up, then kReps
+    size_t next = 0;
+    double current = -1.0;
+
+    double last_dispatch_gpu_ns() const { return current; }
+
+    // Models a dispatch that completed and published its timestamp.
+    void complete() {
+        current = next < dispatch_ns.size() ? dispatch_ns[next] : -1.0;
+        ++next;
+    }
+};
+
+void write_color_reference(ColorPath& p) {
+    const auto ref = hypercine::standalone::ConvertFilmScan3Bgra(
+        p.bgra.data(), p.bgra.size(), p.w, p.h, static_cast<size_t>(p.w) * 4u);
+    for (int y = 0; y < p.h; ++y) {
+        const size_t row = static_cast<size_t>(y);
+        std::copy_n(ref[0].pixels.data() + row * ref[0].stride, p.w,
+                    p.y.data() + row * p.y_stride);
+        std::copy_n(ref[1].pixels.data() + row * ref[1].stride, p.w / 2,
+                    p.cr.data() + row * p.c_stride);
+        std::copy_n(ref[2].pixels.data() + row * ref[2].stride, p.w / 2,
+                    p.cb.data() + row * p.c_stride);
+    }
+}
+
+bool run_deterministic_controls() {
+    // 1. Valid adjacent dispatches that report the same quantized GPU
+    //    duration as the warm-up and as each other must be accepted; the
+    //    outputs are fresh and verified bit-exact on every iteration.
+    {
+        ColorPath color(kWidth, kHeight);
+        DeterministicTimestamps ts;
+        ts.dispatch_ns.reserve(static_cast<size_t>(kReps) + 1u);
+        ts.dispatch_ns.push_back(20000.0); // warm-up
+        ts.dispatch_ns.push_back(20000.0); // measured 0 equals the warm-up
+        ts.dispatch_ns.push_back(20000.0); // measured 1 equals measured 0
+        for (int i = 2; i < kReps; ++i) {
+            ts.dispatch_ns.push_back(20000.0 + 250.0 * ((i % 9) + 1));
+        }
+        Timing timing;
+        int verified = 0;
+        const MeasureStatus status = measure(
+            ts, "control_equal_duration",
+            [&](int gen) { color.arm(gen); },
+            [&] {
+                write_color_reference(color);
+                ts.complete();
+            },
+            [&](int) {
+                ++verified;
+                return color.verify();
+            },
+            timing);
+        const bool accepted =
+            status == MeasureStatus::Ok && verified == kReps + 1 &&
+            timing.gpu_samples.size() == static_cast<size_t>(kReps) &&
+            timing.gpu_samples[0] == timing.gpu_samples[1] &&
+            timing.gpu_samples[0] == 20000.0 / 1e6 &&
+            std::isfinite(timing.gpu_kernel_ms) &&
+            timing.gpu_kernel_ms > 0.0 && std::isfinite(timing.wall_ms) &&
+            timing.wall_ms > 0.0;
+        if (!accepted) {
+            std::fprintf(stderr,
+                         "S5 throughput ERROR: deterministic control did not "
+                         "accept two valid equal-duration dispatches\n");
+            return false;
+        }
+    }
+
+    // 2. A no-op dispatch must be rejected by the output proof, whether it
+    //    leaves the previous timestamp visible (stale) or publishes a new
+    //    duration value. Timestamp variation must not make it pass.
+    for (int fresh_timestamp = 0; fresh_timestamp < 2; ++fresh_timestamp) {
+        ColorPath color(kWidth, kHeight);
+        DeterministicTimestamps ts;
+        ts.dispatch_ns = {1.0, 2.0, 3.0};
+        int calls = 0;
+        int failed_verify = 0;
+        Timing timing;
+        const MeasureStatus status = measure(
+            ts, fresh_timestamp ? "control_no_op_fresh"
+                                : "control_no_op_stale",
+            [&](int gen) { color.arm(gen); },
+            [&] {
+                if (calls++ == 0) {
+                    write_color_reference(color);
+                    ts.complete();
+                } else if (fresh_timestamp) {
+                    ts.complete();
+                }
+            },
+            [&](int) {
+                if (!color.verify(true)) {
+                    ++failed_verify;
+                    return false;
+                }
+                return true;
+            },
+            timing);
+        if (status != MeasureStatus::Failed || failed_verify != 1) {
+            std::fprintf(stderr,
+                         "S5 throughput ERROR: deterministic control did not "
+                         "reject the %s no-op dispatch through the output proof\n",
+                         fresh_timestamp ? "fresh-timestamp"
+                                          : "stale-timestamp");
+            return false;
+        }
+    }
+
+    // 3. A post-warm-up dispatch that writes only one sample and reports a
+    //    new duration must still be rejected by the output proof.
+    {
+        ColorPath color(kWidth, kHeight);
+        DeterministicTimestamps ts;
+        ts.dispatch_ns = {1.0, 2.0, 3.0};
+        int calls = 0;
+        int failed_verify = 0;
+        Timing timing;
+        const MeasureStatus status = measure(
+            ts, "control_partial_write",
+            [&](int gen) { color.arm(gen); },
+            [&] {
+                if (calls++ == 0) {
+                    write_color_reference(color);
+                    ts.complete();
+                } else {
+                    color.y[0] = static_cast<int16_t>(kPoisonSample + 1);
+                    ts.complete();
+                }
+            },
+            [&](int) {
+                if (!color.verify(true)) {
+                    ++failed_verify;
+                    return false;
+                }
+                return true;
+            },
+            timing);
+        if (status != MeasureStatus::Failed || failed_verify != 1) {
+            std::fprintf(stderr,
+                         "S5 throughput ERROR: deterministic control did not "
+                         "reject the partial-write dispatch through the output proof\n");
+            return false;
+        }
+    }
+
+    std::fprintf(stderr,
+                 "S5 throughput controls: PASS (equal-duration valid dispatches "
+                 "accepted; stale no-op, fresh no-op and partial-write rejected "
+                 "by the output proof)\n");
+    return true;
+}
+
 } // namespace
 
 int main() {
+    if (!run_deterministic_controls()) return 1;
     hypercine::vulkan::VulkanFrontend vk;
     if (!vk.info().available) {
         std::printf("S5 throughput: not provable on this host (no Vulkan device)\n");
