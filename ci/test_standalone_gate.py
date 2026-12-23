@@ -2856,12 +2856,12 @@ class RequiredCommandReferenceAttributeBindingTests(unittest.TestCase):
             '14328b642368ad4b2f1667f9cedac44825e401502d12a7d638bcfcedf2b94672',
         ),
         'tests/reference_corpus/manifest.json': (
-            684566,
-            '8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f',
+            684587,
+            'aabd1ef9c1ebc02891c8b229f0adf85130c0218ad9d32280aadcf2df3c1ebb43',
         ),
         'tests/reference_corpus/phase3a_1080p_120_manifest.json': (
-            1457069,
-            'ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865',
+            1457090,
+            '67e4e8e062a561b6d2cb3ea06f563cf68e9be2a2f398f7ba7e1b745fe9b9954d',
         ),
     }
     UNBOUND = 'tests/reference_corpus/manifest.schema.json'
@@ -3029,7 +3029,7 @@ class RequiredCommandReferenceAttributeBindingTests(unittest.TestCase):
             sizes.append(len(data))
             digests.append(actual)
             total_bytes += len(data)
-        if len(paths) != 3 or total_bytes != 2153676:
+        if len(paths) != 3 or total_bytes != 2153718:
             raise ValueError('Reference attribute target totals drift')
         return {
             'targets': len(paths), 'bytes': total_bytes,
@@ -3181,12 +3181,12 @@ class RequiredCommandReferenceAttributeBindingTests(unittest.TestCase):
         })
         targets = self.check_reference_targets(self.root, rules)
         self.assertEqual(targets, {
-            'targets': 3, 'bytes': 2153676,
-            'sizes': (12041, 684566, 1457069),
+            'targets': 3, 'bytes': 2153718,
+            'sizes': (12041, 684587, 1457090),
             'digests': (
                 '14328b642368ad4b2f1667f9cedac44825e401502d12a7d638bcfcedf2b94672',
-                '8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f',
-                'ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865',
+                'aabd1ef9c1ebc02891c8b229f0adf85130c0218ad9d32280aadcf2df3c1ebb43',
+                '67e4e8e062a561b6d2cb3ea06f563cf68e9be2a2f398f7ba7e1b745fe9b9954d',
             ),
             'paths': (
                 'tests/reference_frame_generator.h',
@@ -3230,14 +3230,14 @@ class RequiredCommandReferenceAttributeBindingTests(unittest.TestCase):
             entry['path']: entry['sha256'] for entry in provenance['files']}
         self.assertEqual(pins, {
             'tests/reference_corpus/manifest.json':
-                '8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f',
+                'aabd1ef9c1ebc02891c8b229f0adf85130c0218ad9d32280aadcf2df3c1ebb43',
             'tests/reference_corpus/manifest.schema.json':
                 '1a923ebc709651333987c0f3cb00af3e596391ad5a89b13c08f7bfb7447017a3',
             'tests/reference_corpus/phase3a_1080p_120_manifest.json':
-                'ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865',
+                '67e4e8e062a561b6d2cb3ea06f563cf68e9be2a2f398f7ba7e1b745fe9b9954d',
         })
-        self.assertEqual(targets['sizes'], (12041, 684566, 1457069))
-        self.assertEqual(sum(targets['sizes']), 2153676)
+        self.assertEqual(targets['sizes'], (12041, 684587, 1457090))
+        self.assertEqual(sum(targets['sizes']), 2153718)
         for path, pin in pins.items():
             if path in self.TARGETS:
                 self.assertEqual(pin, dict(zip(targets['paths'],
@@ -3364,7 +3364,7 @@ class RequiredCommandReferenceCorpusContentTests(unittest.TestCase):
     FILES = {
         'tests/reference_corpus/import_provenance.json': (
             1137,
-            'fab5482814a29b808dd5e591b57ae46d886ccd2b72cea1f200d95be1469e4aa6',
+            '43feb87843398db1b6eb6efbbaf89e8b2b6efccf64cdf255c8484d7406b8b9a9',
             28,
         ),
         'tests/reference_corpus/manifest.schema.json': (
@@ -3412,23 +3412,23 @@ class RequiredCommandReferenceCorpusContentTests(unittest.TestCase):
     )
     BOUND_TARGETS = {
         'tests/reference_corpus/manifest.json': (
-            684566,
-            '8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f',
+            684587,
+            'aabd1ef9c1ebc02891c8b229f0adf85130c0218ad9d32280aadcf2df3c1ebb43',
             1,
         ),
         'tests/reference_corpus/phase3a_1080p_120_manifest.json': (
-            1457069,
-            'ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865',
+            1457090,
+            '67e4e8e062a561b6d2cb3ea06f563cf68e9be2a2f398f7ba7e1b745fe9b9954d',
             1,
         ),
     }
     PROVENANCE_RECORDS = {
         'tests/reference_corpus/manifest.json':
-            '8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f',
+            'aabd1ef9c1ebc02891c8b229f0adf85130c0218ad9d32280aadcf2df3c1ebb43',
         'tests/reference_corpus/manifest.schema.json':
             '1a923ebc709651333987c0f3cb00af3e596391ad5a89b13c08f7bfb7447017a3',
         'tests/reference_corpus/phase3a_1080p_120_manifest.json':
-            'ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865',
+            '67e4e8e062a561b6d2cb3ea06f563cf68e9be2a2f398f7ba7e1b745fe9b9954d',
         'tests/reference_frame_generator.h':
             '14328b642368ad4b2f1667f9cedac44825e401502d12a7d638bcfcedf2b94672',
     }
@@ -3932,14 +3932,14 @@ class RequiredCommandReferenceCorpusContentTests(unittest.TestCase):
             self.root.joinpath(*provenance_relative.split('/')).read_bytes())
         actual = {
             'tests/reference_corpus/import_provenance.json':
-                'fab5482814a29b808dd5e591b57ae46d886ccd2b72cea1f200d95be1469e4aa6',
+                '43feb87843398db1b6eb6efbbaf89e8b2b6efccf64cdf255c8484d7406b8b9a9',
             'tests/reference_corpus/manifest.schema.json': self.UNBOUND_ACTUAL,
             'tests/reference_corpus/README.md':
                 '2ac4dacd01d76e4bc10f4a83fc4f0c47616ca55f23fe193411efbf0f3651927e',
             'tests/reference_corpus/manifest.json':
-                '8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f',
+                'aabd1ef9c1ebc02891c8b229f0adf85130c0218ad9d32280aadcf2df3c1ebb43',
             'tests/reference_corpus/phase3a_1080p_120_manifest.json':
-                'ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865',
+                '67e4e8e062a561b6d2cb3ea06f563cf68e9be2a2f398f7ba7e1b745fe9b9954d',
             'tests/reference_frame_generator.h':
                 '14328b642368ad4b2f1667f9cedac44825e401502d12a7d638bcfcedf2b94672',
         }
