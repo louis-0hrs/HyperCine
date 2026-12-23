@@ -1849,78 +1849,102 @@ pathlib.Path(%r).write_text(
                 self.assertFalse(Path(witness.temp.name).exists(),
                                  'marker directory survived cleanup')
 
-    @requires_process_identity
-    def test_cleanup_does_not_infer_no_child_from_a_missing_spawn_record(self):
-        # The parent published its pending spawn phase and then exited
-        # without leaving the complete child record: a child may still be
-        # starting, so the missing record is never read as "no child".
-        # Cleanup waits, bounded, for the descendant's own report and
-        # observes that instance's exit.
+    def assert_cleanup_observes_delayed_child(self, *, publish_spawn_record):
+        # The writer may be scheduled before cleanup starts. It must not
+        # publish until the actual parent observation, and the child's own
+        # complete report must follow an observed missing child report.
         witness = DescendantWitness()
         self.addCleanup(witness.temp.cleanup)
+        self.addCleanup(witness.listener.close)
+        self.addCleanup(witness.stop_listener.close)
         witness.command()
-        parent_token = 'windows:parent-instance'
-        child_token = 'windows:child-instance'
-        child_pid = 424242
+        parent_pid, parent_token = 424241, 'windows:parent-instance'
+        child_pid, child_token = 424242, 'windows:child-instance'
         Path(str(witness.marker) + '.parent').write_text(
-            '424241\n%s\n' % parent_token, encoding='utf-8')
-        Path(str(witness.marker) + '.child.state').write_text(
-            'spawning\n%s\n' % parent_token, encoding='utf-8')
+            '%d\n%s\n' % (parent_pid, parent_token), encoding='utf-8')
+        phase = Path(str(witness.marker) + '.child.state')
+        if not publish_spawn_record:
+            phase.write_text('spawning\n%s\n' % parent_token, encoding='utf-8')
+
+        parent_observed = threading.Event()
+        spawn_published = threading.Event()
+        child_pending = threading.Event()
+        release_child = threading.Event()
+        cancel_publication = threading.Event()
+        writer_finished = threading.Event()
+        writer_errors = []
         calls = []
+
         def publish():
-            time.sleep(.1)
-            Path(str(witness.marker) + '.pid').write_text(
-                '%d\n%s\n' % (child_pid, child_token), encoding='utf-8')
+            try:
+                if not parent_observed.wait(2):
+                    raise AssertionError('writer never observed the parent observation')
+                if publish_spawn_record:
+                    phase.write_text('spawning\n%s\n' % parent_token, encoding='utf-8')
+                    Path(str(witness.marker) + '.child').write_text(
+                        '%d\n%s\n' % (child_pid, parent_token), encoding='utf-8')
+                spawn_published.set()
+                if not release_child.wait(2):
+                    raise AssertionError('cleanup never read the pending child report')
+                if cancel_publication.is_set():
+                    return
+                Path(str(witness.marker) + '.pid').write_text(
+                    '%d\n%s\n' % (child_pid, child_token), encoding='utf-8')
+                writer_finished.set()
+            except Exception as error:
+                writer_errors.append(error)
+
+        def observe(pid, seconds, *, identity=None):
+            calls.append((pid, identity))
+            if pid == parent_pid:
+                self.assertEqual(identity, parent_token)
+                parent_observed.set()
+                self.assertTrue(spawn_published.wait(max(0.0, seconds)),
+                                'writer did not publish the spawn phase')
+                return not publish_spawn_record
+            return True
+
+        read_report = witness.read_report
+
+        def observe_report(suffix):
+            report = read_report(suffix)
+            if suffix == '.pid' and report is None:
+                child_pending.set()
+                release_child.set()
+            return report
+
         writer = threading.Thread(target=publish, daemon=True)
         writer.start()
-        with self.mocked_observation(sys.modules[__name__], calls):
-            started = time.monotonic()
-            witness.wait_for_started_processes(time.monotonic() + 2)
-            elapsed = time.monotonic() - started
-        writer.join(timeout=2)
-        self.assertIn((child_pid, child_token), calls,
-                      'the descendant report after a pending spawn was never observed')
-        self.assertGreaterEqual(elapsed, 0.08,
-                                'a missing spawn record was read as no child')
+        self.addCleanup(writer.join, 2)
+        try:
+            with mock.patch.object(sys.modules[__name__], 'observe_process_exit',
+                                   side_effect=observe), \
+                    mock.patch.object(witness, 'read_report', side_effect=observe_report):
+                witness.wait_for_started_processes(time.monotonic() + 2)
+        finally:
+            if not child_pending.is_set():
+                cancel_publication.set()
+                release_child.set()
+            writer.join(timeout=2)
+        self.assertFalse(writer.is_alive(), 'publication thread did not finish')
+        self.assertEqual(calls, [(parent_pid, parent_token), (child_pid, child_token)],
+                         'the matching descendant report was never observed')
+        self.assertTrue(child_pending.is_set(), 'cleanup never observed a pending child')
+        self.assertFalse(writer_errors, 'publication failed: %r' % writer_errors)
+        self.assertTrue(writer_finished.is_set(), 'child report was not fully published')
+
+    @requires_process_identity
+    def test_cleanup_does_not_infer_no_child_from_a_missing_spawn_record(self):
+        # The parent exited after publishing its pending spawn phase but
+        # without the complete child record. Cleanup must observe the
+        # descendant's own later report and that instance's exit.
+        self.assert_cleanup_observes_delayed_child(publish_spawn_record=False)
 
     @requires_process_identity
     def test_cleanup_waits_for_a_delayed_spawn_record_and_child_report(self):
-        # Both the complete spawn record and the descendant's own report
-        # may be published after cleanup began. Cleanup waits within its
-        # deadline and observes the matching child instance only once
-        # that complete report is visible.
-        witness = DescendantWitness()
-        self.addCleanup(witness.temp.cleanup)
-        witness.command()
-        parent_token = 'windows:parent-instance'
-        child_token = 'windows:child-instance'
-        child_pid = 424242
-        Path(str(witness.marker) + '.parent').write_text(
-            '424241\n%s\n' % parent_token, encoding='utf-8')
-        calls = []
-        running = {424241}
-        def publish():
-            time.sleep(.1)
-            Path(str(witness.marker) + '.child.state').write_text(
-                'spawning\n%s\n' % parent_token, encoding='utf-8')
-            time.sleep(.05)
-            Path(str(witness.marker) + '.child').write_text(
-                '%d\n%s\n' % (child_pid, parent_token), encoding='utf-8')
-            time.sleep(.05)
-            Path(str(witness.marker) + '.pid').write_text(
-                '%d\n%s\n' % (child_pid, child_token), encoding='utf-8')
-            running.discard(424241)
-        writer = threading.Thread(target=publish, daemon=True)
-        writer.start()
-        with self.mocked_observation(sys.modules[__name__], calls, running=running):
-            started = time.monotonic()
-            witness.wait_for_started_processes(time.monotonic() + 2)
-            elapsed = time.monotonic() - started
-        writer.join(timeout=2)
-        self.assertIn((child_pid, child_token), calls,
-                      'the delayed complete child report was never observed')
-        self.assertGreaterEqual(elapsed, 0.18,
-                                'cleanup did not wait for the delayed publication')
+        # Both the complete spawn record and descendant report appear only
+        # after cleanup began observing the parent.
+        self.assert_cleanup_observes_delayed_child(publish_spawn_record=True)
 
     @requires_process_identity
     def test_instance_token_never_names_another_instance(self):
