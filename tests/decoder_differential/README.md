@@ -92,8 +92,8 @@ comma-separated list of unique non-negative frame indices (default
 blank value, empty list entry, non-integer, negative index or duplicate is a
 usage error before the audit starts, even when `--skip-sequence` or `--only`
 skips the sequence arm. Selected frames are decoded in manifest order and
-reported in decode order; an index outside the manifest is refused when the
-arm loads that manifest.
+reported in decode order. The arm refuses an index outside the manifest
+(including an empty manifest) before reading or hashing any sequence packet.
 
 - **1080p, full detail:** Low/FilmScan2/FilmScan3, frame indices 0/3/6
   (FlatBlack/HorizontalGradient/DeterministicNoise).
