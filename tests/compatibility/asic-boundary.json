@@ -1,0 +1,70 @@
+{
+  "schema": "hypercine.media-asic-boundary/1",
+  "issue": "#34",
+  "slice": "S6",
+  "doc": "docs/architecture/MEDIA_ASIC_BOUNDARY.md",
+  "scanned_roots": ["src", "include", "tools", "benchmarks"],
+  "frozen_exempt_roots": ["upstream"],
+  "verdicts": {
+    "cfhd_wavelet_entropy_path": "programmable-compute-only",
+    "fixed_function_asic_cfhd_routing": "prohibited",
+    "cross_vendor_asic_bitstream_identity": "not-claimed"
+  },
+  "required_families": ["nvenc", "amf", "vpl", "videotoolbox"],
+  "families": [
+    {
+      "id": "nvenc",
+      "vendor": "NVIDIA",
+      "adapter": "NVENC",
+      "identifiers": [
+        "NV_ENC_",
+        "NVENCAPI",
+        "nvEncodeAPI",
+        "h264_nvenc",
+        "hevc_nvenc",
+        "av1_nvenc"
+      ]
+    },
+    {
+      "id": "amf",
+      "vendor": "AMD",
+      "adapter": "VCN/AMF",
+      "identifiers": [
+        "AMFCreateComponent",
+        "AMFContext",
+        "amfrt_factory",
+        "AMF_SURFACE",
+        "h264_amf",
+        "hevc_amf",
+        "av1_amf"
+      ]
+    },
+    {
+      "id": "vpl",
+      "vendor": "Intel",
+      "adapter": "oneVPL/QuickSync",
+      "identifiers": [
+        "MFXCreateSession",
+        "MFXVideoENCODE",
+        "mfxSession",
+        "mfxFrameSurface1",
+        "mfxLoader",
+        "h264_qsv",
+        "hevc_qsv",
+        "av1_qsv"
+      ]
+    },
+    {
+      "id": "videotoolbox",
+      "vendor": "Apple",
+      "adapter": "VideoToolbox",
+      "identifiers": [
+        "VideoToolbox",
+        "VTCompressionSession",
+        "VTDecompressionSession",
+        "VTSessionCreate",
+        "VTRegisterProfessionalVideoWorkflowVideoEncoders"
+      ]
+    }
+  ]
+}

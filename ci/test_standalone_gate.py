@@ -439,6 +439,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
             'filmscan3_autonomous_manifest', 'standalone_oracle_fixtures',
             'cpu_isa_selection', 'rgb444_rg48_allocation_failure',
             'windows_reference_report_artifact', 'qualification_report_contract',
+            'media_asic_boundary_contract_optimized',
         ) + tuple(runner.COMPAT_COMMAND_PROPERTIES)
         for path_class, root, python, build, tools in self.platforms():
             document = self.required_document(path_class, root, python, build, tools)
@@ -536,7 +537,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 140)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 142)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -758,6 +759,30 @@ class StandaloneGateTests(unittest.TestCase):
         self.assertIn(name, REQUIRED)
         with self.assertRaisesRegex(ValueError, name):
             registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_media_asic_boundary_registrations_are_required(self):
+        # #34 S6: dropping either Python-mode registration of the fixed-function
+        # ASIC boundary would let a factory reference enter the CFHD path quietly.
+        for name in ('media_asic_boundary_contract',
+                     'media_asic_boundary_contract_optimized'):
+            self.assertIn(name, REQUIRED)
+            with self.subTest(missing=name), self.assertRaisesRegex(ValueError, name):
+                registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_media_asic_boundary_registration_in_cmake(self):
+        cmake = (Path(__file__).resolve().parent.parent / 'CMakeLists.txt').read_text(encoding='utf-8')
+        for name, command in (
+                ('media_asic_boundary_contract',
+                 '-B "${contracts}/test_media_asic_boundary.py"'),
+                ('media_asic_boundary_contract_optimized',
+                 '-B -O "${contracts}/test_media_asic_boundary.py"')):
+            with self.subTest(name=name):
+                block = cmake.split(f'add_test(NAME {name}', 1)[1].split(')', 1)[0]
+                self.assertIn(command, block)
+        for required in ('tests/test_media_asic_boundary.py',
+                         'tests/compatibility/asic-boundary.json',
+                         'docs/architecture/MEDIA_ASIC_BOUNDARY.md'):
+            self.assertIn(required, cmake)
 
     def test_backend_capability_gates_require_exit_zero_and_marker(self):
         # #653: PASS_REGULAR_EXPRESSION alone makes CTest ignore a failing exit

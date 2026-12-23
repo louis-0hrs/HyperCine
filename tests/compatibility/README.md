@@ -153,6 +153,19 @@ version banner. The digest is recorded, not externally pinned: `--verify`
 checks the artifact's internal consistency, not the presence of that binary. It
 never writes into the fixture directories.
 
+## Fixed-function ASIC boundary
+
+`asic-boundary.json` is the machine-readable form of the negative boundary in
+`docs/architecture/MEDIA_ASIC_BOUNDARY.md` (issue #34 slice S6). It is not a
+row in `matrix.json`: NVENC, VCN/AMF, oneVPL/Quick Sync and VideoToolbox
+produce their own H.264/HEVC/AV1 bitstreams, cannot emit a CFHD packet and are
+not a compatibility direction of this matrix. The record declares the product
+and sample roots (`src/`, `include/`, `tools/`, `benchmarks/`) and the
+fixed-function encoder identifiers those roots must not reference. The
+`media_asic_boundary_contract` CTests (`tests/test_media_asic_boundary.py`)
+require the doc block and this record to agree, scan the roots, and fail if a
+declared family or identifier is removed. Frozen `upstream/` is never scanned.
+
 ## Rules for editing
 
 - Originals are never moved, renamed or rewritten. The runner opens each file

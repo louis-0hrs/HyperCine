@@ -173,6 +173,24 @@ function(hypercine_register_sdk_free_contracts)
             --verify "${contracts}/compatibility/matrix.json" --fixtures "${contracts}/fixtures")
     set_tests_properties(compat_qualification_matrix compat_qualification_matrix_optimized
         compat_qualification_committed_matrix PROPERTIES LABELS "contract" TIMEOUT 300)
+    # #34 S6: fixed-function video ASIC adapters (NVENC/AMF/oneVPL/VideoToolbox)
+    # stay outside the CFHD sample path. The contract binds the architecture
+    # page to tests/compatibility/asic-boundary.json and scans the product and
+    # sample roots for the declared factory identifiers; no hardware needed.
+    foreach(required_file IN ITEMS
+            "${PROJECT_SOURCE_DIR}/tests/test_media_asic_boundary.py"
+            "${PROJECT_SOURCE_DIR}/tests/compatibility/asic-boundary.json"
+            "${PROJECT_SOURCE_DIR}/docs/architecture/MEDIA_ASIC_BOUNDARY.md")
+        if(NOT EXISTS "${required_file}" OR IS_DIRECTORY "${required_file}")
+            message(FATAL_ERROR "Required media ASIC boundary contract file missing: ${required_file}")
+        endif()
+    endforeach()
+    add_test(NAME media_asic_boundary_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_media_asic_boundary.py")
+    add_test(NAME media_asic_boundary_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_media_asic_boundary.py")
+    set_tests_properties(media_asic_boundary_contract media_asic_boundary_contract_optimized
+        PROPERTIES LABELS "architecture;contract;validation" TIMEOUT 120)
     # #381: one bounded decoded-pixel capture of the committed Metal packet.
     add_test(NAME metal_packet_capture_contract
         COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_metal_packet_capture.py")
