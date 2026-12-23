@@ -168,6 +168,11 @@ same frame indices. The report records stateful and independent SDK hashes,
 FFmpeg hashes, reproducibility, and per-frame p10 statistics. Rate-control state
 that the sequence manifest does not model is not claimed.
 
+Under the sequence work directory, `ffmpeg-selected-<repeat>.p10` retains the
+complete selected-frame stream from each repeat in decode order. Extracted
+frames from the first repeat are written separately as
+`ffmpeg-frame-<frame_index:04d>.p10` using their manifest indices.
+
 ## Output and failure behavior
 
 Binary buffers and AVI files stay in the ignored working directory. The public

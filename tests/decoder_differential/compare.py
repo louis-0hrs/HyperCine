@@ -393,7 +393,7 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
         # Independent per-packet control: same packet, fresh decoder instance.
         packet_path = root/f"frames/{manifest['profile']['quality']}-sequence-{width}x{height}/frame_{index:04d}/sdk.cfhd"
         run([args.sdk_dump, packet_path, independent, width, height])
-        ffmpeg_frame = work/f'ffmpeg-selected-{position}.p10'
+        ffmpeg_frame = work/f'ffmpeg-frame-{index:04d}.p10'
         frame_bytes = width*height*4
         ffmpeg_frame.write_bytes(raw[position*frame_bytes:(position+1)*frame_bytes])
         stateful_frame = work/'stateful-0'/f'frame_{index:04d}.p10'

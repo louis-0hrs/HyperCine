@@ -373,6 +373,14 @@ class MetricsTest(unittest.TestCase):
             with patch.object(differential, 'run', side_effect=sdk_dump), \
                     patch.object(differential, 'ffmpeg_raw', side_effect=ffmpeg):
                 report = differential.sequence_arm(corpus, 'filmscan3', 'sequence-120f', [2, 0], args)
+            outputs = args.work/'sequence'
+            for repeat in range(2):
+                with self.subTest(repeat=repeat):
+                    self.assertEqual((outputs/f'ffmpeg-selected-{repeat}.p10').read_bytes(),
+                                     raw[0] + raw[2])
+            extracted = {path.name: path.read_bytes() for path in outputs.glob('ffmpeg-frame-*.p10')}
+            self.assertEqual(extracted, {'ffmpeg-frame-0000.p10': raw[0],
+                                         'ffmpeg-frame-0002.p10': raw[2]})
         by_index = {frame['frame_index']: frame for frame in report['frames']}
         self.assertEqual(set(by_index), {0, 2})
         for index, frame in by_index.items():
