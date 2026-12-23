@@ -794,6 +794,79 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME encoder_profile_session_matrix COMMAND test_encoder_profile_sessions)
         set_tests_properties(encoder_profile_session_matrix PROPERTIES
             LABELS "cpu;encoder;session;profile" TIMEOUT 300)
+        # Issue #34 slice S1: the backend capability matrix is executable
+        # documentation. The rows are declared in
+        # docs/architecture/BACKEND_CAPABILITY_MATRIX.md and every one of them is
+        # run through the real session query, so a row the library contradicts
+        # fails here instead of surviving as prose. Test-only: this file
+        # implements no session, geometry or profile rule of its own.
+        add_executable(test_backend_capability_matrix
+            tests/encoder_capability/test_backend_capability_matrix.cpp
+            tests/encoder_capability/backend_capability_matrix_rows.h)
+        target_include_directories(test_backend_capability_matrix PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(test_backend_capability_matrix PRIVATE
+            "HYPERCINE_CAPABILITY_MATRIX_DOC=\"${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/BACKEND_CAPABILITY_MATRIX.md\"")
+        target_link_libraries(test_backend_capability_matrix PRIVATE hypercine_standalone)
+        # #653: PASS_REGULAR_EXPRESSION alone masks a non-zero exit once the
+        # marker matches. require_success_marker.cmake prints the marker only
+        # after the binary exits 0 and the marker is present in its output.
+        add_test(NAME backend_capability_matrix
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_backend_capability_matrix>"
+                "-DTEST_MARKER=CAPABILITY-MATRIX PASS"
+                "-DTEST_NAME=backend_capability_matrix"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(backend_capability_matrix PROPERTIES
+            LABELS "cpu;capability;matrix" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "CAPABILITY-MATRIX PASS")
+        # Issue #34 slice S2.2: every documented matrix row also runs through
+        # SelectBackend with counted test factories. An ADMITTED row must reach
+        # exactly its own factory once; a REFUSED row must reach none and keep
+        # the typed session refusal. Test-only: the selection rules stay in
+        # src/core/encoder_backend_selection.cpp.
+        add_executable(test_backend_capability_selection
+            tests/encoder_capability/test_backend_capability_selection.cpp
+            tests/encoder_capability/backend_capability_matrix_rows.h)
+        target_include_directories(test_backend_capability_selection PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(test_backend_capability_selection PRIVATE
+            "HYPERCINE_CAPABILITY_MATRIX_DOC=\"${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/BACKEND_CAPABILITY_MATRIX.md\"")
+        target_link_libraries(test_backend_capability_selection PRIVATE hypercine_standalone)
+        add_test(NAME backend_capability_selection
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_backend_capability_selection>"
+                "-DTEST_MARKER=CAPABILITY-SELECTION PASS"
+                "-DTEST_NAME=backend_capability_selection"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(backend_capability_selection PROPERTIES
+            LABELS "cpu;capability;selection" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "CAPABILITY-SELECTION PASS")
+        # Issue #34 slice S2.3: negative axes and no silent replacement. The
+        # geometry-envelope, pixel-budget, present-Vulkan and native-GPU refusal
+        # rows run through SelectBackend with counted factories, and a present
+        # GPU with allow_cpu_scalar_fallback must never become a CPU fallback.
+        # Test-only: no production admission or selection rule changes.
+        add_executable(test_backend_capability_refusals
+            tests/encoder_capability/test_backend_capability_refusals.cpp
+            tests/encoder_capability/backend_capability_matrix_rows.h)
+        target_include_directories(test_backend_capability_refusals PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(test_backend_capability_refusals PRIVATE
+            "HYPERCINE_CAPABILITY_MATRIX_DOC=\"${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/BACKEND_CAPABILITY_MATRIX.md\"")
+        target_link_libraries(test_backend_capability_refusals PRIVATE hypercine_standalone)
+        add_test(NAME backend_capability_refusals
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_backend_capability_refusals>"
+                "-DTEST_MARKER=CAPABILITY-REFUSALS PASS"
+                "-DTEST_NAME=backend_capability_refusals"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(backend_capability_refusals PROPERTIES
+            LABELS "cpu;capability;refusals" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "CAPABILITY-REFUSALS PASS")
         if(HYPERCINE_ENABLE_CUDA)
             # Issue #259 step 2: the same capability-gated session, now with the
             # existing internal CUDA frontend. GPU-required, no skip exit: a host
