@@ -426,6 +426,17 @@ if(HYPERCINE_BUILD_QUALITY_STATE_ONLY)
     return()
 endif()
 include(cmake/wavelet_simd.cmake)
+# Issue #65 S2: per-stage Scalar/AVX2/AVX-512 kernel timing in the default
+# (non-standalone) lane. benchmark_wavelet_simd is registered only inside the
+# standalone block below, which returns before benchmarks/ is added, so the
+# default lane had no SIMD kernel timing target. Registered here, after
+# hypercine_wavelet_simd exists and before either lane branches, so both lanes
+# build it from the same definition. It links only hypercine_wavelet_simd: no
+# session, no production dispatch and no Auto/registry change.
+if(HYPERCINE_BUILD_BENCHMARKS)
+    add_executable(benchmark_wavelet_simd_isolated benchmarks/benchmark_wavelet_simd_isolated.cpp)
+    target_link_libraries(benchmark_wavelet_simd_isolated PRIVATE hypercine_wavelet_simd)
+endif()
 if(HYPERCINE_REQUIRE_EXTERNAL_DECODE AND (NOT HYPERCINE_BUILD_STANDALONE OR NOT HYPERCINE_BUILD_TESTS))
     message(FATAL_ERROR "External decode gate requires standalone mode and tests")
 endif()
