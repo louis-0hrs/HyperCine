@@ -4,12 +4,14 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Negative integrity/path tests; synthetic bytes never qualify an SDK oracle."""
 import contextlib
+import copy
 import hashlib
 import importlib.util
 import inspect
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -502,17 +504,26 @@ class InventoryTests(unittest.TestCase):
 
 class ComparisonVerificationTests(unittest.TestCase):
     """Tiny synthetic files exercise integrity, never real codec qualification."""
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name) / 'candidate'
-        self.refs = Path(self.temp.name) / 'references'
-        self.root.mkdir()
-        self.refs.mkdir()
-        (self.refs / 'original_sdk.cfhd').write_bytes(b'synthetic packet')
+    template_builds = 0
+
+    @classmethod
+    def setUpClass(cls):
+        template = tempfile.TemporaryDirectory(prefix='gop2-comparison-template-')
+        cls.addClassCleanup(template.cleanup)
+        base = Path(template.name)
+        cls._pristine_root = base / 'candidate'
+        cls._pristine_refs = base / 'references'
+        cls._pristine_root.mkdir()
+        cls._pristine_refs.mkdir()
+        cls._build_pristine(cls._pristine_root, cls._pristine_refs)
+
+    @classmethod
+    def _build_pristine(cls, root, refs):
+        cls.template_builds += 1
+        (refs / 'original_sdk.cfhd').write_bytes(b'synthetic packet')
         manifest = {'schema': 'hypercine.gop2.manifest/1', 'artifacts': [],
                     'reference_status': 'AVAILABLE', 'geometry': [1920, 1080]}
-        self.write_hashed(self.refs / 'manifest.json', manifest)
+        cls.write_hashed(refs / 'manifest.json', manifest)
         comparisons = []
         for frame in (0, 1):
             labels = ['BGRA', 'YU64_clipped']
@@ -525,39 +536,60 @@ class ComparisonVerificationTests(unittest.TestCase):
             for label in labels:
                 ref = (f'{"YU64" if label == "YU64_clipped" else label}_call0_frame{frame}.raw'
                        if label in ('BGRA', 'YU64_clipped') else f'stages/{label}.i16le')
-                reference_path = module.under(self.refs, ref)
+                reference_path = module.under(refs, ref)
                 reference_path.parent.mkdir(exist_ok=True)
                 reference_path.write_bytes(ref.encode('ascii'))
                 artifact = f'frame{frame}_{label}.bin'
-                candidate_path = self.root / artifact
+                candidate_path = root / artifact
                 candidate_path.write_bytes(reference_path.read_bytes())
                 measured = module.digest(candidate_path)
                 comparisons.append({'id': label, 'frame_index': frame, 'artifact': artifact,
                                     'reference_id': ref, 'actual': measured, 'expected': measured,
                                     'actual_bytes': measured['byte_length'], 'equal': True,
-                                    'input_sha256': module.digest(self.refs / 'original_sdk.cfhd')['sha256']})
+                                    'input_sha256': module.digest(refs / 'original_sdk.cfhd')['sha256']})
         # Include every synthetic original so the generic reference verifier
         # exercises bytes and both sidecars rather than a vacuous empty index.
-        for path in sorted(p for p in self.refs.rglob('*') if p.is_file()
+        for path in sorted(p for p in refs.rglob('*') if p.is_file()
                            and p.suffix not in ('.json', '.sha256')):
-            item = {'id': path.relative_to(self.refs).as_posix(), **module.digest(path)}
+            item = {'id': path.relative_to(refs).as_posix(), **module.digest(path)}
             manifest['artifacts'].append(item)
-            self.write_hashed(path.with_name(path.name + '.json'), item)
+            cls.write_hashed(path.with_name(path.name + '.json'), item)
             path.with_name(path.name + '.sha256').write_text(
                 item['sha256'] + '  ' + path.name + '\n', encoding='ascii')
-        self.write_hashed(self.refs / 'manifest.json', manifest)
-        self.index = {'schema': 'hypercine.gop2.comparison_index/1', 'compared': 112,
-                      'mismatched': 0, 'comparisons': comparisons,
-                      'candidate_sha': '7ed4a82ed97598454c2680bd264dedf259e6e7dc',
-                      'geometry': [1920, 1080], 'reference_status': 'AVAILABLE',
-                      'reference_manifest': module.digest(self.refs / 'manifest.json'),
-                      'input_packet': module.digest(self.refs / 'original_sdk.cfhd')}
-        self.report = {'schema': 'hypercine.gop2.comparison/1', 'width': 1920, 'height': 1080,
-                       'candidate_sha': self.index['candidate_sha'], 'compared': 112,
-                       'mismatched': 0, 'comparisons': [dict(c) for c in comparisons]}
-        self.save()
+        cls.write_hashed(refs / 'manifest.json', manifest)
+        index = {'schema': 'hypercine.gop2.comparison_index/1', 'compared': 112,
+                 'mismatched': 0, 'comparisons': comparisons,
+                 'candidate_sha': '7ed4a82ed97598454c2680bd264dedf259e6e7dc',
+                 'geometry': [1920, 1080], 'reference_status': 'AVAILABLE',
+                 'reference_manifest': module.digest(refs / 'manifest.json'),
+                 'input_packet': module.digest(refs / 'original_sdk.cfhd')}
+        report = {'schema': 'hypercine.gop2.comparison/1', 'width': 1920, 'height': 1080,
+                  'candidate_sha': index['candidate_sha'], 'compared': 112,
+                  'mismatched': 0, 'comparisons': [dict(c) for c in comparisons]}
+        cls.write_hashed(root / 'comparison.json', report)
+        index['comparison_report'] = module.digest(root / 'comparison.json')
+        cls.write_hashed(root / 'comparison_index.json', index)
+        for item in index['comparisons']:
+            cls.write_hashed(root / (item['artifact'] + '.json'), item)
+            (root / (item['artifact'] + '.sha256')).write_text(
+                item['actual']['sha256'] + '  ' + item['artifact'] + '\n', encoding='ascii')
 
-    def write_hashed(self, path, value):
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        base = Path(self.temp.name)
+        self.root = base / 'candidate'
+        self.refs = base / 'references'
+        shutil.copytree(type(self)._pristine_root, self.root,
+                        copy_function=shutil.copyfile)
+        shutil.copytree(type(self)._pristine_refs, self.refs,
+                        copy_function=shutil.copyfile)
+        self.index = json.loads((self.root / 'comparison_index.json').read_text(encoding='utf-8'))
+        self.report = json.loads((self.root / 'comparison.json').read_text(encoding='utf-8'))
+        self._saved_comparisons = copy.deepcopy(self.index['comparisons'])
+
+    @staticmethod
+    def write_hashed(path, value):
         path.write_text(json.dumps(value), encoding='utf-8')
         path.with_name(path.name + '.sha256').write_text(
             module.digest(path)['sha256'] + '  ' + path.name + '\n', encoding='ascii')
@@ -566,10 +598,32 @@ class ComparisonVerificationTests(unittest.TestCase):
         self.write_hashed(self.root / 'comparison.json', self.report)
         self.index['comparison_report'] = module.digest(self.root / 'comparison.json')
         self.write_hashed(self.root / 'comparison_index.json', self.index)
-        for item in self.index['comparisons']:
+        for item, saved in zip(self.index['comparisons'], self._saved_comparisons):
+            if item == saved:
+                continue
             self.write_hashed(self.root / (item['artifact'] + '.json'), item)
             (self.root / (item['artifact'] + '.sha256')).write_text(
                 item['actual']['sha256'] + '  ' + item['artifact'] + '\n', encoding='ascii')
+
+    def test_template_builds_once_per_class_and_copies_are_private(self):
+        cls = type(self)
+        builds = cls.template_builds
+        second = cls('test_valid_synthetic_integrity_control')
+        second.setUp()
+        try:
+            item = self.index['comparisons'][0]
+            pristine = cls._pristine_root / item['artifact']
+            original = pristine.read_bytes()
+            self.assertEqual((second.root / item['artifact']).read_bytes(), original)
+            (self.root / item['artifact']).write_bytes(b'different synthetic bytes')
+            self.assertEqual((second.root / item['artifact']).read_bytes(), original)
+            self.assertEqual(pristine.read_bytes(), original)
+            self.assertEqual(cls.template_builds, builds,
+                             'synthetic template was rebuilt for a test')
+            self.assertNotEqual(module.digest(self.root / item['artifact']), item['actual'])
+            self.assertEqual(module.digest(second.root / item['artifact']), item['actual'])
+        finally:
+            second.doCleanups()
 
     def test_valid_synthetic_integrity_control(self):
         self.assertEqual(module.verify_comparison(self.root, self.refs)['mismatched'], 0)
