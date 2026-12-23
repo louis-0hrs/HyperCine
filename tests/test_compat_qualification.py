@@ -17,6 +17,7 @@ import importlib.util
 import os
 from unittest import mock
 import pathlib
+import shutil
 import socket
 import struct
 import subprocess
@@ -723,13 +724,27 @@ def _report(suffix):
         directory was listed and before it was removed makes ``rmdir``
         raise a non-empty-directory error (observed hosted on Linux),
         and the directory stays because the removal stopped before it
-        finished. Retry until the directory is gone; when the bound is
-        reached the last error is raised, so a removal that cannot
-        succeed is never reported as success.
+        finished. TemporaryDirectory.cleanup() detaches its finalizer
+        before removing on Python 3.9, so a second call is a silent
+        no-op and leaves the directory behind; retry with shutil.rmtree
+        after that first failure. Retry until the directory is gone;
+        when the bound is reached the last error is raised, so a
+        removal that cannot succeed is never reported as success.
         """
+        try:
+            self.temp.cleanup()
+        except FileNotFoundError:
+            return
+        except OSError:
+            pass
+        else:
+            if not os.path.exists(self.temp.name):
+                return
         while True:
             try:
-                self.temp.cleanup()
+                shutil.rmtree(self.temp.name)
+                return
+            except FileNotFoundError:
                 return
             except OSError:
                 if time.monotonic() >= deadline:
@@ -1571,6 +1586,30 @@ except OSError:
         self.assertEqual(injected, [True], 'cleanup never removed the marker directory')
         self.assertFalse(Path(witness.temp.name).exists(),
                          'late report kept the marker directory alive')
+
+    def test_cleanup_reports_failure_when_removal_keeps_racing(self):
+        # A retry that cannot remove the marker directory before its
+        # bound must raise the last error instead of returning success.
+        # Every rmdir attempt adds another report, so the directory
+        # stays until the bound is reached.
+        witness = DescendantWitness()
+        self.addCleanup(shutil.rmtree, witness.temp.name, ignore_errors=True)
+        marker = os.path.normcase(os.path.abspath(str(witness.temp.name)))
+        real_rmdir = os.rmdir
+        attempts = []
+        def racing_rmdir(path, *args, **kwargs):
+            if os.path.normcase(os.path.abspath(os.fspath(path))) == marker:
+                attempts.append(True)
+                name = 'late-report-%d' % len(attempts)
+                (Path(witness.temp.name) / name).write_text('late', encoding='utf-8')
+            return real_rmdir(path, *args, **kwargs)
+        with mock.patch('os.rmdir', side_effect=racing_rmdir):
+            with self.assertRaises(OSError):
+                with witness:
+                    pass
+        self.assertTrue(attempts, 'cleanup never removed the marker directory')
+        self.assertTrue(Path(witness.temp.name).exists(),
+                        'directory disappeared before the bound')
 
     def test_read_report_requires_one_complete_positive_pair(self):
         # One report is exactly one positive PID line and one instance
