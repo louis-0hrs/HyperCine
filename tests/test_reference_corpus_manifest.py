@@ -67,7 +67,64 @@ def _type_matches(value, expected):
         return isinstance(value, str)
     if expected == "integer":
         return isinstance(value, int) and not isinstance(value, bool)
+    if expected == "boolean":
+        return isinstance(value, bool)
     raise ValueError("unsupported schema type: %r" % (expected,))
+
+
+def _json_type_tag(value):
+    """Return a JSON type tag, keeping booleans distinct from numbers."""
+    if isinstance(value, bool):
+        return "boolean"
+    if isinstance(value, (int, float)):
+        return "number"
+    if isinstance(value, str):
+        return "string"
+    if value is None:
+        return "null"
+    if isinstance(value, list):
+        return "array"
+    if isinstance(value, dict):
+        return "object"
+    return "unsupported"
+
+
+def _strict_equal(left, right):
+    """Compare JSON values without Python's bool/int equivalence."""
+    if _json_type_tag(left) != _json_type_tag(right):
+        return False
+    if isinstance(left, list):
+        return len(left) == len(right) and all(
+            _strict_equal(a, b) for a, b in zip(left, right))
+    if isinstance(left, dict):
+        return left.keys() == right.keys() and all(
+            _strict_equal(left[key], right[key]) for key in left)
+    return left == right
+
+
+def _schema_tree_errors(schema, path="$"):
+    """Walk the complete schema tree and fail closed on unsupported keywords.
+
+    This walk is independent of the document, so unknown keywords are rejected
+    even in optional or unreachable nodes (and in empty optional nodes).
+    """
+    stack = [(schema, path)]
+    while stack:
+        node, node_path = stack.pop()
+        if not isinstance(node, dict):
+            raise ValueError("schema node is not an object at " + node_path)
+        unknown = sorted(set(node) - _SCHEMA_KEYWORDS)
+        if unknown:
+            raise ValueError("unsupported schema keyword(s) at %s: %s"
+                             % (node_path, ", ".join(unknown)))
+        properties = node.get("properties")
+        if properties is not None:
+            if not isinstance(properties, dict):
+                raise ValueError("schema properties is not an object at " + node_path)
+            for key, child in properties.items():
+                stack.append((child, "%s.properties.%s" % (node_path, key)))
+        if "items" in node:
+            stack.append((node["items"], node_path + ".items"))
 
 
 def schema_errors(document, schema, path="$"):
@@ -76,8 +133,7 @@ def schema_errors(document, schema, path="$"):
     Unknown keywords fail closed so a future schema change cannot silently stop
     being checked.
     """
-    if not isinstance(schema, dict):
-        raise ValueError("schema node is not an object at " + path)
+    _schema_tree_errors(schema, path)
     unknown = sorted(set(schema) - _SCHEMA_KEYWORDS)
     if unknown:
         raise ValueError("unsupported schema keyword(s) at %s: %s" % (path, ", ".join(unknown)))
@@ -85,9 +141,10 @@ def schema_errors(document, schema, path="$"):
     if "type" in schema and not _type_matches(document, schema["type"]):
         errors.append("%s: expected type %s" % (path, schema["type"]))
         return errors
-    if "const" in schema and document != schema["const"]:
+    if "const" in schema and not _strict_equal(document, schema["const"]):
         errors.append("%s: expected const %r, got %r" % (path, schema["const"], document))
-    if "enum" in schema and document not in schema["enum"]:
+    if "enum" in schema and not any(
+            _strict_equal(document, candidate) for candidate in schema["enum"]):
         errors.append("%s: %r is not in enum %r" % (path, document, schema["enum"]))
     if isinstance(document, str) and "pattern" in schema:
         if re.search(schema["pattern"], document) is None:
@@ -427,6 +484,48 @@ class CommittedManifestGate(unittest.TestCase):
     def test_unknown_schema_keyword_fails_closed(self):
         with self.assertRaises(ValueError):
             schema_errors({}, {"oneOf": []})
+
+    def test_const_and_enum_comparisons_are_type_strict(self):
+        self.assertTrue(schema_errors(True, {"const": 1}))
+        self.assertTrue(schema_errors(False, {"const": 0}))
+        self.assertTrue(schema_errors(True, {"enum": [0, 1]}))
+        self.assertTrue(schema_errors(False, {"enum": [0, 1]}))
+        self.assertTrue(schema_errors(1, {"const": True}))
+        self.assertTrue(schema_errors(0, {"const": False}))
+        self.assertTrue(schema_errors(1, {"enum": [True, False]}))
+        self.assertTrue(schema_errors(0, {"enum": [True, False]}))
+        self.assertEqual(schema_errors(1, {"const": 1}), [])
+        self.assertEqual(schema_errors(0, {"enum": [0, 1]}), [])
+        self.assertEqual(schema_errors("low", {"const": "low"}), [])
+        self.assertEqual(schema_errors("low", {"enum": ["low", "high"]}), [])
+        self.assertEqual(schema_errors(True, {"const": True}), [])
+        self.assertEqual(schema_errors(False, {"enum": [True, False]}), [])
+        self.assertEqual(schema_errors(True, {"type": "boolean", "const": True}), [])
+
+    def test_committed_schema_rejects_boolean_for_integer_const_and_enum(self):
+        path, document = self.manifests[0]
+        bad = _minimal(document)
+        bad["schema_version"] = True
+        self.assertTrue(schema_errors(bad, self.schema))
+        bad = _minimal(document)
+        bad["profile"]["quality_sdk_enum"] = True
+        self.assertTrue(schema_errors(bad, self.schema))
+
+    def test_unknown_keyword_in_absent_optional_schema_fails_closed(self):
+        path, document = self.manifests[1]
+        self.assertNotIn("artifact_bundle", document)
+        schema = copy.deepcopy(self.schema)
+        schema["properties"]["artifact_bundle"]["oneOf"] = []
+        with self.assertRaises(ValueError):
+            schema_errors(document, schema, path.name)
+        nested = copy.deepcopy(self.schema)
+        nested["properties"]["artifact_bundle"]["properties"]["archive_path"]["oneOf"] = []
+        with self.assertRaises(ValueError):
+            schema_errors(document, nested, path.name)
+        items_schema = copy.deepcopy(self.schema)
+        items_schema["properties"]["artifact_bundle"]["items"] = {"oneOf": []}
+        with self.assertRaises(ValueError):
+            schema_errors(document, items_schema, path.name)
 
 
 if __name__ == "__main__":
