@@ -11,7 +11,10 @@
 # llvmpipe. The #660 measured rows are required too: the per-phase check
 # counters must be complete (8/8), the compared-sample totals must agree with
 # the cases line, and the poison word must be the fixed 0x5A5A value, so an
-# unchecked or no-op measured repetition cannot pass as a complete row.
+# unchecked or no-op measured repetition cannot pass as a complete row. The
+# #660 negative-control rows are required as well: each named mechanism/parity
+# control must report its exact held/rejected result exactly once, and the
+# cases checks count must include all twelve controls.
 # Any missing, duplicate, malformed or contradictory value raises
 # OutputError; there is no lenient or partial success path.
 
@@ -22,7 +25,8 @@ from dataclasses import dataclass
 EXPECTED_CASES = 3
 EXPECTED_SAMPLES = 33177600
 EXPECTED_WALL_CHECKS = 3
-EXPECTED_CHECKS = 6
+EXPECTED_NEGATIVE_CONTROLS = 12
+EXPECTED_CHECKS = EXPECTED_CASES + EXPECTED_WALL_CHECKS + EXPECTED_NEGATIVE_CONTROLS
 WALL_PHASES = ("color", "wavelet_h", "wavelet_v")
 EXPECTED_CEILINGS = (260.0, 150.0, 170.0)
 EXPECTED_CEILINGS_TEXT = "260.0/150.0/170.0"
@@ -31,6 +35,20 @@ EXPECTED_MEASURED_CHECKS = 8
 EXPECTED_POISON = 0x5A5A
 EXPECTED_POISON_TEXT = "0x5A5A"
 MEASURED_SAMPLE_FACTORS = {"color": 4, "wavelet_h": 2, "wavelet_v": 2}
+EXPECTED_NEGATIVE_LINES = (
+    "S25 NEGATIVE: held color poison+input change",
+    "S25 NEGATIVE: held wavelet_h poison+input change",
+    "S25 NEGATIVE: held wavelet_v poison+input change",
+    "S25 NEGATIVE: rejected color partial planes (only Y written)",
+    "S25 NEGATIVE: rejected color one sample changed",
+    "S25 NEGATIVE: rejected color post-warmup no-op",
+    "S25 NEGATIVE: rejected wavelet_h partial planes (only low written)",
+    "S25 NEGATIVE: rejected wavelet_h one sample changed",
+    "S25 NEGATIVE: rejected wavelet_h post-warmup no-op",
+    "S25 NEGATIVE: rejected wavelet_v partial planes (only low written)",
+    "S25 NEGATIVE: rejected wavelet_v one sample changed",
+    "S25 NEGATIVE: rejected wavelet_v post-warmup no-op",
+)
 
 _CASES_RE = re.compile(
     r"\AS25 cases=(?P<cases>[0-9]+) samples=(?P<samples>[0-9]+) "
@@ -39,7 +57,8 @@ _CASES_RE = re.compile(
 _RESULT_RE = re.compile(
     r"\AS25 RESULT: PASS \((?P<cases>[0-9]+) parity cases, "
     r"(?P<samples>[0-9]+) samples, (?P<wall_checks>[0-9]+) "
-    r"host-cached 4K wall ceilings; host-specific (?P<device>.+)\)\Z"
+    r"host-cached 4K wall ceilings, (?P<negative_controls>[0-9]+) "
+    r"negative controls; host-specific (?P<device>.+)\)\Z"
 )
 _S26_DEVICE_RE = re.compile(
     r'\AS26 device="(?P<device>[^"]*)" cases=(?P<cases>[0-9]+) '
@@ -79,6 +98,7 @@ class S25Output:
     measured_checks_line: str
     measured_samples_line: str
     result_line: str
+    negative_lines: tuple
     lines: tuple
 
 
@@ -281,6 +301,7 @@ def parse_s25_output(text, expected_device=None):
     wall_lines = []
     measured_checks_lines = []
     measured_samples_lines = []
+    negative_lines = []
     devices = set()
 
     for index, line in enumerate(lines):
@@ -288,6 +309,12 @@ def parse_s25_output(text, expected_device=None):
             continue
         if "MISMATCH" in line:
             raise OutputError("S25 reported MISMATCH")
+        if line.startswith("S25 NEGATIVE FAIL") or line.startswith(
+            "S25 NEGATIVE PRECONDITION FAIL"
+        ):
+            raise OutputError("S25 reported negative-control failure: %r" % line)
+        if line.startswith("S25 NEGATIVE: "):
+            negative_lines.append(line)
         if line.startswith("S25 RESULT: FAIL"):
             raise OutputError("S25 reported FAIL")
         if line.startswith("S25 RESULT: PASS"):
@@ -306,6 +333,8 @@ def parse_s25_output(text, expected_device=None):
             measured_checks_lines.append((index, line))
         elif line.startswith("S25 measured_samples "):
             measured_samples_lines.append((index, line))
+        elif line.startswith("S25 NEGATIVE: "):
+            pass
         elif line.startswith("S25 "):
             raise OutputError("unrecognized S25 line: %r" % line)
         else:
@@ -333,6 +362,27 @@ def parse_s25_output(text, expected_device=None):
     if len(measured_samples_lines) != 1:
         raise OutputError("duplicate S25 measured_samples line")
 
+    seen_negative = set()
+    for line in negative_lines:
+        if line in seen_negative:
+            raise OutputError("duplicate S25 NEGATIVE line: %r" % line)
+        seen_negative.add(line)
+        if line not in EXPECTED_NEGATIVE_LINES:
+            raise OutputError("unexpected S25 NEGATIVE line: %r" % line)
+    missing_negative = [
+        line for line in EXPECTED_NEGATIVE_LINES if line not in seen_negative
+    ]
+    if missing_negative:
+        raise OutputError(
+            "missing S25 NEGATIVE line(s): %s"
+            % ", ".join(repr(line) for line in missing_negative)
+        )
+    if len(negative_lines) != EXPECTED_NEGATIVE_CONTROLS:
+        raise OutputError(
+            "expected %d S25 NEGATIVE lines, got %d"
+            % (EXPECTED_NEGATIVE_CONTROLS, len(negative_lines))
+        )
+
     cases_line = cases_matches[0][1]
     cases_match = cases_matches[0][2]
     cases = int(cases_match.group("cases"))
@@ -355,10 +405,10 @@ def parse_s25_output(text, expected_device=None):
         raise OutputError(
             "unexpected checks=%d, expected %d" % (checks, EXPECTED_CHECKS)
         )
-    if checks != cases + wall_checks:
+    if checks != cases + wall_checks + EXPECTED_NEGATIVE_CONTROLS:
         raise OutputError(
-            "checks=%d does not match cases=%d + wall_checks=%d"
-            % (checks, cases, wall_checks)
+            "checks=%d does not match cases=%d + wall_checks=%d + negative_controls=%d"
+            % (checks, cases, wall_checks, EXPECTED_NEGATIVE_CONTROLS)
         )
 
     seen_phases = set()
@@ -390,6 +440,7 @@ def parse_s25_output(text, expected_device=None):
     r_cases = int(result_match.group("cases"))
     r_samples = int(result_match.group("samples"))
     r_wall_checks = int(result_match.group("wall_checks"))
+    r_negative_controls = int(result_match.group("negative_controls"))
     device = result_match.group("device")
     if not device:
         raise OutputError("S25 PASS line has no device name")
@@ -407,6 +458,11 @@ def parse_s25_output(text, expected_device=None):
         raise OutputError(
             "RESULT wall_checks=%d does not match cases line %d"
             % (r_wall_checks, wall_checks)
+        )
+    if r_negative_controls != EXPECTED_NEGATIVE_CONTROLS:
+        raise OutputError(
+            "unexpected RESULT negative controls=%d, expected %d"
+            % (r_negative_controls, EXPECTED_NEGATIVE_CONTROLS)
         )
     if len(devices) != 1 or device not in devices:
         raise OutputError("mismatched device identity across lines: %r" % sorted(devices))
@@ -431,6 +487,7 @@ def parse_s25_output(text, expected_device=None):
         measured_checks_line=measured_checks_lines[0][1],
         measured_samples_line=measured_samples_lines[0][1],
         result_line=result_line,
+        negative_lines=tuple(negative_lines),
         lines=tuple(lines),
     )
 
