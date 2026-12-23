@@ -235,3 +235,94 @@ jobs:
           path: inventory-gate-selftest.log
           if-no-files-found: warn
           retention-days: 7
+
+  cuda-build-sm52:
+    # Issue #116 G0: CUDA 13 dropped sm_52, so an upgrade of the toolkit
+    # could stop compiling the Tesla M4 target while an sm_86 build stayed
+    # green. Build the same CUDA-ON configuration explicitly for sm_52 with
+    # the pinned 12.8 toolkit and require real sm_52 ELF cubins in the two
+    # binaries that carry the CUDA kernels. No CTest: the hosted runner has
+    # no GPU; launching an sm_52 cubin is a separate native qualification.
+    name: Linux GCC (CUDA 12.8 sm_52 compile-only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
+
+      - name: Verify upstream immutability
+        run: python3 ci/check_upstream_immutable.py
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo apt-get clean
+          df -h /
+
+      - name: Install pinned CUDA toolkit and build dependencies
+        run: |
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          echo "d2a6b11c096396d868758b86dab1823b25e14d70333f1dfa74da5ddaf6a06dba  cuda-keyring_1.1-1_all.deb" \
+            | sha256sum -c -
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            "${CUDA_TOOLKIT_PACKAGE}" build-essential cmake ninja-build uuid-dev
+          echo "${CUDA_HOME}/bin" >> "$GITHUB_PATH"
+          df -h /
+
+      - name: Publish toolchain versions
+        run: |
+          echo "source_sha=$(git rev-parse HEAD)"
+          "${CUDA_HOME}/bin/nvcc" --version
+          "${CUDA_HOME}/bin/cuobjdump" --version
+          gcc --version | head -1
+          g++ --version | head -1
+          cmake --version | head -1
+          ninja --version
+          nproc
+
+      - name: Configure CUDA-ON build (sm_52, tests and benchmarks)
+        run: |
+          cmake -S . -B build-cuda-sm52 -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_CUDA_COMPILER="${CUDA_HOME}/bin/nvcc" \
+            -DCMAKE_CUDA_ARCHITECTURES=52 \
+            -DHYPERCINE_BUILD_UPSTREAM=ON \
+            -DHYPERCINE_ENABLE_CUDA=ON \
+            -DHYPERCINE_BUILD_TESTS=ON \
+            -DHYPERCINE_BUILD_BENCHMARKS=ON \
+            -DHYPERCINE_BUILD_STANDALONE=OFF \
+            -DHYPERCINE_ENABLE_METAL=OFF \
+            -DHYPERCINE_ENABLE_VULKAN=OFF
+
+      - name: Build every configured target
+        run: |
+          set -o pipefail
+          # -k 0 keeps going after a failing translation unit so one run shows
+          # every broken target of this configuration, not just the first one.
+          cmake --build build-cuda-sm52 --parallel "$(nproc)" -- -k 0 2>&1 | tee build-sm52.log
+
+      - name: Require the expected inventory and sm_52 ELF cubins
+        # The same inventory floor as the sm_86 build, plus an explicit
+        # cuobjdump check that both CUDA-kernel binaries contain a real
+        # sm_52 ELF cubin. PTX for sm_52 alone does not prove that an
+        # sm_52 cubin was compiled.
+        run: |
+          python3 ci/check_cuda_build_inventory.py \
+            --build-dir build-cuda-sm52 --log build-sm52.log \
+            --cuobjdump "${CUDA_HOME}/bin/cuobjdump" \
+            --require-sm52-elf tests/test_phase2c hypercine_m4_resolution_probe
+
+      - name: Preserve build log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cuda-build-sm52-log
+          path: build-sm52.log
+          if-no-files-found: warn
+          retention-days: 7

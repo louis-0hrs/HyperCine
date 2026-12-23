@@ -1,6 +1,6 @@
 {
   "license": "MIT OR Apache-2.0",
-  "reason": "Exact whole-step inverses for merged changes and the reviewed #461/#468/#465 integration, followed by the #466 current-main compile companion; no baseline hashes replaced.",
+  "reason": "Exact whole-step inverses for merged changes and the reviewed #461/#468/#465 integration, followed by the #466 current-main compile companion, in source chronology; no baseline hashes replaced.",
   "changes": [
     {
       "pr": 391,
@@ -689,6 +689,47 @@
         "run": "set -o pipefail\npython3 ci/test_cuda_build_inventory.py 2>&1 | tee inventory-gate-selftest.log\npython3 ci/test_cuda_standalone_inventory.py 2>&1 | tee -a inventory-gate-selftest.log\npython3 -O ci/test_cuda_standalone_inventory.py 2>&1 | tee -a inventory-gate-selftest.log\n"
       },
       "index_after": 2
+    },
+    {
+      "pr": 303,
+      "source": "9e03829d1defafaf4d38c089fb54256ee20bba65",
+      "workflow": "ci-cpu.yml",
+      "job": "cpu-only-windows-msvc",
+      "before": null,
+      "after": {
+        "name": "Set up Python",
+        "uses": "actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065",
+        "with": {
+          "python-version": "3.12"
+        }
+      },
+      "index_after": 1
+    }
+  ],
+  "job_additions": [
+    {
+      "pr": 116,
+      "source": "1075c814ae757b5dcb649c7653f285573218ed48",
+      "workflow": "ci-cuda-build.yml",
+      "job": "cuda-build-sm52",
+      "anchor": [
+        "ci-cuda-build.yml",
+        "inventory-gate-selftest"
+      ],
+      "events": [
+        "push:refs/heads/main",
+        "pull_request:refs/pull/42/merge",
+        "pull_request:refs/pull/7/merge",
+        "workflow_dispatch:refs/heads/main"
+      ],
+      "row": [
+        "ci-cuda-build.yml",
+        "cuda-build-sm52",
+        "",
+        [
+          "ubuntu-24.04"
+        ]
+      ]
     }
   ]
 }

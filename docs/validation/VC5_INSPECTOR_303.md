@@ -151,20 +151,132 @@ python3 -B tests/test_vc5_inspect.py -v
 python3 -B tests/test_vc5_inspect_mutations.py -v
 ```
 
-25 contract tests cover structure positives, malformed framing/header/chunks,
+41 contract tests cover structure positives, malformed framing/header/chunks,
 PatternWidth context, both prescale interpretations, dialect claims, parts,
-reference false-PASS controls, strict types, budgets, privacy and finite CLI.
+reference false-PASS controls, strict context fields and identities, budgets,
+privacy and finite CLI. Argument errors are refused even when the input and
+context files exist, because the other CLI cases pass missing files and a parser
+that silently accepted an invalid argument would still exit 2 through the later
+file error.
 Review regressions include unsupported-body UNQUALIFIED, resource BLOCKED,
 known-dialect retention, real CLI unknown/malformed/private/oversized arguments,
-sanitized in-process parser behavior and working help. The 36 backward mutations
-include blanket-FAIL promotion and restoring default argparse argument echo.
+sanitized in-process parser behavior, working help, and a duplicated context key
+that must be refused rather than resolved last-wins. A chunk is structurally
+parsed only after the required header tags are present, so an incomplete header
+is reported ahead of an unparseable chunk.
+Evidence-identity regressions keep a resource-refused unknown dialect BLOCKED, do
+not overwrite a demonstrated syntax-failure reason with a claim mismatch, name
+legacy framing as its own dialect on the refusal path, and assert the per-part
+ledger edition, the requested encoder/decoder acceptance class and the
+partial-syntax coverage reason. The in-process CLI regressions assert the
+verdict-to-exit mapping (FAIL 1, BLOCKED 2, UNQUALIFIED 3), the `BLOCKED` verdict
+of a generic refusal report, and a deeply nested context refused within the
+16 KiB bound instead of escaping as a traceback.
+The 68 backward mutations include blanket-FAIL promotion and restoring default
+argparse argument echo. Among them, **every** refusal check of the inspector is
+removed at least once: 40 sites, 38 `require(...)` calls and 2 direct `raise
+Refusal(...)` refusals, including both `MISSING_HEADER` and both `INPUT_BUDGET`
+sites. Every mutation resolves exactly one source span. The two `MISSING_HEADER`
+removals select their independently indented complete lines and each leaves the
+other site intact. Ten further removals target checks
+that are not refusals: the unknown-dialect and already-FAIL guards of the
+mismatch predicate, the legacy dialect name, the ledger edition, the acceptance
+class, the coverage reason, both exit mappings, the refusal report's verdict and
+the `RecursionError` exception. They need in-process tests, because a mutant is
+never written to the tool file and every subprocess CLI test keeps loading the
+real one.
+The `RecursionError` removal is only observable where deep JSON nesting
+overflows the interpreter's recursion. CPython 3.15.2 parses the same input
+without raising it, so the harness probes the parser once and reports that one
+removal as `SKIP` there instead of counting it as caught; a skip is not a pass.
+The CPU Reference CI Windows job pins CPython 3.12 like the other workflows, so
+the counted set stays reachable on the hosted job too. It had been left on the
+image default, which had moved to 3.15.2; there the removal is an equivalent
+mutant, because 3.15.0b2 still parses 10 000 and 16 384 nesting (the whole
+16384-byte context budget) and only recurses at 100 000, so no admissible
+context reaches the clause. The probe stays for a local interpreter of that
+kind; the pin is what keeps the hosted result from drifting again.
+`test_every_inspector_check_is_registered` compares individual AST statement
+spans, kinds and refusal codes with the registered removals. A duplicate
+registration of one `MISSING_HEADER` site with the other omitted is rejected,
+even though the code multiplicities agree. A new unregistered refusal is also
+rejected; multiline statements remain visible to the AST inventory.
+That registry does not cover the
+non-refusal checks above; their coverage is the mutation table itself.
 The mutation suite compiles individual mutants **in memory**, never changing
-owner source; each mapped regression test must fail for its mutant. Baseline
-runs must succeed separately; a mutation harness success means mutations caught.
+owner source. Each mapped regression must execute exactly one test and produce
+an assertion failure from the control, with zero unexpected errors or skips.
+An assertion raised inside mutant code is rejected as a crash. Every mapped
+control must pass before and after the mutations. Seven harness controls cover
+the registry, the two independent header removals, ambiguous targets, empty
+execution, accidental crashes, skips and surviving mutants. Failure and error
+counts are reported separately for every caught mutant.
+The PatternWidth control asserts the accepted syntax report, the source-field
+control adds an extra key while keeping the required fields valid, and the
+recursion control explicitly asserts that `RecursionError` is handled. Their
+mutants therefore reach named assertions instead of being counted through an
+unrelated `Refusal`, `KeyError` or unhandled recursion error.
+A removed check proves that one refusal is noticed, not that the accepted
+structure is normatively correct.
 
-The SDK-free CTest registration includes all six entries: inspector contract,
-inspector mutation, and synthetic ledger, each in normal and optimized Python.
-The strict standalone inventory requires all six. To select only these checks
+### Historical PR evidence before the harness repair
+
+The original Windows x86_64, CPython 3.12.10, MSVC 19.44, CPU-only receipt
+reported the following results. On the
+pre-registration tree, deleting the `CLI_ARGUMENTS` raise leaves the whole
+29-test inspector suite green; on that PR tree the same mutant fails
+`test_argument_error_refusal_code` and
+`test_cli_arguments_refused_with_existing_files`, and with an existing sample
+and context it returns a report with exit 3 and verdict `UNQUALIFIED` instead of
+refusing with exit 2, echoing no argument text. Deleting the `UNKNOWN_FRAMING`
+raise was already noticed by `test_framing`, but that site had no registered
+removal either. The registry scan is red for a new unregistered `require` and
+for a call spanning lines, and green on the unchanged source.
+Before the ten non-refusal removals were registered, each mutant could be
+applied with the whole suite green; after them, each fails exactly its mapped
+test on CPython 3.12, where all ten checks are reachable. Two measured survivors are deliberately **not** registered or counted:
+report `reason` equals `checks[0]['reason']` because the first check always
+carries the verdict status, and removing `TypeError` from the exception tuple
+has no reachable input, since context validation refuses the wrong types first.
+Swapping the unknown-dialect comparison value is **not** equivalent: another
+non-matching string makes a resource-refused unknown dialect FAIL, which
+`test_unknown_dialect_is_not_a_claim_failure` catches.
+The historical harness reported 40/40 contract tests and 68/68 mutations on
+CPython 3.12.13; the same suites on CPython 3.15.0b2 are 40/40 and 67 caught
+with the recursion removal skipped. That harness did not distinguish causal
+assertion failures from unexpected errors, so its counts do not establish the
+corrected harness's acceptance.
+Strict serial SDK-free Release standalone gate with external decode required,
+run in a separate worktree on tree `b3826c9` so that no other session could
+edit the tree under it: 181 registered, 181 passed, 0 failed, 0 skipped,
+2127.12 s, one parallel job; `scalar_original_stage_replay` is `NOT_RUN`
+because no original scalar oracle root was configured. This is a historical
+tree result; the combined integration requires its own current-tree gates.
+
+The isolated exact-head run for [#523](https://github.com/louis-0hrs/HyperCine/pull/523#issuecomment-7676835126)
+at `a54c1237bd888b7610953ae2e0511fcbc7021d34`, tree
+`aa8cac3a08ec99a6e0599b0ca668ca946185f2d5`, remains **180/181, one failed**:
+`test_vc5_synthetic_ledger_optimized` exceeded its 3 s `git status` budget.
+The failure is retained under #429 with no exclusion, deadline increase or
+retry-to-green claim.
+
+### Integration harness repair
+
+On Linux x86_64 with CPython 3.12.16, the corrected source passes **41 contract
+tests**, **7 harness controls** and **68 assertion-backed mutations with zero
+unexpected errors**, in both normal and optimized Python. Each header removal
+independently fails its own assertion while the other header check remains.
+The production inspector and its refusal rules are unchanged. The Python 3.12
+workflow pin and its exact indexed frozen-step inverse remain paired; current
+combined CTest and hosted results are recorded by the integration PR.
+
+The SDK-free CTest registration includes all twelve entries: inspector contract,
+inspector mutation, synthetic ledger, artifact scan, scanner mutation and
+encoder artifact scan, each in normal and optimized Python. The strict
+standalone inventory requires all twelve. Its nine-file source list comes from
+`HYPERCINE_VC5_CONTRACT_FILES` in `cmake/vc5_contract_inventory.cmake` alone
+and is bound to the six test files named by these twelve commands plus the
+three tool modules. To select only the inspector and synthetic-ledger checks
 from an already configured build (not a substitute for the full suite):
 
 ```sh
@@ -174,3 +286,176 @@ ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^test
 A local run establishes only the tested host and configuration. Qualified
 references, complete normative semantics/payloads and decoded-pixel equality
 remain separate open gates. No existing gate is replaced.
+
+## Artifact scan
+
+`tools/vc5_artifact_scan.py` performs a bounded deterministic directory walk
+over already-written artifacts and reuses the partial inspector evidence for
+each regular file. `scan_artifacts(root, context)` validates the caller's
+strict context, refuses a missing or non-directory root, and enumerates a
+closed `os.scandir` iterator that collects at most `MAX_ARTIFACTS + 1` names:
+on the 257th entry it refuses `ARTIFACT_BUDGET` before sorting or opening
+anything. Admitted entry names are then sorted by `os.fsencode` for a
+deterministic ordinal, and the scan stops before reading when a path exceeds
+`MAX_PATH_BYTES` (4096 bytes), an entry is not a regular file or is a
+symbolic link, or the tree is empty. An iterator error or a failure to start
+enumeration maps to `ROOT_UNAVAILABLE`, and the iterator is closed on both
+the admitted and refusal paths. The scanned root is a static, caller-owned
+directory: concurrent replacement of the directory or same-length writes to
+admitted files during the walk are outside this contract. It opens each entry
+read-only with the platform's available no-follow, nonblocking and binary
+flags, rechecks the descriptor with `fstat`, limits each file to
+`MAX_FILE_BYTES` (4 MiB) and the whole tree to `MAX_TOTAL_BYTES` (64 MiB),
+reads at most `size + 1` bytes and refuses a file whose bytes changed length
+(`INPUT_CHANGED`). The CLI context is bounded to `MAX_CONTEXT_BYTES` (16 KiB)
+and duplicate JSON keys are refused. Refusals never echo paths, content,
+decoder version text, argument text or context.
+
+The report schema is `hypercine.vc5-artifact-scan/1`. Each artifact row records
+only `ordinal`, `bytes`, `sha256`, the inspector-derived `dialect`, `claim`,
+`acceptance_claim`, `syntax` (`status` and `reason`), `verdict` and `reason`.
+The observed-only `counts` object tallies `artifacts` plus the observed
+`dialect`, `verdict` and `reason` values; it does not count unobserved rows.
+Top-level verdict precedence is `FAIL > BLOCKED > UNQUALIFIED > NOT_APPLICABLE`,
+and its `reason` comes from the first row in ordinal order carrying that
+verdict. `PASS` is never a top-level verdict: a scan whose only rows are
+`PASS` reports `BLOCKED`/`NO_QUALIFIED_EVIDENCE`, and zero rows report
+`BLOCKED`/`EMPTY_SCAN`. The report is bounded by `MAX_REPORT` (32 KiB) and
+emitted as compact sorted JSON. Exit codes are `1` for `FAIL`, `2` for
+`BLOCKED` and `3` for `UNQUALIFIED`/`NOT_APPLICABLE`; `0` is used only for
+`--help`. A CLI refusal prints the fixed JSON `{"error":"SCAN_REFUSED"}` and
+exits `2`.
+
+The scan is **partial and non-oracle**, never a conformance `PASS`: it does
+not decode, does not check legacy CFHD payload structure, does not compare
+pixels, and does not execute a decoder or qualified reference runner. The
+existing standalone S4 encoder binding is the only encoder integration: the
+`hypercine_encode_smoke flat` output (128x128, 3444 bytes, prefix
+`00 01 00 09`) is scanned as legacy framing (`claim: vc5` gives
+`FAIL`/`DIALECT_CLAIM_MISMATCH`; `claim: legacy-cfhd` gives
+`NOT_APPLICABLE`), never as VC-5 `PASS`. `tests/test_vc5_artifact_scan_encoder.py`
+is in the strict contract inventory, and its two CTests are bound by the same
+standalone command/label/timeout validator as the other ten VC-5 names.
+
+The SDK-free contract function registers four scanner CTests
+(`test_vc5_artifact_scan`, `..._optimized`, `..._mutations`,
+`..._mutations_optimized`) with the `validation;vc5-structure` label and a
+30 s timeout (45 s for the mutation pair). The strict contract inventory
+requires nine files: the five inspector/ledger files plus
+`tools/vc5_artifact_scan.py`, `tests/test_vc5_artifact_scan.py`,
+`tests/test_vc5_artifact_scan_mutations.py` and
+`tests/test_vc5_artifact_scan_encoder.py`. Removing a required source file
+fails a fresh configure. The synthetic-ledger fixture that exercises
+`hypercine_require_vc5_contract_files` now seeds all nine required files and
+normalizes CMake line wrapping in its refusal message; the ledger generator and
+inspector behavior are unchanged.
+
+The standalone mandatory list contains all twelve VC-5 names (the ten
+inspector/ledger/scanner names plus the two S4 encoder names), and
+`validate_vc5_commands` binds each name to exactly one CTest entry: the exact
+command array, the `{validation, vc5-structure}` label set and the numeric
+timeout (30 s, 120 s for the ledger pair, 45 s for the mutation pair). The
+encoder target is derived from the resolved build directory and compared through
+the path class, `.exe` included on Windows, so no host-specific absolute path
+is hardcoded. A missing or duplicate entry or a wrong option, file, label,
+timeout or encoder target raises a `ValueError` naming the test. The standalone
+gate mirror file now covers all twelve names, and removing a mandatory name
+fails both the runner inventory and the gate mirror.
+
+The CMake module is the only file list: `HYPERCINE_VC5_CONTRACT_FILES` in
+`cmake/vc5_contract_inventory.cmake` names the nine contract files, and the
+synthetic-ledger fixture reads them through a `cmake -P` query instead of
+keeping a second tuple. `validate_vc5_inventory` derives the six test files
+from the exact commands of the twelve mandatory names, takes their transitive
+`tests/`/`tools/` reference closure (six test files plus three tool modules)
+and requires exact set equality with the CMake list in both directions. A
+removed, added or unknown list entry, or a command pointing at an
+uninventoried test, aborts the gate with a `ValueError` naming the file before
+the CTest run. The standalone gate also requires the set of VC-5 CTest names to
+be exactly the twelve expected names: a thirteenth `test_vc5*` registration is
+refused with `unexpected VC-5 CTest registration: <name>`, while unrelated
+CTests remain ignored. On current main the CTest totals are 199 overall,
+12 `test_vc5*` and 6 `test_vc5_artifact_scan*`.
+
+The mandatory gate binds its own registration: `standalone_gate_guardrails`
+runs `ci/test_standalone_gate.py` with `-B`, labels `validation;gate-integrity`
+and a 60 s timeout, and `validate_gate_guardrails` requires exactly that one
+CTest entry, its exact command, the exact two-label set and a numeric timeout.
+`CMakeLists.txt` fails configuration when `ci/run_standalone.py` or
+`ci/test_standalone_gate.py` is missing or a directory (`Required standalone
+gate source missing: <file>`), so a deleted gate source cannot wait until CTest
+to disappear. The runner calls the validator after the VC-5 inventory check
+and before `registered-tests.json` is written and before CTest. This binding
+is separate from the nine-file VC-5 contract inventory, and the standalone
+gate mirror now covers 65 checks.
+
+The mandatory-gate binding extends to the remaining 136 standalone REQUIRED
+names: `validate_required_commands` binds each to its exact CTest command,
+label set and numeric timeout (60 s for single-stage targets and static
+contracts, 120 s for subprocess/integration contracts, 300 s for
+encoder/FFmpeg and multi-pattern codec harnesses, and 900 s for the four
+Git-fixture contract tests `test_rca160_all_channel_contract`,
+`original_descale_review_contract`, `gop2_reference_inventory_integrity` and
+`gop2_stage_seal_contract`). The 900 s ceiling is measured: those four spawn
+many git subprocesses and took 229 s, 103 s, 129 s and 295 s on the Windows
+host, so the 60 s static tier timed out in the first strict gate; the
+standalone block and `REQUIRED_COMMAND_SPECS` both carry the 900 s value.
+It also checks the labels
+and timeout of the three compatibility names whose commands stay in
+`validate_compat_commands`. The 136 include `rgb444_p12_reference` from
+#17 S2, whose own `tests/rgb444_reference/CMakeLists.txt` sets labels
+`cpu;rgb444;reference` and a 300 s timeout; its command keeps the pinned
+model JSON argument. Together with the twelve VC-5 names and
+`standalone_gate_guardrails`, all 152 REQUIRED names are bound. The
+standalone block adds the 77 missing LABELS and 77 missing TIMEOUT
+properties (87 names lacked at least one; 67 lacked both), including the
+directory-scoped registrations in `tests/geometry_extreme`,
+`tests/macos_decode_portability`, `tests/rgb444_boundary` and
+`tests/scalar_inverse_research`. The runner calls the validator after
+`validate_gate_guardrails` and before `registered-tests.json` and CTest;
+a new unbound REQUIRED name fails validation with a `ValueError` naming
+it. CTest totals remain 199 overall, 12 `test_vc5*` and 6
+`test_vc5_artifact_scan*`, and the standalone gate mirror now covers 65
+checks. No conformance claim is made.
+
+The new mutation suite registers 17 in-memory scanner mutants: the 10 refusal
+`require(...)` removals (every literal refusal site once, checked by AST span)
+and 7 semantic changes to verdict precedence, empty/`PASS` fallback, reason
+precedence, exit mapping, duplicate-key parsing and restoring eager
+`os.listdir` enumeration before the budget check. Each mutant is compiled in
+memory only and must fail exactly its mapped contract test at a control
+assertion; crashes, empty runs, skips and assertions raised inside mutant code
+are rejected as invalid evidence. The eager-enumeration mutant fails the
+consumption-bound assertion because the instrumented iterator is never
+requested; the control iterator with limit 2 consumes exactly 3 entries, opens
+no artifact (`os.open` spy empty) and closes, and the admitted-order and
+iterator-error controls check byte-order ordinals, close on success and
+`ROOT_UNAVAILABLE` with close on an enumeration error. The harness also
+rejects duplicate names, duplicate or missing refusal sites, a new
+unregistered `require` site, ambiguous targets and duplicate semantic targets.
+The existing inline scanner tests remain unchanged except for a host portability
+guard: the newline-root privacy subcase runs only where the host filesystem
+permits newline path components (POSIX), and the symbolic-link controls run
+only where symlinks can be created. On Windows the newline subcase is not
+executed rather than failing the whole suite, and symlink controls run when the
+host allows them. The scanner contract now runs 20 tests in normal and
+optimized Python.
+
+Run the scanner contract, its mutation suite, the gate mirror and the focused
+CTest selection:
+
+```sh
+python3 -B tests/test_vc5_artifact_scan.py -v
+python3 -B tests/test_vc5_artifact_scan_mutations.py -v
+python3 -B -O tests/test_vc5_artifact_scan.py -v
+python3 -B -O tests/test_vc5_artifact_scan_mutations.py -v
+python3 -B ci/test_standalone_gate.py -v
+ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^test_vc5_artifact_scan'
+ctest --test-dir build -C Release --output-on-failure --no-tests=error -R '^test_vc5_(inspect|synthetic_ledger)'
+```
+
+The scanner contract and mutation suite each run in normal and optimized
+Python, and the focused scanner CTest selection covers both new scanner pairs
+plus the two S4 encoder CTests. A local run establishes only the tested host,
+filesystem and configuration; complete normative semantics, decoded pixels and
+qualified reference evidence remain separate open gates.
