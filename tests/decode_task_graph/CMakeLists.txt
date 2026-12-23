@@ -116,6 +116,22 @@ if(HYPERCINE_BUILD_TESTS)
     # S2 output completion: a callback return is not a result. Completion is a
     # BufferVersion of this generation retained by the graph. Same worker matrix
     # as the T1/T2 gate. Synthetic only; no decoder integration.
+    # S2 liveness (issue #195): run() returning is a drain, not a checkpoint.
+    # Every fixture is an S2 topology shape already used by the gates above.
+    # In both arms -- success (true) and abort (false) -- every node must be
+    # terminal (Completed/Failed/Canceled) and quiescent() must hold at every
+    # worker width. Removing the terminal/quiescent requirement must fail this
+    # gate.
+    add_executable(test_scheduler_progress_195 test_scheduler_progress_195.cpp)
+    target_link_libraries(test_scheduler_progress_195 PRIVATE hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_progress_195_workers_${workers}
+                 COMMAND test_scheduler_progress_195 ${workers})
+        set_tests_properties(scheduler_progress_195_workers_${workers} PROPERTIES
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "SCHEDULER-PROGRESS-195 PASS")
+    endforeach()
+
     add_executable(test_scheduler_s2_output_144 test_scheduler_s2_output_144.cpp)
     target_link_libraries(test_scheduler_s2_output_144 PRIVATE hypercine_decode_task_graph)
     foreach(workers 1 2 4 16)
