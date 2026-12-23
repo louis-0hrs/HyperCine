@@ -101,7 +101,7 @@ REQUIRED = {
     # #259: loss of the capability/budget/ISA gates must fail the CI inventory.
     'encoder_capability_contract', 'filmscan3_geometry_budget',
     'wavelet_isa_session_policy', 'wavelet_isa_parallel_sessions',
-    'neon_wavelet_bitexact', 'neon_concurrency_contract',
+    'neon_wavelet_bitexact', 'neon_inverse_wavelet_bitexact', 'neon_concurrency_contract',
     # #34: the executable capability matrix and its selection/refusal bindings
     # must not disappear from standalone CI without the gate turning red.
     'backend_capability_matrix', 'backend_capability_selection',
@@ -527,6 +527,7 @@ REQUIRED_COMMAND_SPECS = {
     'metal_packet_capture_evidence': (('{python}', '-B', '{source}/tools/metal_packet_capture.py', '--verify', '{source}/docs/validation/metal-packet-capture-381-20261118.json', '--packet', '{source}/tests/fixtures/macos-filmscan3/flat.cfhd', '--manifest', '{source}/tests/fixtures/macos-filmscan3/manifest.json',), ('contract',), 120),
     'neon_concurrency_contract': (('{target:test_neon_concurrency}',), ('concurrency', 'cpu', 'neon',), 900),
     'neon_wavelet_bitexact': (('{target:test_neon_wavelet}',), ('cpu', 'neon',), 600),
+    'neon_inverse_wavelet_bitexact': (('{target:test_neon_inverse_wavelet}',), ('cpu', 'neon',), 600),
     'optimized_standalone_acceptance': (('{python}', '-O', '{source}/tests/test_optimized_standalone_acceptance.py',), ('standalone', 'validation',), 120),
     'original_descale_review_contract': (('{python}', '-B', '{source}/tests/test_original_descale_review.py',), ('scheduler', 'validation',), 900),
     'overbitrate_hysteresis_sdk_sequence': (('{target:test_overbitrate_hysteresis}',), ('cpu', 'quality',), 120),

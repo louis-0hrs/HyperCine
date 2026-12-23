@@ -617,6 +617,14 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(neon_wavelet_bitexact PROPERTIES
             LABELS "cpu;neon" TIMEOUT 600)
 
+        # Issue #65 P3: explicit NEON inverse. Same rule as the forward proof:
+        # bit-exact where NEON is compiled in, fail-closed otherwise. No skip.
+        add_executable(test_neon_inverse_wavelet tests/test_neon_inverse_wavelet.cpp)
+        target_link_libraries(test_neon_inverse_wavelet PRIVATE hypercine_standalone)
+        add_test(NAME neon_inverse_wavelet_bitexact COMMAND test_neon_inverse_wavelet)
+        set_tests_properties(neon_inverse_wavelet_bitexact PROPERTIES
+            LABELS "cpu;neon" TIMEOUT 600)
+
         # Issue #70 / #259: the dispatch switch was a process-global plain bool.
         # This binary answers two questions that an atomic does not answer by
         # itself: does ThreadSanitizer see a race (it must not), and does one

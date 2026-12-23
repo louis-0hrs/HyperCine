@@ -536,7 +536,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 139)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 140)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -733,7 +733,8 @@ class StandaloneGateTests(unittest.TestCase):
     def test_encoder_capability_and_isa_gates_are_mandatory(self):
         gates = ('encoder_capability_contract', 'filmscan3_geometry_budget',
                  'wavelet_isa_session_policy', 'wavelet_isa_parallel_sessions',
-                 'neon_wavelet_bitexact', 'neon_concurrency_contract')
+                 'neon_wavelet_bitexact', 'neon_inverse_wavelet_bitexact',
+                 'neon_concurrency_contract')
         for missing in gates:
             self.assertIn(missing, REQUIRED)
             with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, missing):

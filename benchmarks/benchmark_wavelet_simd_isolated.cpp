@@ -14,9 +14,9 @@
 // the full plane, one thread, no worker pool. It is a benchmark, not a session
 // measurement: no FilmScan3 session, colour conversion, entropy or production
 // dispatch is timed here, and the output says so. Correctness stays in
-// tests/test_wavelet_simd.cpp; each timed row is still checked against the
-// scalar reference for the exact input being measured, so a timing can never be
-// reported for a kernel that computed something different.
+// tests/test_wavelet_simd.cpp; each row is checked against the scalar reference
+// for the exact input. Every measured call must also overwrite two poisoned
+// output samples with their expected values. The checks are outside timing.
 #include "cpu/wavelet_simd.h"
 #include "hypercine/standalone.h"
 
@@ -152,8 +152,11 @@ int main(int argc, char** argv) {
                               << ",\"input_elements\":" << input_elements
                               << ",\"output_vector_size\":" << output_elements;
                     if (!WaveletSimdAvailable(isa)) {
-                        std::cout << ",\"available\":false"
-                                  << ",\"unsupported\":\"kernel unavailable on this build/host; no timing reported\"}";
+                        std::cout << ",\"available\":false,\"unsupported\":\""
+                                  << (isa == CpuIsa::Neon
+                                      ? "NEON is not implemented by this isolated SIMD seam; no timing reported"
+                                      : "kernel unavailable on this build/host; no timing reported")
+                                  << "\"}";
                         continue;
                     }
                     // Verify the measured kernel matches the scalar reference
@@ -169,9 +172,22 @@ int main(int argc, char** argv) {
                     std::vector<double> times;
                     times.reserve(static_cast<std::size_t>(frames));
                     for (int i = 0; i < frames; ++i) {
+                        // Poison just one sample in each output before the clock
+                        // starts. A removed/no-op timed call must fail even
+                        // though the warmup left correct values in the buffers.
+                        const auto low_probe = static_cast<std::size_t>(i) * 4099u % output_elements;
+                        const auto high_probe = output_elements - 1 - low_probe;
+                        low[low_probe] = static_cast<int16_t>(~reference_low[low_probe]);
+                        high[high_probe] = static_cast<int16_t>(~reference_high[high_probe]);
                         const auto start = Clock::now();
                         Call(kernel, isa, vertical, src.data(), low.data(), high.data(), w, h);
-                        times.push_back(ElapsedMs(start));
+                        const double elapsed = ElapsedMs(start);
+                        if (low[low_probe] != reference_low[low_probe] ||
+                            high[high_probe] != reference_high[high_probe])
+                            throw std::runtime_error("timed kernel did not restore expected output samples");
+                        if (!std::isfinite(elapsed) || elapsed <= 0.0)
+                            throw std::runtime_error("clock did not produce a positive finite duration");
+                        times.push_back(elapsed);
                     }
                     const Stats stats = StatsOf(times);
                     std::cout << ",\"available\":true,\"matches_scalar\":true"
