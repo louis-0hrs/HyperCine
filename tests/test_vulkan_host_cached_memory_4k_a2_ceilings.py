@@ -11,10 +11,13 @@
 #   * exactly one fresh S25 child process, timeout 600 s, Exit 0 (not 77);
 #   * S28 selects nvidia_icd.json and clears the loader add/disable and
 #     device-selection variables; the standard library only;
-#   * child output must be exactly three lines in this order: three "S25 "
+#   * child output must be exactly five lines in this order: five "S25 "
 #     lines, nothing extra and nothing missing;
 #   * the S25 cases line must be the exact pin, the S25 wall_ms line must
 #     carry ceilings=260.0/150.0/170.0, and every wall must be <= 200/115/125;
+#   * the S25 measured_checks line must be the exact complete 8/8 pin and the
+#     S25 measured_samples line must be the exact #660 sample totals with
+#     poison=0x5A5A, so an unchecked or no-op repetition cannot pass;
 #   * the S25 RESULT line must be the exact 3-parity-case PASS line and name
 #     the device exactly "NVIDIA A2"; no "llvmpipe" device is accepted;
 #   * no "MISMATCH", no "S25 RESULT: FAIL", no other device name.
@@ -32,8 +35,13 @@ TIMEOUT_S = 600
 EXPECTED_DEVICE = "NVIDIA A2"
 EXPECTED_CASES_LINE = "S25 cases=3 samples=33177600 wall_checks=3 checks=6"
 EXPECTED_S25_CEILINGS = "ceilings=260.0/150.0/170.0"
+EXPECTED_MEASURED_CHECKS = "S25 measured_checks color=8/8 wavelet_h=8/8 wavelet_v=8/8"
+EXPECTED_MEASURED_SAMPLES = (
+    "S25 measured_samples color=132710400 wavelet_h=66355200 "
+    "wavelet_v=66355200 poison=0x5A5A"
+)
 TIGHT_CEILINGS = (("color", 200.0), ("wavelet_h", 115.0), ("wavelet_v", 125.0))
-EXPECTED_PREFIXES = ("S25 ", "S25 ", "S25 ")
+EXPECTED_PREFIXES = ("S25 ", "S25 ", "S25 ", "S25 ", "S25 ")
 REMOVED_ENV = (
     "VK_ADD_DRIVER_FILES",
     "VK_ADD_ICD_FILENAMES",
@@ -115,9 +123,9 @@ def main():
         return fail_with_output("S25 reported FAIL")
     if any("llvmpipe" in line for line in lines):
         return fail_with_output("device is not NVIDIA A2: llvmpipe present")
-    if len(lines) != 3:
+    if len(lines) != 5:
         return fail_with_output(
-            "expected three S25 lines, got %d" % len(lines)
+            "expected five S25 lines, got %d" % len(lines)
         )
     for line, prefix in zip(lines, EXPECTED_PREFIXES):
         if not line.startswith(prefix):
@@ -141,7 +149,12 @@ def main():
                 % (name, walls[name], ceiling)
             )
 
-    s25_pass = S25_PASS_RE.match(lines[2])
+    if lines[2] != EXPECTED_MEASURED_CHECKS:
+        return fail_with_output("unexpected S25 measured_checks line")
+    if lines[3] != EXPECTED_MEASURED_SAMPLES:
+        return fail_with_output("unexpected S25 measured_samples line")
+
+    s25_pass = S25_PASS_RE.match(lines[4])
     if s25_pass is None:
         return fail_with_output("unexpected S25 RESULT line")
     device = s25_pass.group(1)
