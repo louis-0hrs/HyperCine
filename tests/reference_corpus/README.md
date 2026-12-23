@@ -22,6 +22,25 @@ Tier A attempts the 11-pattern Phase 3A sequence at 128x128 (40 frames, covering
 The encoder profile is BGRA8 to YUV 4:2:2, FilmScan 3 by default, 10-bit, intra GOP. Generate another regular SDK quality with `hypercine_reference_export --quality low|medium|high|filmscan1|filmscan2|filmscan3 --sequence 1920 1080 16 --out-dir DIR`; omitting `--quality` preserves the historical FilmScan 3 output. The manifest records the profile name and exact SDK enum value. Generator seed is fixed at `0x1337BEEF`; each frame records its pattern/index. Exact GPU, CUDA runtime/driver, source commit, compiler, byte lengths, and raw/normalized hashes are stored in the manifest.
 
 `manifest.schema.json` defines schema version 1. The exporter does not upload data. Keep large generated corpus bundles outside Git; commit only explicitly selected small fixtures and the manifest. Historical hash-only claims in Phase 2C/3A docs are not treated as archived files. 4K/8K exports remain pending. Tier C was run at 1920x1080 for 120 frames: all 120 normalized samples and 3,600/3,600 subband coefficient/payload pairs matched. Its 480 raw/normalized CFHD files (784,605,872 bytes) and per-frame SHA-256 input index are in the ignored local `build-corpus/sequence-1080` folder; `tests/reference_corpus/phase3a_1080p_120_manifest.json` records the full run. Input BGRA files were omitted because the generator is deterministic. Recreate and verify the run with `--sequence`; `--omit-input-files` keeps the same input hashes without a second large copy of regenerable BGRA frames.
+## Claim binding (issue #10 scheibe 1, 2026-12-23)
+
+Every numeric claim above is bound to a committed metadata field or explicitly marked `PENDING` when the raw corpus bytes are not in Git. Run:
+
+```sh
+python3 -B tools/verify_reference_corpus_claims.py --root .
+```
+
+The runner-free, standard-library check prints the current SHA-256 next to each committed metadata file and exits 1 on any divergence. It binds:
+
+- `manifest.json` and `phase3a_1080p_120_manifest.json` to their pins in `import_provenance.json` (`REPRODUCED`; a byte flip breaks the pin).
+- `tests/reference_frame_generator.h` to its `portable_generator` pin (`REPRODUCED`).
+- `manifest.schema.json` to its current committed schema-version-1 bytes; the `import_provenance.json` schema pin records the earlier import and is not re-checked because the schema evolved for the quality exporter (`PR #27`).
+- The Tier A and Tier C frame, artifact, byte-total and band-match counts above to the committed `runs`, `frames`, `artifacts` and `bands` records (`REPRODUCED` metadata).
+- The Tier A archive length/hash and the "verified Tier A + Tier C files" statements to `manifest.json` / `phase3a_1080p_120_manifest.json`; the archive and raw files are absent from Git, so their bytes remain `PENDING` until a readable archive is supplied (`--archive` verifies the Tier A archive).
+- The corpus directory boundary: `tests/reference_corpus/` must contain exactly the five metadata files; an unexpected unindexed file or a missing file exits 1.
+
+No private corpus root, Windows/CUDA export, codec, pixel or hardware qualification is claimed by this metadata gate.
+
 ## Captured local bundle (2026-10-14)
 
 The real Tier A run is indexed by `tests/reference_corpus/manifest.json`. Its 280 raw/normalized/input files are in the local ignored archive `build-corpus/reference-corpus-tier-a-20261014.zip` (86,987,753 bytes; SHA-256 `fdc9cd0e881db417e23423c8cd3f9f1e27161f2c946e40edfa2bcb8b56d58dcf`). The archive stays out of Git because it contains full raw frames. To restore and verify it, extract the ZIP so the `frames/` directory is at the restore root, copy the committed manifest there as `manifest.json`, then run the `--verify` command above. The separate `bundle.sha256` sidecar is in the local export directory.
