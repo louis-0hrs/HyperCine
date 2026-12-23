@@ -424,7 +424,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 136)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 139)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
         self.assertEqual(len(paths), 65)
         self.assertEqual(len(set(paths)), 65)
@@ -679,6 +679,9 @@ class RequiredCommandBindingTests(unittest.TestCase):
 class RequiredCommandFixtureSourceTests(unittest.TestCase):
     root = Path(__file__).resolve().parent.parent
     fixture_sources = {
+        'cmake/require_success_marker.cmake':
+            ('backend_capability_matrix', 'backend_capability_selection',
+             'backend_capability_refusals'),
         'tests/fixtures/macos-filmscan3/flat.cfhd':
             ('metal_packet_capture_evidence', 'wavelet_simd_packets'),
         'tests/fixtures/standalone': ('standalone_oracle_fixtures',),
@@ -705,10 +708,10 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         return bindings
 
     def test_five_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 136)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 139)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
-        self.assertEqual(len(paths), 70)
+        self.assertEqual(len(paths), 71)
         self.assertNotIn('..', paths)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in paths))
         py_json = tuple(path for path in paths if path.endswith(('.py', '.json')))
@@ -719,7 +722,7 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
             py_json, source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS))
         remaining = tuple(path for path in paths if path not in py_json)
         self.assertEqual(remaining, tuple(sorted(self.fixture_sources)))
-        self.assertEqual(len(remaining), 5)
+        self.assertEqual(len(remaining), 6)
         for relative in remaining:
             target = self.root.joinpath(*relative.split('/'))
             if relative in self.fixture_directories:
@@ -738,9 +741,9 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         expected = {path: set(names) for path, names in self.fixture_sources.items()}
         self.assertEqual({path: bindings[path] for path in expected}, expected)
         commands = set().union(*expected.values())
-        self.assertEqual(len(commands), 5)
+        self.assertEqual(len(commands), 8)
         self.assertTrue(commands <= set(runner.REQUIRED_COMMAND_SPECS))
-        self.assertEqual(sum(len(bindings[path]) for path in expected), 6)
+        self.assertEqual(sum(len(bindings[path]) for path in expected), 9)
         occurrences = 0
         for name in commands:
             for template in runner.REQUIRED_COMMAND_SPECS[name][0]:
@@ -748,13 +751,14 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
                     relative = match.group(1).lstrip('/')
                     if source_guard.normalize_command_source(relative) in expected:
                         occurrences += 1
-        self.assertEqual(occurrences, 6)
+        self.assertEqual(occurrences, 9)
         self.assertFalse(set(expected) & set(source_guard.required_command_source_paths()))
 
 
 class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
     root = Path(__file__).resolve().parent.parent
     fixture_files = (
+        'cmake/require_success_marker.cmake',
         'tests/verify_filmscan3_fixtures.cmake',
         'tests/fixtures/macos-filmscan3/flat.cfhd',
         'tests/verify_oracle_fixtures.cmake',
@@ -778,7 +782,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         return paths
 
     def test_five_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 136)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 139)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -787,9 +791,9 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
                         with_path += 1
                     else:
                         root_tokens += 1
-        self.assertEqual((with_path, root_tokens), (96, 2))
+        self.assertEqual((with_path, root_tokens), (99, 2))
         source_paths = self.all_source_paths()
-        self.assertEqual(len(source_paths), 70)
+        self.assertEqual(len(source_paths), 71)
         py_json = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
         self.assertEqual(len(py_json), 65)
         self.assertEqual(sum(path.endswith('.py') for path in py_json), 60)
@@ -797,17 +801,17 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         remaining = source_paths - set(py_json)
         expected = set(self.fixture_files) | set(self.fixture_directories)
         self.assertEqual(remaining, expected)
-        self.assertEqual(len(remaining), 5)
+        self.assertEqual(len(remaining), 6)
         entries = fixture_guard.required_command_fixture_source_paths(
             runner.REQUIRED_COMMAND_SPECS)
-        self.assertEqual(len(entries), 5)
+        self.assertEqual(len(entries), 6)
         self.assertEqual(tuple(sorted(path for path, _directory in entries if _directory)),
                          tuple(sorted(self.fixture_directories)))
         self.assertEqual(tuple(sorted(path for path, directory in entries if not directory)),
                          tuple(sorted(self.fixture_files)))
         self.assertEqual(tuple(path for path, _directory in entries), tuple(sorted(remaining)))
         self.assertEqual(sum(directory for _path, directory in entries), 2)
-        self.assertEqual(sum(not directory for _path, directory in entries), 3)
+        self.assertEqual(sum(not directory for _path, directory in entries), 4)
         bindings = {}
         occurrences = 0
         for name, (templates, _labels, _timeout) in runner.REQUIRED_COMMAND_SPECS.items():
@@ -819,12 +823,12 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
                         bindings.setdefault(normalized, set()).add(name)
                         occurrences += 1
         commands = set().union(*bindings.values())
-        self.assertEqual(len(commands), 5)
+        self.assertEqual(len(commands), 8)
         self.assertTrue(commands <= set(runner.REQUIRED_COMMAND_SPECS))
-        self.assertEqual(occurrences, 6)
-        self.assertEqual(sum(len(names) for names in bindings.values()), 6)
+        self.assertEqual(occurrences, 9)
+        self.assertEqual(sum(len(names) for names in bindings.values()), 9)
         self.assertFalse(remaining & set(py_json))
-        self.assertEqual(len(remaining | set(py_json)), 70)
+        self.assertEqual(len(remaining | set(py_json)), 71)
         self.assertNotIn('..', remaining)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in remaining))
         self.assertFalse(any(':' in path for path in remaining))
@@ -835,7 +839,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
                         runner.REQUIRED_COMMAND_SPECS, path_class),
                     entries)
         self.assertEqual(
-            fixture_guard.check_required_command_fixture_sources(self.root), 5)
+            fixture_guard.check_required_command_fixture_sources(self.root), 6)
         result = subprocess.run(
             [sys.executable, '-B',
              str(self.root / 'ci' / 'check_required_command_fixture_sources.py'),
@@ -843,14 +847,14 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertEqual(result.stdout.strip(),
-                         'Required standalone command fixture sources: 5')
+                         'Required standalone command fixture sources: 6')
         self.assertEqual(result.stderr, '')
 
     def test_missing_or_wrong_type_fixture_source_is_refused(self):
         py_json = source_guard.required_command_source_paths()
         entries = fixture_guard.required_command_fixture_source_paths()
         self.assertEqual(len(py_json), 65)
-        self.assertEqual(len(entries), 5)
+        self.assertEqual(len(entries), 6)
         helper = self.root / 'ci' / 'check_required_command_fixture_sources.py'
         with tempfile.TemporaryDirectory() as directory:
             tree = Path(directory)
@@ -866,7 +870,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
                     target.parent.mkdir(parents=True, exist_ok=True)
                     target.write_text('placeholder\n', encoding='utf-8')
             self.assertEqual(
-                fixture_guard.check_required_command_fixture_sources(tree), 5)
+                fixture_guard.check_required_command_fixture_sources(tree), 6)
             for relative, is_directory in entries:
                 target = tree.joinpath(*relative.split('/'))
                 expected = ('Required standalone command fixture source is not a directory: '
@@ -949,6 +953,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
 class RequiredCommandFixtureContentTests(unittest.TestCase):
     root = Path(__file__).resolve().parents[1]
     FIXTURE_FILES = (
+        'cmake/require_success_marker.cmake',
         'tests/fixtures/macos-filmscan3/flat.cfhd',
         'tests/verify_filmscan3_fixtures.cmake',
         'tests/verify_oracle_fixtures.cmake',
@@ -962,6 +967,8 @@ class RequiredCommandFixtureContentTests(unittest.TestCase):
     # checkout with core.autocrlf=true rewrites their LF line endings and
     # changes the raw bytes; line endings are normalized before pinning.
     FIXTURE_FILE_CONTENT = {
+        'cmake/require_success_marker.cmake':
+            (2131, '33003619e64754e86276c1b803640c33c91b143b0b9f840f19f2c522edebfcbc'),
         'tests/fixtures/macos-filmscan3/flat.cfhd':
             (185648, 'd75e6af7980558e42a520e8ce3bd3513626a854c3210da1c8b78240f4d75d6df'),
         'tests/verify_filmscan3_fixtures.cmake':
@@ -986,7 +993,7 @@ class RequiredCommandFixtureContentTests(unittest.TestCase):
     def test_three_fixture_files_are_non_empty_and_not_git_lfs_pointers(self):
         self.assertEqual(tuple(sorted(self.FIXTURE_FILES)),
                          tuple(sorted(self.FIXTURE_FILE_CONTENT)))
-        self.assertEqual(len(self.FIXTURE_FILES), 3)
+        self.assertEqual(len(self.FIXTURE_FILES), 4)
         checked = {}
         for relative in self.FIXTURE_FILES:
             target = self.root.joinpath(*relative.split('/'))
@@ -1055,6 +1062,7 @@ class RequiredCommandFixtureContentTests(unittest.TestCase):
 class RequiredCommandFixturePathHygieneTests(unittest.TestCase):
     root = Path(__file__).resolve().parents[1]
     FIXTURE_PATHS = {
+        'cmake/require_success_marker.cmake': 'file',
         'tests/fixtures/macos-filmscan3/flat.cfhd': 'file',
         'tests/verify_filmscan3_fixtures.cmake': 'file',
         'tests/verify_oracle_fixtures.cmake': 'file',
@@ -1076,7 +1084,7 @@ class RequiredCommandFixturePathHygieneTests(unittest.TestCase):
         'log_sha256', 'oracle', 'producer', 'base_commit',
     ))
     TOTAL_DECLARED_PATHS = 31
-    TOTAL_FIXTURE_PATHS = 5
+    TOTAL_FIXTURE_PATHS = 6
 
     @classmethod
     def declared_manifest_entries(cls, manifest, manifest_root, repository_root):
@@ -1140,8 +1148,8 @@ class RequiredCommandFixturePathHygieneTests(unittest.TestCase):
         return target
 
     def test_five_fixture_paths_are_safe_symlink_free_and_inside_the_repository(self):
-        self.assertEqual(len(self.FIXTURE_PATHS), 5)
-        self.assertEqual(sum(kind == 'file' for kind in self.FIXTURE_PATHS.values()), 3)
+        self.assertEqual(len(self.FIXTURE_PATHS), 6)
+        self.assertEqual(sum(kind == 'file' for kind in self.FIXTURE_PATHS.values()), 4)
         self.assertEqual(sum(kind == 'directory' for kind in self.FIXTURE_PATHS.values()), 2)
         targets = []
         for relative, kind in self.FIXTURE_PATHS.items():
@@ -1159,8 +1167,8 @@ class RequiredCommandFixturePathHygieneTests(unittest.TestCase):
                 self.assertTrue(target.is_dir(), relative)
                 self.assertFalse(target.is_file(), relative)
             targets.append(target.resolve())
-        self.assertEqual(len(targets), 5)
-        self.assertEqual(len(set(targets)), 5)
+        self.assertEqual(len(targets), 6)
+        self.assertEqual(len(set(targets)), 6)
 
     def test_three_manifests_declare_only_safe_existing_non_symlink_paths(self):
         self.assertEqual(len(self.MANIFEST_DECLARATIONS), 3)
@@ -1210,7 +1218,7 @@ class RequiredCommandFixturePathHygieneTests(unittest.TestCase):
         self.assertEqual(checked_total, 31)
         self.assertEqual(len(unique_declared), 31)
         combined = unique_declared | fixture_targets
-        self.assertEqual(len(combined), 35)
+        self.assertEqual(len(combined), 36)
         flat = (self.root / 'tests/fixtures/macos-filmscan3/flat.cfhd').resolve()
         self.assertEqual(len(unique_declared & fixture_targets), 1)
         self.assertIn(flat, unique_declared & fixture_targets)
@@ -1880,6 +1888,8 @@ class RequiredCommandFixtureManifestProvenanceTests(unittest.TestCase):
 class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     root = Path(__file__).resolve().parents[1]
     fixture_commands = {
+        'backend_capability_matrix': 1, 'backend_capability_selection': 1,
+        'backend_capability_refusals': 1,
         'metal_packet_capture_evidence': 1, 'wavelet_simd_packets': 1,
         'standalone_oracle_fixtures': 2, 'standalone_windows_oracle_replay': 1,
         'filmscan3_fixture_integrity': 1,
@@ -1890,22 +1900,22 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 136
-    fixture_files = 3
+    specifications = 139
+    fixture_files = 4
     fixture_directories = 2
-    fixture_paths = 5
+    fixture_paths = 6
     literal_sets = 4
-    path_literals = 20
-    file_literals = 12
+    path_literals = 24
+    file_literals = 16
     directory_literals = 8
     pairwise_comparisons = 6
-    source_tokens = 98
-    path_tokens = 96
+    source_tokens = 101
+    path_tokens = 99
     root_token_count = 2
     py_json_paths = 65
     py_paths = 60
     json_paths = 5
-    unique_paths = 70
+    unique_paths = 71
 
     @classmethod
     def source_token_bindings(cls, specs=None):
@@ -2098,21 +2108,21 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_96_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 136)
+        self.assertEqual(len(specs), 139)
         with_path, roots, other = self.source_token_bindings(specs)
-        self.assertEqual((len(with_path), len(roots), other), (96, 2, 0))
-        self.assertEqual(len(with_path) + len(roots) + other, 98)
+        self.assertEqual((len(with_path), len(roots), other), (99, 2, 0))
+        self.assertEqual(len(with_path) + len(roots) + other, 101)
         unique = tuple(sorted(set(with_path)))
         py_json = tuple(path for path in unique if path.endswith(('.py', '.json')))
         fixture = tuple(path for path in unique if path not in set(py_json))
-        self.assertEqual((len(unique), len(py_json), len(fixture)), (70, 65, 5))
+        self.assertEqual((len(unique), len(py_json), len(fixture)), (71, 65, 6))
         self.assertEqual(len(unique), len(py_json) + len(fixture))
         self.assertEqual((sum(path.endswith('.py') for path in py_json),
                           sum(path.endswith('.json') for path in py_json)), (60, 5))
         entries = fixture_guard.required_command_fixture_source_paths(specs)
         files = tuple(path for path, directory in entries if not directory)
         directories = tuple(path for path, directory in entries if directory)
-        self.assertEqual((len(files), len(directories)), (3, 2))
+        self.assertEqual((len(files), len(directories)), (4, 2))
         self.assertEqual(tuple(path for path, _directory in entries), fixture)
         self.assertEqual(roots, self.root_tokens)
         self.assertEqual(sorted(roots),
@@ -2142,8 +2152,8 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
             if count:
                 occurrences[name] = count
         self.assertEqual(occurrences, self.fixture_commands)
-        self.assertEqual((len(occurrences), sum(occurrences.values())), (5, 6))
-        self.assertEqual(len(fixture_set), 5)
+        self.assertEqual((len(occurrences), sum(occurrences.values())), (8, 9))
+        self.assertEqual(len(fixture_set), 6)
 
     def test_four_fixture_literal_sets_match_the_required_command_derivation(self):
         specs = runner.REQUIRED_COMMAND_SPECS
@@ -2158,10 +2168,10 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (136, 98, 96, 2, 0, 70, 65, 60, 5, 5, 3, 2, 4, 20, 12, 8, 6, 5, 6))
+            (139, 101, 99, 2, 0, 71, 65, 60, 5, 6, 4, 2, 4, 24, 16, 8, 6, 8, 9))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
-            self.assertEqual((len(paths), len(files), len(directories)), (5, 3, 2))
+            self.assertEqual((len(paths), len(files), len(directories)), (6, 4, 2))
             self.assertEqual(set(files) & set(directories), set())
             self.assertEqual(set(files) | set(directories), set(paths))
         self.assertEqual(len(set(literals)), 1)
@@ -2172,24 +2182,24 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         guard = RequiredCommandFixtureSourceGuardTests
         content = RequiredCommandFixtureContentTests
         hygiene = RequiredCommandFixturePathHygieneTests
-        self.assertEqual(len(source.fixture_sources), 5)
+        self.assertEqual(len(source.fixture_sources), 6)
         self.assertEqual(len(source.fixture_directories), 2)
-        self.assertEqual(len(guard.fixture_files), 3)
+        self.assertEqual(len(guard.fixture_files), 4)
         self.assertEqual(len(guard.fixture_directories), 2)
-        self.assertEqual(len(content.FIXTURE_FILES), 3)
+        self.assertEqual(len(content.FIXTURE_FILES), 4)
         self.assertEqual(len(content.FIXTURE_DIRECTORIES), 2)
-        self.assertEqual(len(hygiene.FIXTURE_PATHS), 5)
-        self.assertEqual(sum(kind == 'file' for kind in hygiene.FIXTURE_PATHS.values()), 3)
+        self.assertEqual(len(hygiene.FIXTURE_PATHS), 6)
+        self.assertEqual(sum(kind == 'file' for kind in hygiene.FIXTURE_PATHS.values()), 4)
         self.assertEqual(sum(kind == 'directory' for kind in hygiene.FIXTURE_PATHS.values()), 2)
-        self.assertEqual(len(content.FIXTURE_FILE_CONTENT), 3)
+        self.assertEqual(len(content.FIXTURE_FILE_CONTENT), 4)
         self.assertEqual(set(content.FIXTURE_FILE_CONTENT), set(content.FIXTURE_FILES))
         self.assertEqual(set(self.root_tokens.values()) & set(literals[0][0]), set())
         self.assertEqual(set(self.root_tokens.values()) & set(derived[0]), set())
         entries = fixture_guard.required_command_fixture_source_paths(specs)
-        self.assertEqual(len(entries), 5)
+        self.assertEqual(len(entries), 6)
         self.assertEqual(sum(directory for _path, directory in entries), 2)
-        self.assertEqual(sum(not directory for _path, directory in entries), 3)
-        self.assertEqual(len(source.command_source_bindings()), 70)
+        self.assertEqual(sum(not directory for _path, directory in entries), 4)
+        self.assertEqual(len(source.command_source_bindings()), 71)
 
     def test_derivation_and_root_token_drift_is_refused(self):
         specs = runner.REQUIRED_COMMAND_SPECS
@@ -2285,7 +2295,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         derived = self.source_token_bindings(specs)
         counts = self.check_derivation_sync(derived, literals, roots, specs)
         self.assertEqual((counts['source_tokens'], counts['literal_sets'],
-                          counts['path_literals']), (98, 4, 20))
+                          counts['path_literals']), (101, 4, 24))
 
 
 class RequiredCommandFixtureAttributeBindingTests(unittest.TestCase):
