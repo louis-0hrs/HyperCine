@@ -390,6 +390,27 @@ class MetricsTest(unittest.TestCase):
                     differential.sequence_arm(None, 'filmscan3', 'sequence-120f', indices, None)
                 discover.assert_not_called()
 
+    def test_sequence_refuses_out_of_range_indices_before_packet_io(self):
+        frames = [dict(frame_order=i, frame_index=i, width=2, height=2) for i in range(2)]
+        for manifest_frames, indices in ((frames, [-1]), (frames, [0, 2]), ([], [0])):
+            with self.subTest(frame_count=len(manifest_frames), indices=indices), \
+                    tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                manifest_dir = root/'corpus'/'filmscan3'/'sequence-120f'
+                manifest_dir.mkdir(parents=True)
+                (manifest_dir/'manifest.json').write_text(
+                    json.dumps(dict(frames=manifest_frames)), encoding='utf-8')
+                args = SimpleNamespace(work=root/'work')
+                with patch.object(differential, 'verified_packet') as packet, \
+                        patch.object(differential, 'run') as sdk, \
+                        patch.object(differential, 'ffmpeg_raw') as ffmpeg:
+                    with self.assertRaisesRegex(ValueError, 'Sequence sample index outside manifest'):
+                        differential.sequence_arm(root/'corpus', 'filmscan3', 'sequence-120f', indices, args)
+                    packet.assert_not_called()
+                    sdk.assert_not_called()
+                    ffmpeg.assert_not_called()
+                self.assertFalse(args.work.exists())
+
     def test_tiered_manifest_discovery(self):
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
