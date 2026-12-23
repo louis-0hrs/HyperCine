@@ -11,12 +11,14 @@ recorded digest.
 
 Synthetic fixtures only; no retained corpus and no external decoder is needed.
 """
+import atexit
 import copy
 import errno
 import importlib.util
 import os
 from unittest import mock
 import pathlib
+import shutil
 import socket
 import struct
 import subprocess
@@ -94,6 +96,53 @@ class SyntheticTree:
         return self.root
 
 
+class PristineFixtures:
+    """Derive the synthetic fixture tree, inventory and matrix once per process.
+
+    The first read of a freshly written artifact costs about 15 ms on Windows,
+    while a repeat read of the same 22 artifacts costs about 0.06 s in total.
+    Rebuilding the identical tree and re-running the inventory for every
+    read-only test dominated this module. Tests share the read-only tree, get
+    a private deep copy of the matrix and copy the tree before writing to it.
+    """
+
+    template_builds = 0
+    _template = None
+
+    @classmethod
+    def setUpClass(cls):
+        if PristineFixtures._template is not None:
+            return
+        PristineFixtures._template = tempfile.TemporaryDirectory(
+            prefix='hypercine-compat-template-')
+        atexit.register(PristineFixtures._template.cleanup)
+        PristineFixtures.template_builds += 1
+        PristineFixtures._pristine_root = (
+            Path(PristineFixtures._template.name) / 'fixtures')
+        SyntheticTree(PristineFixtures._pristine_root).write()
+        PristineFixtures._pristine_artifacts, PristineFixtures._pristine_payloads = (
+            cq.inventory(PristineFixtures._pristine_root))
+        PristineFixtures._pristine_matrix = cq.build_matrix(
+            PristineFixtures._pristine_artifacts, PristineFixtures._pristine_payloads)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.scratch = Path(self.temp.name)
+        self.root = PristineFixtures._pristine_root
+        self.artifacts = PristineFixtures._pristine_artifacts
+        self.payloads = PristineFixtures._pristine_payloads
+        self.matrix = copy.deepcopy(PristineFixtures._pristine_matrix)
+
+    def isolate_tree(self):
+        """Copy the shared tree before a test writes fixtures into it."""
+        root = self.scratch / 'fixtures'
+        shutil.copytree(PristineFixtures._pristine_root, root,
+                        copy_function=shutil.copyfile)
+        self.root = root
+        return root
+
+
 class Inventory(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -153,15 +202,7 @@ class Inventory(unittest.TestCase):
         self.assertEqual(str(caught.exception), 'missing fixture manifest')
 
 
-class Matrix(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        SyntheticTree(self.root).write()
-        self.artifacts, self.payloads = cq.inventory(self.root)
-        self.matrix = cq.build_matrix(self.artifacts, self.payloads)
-
+class Matrix(PristineFixtures, unittest.TestCase):
     def row(self, identifier):
         return next(row for row in self.matrix['rows'] if row['id'] == identifier)
 
@@ -301,16 +342,51 @@ class Matrix(unittest.TestCase):
         self.assertEqual(str(caught.exception), 'artifact digest mismatch')
 
     def test_mutated_packet_bytes_are_refused_on_disk(self):
+        self.isolate_tree()
         (self.root / 'standalone' / 'flat.cfhd').write_bytes(OTHER)
         with self.assertRaises(ValueError) as caught:
             cq.validate_matrix(self.matrix, self.root)
         self.assertEqual(str(caught.exception), 'artifact digest mismatch')
 
+    def test_template_is_built_once_and_tests_are_isolated(self):
+        builds = PristineFixtures.template_builds
+        second = type(self)('test_build_passes_its_own_validation')
+        with mock.patch.object(cq, 'inventory', wraps=cq.inventory) as inventory, \
+             mock.patch.object(cq, 'build_matrix', wraps=cq.build_matrix) as build:
+            second.setUp()
+        self.assertEqual(inventory.call_count, 0,
+                         'setUp re-inventoried the shared fixture tree')
+        self.assertEqual(build.call_count, 0,
+                         'setUp rebuilt the compatibility matrix')
+        try:
+            self.assertEqual(PristineFixtures.template_builds, builds)
+            self.assertEqual(second.root, self.root)
+            saved = copy.deepcopy(second.matrix['rows'][0]['comparisons'][0])
+            self.matrix['rows'][0]['comparisons'][0]['metrics']['mismatches'] = 12
+            self.assertEqual(second.matrix['rows'][0]['comparisons'][0], saved,
+                             'a per-test matrix mutation reached another test')
+            self.assertNotEqual(
+                PristineFixtures._pristine_matrix['rows'][0]['comparisons'][0],
+                self.matrix['rows'][0]['comparisons'][0],
+                'the shared template matrix was mutated')
+            original = (self.root / 'standalone/flat.cfhd').read_bytes()
+            isolated = second.isolate_tree()
+            self.assertNotEqual(isolated, self.root)
+            (isolated / 'standalone/flat.cfhd').write_bytes(OTHER)
+            self.assertEqual((self.root / 'standalone/flat.cfhd').read_bytes(), original,
+                             'a per-test fixture write reached the shared template')
+            with self.assertRaisesRegex(ValueError, 'artifact digest mismatch'):
+                cq.validate_matrix(second.matrix, isolated)
+            cq.validate_matrix(second.matrix, self.root)
+        finally:
+            second.doCleanups()
+        self.assertEqual(PristineFixtures.template_builds, builds)
 
-class ReplayControls(unittest.TestCase):
-    setUp = Matrix.setUp
+
+class ReplayControls(PristineFixtures, unittest.TestCase):
     row = Matrix.row
     def test_mutated_capture(self):
+        self.isolate_tree()
         (self.root / 'standalone/flat.p10').write_bytes(OTHER)
         with self.assertRaisesRegex(ValueError, 'artifact digest mismatch'):
             cq.validate_matrix(self.matrix, self.root)
@@ -2199,11 +2275,12 @@ class PosixSupervisorControls(unittest.TestCase):
         self.assertIn(b'tool timeout True', result.stdout)
 
 
-class IndependentReviewControls(unittest.TestCase):
- def setUp(self):
-  self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
-  self.root=SyntheticTree(pathlib.Path(self.tmp.name)).write()
-  a,p=cq.inventory(self.root);self.matrix=cq.build_matrix(a,p)
+class IndependentReviewControls(PristineFixtures, unittest.TestCase):
+ @classmethod
+ def setUpClass(cls):
+  super().setUpClass()
+  identity=cq.bound_decoder('ffmpeg-cfhd','ffmpeg version 9.0.2-essentials_build-www.gyan.dev','e'*64)
+  cls._pristine_legacy=cq.build_matrix(PristineFixtures._pristine_artifacts,PristineFixtures._pristine_payloads,{'windows-oracle/control.cfhd':(identity,OTHER)})
  def test_valid_control(self): cq.validate_matrix(self.matrix,self.root)
  def test_forged_identity_metrics_refused(self):
   r=self.matrix['rows'][1]
@@ -2221,10 +2298,29 @@ class IndependentReviewControls(unittest.TestCase):
   self.matrix['rows'][0]['direction']='hypercine-packet-to-hypercine-decoder'
   with self.assertRaisesRegex(ValueError,'unmeasured compatibility direction'):cq.validate_matrix(self.matrix,self.root)
  def legacy_external(self):
-  a,p=cq.inventory(self.root);identity=cq.bound_decoder('ffmpeg-cfhd','ffmpeg version 9.0.2-essentials_build-www.gyan.dev','e'*64)
-  m=cq.build_matrix(a,p,{'windows-oracle/control.cfhd':(identity,OTHER)})
+  m=copy.deepcopy(self._pristine_legacy)
   row=next(r for r in m['rows'] if r['id']=='legacy-gopro-packet-ffmpeg-control')
-  return m,row,p
+  return m,row,self.payloads
+ def test_template_is_shared_and_legacy_matrix_is_private(self):
+  builds=PristineFixtures.template_builds
+  second=type(self)('test_valid_control')
+  with mock.patch.object(cq,'inventory',wraps=cq.inventory) as inventory, mock.patch.object(cq,'build_matrix',wraps=cq.build_matrix) as build:
+   second.setUp()
+   other=second.legacy_external()[0]
+  self.assertEqual(inventory.call_count,0,'setUp or legacy_external re-inventoried the shared fixture tree')
+  self.assertEqual(build.call_count,0,'setUp or legacy_external rebuilt the compatibility matrix')
+  try:
+   self.assertEqual(PristineFixtures.template_builds,builds)
+   saved=copy.deepcopy(self.matrix['rows'][4])
+   second.matrix['rows'][4]['status']='QUALIFIED_IDENTITY'
+   self.assertEqual(self.matrix['rows'][4],saved,'a per-test matrix mutation reached another test')
+   first=self.legacy_external()[0]
+   self.assertIsNot(first,other)
+   first['rows'][4]['status']='QUALIFIED_IDENTITY'
+   self.assertEqual(other['rows'][4]['status'],cq.STATUS_DIFFERENCE)
+   self.assertEqual(type(self)._pristine_legacy['rows'][4]['status'],cq.STATUS_DIFFERENCE)
+  finally:
+   second.doCleanups()
  def test_legacy_external_row_and_replay(self):
   m,row,p=self.legacy_external()
   self.assertEqual(len(m['rows']),6)
@@ -2318,7 +2414,7 @@ class IndependentReviewControls(unittest.TestCase):
   self.assertEqual(r['replay_status'],'NOT_REPLAY_QUALIFIED')
   self.assertEqual(r['comparisons'][0]['replay_status'],'NOT_REPLAY_QUALIFIED')
  def test_cli_nonobject_evidence_sanitized(self):
-  f=self.root/'PRIVATE_REVIEW_SENTINEL.json';f.write_text('[]')
+  f=self.scratch/'PRIVATE_REVIEW_SENTINEL.json';f.write_text('[]')
   self.cli_refused(f)
  def cli_refused(self,f):
   command=[sys.executable]+(['-O'] if sys.flags.optimize else [])+[str(Path(cq.__file__)), '--verify',str(f),'--fixtures',str(self.root)]
@@ -2327,15 +2423,17 @@ class IndependentReviewControls(unittest.TestCase):
   self.assertEqual(p.stdout,'')
   self.assertEqual(p.stderr,'compat qualification failed: invalid evidence or bounded tool failure\n')
  def test_nested_manifest_sanitized(self):
+  self.isolate_tree()
   for bad in [[],{'files':[None]}, {'samples':{'bad':'shape'}}, {'files':['private']}]:
    (self.root/'standalone/manifest.json').write_text(json.dumps(bad))
-   f=self.root/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(self.matrix))
+   f=self.scratch/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(self.matrix))
    self.cli_refused(f)
  def test_psnr_semantics_and_types(self):
   for value in [True,{},[],float('nan'),float('inf'),1.0]:
    c=self.local_row();c['metrics']['psnr_db']=value
    with self.assertRaisesRegex(ValueError,'PSNR'):cq.validate_matrix(self.matrix,self.root)
  def test_known_manifest_provenance(self):
+  self.isolate_tree()
   f=self.root/'standalone/manifest.json';d=json.loads(f.read_text());d['encoder_commit']='a'*40;f.write_text(json.dumps(d))
   a,p=cq.inventory(self.root);m=cq.build_matrix(a,p);cq.validate_matrix(m,self.root)
   m['rows'][0]['packet']['source_commit']=None
@@ -2346,7 +2444,7 @@ class IndependentReviewControls(unittest.TestCase):
   self.matrix['rows'][1]['scope']['geometry']='1920x1080'
   with self.assertRaisesRegex(ValueError,'outside the admitted scope'):cq.validate_matrix(self.matrix,self.root)
  def test_cli_machine_readable_replay(self):
-  self.local_row();f=self.root/'matrix.json';f.write_text(json.dumps(self.matrix))
+  self.local_row();f=self.scratch/'matrix.json';f.write_text(json.dumps(self.matrix))
   command=[sys.executable]+(['-O'] if sys.flags.optimize else [])+[str(Path(cq.__file__)), '--verify',str(f),'--fixtures',str(self.root)]
   p=subprocess.run(command,capture_output=True,text=True,timeout=10)
   self.assertEqual(p.returncode,0,p.stderr);self.assertEqual(p.stderr,'')
@@ -2359,13 +2457,13 @@ class IndependentReviewControls(unittest.TestCase):
   mutations=[('rows',[[]]),('rows',[{'id':'bad'}])]
   for field,value in mutations:
    m=copy.deepcopy(self.matrix);m[field]=value
-   f=self.root/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(m));self.cli_refused(f)
+   f=self.scratch/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(m));self.cli_refused(f)
   for field in ['decoder','capture','against','metrics']:
    m=copy.deepcopy(self.matrix);m['rows'][0]['comparisons'][0][field]=[]
-   f=self.root/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(m));self.cli_refused(f)
+   f=self.scratch/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(m));self.cli_refused(f)
   for field in ['artifact','sha256','role','producer','source_commit']:
    m=copy.deepcopy(self.matrix);m['rows'][0]['packet'][field]=[]
-   f=self.root/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(m));self.cli_refused(f)
+   f=self.scratch/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(m));self.cli_refused(f)
  def test_producer_relabel_refused(self):
   self.matrix['rows'][0]['packet']['producer']='GoPro encoder'
   with self.assertRaisesRegex(ValueError,'packet producer mismatch'):cq.validate_matrix(self.matrix,self.root)
