@@ -257,6 +257,19 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/../ci/test_cuda_host_compiler.py")
     set_tests_properties(test_cuda_host_compiler_contract PROPERTIES
         LABELS "validation;toolchain" TIMEOUT 900)
+    # Issue #10 slice 1: bind README reference-corpus claims to committed metadata.
+    # Runner-free and stdlib-only; absent archive/raw bytes stay PENDING.
+    # Registered here so the standalone build, which returns before
+    # add_subdirectory(tests), also reaches both names exactly once.
+    add_test(NAME reference_corpus_claim_binding_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_claims.py")
+    add_test(NAME reference_corpus_claim_binding_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_claims.py")
+    set_tests_properties(reference_corpus_claim_binding_contract
+        reference_corpus_claim_binding_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
 endfunction()
 
 # Private synthetic scheduler: no SDK, codec kernels or GPU linkage.

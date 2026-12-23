@@ -435,17 +435,3 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(ffmpeg_oracle_qualification_contract PROPERTIES
         LABELS "reference-oracle")
 endif()
-
-# Issue #10 slice 1: bind README reference-corpus claims to committed metadata.
-# Runner-free and stdlib-only; absent archive/raw bytes stay PENDING.
-if(Python3_Interpreter_FOUND)
-    add_test(NAME reference_corpus_claim_binding_contract
-        COMMAND "${Python3_EXECUTABLE}" -B
-            "${CMAKE_CURRENT_SOURCE_DIR}/test_reference_corpus_claims.py")
-    add_test(NAME reference_corpus_claim_binding_contract_optimized
-        COMMAND "${Python3_EXECUTABLE}" -B -O
-            "${CMAKE_CURRENT_SOURCE_DIR}/test_reference_corpus_claims.py")
-    set_tests_properties(reference_corpus_claim_binding_contract
-        reference_corpus_claim_binding_contract_optimized
-        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
-endif()
