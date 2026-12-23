@@ -18,12 +18,14 @@
 // skip: a missing device is a failure with Exit 1, not 77.
 //
 // Wall-time hardening (PR #660): the parity cases above are checked against
-// the CPU reference, but the timed calls used to be unchecked -- a no-op in
-// one of the measured repetitions (warmup included) could still produce tiny
-// times under the ceilings and keep this test green. Every measured
-// repetition is therefore preceded by a poisoned output buffer and followed,
-// after the timing window has closed, by a comparison of the produced output
-// against the CPU reference. A no-op in any iteration is a red test.
+// the CPU reference, and every measured repetition is preceded by a fully
+// poison-verified output buffer, driven by a deterministically mutated input,
+// timed alone, and then compared bit-exact with a fresh CPU reference after
+// the timer closed. Each pass must also produce a new host timestamp pair and
+// a finite positive individual sample, and the output hashes must change, so
+// neither a post-warm-up no-op nor a cached/stale result or timestamp can pass
+// as a fast measurement. Negative controls exercise the same parity predicate
+// on every device.
 
 #include "hypercine/vulkan_frontend.h"
 #include "hypercine/standalone.h"
@@ -32,6 +34,7 @@
 
 #include <algorithm>
 #include <chrono>
+#include <cmath>
 #include <cstdint>
 #include <cstdio>
 #include <cstring>
@@ -186,187 +189,544 @@ bool run_wavelet_v_parity(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
     return ok;
 }
 
-constexpr int16_t kPoison = 0x5A5A;
+// The wall gates use the same fixed poison word as the parity section.
+constexpr int16_t kPoison = static_cast<int16_t>(0x5A5A);
+constexpr uint64_t kFnvOffset = 1469598103934665603ull;
 
-void poison_plane(std::vector<int16_t>& plane) {
-    std::fill(plane.begin(), plane.end(), kPoison);
+uint64_t fnv1a64_update(uint64_t hash, const void* data, size_t bytes) {
+    const auto* p = static_cast<const uint8_t*>(data);
+    for (size_t i = 0; i < bytes; ++i) {
+        hash ^= p[i];
+        hash *= 1099511628211ull;
+    }
+    return hash;
 }
 
-// Poison before the call, time only the call, compare after the timer closed.
-// Warmup is a measured repetition for checking purposes: it is poisoned and
-// verified too, just not included in the median. Returns the median wall time
-// in milliseconds; all_checks_ok is false if any iteration's output differs
-// from the CPU reference (compare_plane also increments g_failures).
-double median_wall_ms_checked(int reps,
-                              const std::function<void()>& poison,
-                              const std::function<void()>& fn,
-                              const std::function<bool()>& check,
-                              bool& all_checks_ok) {
-    all_checks_ok = true;
-    poison();
-    fn(); // warmup: poisoned, checked, not timed
-    if (!check()) {
-        all_checks_ok = false;
+uint64_t hash_plane_samples(uint64_t hash, const int16_t* plane, int w, int h,
+                            int stride) {
+    for (int y = 0; y < h; ++y) {
+        hash = fnv1a64_update(hash, plane + static_cast<size_t>(y) * stride,
+                              static_cast<size_t>(w) * sizeof(int16_t));
     }
+    return hash;
+}
+
+// Compares every sample of the active width and height. It does not stop at
+// the first difference: full per-iteration parity means no sample is skipped
+// on the green path. Used by the wall gates and by the negative controls.
+bool planes_equal(const int16_t* a, int a_stride, const int16_t* b,
+                  int b_stride, int w, int h) {
+    bool equal = true;
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            if (a[static_cast<size_t>(y) * a_stride + x] !=
+                b[static_cast<size_t>(y) * b_stride + x]) {
+                equal = false;
+            }
+        }
+    }
+    return equal;
+}
+
+// Reports the first difference between two differently padded planes and
+// counts every compared sample. report=false turns it into a side-effect
+// free predicate for the negative controls.
+bool compare_plane2(const int16_t* cpu, int cpu_stride, const int16_t* gpu,
+                    int gpu_stride, int w, int h, const char* path,
+                    const char* plane, CompareStats& out, bool report = true) {
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const int16_t e = cpu[static_cast<size_t>(y) * cpu_stride + x];
+            const int16_t a = gpu[static_cast<size_t>(y) * gpu_stride + x];
+            ++out.compared;
+            if (e != a) {
+                if (report) {
+                    std::printf("MISMATCH case=%s,plane=%s,x=%d,y=%d,expected=%d,actual=%d\n",
+                                path, plane, x, y,
+                                static_cast<int>(e), static_cast<int>(a));
+                    ++g_failures;
+                }
+                return false;
+            }
+        }
+    }
+    return true;
+}
+
+// Buffers for one measured color call. The input changes deterministically
+// per generation; the outputs are poisoned before every call and every active
+// sample of Y, Cr and Cb is compared bit-exact with the CPU reference outside
+// the timer.
+struct ColorWallCase {
+    int w, h, y_stride, c_stride;
+    std::vector<uint8_t> bgra;
+    std::vector<int16_t> y, cr, cb;
+
+    ColorWallCase(int width, int height, uint32_t seed)
+        : w(width),
+          h(height),
+          y_stride((width + 7) & ~7),
+          c_stride(((width / 2) + 7) & ~7),
+          bgra(make_bgra(width, height, static_cast<size_t>(width) * 4u, seed)),
+          y(static_cast<size_t>(y_stride) * height),
+          cr(static_cast<size_t>(c_stride) * height),
+          cb(static_cast<size_t>(c_stride) * height) {}
+
+    void mutate_input(int gen) {
+        const size_t pixels = static_cast<size_t>(w) * static_cast<size_t>(h);
+        const size_t pixel = (static_cast<size_t>(gen) * 7919u + 17u) % pixels;
+        uint8_t* p = bgra.data() + pixel * 4u;
+        p[0] ^= 0x5Au;
+        p[1] ^= 0xA5u;
+        p[2] ^= static_cast<uint8_t>(0x80u | (static_cast<unsigned>(gen) & 0x7Fu));
+        p[3] = 255u;
+    }
+
+    void poison() {
+        std::fill(y.begin(), y.end(), kPoison);
+        std::fill(cr.begin(), cr.end(), kPoison);
+        std::fill(cb.begin(), cb.end(), kPoison);
+    }
+
+    bool all_poisoned() const {
+        auto all = [](const std::vector<int16_t>& v) {
+            return std::all_of(v.begin(), v.end(),
+                               [](int16_t x) { return x == kPoison; });
+        };
+        return all(y) && all(cr) && all(cb);
+    }
+
+    void call(hypercine::vulkan::VulkanFrontend& vk) {
+        vk.ConvertBgra(bgra.data(), bgra.size(), w, h,
+                       static_cast<size_t>(w) * 4u, y.data(), y_stride,
+                       cr.data(), cb.data(), c_stride);
+    }
+
+    uint64_t input_hash() const {
+        return fnv1a64_update(kFnvOffset, bgra.data(), bgra.size());
+    }
+
+    uint64_t output_hash() const {
+        uint64_t hash = hash_plane_samples(kFnvOffset, y.data(), w, h, y_stride);
+        hash = hash_plane_samples(hash, cr.data(), w / 2, h, c_stride);
+        return hash_plane_samples(hash, cb.data(), w / 2, h, c_stride);
+    }
+
+    bool verify_full(const char* tag, bool report, CompareStats& stats) {
+        const auto cpu = hypercine::standalone::ConvertFilmScan3Bgra(
+            bgra.data(), bgra.size(), w, h, static_cast<size_t>(w) * 4u);
+        const bool ok =
+            planes_equal(cpu[0].pixels.data(), cpu[0].stride, y.data(), y_stride, w, h) &&
+            planes_equal(cpu[1].pixels.data(), cpu[1].stride, cr.data(), c_stride, w / 2, h) &&
+            planes_equal(cpu[2].pixels.data(), cpu[2].stride, cb.data(), c_stride, w / 2, h);
+        if (report) {
+            compare_plane2(cpu[0].pixels.data(), cpu[0].stride, y.data(), y_stride,
+                           w, h, tag, "Y", stats);
+            compare_plane2(cpu[1].pixels.data(), cpu[1].stride, cr.data(), c_stride,
+                           w / 2, h, tag, "Cr", stats);
+            compare_plane2(cpu[2].pixels.data(), cpu[2].stride, cb.data(), c_stride,
+                           w / 2, h, tag, "Cb", stats);
+        } else {
+            stats.compared += static_cast<uint64_t>(w) * h +
+                              static_cast<uint64_t>(w / 2) * h * 2u;
+        }
+        return ok;
+    }
+};
+
+// Buffers for one measured horizontal wavelet call.
+struct WaveletHWallCase {
+    int w, h, ostride;
+    std::vector<int16_t> src, low, high, ref_low, ref_high;
+
+    WaveletHWallCase(int width, int height, uint32_t seed)
+        : w(width),
+          h(height),
+          ostride(((width / 2) + 7) & ~7),
+          src(make_plane(width, height, width, seed)),
+          low(static_cast<size_t>(ostride) * height),
+          high(static_cast<size_t>(ostride) * height),
+          ref_low(static_cast<size_t>(ostride) * height),
+          ref_high(static_cast<size_t>(ostride) * height) {}
+
+    void mutate_input(int gen) {
+        const size_t n = src.size();
+        for (unsigned k = 0; k < 4u; ++k) {
+            const size_t pos =
+                (static_cast<size_t>(gen) * 7919u + k * 104729u + 23u) % n;
+            const uint16_t v = static_cast<uint16_t>(src[pos]);
+            src[pos] = static_cast<int16_t>(
+                v ^ static_cast<uint16_t>(0x4000u |
+                                          (static_cast<unsigned>(gen) & 0x3FFu)));
+        }
+    }
+
+    void poison() {
+        std::fill(low.begin(), low.end(), kPoison);
+        std::fill(high.begin(), high.end(), kPoison);
+    }
+
+    bool all_poisoned() const {
+        auto all = [](const std::vector<int16_t>& v) {
+            return std::all_of(v.begin(), v.end(),
+                               [](int16_t x) { return x == kPoison; });
+        };
+        return all(low) && all(high);
+    }
+
+    void call(hypercine::vulkan::VulkanFrontend& vk) {
+        vk.ForwardHorizontal26(src.data(), w, h, w, low.data(), ostride,
+                               high.data(), ostride);
+    }
+
+    uint64_t input_hash() const {
+        return fnv1a64_update(kFnvOffset, src.data(),
+                              src.size() * sizeof(int16_t));
+    }
+
+    uint64_t output_hash() const {
+        uint64_t hash = hash_plane_samples(kFnvOffset, low.data(), w / 2, h, ostride);
+        return hash_plane_samples(hash, high.data(), w / 2, h, ostride);
+    }
+
+    bool verify_full(const char* tag, bool report, CompareStats& stats) {
+        if (HyperCine_ForwardHorizontal26_CPU(
+                src.data(), w, h, w, ref_low.data(), ostride,
+                ref_high.data(), ostride) != HYPERCINE_STATUS_SUCCESS) {
+            std::printf("S25 CPU REFERENCE FAIL: %s wavelet_h\n", tag);
+            ++g_failures;
+            return false;
+        }
+        const bool ok =
+            planes_equal(ref_low.data(), ostride, low.data(), ostride, w / 2, h) &&
+            planes_equal(ref_high.data(), ostride, high.data(), ostride, w / 2, h);
+        if (report) {
+            compare_plane2(ref_low.data(), ostride, low.data(), ostride, w / 2, h,
+                           tag, "low", stats);
+            compare_plane2(ref_high.data(), ostride, high.data(), ostride, w / 2, h,
+                           tag, "high", stats);
+        } else {
+            stats.compared += static_cast<uint64_t>(w / 2) * h * 2u;
+        }
+        return ok;
+    }
+};
+
+// Buffers for one measured vertical wavelet call.
+struct WaveletVWallCase {
+    int w, h, ostride;
+    std::vector<int16_t> src, low, high, ref_low, ref_high;
+
+    WaveletVWallCase(int width, int height, uint32_t seed)
+        : w(width),
+          h(height),
+          ostride((width + 7) & ~7),
+          src(make_plane(width, height, width, seed)),
+          low(static_cast<size_t>(ostride) * (height / 2)),
+          high(static_cast<size_t>(ostride) * (height / 2)),
+          ref_low(static_cast<size_t>(ostride) * (height / 2)),
+          ref_high(static_cast<size_t>(ostride) * (height / 2)) {}
+
+    void mutate_input(int gen) {
+        const size_t n = src.size();
+        for (unsigned k = 0; k < 4u; ++k) {
+            const size_t pos =
+                (static_cast<size_t>(gen) * 7919u + k * 104729u + 23u) % n;
+            const uint16_t v = static_cast<uint16_t>(src[pos]);
+            src[pos] = static_cast<int16_t>(
+                v ^ static_cast<uint16_t>(0x4000u |
+                                          (static_cast<unsigned>(gen) & 0x3FFu)));
+        }
+    }
+
+    void poison() {
+        std::fill(low.begin(), low.end(), kPoison);
+        std::fill(high.begin(), high.end(), kPoison);
+    }
+
+    bool all_poisoned() const {
+        auto all = [](const std::vector<int16_t>& v) {
+            return std::all_of(v.begin(), v.end(),
+                               [](int16_t x) { return x == kPoison; });
+        };
+        return all(low) && all(high);
+    }
+
+    void call(hypercine::vulkan::VulkanFrontend& vk) {
+        vk.ForwardVertical26(src.data(), w, h, w, low.data(), ostride,
+                             high.data(), ostride);
+    }
+
+    uint64_t input_hash() const {
+        return fnv1a64_update(kFnvOffset, src.data(),
+                              src.size() * sizeof(int16_t));
+    }
+
+    uint64_t output_hash() const {
+        uint64_t hash = hash_plane_samples(kFnvOffset, low.data(), w, h / 2, ostride);
+        return hash_plane_samples(hash, high.data(), w, h / 2, ostride);
+    }
+
+    bool verify_full(const char* tag, bool report, CompareStats& stats) {
+        if (HyperCine_ForwardVertical26_CPU(
+                src.data(), w, h, w, ref_low.data(), ostride,
+                ref_high.data(), ostride) != HYPERCINE_STATUS_SUCCESS) {
+            std::printf("S25 CPU REFERENCE FAIL: %s wavelet_v\n", tag);
+            ++g_failures;
+            return false;
+        }
+        const bool ok =
+            planes_equal(ref_low.data(), ostride, low.data(), ostride, w, h / 2) &&
+            planes_equal(ref_high.data(), ostride, high.data(), ostride, w, h / 2);
+        if (report) {
+            compare_plane2(ref_low.data(), ostride, low.data(), ostride, w, h / 2,
+                           tag, "low", stats);
+            compare_plane2(ref_high.data(), ostride, high.data(), ostride, w, h / 2,
+                           tag, "high", stats);
+        } else {
+            stats.compared += static_cast<uint64_t>(w) * (h / 2) * 2u;
+        }
+        return ok;
+    }
+};
+
+// Per-iteration full parity for one measured wall path: deterministic input
+// change, full poison precheck, timed call with fresh increasing host
+// timestamps and a finite positive individual sample, then every active sample
+// of every active plane compared with a fresh CPU reference while the clock is
+// stopped. Warm-up uses the same preparation and verification and is not
+// timed.
+template <typename Case>
+bool measure_wall_checked(Case& c, hypercine::vulkan::VulkanFrontend& vk,
+                          const char* tag, int reps, double& median_ms,
+                          uint64_t& checked, uint64_t& compared_samples) {
+    checked = 0;
+    compared_samples = 0;
+    c.poison();
+    if (!c.all_poisoned()) {
+        std::printf("S25 PRECONDITION FAIL: %s outputs not fully poisoned before warm-up\n", tag);
+        ++g_failures;
+        return false;
+    }
+    c.call(vk);
+    CompareStats warm_stats;
+    if (!c.verify_full(tag, true, warm_stats)) {
+        std::printf("S25 WALL PARITY FAIL: %s warm-up differs from CPU reference\n", tag);
+        return false;
+    }
+    ++checked;
+    compared_samples += warm_stats.compared;
+    uint64_t prev_in = c.input_hash();
+    uint64_t prev_out = c.output_hash();
+    auto prev_t1 = std::chrono::steady_clock::now();
+
     std::vector<double> ms;
     ms.reserve(static_cast<size_t>(reps));
     for (int i = 0; i < reps; ++i) {
-        poison();
-        auto t0 = std::chrono::steady_clock::now();
-        fn();
-        auto t1 = std::chrono::steady_clock::now();
-        ms.push_back(std::chrono::duration<double, std::milli>(t1 - t0).count());
-        // The CPU reference comparison happens after t1: it is outside the
-        // timed window, so it neither inflates nor hides the wall time.
-        if (!check()) {
-            all_checks_ok = false;
+        const int gen = i + 1;
+        c.mutate_input(gen);
+        c.poison();
+        if (!c.all_poisoned()) {
+            std::printf("S25 PRECONDITION FAIL: %s outputs not fully poisoned before iteration %d\n",
+                        tag, i);
+            ++g_failures;
+            return false;
         }
+        const auto t0 = std::chrono::steady_clock::now();
+        if (!(t0 > prev_t1)) {
+            std::printf("S25 WALL FRESHNESS FAIL: %s timestamp did not advance at iteration %d\n",
+                        tag, i);
+            ++g_failures;
+            return false;
+        }
+        c.call(vk);
+        const auto t1 = std::chrono::steady_clock::now();
+        if (!(t1 > t0)) {
+            std::printf("S25 WALL FRESHNESS FAIL: %s timestamp did not advance within iteration %d\n",
+                        tag, i);
+            ++g_failures;
+            return false;
+        }
+        prev_t1 = t1;
+        const double elapsed =
+            std::chrono::duration<double, std::milli>(t1 - t0).count();
+        if (!std::isfinite(elapsed) || !(elapsed > 0.0)) {
+            std::printf("S25 WALL FAIL: %s non-positive or non-finite sample at iteration %d\n",
+                        tag, i);
+            ++g_failures;
+            return false;
+        }
+        ms.push_back(elapsed);
+        // Everything below runs after the timer stopped.
+        CompareStats iter_stats;
+        if (!c.verify_full(tag, true, iter_stats)) {
+            std::printf("S25 WALL PARITY FAIL: %s iteration %d differs from CPU reference\n",
+                        tag, i);
+            return false;
+        }
+        ++checked;
+        compared_samples += iter_stats.compared;
+        const uint64_t in_hash = c.input_hash();
+        const uint64_t out_hash = c.output_hash();
+        if (in_hash == prev_in) {
+            std::printf("S25 WALL FRESHNESS FAIL: %s input did not change at iteration %d\n",
+                        tag, i);
+            ++g_failures;
+            return false;
+        }
+        if (out_hash == prev_out) {
+            std::printf("S25 WALL FRESHNESS FAIL: %s output did not change at iteration %d\n",
+                        tag, i);
+            ++g_failures;
+            return false;
+        }
+        prev_in = in_hash;
+        prev_out = out_hash;
     }
     std::sort(ms.begin(), ms.end());
-    return ms[ms.size() / 2];
+    median_ms = ms[ms.size() / 2];
+    if (!std::isfinite(median_ms) || !(median_ms > 0.0)) {
+        std::printf("S25 WALL FAIL: %s non-positive or non-finite median\n", tag);
+        ++g_failures;
+        return false;
+    }
+    return true;
 }
 
-bool measure_color_checked(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
-                           int reps, double& out_ms, uint64_t& checked,
-                           uint64_t& compared) {
-    const size_t stride = static_cast<size_t>(w) * 4;
-    auto bgra = make_bgra(w, h, stride, 0x52435701u);
-    const int y_stride = (w + 7) & ~7;
-    const int c_stride = ((w / 2) + 7) & ~7;
-    std::vector<int16_t> y(static_cast<size_t>(y_stride) * h, 0);
-    std::vector<int16_t> cr(static_cast<size_t>(c_stride) * h, 0);
-    std::vector<int16_t> cb(static_cast<size_t>(c_stride) * h, 0);
+// Negative controls run as part of the committed CTest binary on every device.
+// They construct the failure modes named in review (only one plane written,
+// only one sample changed, no-op after warm-up) and require the same full
+// parity predicate used by the wall gate to reject each of them. Weakening
+// that gate back to any_of/one-plane turns these controls red.
+bool run_negative_controls(hypercine::vulkan::VulkanFrontend& vk,
+                           uint64_t& negative_checks) {
+    const int nw = 128, nh = 24;
+    bool ok = true;
+    CompareStats dummy;
 
-    // One CPU reference for the whole measured run, built outside the timer.
-    auto cpu = hypercine::standalone::ConvertFilmScan3Bgra(bgra.data(), bgra.size(), w, h, stride);
-    std::vector<int16_t> ry(y.size(), 0), rcr(cr.size(), 0), rcb(cb.size(), 0);
-    for (int row = 0; row < h; ++row) {
-        std::memcpy(&ry[static_cast<size_t>(row) * y_stride],
-                    &cpu[0].pixels[static_cast<size_t>(row) * cpu[0].stride],
-                    sizeof(int16_t) * static_cast<size_t>(w));
-        std::memcpy(&rcr[static_cast<size_t>(row) * c_stride],
-                    &cpu[1].pixels[static_cast<size_t>(row) * cpu[1].stride],
-                    sizeof(int16_t) * static_cast<size_t>(w / 2));
-        std::memcpy(&rcb[static_cast<size_t>(row) * c_stride],
-                    &cpu[2].pixels[static_cast<size_t>(row) * cpu[2].stride],
-                    sizeof(int16_t) * static_cast<size_t>(w / 2));
+    auto expect_accepted = [&](bool accepted, const char* name) {
+        if (!accepted) {
+            std::printf("S25 NEGATIVE PRECONDITION FAIL: %s real call rejected\n", name);
+            ++g_failures;
+            ok = false;
+        }
+    };
+    auto expect_rejected = [&](bool accepted, const char* name) {
+        ++negative_checks;
+        if (accepted) {
+            std::printf("S25 NEGATIVE FAIL: %s accepted by parity\n", name);
+            ++g_failures;
+            ok = false;
+        } else {
+            std::fprintf(stderr, "S25 NEGATIVE: rejected %s\n", name);
+        }
+    };
+
+    // The per-iteration input change and the full poison reset are mechanisms
+    // the measured loop relies on. These controls keep them observable.
+    auto check_mechanisms = [&](auto& c, const char* name) {
+        ++negative_checks;
+        c.poison();
+        if (!c.all_poisoned()) {
+            std::printf("S25 NEGATIVE FAIL: %s poison did not fill all outputs\n", name);
+            ++g_failures;
+            ok = false;
+            return;
+        }
+        const uint64_t h0 = c.input_hash();
+        c.mutate_input(1);
+        const uint64_t h1 = c.input_hash();
+        c.mutate_input(2);
+        const uint64_t h2 = c.input_hash();
+        if (h1 == h0 || h2 == h1) {
+            std::printf("S25 NEGATIVE FAIL: %s input did not change per iteration\n", name);
+            ++g_failures;
+            ok = false;
+            return;
+        }
+        std::fprintf(stderr, "S25 NEGATIVE: held %s poison+input change\n", name);
+    };
+
+    {
+        ColorWallCase c(nw, nh, 0x4E4D4F00u);
+        check_mechanisms(c, "color");
+    }
+    {
+        WaveletHWallCase c(nw, nh, 0x4E4D4800u);
+        check_mechanisms(c, "wavelet_h");
+    }
+    {
+        WaveletVWallCase c(nw, nh, 0x4E4D5600u);
+        check_mechanisms(c, "wavelet_v");
     }
 
-    checked = 0;
-    compared = 0;
-    bool checks_ok = true;
-    out_ms = median_wall_ms_checked(
-        reps,
-        [&]() {
-            poison_plane(y);
-            poison_plane(cr);
-            poison_plane(cb);
-        },
-        [&]() {
-            vk.ConvertBgra(bgra.data(), bgra.size(), w, h, stride,
-                           y.data(), y_stride, cr.data(), cb.data(), c_stride);
-        },
-        [&]() {
-            CompareStats s;
-            bool ok = true;
-            ok &= compare_plane(ry.data(), y.data(), w, h, y_stride,
-                                "measured_color", "Y", s);
-            ok &= compare_plane(rcr.data(), cr.data(), w / 2, h, c_stride,
-                                "measured_color", "Cr", s);
-            ok &= compare_plane(rcb.data(), cb.data(), w / 2, h, c_stride,
-                                "measured_color", "Cb", s);
-            ++checked;
-            compared += s.compared;
-            return ok;
-        },
-        checks_ok);
-    return checks_ok;
-}
-
-bool measure_wavelet_h_checked(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
-                               int reps, double& out_ms, uint64_t& checked,
-                               uint64_t& compared) {
-    const int stride = w;
-    auto src = make_plane(w, h, stride, 0x52435702u);
-    const int half = w / 2;
-    const int ostride = (half + 7) & ~7;
-    std::vector<int16_t> low(static_cast<size_t>(ostride) * h, 0);
-    std::vector<int16_t> high(static_cast<size_t>(ostride) * h, 0);
-    std::vector<int16_t> rlow(low.size(), 0);
-    std::vector<int16_t> rhigh(high.size(), 0);
-
-    HyperCine_ForwardHorizontal26_CPU(src.data(), w, h, stride,
-                                      rlow.data(), ostride, rhigh.data(), ostride);
-
-    checked = 0;
-    compared = 0;
-    bool checks_ok = true;
-    out_ms = median_wall_ms_checked(
-        reps,
-        [&]() {
-            poison_plane(low);
-            poison_plane(high);
-        },
-        [&]() {
-            vk.ForwardHorizontal26(src.data(), w, h, stride,
-                                   low.data(), ostride, high.data(), ostride);
-        },
-        [&]() {
-            CompareStats s;
-            bool ok = true;
-            ok &= compare_plane(rlow.data(), low.data(), half, h, ostride,
-                                "measured_wavelet_h", "low", s);
-            ok &= compare_plane(rhigh.data(), high.data(), half, h, ostride,
-                                "measured_wavelet_h", "high", s);
-            ++checked;
-            compared += s.compared;
-            return ok;
-        },
-        checks_ok);
-    return checks_ok;
-}
-
-bool measure_wavelet_v_checked(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
-                               int reps, double& out_ms, uint64_t& checked,
-                               uint64_t& compared) {
-    const int stride = w;
-    auto src = make_plane(w, h, stride, 0x52435703u);
-    const int half_h = h / 2;
-    const int ostride = (w + 7) & ~7;
-    std::vector<int16_t> low(static_cast<size_t>(ostride) * half_h, 0);
-    std::vector<int16_t> high(static_cast<size_t>(ostride) * half_h, 0);
-    std::vector<int16_t> rlow(low.size(), 0);
-    std::vector<int16_t> rhigh(high.size(), 0);
-
-    HyperCine_ForwardVertical26_CPU(src.data(), w, h, stride,
-                                    rlow.data(), ostride, rhigh.data(), ostride);
-
-    checked = 0;
-    compared = 0;
-    bool checks_ok = true;
-    out_ms = median_wall_ms_checked(
-        reps,
-        [&]() {
-            poison_plane(low);
-            poison_plane(high);
-        },
-        [&]() {
-            vk.ForwardVertical26(src.data(), w, h, stride,
-                                 low.data(), ostride, high.data(), ostride);
-        },
-        [&]() {
-            CompareStats s;
-            bool ok = true;
-            ok &= compare_plane(rlow.data(), low.data(), w, half_h, ostride,
-                                "measured_wavelet_v", "low", s);
-            ok &= compare_plane(rhigh.data(), high.data(), w, half_h, ostride,
-                                "measured_wavelet_v", "high", s);
-            ++checked;
-            compared += s.compared;
-            return ok;
-        },
-        checks_ok);
-    return checks_ok;
+    {
+        ColorWallCase c(nw, nh, 0x4E454700u);
+        c.poison();
+        c.call(vk);
+        expect_accepted(c.verify_full("negative/color", false, dummy),
+                        "color real call");
+        // Only Y written: Cr and Cb remain poisoned.
+        c.poison();
+        c.call(vk);
+        std::fill(c.cr.begin(), c.cr.end(), kPoison);
+        std::fill(c.cb.begin(), c.cb.end(), kPoison);
+        expect_rejected(c.verify_full("negative/color", false, dummy),
+                        "color partial planes (only Y written)");
+        // Exactly one sample changed from the CPU-correct output.
+        c.poison();
+        c.call(vk);
+        c.y[0] = static_cast<int16_t>(static_cast<uint16_t>(c.y[0]) ^ 1u);
+        expect_rejected(c.verify_full("negative/color", false, dummy),
+                        "color one sample changed");
+        // Post-warm-up no-op: outputs stay poisoned.
+        c.poison();
+        expect_rejected(c.verify_full("negative/color", false, dummy),
+                        "color post-warmup no-op");
+    }
+    {
+        WaveletHWallCase c(nw, nh, 0x4E485700u);
+        c.poison();
+        c.call(vk);
+        expect_accepted(c.verify_full("negative/wavelet_h", false, dummy),
+                        "wavelet_h real call");
+        // Only low written: high remains poisoned.
+        c.poison();
+        c.call(vk);
+        std::fill(c.high.begin(), c.high.end(), kPoison);
+        expect_rejected(c.verify_full("negative/wavelet_h", false, dummy),
+                        "wavelet_h partial planes (only low written)");
+        c.poison();
+        c.call(vk);
+        c.low[0] = static_cast<int16_t>(static_cast<uint16_t>(c.low[0]) ^ 1u);
+        expect_rejected(c.verify_full("negative/wavelet_h", false, dummy),
+                        "wavelet_h one sample changed");
+        c.poison();
+        expect_rejected(c.verify_full("negative/wavelet_h", false, dummy),
+                        "wavelet_h post-warmup no-op");
+    }
+    {
+        WaveletVWallCase c(nw, nh, 0x4E565700u);
+        c.poison();
+        c.call(vk);
+        expect_accepted(c.verify_full("negative/wavelet_v", false, dummy),
+                        "wavelet_v real call");
+        // Only low written: high remains poisoned.
+        c.poison();
+        c.call(vk);
+        std::fill(c.high.begin(), c.high.end(), kPoison);
+        expect_rejected(c.verify_full("negative/wavelet_v", false, dummy),
+                        "wavelet_v partial planes (only low written)");
+        c.poison();
+        c.call(vk);
+        c.low[0] = static_cast<int16_t>(static_cast<uint16_t>(c.low[0]) ^ 1u);
+        expect_rejected(c.verify_full("negative/wavelet_v", false, dummy),
+                        "wavelet_v one sample changed");
+        c.poison();
+        expect_rejected(c.verify_full("negative/wavelet_v", false, dummy),
+                        "wavelet_v post-warmup no-op");
+    }
+    return ok;
 }
 
 } // namespace
@@ -401,18 +761,42 @@ int main() {
     uint64_t checked_color = 0, checked_h = 0, checked_v = 0;
     uint64_t compared_color = 0, compared_h = 0, compared_v = 0;
     bool measured_ok = true;
-    measured_ok &= measure_color_checked(vk, W, H, reps, color_ms,
-                                         checked_color, compared_color);
-    measured_ok &= measure_wavelet_h_checked(vk, W, H, reps, h_ms,
-                                             checked_h, compared_h);
-    measured_ok &= measure_wavelet_v_checked(vk, W, H, reps, v_ms,
-                                             checked_v, compared_v);
+    {
+        ColorWallCase c(W, H, 0x52435701u);
+        measured_ok &= measure_wall_checked(c, vk, "measured_color", reps,
+                                            color_ms, checked_color, compared_color);
+    }
+    {
+        WaveletHWallCase c(W, H, 0x52435702u);
+        measured_ok &= measure_wall_checked(c, vk, "measured_wavelet_h", reps,
+                                            h_ms, checked_h, compared_h);
+    }
+    {
+        WaveletVWallCase c(W, H, 0x52435703u);
+        measured_ok &= measure_wall_checked(c, vk, "measured_wavelet_v", reps,
+                                            v_ms, checked_v, compared_v);
+    }
+
+    uint64_t negative_checks = 0;
+    const bool negative_ok = run_negative_controls(vk, negative_checks);
+
+    const uint64_t expected_checks = static_cast<uint64_t>(reps + 1);
+    const uint64_t expected_color = static_cast<uint64_t>(W) * H * 2u * expected_checks;
+    const uint64_t expected_wavelet_h =
+        static_cast<uint64_t>(W / 2) * H * 2u * expected_checks;
+    const uint64_t expected_wavelet_v =
+        static_cast<uint64_t>(W) * (H / 2) * 2u * expected_checks;
+    const bool counts_ok =
+        checked_color == expected_checks && checked_h == expected_checks &&
+        checked_v == expected_checks &&
+        compared_color == expected_color && compared_h == expected_wavelet_h &&
+        compared_v == expected_wavelet_v;
 
     const bool wall_ok = color_ms <= ceiling_color && h_ms <= ceiling_h && v_ms <= ceiling_v;
 
     const uint64_t cases = 3;
     const uint64_t wall_checks = 3;
-    const uint64_t checks = cases + wall_checks;
+    const uint64_t checks = cases + wall_checks + negative_checks;
     std::printf("S25 cases=%llu samples=%llu wall_checks=%llu checks=%llu\n",
                 static_cast<unsigned long long>(cases),
                 static_cast<unsigned long long>(samples),
@@ -433,14 +817,17 @@ int main() {
                 static_cast<unsigned long long>(compared_v),
                 static_cast<unsigned int>(static_cast<uint16_t>(kPoison)));
 
-    if (!parity_ok || !measured_ok || !wall_ok || g_failures != 0 || samples != 33177600ull) {
-        std::printf("S25 RESULT: FAIL (parity_ok=%d measured_ok=%d wall_ok=%d failures=%d samples=%llu)\n",
+    if (!parity_ok || !measured_ok || !wall_ok || !counts_ok || !negative_ok ||
+        g_failures != 0 || samples != 33177600ull) {
+        std::printf("S25 RESULT: FAIL (parity_ok=%d measured_ok=%d wall_ok=%d counts_ok=%d negative_ok=%d failures=%d samples=%llu)\n",
                     parity_ok ? 1 : 0, measured_ok ? 1 : 0, wall_ok ? 1 : 0,
+                    counts_ok ? 1 : 0, negative_ok ? 1 : 0,
                     g_failures, static_cast<unsigned long long>(samples));
         return 1;
     }
 
-    std::printf("S25 RESULT: PASS (3 parity cases, 33177600 samples, 3 host-cached 4K wall ceilings; host-specific %s)\n",
+    std::printf("S25 RESULT: PASS (3 parity cases, 33177600 samples, 3 host-cached 4K wall ceilings, %llu negative controls; host-specific %s)\n",
+                static_cast<unsigned long long>(negative_checks),
                 vk.info().device_name.c_str());
     return 0;
 }
