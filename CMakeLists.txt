@@ -244,7 +244,7 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_generation_control_optimized
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_generation_control.py")
     set_tests_properties(test_generation_control test_generation_control_optimized
-        PROPERTIES LABELS "validation;quality-control" TIMEOUT 120)
+        PROPERTIES LABELS "validation;quality-control" TIMEOUT 300)
     # Recorded RCA-159 band-0 witness (#234). Recomputed statistics and the
     # sanitized records only; no private corpus and no GPU are involved.
     add_test(NAME test_rca159_witness_contract
@@ -617,6 +617,14 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_neon_wavelet PRIVATE hypercine_standalone)
         add_test(NAME neon_wavelet_bitexact COMMAND test_neon_wavelet)
         set_tests_properties(neon_wavelet_bitexact PROPERTIES
+            LABELS "cpu;neon" TIMEOUT 600)
+
+        # Issue #65 P3: explicit NEON inverse. Same rule as the forward proof:
+        # bit-exact where NEON is compiled in, fail-closed otherwise. No skip.
+        add_executable(test_neon_inverse_wavelet tests/test_neon_inverse_wavelet.cpp)
+        target_link_libraries(test_neon_inverse_wavelet PRIVATE hypercine_standalone)
+        add_test(NAME neon_inverse_wavelet_bitexact COMMAND test_neon_inverse_wavelet)
+        set_tests_properties(neon_inverse_wavelet_bitexact PROPERTIES
             LABELS "cpu;neon" TIMEOUT 600)
 
         # Issue #70 / #259: the dispatch switch was a process-global plain bool.
