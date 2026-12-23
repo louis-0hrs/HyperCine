@@ -1,0 +1,126 @@
+{
+  "schema": 1,
+  "license": "MIT OR Apache-2.0; Copyright (c) 2026 HyperCine Contributors",
+  "issue": 45,
+  "slice": "S3d",
+  "date": "2026-12-23",
+  "kind": "transcribed-native-receipt",
+  "measured_by_this_change": false,
+  "source": {
+    "comment_url": "https://github.com/louis-0hrs/HyperCine/pull/719#issuecomment-7988637393",
+    "pull_request": 719,
+    "source_head": "a0b260910caf956e8ed45798c8dadbe12766482b",
+    "source_tree": "e9d48b024ce3b1e5d70c794cf85e5575ed295270",
+    "s2_head": "715a63c128f1a9d270ddcb5e576eb2f5ab2e0baa",
+    "base_main": "e39928448512643ee31533132cae8f9d0022ec5f",
+    "host_as_stated": "Apple M2 Pro",
+    "os_as_stated": "macOS 26.5.2",
+    "compiler_as_stated": "Apple clang 21.0.0",
+    "cmake_as_stated": "3.31.5",
+    "ninja_as_stated": "1.13.2"
+  },
+  "test": {
+    "name": "filmscan3_metal_workspace",
+    "result": "PASS",
+    "passed": 1,
+    "failed": 0,
+    "seconds": 1.21,
+    "checks": 150,
+    "failures": 0
+  },
+  "device_facts": {
+    "maxBufferLength": 9534832640,
+    "recommendedMaxWorkingSetSize": 12713115648,
+    "physicalMemory": 17179869184,
+    "currentAllocatedSize": 393216,
+    "os_proc_available_memory": 0,
+    "os_proc_available_memory_note": "0 on this OS; physicalMemory fallback is the shared-memory guard"
+  },
+  "cold": {
+    "1080p": {
+      "buffers": 42,
+      "resident_bytes": 31622400,
+      "largest_buffer_bytes": 8294400
+    },
+    "4k": {
+      "buffers": 42,
+      "resident_bytes": 126489600,
+      "largest_buffer_bytes": 33177600
+    }
+  },
+  "warm_1080p": {
+    "buffer_allocations_over_4_frames": 0
+  },
+  "overlap": {
+    "from_1080p_to_4k_bytes": 158112000,
+    "peak_bytes": 158112000,
+    "device_allocated_bytes": 158973952,
+    "delta_bytes": 126779392,
+    "generation": 2,
+    "from_4k_to_1080p_bytes": 158112000
+  },
+  "refusals": {
+    "aggregated_budget": {
+      "budget_bytes": 140000000,
+      "state": "1080p warm",
+      "result": "4K refused before any allocation"
+    },
+    "maxBufferLength": {
+      "injected_largest_minus_1": 33177599,
+      "result": "4K refused before the first allocation"
+    },
+    "shared_memory": {
+      "injected_available_minus_1": 126489599,
+      "result": "4K refused before the first allocation"
+    },
+    "8k_12k_17k": {
+      "result": "refused before any Metal buffer",
+      "buffers": 42,
+      "device_current_allocated_bytes_unchanged": 32194560,
+      "support_claim": false
+    },
+    "selection": {
+      "metal_session_budget_bytes": 140000000,
+      "bound_before": "FrontendAccess::Use",
+      "result": "1080p admitted, 4K switch refused"
+    },
+    "budget_on_switch": {
+      "result": "1080p pyramid and packet stay identical",
+      "generation": 1,
+      "buffers": 42
+    },
+    "mid_prepare_allocation_failure": {
+      "after_buffers": 5,
+      "result": "old 1080p workspace kept",
+      "generation": 1
+    }
+  },
+  "after_cleared_seam": {
+    "result": "4K replacement",
+    "new_buffers": 42,
+    "overlap_bytes": 158112000
+  },
+  "encode_state_after_refused_replacement": {
+    "frame_index": 1,
+    "limiter": 9,
+    "previous_sample_bytes": 4899768,
+    "packet_equal": true
+  },
+  "process_peak_rss_bytes_at_end": 364150784,
+  "evidence_log_sha256_as_reported": {
+    "workspace": "278ec0aa6772249250a907994e6f8c55eeddd036971cdce5976d6f43fc2ce959",
+    "gates_4k_encoder_ffmpeg_required": "b69ed6f33032410fd1903a9f60f581681e1c6571339e38285c45bcc235fafbe1",
+    "all_metal_ctest_label": "858de18e25edfca403394d94e704fd88f1ffb60bd1e0b8a97bf13eb2d998f1f1",
+    "debug_asan_ubsan": "b2e63606bc984d95cbeace8366b3bdecbe4642af252f0d3c4bf3fc2e7ca592e0"
+  },
+  "limits": {
+    "eight_k_12k_17k_support": false,
+    "cuda_claim": false,
+    "vulkan_claim": false,
+    "x86_or_windows_claim": false,
+    "product_qualification_claim": false,
+    "gopro_sdk_parity_claim": false,
+    "historical_benchmark_memory_table_unchanged": true,
+    "note": "8K/12K/17K were refused before any Metal buffer. Numbers are transcribed from the cited comment, not re-measured here. device_allocated and delta are the receipt counters, not an exact session-sum proof."
+  }
+}
