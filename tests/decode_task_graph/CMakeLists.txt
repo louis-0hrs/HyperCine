@@ -173,6 +173,20 @@ if(HYPERCINE_BUILD_TESTS)
             PASS_REGULAR_EXPRESSION "SCHEDULER-BAND0 PASS")
     endforeach()
 
+    # #195 S5: full supported research-unit plane extents (480x270 bands,
+    # 960x540 lowpass, padded 32-byte pitches) through the typed producer
+    # relation. Not a 1080p/4K frame path and not a decoder integration.
+    # Exit status alone decides: a PASS marker cannot mask a non-zero exit.
+    add_executable(test_scheduler_full_plane_195 test_scheduler_full_plane_195.cpp)
+    target_link_libraries(test_scheduler_full_plane_195
+        PRIVATE hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_full_plane_195_workers_${workers}
+                 COMMAND test_scheduler_full_plane_195 ${workers})
+        set_tests_properties(scheduler_full_plane_195_workers_${workers} PROPERTIES
+            TIMEOUT 120)
+    endforeach()
+
     # T4 plane dependency (issue #144). Synthetic four-band edge plus the
     # generation budget. Not a decoder and not a fix for the #195 SDK races.
     # Guards: T4-EXTENT, T4-BUDGET, T4-KEY, T4-STALE, T4-IDENTITY, T4-GEOMETRY.
