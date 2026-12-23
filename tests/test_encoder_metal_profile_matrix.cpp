@@ -385,7 +385,7 @@ void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const 
         bool decayed = false, left = false;
         int previous_over = metal.state().fs_overbitrate;
         for (unsigned step = 0; step < 32; ++step) {
-            std::fill(input.begin(), input.end(), 0);
+            std::fill(input.begin(), input.end(), std::uint8_t{0});
             const auto tail_before = ReadMetalTiming(*metal_frontend);
             const auto tail_cpu = cpu.Encode(input.data(), input.size(), cpu_config.input_stride_bytes);
             const auto tail_metal = metal.Encode(input.data(), input.size(), metal_config.input_stride_bytes);
