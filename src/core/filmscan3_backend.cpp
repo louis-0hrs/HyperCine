@@ -212,6 +212,11 @@ std::shared_ptr<Frontend> MetalFrontend() { throw std::runtime_error("Metal back
 std::shared_ptr<Frontend> MetalFrontend(FilmScan3Geometry) { throw std::runtime_error("Metal backend not built"); }
 MetalTiming ReadMetalTiming(const Frontend&) { throw std::runtime_error("Metal backend not built"); }
 void FailNextMetalCompletion(Frontend&) { throw std::runtime_error("Metal backend not built"); }
+void SetMetalWorkspaceBudget(Frontend&, std::uint64_t) { throw std::runtime_error("Metal backend not built"); }
+MetalWorkspaceFacts ReadMetalWorkspaceFacts(const Frontend&) { throw std::runtime_error("Metal backend not built"); }
+void SetMetalWorkspaceLimitsForTests(Frontend&, const MetalWorkspaceFacts&) { throw std::runtime_error("Metal backend not built"); }
+void ClearMetalWorkspaceLimitsForTests(Frontend&) { throw std::runtime_error("Metal backend not built"); }
+void FailMetalWorkspaceAllocationAfter(Frontend&, unsigned) { throw std::runtime_error("Metal backend not built"); }
 #endif
 #ifndef HYPERCINE_CUDA_AVAILABLE
 // The stub CUDA layer compiles, so the symbols exist, but no device is reachable.

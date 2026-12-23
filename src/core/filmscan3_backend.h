@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #pragma once
 #include "hypercine/filmscan3.h"
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <stdexcept>
@@ -56,6 +57,13 @@ struct MetalTiming {
     unsigned command_buffers=0, waits=0, buffer_allocations=0, upload_copies=0, readback_copies=0;
     std::size_t uploaded_bytes=0, readback_bytes=0;
     double allocation_ms=0, batch_gpu_ms=0;
+    // Internal workspace-replacement observation. Zero until the first
+    // successful geometry/stride change; a refused replacement leaves the last
+    // successful values untouched. Device sizes are device-wide, not a session sum.
+    std::size_t replacement_overlap_bytes=0, peak_replacement_overlap_bytes=0;
+    std::size_t replacement_device_allocated_bytes=0, replacement_device_delta_bytes=0;
+    std::size_t post_switch_device_allocated_bytes=0;
+    unsigned workspace_generation=0;
     HostTiming host;
 };
 std::shared_ptr<Frontend> CpuFrontend();
@@ -75,6 +83,29 @@ std::shared_ptr<Frontend> MetalFrontend(); // throws if disabled/device/pipeline
 // degrading, so an explicitly requested Metal backend cannot silently become CPU.
 std::shared_ptr<Frontend> MetalFrontend(FilmScan3Geometry);
 MetalTiming ReadMetalTiming(const Frontend&);
+// S3: per-frontend Metal workspace admission facts. Zero fails closed, except
+// process_available_bytes == 0, which means the OS reports no per-process limit
+// (os_proc_available_memory is unavailable on macOS); the precheck then falls
+// back to physical_memory_bytes. current_allocated_bytes is device-wide, so it
+// is only a conservative guard, not an exact session total. Internal only.
+struct MetalWorkspaceFacts {
+    std::uint64_t max_buffer_length_bytes = 0;
+    std::uint64_t recommended_working_set_bytes = 0;
+    std::uint64_t physical_memory_bytes = 0;
+    std::uint64_t current_allocated_bytes = 0;
+    std::uint64_t process_available_bytes = 0;
+};
+// Installs the already-admitted caller ceiling for the next workspace
+// replacement. ~0 means no tighter caller ceiling than the device recommendation.
+// Per-frontend only: no process-global switch, no public API/ABI change.
+void SetMetalWorkspaceBudget(Frontend&, std::uint64_t);
+MetalWorkspaceFacts ReadMetalWorkspaceFacts(const Frontend&);
+// Test seams: replace the effective facts (complete snapshot), return to live
+// device facts, or let the next n Prepare buffer allocations succeed before
+// allocation n+1 throws std::bad_alloc without allocating. Zero disables.
+void SetMetalWorkspaceLimitsForTests(Frontend&, const MetalWorkspaceFacts&);
+void ClearMetalWorkspaceLimitsForTests(Frontend&);
+void FailMetalWorkspaceAllocationAfter(Frontend&, unsigned);
 // Shared pyramid construction for the BGRA and native-planes entries. Keeps a
 // single wavelet chain: a second copy would let the two entries drift.
 FrontendFrame WaveletPyramid(Frontend&, Planes, bool audit=false);
