@@ -1,0 +1,433 @@
+# Copyright (c) 2026 HyperCine Contributors.
+# Dual-licensed under the MIT License or Apache License, Version 2.0.
+# See LICENSE-MIT and LICENSE-APACHE for details.
+"""Issue #10 slice 2: schema and invariant gate over the committed corpus manifests.
+
+Only the committed JSON manifests and schema are read; no raw corpus bytes are
+required. When HYPERCINE_REFERENCE_CORPUS_ROOT points at an extracted corpus,
+every declared artifact must exist inside that root with the declared byte
+length. Without that root the artifact-byte check is reported NOT_CHECKED and is
+never counted as a pass.
+"""
+import copy
+import json
+import os
+from pathlib import Path
+import re
+import tempfile
+import unittest
+
+REPO = Path(__file__).resolve().parents[1]
+CORPUS = REPO / "tests" / "reference_corpus"
+SCHEMA_PATH = CORPUS / "manifest.schema.json"
+MANIFEST_PATHS = (
+    CORPUS / "manifest.json",
+    CORPUS / "phase3a_1080p_120_manifest.json",
+)
+ROOT_ENV = "HYPERCINE_REFERENCE_CORPUS_ROOT"
+
+
+def configured_root():
+    """Return the resolved optional corpus root from the environment."""
+    value = os.environ.get(ROOT_ENV)
+    return Path(value).resolve() if value else None
+
+QUALITY_ENUM = {
+    "low": 1,
+    "medium": 2,
+    "high": 3,
+    "filmscan1": 4,
+    "filmscan2": 5,
+    "filmscan3": 6,
+}
+BAND_ORDER = tuple(
+    (channel, wavelet, band, subband)
+    for channel in range(3)
+    for subband, (wavelet, band) in enumerate((
+        (2, 0), (2, 1), (2, 2), (2, 3),
+        (1, 1), (1, 2), (1, 3),
+        (0, 1), (0, 2), (0, 3),
+    ))
+)
+SCALE_TABLE_LENGTH = 36
+MASK_TAGS = ("TAG_CLIP_GUID", "TAG_ENCODE_DATE", "TAG_ENCODE_TIME", "TAG_TIMECODE")
+
+_SCHEMA_KEYWORDS = {
+    "$schema", "title", "type", "required", "properties", "items",
+    "enum", "const", "pattern", "minimum",
+}
+
+
+def _type_matches(value, expected):
+    if expected == "object":
+        return isinstance(value, dict)
+    if expected == "array":
+        return isinstance(value, list)
+    if expected == "string":
+        return isinstance(value, str)
+    if expected == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    raise ValueError("unsupported schema type: %r" % (expected,))
+
+
+def schema_errors(document, schema, path="$"):
+    """Validate the subset of JSON Schema keywords the committed schema uses.
+
+    Unknown keywords fail closed so a future schema change cannot silently stop
+    being checked.
+    """
+    if not isinstance(schema, dict):
+        raise ValueError("schema node is not an object at " + path)
+    unknown = sorted(set(schema) - _SCHEMA_KEYWORDS)
+    if unknown:
+        raise ValueError("unsupported schema keyword(s) at %s: %s" % (path, ", ".join(unknown)))
+    errors = []
+    if "type" in schema and not _type_matches(document, schema["type"]):
+        errors.append("%s: expected type %s" % (path, schema["type"]))
+        return errors
+    if "const" in schema and document != schema["const"]:
+        errors.append("%s: expected const %r, got %r" % (path, schema["const"], document))
+    if "enum" in schema and document not in schema["enum"]:
+        errors.append("%s: %r is not in enum %r" % (path, document, schema["enum"]))
+    if isinstance(document, str) and "pattern" in schema:
+        if re.search(schema["pattern"], document) is None:
+            errors.append("%s: %r does not match %s" % (path, document, schema["pattern"]))
+    if isinstance(document, int) and not isinstance(document, bool):
+        if "minimum" in schema and document < schema["minimum"]:
+            errors.append("%s: %r is below minimum %r" % (path, document, schema["minimum"]))
+    if isinstance(document, dict):
+        for key in schema.get("required", ()):
+            if key not in document:
+                errors.append("%s: missing required property %r" % (path, key))
+        for key, child in schema.get("properties", {}).items():
+            if key in document:
+                errors.extend(schema_errors(document[key], child, "%s.%s" % (path, key)))
+    if isinstance(document, list) and "items" in schema:
+        for index, item in enumerate(document):
+            errors.extend(schema_errors(item, schema["items"], "%s[%d]" % (path, index)))
+    return errors
+
+
+def _artifact_errors(artifact, where, seen_paths, root):
+    errors = []
+    rel = artifact.get("path")
+    if not isinstance(rel, str) or not rel:
+        return errors
+    if rel.startswith("/") or "\\" in rel or ":" in rel:
+        errors.append("%s: artifact path must be a relative POSIX path: %r" % (where, rel))
+        return errors
+    parts = rel.split("/")
+    if any(part in ("", ".", "..") for part in parts):
+        errors.append("%s: artifact path has an empty, dot or parent segment: %r" % (where, rel))
+        return errors
+    if rel in seen_paths:
+        errors.append("%s: duplicate artifact path %r" % (where, rel))
+    seen_paths.add(rel)
+    if root is not None:
+        target = (root / rel).resolve()
+        if root != target and root not in target.parents:
+            errors.append("%s: artifact escapes the corpus root: %r" % (where, rel))
+        elif not target.is_file():
+            errors.append("%s: missing artifact file: %r" % (where, rel))
+        else:
+            length = artifact.get("byte_length")
+            if isinstance(length, int) and not isinstance(length, bool):
+                actual = target.stat().st_size
+                if actual != length:
+                    errors.append("%s: byte_length %d differs from file length %d: %r"
+                                  % (where, length, actual, rel))
+    return errors
+
+
+def _frame_errors(frame, where):
+    errors = []
+    bands = frame.get("bands")
+    if not isinstance(bands, list):
+        errors.append(where + ".bands: expected array")
+    else:
+        got = tuple(
+            (band.get("channel"), band.get("wavelet"), band.get("band"), band.get("subband"))
+            if isinstance(band, dict) else (None, None, None, None)
+            for band in bands
+        )
+        if got != BAND_ORDER:
+            errors.append(where + ".bands: expected the 30-band 3x10 order %r, got %d entries"
+                          % (BAND_ORDER, len(bands)))
+    for key in ("quant", "scale"):
+        table = frame.get(key)
+        if not isinstance(table, list) or len(table) != SCALE_TABLE_LENGTH:
+            errors.append("%s.%s: expected %d entries" % (where, key, SCALE_TABLE_LENGTH))
+        elif any(not isinstance(v, int) or isinstance(v, bool) or v < 0 for v in table):
+            errors.append("%s.%s: entries must be non-negative integers" % (where, key))
+    masks = frame.get("metadata_mask_ranges")
+    if not isinstance(masks, list) or not masks:
+        errors.append(where + ".metadata_mask_ranges: expected non-empty array")
+        return errors
+    previous_end = -1
+    seen_tags = set()
+    for index, mask in enumerate(masks):
+        mask_where = "%s.metadata_mask_ranges[%d]" % (where, index)
+        if not isinstance(mask, dict):
+            errors.append(mask_where + ": expected object")
+            continue
+        tag = mask.get("tag")
+        offset = mask.get("offset")
+        length = mask.get("length")
+        if not isinstance(tag, str) or not tag:
+            errors.append(mask_where + ".tag: expected non-empty string")
+        elif tag in seen_tags:
+            errors.append(mask_where + ".tag: duplicate tag %r" % tag)
+        else:
+            seen_tags.add(tag)
+        if not isinstance(offset, int) or isinstance(offset, bool) or offset < 0:
+            errors.append(mask_where + ".offset: expected non-negative integer")
+        if not isinstance(length, int) or isinstance(length, bool) or length <= 0:
+            errors.append(mask_where + ".length: expected positive integer")
+        if (isinstance(offset, int) and not isinstance(offset, bool)
+                and isinstance(length, int) and not isinstance(length, bool)):
+            if offset < previous_end:
+                errors.append(mask_where + ": overlaps or is out of order")
+            previous_end = offset + length
+    return errors
+
+
+def manifest_errors(document, root=None, name="manifest"):
+    """Check the manifest-level invariants that do not come from the schema."""
+    errors = []
+    artifacts = document.get("artifacts")
+    if isinstance(artifacts, list):
+        seen_paths = set()
+        for index, artifact in enumerate(artifacts):
+            if isinstance(artifact, dict):
+                errors.extend(_artifact_errors(
+                    artifact, "%s.artifacts[%d]" % (name, index), seen_paths, root))
+    frames = document.get("frames")
+    if isinstance(frames, list):
+        for index, frame in enumerate(frames):
+            if isinstance(frame, dict):
+                errors.extend(_frame_errors(frame, "%s.frames[%d]" % (name, index)))
+    profile = document.get("profile")
+    if isinstance(profile, dict):
+        quality = profile.get("quality")
+        sdk = profile.get("quality_sdk_enum")
+        if isinstance(quality, str) and quality in QUALITY_ENUM:
+            if sdk is None:
+                errors.append("%s.profile.quality_sdk_enum: missing for quality %r" % (name, quality))
+            elif sdk != QUALITY_ENUM[quality]:
+                errors.append("%s.profile.quality_sdk_enum: %r does not match quality %r"
+                              % (name, sdk, quality))
+    return errors
+
+
+def check_manifest(document, schema, root=None, name="manifest"):
+    """Return (errors, bytes_checked) for one manifest document."""
+    errors = schema_errors(document, schema, name)
+    errors.extend(manifest_errors(document, root, name))
+    return errors, root is not None
+
+
+def _minimal(document):
+    sample = copy.deepcopy(document)
+    sample["frames"] = [copy.deepcopy(document["frames"][0])]
+    sample["artifacts"] = [copy.deepcopy(document["artifacts"][0])]
+    return sample
+
+
+class CommittedManifestGate(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.schema = json.loads(SCHEMA_PATH.read_text(encoding="utf-8"))
+        cls.manifests = [
+            (path, json.loads(path.read_text(encoding="utf-8")))
+            for path in MANIFEST_PATHS
+        ]
+        cls.root = configured_root()
+
+    def test_both_committed_manifests_are_present(self):
+        self.assertEqual([path.name for path, _ in self.manifests],
+                         ["manifest.json", "phase3a_1080p_120_manifest.json"])
+        profile = self.schema["properties"]["profile"]["properties"]
+        self.assertEqual(profile["quality"]["enum"], list(QUALITY_ENUM))
+        self.assertEqual(profile["quality_sdk_enum"]["enum"], list(QUALITY_ENUM.values()))
+        self.assertEqual(len(BAND_ORDER), 30)
+        self.assertEqual(tuple(m["tag"] for m in self.manifests[0][1]["frames"][0]["metadata_mask_ranges"]),
+                         MASK_TAGS)
+
+    def test_manifests_validate_against_schema(self):
+        for path, document in self.manifests:
+            with self.subTest(manifest=path.name):
+                self.assertEqual(schema_errors(document, self.schema, path.name), [])
+
+    def test_manifest_invariants(self):
+        for path, document in self.manifests:
+            with self.subTest(manifest=path.name):
+                self.assertEqual(manifest_errors(document, self.root, path.name), [])
+
+    def test_artifact_bytes_are_explicitly_checked_or_not_checked(self):
+        for path, document in self.manifests:
+            with self.subTest(manifest=path.name):
+                errors, bytes_checked = check_manifest(document, self.schema, self.root, path.name)
+                self.assertEqual(errors, [])
+                self.assertEqual(bytes_checked, self.root is not None)
+
+    def test_synthetic_root_enables_artifact_byte_checks(self):
+        """HYPERCINE_REFERENCE_CORPUS_ROOT turns NOT_CHECKED into a real check.
+
+        The root is generated here from the committed declarations and contains
+        no real corpus bytes. Only the one-frame/one-artifact view is materialized
+        so the test stays bounded while both manifests exercise the byte path.
+        """
+        previous = os.environ.get(ROOT_ENV)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            for _, document in self.manifests:
+                for artifact in _minimal(document)["artifacts"]:
+                    target = root / artifact["path"]
+                    target.parent.mkdir(parents=True, exist_ok=True)
+                    with target.open("wb") as handle:
+                        handle.truncate(artifact["byte_length"])
+            os.environ[ROOT_ENV] = str(root)
+            try:
+                self.assertEqual(configured_root(), root)
+                for path, document in self.manifests:
+                    with self.subTest(manifest=path.name):
+                        errors, bytes_checked = check_manifest(
+                            _minimal(document), self.schema, configured_root(), path.name)
+                        self.assertEqual(errors, [])
+                        self.assertTrue(bytes_checked)
+            finally:
+                if previous is None:
+                    os.environ.pop(ROOT_ENV, None)
+                else:
+                    os.environ[ROOT_ENV] = previous
+
+    def test_synthetic_root_rejects_missing_file_and_wrong_length(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            _, document = self.manifests[0]
+            good = _minimal(document)
+            artifact = good["artifacts"][0]
+            target = root / artifact["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            with target.open("wb") as handle:
+                handle.truncate(artifact["byte_length"])
+            self.assertEqual(manifest_errors(good, root), [])
+
+            target.unlink()
+            missing = manifest_errors(good, root)
+            self.assertTrue(any("missing artifact file" in error for error in missing))
+
+            with target.open("wb") as handle:
+                handle.truncate(artifact["byte_length"] + 1)
+            wrong_length = manifest_errors(good, root)
+            self.assertTrue(any("differs from file length" in error
+                                for error in wrong_length))
+
+    def test_without_root_reports_not_checked(self):
+        previous = os.environ.pop(ROOT_ENV, None)
+        try:
+            self.assertIsNone(configured_root())
+            for path, document in self.manifests:
+                with self.subTest(manifest=path.name):
+                    errors, bytes_checked = check_manifest(
+                        _minimal(document), self.schema, configured_root(), path.name)
+                    self.assertEqual(errors, [])
+                    self.assertFalse(bytes_checked)
+        finally:
+            if previous is not None:
+                os.environ[ROOT_ENV] = previous
+
+    def test_schema_version_two_is_rejected(self):
+        path, document = self.manifests[0]
+        bad = _minimal(document)
+        bad["schema_version"] = 2
+        self.assertTrue(schema_errors(bad, self.schema))
+
+    def test_missing_required_artifact_field_is_rejected(self):
+        path, document = self.manifests[0]
+        bad = _minimal(document)
+        del bad["artifacts"][0]["byte_length"]
+        self.assertTrue(schema_errors(bad, self.schema))
+
+    def test_missing_artifact_file_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path, document = self.manifests[0]
+            bad = _minimal(document)
+            rel = bad["artifacts"][0]["path"]
+            self.assertTrue(manifest_errors(bad, root))
+
+    def test_wrong_byte_length_is_rejected(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            path, document = self.manifests[0]
+            bad = _minimal(document)
+            rel = bad["artifacts"][0]["path"]
+            target = root / rel
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(b"abc")
+            bad["artifacts"][0]["byte_length"] = 3
+            self.assertEqual(manifest_errors(bad, root), [])
+            bad["artifacts"][0]["byte_length"] = 4
+            self.assertTrue(manifest_errors(bad, root))
+
+    def test_duplicate_artifact_path_is_rejected(self):
+        path, document = self.manifests[0]
+        bad = _minimal(document)
+        bad["artifacts"].append(copy.deepcopy(bad["artifacts"][0]))
+        self.assertTrue(manifest_errors(bad))
+
+    def test_band_order_mutation_is_rejected(self):
+        path, document = self.manifests[0]
+        bad = _minimal(document)
+        bands = bad["frames"][0]["bands"]
+        bands[0], bands[1] = bands[1], bands[0]
+        self.assertTrue(manifest_errors(bad))
+
+    def test_removed_band_is_rejected(self):
+        path, document = self.manifests[0]
+        bad = _minimal(document)
+        bad["frames"][0]["bands"].pop()
+        self.assertTrue(manifest_errors(bad))
+
+    def test_quant_and_scale_length_mutations_are_rejected(self):
+        path, document = self.manifests[0]
+        for key in ("quant", "scale"):
+            with self.subTest(key=key):
+                bad = _minimal(document)
+                bad["frames"][0][key].pop()
+                self.assertTrue(manifest_errors(bad))
+
+    def test_mask_range_overlap_is_rejected(self):
+        path, document = self.manifests[0]
+        bad = _minimal(document)
+        masks = bad["frames"][0]["metadata_mask_ranges"]
+        masks[1]["offset"] = masks[0]["offset"]
+        self.assertTrue(manifest_errors(bad))
+
+    def test_quality_and_sdk_enum_mutations_are_rejected(self):
+        path, document = self.manifests[0]
+        bad = _minimal(document)
+        bad["profile"]["quality"] = "FilmScan3"
+        self.assertTrue(schema_errors(bad, self.schema))
+        bad = _minimal(document)
+        bad["profile"]["quality_sdk_enum"] = 5
+        self.assertTrue(manifest_errors(bad))
+        bad = _minimal(document)
+        del bad["profile"]["quality_sdk_enum"]
+        self.assertTrue(manifest_errors(bad))
+
+    def test_unchanged_synthetic_manifest_passes(self):
+        path, document = self.manifests[0]
+        good = _minimal(document)
+        errors, bytes_checked = check_manifest(good, self.schema)
+        self.assertEqual(errors, [])
+        self.assertFalse(bytes_checked)
+
+    def test_unknown_schema_keyword_fails_closed(self):
+        with self.assertRaises(ValueError):
+            schema_errors({}, {"oneOf": []})
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -150,6 +150,19 @@ function(hypercine_register_sdk_free_contracts)
     set_tests_properties(ffmpeg_oracle_process_contract
         ffmpeg_oracle_process_contract_optimized PROPERTIES
         LABELS "validation;reference-oracle" TIMEOUT 120)
+    # Issue #10 slice 2: the committed corpus manifests must stay schema-conform.
+    # Runner-free: reads only the committed JSON; HYPERCINE_REFERENCE_CORPUS_ROOT
+    # optionally enables the artifact existence and byte-length checks. Registered
+    # here so the standalone build does not return without these two tests.
+    add_test(NAME reference_corpus_manifest_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_manifest.py")
+    add_test(NAME reference_corpus_manifest_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_manifest.py")
+    set_tests_properties(reference_corpus_manifest_contract
+        reference_corpus_manifest_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
     set(contracts "${PROJECT_SOURCE_DIR}/tests")
     foreach(required_file IN ITEMS
             "${PROJECT_SOURCE_DIR}/tests/test_compat_qualification.py"
