@@ -11,10 +11,13 @@
 #     timeout 600 s, Exit 0 (not 77, not 1);
 #   * S27 sets no VK_* variable; S26 selects lvp and clears the add/disable
 #     variables itself;
-#   * child output must be exactly eight lines in this order: five "S25 "
-#     lines then three "S26 " lines, nothing extra and nothing missing;
-#   * the S25 cases line must be the exact pin, the S25 wall_ms line must
-#     carry ceilings=260.0/150.0/170.0, and every wall must be <= 165/125/130;
+#   * child output must be exactly twenty lines in this order: the twelve
+#     "S25 NEGATIVE: " rows from #660, then five "S25 " summary lines, then
+#     three "S26 " lines, nothing extra and nothing missing;
+#   * the twelve negative rows must be the exact held/rejected rows, in
+#     order; the S25 cases line must be the exact pin (checks=18), the S25
+#     wall_ms line must carry ceilings=260.0/150.0/170.0, and every wall
+#     must be <= 165/125/130;
 #   * the S25 measured_checks line must be the exact complete 8/8 pin and the
 #     S25 measured_samples line must be the exact #660 sample totals with
 #     poison=0x5A5A, so an unchecked or no-op repetition cannot pass;
@@ -34,14 +37,38 @@ import sys
 
 TIMEOUT_S = 600
 EXPECTED_DEVICE_PREFIX = "llvmpipe"
-EXPECTED_CASES_LINE = "S25 cases=3 samples=33177600 wall_checks=3 checks=6"
+EXPECTED_NEGATIVE_LINES = (
+    "S25 NEGATIVE: held color poison+input change",
+    "S25 NEGATIVE: held wavelet_h poison+input change",
+    "S25 NEGATIVE: held wavelet_v poison+input change",
+    "S25 NEGATIVE: rejected color partial planes (only Y written)",
+    "S25 NEGATIVE: rejected color one sample changed",
+    "S25 NEGATIVE: rejected color post-warmup no-op",
+    "S25 NEGATIVE: rejected wavelet_h partial planes (only low written)",
+    "S25 NEGATIVE: rejected wavelet_h one sample changed",
+    "S25 NEGATIVE: rejected wavelet_h post-warmup no-op",
+    "S25 NEGATIVE: rejected wavelet_v partial planes (only low written)",
+    "S25 NEGATIVE: rejected wavelet_v one sample changed",
+    "S25 NEGATIVE: rejected wavelet_v post-warmup no-op",
+)
+EXPECTED_NEGATIVE_COUNT = len(EXPECTED_NEGATIVE_LINES)
+EXPECTED_CASES_LINE = "S25 cases=3 samples=33177600 wall_checks=3 checks=18"
+EXPECTED_SUMMARY_LINES = 5
+EXPECTED_S26_LINES = 3
+EXPECTED_LINE_COUNT = (
+    EXPECTED_NEGATIVE_COUNT + EXPECTED_SUMMARY_LINES + EXPECTED_S26_LINES
+)
 EXPECTED_S25_CEILINGS = "ceilings=260.0/150.0/170.0"
 TIGHT_CEILINGS = (("color", 165.0), ("wavelet_h", 125.0), ("wavelet_v", 130.0))
 EXPECTED_S26_RESULT = (
     "S26 RESULT: PASS (S25 4K copy-out on llvmpipe; 33177600 samples, "
     "3 wall ceilings; not a six-profile or throughput-table qualification)"
 )
-EXPECTED_PREFIXES = ("S25 ", "S25 ", "S25 ", "S25 ", "S25 ", "S26 ", "S26 ", "S26 ")
+EXPECTED_PREFIXES = (
+    ("S25 NEGATIVE: ",) * EXPECTED_NEGATIVE_COUNT
+    + ("S25 ",) * EXPECTED_SUMMARY_LINES
+    + ("S26 ",) * EXPECTED_S26_LINES
+)
 EXPECTED_S26_ENV_LINE = "S26 env=clean cleared=4 pinned=2"
 EXPECTED_MEASURED_CHECKS = "S25 measured_checks color=8/8 wavelet_h=8/8 wavelet_v=8/8"
 EXPECTED_MEASURED_SAMPLES = (
@@ -54,7 +81,8 @@ WALL_RE = re.compile(
 )
 S25_PASS_RE = re.compile(
     r"^S25 RESULT: PASS \(3 parity cases, 33177600 samples, "
-    r"3 host-cached 4K wall ceilings; host-specific (llvmpipe.*)\)$"
+    r"3 host-cached 4K wall ceilings, 12 negative controls; "
+    r"host-specific (llvmpipe.*)\)$"
 )
 S26_DEVICE_RE = re.compile(
     r'^S26 device="([^"]+)" cases=3 samples=33177600 wall_checks=3$'
@@ -120,18 +148,22 @@ def main():
         return fail_with_output("S25 reported FAIL")
     if any("NVIDIA A2" in line for line in lines):
         return fail_with_output("device is not llvmpipe: NVIDIA A2 present")
-    if len(lines) != 8:
+    if len(lines) != EXPECTED_LINE_COUNT:
         return fail_with_output(
-            "expected eight S26 wrapper lines, got %d" % len(lines)
+            "expected twenty S26 wrapper lines, got %d" % len(lines)
         )
     for line, prefix in zip(lines, EXPECTED_PREFIXES):
         if not line.startswith(prefix):
             return fail_with_output("unexpected line order")
+    for index, expected in enumerate(EXPECTED_NEGATIVE_LINES):
+        if lines[index] != expected:
+            return fail_with_output("unexpected S25 NEGATIVE line")
 
-    if lines[0] != EXPECTED_CASES_LINE:
+    base = EXPECTED_NEGATIVE_COUNT
+    if lines[base] != EXPECTED_CASES_LINE:
         return fail_with_output("unexpected S25 cases line")
 
-    wall = WALL_RE.match(lines[1])
+    wall = WALL_RE.match(lines[base + 1])
     if wall is None:
         return fail_with_output("unexpected S25 wall_ms line")
     color_raw, h_raw, v_raw, ceilings = wall.groups()
@@ -146,17 +178,17 @@ def main():
                 % (name, walls[name], ceiling)
             )
 
-    if lines[2] != EXPECTED_MEASURED_CHECKS:
+    if lines[base + 2] != EXPECTED_MEASURED_CHECKS:
         return fail_with_output("unexpected S25 measured_checks line")
-    if lines[3] != EXPECTED_MEASURED_SAMPLES:
+    if lines[base + 3] != EXPECTED_MEASURED_SAMPLES:
         return fail_with_output("unexpected S25 measured_samples line")
 
-    s25_pass = S25_PASS_RE.match(lines[4])
+    s25_pass = S25_PASS_RE.match(lines[base + 4])
     if s25_pass is None:
         return fail_with_output("unexpected S25 RESULT line")
     s25_device = s25_pass.group(1)
 
-    s26_device = S26_DEVICE_RE.match(lines[5])
+    s26_device = S26_DEVICE_RE.match(lines[base + 5])
     if s26_device is None:
         return fail_with_output("unexpected S26 device line")
     if not s26_device.group(1).startswith(EXPECTED_DEVICE_PREFIX):
@@ -164,10 +196,10 @@ def main():
     if not s25_device.startswith(EXPECTED_DEVICE_PREFIX):
         return fail_with_output("S25 device is not llvmpipe")
 
-    if lines[6] != EXPECTED_S26_ENV_LINE:
+    if lines[base + 6] != EXPECTED_S26_ENV_LINE:
         return fail_with_output("unexpected S26 env line")
 
-    if lines[7] != EXPECTED_S26_RESULT:
+    if lines[base + 7] != EXPECTED_S26_RESULT:
         return fail_with_output("unexpected S26 RESULT line")
 
     print("S27 cases=3 samples=33177600 wall_checks=6 checks=9")
