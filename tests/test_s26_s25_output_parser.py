@@ -42,7 +42,20 @@ RESULT_LINE = (
     "S25 RESULT: PASS (3 parity cases, 33177600 samples, "
     "3 host-cached 4K wall ceilings; host-specific llvmpipe (LLVM 19.1.7, 256 bits))"
 )
-VALID = [CASES_LINE, WALL_LINE, RESULT_LINE]
+MEASURED_CHECKS_LINE = (
+    "S25 measured_checks color=8/8 wavelet_h=8/8 wavelet_v=8/8"
+)
+MEASURED_SAMPLES_LINE = (
+    "S25 measured_samples color=132710400 wavelet_h=66355200 "
+    "wavelet_v=66355200 poison=0x5A5A"
+)
+VALID = [
+    CASES_LINE,
+    WALL_LINE,
+    MEASURED_CHECKS_LINE,
+    MEASURED_SAMPLES_LINE,
+    RESULT_LINE,
+]
 
 
 def text(lines):
@@ -72,6 +85,19 @@ class StrictParserTest(unittest.TestCase):
         self.assertEqual(
             [row.ceiling_ms for row in parsed.walls], [260.0, 150.0, 170.0]
         )
+        self.assertEqual(
+            parsed.measured_checks,
+            (("color", 8, 8), ("wavelet_h", 8, 8), ("wavelet_v", 8, 8)),
+        )
+        self.assertEqual(
+            parsed.measured_samples,
+            (
+                ("color", 132710400),
+                ("wavelet_h", 66355200),
+                ("wavelet_v", 66355200),
+            ),
+        )
+        self.assertEqual(parsed.poison, 0x5A5A)
         self.assertEqual(parsed.device, "llvmpipe (LLVM 19.1.7, 256 bits)")
 
     def test_accepts_blank_lines(self):
@@ -80,31 +106,62 @@ class StrictParserTest(unittest.TestCase):
 
     def test_rejects_nan(self):
         self.assertRejected(
-            [CASES_LINE, WALL_LINE.replace("color=154.9", "color=nan"), RESULT_LINE],
+            [
+                CASES_LINE,
+                WALL_LINE.replace("color=154.9", "color=nan"),
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
             "not a finite number",
         )
 
     def test_rejects_inf(self):
         self.assertRejected(
-            [CASES_LINE, WALL_LINE.replace("wavelet_h=107.4", "wavelet_h=inf"), RESULT_LINE],
+            [
+                CASES_LINE,
+                WALL_LINE.replace("wavelet_h=107.4", "wavelet_h=inf"),
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
             "not a finite number",
         )
 
     def test_rejects_zero(self):
         self.assertRejected(
-            [CASES_LINE, WALL_LINE.replace("color=154.9", "color=0.0"), RESULT_LINE],
+            [
+                CASES_LINE,
+                WALL_LINE.replace("color=154.9", "color=0.0"),
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
             "not positive",
         )
 
     def test_rejects_negative(self):
         self.assertRejected(
-            [CASES_LINE, WALL_LINE.replace("color=154.9", "color=-1.0"), RESULT_LINE],
+            [
+                CASES_LINE,
+                WALL_LINE.replace("color=154.9", "color=-1.0"),
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
             "not positive",
         )
 
     def test_rejects_duplicate_color_line(self):
         self.assertRejected(
-            [CASES_LINE, WALL_LINE, WALL_LINE, RESULT_LINE],
+            [
+                CASES_LINE,
+                WALL_LINE,
+                WALL_LINE,
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
             "duplicate S25 wall_ms phase color",
         )
 
@@ -112,38 +169,77 @@ class StrictParserTest(unittest.TestCase):
         duplicate = WALL_LINE.replace(
             "color=154.9", "color=154.9 color=155.0"
         )
-        self.assertRejected([CASES_LINE, duplicate, RESULT_LINE], "duplicate")
+        self.assertRejected(
+            [
+                CASES_LINE,
+                duplicate,
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
+            "duplicate",
+        )
 
     def test_rejects_missing_wall_line(self):
         self.assertRejected([CASES_LINE, RESULT_LINE], "missing S25 wall_ms line")
 
     def test_rejects_missing_phase(self):
         self.assertRejected(
-            [CASES_LINE, WALL_LINE.replace(" wavelet_v=107.6", ""), RESULT_LINE],
+            [
+                CASES_LINE,
+                WALL_LINE.replace(" wavelet_v=107.6", ""),
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
             "missing phase(s) wavelet_v",
         )
 
     def test_rejects_missing_ceilings(self):
         self.assertRejected(
-            [CASES_LINE, WALL_LINE.replace(" ceilings=260.0/150.0/170.0", ""), RESULT_LINE],
+            [
+                CASES_LINE,
+                WALL_LINE.replace(" ceilings=260.0/150.0/170.0", ""),
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
             "missing ceilings",
         )
 
     def test_rejects_short_ceilings(self):
         self.assertRejected(
-            [CASES_LINE, WALL_LINE.replace("260.0/150.0/170.0", "260.0/150.0"), RESULT_LINE],
+            [
+                CASES_LINE,
+                WALL_LINE.replace("260.0/150.0/170.0", "260.0/150.0"),
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
             "ceilings must list exactly 3 values",
         )
 
     def test_rejects_wrong_ceilings(self):
         self.assertRejected(
-            [CASES_LINE, WALL_LINE.replace("260.0/150.0/170.0", "260.0/150.0/170.1"), RESULT_LINE],
+            [
+                CASES_LINE,
+                WALL_LINE.replace("260.0/150.0/170.0", "260.0/150.0/170.1"),
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
             "unexpected ceilings",
         )
 
     def test_rejects_wall_over_ceiling(self):
         self.assertRejected(
-            [CASES_LINE, WALL_LINE.replace("color=154.9", "color=260.1"), RESULT_LINE],
+            [
+                CASES_LINE,
+                WALL_LINE.replace("color=154.9", "color=260.1"),
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
             "over ceiling",
         )
 
@@ -167,7 +263,13 @@ class StrictParserTest(unittest.TestCase):
 
     def test_rejects_result_count_mismatch(self):
         self.assertRejected(
-            [CASES_LINE, WALL_LINE, RESULT_LINE.replace("3 parity cases", "2 parity cases")],
+            [
+                CASES_LINE,
+                WALL_LINE,
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE.replace("3 parity cases", "2 parity cases"),
+            ],
             "does not match cases line",
         )
 
@@ -178,7 +280,7 @@ class StrictParserTest(unittest.TestCase):
         self.assertRejected(
             [CASES_LINE.replace("cases=3 samples=33177600 wall_checks=3 checks=6",
                                 "cases=0 samples=0 wall_checks=0 checks=0"),
-             WALL_LINE, RESULT_LINE],
+             WALL_LINE, MEASURED_CHECKS_LINE, MEASURED_SAMPLES_LINE, RESULT_LINE],
             "unexpected cases=0",
         )
 
@@ -202,7 +304,15 @@ class StrictParserTest(unittest.TestCase):
 
     def test_rejects_non_llvmpipe_device(self):
         self.assertRejected(
-            [CASES_LINE, WALL_LINE, RESULT_LINE.replace("llvmpipe (LLVM 19.1.7, 256 bits)", "NVIDIA A2")],
+            [
+                CASES_LINE,
+                WALL_LINE,
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE.replace(
+                    "llvmpipe (LLVM 19.1.7, 256 bits)", "NVIDIA A2"
+                ),
+            ],
             "device is not llvmpipe",
         )
 
@@ -215,6 +325,148 @@ class StrictParserTest(unittest.TestCase):
         self.assertRejected(
             [CASES_LINE, WALL_LINE, RESULT_LINE, RESULT_LINE],
             "duplicate S25 RESULT: PASS line",
+        )
+
+    def test_rejects_missing_measured_checks_line(self):
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, MEASURED_SAMPLES_LINE, RESULT_LINE],
+            "missing S25 measured_checks line",
+        )
+
+    def test_rejects_duplicate_measured_checks_line(self):
+        self.assertRejected(
+            [
+                CASES_LINE,
+                WALL_LINE,
+                MEASURED_CHECKS_LINE,
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
+            "duplicate S25 measured_checks line",
+        )
+
+    def test_rejects_missing_measured_samples_line(self):
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, MEASURED_CHECKS_LINE, RESULT_LINE],
+            "missing S25 measured_samples line",
+        )
+
+    def test_rejects_duplicate_measured_samples_line(self):
+        self.assertRejected(
+            [
+                CASES_LINE,
+                WALL_LINE,
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                MEASURED_SAMPLES_LINE,
+                RESULT_LINE,
+            ],
+            "duplicate S25 measured_samples line",
+        )
+
+    def test_rejects_malformed_measured_checks_phase(self):
+        bad = MEASURED_CHECKS_LINE.replace("color=8/8", "color=8")
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, bad, MEASURED_SAMPLES_LINE, RESULT_LINE],
+            "malformed S25 measured_checks color",
+        )
+
+    def test_rejects_missing_measured_checks_phase(self):
+        bad = MEASURED_CHECKS_LINE.replace(" wavelet_v=8/8", "")
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, bad, MEASURED_SAMPLES_LINE, RESULT_LINE],
+            "missing field(s) wavelet_v",
+        )
+
+    def test_rejects_incomplete_measured_checks(self):
+        bad = MEASURED_CHECKS_LINE.replace("color=8/8", "color=7/8")
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, bad, MEASURED_SAMPLES_LINE, RESULT_LINE],
+            "S25 measured_checks color=7/8 is incomplete",
+        )
+
+    def test_rejects_noop_zero_measured_checks(self):
+        bad = MEASURED_CHECKS_LINE.replace("color=8/8", "color=0/8")
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, bad, MEASURED_SAMPLES_LINE, RESULT_LINE],
+            "measured_checks color checked is not positive",
+        )
+
+    def test_rejects_wrong_measured_checks_total(self):
+        bad = MEASURED_CHECKS_LINE.replace("8/8", "7/7")
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, bad, MEASURED_SAMPLES_LINE, RESULT_LINE],
+            "unexpected S25 measured_checks color=7/7",
+        )
+
+    def test_rejects_duplicate_measured_checks_field(self):
+        bad = MEASURED_CHECKS_LINE + " color=8/8"
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, bad, MEASURED_SAMPLES_LINE, RESULT_LINE],
+            "duplicate S25 measured_checks field color",
+        )
+
+    def test_rejects_malformed_measured_checks_field(self):
+        bad = MEASURED_CHECKS_LINE.replace("color=8/8", "color8")
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, bad, MEASURED_SAMPLES_LINE, RESULT_LINE],
+            "malformed S25 measured_checks field",
+        )
+
+    def test_rejects_noop_zero_measured_samples(self):
+        bad = MEASURED_SAMPLES_LINE.replace("color=132710400", "color=0")
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, MEASURED_CHECKS_LINE, bad, RESULT_LINE],
+            "measured_samples color is not positive",
+        )
+
+    def test_rejects_measured_samples_mismatch(self):
+        bad = MEASURED_SAMPLES_LINE.replace("color=132710400", "color=132710399")
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, MEASURED_CHECKS_LINE, bad, RESULT_LINE],
+            "does not match samples",
+        )
+
+    def test_rejects_missing_measured_samples_field(self):
+        bad = MEASURED_SAMPLES_LINE.replace(" poison=0x5A5A", "")
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, MEASURED_CHECKS_LINE, bad, RESULT_LINE],
+            "missing field(s) poison",
+        )
+
+    def test_rejects_malformed_measured_samples_poison(self):
+        bad = MEASURED_SAMPLES_LINE.replace("poison=0x5A5A", "poison=0x5A5")
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, MEASURED_CHECKS_LINE, bad, RESULT_LINE],
+            "malformed measured_samples poison",
+        )
+
+    def test_rejects_wrong_measured_samples_poison(self):
+        bad = MEASURED_SAMPLES_LINE.replace("poison=0x5A5A", "poison=0x5A5B")
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, MEASURED_CHECKS_LINE, bad, RESULT_LINE],
+            "unexpected measured_samples poison 0x5A5B",
+        )
+
+    def test_rejects_duplicate_measured_samples_field(self):
+        bad = MEASURED_SAMPLES_LINE + " poison=0x5A5A"
+        self.assertRejected(
+            [CASES_LINE, WALL_LINE, MEASURED_CHECKS_LINE, bad, RESULT_LINE],
+            "duplicate S25 measured_samples field poison",
+        )
+
+    def test_rejects_noop_measured_fail_result(self):
+        self.assertRejected(
+            [
+                CASES_LINE,
+                WALL_LINE,
+                MEASURED_CHECKS_LINE,
+                MEASURED_SAMPLES_LINE,
+                "S25 RESULT: FAIL (parity_ok=1 measured_ok=0 wall_ok=1 "
+                "failures=1 samples=33177600)",
+            ],
+            "S25 reported FAIL",
         )
 
     def test_s26_device_line_matches(self):

@@ -11,10 +11,13 @@
 #     timeout 600 s, Exit 0 (not 77, not 1);
 #   * S27 sets no VK_* variable; S26 selects lvp and clears the add/disable
 #     variables itself;
-#   * child output must be exactly six lines in this order: three "S25 "
+#   * child output must be exactly eight lines in this order: five "S25 "
 #     lines then three "S26 " lines, nothing extra and nothing missing;
 #   * the S25 cases line must be the exact pin, the S25 wall_ms line must
 #     carry ceilings=260.0/150.0/170.0, and every wall must be <= 165/125/130;
+#   * the S25 measured_checks line must be the exact complete 8/8 pin and the
+#     S25 measured_samples line must be the exact #660 sample totals with
+#     poison=0x5A5A, so an unchecked or no-op repetition cannot pass;
 #   * the S25 RESULT line must be PASS and name a device that starts with
 #     "llvmpipe"; the S26 device line must start with llvmpipe too, the S26
 #     env line must be the exact clean-env line and the S26 result must be
@@ -38,8 +41,13 @@ EXPECTED_S26_RESULT = (
     "S26 RESULT: PASS (S25 4K copy-out on llvmpipe; 33177600 samples, "
     "3 wall ceilings; not a six-profile or throughput-table qualification)"
 )
-EXPECTED_PREFIXES = ("S25 ", "S25 ", "S25 ", "S26 ", "S26 ", "S26 ")
+EXPECTED_PREFIXES = ("S25 ", "S25 ", "S25 ", "S25 ", "S25 ", "S26 ", "S26 ", "S26 ")
 EXPECTED_S26_ENV_LINE = "S26 env=clean cleared=4 pinned=2"
+EXPECTED_MEASURED_CHECKS = "S25 measured_checks color=8/8 wavelet_h=8/8 wavelet_v=8/8"
+EXPECTED_MEASURED_SAMPLES = (
+    "S25 measured_samples color=132710400 wavelet_h=66355200 "
+    "wavelet_v=66355200 poison=0x5A5A"
+)
 WALL_RE = re.compile(
     r"^S25 wall_ms color=([0-9.]+) wavelet_h=([0-9.]+) wavelet_v=([0-9.]+) "
     r"ceilings=([0-9./]+)$"
@@ -112,9 +120,9 @@ def main():
         return fail_with_output("S25 reported FAIL")
     if any("NVIDIA A2" in line for line in lines):
         return fail_with_output("device is not llvmpipe: NVIDIA A2 present")
-    if len(lines) != 6:
+    if len(lines) != 8:
         return fail_with_output(
-            "expected six S26 wrapper lines, got %d" % len(lines)
+            "expected eight S26 wrapper lines, got %d" % len(lines)
         )
     for line, prefix in zip(lines, EXPECTED_PREFIXES):
         if not line.startswith(prefix):
@@ -138,12 +146,17 @@ def main():
                 % (name, walls[name], ceiling)
             )
 
-    s25_pass = S25_PASS_RE.match(lines[2])
+    if lines[2] != EXPECTED_MEASURED_CHECKS:
+        return fail_with_output("unexpected S25 measured_checks line")
+    if lines[3] != EXPECTED_MEASURED_SAMPLES:
+        return fail_with_output("unexpected S25 measured_samples line")
+
+    s25_pass = S25_PASS_RE.match(lines[4])
     if s25_pass is None:
         return fail_with_output("unexpected S25 RESULT line")
     s25_device = s25_pass.group(1)
 
-    s26_device = S26_DEVICE_RE.match(lines[3])
+    s26_device = S26_DEVICE_RE.match(lines[5])
     if s26_device is None:
         return fail_with_output("unexpected S26 device line")
     if not s26_device.group(1).startswith(EXPECTED_DEVICE_PREFIX):
@@ -151,10 +164,10 @@ def main():
     if not s25_device.startswith(EXPECTED_DEVICE_PREFIX):
         return fail_with_output("S25 device is not llvmpipe")
 
-    if lines[4] != EXPECTED_S26_ENV_LINE:
+    if lines[6] != EXPECTED_S26_ENV_LINE:
         return fail_with_output("unexpected S26 env line")
 
-    if lines[5] != EXPECTED_S26_RESULT:
+    if lines[7] != EXPECTED_S26_RESULT:
         return fail_with_output("unexpected S26 RESULT line")
 
     print("S27 cases=3 samples=33177600 wall_checks=6 checks=9")
