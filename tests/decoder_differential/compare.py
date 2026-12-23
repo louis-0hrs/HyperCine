@@ -356,12 +356,12 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
     frames = sorted(manifest['frames'], key=lambda f: f['frame_order'])
     if [f['frame_index'] for f in frames] != list(range(len(frames))):
         raise ValueError('Sequence manifest is not contiguous')
+    if any(i < 0 or i >= len(frames) for i in indices):
+        raise ValueError('Sequence sample index outside manifest')
     packets = [verified_packet(root, manifest, frame) for frame in frames]
     width, height = frames[0]['width'], frames[0]['height']
     if any((f['width'], f['height']) != (width, height) for f in frames):
         raise ValueError('Mixed geometry in sequence manifest')
-    if any(i < 0 or i >= len(frames) for i in indices):
-        raise ValueError('Sequence sample index outside manifest')
     work = Path(args.work)/'sequence'
     work.mkdir(parents=True, exist_ok=True)
     listing = work/'packets.txt'
