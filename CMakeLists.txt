@@ -426,6 +426,17 @@ if(HYPERCINE_BUILD_QUALITY_STATE_ONLY)
     return()
 endif()
 include(cmake/wavelet_simd.cmake)
+# Issue #65 S2: per-stage Scalar/AVX2/AVX-512 kernel timing in the default
+# (non-standalone) lane. benchmark_wavelet_simd is registered only inside the
+# standalone block below, which returns before benchmarks/ is added, so the
+# default lane had no SIMD kernel timing target. Registered here, after
+# hypercine_wavelet_simd exists and before either lane branches, so both lanes
+# build it from the same definition. It links only hypercine_wavelet_simd: no
+# session, no production dispatch and no Auto/registry change.
+if(HYPERCINE_BUILD_BENCHMARKS)
+    add_executable(benchmark_wavelet_simd_isolated benchmarks/benchmark_wavelet_simd_isolated.cpp)
+    target_link_libraries(benchmark_wavelet_simd_isolated PRIVATE hypercine_wavelet_simd)
+endif()
 if(HYPERCINE_REQUIRE_EXTERNAL_DECODE AND (NOT HYPERCINE_BUILD_STANDALONE OR NOT HYPERCINE_BUILD_TESTS))
     message(FATAL_ERROR "External decode gate requires standalone mode and tests")
 endif()
@@ -622,6 +633,14 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_neon_wavelet PRIVATE hypercine_standalone)
         add_test(NAME neon_wavelet_bitexact COMMAND test_neon_wavelet)
         set_tests_properties(neon_wavelet_bitexact PROPERTIES
+            LABELS "cpu;neon" TIMEOUT 600)
+
+        # Issue #65 P3: explicit NEON inverse. Same rule as the forward proof:
+        # bit-exact where NEON is compiled in, fail-closed otherwise. No skip.
+        add_executable(test_neon_inverse_wavelet tests/test_neon_inverse_wavelet.cpp)
+        target_link_libraries(test_neon_inverse_wavelet PRIVATE hypercine_standalone)
+        add_test(NAME neon_inverse_wavelet_bitexact COMMAND test_neon_inverse_wavelet)
+        set_tests_properties(neon_inverse_wavelet_bitexact PROPERTIES
             LABELS "cpu;neon" TIMEOUT 600)
 
         # Issue #70 / #259: the dispatch switch was a process-global plain bool.
