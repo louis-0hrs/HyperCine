@@ -32,6 +32,8 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'tools'))
 import compat_qualification as cq
 import compat_process
 from compat_process import run_bounded
+import process_identity
+from process_identity import instance_token, observe_process_exit
 
 FRAME = bytes(range(256)) * 256
 OTHER = bytes(reversed(bytes(range(256)))) * 256
@@ -340,9 +342,6 @@ class ReplayControls(unittest.TestCase):
                 cq.validate_matrix(broken, self.root)
 
 
-PROCESS_SYNCHRONIZE = 0x00100000
-PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
-
 # These controls require a process-instance token, which is provided by
 # Windows creation times, Linux procfs and macOS libproc. Other platforms
 # still run the command/channel controls; missing identity coverage is an
@@ -350,266 +349,6 @@ PROCESS_QUERY_LIMITED_INFORMATION = 0x1000
 requires_process_identity = unittest.skipUnless(
     sys.platform in ('win32', 'darwin') or Path('/proc/self').is_dir(),
     'process-instance identity requires Windows, Linux procfs or macOS libproc')
-
-
-def boot_token():
-    """Name this boot, so a start time is never read across boots.
-
-    A start time is counted from the boot, so the same number comes back
-    after a reboot and could name another instance; the boot identifier
-    keeps an earlier boot apart from a later one.
-    """
-    try:
-        identifier = Path('/proc/sys/kernel/random/boot_id').read_text(
-            encoding='utf-8', errors='replace').strip()
-    except OSError:
-        identifier = ''
-    return identifier.split('-')[0] or 'unknown'
-
-
-def _windows_creation_token(kernel, handle):
-    """Read the creation time of the process object ``handle`` names."""
-    import ctypes
-    from ctypes import wintypes
-    created, exited, kernel_time, user_time = (wintypes.FILETIME()
-                                              for _ in range(4))
-    if not kernel.GetProcessTimes(handle, ctypes.byref(created),
-                                  ctypes.byref(exited),
-                                  ctypes.byref(kernel_time),
-                                  ctypes.byref(user_time)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    return 'windows:%08x%08x' % (created.dwHighDateTime & 0xffffffff,
-                                 created.dwLowDateTime & 0xffffffff)
-
-
-DARWIN_PROC_PIDTBSDINFO = 3
-_DARWIN_ENTRY_READER = None
-
-
-def _darwin_entry_reader():
-    """Load libproc and its process-table entry, once per process."""
-    import ctypes
-    import ctypes.util
-
-    class ProcBsdInfo(ctypes.Structure):
-        """struct proc_bsdinfo from sys/proc_info.h."""
-
-        _fields_ = [
-            ('pbi_flags', ctypes.c_uint32),
-            ('pbi_status', ctypes.c_uint32),
-            ('pbi_xstatus', ctypes.c_uint32),
-            ('pbi_pid', ctypes.c_uint32),
-            ('pbi_ppid', ctypes.c_uint32),
-            ('pbi_uid', ctypes.c_uint32),
-            ('pbi_gid', ctypes.c_uint32),
-            ('pbi_ruid', ctypes.c_uint32),
-            ('pbi_rgid', ctypes.c_uint32),
-            ('pbi_svuid', ctypes.c_uint32),
-            ('pbi_svgid', ctypes.c_uint32),
-            ('rfu_1', ctypes.c_uint32),
-            ('pbi_comm', ctypes.c_char * 16),
-            ('pbi_name', ctypes.c_char * 32),
-            ('pbi_nfiles', ctypes.c_uint32),
-            ('pbi_pgid', ctypes.c_uint32),
-            ('pbi_pjobc', ctypes.c_uint32),
-            ('e_tdev', ctypes.c_uint32),
-            ('e_tpgid', ctypes.c_uint32),
-            ('pbi_nice', ctypes.c_int32),
-            ('pbi_start_tvsec', ctypes.c_uint64),
-            ('pbi_start_tvusec', ctypes.c_uint64),
-        ]
-
-    library = ctypes.CDLL(ctypes.util.find_library('proc')
-                          or '/usr/lib/libproc.dylib', use_errno=True)
-    library.proc_pidinfo.argtypes = [ctypes.c_int, ctypes.c_int,
-                                     ctypes.c_uint64, ctypes.c_void_p,
-                                     ctypes.c_int]
-    library.proc_pidinfo.restype = ctypes.c_int
-    return ctypes, ProcBsdInfo, library
-
-
-def _darwin_bsd_info(pid):
-    """Read libproc's process-table entry for ``pid``.
-
-    ``None`` means no process owns the identifier at all, which is already
-    its exit: a reaped child and a retired process both read that way. Any
-    other refusal - no permission to inspect the process - raises instead,
-    so an entry that could not be read is never taken for an exit.
-    """
-    global _DARWIN_ENTRY_READER
-    if _DARWIN_ENTRY_READER is None:
-        _DARWIN_ENTRY_READER = _darwin_entry_reader()
-    ctypes, entry_type, library = _DARWIN_ENTRY_READER
-    entry = entry_type()
-    filled = library.proc_pidinfo(pid, DARWIN_PROC_PIDTBSDINFO, 0,
-                                  ctypes.byref(entry), ctypes.sizeof(entry))
-    if filled == ctypes.sizeof(entry):
-        return entry
-    error = ctypes.get_errno()
-    if error == errno.ESRCH:
-        return None
-    raise OSError(error, os.strerror(error))
-
-
-def instance_token(pid):
-    """Report which process instance owns ``pid``, or ``None`` if none does.
-
-    An identifier is reused, so the number alone never names the process
-    that was started. The token below changes as soon as the identifier is
-    handed to another process: Linux pairs this boot with the start time of
-    the entry, Windows uses the creation time, macOS reads the start time
-    through libproc. ``None`` means no process holds the number at all,
-    which is already its exit. Where the platform exposes no such source
-    the token is empty, and the caller is then told to claim no binding
-    rather than guess one.
-    """
-    if sys.platform == 'win32':
-        import ctypes
-        from ctypes import wintypes
-        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
-                                      wintypes.DWORD]
-        kernel.OpenProcess.restype = wintypes.HANDLE
-        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [
-            ctypes.POINTER(wintypes.FILETIME)] * 4
-        kernel.GetProcessTimes.restype = wintypes.BOOL
-        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-        handle = kernel.OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, False, pid)
-        if not handle:
-            # 87: no process object for this identifier, so nothing owns it.
-            return None if ctypes.get_last_error() == 87 else ''
-        try:
-            return _windows_creation_token(kernel, handle)
-        finally:
-            kernel.CloseHandle(handle)
-    if sys.platform == 'darwin':
-        # macOS reports the start time as an absolute wall-clock reading
-        # through libproc, so it needs no boot token: another instance
-        # inherits neither that start time nor this boot. A process we may
-        # not inspect reports no token, so no binding is claimed.
-        try:
-            entry = _darwin_bsd_info(pid)
-        except OSError:
-            return ''
-        if entry is None:
-            return None
-        return 'darwin:%s:%s' % (entry.pbi_start_tvsec, entry.pbi_start_tvusec)
-    if not Path('/proc/self').is_dir():
-        return ''
-    entry = Path('/proc') / str(pid) / 'stat'
-    try:
-        fields = entry.read_text(encoding='utf-8', errors='replace').rsplit(
-            ')', 1)[1].split()
-    except FileNotFoundError:
-        return None
-    # The fields after the command name start at field 3, so the start time
-    # (field 22) is index 19; a short entry is never read as a token.
-    if len(fields) < 20:
-        return ''
-    return 'linux:%s:%s' % (boot_token(), fields[19])
-
-
-def observe_process_exit(pid, seconds, *, identity=None):
-    """Report whether the started process that owns ``pid`` has exited.
-
-    An endpoint closing is not a process exit: a peer can abort its own socket
-    in its host software (Winsock WSAECONNABORTED, 10053) and keep running,
-    and even a clean EOF only proves the channel closed. This reads the
-    process's own state instead, and never signals an identifier.
-
-    ``identity`` is the token the started process reported for itself (see
-    ``instance_token``), so the number is never taken at face value: once
-    the identifier is handed to another process, that recycled number is the
-    started child's exit, never a stranger's liveness and never a
-    stranger's end. Without the token only the number is left, so every
-    assertion that promises a process exit passes one. An expired window is
-    never an exit, and losing the process object is the one observed exit.
-    """
-    deadline = time.monotonic() + seconds
-    if sys.platform == 'win32':
-        import ctypes
-        from ctypes import wintypes
-        kernel = ctypes.WinDLL('kernel32', use_last_error=True)
-        kernel.OpenProcess.argtypes = [wintypes.DWORD, wintypes.BOOL,
-                                      wintypes.DWORD]
-        kernel.OpenProcess.restype = wintypes.HANDLE
-        kernel.WaitForSingleObject.argtypes = [wintypes.HANDLE, wintypes.DWORD]
-        kernel.WaitForSingleObject.restype = wintypes.DWORD
-        kernel.GetProcessTimes.argtypes = [wintypes.HANDLE] + [
-            ctypes.POINTER(wintypes.FILETIME)] * 4
-        kernel.GetProcessTimes.restype = wintypes.BOOL
-        kernel.CloseHandle.argtypes = [wintypes.HANDLE]
-        handle = kernel.OpenProcess(PROCESS_SYNCHRONIZE
-                                    | PROCESS_QUERY_LIMITED_INFORMATION,
-                                    False, pid)
-        if not handle:
-            # 87: the process object is gone, so the process has exited.
-            return ctypes.get_last_error() == 87
-        try:
-            # The handle names one process object, so its creation time
-            # cannot change while the handle is held: another token means
-            # the identifier now belongs to a stranger, and the started
-            # child is gone. Waiting on the handle this check just
-            # cleared is then a wait on that very child.
-            if identity and _windows_creation_token(kernel, handle) != identity:
-                return True
-            remaining = max(0, int((deadline - time.monotonic()) * 1000))
-            return kernel.WaitForSingleObject(handle, remaining) == 0
-        finally:
-            kernel.CloseHandle(handle)
-    if Path('/proc/self').is_dir():
-        entry = Path('/proc') / str(pid) / 'stat'
-        while True:
-            try:
-                # An exited child can briefly remain an unreaped zombie:
-                # that state is an exit even while its entry is listed.
-                fields = entry.read_text(encoding='utf-8', errors='replace').rsplit(
-                    ')', 1)[1].split()
-                state = fields[0]
-            except (OSError, IndexError):
-                return True
-            # The entry is re-read every pass, so a token that changed
-            # proves the identifier was handed to another process: the
-            # started child owns the number no longer and has exited.
-            if identity and (len(fields) < 20 or
-                             'linux:%s:%s' % (boot_token(), fields[19]) != identity):
-                return True
-            if state in ('Z', 'X'):
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.02)
-    if sys.platform == 'darwin':
-        while True:
-            current = instance_token(pid)
-            # libproc reports a reaped and a retired process as no process
-            # at all, so a missing entry is the observed exit. A token
-            # that changed proves the identifier was handed to another
-            # process: the started child owns the number no longer.
-            if current is None:
-                return True
-            if identity and current and current != identity:
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.02)
-    while True:
-        # Where this platform exposes no identity, the token is empty and
-        # only the number is left to read.
-        if identity:
-            current = instance_token(pid)
-            if current is not None and current != identity:
-                return True
-        try:
-            # Signal 0 delivers nothing; it only proves the PID still exists.
-            os.kill(pid, 0)
-        except ProcessLookupError:
-            return True
-        except OSError:
-            return False
-        if time.monotonic() >= deadline:
-            return False
-        time.sleep(0.02)
 
 
 class DescendantWitness:
@@ -724,19 +463,23 @@ class DescendantWitness:
         A PID alone is reused, so the process also reports the identity of
         its own instance, read through the observer's own ``instance_token``:
         one definition, so the two sides cannot disagree about the format.
+        The synthetic process loads only that small identity module, not this
+        whole test module, so its readiness bootstrap no longer consumes the
+        deadline that the inherited-pipe run also uses as its timeout.
         The identity file is written before the PID file, so a reader that
         waits for the PID never sees an identity that is still missing.
         """
         return '''import importlib.util, os, pathlib
 
 def _report(suffix):
-    spec = importlib.util.spec_from_file_location('_qualification', %r)
+    spec = importlib.util.spec_from_file_location('_process_identity', %r)
     module = importlib.util.module_from_spec(spec)
     spec.loader.exec_module(module)
     token = module.instance_token(os.getpid())
     pathlib.Path(%r + suffix + '.id').write_text(token)
     pathlib.Path(%r + suffix).write_text(str(os.getpid()))
-''' % (str(Path(__file__).resolve()), str(self.marker), str(self.marker))
+''' % (str(Path(process_identity.__file__).resolve()),
+       str(self.marker), str(self.marker))
 
     def reported_pid(self, suffix):
         """Read the PID a synthetic process reported, bounded and never guessed.
@@ -1597,6 +1340,40 @@ time.sleep(10)
                 run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT)
             witness.assert_contained(self)
 
+    @requires_process_identity
+    def test_readiness_bootstrap_loads_only_the_identity_module(self):
+        # The inherited-pipe arm's run timeout is also the deadline after
+        # which its job tree is terminated. Each synthetic process used to
+        # compile and execute this whole test module just to report its
+        # identity (measured 0.81 s import per process here), leaving only
+        # about 3 s of the 5 s deadline; under controlled load the READY
+        # answer arrived after the deadline and the termination was reported
+        # as a readiness failure. The bootstrap must load only the shared
+        # identity module, not the test or qualification modules.
+        with DescendantWitness() as witness:
+            executed = Path(str(witness.marker) + '.executed')
+            script = witness.report_source() + '''import sys
+_executed = []
+def _audit(event, args):
+    if event == 'exec':
+        _executed.append(str(getattr(args[0], 'co_filename', '')))
+sys.addaudithook(_audit)
+_report('.probe')
+pathlib.Path(%r).write_text('\\n'.join(_executed), encoding='utf-8')
+''' % str(executed)
+            self.assertEqual(run_bounded([sys.executable, '-B', '-c', script],
+                                         timeout=witness.RUN_TIMEOUT), b'')
+            sources = executed.read_text(encoding='utf-8').splitlines()
+            self.assertNotIn(str(Path(__file__).resolve()), sources,
+                             'synthetic bootstrap loaded the test module')
+            self.assertNotIn(str(Path(cq.__file__).resolve()), sources,
+                             'synthetic bootstrap loaded the qualification module')
+            self.assertIn(str(Path(process_identity.__file__).resolve()), sources,
+                          'bootstrap did not load the shared identity module')
+            token = Path(str(witness.marker) + '.probe.id').read_text(
+                encoding='utf-8')
+            self.assertTrue(token.strip(), 'bootstrap reported no identity token')
+
 
 class WindowsCleanupModelControls(unittest.TestCase):
     """Control-flow model only; real OVERLAPPED behavior needs native Windows."""
@@ -2443,6 +2220,81 @@ class IndependentReviewControls(unittest.TestCase):
  def test_unsupported_direction_refused(self):
   self.matrix['rows'][0]['direction']='hypercine-packet-to-hypercine-decoder'
   with self.assertRaisesRegex(ValueError,'unmeasured compatibility direction'):cq.validate_matrix(self.matrix,self.root)
+ def legacy_external(self):
+  a,p=cq.inventory(self.root);identity=cq.bound_decoder('ffmpeg-cfhd','ffmpeg version 9.0.2-essentials_build-www.gyan.dev','e'*64)
+  m=cq.build_matrix(a,p,{'windows-oracle/control.cfhd':(identity,OTHER)})
+  row=next(r for r in m['rows'] if r['id']=='legacy-gopro-packet-ffmpeg-control')
+  return m,row,p
+ def test_legacy_external_row_and_replay(self):
+  m,row,p=self.legacy_external()
+  self.assertEqual(len(m['rows']),6)
+  self.assertEqual(row['direction'],'legacy-gopro-packet-to-external-decoder')
+  self.assertEqual(row['status'],cq.STATUS_DIFFERENCE)
+  self.assertEqual(len(row['comparisons']),1)
+  item=row['comparisons'][0]
+  self.assertEqual(item['basis'],cq.BASIS_LOCAL)
+  self.assertEqual(item['decoder']['id'],'ffmpeg-cfhd')
+  self.assertEqual(item['capture']['artifact'],'local/ffmpeg-cfhd/control.p10')
+  self.assertEqual(item['against']['artifact'],'standalone/canonical.input-p10')
+  self.assertEqual(item['metrics'],cq.diff_metrics(OTHER,p['standalone/canonical.input-p10'],32768))
+  out=cq.validate_matrix(m,self.root);index=[r['id'] for r in m['rows']].index(row['id'])
+  v=out['verification']['rows'][index]
+  self.assertEqual(v['historical_status'],'MEASURED_DIFFERENCE')
+  self.assertEqual(v['replay_qualification'],'NOT_OBSERVABLE')
+  self.assertEqual(v['replay_status'],'NOT_REPLAY_QUALIFIED')
+  self.assertEqual(v['comparisons'],['NOT_REPLAY_QUALIFIED'])
+  self.assertEqual(out['rows'][index]['status'],'NOT_OBSERVABLE')
+  self.assertEqual(m['rows'][3]['direction'],'legacy-gopro-packet-to-gopro-sdk-decoder')
+ def test_legacy_external_wrong_bindings_refused(self):
+  m,_,_=self.legacy_external();cq.validate_matrix(m,self.root)
+  cases=[('direction',lambda r:r.__setitem__('direction','legacy-gopro-packet-to-gopro-sdk-decoder'),'packet linkage mismatch'),
+         ('capture',lambda r:r['comparisons'][0]['capture'].__setitem__('artifact','standalone/canonical.p10'),'local capture packet linkage mismatch'),
+         ('source',lambda r:r['comparisons'][0]['against'].__setitem__('artifact','windows-oracle/control.sdk-p10'),'packet linkage mismatch'),
+         ('status',lambda r:r.__setitem__('status','QUALIFIED_IDENTITY'),'status contradicts')]
+  for name,mutate,reason in cases:
+   broken=copy.deepcopy(m);mutate(next(r for r in broken['rows'] if r['id']=='legacy-gopro-packet-ffmpeg-control'))
+   with self.subTest(name=name),self.assertRaisesRegex(ValueError,reason):cq.validate_matrix(broken,self.root)
+  self.assertEqual(self.legacy_external()[1]['status'],cq.STATUS_DIFFERENCE)
+ def test_legacy_external_row_id_swap_refused(self):
+  m,_,_=self.legacy_external()
+  broken=copy.deepcopy(m)
+  broken['rows'][4]['direction']=broken['rows'][3]['direction']
+  broken['rows'][4]['comparisons']=copy.deepcopy(broken['rows'][3]['comparisons'])
+  broken['rows'][4]['status']=cq.derive_status(broken['rows'][4]['comparisons'])
+  with self.assertRaisesRegex(ValueError,'row id direction mismatch'):
+   cq.validate_matrix(broken,self.root)
+  self.assertEqual(self.legacy_external()[1]['direction'],'legacy-gopro-packet-to-external-decoder')
+ def test_legacy_external_comparison_set_swap_refused(self):
+  broken=copy.deepcopy(json.loads((Path(__file__).resolve().parent/'compatibility'/'matrix.json').read_text()))
+  broken['rows'][4]['comparisons']=copy.deepcopy(broken['rows'][3]['comparisons'])
+  with self.assertRaisesRegex(ValueError,'row id comparison set mismatch'):
+   cq.validate_matrix(broken)
+  self.assertEqual(broken['rows'][4]['direction'],'legacy-gopro-packet-to-external-decoder')
+ def test_legacy_committed_comparison_required(self):
+  m,_,_=self.legacy_external()
+  broken=copy.deepcopy(m)
+  r=next(r for r in broken['rows'] if r['id']=='legacy-gopro-packet-control')
+  r['comparisons']=[c for c in r['comparisons'] if c['basis']!=cq.BASIS_COMMITTED]
+  r['status']=cq.derive_status(r['comparisons'])
+  with self.assertRaisesRegex(ValueError,'row id missing mandatory committed comparison'):
+   cq.validate_matrix(broken,self.root)
+ def test_legacy_committed_comparison_alone_validates(self):
+  m,_,_=self.legacy_external()
+  trimmed=copy.deepcopy(m)
+  r=next(r for r in trimmed['rows'] if r['id']=='legacy-gopro-packet-control')
+  r['comparisons']=[c for c in r['comparisons'] if c['basis']==cq.BASIS_COMMITTED]
+  r['status']=cq.derive_status(r['comparisons'])
+  out=cq.validate_matrix(trimmed,self.root)
+  self.assertEqual(out['rows'][3]['replay_status'],'COMPLETE')
+ def test_legacy_sdk_row_id_swap_refused(self):
+  m,_,_=self.legacy_external()
+  broken=copy.deepcopy(m)
+  broken['rows'][3]['direction']=broken['rows'][4]['direction']
+  broken['rows'][3]['comparisons']=copy.deepcopy(broken['rows'][4]['comparisons'])
+  broken['rows'][3]['status']=cq.derive_status(broken['rows'][3]['comparisons'])
+  with self.assertRaisesRegex(ValueError,'row id direction mismatch'):
+   cq.validate_matrix(broken,self.root)
+  self.assertEqual(self.legacy_external()[0]['rows'][3]['direction'],'legacy-gopro-packet-to-gopro-sdk-decoder')
  def test_packet_manifest_commit_relabel_refused(self):
   self.matrix['rows'][0]['packet']['source_commit']='1'*40
   with self.assertRaisesRegex(ValueError,'packet source commit mismatch'):cq.validate_matrix(self.matrix,self.root)
