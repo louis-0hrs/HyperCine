@@ -8,7 +8,11 @@
 # negative controls read its console output through this single implementation.
 # Every required row must be complete, finite and positive, every count must
 # agree across rows, and the device identity must agree everywhere and name
-# llvmpipe. Any missing, duplicate, malformed or contradictory value raises
+# llvmpipe. The #660 measured rows are required too: the per-phase check
+# counters must be complete (8/8), the compared-sample totals must agree with
+# the cases line, and the poison word must be the fixed 0x5A5A value, so an
+# unchecked or no-op measured repetition cannot pass as a complete row.
+# Any missing, duplicate, malformed or contradictory value raises
 # OutputError; there is no lenient or partial success path.
 
 import math
@@ -23,6 +27,10 @@ WALL_PHASES = ("color", "wavelet_h", "wavelet_v")
 EXPECTED_CEILINGS = (260.0, 150.0, 170.0)
 EXPECTED_CEILINGS_TEXT = "260.0/150.0/170.0"
 EXPECTED_DEVICE_PREFIX = "llvmpipe"
+EXPECTED_MEASURED_CHECKS = 8
+EXPECTED_POISON = 0x5A5A
+EXPECTED_POISON_TEXT = "0x5A5A"
+MEASURED_SAMPLE_FACTORS = {"color": 4, "wavelet_h": 2, "wavelet_v": 2}
 
 _CASES_RE = re.compile(
     r"\AS25 cases=(?P<cases>[0-9]+) samples=(?P<samples>[0-9]+) "
@@ -40,6 +48,8 @@ _S26_DEVICE_RE = re.compile(
 _NUMBER_RE = re.compile(
     r"\A[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z"
 )
+_COUNT_RE = re.compile(r"\A[0-9]+\Z")
+_POISON_RE = re.compile(r"\A0x[0-9A-Fa-f]{4}\Z")
 
 
 class OutputError(ValueError):
@@ -59,10 +69,15 @@ class S25Output:
     samples: int
     wall_checks: int
     checks: int
+    measured_checks: tuple
+    measured_samples: tuple
+    poison: int
     walls: tuple
     device: str
     cases_line: str
     wall_lines: tuple
+    measured_checks_line: str
+    measured_samples_line: str
     result_line: str
     lines: tuple
 
@@ -76,6 +91,41 @@ def _positive_number(token, what):
     if value <= 0.0:
         raise OutputError("%s is not positive: %r" % (what, token))
     return value
+
+
+def _positive_int(token, what):
+    if not _COUNT_RE.fullmatch(token):
+        raise OutputError("%s is not an integer: %r" % (what, token))
+    value = int(token)
+    if value <= 0:
+        raise OutputError("%s is not positive: %r" % (what, token))
+    return value
+
+
+def _parse_fields(body, allowed, what):
+    if not body:
+        raise OutputError("incomplete %s: missing fields" % what)
+    tokens = body.split(" ")
+    if any(not token for token in tokens):
+        raise OutputError("incomplete %s: empty field" % what)
+    fields = {}
+    for token in tokens:
+        if "=" not in token:
+            raise OutputError("malformed %s field: %r" % (what, token))
+        key, value = token.split("=", 1)
+        if not key or not value:
+            raise OutputError("incomplete %s field: %r" % (what, token))
+        if key not in allowed:
+            raise OutputError("unknown %s field %r" % (what, key))
+        if key in fields:
+            raise OutputError("duplicate %s field %s" % (what, key))
+        fields[key] = value
+    missing = [key for key in allowed if key not in fields]
+    if missing:
+        raise OutputError(
+            "incomplete %s: missing field(s) %s" % (what, ", ".join(missing))
+        )
+    return fields
 
 
 def _ceilings(token):
@@ -137,6 +187,81 @@ def _parse_wall_line(line, seen_phases):
     )
 
 
+def _parse_measured_checks_line(line):
+    prefix = "S25 measured_checks "
+    if not line.startswith(prefix):
+        raise OutputError("malformed S25 measured_checks line: %r" % line)
+    fields = _parse_fields(
+        line[len(prefix):], WALL_PHASES, "S25 measured_checks"
+    )
+    rows = []
+    for phase in WALL_PHASES:
+        token = fields[phase]
+        parts = token.split("/")
+        if len(parts) != 2:
+            raise OutputError(
+                "malformed S25 measured_checks %s: %r" % (phase, token)
+            )
+        checked = _positive_int(parts[0], "measured_checks %s checked" % phase)
+        total = _positive_int(parts[1], "measured_checks %s total" % phase)
+        if checked != total:
+            raise OutputError(
+                "S25 measured_checks %s=%d/%d is incomplete"
+                % (phase, checked, total)
+            )
+        if total != EXPECTED_MEASURED_CHECKS:
+            raise OutputError(
+                "unexpected S25 measured_checks %s=%d/%d, expected %d/%d"
+                % (
+                    phase,
+                    checked,
+                    total,
+                    EXPECTED_MEASURED_CHECKS,
+                    EXPECTED_MEASURED_CHECKS,
+                )
+            )
+        rows.append((phase, checked, total))
+    return tuple(rows)
+
+
+def _parse_measured_samples_line(line, cases_samples):
+    prefix = "S25 measured_samples "
+    if not line.startswith(prefix):
+        raise OutputError("malformed S25 measured_samples line: %r" % line)
+    fields = _parse_fields(
+        line[len(prefix):],
+        WALL_PHASES + ("poison",),
+        "S25 measured_samples",
+    )
+    rows = []
+    total = 0
+    for phase in WALL_PHASES:
+        value = _positive_int(fields[phase], "measured_samples %s" % phase)
+        expected = MEASURED_SAMPLE_FACTORS[phase] * cases_samples
+        if value != expected:
+            raise OutputError(
+                "measured_samples %s=%d does not match samples=%d (factor %d)"
+                % (phase, value, cases_samples, MEASURED_SAMPLE_FACTORS[phase])
+            )
+        total += value
+        rows.append((phase, value))
+    if total != EXPECTED_MEASURED_CHECKS * cases_samples:
+        raise OutputError(
+            "measured samples total %d does not match %d measured checks x %d samples"
+            % (total, EXPECTED_MEASURED_CHECKS, cases_samples)
+        )
+    poison_raw = fields["poison"]
+    if not _POISON_RE.fullmatch(poison_raw):
+        raise OutputError("malformed measured_samples poison: %r" % poison_raw)
+    poison = int(poison_raw, 16)
+    if poison != EXPECTED_POISON:
+        raise OutputError(
+            "unexpected measured_samples poison %s, expected %s"
+            % (poison_raw, EXPECTED_POISON_TEXT)
+        )
+    return tuple(rows), poison
+
+
 def _device_after_host_specific(line):
     marker = "host-specific "
     at = line.find(marker)
@@ -154,6 +279,8 @@ def parse_s25_output(text, expected_device=None):
     cases_matches = []
     result_matches = []
     wall_lines = []
+    measured_checks_lines = []
+    measured_samples_lines = []
     devices = set()
 
     for index, line in enumerate(lines):
@@ -175,6 +302,10 @@ def parse_s25_output(text, expected_device=None):
             cases_matches.append((index, line, match))
         elif line.startswith("S25 wall_ms "):
             wall_lines.append((index, line))
+        elif line.startswith("S25 measured_checks "):
+            measured_checks_lines.append((index, line))
+        elif line.startswith("S25 measured_samples "):
+            measured_samples_lines.append((index, line))
         elif line.startswith("S25 "):
             raise OutputError("unrecognized S25 line: %r" % line)
         else:
@@ -193,6 +324,14 @@ def parse_s25_output(text, expected_device=None):
         raise OutputError("missing S25 RESULT: PASS line")
     if len(result_matches) != 1:
         raise OutputError("duplicate S25 RESULT: PASS line")
+    if not measured_checks_lines:
+        raise OutputError("missing S25 measured_checks line")
+    if len(measured_checks_lines) != 1:
+        raise OutputError("duplicate S25 measured_checks line")
+    if not measured_samples_lines:
+        raise OutputError("missing S25 measured_samples line")
+    if len(measured_samples_lines) != 1:
+        raise OutputError("duplicate S25 measured_samples line")
 
     cases_line = cases_matches[0][1]
     cases_match = cases_matches[0][2]
@@ -241,6 +380,11 @@ def parse_s25_output(text, expected_device=None):
                 % (row.phase, row.wall_ms, row.ceiling_ms)
             )
 
+    measured_checks = _parse_measured_checks_line(measured_checks_lines[0][1])
+    measured_samples, poison = _parse_measured_samples_line(
+        measured_samples_lines[0][1], samples
+    )
+
     result_line = result_matches[0][1]
     result_match = result_matches[0][2]
     r_cases = int(result_match.group("cases"))
@@ -277,10 +421,15 @@ def parse_s25_output(text, expected_device=None):
         samples=samples,
         wall_checks=wall_checks,
         checks=checks,
+        measured_checks=measured_checks,
+        measured_samples=measured_samples,
+        poison=poison,
         walls=tuple(walls),
         device=device,
         cases_line=cases_line,
         wall_lines=tuple(line for _, line in wall_lines),
+        measured_checks_line=measured_checks_lines[0][1],
+        measured_samples_line=measured_samples_lines[0][1],
         result_line=result_line,
         lines=tuple(lines),
     )
