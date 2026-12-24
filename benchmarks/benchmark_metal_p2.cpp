@@ -8,6 +8,8 @@
 #include <sys/resource.h>
 #include <CommonCrypto/CommonDigest.h>
 #include <sstream>
+#include <stdexcept>
+#include <string>
 using namespace hypercine::standalone;
 using Clock=std::chrono::steady_clock;
 double ms(Clock::time_point t){return std::chrono::duration<double,std::milli>(Clock::now()-t).count();}
@@ -32,8 +34,32 @@ std::string sha256(const uint8_t* p,std::size_t n) {
  unsigned char digest[CC_SHA256_DIGEST_LENGTH];CC_SHA256(p,static_cast<CC_LONG>(n),digest);
  std::ostringstream s;s<<std::hex<<std::setfill('0');for(auto v:digest)s<<std::setw(2)<<unsigned(v);return s.str();
 }
-int main(){try{
- std::cout<<std::setprecision(10)<<"{\"schema\":1,\"runs\":[";bool first=true;
+int main(int argc, char** argv){try{
+ hypercine::EncodingQuality quality = hypercine::EncodingQuality::FilmScan3;
+ bool hashing = true;
+ bool only_4k = false;
+ for (int i = 1; i < argc; ++i) {
+  const std::string arg = argv[i];
+  if (arg == "--4k-only") only_4k = true;
+  else if (arg == "--quality" && i + 1 < argc) {
+   const std::string name = argv[++i];
+   if (name == "low") quality = hypercine::EncodingQuality::Low;
+   else if (name == "medium") quality = hypercine::EncodingQuality::Medium;
+   else if (name == "high") quality = hypercine::EncodingQuality::High;
+   else if (name == "filmscan1") quality = hypercine::EncodingQuality::FilmScan1;
+   else if (name == "filmscan2") quality = hypercine::EncodingQuality::FilmScan2;
+   else if (name == "filmscan3") quality = hypercine::EncodingQuality::FilmScan3;
+   else throw std::invalid_argument("unknown quality");
+  } else if (arg == "--coefficient-hash" && i + 1 < argc) {
+   const std::string mode = argv[++i];
+   if (mode == "full") hashing = true;
+   else if (mode == "off") hashing = false;
+   else throw std::invalid_argument("coefficient hash must be full or off");
+  } else throw std::invalid_argument("unknown benchmark option");
+ }
+ const char* quality_name = hypercine::EncodingQualityName(quality);
+ const char* hash_name = hashing ? "full" : "diagnostic_off";
+ std::cout<<std::setprecision(10)<<"{\"schema\":1,\"quality\":\""<<quality_name<<"\",\"coefficient_hash\":\""<<hash_name<<"\",\"runs\":[";bool first=true;
  // Two real geometries, not one relabelled. Scenarios 0-4 stay at 1080p so the
  // earlier numbers remain comparable; 5-8 are genuine 3840x2160 input with the
  // matching 15360-byte stride. A report that cannot tell these apart is how the
@@ -41,6 +67,7 @@ int main(){try{
  AlignedVector<uint8_t> input_1080(1920*1080*4);
  AlignedVector<uint8_t> input_4k(3840*2160*4);
  for(int scenario=0;scenario<9;++scenario){
+  if (only_4k && scenario < 5) continue;
   const bool is_4k = scenario >= 5;
   const int gw = is_4k ? 3840 : 1920;
   const int gh = is_4k ? 2160 : 1080;
@@ -48,7 +75,11 @@ int main(){try{
   auto& input = is_4k ? input_4k : input_1080;
   FilmScan3Geometry geom; geom.width = gw; geom.height = gh;
   FilmScan3Encoder cpu{geom};
+  cpu.SetSessionQuality(quality);
+  cpu.SetCoefficientHashing(hashing);
   FilmScan3Encoder metal;
+  metal.SetSessionQuality(quality);
+  metal.SetCoefficientHashing(hashing);
   auto gpu=detail::MetalFrontend(geom);detail::FrontendAccess::Use(metal,gpu);
   auto cpu_meter=std::make_shared<CpuMeter>();
   cpu_meter->geometry = geom;
@@ -84,7 +115,8 @@ int main(){try{
     <<",\"coefficient_hash_ms\":"<<after.host.coefficient_hash_ms-before.host.coefficient_hash_ms
     <<",\"entropy_ms\":"<<after.host.entropy_ms-before.host.entropy_ms
     <<",\"framing_ms\":"<<after.host.framing_ms-before.host.framing_ms
-    <<",\"peak_buffer_bytes\":"<<after.peak_buffer_bytes<<",\"device_allocated_bytes\":"<<after.peak_device_allocated_bytes<<"}";
+    <<",\"peak_buffer_bytes\":"<<after.peak_buffer_bytes<<",\"device_allocated_bytes\":"<<after.peak_device_allocated_bytes
+    <<",\"frame_coefficient_hash\":\""<<FilmScan3CoefficientHashName(b.coefficient_hash)<<"\"}";
   }
  }
  rusage u{};getrusage(RUSAGE_SELF,&u);std::cout<<"],\"peak_rss_bytes\":"<<u.ru_maxrss<<",\"packet_equality\":\"PASS\"}\n";
