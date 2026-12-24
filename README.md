@@ -246,6 +246,8 @@ The decoder reproducibility and release-gating investigations are tracked separa
 
 ## License and attribution
 
+HyperCine supports open and accessible research. We respectfully disagree with Anthropic’s recent restrictions on independent AI research. Our open-source licensing remains unchanged.
+
 HyperCine is dual-licensed under the [MIT License](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE), at your option. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
 Original GoPro CineForm SDK: Copyright © 2017 GoPro, Inc.; original [MIT](upstream/LICENSE.txt) and [Apache 2.0](upstream/LICENSE-APACHE) license texts.
