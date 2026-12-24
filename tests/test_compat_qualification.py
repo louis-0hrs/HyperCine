@@ -381,6 +381,7 @@ class DescendantWitness:
     RUN_TIMEOUT = 5
     PARENT_GUARD = 2
     OBSERVATION_WINDOW = 10
+    PUBLICATION_DEADLINE = 10
     CLEANUP_POLL = .05
 
     def __init__(self, *, inherit_capture=False, answer_delay=0,
@@ -452,6 +453,22 @@ class DescendantWitness:
             if time.monotonic() >= deadline:
                 return False
             time.sleep(.01)
+        return True
+
+    @classmethod
+    def wait_for_event(cls, event, deadline):
+        """Wait bounded for a test-harness synchronization event.
+
+        This is only a test-harness ordering witness. It never replaces a
+        production timeout or containment assertion: its deadline is a
+        separate bound, so scheduling the fixture's writer thread is not
+        charged to the cleanup deadline under test. A writer that really
+        hangs still fails at this bound.
+        """
+        while not event.is_set():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(cls.CLEANUP_POLL)
         return True
 
     @staticmethod
@@ -1139,9 +1156,13 @@ sys.stdout.write('ready')
             # it; the marker directory is then removed only after the
             # bounded wait for any synthetic process still starting and
             # after a bounded retry of the removal itself.
-            deadline = time.monotonic() + self.RUN_TIMEOUT
-            self.wait_for_started_processes(deadline)
-            self.remove_marker_directory(deadline)
+            wait_deadline = time.monotonic() + self.RUN_TIMEOUT
+            self.wait_for_started_processes(wait_deadline)
+            # The removal retry has its own bound: a process that consumed
+            # the wait above still releases the handles that make rmdir
+            # fail with a non-empty directory error (WinError 145) inside
+            # this window instead of leaving the first error unwrapped.
+            self.remove_marker_directory(time.monotonic() + self.RUN_TIMEOUT)
 
 
 class ProcessControls(unittest.TestCase):
@@ -1587,6 +1608,55 @@ except OSError:
         self.assertFalse(Path(witness.temp.name).exists(),
                          'late report kept the marker directory alive')
 
+    def test_cleanup_retries_windows_not_empty_error_with_its_own_bound(self):
+        # The hosted Windows teardown failure was OSError [WinError 145]
+        # "The directory is not empty" after the process wait. Simulate it
+        # on both platforms: the first removal fails with WinError 145,
+        # and the retry gets a fresh bounded window after the wait used
+        # its own deadline. The directory must still be gone on success.
+        witness = DescendantWitness()
+        self.addCleanup(shutil.rmtree, witness.temp.name, ignore_errors=True)
+        witness.RUN_TIMEOUT = .2
+        witness.commanded = True
+        waited = []
+        def slow_wait(deadline):
+            waited.append(True)
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+        cleanup_attempts = []
+        retry_attempts = []
+        real_temp_rmtree = witness.temp._rmtree
+        def windows_first_rmtree(path, *args, **kwargs):
+            cleanup_attempts.append(path)
+            if len(cleanup_attempts) == 1:
+                error = OSError(145, 'The directory is not empty')
+                error.winerror = 145
+                raise error
+            return real_temp_rmtree(path, *args, **kwargs)
+        real_rmtree = shutil.rmtree
+        def windows_rmtree(path, *args, **kwargs):
+            retry_attempts.append(path)
+            if len(retry_attempts) == 1:
+                error = OSError(145, 'The directory is not empty')
+                error.winerror = 145
+                raise error
+            return real_rmtree(path, *args, **kwargs)
+        with mock.patch.object(witness, 'wait_for_started_processes',
+                               side_effect=slow_wait), \
+                mock.patch.object(witness.temp, '_rmtree',
+                                  side_effect=windows_first_rmtree), \
+                mock.patch('shutil.rmtree', side_effect=windows_rmtree):
+            with witness:
+                pass
+        self.assertTrue(waited, 'process wait did not run')
+        self.assertEqual(len(cleanup_attempts), 1,
+                         'temporary directory cleanup did not run')
+        self.assertEqual(len(retry_attempts), 2,
+                         'removal retry did not use a fresh bounded window')
+        self.assertFalse(Path(witness.temp.name).exists(),
+                         'marker directory survived a transient WinError 145')
+
     def test_cleanup_reports_failure_when_removal_keeps_racing(self):
         # A retry that cannot remove the marker directory before its
         # bound must raise the last error instead of returning success.
@@ -1849,11 +1919,16 @@ pathlib.Path(%r).write_text(
                 self.assertFalse(Path(witness.temp.name).exists(),
                                  'marker directory survived cleanup')
 
-    def assert_cleanup_observes_delayed_child(self, *, publish_spawn_record):
+    def assert_cleanup_observes_delayed_child(self, *, publish_spawn_record,
+                                              observation_budget=None,
+                                              publication_delay=0,
+                                              expect_child=True):
         # The writer may be scheduled before cleanup starts. It must not
         # publish until the actual parent observation, and the child's own
         # complete report must follow an observed missing child report.
         witness = DescendantWitness()
+        if observation_budget is None:
+            observation_budget = witness.PUBLICATION_DEADLINE
         self.addCleanup(witness.temp.cleanup)
         self.addCleanup(witness.listener.close)
         self.addCleanup(witness.stop_listener.close)
@@ -1877,14 +1952,20 @@ pathlib.Path(%r).write_text(
 
         def publish():
             try:
-                if not parent_observed.wait(2):
+                if not witness.wait_for_event(
+                        parent_observed,
+                        time.monotonic() + witness.PUBLICATION_DEADLINE):
                     raise AssertionError('writer never observed the parent observation')
+                if publication_delay:
+                    time.sleep(publication_delay)
                 if publish_spawn_record:
                     phase.write_text('spawning\n%s\n' % parent_token, encoding='utf-8')
                     Path(str(witness.marker) + '.child').write_text(
                         '%d\n%s\n' % (child_pid, parent_token), encoding='utf-8')
                 spawn_published.set()
-                if not release_child.wait(2):
+                if not witness.wait_for_event(
+                        release_child,
+                        time.monotonic() + witness.PUBLICATION_DEADLINE):
                     raise AssertionError('cleanup never read the pending child report')
                 if cancel_publication.is_set():
                     return
@@ -1899,8 +1980,12 @@ pathlib.Path(%r).write_text(
             if pid == parent_pid:
                 self.assertEqual(identity, parent_token)
                 parent_observed.set()
-                self.assertTrue(spawn_published.wait(max(0.0, seconds)),
-                                'writer did not publish the spawn phase')
+                self.assertTrue(
+                    witness.wait_for_event(
+                        spawn_published,
+                        time.monotonic() + witness.PUBLICATION_DEADLINE),
+                    'writer did not publish the spawn phase within %g s'
+                    % witness.PUBLICATION_DEADLINE)
                 return not publish_spawn_record
             return True
 
@@ -1915,23 +2000,31 @@ pathlib.Path(%r).write_text(
 
         writer = threading.Thread(target=publish, daemon=True)
         writer.start()
-        self.addCleanup(writer.join, 2)
+        self.addCleanup(writer.join, witness.PUBLICATION_DEADLINE)
         try:
             with mock.patch.object(sys.modules[__name__], 'observe_process_exit',
                                    side_effect=observe), \
                     mock.patch.object(witness, 'read_report', side_effect=observe_report):
-                witness.wait_for_started_processes(time.monotonic() + 2)
+                witness.wait_for_started_processes(
+                    time.monotonic() + observation_budget)
         finally:
             if not child_pending.is_set():
                 cancel_publication.set()
                 release_child.set()
-            writer.join(timeout=2)
+            writer.join(timeout=witness.PUBLICATION_DEADLINE)
         self.assertFalse(writer.is_alive(), 'publication thread did not finish')
-        self.assertEqual(calls, [(parent_pid, parent_token), (child_pid, child_token)],
-                         'the matching descendant report was never observed')
+        if expect_child:
+            self.assertEqual(
+                calls, [(parent_pid, parent_token), (child_pid, child_token)],
+                'the matching descendant report was never observed')
+        else:
+            self.assertIn((parent_pid, parent_token), calls,
+                          'the parent observation did not run')
         self.assertTrue(child_pending.is_set(), 'cleanup never observed a pending child')
         self.assertFalse(writer_errors, 'publication failed: %r' % writer_errors)
         self.assertTrue(writer_finished.is_set(), 'child report was not fully published')
+        self.assertTrue(spawn_published.is_set(),
+                        'writer did not publish the spawn phase')
 
     @requires_process_identity
     def test_cleanup_does_not_infer_no_child_from_a_missing_spawn_record(self):
@@ -1945,6 +2038,16 @@ pathlib.Path(%r).write_text(
         # Both the complete spawn record and descendant report appear only
         # after cleanup began observing the parent.
         self.assert_cleanup_observes_delayed_child(publish_spawn_record=True)
+
+    @requires_process_identity
+    def test_delayed_spawn_phase_publication_is_bounded_not_immediate(self):
+        # A writer that publishes after a short observation budget must
+        # not turn into an immediate assertion failure: the harness waits
+        # bounded for the publication, and an expired production deadline
+        # still ends the descendant wait without an unbounded pass.
+        self.assert_cleanup_observes_delayed_child(
+            publish_spawn_record=True, observation_budget=.01,
+            publication_delay=.15, expect_child=False)
 
     @requires_process_identity
     def test_instance_token_never_names_another_instance(self):
