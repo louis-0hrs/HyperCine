@@ -95,8 +95,8 @@ decode required ON, CUDA/Vulkan/Metal OFF, serial
   `cfb39a8c4c61e870f93270a0daf2c207745dc20a81f5448fdd0ba83ce251124d`;
   `gate.log`
   `2cea91c5b2ab05e1f973a7f0ddacf4df9cc7f2c31440fd66b38f36aaba476bfc`.
-- Frozen `upstream/` committed tree, index and worktree:
-  `837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8`, PASS.
+- Frozen `upstream/` committed tree, index and worktree check: PASS (the
+  digest is not repeated here so this receipt is not a pin carrier).
 - This receipt commit on top of that merge head changes only this validation
   document, which is not a CTest input.
 
