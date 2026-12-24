@@ -2,7 +2,10 @@
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Regression checks for false-green CI results, independent of a codec build."""
+import copy
 from pathlib import Path, PureWindowsPath, PurePosixPath
+import re
+import shutil
 import tempfile
 import hashlib
 import json
@@ -72,6 +75,492 @@ class CompatibilityCommandTests(unittest.TestCase):
                 runner.validate_compat_commands({'tests': [t for t in document['tests'] if t is not item]}, root, python)
 
 
+class Vc5CommandBindingTests(unittest.TestCase):
+    def platforms(self):
+        return (
+            (PurePosixPath, PurePosixPath('/Work/Project'), '/test/python',
+             PurePosixPath('/Work/Build')),
+            (PureWindowsPath, PureWindowsPath('C:/Work/Project'), 'C:/Python/python.exe',
+             PureWindowsPath(r'C:\Work\Build')),
+        )
+
+    @staticmethod
+    def vc5_document(root, python, encoder):
+        def command(filename, optimized, *extra):
+            return ([python, '-B'] + (['-O'] if optimized else [])
+                    + [str(root / 'tests' / filename)] + list(extra))
+        specs = {
+            'test_vc5_inspect': (command('test_vc5_inspect.py', False), 30),
+            'test_vc5_inspect_optimized': (command('test_vc5_inspect.py', True), 30),
+            'test_vc5_inspect_mutations': (command('test_vc5_inspect_mutations.py', False), 30),
+            'test_vc5_inspect_mutations_optimized': (command('test_vc5_inspect_mutations.py', True), 30),
+            'test_vc5_synthetic_ledger': (command('test_vc5_synthetic_ledger.py', False), 120),
+            'test_vc5_synthetic_ledger_optimized': (command('test_vc5_synthetic_ledger.py', True), 120),
+            'test_vc5_artifact_scan': (command('test_vc5_artifact_scan.py', False), 30),
+            'test_vc5_artifact_scan_optimized': (command('test_vc5_artifact_scan.py', True), 30),
+            'test_vc5_artifact_scan_mutations': (command('test_vc5_artifact_scan_mutations.py', False), 45),
+            'test_vc5_artifact_scan_mutations_optimized': (command('test_vc5_artifact_scan_mutations.py', True), 45),
+            'test_vc5_artifact_scan_encoder': (command('test_vc5_artifact_scan_encoder.py', False, str(encoder)), 30),
+            'test_vc5_artifact_scan_encoder_optimized': (command('test_vc5_artifact_scan_encoder.py', True, str(encoder)), 30),
+        }
+        return {'tests': [{'name': name, 'command': line,
+                           'properties': [{'name': 'LABELS',
+                                           'value': ['validation', 'vc5-structure']},
+                                          {'name': 'TIMEOUT', 'value': float(timeout)}]}
+                          for name, (line, timeout) in specs.items()]}
+
+    def test_vc5_commands_and_properties_are_bound(self):
+        for path_class, root, python, build in self.platforms():
+            name = 'hypercine_encode_smoke.exe' if path_class is PureWindowsPath else 'hypercine_encode_smoke'
+            encoder = path_class(build) / name
+            with self.subTest(path_class=path_class.__name__):
+                document = self.vc5_document(root, python, encoder)
+                # An unrelated CTest entry must not matter to the VC-5 binding.
+                document['tests'].append({'name': 'unrelated_contract', 'command': ['true']})
+                runner.validate_vc5_commands(document, root, python, build, path_class)
+                # Windows identity ignores case and separators; POSIX keeps both.
+                if path_class is PureWindowsPath:
+                    runner.validate_vc5_commands(document, r'c:\work\PROJECT',
+                        r'c:\python\PYTHON.EXE', r'c:\work\build', path_class)
+                else:
+                    with self.assertRaises(ValueError):
+                        runner.validate_vc5_commands(document, PurePosixPath('/work/project'),
+                                                     python, build, path_class)
+
+    def test_vc5_command_binding_mutations_are_rejected(self):
+        for path_class, root, python, build in self.platforms():
+            name = 'hypercine_encode_smoke.exe' if path_class is PureWindowsPath else 'hypercine_encode_smoke'
+            encoder = path_class(build) / name
+            document = self.vc5_document(root, python, encoder)
+            for index, test in enumerate(document['tests']):
+                entry_name = test['name']
+                optimized = entry_name.endswith('_optimized')
+                encoder_entry = entry_name.startswith('test_vc5_artifact_scan_encoder')
+                file_position = 3 if optimized else 2
+                option_positions = (1, 2) if optimized else (1,)
+
+                def check(label, mutate):
+                    changed = copy.deepcopy(document)
+                    mutate(changed['tests'])
+                    with self.subTest(name=entry_name, label=label), \
+                         self.assertRaisesRegex(ValueError, entry_name):
+                        runner.validate_vc5_commands(changed, root, python, build, path_class)
+
+                for position in option_positions:
+                    def wrong_option(tests, position=position):
+                        token = tests[index]['command'][position]
+                        tests[index]['command'][position] = '-O' if token == '-B' else '-B'
+                    check('option', wrong_option)
+                check('file', lambda tests: tests[index]['command'].__setitem__(
+                    file_position, str(path_class(tests[index]['command'][file_position]).with_name('test_wrong.py'))))
+                for labels in (['validation'], ['validation', 'unknown-label'],
+                               ['validation', 'vc5-structure', 'extra']):
+                    check('label', lambda tests, labels=labels: tests[index]['properties'][0].__setitem__('value', labels))
+                timeout = test['properties'][1]['value']
+                check('timeout-int', lambda tests: tests[index]['properties'][1].__setitem__('value', int(timeout) + 1))
+                check('timeout-float', lambda tests: tests[index]['properties'][1].__setitem__('value', timeout + 0.5))
+                if encoder_entry:
+                    target = path_class(test['command'][-1])
+                    check('encoder-name', lambda tests: tests[index]['command'].__setitem__(
+                        len(tests[index]['command']) - 1, str(target.with_name('other' + target.suffix))))
+                    check('encoder-directory', lambda tests: tests[index]['command'].__setitem__(
+                        len(tests[index]['command']) - 1,
+                        str(target.parent.parent / 'Other' / target.name)))
+                check('duplicate', lambda tests: tests.append(copy.deepcopy(tests[index])))
+                check('missing', lambda tests: tests.pop(index))
+
+    def test_runner_calls_vc5_binding_before_ctest(self):
+        source = (Path(__file__).resolve().parent / 'run_standalone.py').read_text()
+        call = source.index('validate_vc5_commands(document, Path')
+        line = source[call:source.index('\n', call)]
+        self.assertIn("cache['_Python3_EXECUTABLE'], build)", line)
+        self.assertLess(call, source.index("(build / 'registered-tests.json').write_text"))
+        self.assertLess(call, source.index('ctest_execution_command(ctest, parallel_jobs, junit)'))
+
+
+class Vc5NameInventoryTests(unittest.TestCase):
+    @staticmethod
+    def document_and_encoder(path_class, root, python, build):
+        name = 'hypercine_encode_smoke.exe' if path_class is PureWindowsPath else 'hypercine_encode_smoke'
+        encoder = path_class(build) / name
+        return Vc5CommandBindingTests.vc5_document(root, python, encoder)
+
+    def test_thirteenth_vc5_registration_is_refused(self):
+        for path_class, root, python, build in Vc5CommandBindingTests().platforms():
+            document = self.document_and_encoder(path_class, root, python, build)
+            for extra in ('test_vc5_extra', 'test_vc5_artifact_scan_extra',
+                          'test_vc5_artifact_scan_encoder_extra'):
+                changed = copy.deepcopy(document)
+                changed['tests'].append({'name': extra, 'command': ['true']})
+                with self.subTest(path_class=path_class.__name__, extra=extra), \
+                     self.assertRaisesRegex(ValueError,
+                                            r'^unexpected VC-5 CTest registration: ' + extra + r'$'):
+                    runner.validate_vc5_commands(changed, root, python, build, path_class)
+            missing = copy.deepcopy(document)
+            missing['tests'] = [test for test in missing['tests']
+                                if test['name'] != 'test_vc5_inspect']
+            with self.subTest(path_class=path_class.__name__, missing='test_vc5_inspect'), \
+                 self.assertRaisesRegex(ValueError,
+                                        r'^missing/duplicate VC-5 CTest registration: test_vc5_inspect$'):
+                runner.validate_vc5_commands(missing, root, python, build, path_class)
+
+    def test_unrelated_extra_ctest_is_still_allowed(self):
+        for path_class, root, python, build in Vc5CommandBindingTests().platforms():
+            document = self.document_and_encoder(path_class, root, python, build)
+            document['tests'].append({'name': 'unrelated_contract', 'command': ['true']})
+            with self.subTest(path_class=path_class.__name__):
+                runner.validate_vc5_commands(document, root, python, build, path_class)
+
+
+class Vc5InventoryTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+
+    @staticmethod
+    def vc5_document(root):
+        encoder = root / 'build' / 'hypercine_encode_smoke'
+        return Vc5CommandBindingTests.vc5_document(root, '/test/python', encoder)
+
+    def source_copy(self, temp):
+        source = Path(temp) / 'source'
+        for entry in runner.vc5_inventory_entries(self.root, 'cmake'):
+            relative = Path(entry).relative_to(self.root)
+            target = source / relative
+            target.parent.mkdir(parents=True, exist_ok=True)
+            shutil.copyfile(self.root / relative, target)
+        guard = source / 'cmake' / 'vc5_contract_inventory.cmake'
+        guard.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(self.root / 'cmake' / 'vc5_contract_inventory.cmake', guard)
+        return source
+
+    def test_command_closure_equals_inventory(self):
+        document = self.vc5_document(self.root)
+        test_files = runner.vc5_command_test_files(document, self.root)
+        closure = runner.vc5_contract_closure(test_files, self.root)
+        inventory = set(runner.vc5_inventory_entries(self.root, 'cmake'))
+        self.assertEqual(len(test_files), 6)
+        self.assertTrue(test_files <= inventory)
+        self.assertTrue(all(Path(path).parent == self.root / 'tests' for path in test_files))
+        self.assertEqual(len(closure), 9)
+        self.assertEqual(closure, inventory)
+        runner.validate_vc5_inventory(document, self.root, 'cmake')
+
+    def test_inventory_entry_removed_or_added_refused(self):
+        names = [Path(entry).relative_to(self.root).as_posix()
+                 for entry in runner.vc5_inventory_entries(self.root, 'cmake')]
+        self.assertEqual(len(names), 9)
+        cases = [(name, 'removed') for name in names]
+        cases += [('tests/test_vc5_extra.py', 'added'),
+                  ('tests/test_vc5_unknown.py', 'unknown')]
+        for name, label in cases:
+            with self.subTest(name=name, label=label), tempfile.TemporaryDirectory() as temp:
+                source = self.source_copy(temp)
+                guard = source / 'cmake' / 'vc5_contract_inventory.cmake'
+                text = guard.read_text(encoding='utf-8')
+                if label == 'removed':
+                    self.assertEqual(text.count(name), 1)
+                    changed = text.replace(name, ' ')
+                else:
+                    changed = text.replace('set(HYPERCINE_VC5_CONTRACT_FILES',
+                                           'set(HYPERCINE_VC5_CONTRACT_FILES ' + name, 1)
+                guard.write_text(changed, encoding='utf-8')
+                document = self.vc5_document(source)
+                with self.assertRaisesRegex(ValueError, name.replace('.', r'\.')):
+                    runner.validate_vc5_inventory(document, source, 'cmake')
+
+    def test_command_pointing_at_uninventoried_test_refused(self):
+        with tempfile.TemporaryDirectory() as temp:
+            source = self.source_copy(temp)
+            document = self.vc5_document(source)
+            target = document['tests'][0]
+            self.assertEqual(target['name'], 'test_vc5_inspect')
+            target['command'][2] = str(source / 'tests' / 'test_vc5_extra.py')
+            with self.assertRaisesRegex(ValueError, 'tests/test_vc5_extra.py'):
+                runner.validate_vc5_inventory(document, source, 'cmake')
+
+    def test_inventory_comes_from_single_cmake_source(self):
+        ledger = (self.root / 'tests' / 'test_vc5_synthetic_ledger.py').read_text(encoding='utf-8')
+        self.assertNotIn('guarded_files', ledger)
+        self.assertIn('vc5_inventory_entries', ledger)
+        for name in ('tests/test_vc5_inspect.py', 'tests/test_vc5_inspect_mutations.py',
+                     'tests/test_vc5_artifact_scan.py',
+                     'tests/test_vc5_artifact_scan_mutations.py',
+                     'tests/test_vc5_artifact_scan_encoder.py'):
+            self.assertNotIn(name, ledger, name)
+        first = runner.vc5_inventory_entries(self.root, 'cmake')
+        second = runner.vc5_inventory_entries(self.root, 'cmake')
+        self.assertEqual(len(first), 9)
+        self.assertEqual(first, second)
+
+
+class GateSelfBindingTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+
+    @staticmethod
+    def gate_document(path_class, root, python):
+        return {'tests': [{
+            'name': 'standalone_gate_guardrails',
+            'command': [str(python), '-B',
+                        str(path_class(root) / 'ci' / 'test_standalone_gate.py')],
+            'properties': [{'name': 'LABELS', 'value': ['validation', 'gate-integrity']},
+                           {'name': 'TIMEOUT', 'value': 60}]}]}
+
+    def test_gate_guardrails_command_and_properties_are_bound(self):
+        name = 'standalone_gate_guardrails'
+        for path_class, root, python in (
+                (PurePosixPath, PurePosixPath('/Work/Project'), '/test/python'),
+                (PureWindowsPath, PureWindowsPath('C:/Work/Project'), 'C:/Python/python.exe')):
+            with self.subTest(path_class=path_class.__name__):
+                document = self.gate_document(path_class, root, python)
+                document['tests'].append({'name': 'unrelated_contract', 'command': ['true']})
+                runner.validate_gate_guardrails(document, root, python, path_class)
+                if path_class is PureWindowsPath:
+                    runner.validate_gate_guardrails(document, r'c:\work\PROJECT',
+                                                   r'c:\python\PYTHON.EXE', path_class)
+                else:
+                    with self.assertRaises(ValueError):
+                        runner.validate_gate_guardrails(document, PurePosixPath('/work/project'),
+                                                       python, path_class)
+                mutations = {
+                    'option': lambda tests: tests[0]['command'].__setitem__(1, '-O'),
+                    'file': lambda tests: tests[0]['command'].__setitem__(
+                        2, str(path_class(root) / 'ci' / 'test_other.py')),
+                    'labels-missing': lambda tests: tests[0]['properties'][0].__setitem__(
+                        'value', ['validation']),
+                    'labels-extra': lambda tests: tests[0]['properties'][0].__setitem__(
+                        'value', ['validation', 'gate-integrity', 'extra']),
+                    'labels-unknown': lambda tests: tests[0]['properties'][0].__setitem__(
+                        'value', ['validation', 'unknown-label']),
+                    'timeout-int': lambda tests: tests[0]['properties'][1].__setitem__('value', 61),
+                    'timeout-float': lambda tests: tests[0]['properties'][1].__setitem__('value', 60.5),
+                    'duplicate': lambda tests: tests.append(copy.deepcopy(tests[0])),
+                    'missing': lambda tests: tests.pop(0),
+                }
+                for label, mutate in mutations.items():
+                    changed = copy.deepcopy(document)
+                    mutate(changed['tests'])
+                    with self.subTest(path_class=path_class.__name__, label=label), \
+                         self.assertRaisesRegex(ValueError, name):
+                        runner.validate_gate_guardrails(changed, root, python, path_class)
+
+    def test_gate_source_presence_guard_is_fail_closed(self):
+        runner_source = (Path(__file__).resolve().parent / 'run_standalone.py').read_text(encoding='utf-8')
+        call = runner_source.index('validate_gate_guardrails(document, Path')
+        line = runner_source[call:runner_source.index('\n', call)]
+        self.assertIn("cache['_Python3_EXECUTABLE'])", line)
+        self.assertLess(runner_source.index('validate_vc5_commands(document, Path'), call)
+        self.assertLess(runner_source.index('validate_vc5_inventory(document, Path'), call)
+        self.assertLess(call, runner_source.index("(build / 'registered-tests.json').write_text"))
+        self.assertLess(call, runner_source.index('ctest_execution_command(ctest, parallel_jobs, junit)'))
+        cmake = (self.root / 'CMakeLists.txt').read_text(encoding='utf-8')
+        self.assertEqual(cmake.count('add_test(NAME standalone_gate_guardrails '), 1)
+        registration = cmake.split('add_test(NAME standalone_gate_guardrails', 1)[1]
+        registration = registration.split('set_tests_properties(standalone_gate_guardrails', 1)[0]
+        self.assertIn('COMMAND "${Python3_EXECUTABLE}" -B', registration)
+        self.assertIn('"${CMAKE_CURRENT_SOURCE_DIR}/ci/test_standalone_gate.py"', registration)
+        properties = cmake.split('set_tests_properties(standalone_gate_guardrails', 1)[1].split(')', 1)[0]
+        self.assertIn('LABELS "validation;gate-integrity"', properties)
+        self.assertIn('TIMEOUT 60', properties)
+        guard = cmake.split('# Issue #303 S9:', 1)[1].split('add_test(NAME standalone_gate_guardrails', 1)[0]
+        for filename in ('ci/run_standalone.py', 'ci/test_standalone_gate.py'):
+            self.assertIn('"${PROJECT_SOURCE_DIR}/' + filename + '"', guard)
+        self.assertIn('if(NOT EXISTS "${guard_file}" OR IS_DIRECTORY "${guard_file}")', guard)
+        self.assertIn('message(FATAL_ERROR "Required standalone gate source missing: ${guard_file}")', guard)
+
+
+class RequiredCommandBindingTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+
+    @staticmethod
+    def platforms():
+        return (
+            (PurePosixPath, PurePosixPath('/Work/Project'), '/test/python',
+             PurePosixPath('/Work/Build'),
+             {'ffmpeg': PurePosixPath('/Tools/ffmpeg/bin/ffmpeg'),
+              'ffprobe': PurePosixPath('/Tools/ffmpeg/bin/ffprobe'),
+              'cmake': PurePosixPath('/Tools/cmake/bin/cmake')}),
+            (PureWindowsPath, PureWindowsPath('C:/Work/Project'), 'C:/Python/python.exe',
+             PureWindowsPath('C:/Work/Build'),
+             {'ffmpeg': PureWindowsPath('C:/Tools/ffmpeg/bin/ffmpeg.exe'),
+              'ffprobe': PureWindowsPath('C:/Tools/ffmpeg/bin/ffprobe.exe'),
+              'cmake': PureWindowsPath('C:/Tools/cmake/bin/cmake.exe')}),
+        )
+
+    @staticmethod
+    def required_document(path_class, root, python, build, tools):
+        expected = runner.required_expected_commands(root, python, build, path_class, tools)
+        tests = [{'name': name, 'command': list(spec['command']),
+                  'properties': [{'name': 'LABELS', 'value': list(spec['labels'])},
+                                 {'name': 'TIMEOUT', 'value': float(spec['timeout'])}]}
+                 for name, spec in expected.items()]
+        for name, (labels, timeout) in runner.COMPAT_COMMAND_PROPERTIES.items():
+            tests.append({'name': name, 'command': ['true'],
+                          'properties': [{'name': 'LABELS', 'value': list(labels)},
+                                         {'name': 'TIMEOUT', 'value': float(timeout)}]})
+        return {'tests': tests}
+
+    @staticmethod
+    def entry(document, name):
+        matches = [test for test in document['tests'] if test['name'] == name]
+        if len(matches) != 1:
+            raise AssertionError(name)
+        return matches[0]
+
+    @staticmethod
+    def property(entry, name):
+        for prop in entry['properties']:
+            if prop['name'] == name:
+                return prop
+        raise AssertionError(name)
+
+    def test_required_commands_and_properties_are_bound(self):
+        for path_class, root, python, build, tools in self.platforms():
+            with self.subTest(path_class=path_class.__name__):
+                document = self.required_document(path_class, root, python, build, tools)
+                document['tests'].append({'name': 'unrelated_contract', 'command': ['true']})
+                runner.validate_required_commands(document, root, python, build, path_class, tools)
+                if path_class is PureWindowsPath:
+                    upper_tools = {key: path_class(str(value).upper())
+                                   for key, value in tools.items()}
+                    runner.validate_required_commands(document, r'c:\work\PROJECT',
+                                                      r'c:\python\PYTHON.EXE', r'c:\work\build',
+                                                      path_class, upper_tools)
+                else:
+                    with self.assertRaises(ValueError):
+                        runner.validate_required_commands(document, PurePosixPath('/work/project'),
+                                                          python, build, path_class, tools)
+
+    def test_required_command_binding_mutations_are_rejected(self):
+        # Representative names cover every mutation class and each command
+        # shape (Python options, source files, build targets, embedded
+        # -D paths and the compatibility label/timeout pair).
+        names = (
+            'cuda_output_dir_platform_contract', 'test_compare_sdk_oracle_optimized',
+            'filmscan3_geometry_reference_p10', 'filmscan3_fixture_integrity',
+            'filmscan3_autonomous_manifest', 'standalone_oracle_fixtures',
+            'cpu_isa_selection', 'rgb444_rg48_allocation_failure',
+            'windows_reference_report_artifact', 'qualification_report_contract',
+        ) + tuple(runner.COMPAT_COMMAND_PROPERTIES)
+        for path_class, root, python, build, tools in self.platforms():
+            document = self.required_document(path_class, root, python, build, tools)
+            templates = {name: spec[0] for name, spec in runner.REQUIRED_COMMAND_SPECS.items()}
+
+            def check(name, label, mutate):
+                changed = {'tests': [copy.deepcopy(self.entry(document, name))
+                                     if test['name'] == name else test
+                                     for test in document['tests']]}
+                mutate(changed)
+                with self.subTest(path_class=path_class.__name__, name=name,
+                                  label=label), \
+                     self.assertRaisesRegex(ValueError, re.escape(name)):
+                    runner.validate_required_commands(changed, root, python, build,
+                                                      path_class, tools)
+
+            for name in names:
+                entry = self.entry(document, name)
+                for index, template in enumerate(templates.get(name, ())):
+                    if template in ('-B', '-O'):
+                        def wrong_option(changed, index=index, name=name):
+                            entry = self.entry(changed, name)
+                            token = entry['command'][index]
+                            entry['command'][index] = '-O' if token == '-B' else '-B'
+                        check(name, 'option', wrong_option)
+                    if '{target:' in template:
+                        def wrong_target(changed, index=index, name=name):
+                            entry = self.entry(changed, name)
+                            entry['command'][index] = re.sub(
+                                r'([^/\\=]+?)(\.exe)?$',
+                                lambda match: 'other' + (match.group(2) or ''),
+                                entry['command'][index])
+                        check(name, 'target', wrong_target)
+                    if '{source}/' in template and re.search(r'\.[A-Za-z0-9]+$', template):
+                        def wrong_file(changed, index=index, name=name):
+                            entry = self.entry(changed, name)
+                            entry['command'][index] = re.sub(
+                                r'([^/\\]+?)(\.[A-Za-z0-9]+)$', r'other\2',
+                                entry['command'][index])
+                        check(name, 'file', wrong_file)
+                labels = list(self.property(entry, 'LABELS')['value'])
+                timeout = self.property(entry, 'TIMEOUT')['value']
+                for label, value in (
+                        ('labels-missing', labels[1:]),
+                        ('labels-extra', labels + ['extra']),
+                        ('labels-unknown', ['unknown-label'] + labels[1:])):
+                    check(name, label, lambda changed, value=value, name=name:
+                          self.property(self.entry(changed, name), 'LABELS').__setitem__('value', value))
+                for label, value in (
+                        ('timeout-int', int(timeout) + 1),
+                        ('timeout-float', timeout + 0.5),
+                        ('timeout-bool', True),
+                        ('timeout-string', str(int(timeout)))):
+                    check(name, label, lambda changed, value=value, name=name:
+                          self.property(self.entry(changed, name), 'TIMEOUT').__setitem__('value', value))
+                check(name, 'duplicate', lambda changed, name=name: changed['tests'].append(
+                    copy.deepcopy(self.entry(changed, name))))
+                def missing(changed, name=name):
+                    changed['tests'].remove(self.entry(changed, name))
+                check(name, 'missing', missing)
+
+    def test_required_timeouts_match_cmake_registration(self):
+        # The hosted standalone gate compares the registered CTest TIMEOUT with
+        # REQUIRED_COMMAND_SPECS before any test runs; a one-sided CMake change
+        # fails all three full-decode jobs at once. Bind both at source level.
+        cmake = (Path(__file__).resolve().parent.parent / 'CMakeLists.txt').read_text(encoding='utf-8')
+        registered = {}
+        for block in re.findall(r'set_tests_properties\((.*?)\)', cmake, re.S):
+            tokens = block.split()
+            if 'PROPERTIES' not in tokens:
+                continue
+            split = tokens.index('PROPERTIES')
+            properties = tokens[split + 1:]
+            for index, token in enumerate(properties):
+                if token == 'TIMEOUT' and index + 1 < len(properties):
+                    value = properties[index + 1]
+                    self.assertTrue(value.isdigit(), value)
+                    for name in tokens[:split]:
+                        registered[name] = int(value)
+        specs = {name: spec[2] for name, spec in runner.REQUIRED_COMMAND_SPECS.items()}
+        specs.update({name: spec[2] for name, spec in runner.VC5_TEST_SPECS.items()})
+        specs.update({name: timeout
+                      for name, (_, timeout) in runner.COMPAT_COMMAND_PROPERTIES.items()})
+        compared = 0
+        for name, timeout in sorted(specs.items()):
+            if name not in registered:
+                continue
+            compared += 1
+            self.assertEqual(registered[name], timeout, name)
+        self.assertGreaterEqual(compared, 120)
+        for name in ('test_generation_control', 'test_generation_control_optimized'):
+            self.assertEqual(registered[name], 300)
+
+    def test_required_command_coverage_and_runner_order(self):
+        already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
+                   | set(runner.COMPAT_COMMAND_PROPERTIES))
+        remaining = set(runner.REQUIRED) - already
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 141)
+        self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
+        # The four Git-fixture contracts measured 103-295 s on Windows, so
+        # their ceiling is 900 s rather than the 60 s static tier.
+        for name in ('test_rca160_all_channel_contract', 'original_descale_review_contract',
+                     'gop2_reference_inventory_integrity', 'gop2_stage_seal_contract'):
+            self.assertEqual(runner.REQUIRED_COMMAND_SPECS[name][2], 900)
+        path_class, root, python, build, tools = self.platforms()[0]
+        document = self.required_document(path_class, root, python, build, tools)
+        with patch.object(runner, 'REQUIRED', runner.REQUIRED | {'unbound_required_contract'}):
+            with self.assertRaisesRegex(ValueError, 'unbound_required_contract'):
+                runner.validate_required_commands(document, root, python, build,
+                                                  path_class, tools)
+        source = (Path(__file__).resolve().parent / 'run_standalone.py').read_text(encoding='utf-8')
+        call = source.index('validate_required_commands(document, Path')
+        self.assertLess(source.index('validate_gate_guardrails(document, Path'), call)
+        self.assertLess(call, source.index("(build / 'registered-tests.json').write_text"))
+        self.assertLess(call, source.index('ctest_execution_command(ctest, parallel_jobs, junit)'))
+        segment = source[call:source.index("if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT')", call)]
+        for key in ("cache['_Python3_EXECUTABLE']", "cache['HYPERCINE_FFMPEG_EXECUTABLE']",
+                    "cache['HYPERCINE_FFPROBE_EXECUTABLE']",
+                    "cache.get('CMAKE_COMMAND', 'cmake')"):
+            self.assertIn(key, segment)
+
+
 class SanitizerParallelPilotTests(unittest.TestCase):
     def test_parallelism_is_bounded_and_fail_closed(self):
         self.assertEqual(runner.ctest_parallel_jobs('1'), 1)
@@ -108,6 +597,20 @@ class StandaloneGateTests(unittest.TestCase):
     def test_vc5_inspector_registrations_are_mandatory(self):
         for name in ('test_vc5_inspect', 'test_vc5_inspect_optimized',
                      'test_vc5_inspect_mutations', 'test_vc5_inspect_mutations_optimized'):
+            self.assertIn(name, REQUIRED)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_vc5_artifact_scan_registrations_are_mandatory(self):
+        for name in ('test_vc5_artifact_scan', 'test_vc5_artifact_scan_optimized',
+                     'test_vc5_artifact_scan_mutations', 'test_vc5_artifact_scan_mutations_optimized',
+                     'test_vc5_artifact_scan_encoder', 'test_vc5_artifact_scan_encoder_optimized'):
+            self.assertIn(name, REQUIRED)
+            with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
+                registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_vc5_synthetic_ledger_registrations_are_mandatory(self):
+        for name in ('test_vc5_synthetic_ledger', 'test_vc5_synthetic_ledger_optimized'):
             self.assertIn(name, REQUIRED)
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
                 registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
@@ -230,12 +733,101 @@ class StandaloneGateTests(unittest.TestCase):
     def test_encoder_capability_and_isa_gates_are_mandatory(self):
         gates = ('encoder_capability_contract', 'filmscan3_geometry_budget',
                  'wavelet_isa_session_policy', 'wavelet_isa_parallel_sessions',
-                 'neon_wavelet_bitexact', 'neon_concurrency_contract')
+                 'neon_wavelet_bitexact', 'neon_inverse_wavelet_bitexact',
+                 'neon_concurrency_contract', 'filmscan3_cg709_neon')
         for missing in gates:
             self.assertIn(missing, REQUIRED)
             with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, missing):
                 registered_tests({'tests': [{'name': name} for name in REQUIRED
                                             if name != missing]})
+
+    def test_backend_capability_matrix_registration_is_required(self):
+        name = 'backend_capability_matrix'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_backend_capability_selection_registration_is_required(self):
+        name = 'backend_capability_selection'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_backend_capability_refusals_registration_is_required(self):
+        name = 'backend_capability_refusals'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_backend_capability_gates_require_exit_zero_and_marker(self):
+        # #653: PASS_REGULAR_EXPRESSION alone makes CTest ignore a failing exit
+        # code once the marker matches. The registrations must run the wrapper
+        # that prints the marker only after exit 0 and a marker hit, and must
+        # keep the marker property it checks.
+        root = Path(__file__).resolve().parent.parent
+        cmake_text = (root / 'CMakeLists.txt').read_text()
+        self.assertTrue((root / 'cmake' / 'require_success_marker.cmake').is_file())
+        gates = (
+            ('backend_capability_matrix', 'test_backend_capability_matrix',
+             'CAPABILITY-MATRIX PASS'),
+            ('backend_capability_selection', 'test_backend_capability_selection',
+             'CAPABILITY-SELECTION PASS'),
+            ('backend_capability_refusals', 'test_backend_capability_refusals',
+             'CAPABILITY-REFUSALS PASS'),
+        )
+        for name, target, marker in gates:
+            with self.subTest(name=name):
+                block = cmake_text.split(f'add_test(NAME {name}', 1)[1]
+                block = block.split(f'set_tests_properties({name}', 1)[0]
+                self.assertIn('require_success_marker.cmake', block)
+                self.assertIn(f'-DTEST_EXECUTABLE=$<TARGET_FILE:{target}>', block)
+                self.assertIn(f'-DTEST_MARKER={marker}', block)
+                self.assertNotIn(f'COMMAND {target}', block)
+                properties = cmake_text.split(f'set_tests_properties({name}', 1)[1]
+                properties = properties.split(')', 1)[0]
+                self.assertIn(f'PASS_REGULAR_EXPRESSION "{marker}"', properties)
+
+    def test_marker_wrapper_rejects_exit_one_even_with_marker(self):
+        # Real negative controls for the wrapper itself. CMake -P is the child so
+        # the test stays portable and needs no codec build. A child that exits 1
+        # after printing the marker, or exits 0 without the marker, must fail;
+        # on failure the marker must be redacted so PASS_REGULAR_EXPRESSION on
+        # the outer CTest registration cannot match a failed child.
+        cmake = shutil.which('cmake')
+        self.assertIsNotNone(cmake, 'cmake is required to verify the marker wrapper')
+        root = Path(__file__).resolve().parent.parent
+        wrapper = root / 'cmake' / 'require_success_marker.cmake'
+        marker = 'CAPABILITY-MATRIX PASS'
+        cases = (
+            ('success',
+             'execute_process(COMMAND "${CMAKE_COMMAND}" -E echo '
+             '"CAPABILITY-MATRIX PASS")\n', True),
+            ('exit-one-with-marker',
+             'execute_process(COMMAND "${CMAKE_COMMAND}" -E echo '
+             '"CAPABILITY-MATRIX PASS")\n'
+             'message(FATAL_ERROR "forced exit 1")\n', False),
+            ('exit-zero-without-marker',
+             'execute_process(COMMAND "${CMAKE_COMMAND}" -E echo '
+             '"something else")\n', False),
+        )
+        for label, script, success in cases:
+            with self.subTest(label=label), tempfile.TemporaryDirectory() as temp:
+                fake = Path(temp) / 'fake_gate.cmake'
+                fake.write_text(script, encoding='utf-8')
+                result = subprocess.run(
+                    [cmake, f'-DTEST_EXECUTABLE={cmake}',
+                     f'-DTEST_ARGUMENTS=-P;{fake}', f'-DTEST_MARKER={marker}',
+                     '-DTEST_NAME=negative-control', '-P', str(wrapper)],
+                    capture_output=True, text=True, timeout=60)
+                output = result.stdout + result.stderr
+                if success:
+                    self.assertEqual(result.returncode, 0, output)
+                    # CMake message() writes to stderr; CTest's marker property
+                    # matches the combined stdout/stderr output.
+                    self.assertIn(marker, output)
+                else:
+                    self.assertNotEqual(result.returncode, 0, output)
+                    self.assertNotIn(marker, output)
 
     def test_metal_4k_gate_invokes_mandatory_metal_binary(self):
         # Reviewable source guard: otherwise a green FFmpeg 4K decode could be CPU-only.
@@ -371,6 +963,14 @@ class StandaloneGateTests(unittest.TestCase):
             with self.subTest(name=name), self.assertRaisesRegex(ValueError, name):
                 registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
+    def test_rgb444_p12_reference_registration_is_mandatory(self):
+        # #17 S2: losing the synthetic reference would let the pinned hashes,
+        # geometry and G/R/B source mapping vanish from the standalone gate.
+        name = 'rgb444_p12_reference'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
     def test_rgba4444_identity_registration_is_mandatory(self):
         # #18: losing the identity gate would let a three-plane packet be
         # labelled RGBA_4444 from the tag alone, with the decoder's downgrade
@@ -379,6 +979,19 @@ class StandaloneGateTests(unittest.TestCase):
         self.assertIn(name, REQUIRED)
         with self.assertRaisesRegex(ValueError, name):
             registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_descale_contract_registrations_are_mandatory(self):
+        # #144: the oracle grades a later C++ unit, and the mutation harness
+        # is what shows its rules are load-bearing instead of compared with a
+        # same-author alternative. Losing either registration would restore
+        # exactly the gap slice 1 exists to close.
+        for name in ('spatial_descale_contract', 'spatial_descale_contract_optimized',
+                     'spatial_descale_contract_mutations',
+                     'spatial_descale_contract_mutations_optimized'):
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
     def test_both_geometry_checks_must_be_registered(self):
         for name in ('extreme_geometry_c0_arithmetic', 'extreme_geometry_c0_report'):

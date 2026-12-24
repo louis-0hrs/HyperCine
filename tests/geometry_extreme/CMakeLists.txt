@@ -11,3 +11,5 @@ add_test(NAME extreme_geometry_c0_arithmetic
 add_test(NAME extreme_geometry_c0_report
     COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/audit.py"
         --verify "${CMAKE_CURRENT_SOURCE_DIR}/../../docs/validation/extreme-geometry-c0.json")
+set_tests_properties(extreme_geometry_c0_arithmetic extreme_geometry_c0_report
+    PROPERTIES LABELS "geometry;validation" TIMEOUT 60)
