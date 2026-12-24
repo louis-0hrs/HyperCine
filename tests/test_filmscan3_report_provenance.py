@@ -98,31 +98,62 @@ class FilmScan3ReportProvenance(unittest.TestCase):
 
     def test_source_provenance_reads_git_without_publishing_output(self):
         commit = 'b' * 40
-        outputs = {('rev-parse', 'HEAD'): commit + '\r\n',
-                   ('status', '--porcelain'): ' M ' + SENTINEL + '/file\n'}
+        root = str(filmscan3.gate.ROOT)
+        status_command = ('status', '--porcelain', '--untracked-files=all')
+        outputs = {('rev-parse', '--show-toplevel'): root + '\n',
+                   ('rev-parse', 'HEAD'): commit + '\r\n',
+                   status_command: ' M ' + SENTINEL + '/file\n'}
         def check_output(command, **kwargs):
-            self.assertEqual(command[:3], ['git', '-C', str(filmscan3.gate.ROOT)])
+            self.assertEqual(command[:3], ['git', '-C', root])
             self.assertTrue(kwargs['text'])
+            self.assertEqual(kwargs['encoding'], 'utf-8')
+            self.assertEqual(kwargs['errors'], 'replace')
+            self.assertEqual(kwargs['timeout'], filmscan3.PROVENANCE_TIMEOUT)
+            for name in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_CONFIG_PARAMETERS'):
+                self.assertNotIn(name, kwargs['env'])
             return outputs[tuple(command[3:])]
-        with patch.object(filmscan3.subprocess, 'check_output', side_effect=check_output):
+        with patch.dict(os.environ, {'GIT_DIR': SENTINEL, 'GIT_WORK_TREE': SENTINEL,
+                                     'GIT_INDEX_FILE': SENTINEL,
+                                     'GIT_CONFIG_PARAMETERS': SENTINEL}), \
+                patch.object(filmscan3.subprocess, 'check_output', side_effect=check_output):
             self.assertEqual(filmscan3.source_provenance(), (commit, True))
-        outputs[('status', '--porcelain')] = ''
+        outputs[status_command] = ''
         with patch.object(filmscan3.subprocess, 'check_output', side_effect=check_output):
             self.assertEqual(filmscan3.source_provenance(), (commit, False))
-        outputs[('status', '--porcelain')] = ' M ' + SENTINEL + '/file\n'
-        self.assertNotIn(SENTINEL, json.dumps(filmscan3.source_provenance()))
+        outputs[status_command] = ' M ' + SENTINEL + '/file\n'
+        with patch.object(filmscan3.subprocess, 'check_output', side_effect=check_output):
+            result = filmscan3.source_provenance()
+        self.assertEqual(result, (commit, True))
+        self.assertNotIn(SENTINEL, json.dumps(result))
 
     def test_source_provenance_unavailable_git_returns_not_recorded(self):
-        for error in (FileNotFoundError(SENTINEL), subprocess.CalledProcessError(128, ['git'])):
+        for error in (FileNotFoundError(SENTINEL), subprocess.CalledProcessError(128, ['git']),
+                      subprocess.TimeoutExpired(['git'], filmscan3.PROVENANCE_TIMEOUT),
+                      UnicodeDecodeError('utf-8', b'\xff' + SENTINEL.encode(), 0, 1, SENTINEL)):
             with self.subTest(error=type(error).__name__), \
                     patch.object(filmscan3.subprocess, 'check_output', side_effect=error):
                 self.assertEqual(filmscan3.source_provenance(),
                                  ('NOT_RECORDED', 'NOT_RECORDED'))
 
+    def test_source_provenance_rejects_mismatched_toplevel(self):
+        root = str(filmscan3.gate.ROOT)
+        for top in (SENTINEL, str(filmscan3.gate.ROOT / 'nested'), '', root + '/nested'):
+            with self.subTest(top=top):
+                calls = []
+                def check_output(command, **kwargs):
+                    calls.append(tuple(command[3:]))
+                    return top + '\n'
+                with patch.object(filmscan3.subprocess, 'check_output', side_effect=check_output):
+                    self.assertEqual(filmscan3.source_provenance(),
+                                     ('NOT_RECORDED', 'NOT_RECORDED'))
+                self.assertEqual(calls, [('rev-parse', '--show-toplevel')])
+
     def test_source_provenance_rejects_unqualified_commit_text(self):
         for output in (SENTINEL, '', 'g' * 40, 'a' * 39, 'a' * 41, 'a' * 40 + ' ' + SENTINEL):
             with self.subTest(output=output):
                 def check_output(command, **kwargs):
+                    if command[3:] == ('rev-parse', '--show-toplevel'):
+                        return str(filmscan3.gate.ROOT) + '\n'
                     return output if command[3] == 'rev-parse' else ''
                 with patch.object(filmscan3.subprocess, 'check_output', side_effect=check_output):
                     self.assertEqual(filmscan3.source_provenance(),
@@ -378,6 +409,121 @@ class FilmScan3TraceAndPixelContract(unittest.TestCase):
             result = self.run_comparison(raw, raw)
         self.assertEqual(len(reads), 1)
         self.assertEqual(result['frames'][0]['decoded_sha256'], hashlib.sha256(raw).hexdigest())
+
+
+class FilmScan3RealRepositoryProvenance(unittest.TestCase):
+    """Exercise source_provenance against disposable local Git repositories."""
+
+    @classmethod
+    def setUpClass(cls):
+        temporary = tempfile.TemporaryDirectory()
+        cls.addClassCleanup(temporary.cleanup)
+        cls.base = Path(temporary.name) / SENTINEL
+        cls.repo = cls._init_repository(cls.base / 'checkout', {'tracked.txt': 'tracked\n'})
+        cls.decoy = cls._init_repository(cls.base / 'decoy',
+                                         {'.gitignore': 'export/\n', 'other.txt': 'other\n'})
+        (cls.decoy / 'export').mkdir()
+        (cls.decoy / 'export' / 'file.txt').write_text('export\n', encoding='utf-8')
+        cls.repo_commit = cls._git(cls.repo, 'rev-parse', 'HEAD').strip()
+        cls.decoy_commit = cls._git(cls.decoy, 'rev-parse', 'HEAD').strip()
+        cls.linked = cls.base / 'linked'
+        cls._git(cls.repo, 'worktree', 'add', '-q', '-b', 'linked-branch', str(cls.linked))
+        (cls.linked / 'linked.txt').write_text('linked\n', encoding='utf-8')
+        cls._git(cls.linked, 'add', 'linked.txt')
+        cls._commit(cls.linked, 'linked commit')
+        cls.linked_commit = cls._git(cls.linked, 'rev-parse', 'HEAD').strip()
+
+    @classmethod
+    def _run_git(cls, *arguments):
+        return subprocess.run(['git', *arguments], check=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True, errors='replace',
+                              env=filmscan3.git_environment(), timeout=30)
+
+    @classmethod
+    def _git(cls, path, *arguments):
+        return cls._run_git('-C', str(path), *arguments).stdout
+
+    @classmethod
+    def _commit(cls, path, message):
+        cls._git(path, '-c', 'user.name=Provenance Test',
+                 '-c', 'user.email=provenance@example.invalid',
+                 '-c', 'commit.gpgsign=false', '-c', 'core.autocrlf=false',
+                 'commit', '-q', '-m', message)
+
+    @classmethod
+    def _init_repository(cls, path, files):
+        path.mkdir(parents=True)
+        cls._run_git('init', '-q', '--template=', str(path))
+        for name, content in files.items():
+            (path / name).write_text(content, encoding='utf-8')
+        cls._git(path, 'add', '-A')
+        cls._commit(path, 'initial')
+        return path
+
+    def provenance(self, root, overrides=None):
+        with patch.object(filmscan3.gate, 'ROOT', root):
+            if overrides:
+                with patch.dict(os.environ, overrides):
+                    return filmscan3.source_provenance()
+            return filmscan3.source_provenance()
+
+    def test_real_checkout_clean_modified_and_untracked_under_conflicting_config(self):
+        tracked = self.repo / 'tracked.txt'
+        original = tracked.read_bytes()
+        self.assertEqual(self.provenance(self.repo), (self.repo_commit, False))
+        try:
+            tracked.write_bytes(b'modified\n')
+            self.assertEqual(self.provenance(self.repo), (self.repo_commit, True))
+        finally:
+            tracked.write_bytes(original)
+        self.assertEqual(self.provenance(self.repo), (self.repo_commit, False))
+        self._git(self.repo, 'config', 'status.showUntrackedFiles', 'no')
+        self.assertEqual(self.provenance(self.repo), (self.repo_commit, False))
+        untracked = self.repo / 'untracked.txt'
+        try:
+            untracked.write_text('new\n', encoding='utf-8')
+            self.assertEqual(self.provenance(self.repo), (self.repo_commit, True))
+        finally:
+            if untracked.exists():
+                untracked.unlink()
+        self.assertEqual(self.provenance(self.repo), (self.repo_commit, False))
+
+    def test_real_linked_worktree_reports_own_commit(self):
+        self.assertNotEqual(self.repo_commit, self.linked_commit)
+        self.assertEqual(self.provenance(self.linked), (self.linked_commit, False))
+        self.assertEqual(self.provenance(self.repo), (self.repo_commit, False))
+
+    def test_nested_export_inside_unrelated_repository_is_not_recorded(self):
+        self.assertEqual(self.provenance(self.decoy / 'export'), ('NOT_RECORDED', 'NOT_RECORDED'))
+        self.assertEqual(self.provenance(self.decoy), (self.decoy_commit, False))
+
+    def test_inherited_git_overrides_are_sanitized(self):
+        self.assertNotEqual(self.repo_commit, self.decoy_commit)
+        overrides = {
+            'GIT_DIR': str(self.decoy / '.git'),
+            'GIT_WORK_TREE': str(self.decoy),
+            'GIT_COMMON_DIR': str(self.decoy / '.git'),
+            'GIT_INDEX_FILE': str(self.base / 'missing-index'),
+            'GIT_CONFIG_PARAMETERS': "'status.showUntrackedFiles=no'",
+        }
+        self.assertEqual(self.provenance(self.repo, overrides), (self.repo_commit, False))
+        self.assertEqual(self.provenance(self.repo, {'GIT_INDEX_FILE': str(self.base / 'empty-index')}),
+                         (self.repo_commit, False))
+        untracked = self.repo / 'override-untracked.txt'
+        try:
+            untracked.write_text('new\n', encoding='utf-8')
+            self.assertEqual(self.provenance(self.repo, overrides), (self.repo_commit, True))
+        finally:
+            if untracked.exists():
+                untracked.unlink()
+
+    def test_real_non_repository_returns_not_recorded_without_paths(self):
+        with tempfile.TemporaryDirectory() as temporary:
+            outside = Path(temporary) / SENTINEL
+            outside.mkdir()
+            result = self.provenance(outside)
+            self.assertEqual(result, ('NOT_RECORDED', 'NOT_RECORDED'))
+            self.assertNotIn(SENTINEL, json.dumps(result))
 
 
 if __name__ == '__main__':
