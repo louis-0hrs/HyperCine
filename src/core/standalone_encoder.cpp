@@ -120,12 +120,13 @@ void Lowpass(Sample& s, const Plane& p) {
     s.Tag(kMarker,0x1B4B); s.End(start,kSubbandSize);
 }
 }
-struct FusedCode { uint8_t size; uint32_t bits; };
+struct FusedCode { uint32_t bits; uint8_t size; };
 constexpr std::array<FusedCode,1024> FusedMagnitude() {
     std::array<FusedCode,1024> out{};
     for (unsigned m=0;m<1024;++m) {
         const auto code=detail::magnitude17[kInverseCubic[m]];
-        out[m]=FusedCode{static_cast<uint8_t>(code.size), code.bits};
+        // Sign bit is OR-ed into the vacated low bit. Size already includes it.
+        out[m]=FusedCode{code.bits << 1, static_cast<uint8_t>(code.size + 1)};
     }
     return out;
 }
@@ -147,6 +148,43 @@ __attribute__((always_inline)) inline void PutLocal(
     std::memcpy(out, &be, 4);
     out += 4;
 }
+__attribute__((noinline, cold))
+void FlushLongRun(uint64_t& cache, unsigned& pending, uint8_t*& out, uint8_t* end, unsigned run) {
+    for (const auto& r : detail::runs17) while (run >= r.count) {
+        PutLocal(cache, pending, out, end, r.code.bits, r.code.size);
+        run -= r.count;
+    }
+}
+struct ReadyCode { uint32_t bits; unsigned size; };
+__attribute__((always_inline)) inline ReadyCode PrepCoefficient(int v) {
+    const unsigned magnitude = static_cast<unsigned>(v < 0 ? -v : v);
+    const auto code = kFusedMagnitude[magnitude < 1024u ? magnitude : 1023u];
+    return ReadyCode{code.bits | static_cast<uint32_t>(v < 0), code.size};
+}
+__attribute__((noinline, cold))
+std::vector<uint8_t> PackHighpassChecked(const Plane& p, detail::EntropyBits& bits) {
+    unsigned run=0;
+    auto flush=[&] {
+        if(run<12u) {
+            if(run) bits.Put(0,run);
+            run=0;
+            return;
+        }
+        for(const auto& r:detail::runs17) while(run>=r.count) {
+            bits.Put(r.code.bits,r.code.size); run-=r.count;
+        }
+    };
+    for(int y=0;y<p.height;++y) for(int x=0;x<p.width;++x) {
+        const int v=p.pixels[y*p.stride+x];
+        if (!v) { ++run; continue; }
+        if(run) flush();
+        const auto magnitude=static_cast<unsigned>(v<0 ? -v:v);
+        const auto code=detail::magnitude17[kInverseCubic[std::min(1023u,magnitude)]];
+        bits.Put((code.bits<<1) | (v<0 ? 1u:0u),code.size+1);
+    }
+    flush(); bits.Put(detail::band_end17.bits,detail::band_end17.size); bits.Finish();
+    return std::move(bits.bytes);
+}
 }
 std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
     if (p.width<1 || p.width>kMaxDimension || p.width%8 || p.height<1 || p.height>kMaxDimension || p.stride<p.width || p.stride%8 ||
@@ -166,57 +204,45 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
     // The checked emitter rejects a short caller capacity. The unchecked emitter
     // is only for a capacity that already covers the proven bound, so it cannot
     // accept a coefficient stream the checked emitter would have refused.
-    if (capacity<bound) {
-        unsigned run=0;
-        auto flush=[&] {
-            if(run<12u) {
-                if(run) bits.Put(0,run);
-                run=0;
-                return;
-            }
-            for(const auto& r:detail::runs17) while(run>=r.count) {
-                bits.Put(r.code.bits,r.code.size); run-=r.count;
-            }
-        };
-        for(int y=0;y<p.height;++y) for(int x=0;x<p.width;++x) {
-            const int v=p.pixels[y*p.stride+x];
-            if (!v) { ++run; continue; }
-            if(run) flush();
-            const auto magnitude=static_cast<unsigned>(v<0 ? -v:v);
-            const auto code=detail::magnitude17[kInverseCubic[std::min(1023u,magnitude)]];
-            bits.Put((code.bits<<1) | (v<0 ? 1u:0u),code.size+1);
-        }
-        flush(); bits.Put(detail::band_end17.bits,detail::band_end17.size); bits.Finish();
-        return std::move(bits.bytes);
-    }
+    if (capacity<bound) return PackHighpassChecked(p, bits);
     bits.BeginUnchecked(bound);
     unsigned run=0;
     uint64_t cache=0;
     unsigned pending=0;
     uint8_t* out=bits.UncheckedData();
     uint8_t* const end=out+bound;
+    const int width=p.width;
+    const int height=p.height;
+    const int stride=p.stride;
+    const int16_t* base=p.pixels.data();
     auto flush=[&] {
-        if(run<12u) {
-            if(run) PutLocal(cache, pending, out, end, 0, run);
-            run=0;
-            return;
-        }
-        for(const auto& r:detail::runs17) while(run>=r.count) {
-            PutLocal(cache, pending, out, end, r.code.bits, r.code.size); run-=r.count;
-        }
+        if(run<12u) PutLocal(cache, pending, out, end, 0, run);
+        else FlushLongRun(cache, pending, out, end, run);
+        run=0;
     };
-    for(int y=0;y<p.height;++y) {
-        const int16_t* row=p.pixels.data()+static_cast<std::size_t>(y)*static_cast<std::size_t>(p.stride);
-        for(int x=0;x<p.width;++x) {
-            const int v=row[x];
-            if (!v) { ++run; continue; }
+    // The code for a coefficient does not depend on the bit cache. Load it
+    // before flushing the zero run that precedes it, and load the next one
+    // before shifting the current one in. The long zero ladder is outside
+    // this function so the cache can stay in registers.
+    for(int y=0;y<height;++y) {
+        const int16_t* row=base+static_cast<std::size_t>(y)*static_cast<std::size_t>(stride);
+        int x=0;
+        while(x<width) {
+            while(x<width && row[x]==0) { ++run; ++x; }
+            if(x==width) break;
+            ReadyCode cur=PrepCoefficient(row[x]);
+            ++x;
             if(run) flush();
-            const unsigned magnitude=static_cast<unsigned>(v<0 ? -v:v);
-            const auto code=kFusedMagnitude[magnitude<1024u ? magnitude : 1024u-1];
-            PutLocal(cache, pending, out, end, (code.bits<<1) | (v<0 ? 1u:0u), static_cast<unsigned>(code.size)+1u);
+            while(x<width && row[x]!=0) {
+                ReadyCode nxt=PrepCoefficient(row[x]);
+                PutLocal(cache, pending, out, end, cur.bits, cur.size);
+                cur=nxt;
+                ++x;
+            }
+            PutLocal(cache, pending, out, end, cur.bits, cur.size);
         }
     }
-    flush();
+    if(run) flush();
     PutLocal(cache, pending, out, end, detail::band_end17.bits, detail::band_end17.size);
     if(pending) PutLocal(cache, pending, out, end, 0, 32u-pending);
     bits.CommitUnchecked(static_cast<std::size_t>(out-bits.UncheckedData()));
