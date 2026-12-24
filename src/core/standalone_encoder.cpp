@@ -6,6 +6,7 @@
 #include "entropy_fast.h"
 #include <algorithm>
 #include <array>
+#include <cstring>
 #include <stdexcept>
 #include <utility>
 
@@ -129,6 +130,24 @@ constexpr std::array<FusedCode,1024> FusedMagnitude() {
     return out;
 }
 inline constexpr auto kFusedMagnitude=FusedMagnitude();
+namespace {
+[[noreturn]] void EntropyCapacityExceeded() {
+    throw std::length_error("entropy capacity exceeded");
+}
+__attribute__((always_inline)) inline void PutLocal(
+    uint64_t& cache, unsigned& pending, uint8_t*& out, uint8_t* end,
+    uint32_t code, unsigned size) {
+    cache = (cache << size) | code;
+    pending += size;
+    if (pending < 32u) return;
+    pending -= 32u;
+    if (out + 4 > end) EntropyCapacityExceeded();
+    const auto word = static_cast<uint32_t>(cache >> pending);
+    const uint32_t be = __builtin_bswap32(word);
+    std::memcpy(out, &be, 4);
+    out += 4;
+}
+}
 std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
     if (p.width<1 || p.width>kMaxDimension || p.width%8 || p.height<1 || p.height>kMaxDimension || p.stride<p.width || p.stride%8 ||
         !PlaneStorageFits(p.stride,p.height) ||
@@ -172,14 +191,18 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
     }
     bits.BeginUnchecked(bound);
     unsigned run=0;
+    uint64_t cache=0;
+    unsigned pending=0;
+    uint8_t* out=bits.UncheckedData();
+    uint8_t* const end=out+bound;
     auto flush=[&] {
         if(run<12u) {
-            if(run) bits.PutUnchecked(0,run);
+            if(run) PutLocal(cache, pending, out, end, 0, run);
             run=0;
             return;
         }
         for(const auto& r:detail::runs17) while(run>=r.count) {
-            bits.PutUnchecked(r.code.bits,r.code.size); run-=r.count;
+            PutLocal(cache, pending, out, end, r.code.bits, r.code.size); run-=r.count;
         }
     };
     for(int y=0;y<p.height;++y) {
@@ -190,10 +213,13 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
             if(run) flush();
             const unsigned magnitude=static_cast<unsigned>(v<0 ? -v:v);
             const auto code=kFusedMagnitude[magnitude<1024u ? magnitude : 1024u-1];
-            bits.PutUnchecked((code.bits<<1) | (v<0 ? 1u:0u), static_cast<unsigned>(code.size)+1u);
+            PutLocal(cache, pending, out, end, (code.bits<<1) | (v<0 ? 1u:0u), static_cast<unsigned>(code.size)+1u);
         }
     }
-    flush(); bits.PutUnchecked(detail::band_end17.bits,detail::band_end17.size); bits.FinishUnchecked();
+    flush();
+    PutLocal(cache, pending, out, end, detail::band_end17.bits, detail::band_end17.size);
+    if(pending) PutLocal(cache, pending, out, end, 0, 32u-pending);
+    bits.CommitUnchecked(static_cast<std::size_t>(out-bits.UncheckedData()));
     return std::move(bits.bytes);
 }
 std::vector<uint8_t> EncodeBgra(const uint8_t* data, std::size_t bytes, int width, int height, std::size_t stride) {

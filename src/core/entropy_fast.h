@@ -70,6 +70,17 @@ public:
         bytes.assign(raw_.get(), raw_.get() + filled_);
         raw_.reset();
     }
+    // The unchecked pack loop keeps the bit cache in its own locals. These
+    // two calls only hand it the buffer and take the finished prefix back.
+    std::uint8_t* UncheckedData() const { return raw_.get(); }
+    void CommitUnchecked(std::size_t filled) {
+        if (filled > raw_bound_) throw std::length_error("entropy capacity exceeded");
+        bytes.assign(raw_.get(), raw_.get() + filled);
+        raw_.reset();
+        cache_ = 0;
+        pending_ = 0;
+        filled_ = 0;
+    }
 private:
     std::size_t filled_ = 0;
     std::size_t raw_bound_ = 0;
