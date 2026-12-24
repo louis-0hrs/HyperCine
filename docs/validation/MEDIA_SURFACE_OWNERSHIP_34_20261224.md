@@ -322,3 +322,152 @@ CUDA/Metal/Vulkan and private corpus are NOT_RUN. Next action: independent
 exact-head review of Draft #728 at this final head (fix `3f80a41`, receipt
 `d35b400`, forward-merge `ea36dd3`, and this docs update); keep Draft, no
 merge or Ready transition.
+
+## Delta review fix — allocation/access-domain identity
+
+Date: 2026-12-24 (UTC). Lane: Windows x86_64 CPU/Python (scheduled
+`wochentags` run; issue #34 claim comment
+[8037712269](https://github.com/louis-0hrs/HyperCine/issues/34#issuecomment-8037712269)).
+Scope: only the open blocking finding on Draft #728 from the independent
+integration review delta at `d35b4007fd615042ec109c88e16b800e1a826e81`
+([review 6494535281](https://github.com/louis-0hrs/HyperCine/pull/728#pullrequestreview-6494535281)):
+`DeviceIdentity` carried only backend/vendor/device/driver metadata and
+`SameConfirmedDevice` equated those descriptive attributes, so two distinct
+physical adapters of the same model/driver or incompatible logical contexts on
+one adapter planned `ZeroCopySameDevice`. The later head `5c0ed84` was a
+docs-only receipt and forward-merge of main; it did not change that defect.
+
+### Exact identities
+
+- Fix commit (tested head): `dd3a732271fd2b5d33d6e0df075e37b90962b0d2`, tree
+  `1f510c4ae1e22c8bcd456681acc83d19e84c4f93`; parent
+  `5c0ed84a7fc3d76022634ffcd1fb1a4c29861717`; five files, +275/−35; author and
+  committer `hypercine-agent`. Normal fast-forward push `5c0ed84..dd3a732`.
+- `git diff 5c0ed84..dd3a732 -- include/ src/cuda/ src/metal/ src/vulkan/
+  upstream/` is empty; `git status --porcelain upstream/` is empty.
+- Files at `dd3a732` (LF-normalised SHA-256 / Git blob):
+  - `src/core/media_surface.h`: `c5490a2b5142a00138fcca203b4cfbd8066e83639639d8df1adf3538cf940910`
+    / `7c11bf233d5990a6c23e3c8b18485b97ec62ed16`
+  - `src/core/media_surface.cpp`: `100d5d227ac28a370155ddc2079e96563ab9ee10eca57b7ec9bdbd21fbf2a099`
+    / `58f3dcbed38febb80659fbb3085b4ddef27ba10b`
+  - `tests/encoder_capability/test_media_surface_contract.cpp`:
+    `b3fa1ad7fc7334443a13beb6ac294a0b39cebcaaf63ffeb393a354b1a6f06c10`
+    / `05bf741627379fade4dc277384c4d2c0da6af3d6`
+  - `tests/test_media_surface_include_boundary.py`:
+    `8ca8fe41f2d8cc78940c2593ae14ece8e4e7add91d9496bf30b920363b9e4aed`
+    / `a6ad8e646c6be8f5d15e80e6fd55946ea7eb4f22`
+  - `docs/architecture/MEDIA_SURFACE_OWNERSHIP.md`:
+    `7a6416ad3505ca565077e6cfaf312c3927752df1039ab3737fc152963dc9451c`
+    / `407d52abaccc733474267b5276ce152a0214371d`
+- No CMake/CTest registration or `REQUIRED_COMMAND_SPECS` change (211 CTests,
+  144 bindings unchanged); the registry composition with #727 remains a
+  separate forward-integration step.
+
+### What changed
+
+- New opaque, non-default `SurfaceAccessDomain { instance_token,
+  context_token }` in `DeviceIdentity::access_domain`. Default (`{0,0}`) and
+  partially filled tokens are invalid. Runtime-issued tokens are documented as
+  nonzero opaque values unique per live physical instance and compatible
+  logical context, never pointers or machine-specific identifiers, never
+  persisted/published/logged; re-created contexts receive fresh tokens so
+  stale and new tokens never match.
+- New predicates `ValidSurfaceAccessDomain` and
+  `CompatibleSurfaceAccessDomains`. `SameConfirmedDevice` now requires
+  confirmed sides, matching descriptive backend/vendor/device/driver attributes
+  and the same valid access domain; metadata agreement alone returns false.
+- `PlanSurfaceHandoff` order is unconfirmed → descriptive attribute mismatch
+  (`device-to-device-staging`) → access domain (`access-domain-staging`,
+  new reason `AccessDomainStaging`) → zero-copy. Distinct instance tokens on
+  identical metadata, the same instance with an incompatible logical context,
+  and missing/partial identity despite `confirmed=true` all return the named
+  staging copy and never `ZeroCopySameDevice`.
+- `ValidateSurfaceDescriptor` refuses a host-linear descriptor that carries
+  any access-domain token; a device buffer with a missing/partial domain stays
+  valid and stages.
+- The Python boundary contract now also guards the seam identifier
+  `SurfaceAccessDomain` against public headers and binds the new document
+  terms (`access-domain-staging`, `SurfaceAccessDomain`,
+  `ValidSurfaceAccessDomain`, `CompatibleSurfaceAccessDomains`).
+
+### Tests on exact head `dd3a732` / tree `1f510c4`
+
+Same Windows host and toolchain as above; 211 CTests registered.
+
+- `test_media_surface_contract.exe`: `MEDIA-SURFACE PASS checks=6`, exit 0
+  (six contract groups: descriptor validation, device identity rules, access
+  domain rules, handle ownership, handoff matrix, logging).
+- Focused CTest `-R media_surface`: **3/3 passed**, 0 failed (3.92 s).
+- Python boundary contract: **7/7 OK** normal (0.742 s) and **7/7 OK** `-O`
+  (0.537 s).
+- `ci/test_standalone_gate.py`: **72 tests OK** normal (23.444 s) and
+  **72 tests OK** `-O` (22.263 s).
+- Full serial strict standalone gate via `ci/run_standalone.py --build-dir
+  <outside> --system Windows --machine x86_64`: **PASS, 211 registered / 211
+  passed**, `ctest_parallel_jobs: 1`, total 2773.63 s, exit 0; in that run
+  `media_surface_include_boundary_contract` 1.14 s, `_optimized` 1.04 s,
+  `media_surface_contract` 0.27 s. `scalar_original_stage_replay: NOT_RUN`;
+  `windows_binaries: NOT REQUIRED`.
+
+### Causal mutation controls
+
+Eleven single-rule mutants on `src/core/media_surface.cpp`, each rebuilt,
+run, and restored; the file was restored byte-identically (SHA-256
+`100d5d227ac28a370155ddc2079e96563ab9ee10eca57b7ec9bdbd21fbf2a099`), baseline
+`MEDIA-SURFACE PASS checks=6`. All eleven are red:
+
+- D1 planner removes the access-domain comparison (zero-copy on metadata only)
+  → `identical metadata distinct instance token: wrong kind`
+- D2 `CompatibleSurfaceAccessDomains` allows the default/invalid domain →
+  `two default access domains matched`
+- D3 drops the instance token comparison → `distinct instance tokens matched`
+- D4 drops the logical context comparison → `incompatible logical contexts on
+  the same instance matched`
+- D5 `SameConfirmedDevice` drops the access-domain requirement → `identical
+  metadata with a distinct instance token matched`
+- D6 `ValidSurfaceAccessDomain` accepts the default domain → `default access
+  domain accepted as valid`
+- D7 host validation drops the access-domain refusal → `host-linear surface
+  with a device access domain accepted`
+- P1 `ConfirmedDeviceIdentity` drops the confirmed check (prior N1) →
+  `unconfirmed CUDA identity confirmed`
+- P2 planner drops the height comparison (prior M7) → `height-only geometry
+  mismatch: wrong kind`
+- P3 `SurfaceHandle::operator=` drops `Reset()` (prior M8) → `move assignment
+  over a live handle did not release the overwritten owner once`
+- P4 `Record` accepts an unnamed staging copy (prior M18) → `unnamed staging
+  copy was accepted`
+
+### Hosted checks on `dd3a732`
+
+PR #728 remains OPEN/Draft, `MERGEABLE`/`CLEAN`; remote branch head /
+`headRefOid` `dd3a732271fd2b5d33d6e0df075e37b90962b0d2`. The pull-request test
+merge is `aad528bd933e7af129e5274f9bd313076ce61798` (parents
+`dd2f9ddc228239050ef39e8495741867cb1f77eb` current `main` and `dd3a732`; tree
+`fa70cf4a2cddd49e3e15d040e4ac3b2ce5182356`), which is not identical to the
+head tree `1f510c4` because `main` advanced independently; the hosted runs
+therefore execute current `main` plus this head. Checks: **14 success, 0
+failed, 0 pending, 1 expected push-event skip** (`Installed privacy hooks
+(Windows)`). Standalone full decode: Linux x64 ASan UBSan 211/211 passed, 0
+failed/skipped (728.69 s), Linux x64 Release 211/211 (331.55 s), Windows MSVC
+x64 Release 211/211; CPU Reference Windows 123/123; CUDA-ON Linux compile-only,
+Linux CUDA-ON full build, CUDA-ON inventory, Quality state Linux/Windows,
+RCA160 Python 3.9/3.12 and Publication privacy all SUCCESS.
+
+Safe log hashes (SHA-256): strict gate log
+`56b9f93e6574351f11f88615a018d032f71c689fa6e4e7d74ac5231991bd9052`;
+mutation log
+`fbe87fd7a4c31c3a34fabecf7e12296962d4b7b2a8a3ded138b4ff8b715755a4`;
+full build log
+`674b39f4427b82582ea33d216e97b72c37b7e3763576956a1381d15d5822ab99`.
+
+### Limits and next action
+
+Internal seam only, synthetic identities only; no GPU execution, device
+probe, allocation or copy; no product, decoder, conformance or SMPTE VC-5 /
+GoPro claim. Local SDK-mode configure trio and Linux/macOS native runs are
+NOT_RUN; the ASan/UBSan evidence is the hosted Linux x64 ASan UBSan full
+standalone job. Next action: independent exact-head review of Draft #728 at
+the final head after this receipt commit on branch
+`test/issue34-s4-surface-ownership-20261224`; keep Draft, no merge or Ready
+transition.
