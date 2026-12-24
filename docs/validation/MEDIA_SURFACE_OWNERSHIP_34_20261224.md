@@ -256,3 +256,69 @@ the private corpus are NOT_RUN. This remains a planning and ownership seam
 only, with no product, quality or SMPTE VC-5/GoPro claim. Next action:
 independent exact-head review of Draft #728 at this head (fix `3f80a41` plus
 this docs-only receipt); keep Draft, no merge or Ready transition.
+
+## Forward-merge onto current main — head `ea36dd3`
+
+Date: 2026-12-24 (UTC), same lane. After the fix and receipt push, GitHub
+reported Draft #728 `CONFLICTING` because `main` had advanced from the branch
+base. `origin/main` was forward-merged into the branch; the S4 source,
+contract and architecture doc are byte-identical to `3f80a41`.
+
+### Exact identities
+
+- Merge commit: `ea36dd31aa2db51326ae8128df9149640e7ebd3f`, tree
+  `312bc433d34896c4e61930331f1736d66f846299`; parents
+  `d35b4007fd615042ec109c88e16b800e1a826e81` (previous branch head) and
+  `1858d465adfa8b030f4ed5763f4883689408128d` (current `origin/main`);
+  author and committer `hypercine-agent`.
+- The only conflict was the `REQUIRED_COMMAND_SPECS` count in
+  `ci/test_standalone_gate.py`; the resolved count is **144** (`main`'s 141
+  bindings plus the three S4 `media_surface` bindings).
+  `CMakeLists.txt` and `ci/run_standalone.py` auto-merged with both
+  `filmscan3_cg709_neon` and the `media_surface` registrations present.
+- S4 blobs unchanged from `3f80a41`:
+  `src/core/media_surface.cpp` `347e2a67da20e64daf322c6a3b56a2e83b85a891`,
+  `src/core/media_surface.h` `f4cd58e2b5868c941ba9c6e2262c0ace0fe46f86`,
+  `tests/encoder_capability/test_media_surface_contract.cpp`
+  `e4332b9ad3f976c917953ec71fa0b2ae58027e71`,
+  `docs/architecture/MEDIA_SURFACE_OWNERSHIP.md`
+  `b50d6d41886e5e9f06cba30fcaea48a8b0da5876`.
+- `git diff 5179ac7..ea36dd3 -- upstream/ include/ src/cuda/ src/metal/
+  src/vulkan/` is empty and `git status --porcelain upstream/` is empty.
+
+### Tests on merged head `ea36dd3` / tree `312bc43`
+
+Same Windows host and toolchain as above; 211 CTests registered.
+
+- Full standalone build exit 0; `ctest -N` Total Tests: 211.
+- Python boundary contract: **7/7 OK** normal (0.590 s) and **7/7 OK** `-O`
+  (0.614 s).
+- `ci/test_standalone_gate.py`: **72 tests OK** (22.989 s); binding count 144.
+- Focused CTest `-R media_surface`: **3/3 passed**, 0 failed (2.50 s total).
+- Full serial strict standalone gate via `ci/run_standalone.py --build-dir
+  <outside> --system Windows --machine x86_64`: **PASS, 211 registered / 211
+  passed / 0 failed / 0 skipped**, `ctest_parallel_jobs: 1`, total
+  2599.41 s, exit 0. In that run
+  `media_surface_include_boundary_contract` 0.95 s, `_optimized` 0.87 s,
+  `media_surface_contract` 0.24 s and `filmscan3_cg709_neon` 0.34 s.
+  `scalar_original_stage_replay: NOT_RUN`; `windows_binaries: NOT REQUIRED`.
+- The nine red/restore mutation controls (N1–N4, M7, M8, M16–M18) were
+  re-run on the merged head against the byte-identical S4 sources and all
+  went red with the same diagnostic lines; `media_surface.cpp` was restored
+  SHA-256 `deb3ddae...78b6a` identical, baseline `MEDIA-SURFACE PASS checks=5`.
+
+Safe log hashes (SHA-256): merged-head strict gate log
+`4b35ae0e2dc70cf782723d35cc71e520b83ebf04f2be6edad8c702e242849b03`;
+merge-head full build log
+`e896306870cda5da8921e17a74c364d706f06c1a43d717d0dc1a8f42e92003fc`;
+mutation log (unchanged)
+`6529bbbd68ff8bdaf0d5e41ed2268c34e9e9938314f82ced043fa0209e369b00`.
+
+### Limits and next action
+
+Same limits as the fix section: internal seam only, no GPU execution, no
+product, quality or SMPTE VC-5/GoPro claim; SDK-mode trio, Linux, macOS,
+CUDA/Metal/Vulkan and private corpus are NOT_RUN. Next action: independent
+exact-head review of Draft #728 at this final head (fix `3f80a41`, receipt
+`d35b400`, forward-merge `ea36dd3`, and this docs update); keep Draft, no
+merge or Ready transition.
