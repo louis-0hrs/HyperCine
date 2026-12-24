@@ -457,7 +457,7 @@ def validate_gate_guardrails(document, source, python, path_class=Path):
         raise ValueError('invalid mandatory gate CTest timeout: ' + name)
 
 
-# #303 S10: the 141 mandatory names not bound by the VC-5, compatibility or
+# #303 S10: the 142 mandatory names not bound by the VC-5, compatibility or
 # gate validators. Each entry is (command template, label set, timeout seconds).
 # The map is explicit, not derived from REQUIRED: a new mandatory name must fail
 # validation until its command and properties are bound here.

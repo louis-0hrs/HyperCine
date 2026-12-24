@@ -175,11 +175,13 @@ exactly once in each. The graph-only configuration (`HYPERCINE_BUILD_DECODE_TASK
 does not process that directory. On `952e0e1` the regular standalone gate and
 the hosted workflows were not run; they stayed `NOT_RUN`.
 
-## Evidence on the reconciled head
+## Evidence on the 2026-12-24 morning reconciliation head (historical)
 
-Base `main` `5179ac72da776a35b9171cc4d56ea5d062d1294b`, forward-merged onto the
-existing branch from the previous head
-`e725a213c08296daab9c0c3926d40d366b3d0f18`. Windows 11 Pro x86_64 CPU,
+Measured on head `4412e57343538c6ca10cda489285debca108a4f5` (tree
+`817d6ecad2224fdee507dbca3932ac0cefd9b1bc`), base `main`
+`5179ac72da776a35b9171cc4d56ea5d062d1294b`, forward-merged onto the existing
+branch from the previous head `e725a213c08296daab9c0c3926d40d366b3d0f18`.
+This table records that head and is not a measurement of later reconciliations. Windows 11 Pro x86_64 CPU,
 CPython 3.12.10, CMake 3.31.12, Ninja 1.13.2, MSVC 19.44; CUDA, Vulkan and
 Metal off; standalone ON, frozen reference tree not built, external decode
 required. The merged tree has 141 `REQUIRED_COMMAND_SPECS` entries (140 on
@@ -200,6 +202,34 @@ Restoring the pre-fix assertion count 140 in `ci/test_standalone_gate.py` fails
 `test_required_command_coverage_and_runner_order` with
 `AssertionError: 141 != 140`; the restored merged tree passes. The full strict
 standalone gate is reported separately in the PR #697 receipt.
+
+## Evidence on the current reconciled head
+
+Base `main` `3ed13a2316d742259fdac11d161f25d972f02c13` (tree
+`0299054acfb351e7b6e29ea587dc615019763347`), forward-merged onto the existing
+branch from previous head `4412e57343538c6ca10cda489285debca108a4f5`.
+Measured on Linux x86_64, CPython 3.13.5, CMake 3.31.12, Ninja 1.13.2;
+standalone ON, upstream OFF, tests ON, CUDA/Metal/Vulkan OFF, external decode
+required, `TMPDIR=/tmp`. The merged tree has 142 `REQUIRED_COMMAND_SPECS`
+entries (141 on `main`, including `filmscan3_cg709_neon`, plus
+`scalar_inverse_oracle_derivation_contract`) and 158 `REQUIRED` names.
+
+| Command | Result |
+| --- | --- |
+| `python -B -m unittest tests.test_issue542_scalar_oracle_derivation` | 20 tests, OK, 1.31 s, exit 0 |
+| `python -B -O -m unittest tests.test_issue542_scalar_oracle_derivation` | 20 tests, OK, 2.77 s, exit 0 |
+| `python -B tools/issue542_scalar_oracle_derivation.py --check` | `CONTRACT_VALID` (896 samples, 896 derived equal; independent 891 equal / 5 differing; `scalar_inverse_oracle_derivation_contract`), exit 0 |
+| `python -B tools/issue542_scalar_oracle_derivation.py --self-test` | `ISSUE542-SELFTEST: PASS (18 cases refused for their stated reason)`, exit 0 |
+| `python -B -m unittest ci.test_standalone_gate` | 71 tests, OK, 7.11 s, exit 0 |
+| `python -B -O -m unittest ci.test_standalone_gate` | 71 tests, OK, 6.57 s, exit 0 |
+| `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DHYPERCINE_BUILD_STANDALONE=ON -DHYPERCINE_BUILD_UPSTREAM=OFF -DHYPERCINE_BUILD_TESTS=ON -DHYPERCINE_BUILD_BENCHMARKS=OFF -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_METAL=OFF -DHYPERCINE_ENABLE_VULKAN=OFF -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=ON` | exit 0; `ctest -N` **209** tests, `scalar_inverse_oracle_derivation_contract` registered once as #205, `filmscan3_cg709_neon` as #55 |
+| `cmake --build build --parallel` | exit 0, 158/158 steps |
+| `ctest --test-dir build -R "^scalar_inverse" --output-on-failure` | **9/9 Passed** (1.37 s), exit 0 |
+| `HYPERCINE_STANDALONE_CTEST_JOBS=2 python -B ci/run_standalone.py --build-dir build --system Linux --machine x86_64` | exit 0, **PASS**: 209 registered / 209 passed / 0 failed / 0 skipped, CTest real 477.24 s; `scalar_original_stage_replay: NOT_RUN` |
+
+Restoring the pre-fix assertion count 141 in `ci/test_standalone_gate.py` fails
+`RequiredCommandBindingTests.test_required_command_coverage_and_runner_order`
+with `AssertionError: 142 != 141`; the restored merged tree passes.
 
 ## Non-claims and NOT_RUN
 
