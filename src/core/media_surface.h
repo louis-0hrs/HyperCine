@@ -35,25 +35,57 @@ enum class SurfaceBackend : int {
     Vulkan = 4
 };
 
+// Opaque, non-default allocation/access-domain identity. Vendor, device and
+// driver ids describe a model and are not unique: two physical adapters of the
+// same model share them, and one adapter can host incompatible logical
+// contexts. A runtime that creates device storage or a logical context issues
+// these opaque tokens: nonzero, unique per live physical instance and per
+// compatible logical context, never a pointer and never a machine-specific
+// identifier, and never persisted or published. A token is valid only while
+// its allocation/context lives; a re-created context receives fresh values, so
+// stale and new tokens never match. The planner requires two identical valid
+// tokens, not merely matching device metadata, before zero-copy.
+struct SurfaceAccessDomain {
+    std::uint64_t instance_token = 0;
+    std::uint64_t context_token = 0;
+};
+
+// True only when both tokens are nonzero: the runtime issued a live
+// allocation/access domain. Default and partially filled tokens are invalid
+// and can never enable zero-copy.
+bool ValidSurfaceAccessDomain(const SurfaceAccessDomain& domain) noexcept;
+
+// True only when both domains are valid and name the same runtime-issued
+// physical instance and the same compatible logical context. Descriptive
+// backend/vendor/device/driver metadata is deliberately not consulted.
+bool CompatibleSurfaceAccessDomains(const SurfaceAccessDomain& a,
+                                    const SurfaceAccessDomain& b) noexcept;
+
 // Facts observed for a compute device. `confirmed` is true only when an actual
 // runtime probe returned this identity. A build flag, a default value or a
 // user-supplied guess is not a confirmed identity and can never enable
-// zero-copy.
+// zero-copy. The vendor/device/driver fields are descriptive; `access_domain`
+// carries the runtime-issued allocation/access-domain identity that decides
+// whether two surfaces actually share one accessible allocation.
 struct DeviceIdentity {
     SurfaceBackend backend = SurfaceBackend::Cpu;
     bool confirmed = false;
     std::uint32_t vendor_id = 0;
     std::uint32_t device_id = 0;
     std::uint32_t driver_version = 0;
+    SurfaceAccessDomain access_domain{};
 };
 
 // True only for a probed identity whose backend is Metal, Cuda or Vulkan.
 // The CPU backend and any unknown backend value are never confirmed.
 bool ConfirmedDeviceIdentity(const DeviceIdentity& identity) noexcept;
 
-// True only when both identities are confirmed and describe the same device:
-// same backend, vendor, device and driver version. Unconfirmed identities never
-// match, not even two copies of the same default value.
+// True only when both identities are confirmed, agree on the descriptive
+// backend, vendor, device and driver version, and carry the same valid
+// runtime-issued access domain. Descriptive metadata alone never matches:
+// distinct instance tokens on identical metadata, the same instance with
+// incompatible logical contexts, unconfirmed identities and missing/partial
+// domains all return false.
 bool SameConfirmedDevice(const DeviceIdentity& a, const DeviceIdentity& b) noexcept;
 
 // Typed description of one frame surface. It does not own memory.
@@ -63,9 +95,12 @@ struct FrameSurfaceDescriptor {
     SourcePixelFormat format = SourcePixelFormat::Bgra8;
     SurfaceStorage storage = SurfaceStorage::HostLinear;
     // Meaningful only for DeviceBuffer, where it must name a non-CPU backend.
-    // `confirmed` is checked by the handoff planner, not here: an unconfirmed
-    // device identity is a valid surface that cannot use zero-copy.
-    // A HostLinear descriptor must carry the default CPU/unconfirmed identity.
+    // `confirmed` and the access domain are checked by the handoff planner,
+    // not here: a device surface with an unconfirmed identity or a missing,
+    // partial, stale or incompatible access domain is a valid surface that
+    // cannot use zero-copy and stages instead.
+    // A HostLinear descriptor must carry the default CPU/unconfirmed identity
+    // with a default (all-zero) access domain.
     DeviceIdentity device{};
     std::uint64_t byte_extent = 0;
 };
@@ -130,7 +165,8 @@ enum class SurfaceHandoffReason : int {
     InvalidSurface = 7,
     FormatMismatch = 8,
     GeometryMismatch = 9,
-    InsufficientDestinationExtent = 10
+    InsufficientDestinationExtent = 10,
+    AccessDomainStaging = 11
 };
 
 struct SurfaceHandoffPlan {
@@ -147,9 +183,11 @@ struct SurfaceHandoffPlan {
 // Plans a handoff from `source` to a consumer expecting `destination`.
 // Format and geometry must match exactly: a transfer never silently converts
 // formats, chroma domains or dimensions. A destination whose byte extent is
-// smaller than the source's is refused. Zero-copy requires a confirmed
-// same-device match; an unconfirmed device identity falls back to a named
-// staging copy, never to zero-copy.
+// smaller than the source's is refused. Zero-copy requires confirmed matching
+// device attributes and the same valid runtime-issued access domain; an
+// unconfirmed identity, a different device, or a missing, partial, stale or
+// incompatible access domain falls back to a named staging copy, never to
+// zero-copy.
 SurfaceHandoffPlan PlanSurfaceHandoff(const FrameSurfaceDescriptor& source,
                                       const FrameSurfaceDescriptor& destination);
 

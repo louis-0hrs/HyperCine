@@ -23,10 +23,28 @@ bool ConfirmedDeviceIdentity(const DeviceIdentity& identity) noexcept {
     }
 }
 
-bool SameConfirmedDevice(const DeviceIdentity& a, const DeviceIdentity& b) noexcept {
+bool ValidSurfaceAccessDomain(const SurfaceAccessDomain& domain) noexcept {
+    return domain.instance_token != 0 && domain.context_token != 0;
+}
+
+bool CompatibleSurfaceAccessDomains(const SurfaceAccessDomain& a,
+                                    const SurfaceAccessDomain& b) noexcept {
+    return ValidSurfaceAccessDomain(a) && ValidSurfaceAccessDomain(b) &&
+           a.instance_token == b.instance_token && a.context_token == b.context_token;
+}
+
+namespace {
+bool SameConfirmedDeviceAttributes(const DeviceIdentity& a,
+                                   const DeviceIdentity& b) noexcept {
     return ConfirmedDeviceIdentity(a) && ConfirmedDeviceIdentity(b) &&
            a.backend == b.backend && a.vendor_id == b.vendor_id &&
            a.device_id == b.device_id && a.driver_version == b.driver_version;
+}
+} // namespace
+
+bool SameConfirmedDevice(const DeviceIdentity& a, const DeviceIdentity& b) noexcept {
+    return SameConfirmedDeviceAttributes(a, b) &&
+           CompatibleSurfaceAccessDomains(a.access_domain, b.access_domain);
 }
 
 const char* ValidateSurfaceDescriptor(const FrameSurfaceDescriptor& descriptor) noexcept {
@@ -47,7 +65,9 @@ const char* ValidateSurfaceDescriptor(const FrameSurfaceDescriptor& descriptor) 
     case SurfaceStorage::HostLinear:
         if (descriptor.device.backend != SurfaceBackend::Cpu || descriptor.device.confirmed ||
             descriptor.device.vendor_id != 0 || descriptor.device.device_id != 0 ||
-            descriptor.device.driver_version != 0)
+            descriptor.device.driver_version != 0 ||
+            descriptor.device.access_domain.instance_token != 0 ||
+            descriptor.device.access_domain.context_token != 0)
             return "host-linear surface must not carry a device identity";
         return nullptr;
     case SurfaceStorage::DeviceBuffer:
@@ -151,6 +171,7 @@ bool KnownHandoffReason(SurfaceHandoffReason reason) noexcept {
     case SurfaceHandoffReason::FormatMismatch:
     case SurfaceHandoffReason::GeometryMismatch:
     case SurfaceHandoffReason::InsufficientDestinationExtent:
+    case SurfaceHandoffReason::AccessDomainStaging:
         return true;
     default:
         return false;
@@ -192,15 +213,21 @@ SurfaceHandoffPlan PlanSurfaceHandoff(const FrameSurfaceDescriptor& source,
         return Staging(SurfaceHandoffReason::UnconfirmedDeviceStaging,
                        "unconfirmed-device-staging", source.byte_extent,
                        "unconfirmed device identity cannot enable zero-copy");
-    if (SameConfirmedDevice(source.device, destination.device)) {
+    if (!SameConfirmedDeviceAttributes(source.device, destination.device))
+        return Staging(SurfaceHandoffReason::CrossDeviceStaging, "device-to-device-staging",
+                       source.byte_extent,
+                       "cross-device copy through an explicit staging buffer");
+    if (CompatibleSurfaceAccessDomains(source.device.access_domain,
+                                       destination.device.access_domain)) {
         SurfaceHandoffPlan plan;
         plan.kind = SurfaceHandoffKind::ZeroCopySameDevice;
         plan.reason = SurfaceHandoffReason::ConfirmedSameDevice;
-        plan.detail = "confirmed same-device identity; consumer reads the source buffer";
+        plan.detail = "confirmed same device and access domain; consumer reads the source buffer";
         return plan;
     }
-    return Staging(SurfaceHandoffReason::CrossDeviceStaging, "device-to-device-staging",
-                   source.byte_extent, "cross-device copy through an explicit staging buffer");
+    return Staging(SurfaceHandoffReason::AccessDomainStaging, "access-domain-staging",
+                   source.byte_extent,
+                   "missing, partial, stale or incompatible access domain stages a copy");
 }
 
 void SurfaceHandoffLog::Record(const SurfaceHandoffPlan& plan) {

@@ -28,27 +28,58 @@ slice adds exactly that vocabulary plus a fail-closed planner:
 `FrameSurfaceDescriptor` carries geometry (`width`, `height`), the source
 domain (`SourcePixelFormat` from `encoder_session_config.h`, reusing the
 session vocabulary rather than inventing a second one), `SurfaceStorage` and
-`byte_extent`. `DeviceIdentity` records a backend, `confirmed`, vendor id,
-device id and driver version.
+`byte_extent`. `DeviceIdentity` records a backend, `confirmed`, descriptive
+vendor id / device id / driver version and the runtime-issued opaque
+`SurfaceAccessDomain`.
+
+### Allocation/access-domain identity
+
+Vendor, device and driver ids describe a model; they are not unique. Two
+physical adapters of the same model share them, and one adapter can host
+incompatible logical contexts. `DeviceIdentity::access_domain` therefore
+carries a `SurfaceAccessDomain` with two opaque tokens, `instance_token` and
+`context_token`.
+
+- The runtime that creates device storage or a logical context issues the
+  tokens: both are nonzero opaque values, unique per live physical instance and
+  per compatible logical context. They are never pointers, never
+  machine-specific identifiers, and are never persisted, published or logged;
+  public evidence uses synthetic values only.
+- The default all-zero domain and any partially filled domain are invalid.
+  `ValidSurfaceAccessDomain` requires both tokens to be nonzero.
+- A token is live only while its allocation/context lives. A re-created
+  context or restarted runtime receives fresh tokens, so stale and new tokens
+  never match; an unknown or stale token is treated like a missing one and
+  stages.
+- `CompatibleSurfaceAccessDomains(a, b)` is true only when both domains are
+  valid and both tokens are equal. It deliberately ignores backend, vendor,
+  device and driver metadata. Distinct domains on identical metadata stage; no
+  cross-domain interop proof exists in this slice.
 
 Descriptor rules (`ValidateSurfaceDescriptor`):
 
 - Geometry must be positive and `byte_extent` must be nonzero.
 - A `DeviceBuffer` requires one of the known non-CPU backends (`Metal`, `Cuda`
   or `Vulkan`). An out-of-range backend value is refused even when `confirmed`
-  is true. A device buffer may be unconfirmed; the planner then treats it as
-  unknown and stages it.
-- A `HostLinear` surface must carry the default CPU/unconfirmed identity. A
-  host-linear descriptor that claims a device is ambiguous and is refused.
+  is true. A device buffer may be unconfirmed or carry a missing, partial,
+  stale or incompatible access domain; the planner then treats it as unknown
+  and stages it rather than refusing the descriptor or enabling zero-copy.
+- A `HostLinear` surface must carry the default CPU/unconfirmed identity and
+  the default all-zero access domain. A host-linear descriptor that claims a
+  device, or any access-domain token, is ambiguous and is refused.
 - Unknown enum values are refused, including unknown pixel formats, storage
   kinds and device backends.
 
 `ConfirmedDeviceIdentity` is true only for `confirmed` with a `Metal`, `Cuda`
 or `Vulkan` backend; the CPU backend and any out-of-range backend value are
-never confirmed. `SameConfirmedDevice` compares backend, vendor id, device id
-and driver version and is false whenever either side is unconfirmed, including
-two copies of the same default/unconfirmed value or two identical fabricated
-out-of-range backend values. A build flag or a caller's guess is not a probe.
+never confirmed. `SameConfirmedDevice` requires both sides to be confirmed,
+to agree on backend, vendor id, device id and driver version, and to carry the
+same valid runtime-issued access domain. Descriptive metadata alone never
+matches: distinct instance tokens on identical metadata, the same instance
+with incompatible logical contexts, unconfirmed identities and missing or
+partial domains all return false, including two copies of the same
+default/unconfirmed value or two identical fabricated out-of-range backend
+values. A build flag or a caller's guess is not a probe.
 
 ## Ownership handle
 
@@ -78,13 +109,18 @@ smaller `byte_extent` is `Refused / InsufficientDestinationExtent`.
 | HostLinear | HostLinear | `DirectHostAccess` | `CpuReadsHostLinear` | — |
 | HostLinear | DeviceBuffer | `ExplicitStagingCopy` | `HostToDeviceStaging` | `host-to-device-staging` |
 | DeviceBuffer | HostLinear | `ExplicitStagingCopy` | `DeviceToHostStaging` | `device-to-host-staging` |
-| DeviceBuffer | DeviceBuffer, confirmed same device | `ZeroCopySameDevice` | `ConfirmedSameDevice` | — |
+| DeviceBuffer | DeviceBuffer, confirmed same attributes and same live access domain | `ZeroCopySameDevice` | `ConfirmedSameDevice` | — |
 | DeviceBuffer | DeviceBuffer, confirmed different device/backend/driver | `ExplicitStagingCopy` | `CrossDeviceStaging` | `device-to-device-staging` |
+| DeviceBuffer | DeviceBuffer, confirmed same attributes but missing, partial, stale or incompatible access domain | `ExplicitStagingCopy` | `AccessDomainStaging` | `access-domain-staging` |
 | DeviceBuffer | DeviceBuffer, either side unconfirmed | `ExplicitStagingCopy` | `UnconfirmedDeviceStaging` | `unconfirmed-device-staging` |
 
-Zero-copy is therefore possible only on a confirmed same-device match.
-Everything else compatible is an explicit, named staging copy carrying the
-source byte count; nothing is an implicit copy and nothing silently converts.
+The planner evaluates these in order: unconfirmed identity first, then
+descriptive attribute agreement, then the access-domain comparison. Zero-copy
+is therefore possible only on a confirmed matching device with the same valid
+runtime-issued allocation/access domain. Matching metadata alone is never
+enough. Everything else compatible is an explicit, named
+staging copy carrying the source byte count; nothing is an implicit copy and
+nothing silently converts.
 
 ## Logging rule
 

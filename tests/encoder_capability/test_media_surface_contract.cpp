@@ -38,12 +38,20 @@ FrameSurfaceDescriptor Host(std::int64_t width = 1920, std::int64_t height = 108
     return d;
 }
 
+SurfaceAccessDomain Domain(std::uint64_t instance = 1, std::uint64_t context = 1) {
+    SurfaceAccessDomain d;
+    d.instance_token = instance;
+    d.context_token = context;
+    return d;
+}
+
 FrameSurfaceDescriptor Device(SurfaceBackend backend = SurfaceBackend::Cuda,
                               bool confirmed = true, std::uint32_t vendor = 0x10de,
                               std::uint32_t device = 0x0b38, std::uint32_t driver = 0x125a,
                               std::int64_t width = 1920, std::int64_t height = 1080,
                               SourcePixelFormat format = SourcePixelFormat::Bgra8,
-                              std::uint64_t extent = 1920ull * 1080ull * 4ull) {
+                              std::uint64_t extent = 1920ull * 1080ull * 4ull,
+                              SurfaceAccessDomain domain = Domain()) {
     FrameSurfaceDescriptor d;
     d.width = width;
     d.height = height;
@@ -54,6 +62,7 @@ FrameSurfaceDescriptor Device(SurfaceBackend backend = SurfaceBackend::Cuda,
     d.device.vendor_id = vendor;
     d.device.device_id = device;
     d.device.driver_version = driver;
+    d.device.access_domain = domain;
     d.byte_extent = extent;
     return d;
 }
@@ -109,6 +118,25 @@ void DescriptorValidation() {
     device_zero_extent.byte_extent = 0;
     Require(ValidateSurfaceDescriptor(device_zero_extent) != nullptr,
             "device buffer with zero extent accepted");
+    // A host-linear surface must not carry any access-domain token.
+    auto host_with_domain = Host();
+    host_with_domain.device.access_domain = Domain();
+    Require(ValidateSurfaceDescriptor(host_with_domain) != nullptr,
+            "host-linear surface with a device access domain accepted");
+    auto host_with_partial_domain = Host();
+    host_with_partial_domain.device.access_domain = Domain(1, 0);
+    Require(ValidateSurfaceDescriptor(host_with_partial_domain) != nullptr,
+            "host-linear surface with a partial access domain accepted");
+    // A device buffer with a default or partial access domain stays a valid
+    // surface; the planner must stage it rather than refuse or zero-copy it.
+    Require(ValidateSurfaceDescriptor(Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x125a,
+                                             1920, 1080, SourcePixelFormat::Bgra8,
+                                             1920ull * 1080ull * 4ull, Domain(0, 0))) == nullptr,
+            "device buffer with missing access domain was refused instead of staged");
+    Require(ValidateSurfaceDescriptor(Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x125a,
+                                             1920, 1080, SourcePixelFormat::Bgra8,
+                                             1920ull * 1080ull * 4ull, Domain(1, 0))) == nullptr,
+            "device buffer with partial access domain was refused instead of staged");
 }
 
 void DeviceIdentityRules() {
@@ -147,6 +175,68 @@ void DeviceIdentityRules() {
     const auto unconfirmed_b = Device(SurfaceBackend::Cuda, false).device;
     Require(!SameConfirmedDevice(unconfirmed_a, unconfirmed_b),
             "two identical unconfirmed identities matched");
+}
+
+void AccessDomainRules() {
+    Require(!ValidSurfaceAccessDomain(SurfaceAccessDomain{}),
+            "default access domain accepted as valid");
+    Require(!ValidSurfaceAccessDomain(Domain(1, 0)),
+            "access domain with missing context token accepted as valid");
+    Require(!ValidSurfaceAccessDomain(Domain(0, 1)),
+            "access domain with missing instance token accepted as valid");
+    Require(ValidSurfaceAccessDomain(Domain()),
+            "runtime-issued access domain rejected as invalid");
+
+    Require(CompatibleSurfaceAccessDomains(Domain(), Domain()),
+            "identical valid access domains did not match");
+    Require(CompatibleSurfaceAccessDomains(Domain(7, 3), Domain(7, 3)),
+            "identical non-default valid access domains did not match");
+    Require(!CompatibleSurfaceAccessDomains(Domain(1, 1), Domain(2, 1)),
+            "distinct instance tokens matched");
+    Require(!CompatibleSurfaceAccessDomains(Domain(1, 1), Domain(1, 2)),
+            "incompatible logical contexts on the same instance matched");
+    Require(!CompatibleSurfaceAccessDomains(SurfaceAccessDomain{}, SurfaceAccessDomain{}),
+            "two default access domains matched");
+    Require(!CompatibleSurfaceAccessDomains(Domain(1, 0), Domain(1, 0)),
+            "two partial access domains matched");
+    Require(!CompatibleSurfaceAccessDomains(Domain(), SurfaceAccessDomain{}),
+            "a valid access domain matched a missing one");
+
+    const auto cuda = Device(SurfaceBackend::Cuda).device;
+    const auto same_metadata = Device(SurfaceBackend::Cuda).device;
+    // Same confirmed metadata and the same live access domain: the only case
+    // that may enable zero-copy.
+    Require(SameConfirmedDevice(cuda, same_metadata),
+            "same confirmed device and live access domain did not match");
+    // Two physical adapters of the same model/driver carry identical
+    // descriptive metadata but distinct runtime-issued instance tokens.
+    const auto other_instance =
+        Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x125a, 1920, 1080,
+               SourcePixelFormat::Bgra8, 1920ull * 1080ull * 4ull, Domain(2, 1)).device;
+    Require(!SameConfirmedDevice(cuda, other_instance),
+            "identical metadata with a distinct instance token matched");
+    // One adapter hosting a different, incompatible logical context.
+    const auto other_context =
+        Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x125a, 1920, 1080,
+               SourcePixelFormat::Bgra8, 1920ull * 1080ull * 4ull, Domain(1, 2)).device;
+    Require(!SameConfirmedDevice(cuda, other_context),
+            "same instance with an incompatible logical context matched");
+    // Missing identity despite confirmed=true never matches.
+    const auto missing_domain =
+        Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x125a, 1920, 1080,
+               SourcePixelFormat::Bgra8, 1920ull * 1080ull * 4ull, SurfaceAccessDomain{}).device;
+    Require(!SameConfirmedDevice(missing_domain, missing_domain),
+            "two confirmed identities with a missing access domain matched");
+    const auto partial_domain =
+        Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x125a, 1920, 1080,
+               SourcePixelFormat::Bgra8, 1920ull * 1080ull * 4ull, Domain(1, 0)).device;
+    Require(!SameConfirmedDevice(partial_domain, partial_domain),
+            "two confirmed identities with a partial access domain matched");
+    Require(!SameConfirmedDevice(missing_domain, cuda),
+            "missing access domain matched a live one");
+    const auto unconfirmed_live_domain = Device(SurfaceBackend::Cuda, false).device;
+    Require(!SameConfirmedDevice(unconfirmed_live_domain, unconfirmed_live_domain),
+            "unconfirmed identity with a live access domain matched");
 }
 
 int releases = 0;
@@ -278,10 +368,56 @@ void HandoffMatrix() {
     ExpectPlan(PlanSurfaceHandoff(cuda, vulkan), SurfaceHandoffKind::ExplicitStagingCopy,
                SurfaceHandoffReason::CrossDeviceStaging, "device-to-device-staging", bytes,
                "different backend");
+    // Descriptive metadata is not unique: identical vendor/device/driver and
+    // backend with distinct runtime-issued instance tokens must stage.
+    const auto cuda_other_instance =
+        Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x125a, 1920, 1080,
+               SourcePixelFormat::Bgra8, bytes, Domain(2, 1));
+    ExpectPlan(PlanSurfaceHandoff(cuda, cuda_other_instance),
+               SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::AccessDomainStaging, "access-domain-staging", bytes,
+               "identical metadata distinct instance token");
+    ExpectPlan(PlanSurfaceHandoff(cuda_other_instance, cuda),
+               SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::AccessDomainStaging, "access-domain-staging", bytes,
+               "distinct instance token reverse");
+    // Same physical instance, incompatible logical context.
+    const auto cuda_other_context =
+        Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x125a, 1920, 1080,
+               SourcePixelFormat::Bgra8, bytes, Domain(1, 2));
+    ExpectPlan(PlanSurfaceHandoff(cuda, cuda_other_context),
+               SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::AccessDomainStaging, "access-domain-staging", bytes,
+               "same instance incompatible logical context");
+    // Missing or partial identity despite confirmed=true must stage.
+    const auto cuda_missing_domain =
+        Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x125a, 1920, 1080,
+               SourcePixelFormat::Bgra8, bytes, SurfaceAccessDomain{});
+    const auto cuda_partial_domain =
+        Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x125a, 1920, 1080,
+               SourcePixelFormat::Bgra8, bytes, Domain(1, 0));
+    ExpectPlan(PlanSurfaceHandoff(cuda, cuda_missing_domain),
+               SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::AccessDomainStaging, "access-domain-staging", bytes,
+               "missing domain on destination");
+    ExpectPlan(PlanSurfaceHandoff(cuda_missing_domain, cuda),
+               SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::AccessDomainStaging, "access-domain-staging", bytes,
+               "missing domain on source");
+    ExpectPlan(PlanSurfaceHandoff(cuda_missing_domain, cuda_missing_domain),
+               SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::AccessDomainStaging, "access-domain-staging", bytes,
+               "missing domain on both sides");
+    ExpectPlan(PlanSurfaceHandoff(cuda, cuda_partial_domain),
+               SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::AccessDomainStaging, "access-domain-staging", bytes,
+               "partial domain on destination");
+    // A confirmed identity that also carries a valid live domain is still
+    // staged when unconfirmed on either side.
     ExpectPlan(PlanSurfaceHandoff(Device(SurfaceBackend::Cuda, false), cuda),
                SurfaceHandoffKind::ExplicitStagingCopy,
                SurfaceHandoffReason::UnconfirmedDeviceStaging, "unconfirmed-device-staging",
-               bytes, "unconfirmed source");
+               bytes, "unconfirmed source with live domain");
     ExpectPlan(PlanSurfaceHandoff(cuda, Device(SurfaceBackend::Cuda, false)),
                SurfaceHandoffKind::ExplicitStagingCopy,
                SurfaceHandoffReason::UnconfirmedDeviceStaging, "unconfirmed-device-staging",
@@ -449,10 +585,11 @@ int main() {
     try {
         DescriptorValidation();
         DeviceIdentityRules();
+        AccessDomainRules();
         HandleOwnership();
         HandoffMatrix();
         LoggingContract();
-        std::cout << "MEDIA-SURFACE PASS checks=5\n";
+        std::cout << "MEDIA-SURFACE PASS checks=6\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << "MEDIA-SURFACE FAIL: " << error.what() << '\n';

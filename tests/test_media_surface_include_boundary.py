@@ -33,7 +33,7 @@ FORBIDDEN_INCLUDES = (
 
 PUBLIC_SEAM_IDENTIFIERS = (
     "SurfaceHandle", "FrameSurfaceDescriptor", "DeviceIdentity",
-    "SurfaceHandoffPlan", "PlanSurfaceHandoff",
+    "SurfaceAccessDomain", "SurfaceHandoffPlan", "PlanSurfaceHandoff",
 )
 
 
@@ -153,6 +153,8 @@ class MediaSurfaceIncludeBoundaryTests(unittest.TestCase):
         for expected in ("ZeroCopySameDevice", "DirectHostAccess", "ExplicitStagingCopy",
                          "Refused", "host-to-device-staging", "device-to-host-staging",
                          "device-to-device-staging", "unconfirmed-device-staging",
+                         "access-domain-staging", "SurfaceAccessDomain",
+                         "ValidSurfaceAccessDomain", "CompatibleSurfaceAccessDomains",
                          "SurfaceHandle"):
             with self.subTest(expected=expected):
                 self.assertIn(expected, text)
