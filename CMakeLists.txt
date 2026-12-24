@@ -1355,8 +1355,8 @@ if(HYPERCINE_BUILD_STANDALONE)
         if(NOT required_command_sources_result STREQUAL "0")
             message(FATAL_ERROR "${required_command_sources_error}")
         endif()
-        # Issue #303 S14: the five remaining {source} fixture arguments of
-        # the mandatory standalone commands (three files, two directories)
+        # Issue #303 S14: the six remaining {source} fixture arguments of
+        # the mandatory standalone commands (four files, two directories)
         # must exist with the expected type when configuring; the helper
         # imports the S12 helper, so it follows the S12 guard.
         execute_process(

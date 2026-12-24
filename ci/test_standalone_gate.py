@@ -424,7 +424,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 140)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 141)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
         self.assertEqual(len(paths), 65)
         self.assertEqual(len(set(paths)), 65)
@@ -739,8 +739,8 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
                     bindings.setdefault(path, set()).add(name)
         return bindings
 
-    def test_five_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 140)
+    def test_six_non_file_command_source_paths_are_present(self):
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 141)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
         self.assertEqual(len(paths), 71)
@@ -768,7 +768,7 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
                 self.assertEqual(
                     self.command_source_bindings(path_class=path_class), bindings)
 
-    def test_five_fixture_paths_keep_their_command_bindings(self):
+    def test_six_fixture_paths_keep_their_command_bindings(self):
         bindings = self.command_source_bindings()
         expected = {path: set(names) for path, names in self.fixture_sources.items()}
         self.assertEqual({path: bindings[path] for path in expected}, expected)
@@ -813,8 +813,8 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
                     paths.add(source_guard.normalize_command_source(relative, path_class))
         return paths
 
-    def test_five_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 140)
+    def test_six_fixture_source_paths_and_their_kinds_are_complete(self):
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 141)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -1179,7 +1179,7 @@ class RequiredCommandFixturePathHygieneTests(unittest.TestCase):
             raise ValueError('Required standalone fixture kind is unknown: ' + label)
         return target
 
-    def test_five_fixture_paths_are_safe_symlink_free_and_inside_the_repository(self):
+    def test_six_fixture_paths_are_safe_symlink_free_and_inside_the_repository(self):
         self.assertEqual(len(self.FIXTURE_PATHS), 6)
         self.assertEqual(sum(kind == 'file' for kind in self.FIXTURE_PATHS.values()), 4)
         self.assertEqual(sum(kind == 'directory' for kind in self.FIXTURE_PATHS.values()), 2)
@@ -1932,7 +1932,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 140
+    specifications = 141
     fixture_files = 4
     fixture_directories = 2
     fixture_paths = 6
@@ -2140,7 +2140,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_96_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 140)
+        self.assertEqual(len(specs), 141)
         with_path, roots, other = self.source_token_bindings(specs)
         self.assertEqual((len(with_path), len(roots), other), (99, 2, 0))
         self.assertEqual(len(with_path) + len(roots) + other, 101)
@@ -2200,7 +2200,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (140, 101, 99, 2, 0, 71, 65, 60, 5, 6, 4, 2, 4, 24, 16, 8, 6, 8, 9))
+            (141, 101, 99, 2, 0, 71, 65, 60, 5, 6, 4, 2, 4, 24, 16, 8, 6, 8, 9))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
             self.assertEqual((len(paths), len(files), len(directories)), (6, 4, 2))

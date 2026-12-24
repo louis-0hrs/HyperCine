@@ -2,7 +2,7 @@
 # Copyright (c) 2026 HyperCine Contributors.
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
-"""Verify the five remaining fixture {source} arguments exist with their type.
+"""Verify the six remaining fixture {source} arguments exist with their type.
 
 Reads REQUIRED_COMMAND_SPECS from the runner and imports the S12 helper from
 the same ci/ directory. It reads no build directory or cache, calls no Git and
