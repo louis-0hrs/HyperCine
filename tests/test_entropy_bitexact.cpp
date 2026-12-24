@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "entropy_legacy.h"
 #include "../src/core/entropy_fast.h"
+#include "../src/core/quality_profile_bridge.h"
 #include "reference_frame_generator.h"
 #include "hypercine/filmscan3.h"
 #include <iostream>
@@ -16,18 +17,65 @@ template<class F> void Reject(F f) {
     bool caught=false;try{f();}catch(const std::exception&){caught=true;}
     Require(caught,"invalid input/capacity accepted");
 }
+void RequireBytes(const std::vector<uint8_t>& actual,const std::vector<uint8_t>& expected,const char* label) {
+    if(actual!=expected) {
+        std::size_t i=0;while(i<std::min(actual.size(),expected.size())&&actual[i]==expected[i])++i;
+        throw std::runtime_error(std::string(label)+" at "+std::to_string(i));
+    }
+}
 void Compare(const Plane& p) {
     const auto capacity=4*(static_cast<std::size_t>(p.width)*p.height+1);
     const auto expected=legacy::PackHighpass(p,capacity);
+    // Capacity == proven bound selects the unchecked emitter; exact capacity
+    // and the mid-range capacity select the checked emitter whenever there is
+    // unused tail, so both paths must agree byte-for-byte with the oracle.
     const auto actual=PackHighpass(p,capacity);
-    if(actual!=expected) {
-        std::size_t i=0;while(i<std::min(actual.size(),expected.size())&&actual[i]==expected[i])++i;
-        throw std::runtime_error("entropy byte mismatch at "+std::to_string(i));
-    }
+    RequireBytes(actual,expected,"entropy byte mismatch");
     Require(actual.size()%4==0,"unaligned payload");
-    Require(PackHighpass(p,actual.size())==expected,"exact capacity mismatch");
+    Require(actual.size()<=capacity,"payload exceeds the proven bound");
+    const auto exact=PackHighpass(p,actual.size());
+    RequireBytes(exact,expected,"exact capacity mismatch");
+    if(actual.size()<capacity) {
+        Require(PackHighpass(p,actual.size()+(capacity-actual.size())/2)==expected,
+                "checked capacity mismatch");
+    }
     Reject([&]{PackHighpass(p,actual.size()-1);});
     Reject([&]{PackHighpass(p,0);});
+}
+void CompareAllQualities() {
+    // Every regular session profile has its own quant tables; the entropy
+    // emitter must stay bit-exact with the frozen oracle for all six table
+    // sets on real 1080p band coefficients.
+    AlignedVector<uint8_t> input(1920*1080*4);
+    reference_fixture::GeneratePhase3AFrame(1920,1080,7,
+        reference_fixture::Phase3APattern::DeterministicNoise,input.data(),7680,0x1337beef);
+    auto colors=ConvertFilmScan3Bgra(input.data(),input.size(),1920,1080,7680);
+    std::vector<WaveletLevel> levels[3];
+    for(int c=0;c<3;++c) {
+        levels[c].reserve(3);
+        levels[c].push_back(ForwardLevel(colors[c],0));
+        levels[c].push_back(ForwardLevel(levels[c][0].bands[0],2));
+        levels[c].push_back(ForwardLevel(levels[c][1].bands[0],0));
+    }
+    const hypercine::EncodingQuality qualities[] = {
+        hypercine::EncodingQuality::Low, hypercine::EncodingQuality::Medium,
+        hypercine::EncodingQuality::High, hypercine::EncodingQuality::FilmScan1,
+        hypercine::EncodingQuality::FilmScan2, hypercine::EncodingQuality::FilmScan3};
+    for(const auto quality : qualities) {
+        ProfileTableRequest request;
+        request.quality=quality;
+        request.fs_rate_limiter=4;
+        request.width=1920;
+        request.height=1080;
+        const auto tables=ComputeProfileTables(request);
+        for(int c=0;c<3;++c) for(int lv=0;lv<3;++lv) for(int b=1;b<4;++b) {
+            Plane band=levels[c][static_cast<std::size_t>(lv)].bands[b];
+            const unsigned q=tables.tables.quant[c*12+lv*4+b];
+            Require(q>0,"zero quant divisor");
+            for(auto& v:band.pixels) v=QuantizeFilmScan3(v,q);
+            Compare(band);
+        }
+    }
 }
 }
 int main(){try{
@@ -98,6 +146,7 @@ int main(){try{
     // Reuse and independent calls: no cached bit-buffer state escapes a band.
     Plane repeated(8,8);
     for(int i=0;i<1001;++i){repeated.pixels[i%64]=static_cast<int16_t>(rng()%65536-32768);Compare(repeated);}
+    CompareAllQualities();
     for(int invalid=0;invalid<7;++invalid){
         Plane p(16,16);
         if(invalid==0)p.width=0;
@@ -109,5 +158,5 @@ int main(){try{
         if(invalid==6)p.height=kMaxDimension+1;
         Reject([&]{PackHighpass(p,100);});
     }
-    std::cout<<"PASS: independent frozen legacy, full int16 corpus, RLE boundaries, padding, capacity and 1001 repeated bands\n";
+    std::cout<<"PASS: independent frozen legacy, full int16 corpus, RLE boundaries, padding, checked/unchecked capacity, six qualities and 1001 repeated bands\n";
 }catch(const std::exception& e){std::cerr<<e.what()<<'\n';return 1;}}

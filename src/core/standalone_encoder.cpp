@@ -9,6 +9,20 @@
 #include <cstring>
 #include <stdexcept>
 #include <utility>
+#if defined(_MSC_VER)
+#include <cstdlib>
+#endif
+
+#if defined(_MSC_VER)
+#define HYPERCINE_ENTROPY_ALWAYS_INLINE __forceinline
+#define HYPERCINE_ENTROPY_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define HYPERCINE_ENTROPY_ALWAYS_INLINE __attribute__((always_inline)) inline
+#define HYPERCINE_ENTROPY_NOINLINE __attribute__((noinline, cold))
+#else
+#define HYPERCINE_ENTROPY_ALWAYS_INLINE inline
+#define HYPERCINE_ENTROPY_NOINLINE
+#endif
 
 namespace hypercine { namespace standalone {
 namespace {
@@ -135,21 +149,35 @@ namespace {
 [[noreturn]] void EntropyCapacityExceeded() {
     throw std::length_error("entropy capacity exceeded");
 }
-__attribute__((always_inline)) inline void PutLocal(
+constexpr uint32_t PortableSwapBytes32(uint32_t word) noexcept {
+    return ((word & 0x000000FFu) << 24) | ((word & 0x0000FF00u) << 8) |
+           ((word & 0x00FF0000u) >> 8) | ((word & 0xFF000000u) >> 24);
+}
+static_assert(PortableSwapBytes32(0x01020304u) == 0x04030201u, "big-endian wire byte order");
+inline uint32_t SwapBytes32(uint32_t word) {
+#if defined(_MSC_VER)
+    return static_cast<uint32_t>(_byteswap_ulong(word));
+#elif defined(__GNUC__) || defined(__clang__)
+    return __builtin_bswap32(word);
+#else
+    return PortableSwapBytes32(word);
+#endif
+}
+HYPERCINE_ENTROPY_ALWAYS_INLINE void PutLocal(
     uint64_t& cache, unsigned& pending, uint8_t*& out, uint8_t* end,
     uint32_t code, unsigned size) {
     cache = (cache << size) | code;
     pending += size;
     if (pending < 32u) return;
     pending -= 32u;
-    if (out + 4 > end) EntropyCapacityExceeded();
+    if (end - out < 4) EntropyCapacityExceeded();
     const auto word = static_cast<uint32_t>(cache >> pending);
-    const uint32_t be = __builtin_bswap32(word);
+    const uint32_t be = SwapBytes32(word);
     std::memcpy(out, &be, 4);
     out += 4;
 }
 struct BitState { uint64_t cache; unsigned pending; uint8_t* out; };
-__attribute__((noinline, cold))
+HYPERCINE_ENTROPY_NOINLINE
 BitState FlushLongRun(BitState s, uint8_t* end, unsigned run) {
     for (const auto& r : detail::runs17) while (run >= r.count) {
         PutLocal(s.cache, s.pending, s.out, end, r.code.bits, r.code.size);
@@ -159,7 +187,7 @@ BitState FlushLongRun(BitState s, uint8_t* end, unsigned run) {
 }
 // Copies into the cold call. The hot cache itself is never addressed, so a
 // run below 12 can stay in a register.
-__attribute__((always_inline)) inline void FlushRun(
+HYPERCINE_ENTROPY_ALWAYS_INLINE void FlushRun(
     uint64_t& cache, unsigned& pending, uint8_t*& out, uint8_t* end, unsigned run) {
     if (run < 12u) {
         PutLocal(cache, pending, out, end, 0, run);
@@ -171,12 +199,12 @@ __attribute__((always_inline)) inline void FlushRun(
     out = s.out;
 }
 struct ReadyCode { uint32_t bits; unsigned size; };
-__attribute__((always_inline)) inline ReadyCode PrepCoefficient(int v) {
+HYPERCINE_ENTROPY_ALWAYS_INLINE ReadyCode PrepCoefficient(int v) {
     const unsigned magnitude = static_cast<unsigned>(v < 0 ? -v : v);
     const auto code = kFusedMagnitude[magnitude < 1024u ? magnitude : 1023u];
     return ReadyCode{code.bits | static_cast<uint32_t>(v < 0), code.size};
 }
-__attribute__((noinline, cold))
+HYPERCINE_ENTROPY_NOINLINE
 std::vector<uint8_t> PackHighpassChecked(const Plane& p, detail::EntropyBits& bits) {
     unsigned run=0;
     auto flush=[&] {
@@ -309,3 +337,5 @@ std::vector<uint8_t> EncodeBgra128(const uint8_t* data, std::size_t bytes, std::
     return EncodeBgra(data,bytes,128,128,stride);
 }
 }}
+#undef HYPERCINE_ENTROPY_ALWAYS_INLINE
+#undef HYPERCINE_ENTROPY_NOINLINE
