@@ -738,7 +738,7 @@ def derive_record(tree):
     record["resolution"] = (
         "expected values follow the signed 16-bit short compound assignment; "
         "the five independent values are the same pipeline with the odd tail "
-        "+4 rounding computed wide (time saved: 0; a one-step narrowing omission)")
+        "+4 rounding computed wide (a one-step narrowing omission)")
     check_machine_record(record)
     return record
 

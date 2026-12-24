@@ -148,12 +148,14 @@ contract to refuse it for its stated reason. 18 cases: 13 source mutations
 path, required marker dropped) and 1 machine-record mutation (reference-tree
 path). Each mutation runs in its own scratch tree; nothing is left modified.
 
-## Evidence on this head
+## Evidence on the original derivation head (historical)
 
-Windows 11 Pro x86_64 CPU, CPython 3.12.10, CMake 3.31.12, Ninja 1.13.2,
-MSVC 19.44; CUDA, Vulkan and Metal off; base `main`
-`95191fed728afab17bc580e384092fdef4a0a345` (tree
-`f3a3ef1ecec5e0ea05581a03fd8f79cacca75ca3`).
+Measured on head `952e0e1c7df9620f38660b0b04c038c1871337f6` (tree
+`4e459e5eba18a4515d7e7abd8c9808eef372caab`), Windows 11 Pro x86_64 CPU,
+CPython 3.12.10, CMake 3.31.12, Ninja 1.13.2, MSVC 19.44; CUDA, Vulkan and
+Metal off; base `main` `95191fed728afab17bc580e384092fdef4a0a345` (tree
+`f3a3ef1ecec5e0ea05581a03fd8f79cacca75ca3`). This table records that head and
+is not a measurement of later reconciliations.
 
 | Command | Result |
 | --- | --- |
@@ -170,8 +172,34 @@ MSVC 19.44; CUDA, Vulkan and Metal off; base `main`
 The registration lives in `tests/scalar_inverse_research/CMakeLists.txt`, which
 the regular and standalone configurations process, so the test is registered
 exactly once in each. The graph-only configuration (`HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON`)
-does not process that directory. The regular standalone gate and the hosted
-workflows were not run here; they stay `NOT_RUN`.
+does not process that directory. On `952e0e1` the regular standalone gate and
+the hosted workflows were not run; they stayed `NOT_RUN`.
+
+## Evidence on the reconciled head
+
+Base `main` `5179ac72da776a35b9171cc4d56ea5d062d1294b`, forward-merged onto the
+existing branch from the previous head
+`e725a213c08296daab9c0c3926d40d366b3d0f18`. Windows 11 Pro x86_64 CPU,
+CPython 3.12.10, CMake 3.31.12, Ninja 1.13.2, MSVC 19.44; CUDA, Vulkan and
+Metal off; standalone ON, frozen reference tree not built, external decode
+required. The merged tree has 141 `REQUIRED_COMMAND_SPECS` entries (140 on
+`main` plus `scalar_inverse_oracle_derivation_contract`).
+
+| Command | Result |
+| --- | --- |
+| `python -B -m unittest tests.test_issue542_scalar_oracle_derivation` | 20 tests, OK, 4.48 s, exit 0 |
+| `python -B -O -m unittest tests.test_issue542_scalar_oracle_derivation` | 20 tests, OK, 5.16 s, exit 0 |
+| `python -B tools/issue542_scalar_oracle_derivation.py --check` | `CONTRACT_VALID` (896 samples, 896 derived equal; independent 891 equal / 5 differing; `scalar_inverse_oracle_derivation_contract`), exit 0 |
+| `python -B tools/issue542_scalar_oracle_derivation.py --self-test` | `ISSUE542-SELFTEST: PASS (18 cases refused for their stated reason)`, exit 0 |
+| `python -B -m unittest ci.test_standalone_gate` | 71 tests, OK, 24.13 s, exit 0 |
+| `python -B -O -m unittest ci.test_standalone_gate` | 71 tests, OK, 22.56 s, exit 0 |
+| `cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DHYPERCINE_BUILD_STANDALONE=ON -DHYPERCINE_BUILD_UPSTREAM=OFF -DHYPERCINE_BUILD_TESTS=ON -DHYPERCINE_BUILD_BENCHMARKS=OFF -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_METAL=OFF -DHYPERCINE_ENABLE_VULKAN=OFF -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=ON` | exit 0; `ctest -N` **208** tests, `scalar_inverse_oracle_derivation_contract` registered once as #204 |
+| `ctest --test-dir build -R "^scalar_inverse" --output-on-failure` | **9/9 Passed** (11.97 s), exit 0 |
+
+Restoring the pre-fix assertion count 140 in `ci/test_standalone_gate.py` fails
+`test_required_command_coverage_and_runner_order` with
+`AssertionError: 141 != 140`; the restored merged tree passes. The full strict
+standalone gate is reported separately in the PR #697 receipt.
 
 ## Non-claims and NOT_RUN
 
