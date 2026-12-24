@@ -69,6 +69,37 @@ Windows 11 Pro 10.0.26100 x86_64, CPython 3.12.10.
 - `python -B -O tests/test_compare_sdk_oracle.py`: **39/39 OK**, 32.104 s.
 - No descendant, parent or mutant child process remained after the runs.
 
+### Strict standalone gate on the current-main merge tree
+
+Merge head `ce64cfbdae8b686b3e66dbb8eea8741c6adc42a3`, tree
+`03451db40cfcda8b284371546f512c1255999696` (main
+`3ed13a2316d742259fdac11d161f25d972f02c13` merged after the follow-up commit
+`98584e84828f1f34b8e8cca465d44e4bf5ee62f0`). Windows 11 Pro 10.0.26100
+x86_64, MSVC 19.44.35229.0, CMake/CTest 3.31.12, Ninja 1.13.2, CPython
+3.12.10, FFmpeg/ffprobe 9.0.2, fresh Release Ninja tree with
+`compile_commands.json`, standalone ON, upstream OFF, tests ON, external
+decode required ON, CUDA/Vulkan/Metal OFF, serial
+(`ctest_parallel_jobs: 1`, `HYPERCINE_STANDALONE_CTEST_JOBS` unset):
+
+- **PASS: 208 registered, 208 passed, 0 failed, 0 skipped**, 2830.46 s,
+  `GATE_EXIT=0`; `test_compare_sdk_oracle` 32.35 s and
+  `test_compare_sdk_oracle_optimized` 32.51 s;
+  `upstream_immutable_guardrails` 96.80 s;
+  `standalone_gate_guardrails` 20.64 s;
+  `scalar_original_stage_replay: NOT_RUN`; `windows_binaries: NOT REQUIRED`.
+- Receipt SHA-256: `standalone-gate.json`
+  `18e2363d6d4731636b81a2445929065f256674ae73f0261b41e3dc5e015365a8`;
+  `standalone-results.xml`
+  `43c70dc694eb06f485498ffe4e191aedbbe818b018b56e61b1477b4f78ac633f`;
+  `registered-tests.json`
+  `cfb39a8c4c61e870f93270a0daf2c207745dc20a81f5448fdd0ba83ce251124d`;
+  `gate.log`
+  `2cea91c5b2ab05e1f973a7f0ddacf4df9cc7f2c31440fd66b38f36aaba476bfc`.
+- Frozen `upstream/` committed tree, index and worktree:
+  `837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8`, PASS.
+- This receipt commit on top of that merge head changes only this validation
+  document, which is not a CTest input.
+
 ## Boundaries
 
 This is test-integrity evidence for one negative containment control. It is not
