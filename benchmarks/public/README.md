@@ -1,178 +1,55 @@
-# HyperCine public benchmark database — schema v1
+# HyperCine benchmark database
 
-This directory holds one schema and one validated record format for benchmark results. It is new: no
-`fixtures/`, no legacy importer and no leaderboard generator exist yet, and none is claimed here.
+These tables preserve historical measurements. The Windows records can be checked against the committed benchmark artifact. The M2 Pro tables are research results reconstructed from a public extract of archived measurements. There is no qualified cross-device ranking yet.
 
-What exists after this change:
+| Study | Device and scope | Results |
+| --- | --- | --- |
+| Phase 3A.2c | Windows, Ryzen 9 7940HS and RTX 4090 Laptop GPU. Upstream CPU and three CUDA input paths, 1080p through 8K | [Encode](windows.md) · [CSV](windows.csv) |
+| 22 Dec 2026 | Apple M2 Pro, native 4K 10-bit 4:2:2. CPU CFHD encode, VideoToolbox ProRes encode and decode, separate CLI roundtrips | [Throughput](m2-speed.md) · [CSV](m2-speed.csv) |
+| 22 Dec 2026 | Apple M2 Pro, 1080p30, four synthetic scenes and ten profiles | [Bitrate and quality](m2-quality.md) · [CSV](m2-quality.csv) |
+| Experimental | M2 Pro, 4K BGRA8 FilmScan 1, CPU and Metal, local benchmark changes | [Research notes](RESEARCH.md) |
 
-| Path | Purpose |
-| --- | --- |
-| `schema-v1.json` | JSON Schema (draft 2020-12) for one benchmark record. |
-| `validate.py` | Pure-stdlib validator: structure comes from the schema, cross-field rules are named `SEM_*`. |
-| `submissions/` | One file per record, named `<record_id>.json`. |
-| `submissions/windows-ryzen9-7940hs-rtx4090-cpu-baseline.json` | One record derived from the committed 3A.2c artifact. |
-| `test_validate.py` | Acceptance, refusal, mutation and portability controls for the validator. |
+On the M2 Pro, FilmScan 1 CPU encode measured 14.240 fps and ProRes 422 hardware encode measured 428.342 fps. The profiles, implementations and trial sizes differ. See the [separate quality study](m2-quality.md) for rate and distortion on its own inputs.
 
-```
-python benchmarks/public/validate.py benchmarks/public/submissions/<record_id>.json
-```
+## Verify or regenerate
 
-Exit `0` means valid, `1` means refused (every refusal names its rule and JSON pointer), `2` means
-usage or unreadable input. A skipped check, a missing field and an unmeasured value are never exit `0`.
+From the repository root with Python 3.12 and the standard library:
 
-The controls for the validator itself are plain stdlib tests and are not CTest registrations:
-
-```
+```sh
+python -B benchmarks/public/validate.py benchmarks/public/submissions/windows-ryzen9-7940hs-rtx4090-cpu-baseline.json
+python -B benchmarks/public/import_phase3a2c.py --check
+python -B benchmarks/public/generate_leaderboard.py --check
 python -B benchmarks/public/test_validate.py
+python -B -O benchmarks/public/test_validate.py
 ```
 
-## What a record is
+Use `--write` in place of `--check` to refresh the twelve source records and then the six tables. The generator validates the entire submission set and the research extract before writing. CSV retains the numeric precision of the calculation. Markdown rounds for display. The historical script name `generate_leaderboard.py` refers to the planned index in [#39](https://github.com/louis-0hrs/HyperCine/issues/39). It sorts by workload, never by speed.
 
-One record is one measured result for one declared comparison class: the declared wire dialect, one
-operation, one codec quality, one dataset, one environment, and the numbers that run reported. A record
-is not a leaderboard row and not a claim about another platform.
+The validator returns 0 for a valid record, 1 for a refused record with rule and JSON pointer, and 2 for usage or a missing record. The [database workflow](../../.github/workflows/benchmark-database.yml) runs both Python modes and checks the generated files on relevant PRs and main pushes. The repository Privacy workflow checks publication separately.
 
-## Comparison classes, not a ranking
+## Record contract
 
-Records are grouped by `environment.comparison_class` and are only comparable inside it. The same
-codec on two hosts is not one ranking:
+The [v1 schema](schema-v1.json) describes a single observed encode path. This adapter accepts only the reviewed Phase 3A.2c artifact. A different producer needs a reviewed adapter, source pin, field mapping and negative controls. The Mac research extract has a separate format.
 
-- `UpstreamCpuEncodeSample` at 1080p measured 40.45 fps on the EPYC 7601 Linux host and 63.27 fps on
-  the Ryzen 9 7940HS Windows host. Both are real; they are not one list.
-- The A2 GPU figures (155 / 184 / 325 fps at 1080p) belong to a class of their own
-  (`Linux/A2 PCIe Gen1 x8`) and must not be ranked against the RTX 4090 Laptop numbers recorded in
-  `docs/BENCHMARK_DETAILS.md`.
-- Timings scatter between runs by a fraction of a percent on a quiet host (155.45 vs 154.96 fps on one
-  run pair). Digests do not. A record with no verification is a timing sample, not a qualified result.
+- `record_schema` identifies the format. `record_id` matches the filename. `submitted_at` is the editorial submission date. `limits` documents the scope. These fields are editorial.
+- `codec` binds `wire_dialect`, `operation`, `quality`, `quality_setting`, `encoded_format` and `source_format` to the source profile. CFHD is the legacy dialect.
+- `dataset` binds `id`, `kind`, `resolution`, `width`, `height`, `warmup_frames`, `measured_frames`, `unique_cycle`, `generator` and `definition`. The synthetic pool has no file, so `content_sha256` and `bytes` are null. The pinned source identifies the generator. No frame digest is claimed.
+- `environment` binds `cpu`, `logical_processors`, `ram_bytes`, `gpu_model`, `vram_bytes`, `pcie_configuration`, `os` and `ac_online`. `environment_complete` and `unknown_fields` cover the declared observations only. Device identifiers and raw hardware queries are excluded.
+- `build` binds `compiler`, `compiler_version`, `config`, `cmake_options`, `optimization`, `threaded_encoder`, `cuda_toolkit`, `cuda_runtime`, `cuda_driver_api`, `nvidia_driver`, `cuda_architecture`, `cmake_cuda_architectures`, `target_cuda_architectures`, `native_architecture_match` and `generated_cuda_code`.
+- `measurement` binds `input_mode`, `graph_mode`, `slot_count`, `slot_policy`, `benchmark_contract`, `measurement_boundary`, `trials`, `measured_frames` and `first_measured_logical_frame_index`. The headline row supplies `median_fps`, `mean_fps`, `min_fps`, `max_fps`, `mean_latency_ms`, `median_latency_ms`, `p95_latency_ms`, `p99_latency_ms`, `mean_sample_bytes`, `min_sample_bytes` and `max_sample_bytes`. The adapter checks five distinct trials, frame counts, sequence wall time, sample sizes and aggregates. The tolerance for rounded source summaries never applies to record values.
+- `verification_performed`, `verified_quality` and `verification_frames` describe the separate equivalence window only. PASS covers matched sequence, masked sample hashes, decode and stamps on 24 frames at 1080p and 4K, 12 at 8K. It does not qualify every timed frame, visual quality or interoperability.
+- `provenance` binds `artifact_path`, `artifact_schema`, `artifact_sha256`, `artifact_sha256_scope`, `benchmarked_source_commit`, `benchmark_tree_clean`, `upstream_tree_clean`, `benchmark_equivalence_verified` and `derivation`. The digest covers the same LF-normalized bytes parsed as strict UTF-8 JSON. The reader limits the file to 8 MiB, checks regular-file identity and rejects links, reparse points, traversal, duplicate keys and non-finite numbers. A matching digest alone cannot validate a result.
 
-`schema-v1.json` therefore refuses a `comparison_class` of `all`, `any`, `global`, `mixed` or
-`combined`, and `validate.py` (rule `SEM_COMPARISON_CLASS`) refuses the same names. A grouped table
-across classes is a cross-class ranking, which no record format can make correct.
+The adapter requires exactly one headline row per resolution and input mode. The generator rejects repeated source rows and duplicate IDs. `comparison_class` hashes the codec, dataset, source and timing contract, including the memory path, graph, slots and trial window. It excludes device names, build observations and measured values. The one-thread CPU baseline and the three CUDA paths have separate classes. The pageable path includes staging and transfers. Pinned input omits pageable staging. Device input starts with GPU-resident frames. See the [original method](../../docs/PHASE3A1_BENCHMARK_HARDENING.md).
 
-## Dataset identity: a file, or a generator
+## Device coverage
 
-Two kinds are defined because the repository has both situations and must not confuse them:
+| Device lane | Recorded | Pending |
+| --- | --- | --- |
+| Windows CPU / NVIDIA CUDA | Phase 3A.2c historical encode | Shared current fixture and verified decode |
+| Apple M2 Pro CPU / VideoToolbox | Native-plane research, quality and throughput | Common cross-device workload |
+| Apple NEON / Metal | Separate experimental Metal BGRA study | NEON measurements and reviewed Metal build |
+| AMD OpenCL / Vulkan | Pending | Supported path and device evidence |
+| Linux CPU / CUDA | Pending | Same fixture, quality and timing contract |
 
-- `kind: "file"` — the frames exist as bytes, so `dataset.content_sha256` and `dataset.bytes` are
-  required. `validate.py` refuses a file dataset without its digest (`SEM_DATASET_IDENTITY`,
-  `/dataset/content_sha256`) or without its length (`/dataset/bytes`).
-- `kind: "synthetic-in-ram"` — the frames are generated in the process and no fixture file exists.
-  The identity is `dataset.generator` plus `dataset.definition`, and `content_sha256` and `bytes` must
-  be `null`. Filling them would require hashing something that is not the dataset: the artifact's
-  `compression.sample_bytes_fnv64` and `correctness.sequence_fnv` hash encoded output and a submitted
-  sequence, not the source frames.
-
-No fixture export exists yet (`submissions/README.md` records the gap): `GeneratePhase3AFrame` and
-`SelectSequencePattern` in `src/core/phase3a_encoder.cpp` produce the frames inside the process, so
-`benchmarks/public/fixtures/` and its per-frame hashes are not part of this change. A record may
-therefore name the generator and definition of a synthetic dataset, and may not invent a content hash
-for it.
-
-## An unobserved environment field is not zero
-
-The Linux measurement recorded `hardware.cpu = "unknown"`, `ram_bytes = 0`, `os = ""` and
-`ac_online = -1`, because `CpuBrand()` and `ReadHardware()` in `benchmarks/benchmark_phase3a1.cpp`
-are compiled only for Windows. A record must declare that honestly instead of publishing `0` as a
-measurement:
-
-- every field the run could not observe is listed in `environment.unknown_fields` and holds `null`
-  (or `-1` for `ac_online`);
-- `environment.environment_complete` is `true` only when that list is empty;
-- an unlisted field holds a real value: `cpu`, `gpu_model` and `os` are non-empty strings that are not
-  the placeholder names `unknown`, `n/a`, `none` or `unavailable`; `logical_processors` and `ram_bytes`
-  are at least 1; and `ac_online` is `0` or `1`.
-
-`validate.py` (`SEM_ENVIRONMENT_COMPLETENESS`) refuses both a `0`/`""` placeholder in an unlisted
-field and a declared-unknown field that carries a value. A complete environment is a claim about what
-was read, not a default.
-
-## Verification gating
-
-`measurement.verification_performed` must be `true`; a record whose verification did not run is a
-measurement, not a qualified result (`SEM_VERIFICATION_GATING`). `verified_quality` uses the vocabulary
-`PASS`, `FAIL`, `BLOCKED`, `NOT_RUN`, `UNQUALIFIED`. `SKIP` is deliberately absent: a skipped check
-is not a verdict, and none of the other values may be read as `PASS`.
-
-`validate.py` re-reads the artifact instead of trusting the record: `PASS` requires
-`provenance.benchmark_equivalence_verified`, which must equal the artifact's
-`benchmark_equivalence.verified`, and every `benchmark_equivalence.resolutions[]` row must be `ok`.
-
-## Declared wire dialect
-
-Legacy GoPro CineForm `CFHD` is not a synonym for standardized SMPTE VC-5. Schema v1 accepts exactly
-one dialect value, `CFHD`, for the GoPro-compatible mode this repository currently produces and
-decodes. A VC-5 claim needs edition/part-specific normative evidence that no record in this repository
-has yet; advertising a record as both formats at once is refused by the schema, not merged into one
-field.
-
-## Legacy benchmark archive
-
-Older artifacts under `benchmarks/` stay where they are and are not rewritten by this directory:
-
-- `phase3a1_*.json`, `phase3a2a_*`, `phase3a2b_*`, `phase3a2c_release_candidate.json` file format
-  (`benchmark_artifact_schema: "3.0"`) is an archive, not a record format;
-- an artifact with `publication: "DIRTY"` (for example `phase3a1_fresh_1080.json`) cannot be the source
-  of a record, because it was not produced from a clean tree;
-- a record derived from a legacy artifact sets `provenance.derivation: "committed-artifact"`: its
-  timings are the artifact's own host measurements and were not re-executed by the record's author.
-  `remeasured` means the author executed the run.
-
-The artifact is bound by path, by a SHA-256 over its LF-normalized bytes, by its declared schema and
-by its `benchmarked_source_commit`. The LF-normalized digest equals the committed Git blob digest, so a
-CRLF and an LF checkout of the same commit produce the same verdict; a raw working-tree digest would
-not. `validate.py` (`SEM_ARTIFACT_IDENTITY`) recomputes the digest, refuses a path outside the
-repository, and refuses a record whose schema version, source commit or equivalence flag disagrees with
-the artifact it cites.
-
-## Mapping: schema v1 field → artifact `3.0` field
-
-Every mandatory schema field names where its value comes from. A field with no source is either absent
-from the schema or explicitly `null` with a reason — never a placeholder number.
-
-| Schema v1 | Artifact `3.0` source |
-| --- | --- |
-| `record_schema` | new constant `hypercine-benchmark-record/1` |
-| `record_id`, `submitted_at` | new; file name must equal `record_id` |
-| `codec.wire_dialect` | new declared field; `CFHD` is the only accepted value |
-| `codec.operation` | `benchmark_contract`/`suite` (`encode` for the CPU baseline) |
-| `codec.quality` | `software.quality` |
-| `codec.quality_setting` | `software.quality_setting` |
-| `codec.encoded_format` | `software.encoded_format` |
-| `codec.source_format` | `software.source` |
-| `dataset.kind` | derived: `software.sequence_cycle_definition` plus the absence of fixture files |
-| `dataset.id` | derived from `software.sequence_cycle_definition` (`unique_cycle`, resolution) |
-| `dataset.resolution`, `width`, `height` | `headline_summary[].resolution`, `.width`, `.height` |
-| `dataset.warmup_frames` | `software.common_warmup_frames` / `headline_summary[].warmup_frames` |
-| `dataset.measured_frames` | `headline_summary[].measured_frames` |
-| `dataset.definition` | `software.sequence_cycle_definition` and `runs[].pool` |
-| `dataset.generator` | `GeneratePhase3AFrame` / `SelectSequencePattern` in `src/core/phase3a_encoder.cpp` |
-| `dataset.content_sha256`, `dataset.bytes` | no source: the artifact has no source-frame digest, so `null` |
-| `environment.cpu`, `.logical_processors`, `.ram_bytes`, `.gpu_model`, `.os`, `.ac_online` | `hardware.*` (verbatim, including unknown markers) |
-| `environment.comparison_class` | new: host class from `hardware.cpu`, `hardware.gpu_model`, `hardware.os` |
-| `environment.unknown_fields` | derived from the unknown markers in `hardware.*` |
-| `build.*` | `build.compiler`, `build.compiler_version`, `build.config`, `build.cmake_options` |
-| `measurement.trials` | `headline_summary[].trials` |
-| `measurement.measured_frames` | `headline_summary[].measured_frames` |
-| `measurement.median_fps`, `mean_fps`, `min_fps`, `max_fps` | `headline_summary[].{median,mean,min,max}_fps` |
-| `measurement.mean_latency_ms`, `p95_latency_ms`, `p99_latency_ms` | `headline_summary[].mean_latency_ms`, `.p95_latency_ms`, `.p99_latency_ms` |
-| `measurement.mean_sample_bytes`, `min_sample_bytes`, `max_sample_bytes` | `headline_summary[].{mean,min,max}_sample_bytes` (encoded bitstream bytes, not source frames) |
-| `measurement.verification_performed` | `benchmark_equivalence.verified` |
-| `measurement.verified_quality` | `benchmark_equivalence.resolutions[].ok` and `matched_validation_frames` |
-| `measurement.measurement_boundary` | `runs[].baseline`, `runs[].pool`, `software.trial_count` |
-| `provenance.artifact_path`, `artifact_sha256`, `artifact_sha256_scope` | the artifact file itself, in LF-normalized bytes (digest recomputed by `validate.py`) |
-| `provenance.artifact_schema` | `benchmark_artifact_schema` |
-| `provenance.benchmarked_source_commit` | `benchmarked_source_commit` |
-| `provenance.benchmark_tree_clean`, `upstream_tree_clean` | same-named artifact fields |
-| `provenance.benchmark_equivalence_verified` | `benchmark_equivalence.verified` |
-| `provenance.derivation` | new: `committed-artifact` when the numbers were not re-executed |
-| `limits` | new; required, so no record can omit what it does not establish |
-
-## Not established by this directory
-
-- No VC-5 conformance, GoPro interoperability, standards-edition or pixel-correctness claim: a record
-  carries a benchmark result, not a conformance verdict.
-- No GPU, Metal, CUDA, OpenCL or Vulkan execution claim; the schema records whichever mode the source
-  artifact measured and nothing more.
-- No fixture export, no legacy importer and no leaderboard: slices 2–4 of the plan are unclaimed.
-- No repaired Linux environment and no NVML telemetry: an unobserved field stays declared unknown.
-- No new timing measurement: the one record in `submissions/` is derived from a committed artifact.
+Pending means no eligible record here. See the [measurement protocol](fixtures/README.md) before adding hardware.

@@ -10,7 +10,7 @@ published schema. Rules a JSON Schema cannot express are implemented here as
 named semantic rules, and every one of them reports the JSON pointer of the
 field it refused.
 
-Exit codes: 0 valid, 1 invalid, 2 usage or unreadable input.
+Exit codes: 0 valid, 1 refused, 2 usage or missing record.
 
     python benchmarks/public/validate.py benchmarks/public/submissions/<id>.json
 """
@@ -19,9 +19,13 @@ import argparse
 import hashlib
 import json
 import math
+import os
+import stat
 import re
 import sys
 from pathlib import Path
+
+import phase3a2c
 
 SCHEMA_PATH = Path(__file__).resolve().with_name("schema-v1.json")
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -59,6 +63,7 @@ MEASUREMENT_NUMBERS = (
     "min_fps",
     "max_fps",
     "mean_latency_ms",
+    "median_latency_ms",
     "p95_latency_ms",
     "p99_latency_ms",
 )
@@ -82,6 +87,7 @@ def pointer(path, key):
 class Report:
     def __init__(self):
         self.errors = []
+        self.record = None
 
     def fail(self, rule, path, message):
         self.errors.append((rule, path or "/", message))
@@ -90,8 +96,16 @@ class Report:
         return sorted(set(self.errors))
 
 
-def load_json(path):
-    """Load JSON, refusing duplicate keys instead of keeping the last value."""
+MAX_ARTIFACT_BYTES = 8 * 1024 * 1024
+MAX_RECORD_BYTES = 256 * 1024
+
+
+class NonFinite(ValueError):
+    pass
+
+
+def parse_json(raw, *, strict=True):
+    """Reject non-JSON constants and floating-point overflow at any depth."""
     duplicates = []
 
     def pairs_hook(pairs):
@@ -102,9 +116,74 @@ def load_json(path):
             seen[key] = value
         return seen
 
-    text = path.read_text(encoding="utf-8")
-    document = json.loads(text, object_pairs_hook=pairs_hook)
+    def finite(text):
+        value = float(text)
+        if not math.isfinite(value):
+            raise NonFinite("non-finite JSON number")
+        return value
+
+    options = dict(parse_constant=finite, parse_float=finite) if strict else {}
+    document = json.loads(raw.decode("utf-8"), object_pairs_hook=pairs_hook, **options)
     return document, duplicates
+
+
+def _identity(info):
+    return (info.st_dev, info.st_ino, info.st_mode, info.st_size,
+            info.st_mtime_ns, info.st_ctime_ns)
+
+
+def _inspect(path, directory=False):
+    info = path.lstat()
+    if (stat.S_ISLNK(info.st_mode) or
+            getattr(info, "st_file_attributes", 0) & stat.FILE_ATTRIBUTE_REPARSE_POINT):
+        raise ValueError("links and reparse points are not allowed")
+    if not (stat.S_ISDIR if directory else stat.S_ISREG)(info.st_mode):
+        raise ValueError("expected a regular file or directory")
+    return _identity(info)
+
+
+def snapshot(path, limit, parents=()):
+    """Read one bounded regular file, failing closed on replacement or growth."""
+    before = [_inspect(parent, directory=True) for parent in parents]
+    expected = _inspect(path)
+    if expected[3] > limit:
+        raise ValueError("file exceeds size limit")
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags |= getattr(os, "O_NONBLOCK", 0)
+    with os.fdopen(os.open(path, flags), "rb") as stream:
+        opened = _identity(os.fstat(stream.fileno()))
+        # On Windows fstat and lstat may expose different creation timestamps.
+        # Compare file IDs, type, size and mtime across APIs, and compare the
+        # full descriptor and path metadata separately before and after reading.
+        if opened[:-1] != expected[:-1]:
+            raise ValueError("file changed before open")
+        data = stream.read(limit + 1)
+        if (len(data) != expected[3] or len(data) > limit or
+                _identity(os.fstat(stream.fileno())) != opened or
+                _inspect(path) != expected or
+                [_inspect(parent, directory=True) for parent in parents] != before):
+            raise ValueError("file or parent changed during read")
+    return data
+
+
+def load_json(path):
+    return parse_json(snapshot(path, MAX_RECORD_BYTES), strict=False)
+
+
+def artifact_snapshot(repo_root, relative):
+    if not isinstance(relative, str) or not re.fullmatch(
+            r"benchmarks/(?:[A-Za-z0-9_-][A-Za-z0-9._-]*/)*[A-Za-z0-9_-][A-Za-z0-9._-]*\.json",
+            relative):
+        raise ValueError("expected a repository-relative JSON path below benchmarks/")
+    root = Path(repo_root).resolve(strict=True)
+    parts = relative.split("/")
+    parents = [root.joinpath(*parts[:i]) for i in range(1, len(parts))]
+    raw = snapshot(root.joinpath(*parts), MAX_ARTIFACT_BYTES, parents)
+    normalized = raw.replace(b"\r\n", b"\n")
+    artifact, duplicates = parse_json(normalized)
+    if duplicates or not isinstance(artifact, dict):
+        raise ValueError("expected an object without duplicate keys")
+    return artifact, hashlib.sha256(normalized).hexdigest()
 
 
 def schema_type_matches(value, expected):
@@ -139,7 +218,7 @@ def check_schema(node, schema, path, report):
         return
 
     if "enum" in schema:
-        if node not in schema["enum"]:
+        if not any(type(node) is type(value) and node == value for value in schema["enum"]):
             report.fail(
                 "SCHEMA_ENUM",
                 path,
@@ -185,6 +264,9 @@ def check_schema(node, schema, path, report):
             report.fail("SCHEMA_MAX_LENGTH", path, "expected at most %d characters" % schema["maxLength"])
         if "pattern" in schema and not re.search(schema["pattern"], node):
             report.fail("SCHEMA_PATTERN", path, "value %r does not match %s" % (node, schema["pattern"]))
+
+    if isinstance(node, float) and not math.isfinite(node):
+        report.fail("SCHEMA_NONFINITE", path, "expected a finite number")
 
     if _is_number(node) and "minimum" in schema:
         if node < schema["minimum"]:
@@ -244,7 +326,7 @@ def check_dataset_identity(record, report):
 def check_measurement_numbers(record, report):
     for key in MEASUREMENT_NUMBERS:
         value = get(record, "measurement", key)
-        if _is_number(value) and not math.isfinite(value):
+        if isinstance(value, float) and not math.isfinite(value):
             report.fail(
                 "SEM_MEASUREMENT_FINITE",
                 pointer("/measurement", key),
@@ -307,6 +389,8 @@ def check_measurement_frames(record, report):
 
 def check_environment_completeness(record, report):
     unknown = get(record, "environment", "unknown_fields") or []
+    if not isinstance(unknown, list) or not all(isinstance(item, str) for item in unknown):
+        return
     complete = get(record, "environment", "environment_complete")
     if isinstance(complete, bool) and complete != (len(unknown) == 0):
         report.fail(
@@ -354,93 +438,35 @@ def check_record_id_name(path, record, report):
         )
 
 
-def resolve_artifact(repo_root, relative, report):
-    if not isinstance(relative, str):
-        return None
-    candidate = Path(repo_root) / relative
-    try:
-        resolved = candidate.resolve()
-        root = Path(repo_root).resolve()
-    except OSError as error:
-        report.fail("SEM_ARTIFACT_IDENTITY", "/provenance/artifact_path", "cannot resolve path: %s" % error)
-        return None
-    if root != resolved and root not in resolved.parents:
-        report.fail(
-            "SEM_ARTIFACT_IDENTITY",
-            "/provenance/artifact_path",
-            "path %r leaves the repository" % (relative,),
-        )
-        return None
-    if not resolved.is_file():
-        report.fail(
-            "SEM_ARTIFACT_IDENTITY",
-            "/provenance/artifact_path",
-            "no artifact at %r" % (relative,),
-        )
-        return None
-    return resolved
-
-
 def check_artifact_identity(record, repo_root, report):
-    provenance = record.get("provenance") if isinstance(record, dict) else None
+    provenance = record.get("provenance")
     if not isinstance(provenance, dict):
         return
-    artifact_path = resolve_artifact(repo_root, provenance.get("artifact_path"), report)
-    if artifact_path is None:
-        return
-
-    normalized = artifact_path.read_bytes().replace(b"\r\n", b"\n")
-    measured = hashlib.sha256(normalized).hexdigest()
-    claimed = provenance.get("artifact_sha256")
-    if measured != claimed:
-        report.fail(
-            "SEM_ARTIFACT_IDENTITY",
-            "/provenance/artifact_sha256",
-            "claimed %r but the LF-normalized artifact hashes to %r" % (claimed, measured),
-        )
-
+    relative = provenance.get("artifact_path")
     try:
-        artifact, _duplicates = load_json(artifact_path)
-    except (OSError, ValueError) as error:
-        report.fail("SEM_ARTIFACT_IDENTITY", "/provenance/artifact_path", "artifact is unreadable: %s" % error)
+        artifact, digest = artifact_snapshot(repo_root, relative)
+    except (OSError, ValueError, RecursionError) as error:
+        report.fail("SEM_ARTIFACT_IDENTITY", "/provenance/artifact_path",
+                    "invalid or unsafe artifact: %s" % error)
         return
-
-    artifact_schema = artifact.get("benchmark_artifact_schema")
-    if artifact_schema != provenance.get("artifact_schema"):
-        report.fail(
-            "SEM_ARTIFACT_IDENTITY",
-            "/provenance/artifact_schema",
-            "claimed %r but the artifact declares %r" % (provenance.get("artifact_schema"), artifact_schema),
-        )
-
-    artifact_commit = artifact.get("benchmarked_source_commit")
-    if artifact_commit != provenance.get("benchmarked_source_commit"):
-        report.fail(
-            "SEM_ARTIFACT_IDENTITY",
-            "/provenance/benchmarked_source_commit",
-            "claimed %r but the artifact records %r" % (provenance.get("benchmarked_source_commit"), artifact_commit),
-        )
-
-    equivalence = artifact.get("benchmark_equivalence")
-    artifact_verified = equivalence.get("verified") if isinstance(equivalence, dict) else None
-    if artifact_verified is not provenance.get("benchmark_equivalence_verified"):
-        report.fail(
-            "SEM_ARTIFACT_IDENTITY",
-            "/provenance/benchmark_equivalence_verified",
-            "claimed %r but the artifact records %r" % (
-                provenance.get("benchmark_equivalence_verified"),
-                artifact_verified,
-            ),
-        )
-
-    if provenance.get("benchmark_equivalence_verified") is True and isinstance(equivalence, dict):
-        for index, row in enumerate(equivalence.get("resolutions") or []):
-            if row.get("ok") is not True:
-                report.fail(
-                    "SEM_VERIFICATION_GATING",
-                    "/provenance/benchmark_equivalence_verified",
-                    "artifact equivalence row %d (%s) is not ok" % (index, row.get("resolution")),
-                )
+    if digest != provenance.get("artifact_sha256"):
+        report.fail("SEM_ARTIFACT_IDENTITY", "/provenance/artifact_sha256",
+                    "LF-normalized artifact hash mismatch")
+    if relative != phase3a2c.ARTIFACT or digest != phase3a2c.DIGEST:
+        report.fail("SEM_ARTIFACT_IDENTITY", "/provenance/artifact_sha256",
+                    "artifact is not the reviewed phase 3A.2c source")
+    try:
+        expected = phase3a2c.derive(artifact, get(record, "dataset", "resolution"),
+                                   get(record, "measurement", "input_mode"), digest)
+    except (KeyError, TypeError, ValueError, OverflowError, AttributeError) as error:
+        report.fail("SEM_SOURCE_ROW", "/measurement", "invalid source row: %s" % error)
+        return
+    for group in ("codec", "dataset", "environment", "build", "measurement", "provenance"):
+        for key, value in expected[group].items():
+            actual = get(record, group, key)
+            if type(actual) is not type(value) or actual != value:
+                rule = "SEM_ARTIFACT_IDENTITY" if group == "provenance" else "SEM_SOURCE_ROW"
+                report.fail(rule, pointer("/" + group, key), "differs from the audited source row")
 
 
 def check_verification_gating(record, report):
@@ -463,8 +489,11 @@ def validate(path, schema_path=SCHEMA_PATH, repo_root=REPO_ROOT):
     report = Report()
     try:
         record, duplicates = load_json(path)
-    except (OSError, ValueError) as error:
-        report.fail("INPUT_UNREADABLE", "/", "cannot read %s: %s" % (path, error))
+    except NonFinite as error:
+        report.fail("SEM_MEASUREMENT_FINITE", "/", str(error))
+        return report
+    except (OSError, ValueError, RecursionError) as error:
+        report.fail("INPUT_UNREADABLE", "/", "invalid record: %s" % error)
         return report
     for key in sorted(set(duplicates)):
         report.fail("SEM_DUPLICATE_KEY", pointer("", key), "field appears more than once; the last value would win")
@@ -473,11 +502,14 @@ def validate(path, schema_path=SCHEMA_PATH, repo_root=REPO_ROOT):
         return report
 
     try:
-        schema, _schema_duplicates = load_json(Path(schema_path))
-    except (OSError, ValueError) as error:
+        schema, schema_duplicates = load_json(Path(schema_path))
+        if schema_duplicates or not isinstance(schema, dict):
+            raise ValueError("invalid or duplicate schema keys")
+    except (OSError, ValueError, RecursionError) as error:
         report.fail("INPUT_UNREADABLE", "/", "cannot read %s: %s" % (schema_path, error))
         return report
 
+    report.record = record
     check_schema(record, schema, "", report)
     check_record_id_name(path, record, report)
     check_dataset_identity(record, report)
@@ -498,7 +530,7 @@ def main(argv=None):
     parser.add_argument("--repo-root", type=Path, default=REPO_ROOT, help="root the artifact path is relative to")
     arguments = parser.parse_args(argv)
 
-    if not arguments.record.is_file():
+    if not arguments.record.exists() and not arguments.record.is_symlink():
         print("INPUT_UNREADABLE /: no record at %s" % arguments.record, file=sys.stderr)
         return 2
 
@@ -509,7 +541,7 @@ def main(argv=None):
         print("INVALID %s: %d error(s)" % (arguments.record.name, len(report.errors)))
         return 1
 
-    record, _duplicates = load_json(arguments.record)
+    record = report.record
     print(
         "VALID %s: %s, %s, comparison_class=%s, trials=%s"
         % (

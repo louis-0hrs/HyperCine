@@ -41,6 +41,8 @@ promoted to independently correct pixel expectations.
 
 ## Performance
 
+[**Benchmark database**](benchmarks/public/README.md) · Historical Windows CPU/CUDA and Apple M2 Pro results, with CSV exports, timing boundaries and reproducible checks.
+
 ### Phase 3A.2c canonical results
 
 **Median frames per second**, across five `ProductionEndToEnd_v2` trials. Parentheses show speedup relative to the original **single-threaded** GoPro SDK encoder.

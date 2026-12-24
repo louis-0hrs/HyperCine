@@ -18,44 +18,66 @@
     "height": 1080,
     "warmup_frames": 4,
     "measured_frames": 1000,
+    "unique_cycle": 96,
     "content_sha256": null,
     "bytes": null,
-    "generator": "GeneratePhase3AFrame with SelectSequencePattern (src/core/phase3a_encoder.cpp:981, review at :856)",
-    "definition": "Synthetic BGRA8 source frame at 1920x1080 (progressive, GOP 1), sequence frame s reading pool[s % 96], warmup W=4 over pool frames 0..3, timed window logical indices 4..1003"
+    "generator": "GeneratePhase3AFrame with SelectSequencePattern (src/core/phase3a_encoder.cpp)",
+    "definition": "CFHD_PIXEL_FORMAT_BGRA (8-bit BGRA, progressive, GOP=1); DynamicUpstreamState (sequence-stateful FSratelimiter); sequence frame s reads pool[s % 96]"
   },
   "environment": {
-    "comparison_class": "windows-ryzen9-7940hs-rtx4090-laptop",
     "cpu": "AMD Ryzen 9 7940HS w/ Radeon 780M Graphics",
     "logical_processors": 16,
     "ram_bytes": 33524736000,
     "gpu_model": "NVIDIA GeForce RTX 4090 Laptop GPU",
     "os": "Windows 10.0 build 26200",
     "ac_online": 1,
+    "vram_bytes": 17170956288,
+    "pcie_configuration": "1, 8, 4, 16",
     "environment_complete": true,
-    "unknown_fields": []
+    "unknown_fields": [],
+    "comparison_class": "encode-d20cffaa75034e88277de8479faaece163b6f8c3a0009379137c06447364d608"
   },
   "build": {
-    "compiler": "MSVC",
     "compiler_version": "19.44.35228.0",
     "config": "Release",
-    "cmake_options": "HYPERCINE_ENABLE_CUDA=ON,HYPERCINE_BUILD_UPSTREAM=ON,HYPERCINE_BUILD_TESTS=ON,HYPERCINE_BUILD_BENCHMARKS=ON"
+    "cmake_options": "HYPERCINE_ENABLE_CUDA=ON,HYPERCINE_BUILD_UPSTREAM=ON,HYPERCINE_BUILD_TESTS=ON,HYPERCINE_BUILD_BENCHMARKS=ON",
+    "cuda_toolkit": "12.8.61",
+    "cuda_runtime": "12.8 (12080)",
+    "cuda_driver_api": "13.3 (13030)",
+    "nvidia_driver": "610.62",
+    "cuda_architecture": "sm_89",
+    "cmake_cuda_architectures": "89",
+    "target_cuda_architectures": "89",
+    "native_architecture_match": true,
+    "generated_cuda_code": "--generate-code=arch=compute_89,code=[compute_89,sm_89] (native cubin sm_89 + PTX compute_89)",
+    "optimization": "MSVC Release default /O2. HyperCine CMake does not force /arch:AVX2.",
+    "threaded_encoder": "_THREADED_ENCODER=0. CFHDCodecThreaded is EXCLUDE_FROM_ALL and does not build.",
+    "compiler": "MSVC"
   },
   "measurement": {
-    "trials": 5,
-    "measured_frames": 1000,
     "median_fps": 63.2733,
     "mean_fps": 65.5266,
     "min_fps": 60.2563,
     "max_fps": 74.3905,
     "mean_latency_ms": 15.3416,
+    "median_latency_ms": 11.582,
     "p95_latency_ms": 33.5299,
     "p99_latency_ms": 36.5479,
     "mean_sample_bytes": 1757179,
     "min_sample_bytes": 180440,
     "max_sample_bytes": 5494332,
+    "input_mode": "UpstreamCpuEncodeSample",
+    "slot_policy": "N/A",
+    "slot_count": 1,
+    "graph_mode": false,
+    "trials": 5,
+    "measured_frames": 1000,
+    "first_measured_logical_frame_index": 4,
+    "verification_frames": 24,
+    "benchmark_contract": "ProductionEndToEnd_v2",
     "verification_performed": true,
     "verified_quality": "PASS",
-    "measurement_boundary": "Warmup W=4 excluded; the timed window is logical indices 4..1003 (N=1000) drawn from a unique_cycle=96 pool; upstream CPU baseline with _THREADED_ENCODER=0 and one encode thread"
+    "measurement_boundary": "Warmup excluded; logical frames 4..1003; pristine CFHD_EncodeSample, _THREADED_ENCODER=0, one encode thread"
   },
   "provenance": {
     "artifact_path": "benchmarks/phase3a2c_release_candidate.json",
@@ -69,9 +91,8 @@
     "derivation": "committed-artifact"
   },
   "limits": [
-    "Timings are the committed artifact's own host measurements; this record did not re-execute the benchmark.",
-    "One synthetic in-memory 1080p sequence on the upstream CPU baseline: no GPU mode, VC-5, GoPro, pixel-quality or absolute-timing claim.",
-    "The artifact stores no source-frame digest, so the dataset is identified by its generator and definition, not by a content hash.",
-    "Comparable only inside its own comparison class; a ranking across comparison classes is not supported."
+    "Historical host measurement. No new run or current product qualification.",
+    "Synthetic pool identified by source and generator. No source-frame digest.",
+    "Equivalence covers the separate validation window only. No cross-class ranking."
   ]
 }

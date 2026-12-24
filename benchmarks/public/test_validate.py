@@ -13,6 +13,8 @@ semantic rule in the validator has one mapped control, and the mutation control 
 prove that the mapped control is what notices the missing check.
 """
 
+import csv
+import io
 import hashlib
 import json
 import subprocess
@@ -32,6 +34,9 @@ ARTIFACT = "benchmarks/phase3a2c_release_candidate.json"
 
 sys.path.insert(0, str(HERE))
 import validate as validator
+import generate_leaderboard as generate_tables
+import phase3a2c
+import research
 
 
 def load_base():
@@ -424,6 +429,200 @@ class MutationTest(RecordTest):
     def test_rule_functions_exist(self):
         for name, _mutate, _rule in self.MUTANTS:
             self.assertTrue(callable(getattr(validator, name, None)), "%s is missing" % name)
+
+
+class SourceBinding(RecordTest):
+    def test_metric_changes_with_valid_hash(self):
+        for field in phase3a2c.METRICS:
+            with self.subTest(field=field):
+                path = self.build(lambda r: r["measurement"].update({field: r["measurement"][field] + 1}))
+                self.assert_refused(path, "SEM_SOURCE_ROW", "/measurement/" + field)
+
+    def test_scaled_fps_with_unchanged_artifact(self):
+        def scale(record):
+            for key in ("min_fps", "mean_fps", "median_fps", "max_fps"):
+                record["measurement"][key] *= 2
+
+        path = self.build(scale)
+        self.assert_refused(path, "SEM_SOURCE_ROW", "/measurement/median_fps")
+        with mock.patch.object(validator, "check_artifact_identity", return_value=None):
+            self.assert_accepted(path)
+
+    def test_context_is_bound(self):
+        for group, key, value in (
+                ("environment", "cpu", "Another CPU"), ("environment", "gpu_model", "Another GPU"),
+                ("environment", "logical_processors", 42), ("environment", "ram_bytes", 4096),
+                ("environment", "os", "Another OS"), ("environment", "ac_online", 0),
+                ("build", "compiler_version", "99"), ("build", "config", "Debug"),
+                ("dataset", "unique_cycle", 99), ("codec", "quality", "FilmScan1"),
+                ("measurement", "trials", 7), ("measurement", "verification_frames", 12),
+                ("measurement", "graph_mode", True), ("measurement", "slot_count", 2),
+                ("measurement", "first_measured_logical_frame_index", 5),
+                ("build", "nvidia_driver", "0.0"), ("environment", "vram_bytes", 4096)):
+            with self.subTest(group=group, key=key):
+                path = self.build(lambda r: r[group].update({key: value}))
+                self.assert_refused(path, "SEM_SOURCE_ROW", "/" + group + "/" + key)
+
+    def test_other_valid_mode_is_not_a_substitute(self):
+        path = self.build(lambda r: r["measurement"].update(input_mode="DeviceInput"))
+        self.assert_refused(path, "SEM_SOURCE_ROW", "/measurement/median_fps")
+
+    def test_class_excludes_hardware_and_includes_contract(self):
+        record = load_base()
+        expected = phase3a2c.comparison_class(record)
+        record["environment"].update(cpu="Different CPU", gpu_model="Different GPU")
+        self.assertEqual(expected, phase3a2c.comparison_class(record))
+        for group, key in (("measurement", "input_mode"), ("measurement", "slot_count"),
+                           ("codec", "operation"), ("codec", "quality"), ("dataset", "generator")):
+            other = load_base()
+            other[group][key] = "changed"
+            self.assertNotEqual(expected, phase3a2c.comparison_class(other))
+
+    def check_cli(self, raw, expected_rule):
+        path = self.root / ARTIFACT
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(raw)
+        digest = hashlib.sha256(raw.replace(b"\r\n", b"\n")).hexdigest()
+        record = self.build(lambda r: r["provenance"].update(artifact_sha256=digest))
+        output = io.StringIO()
+        # Pin the mutant itself so a digest mismatch cannot mask the refusal.
+        with mock.patch.object(phase3a2c, "DIGEST", digest), redirect_stdout(output):
+            self.assertEqual(1, validator.main([str(record), "--repo-root", str(self.root)]))
+        self.assertIn(expected_rule, output.getvalue())
+        self.assertNotIn("Traceback", output.getvalue())
+
+    def test_strict_hash_valid_artifacts(self):
+        for raw in (b'{"a":1,"a":2}', b'{"a":{"x":1,"x":1}}', b'{"x":NaN}',
+                    b'{"x":Infinity}', b'{"x":-Infinity}', b'{"x":1e999}',
+                    b'[]', b'null', b'{"x":', b'{"x":"\xff"}'):
+            with self.subTest(raw=raw):
+                self.check_cli(raw, "SEM_ARTIFACT_IDENTITY")
+
+    def test_duplicate_in_complete_artifact(self):
+        raw = (REPO_ROOT / ARTIFACT).read_bytes()
+        first = raw.index(b"{") + 1
+        duplicate = raw[:first] + b'"canonical":true,' + raw[first:]
+        self.check_cli(duplicate, "SEM_ARTIFACT_IDENTITY")
+
+    def test_parent_change_after_read(self):
+        path = self.root / ARTIFACT
+        path.parent.mkdir()
+        path.write_bytes(b'{"a":1}')
+        original = validator._inspect
+        calls = 0
+
+        def changed_parent(name, directory=False):
+            nonlocal calls
+            identity = original(name, directory)
+            if directory:
+                calls += 1
+                if calls == 2:
+                    return identity[:1] + (identity[1] + 1,) + identity[2:]
+            return identity
+
+        with mock.patch.object(validator, "_inspect", side_effect=changed_parent):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                validator.artifact_snapshot(self.root, ARTIFACT)
+
+    def test_missing_ambiguous_malformed_and_wrong_rows(self):
+        original, _ = validator.artifact_snapshot(REPO_ROOT, ARTIFACT)
+        match = phase3a2c.one(original["headline_summary"], resolution="1080p",
+                              input_mode=phase3a2c.MODES[0])
+        for replacement in ([], [match, match], [None], [dict(match, median_fps=99)],
+                            [dict(match, measured_frames=7)], [dict(match, input_mode="DeviceInput")]):
+            with self.subTest(replacement=str(replacement)[:60]):
+                raw = json.dumps(dict(original, headline_summary=replacement)).encode()
+                self.check_cli(raw, "SEM_SOURCE_ROW")
+
+    def test_one_open_and_limit(self):
+        original = validator.os.open
+        with mock.patch.object(validator.os, "open", wraps=original) as opened:
+            _, digest = validator.artifact_snapshot(REPO_ROOT, ARTIFACT)
+        self.assertEqual(phase3a2c.DIGEST, digest)
+        self.assertEqual(1, opened.call_count)
+        with mock.patch.object(validator, "MAX_ARTIFACT_BYTES", 16):
+            self.assert_refused(RECORD, "SEM_ARTIFACT_IDENTITY", "/provenance/artifact_path")
+
+    def test_unsafe_paths(self):
+        for relative in ("outside.json", "benchmarks/../outside.json", "/outside.json",
+                         "benchmarks\\outside.json", "benchmarks/file.json:stream",
+                         "benchmarks//file.json", "benchmarks/a/./file.json"):
+            with self.subTest(relative=relative):
+                with self.assertRaises(ValueError):
+                    validator.artifact_snapshot(self.root, relative)
+
+    def test_link_and_parent_link(self):
+        target = self.root / "outside"
+        target.mkdir()
+        (target / "source.json").write_bytes(b"{}")
+        directory = self.root / "benchmarks"
+        try:
+            directory.symlink_to(target, target_is_directory=True)
+        except OSError as error:
+            self.skipTest("symlinks unavailable: %s" % error)
+        with self.assertRaisesRegex(ValueError, "links"):
+            validator.artifact_snapshot(self.root, "benchmarks/source.json")
+        if sys.platform == "win32":
+            directory.rmdir()
+        else:
+            directory.unlink()
+        directory.mkdir()
+        (directory / "source.json").symlink_to(target / "source.json")
+        with self.assertRaisesRegex(ValueError, "links"):
+            validator.artifact_snapshot(self.root, "benchmarks/source.json")
+
+    def test_replacement_after_inspection(self):
+        path = self.root / ARTIFACT
+        path.parent.mkdir()
+        path.write_bytes(b'{"a":1}')
+        replacement = self.root / "replacement"
+        replacement.write_bytes(b'{"a":2}')
+        original = validator.os.open
+
+        def replace_before_open(name, flags):
+            replacement.replace(name)
+            return original(name, flags)
+
+        with mock.patch.object(validator.os, "open", side_effect=replace_before_open):
+            with self.assertRaisesRegex(ValueError, "changed"):
+                validator.artifact_snapshot(self.root, ARTIFACT)
+
+
+class Database(RecordTest):
+    def test_duplicate_source_and_record_id(self):
+        self.build()
+        self.build(lambda r: r.update(record_id="another-record"))
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            generate_tables.submissions(self.root)
+        self.build(stem="copied-record")
+        with self.assertRaisesRegex(ValueError, "SEM_RECORD_ID"):
+            generate_tables.submissions(self.root)
+
+    def test_deterministic_outputs_and_separate_classes(self):
+        first = generate_tables.outputs()
+        self.assertEqual(first, generate_tables.outputs())
+        self.assertEqual(6, len(first))
+        rows = list(csv.DictReader(io.StringIO(first["windows.csv"])))
+        self.assertEqual(12, len(rows))
+        self.assertEqual(12, len({r["Class"] for r in rows}))
+        self.assertEqual({"FilmScan3"}, {r["Quality"] for r in rows})
+        self.assertNotIn("ProRes", first["windows.csv"])
+        self.assertNotIn("BGRA", first["m2-speed.csv"])
+        for name, body in first.items():
+            self.assertEqual(body, (HERE / name).read_text(encoding="utf-8"))
+
+    def test_research_recalculation(self):
+        rates, quality = research.tables()
+        self.assertEqual((20, 40), (len(rates), len(quality)))
+        self.assertAlmostEqual(rates[2][4], 14.240425083616312)
+        self.assertAlmostEqual(rates[8][4], 428.3418384895937)
+        self.assertEqual(4, sum(row[0] == "VT decode" for row in rates))
+        self.assertEqual(8, sum(row[0] == "CLI roundtrip" for row in rates))
+        self.assertTrue(any("zero SSE" in row for row in quality))
+        data, _ = validator.artifact_snapshot(REPO_ROOT, research.PATH)
+        data["speed_batches"].append(data["speed_batches"][0])
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            research.speed(data)
 
 
 if __name__ == "__main__":
