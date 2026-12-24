@@ -104,7 +104,7 @@ class Cpu final : public Frontend {
     }
 public:
     explicit Cpu(FilmScan3Geometry geometry = {}, WaveletIsa isa = WaveletIsa::Auto,
-                 Cg709Isa color_isa = Cg709Isa::Scalar)
+                 Cg709Isa color_isa = DefaultCpuCg709())
         : geometry_(geometry), requested_(isa),
           resolved_(isa == WaveletIsa::Auto ? WaveletIsa::Auto : ResolveWaveletIsa(isa)),
           convert_(SelectConverter(color_isa)) {}

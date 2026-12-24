@@ -42,7 +42,11 @@ int main(int argc, char** argv){try{
  hypercine::EncodingQuality quality = hypercine::EncodingQuality::FilmScan3;
  bool hashing = true;
  bool only_4k = false;
+#if defined(__APPLE__) && defined(__ARM_NEON)
+ bool neon_cg709 = true;
+#else
  bool neon_cg709 = false;
+#endif
  for (int i = 1; i < argc; ++i) {
   const std::string arg = argv[i];
   if (arg == "--4k-only") only_4k = true;
