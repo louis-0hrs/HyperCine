@@ -733,7 +733,8 @@ class StandaloneGateTests(unittest.TestCase):
     def test_encoder_capability_and_isa_gates_are_mandatory(self):
         gates = ('encoder_capability_contract', 'filmscan3_geometry_budget',
                  'wavelet_isa_session_policy', 'wavelet_isa_parallel_sessions',
-                 'neon_wavelet_bitexact', 'neon_concurrency_contract')
+                 'neon_wavelet_bitexact', 'neon_inverse_wavelet_bitexact',
+                 'neon_concurrency_contract')
         for missing in gates:
             self.assertIn(missing, REQUIRED)
             with self.subTest(missing=missing), self.assertRaisesRegex(ValueError, missing):
