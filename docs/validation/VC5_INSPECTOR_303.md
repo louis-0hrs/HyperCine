@@ -758,8 +758,8 @@ stay outside the three bound rule paths and `tests/reference_corpus`
 holds exactly five files = two bound + three outside (six reference files
 = three bound + three outside). The four `import_provenance.json` records
 (three `files` + one `portable_generator`) match 3/4 actual digests
-(`manifest.json` `8c995f2c...`, `phase3a_1080p_120_manifest.json`
-`ebe40fcf...`, `reference_frame_generator.h` `14328b64...`); the one
+(`manifest.json` `aabd1ef9...`, `phase3a_1080p_120_manifest.json`
+`67e4e8e0...`, `reference_frame_generator.h` `14328b64...`); the one
 unbound record `tests/reference_corpus/manifest.schema.json` keeps its
 as-imported pin `1a923ebc709651333987c0f3cb00af3e596391ad5a89b13c08f7bfb7447017a3`
 and differs from the evolved schema's actual digest
@@ -1353,11 +1353,11 @@ S33+ receipt work, no production codec code, no `upstream/` change.
 
 On this tree the live counts are: 199 CTest registrations overall, 12
 `test_vc5*` and 6 `test_vc5_artifact_scan*`; all 152 REQUIRED names bound;
-136 mandatory commands (`REQUIRED_COMMAND_SPECS`) with 65 `.py`/`.json`
+140 mandatory commands (`REQUIRED_COMMAND_SPECS`) with 65 `.py`/`.json`
 `{source}` paths (60 `.py`, 5 `.json`, adding the #17 S2
-`benchmarks/results/issue17_rgb444_p12_reference_model.json`), five fixture
-paths (three files, two directories), 70 unique `{source}` paths, 96 path
-tokens and the two root tokens (98 source tokens), and 59 of the 65
+`benchmarks/results/issue17_rgb444_p12_reference_model.json`), six fixture
+paths (four files, two directories), 71 unique `{source}` paths, 99 path
+tokens and the two root tokens (101 source tokens), and 59 of the 65
 `.py`/`.json` paths outside the six S11/FFmpeg/compatibility guards. The
 S12/S13/S14/S19 assertions are updated to these values.
 
@@ -1374,11 +1374,11 @@ that each of the six receipt classes repeated (66 runs) now run once in
 structure, markdown, link and needle negative control stays in its class with
 its unchanged refusal message. `ci/test_standalone_gate.py` shrinks by 1,005
 lines (19,748 to 18,743 split lines) and the standalone gate mirror now
-covers 128 checks (`python -B ci/test_standalone_gate.py` and `python -B -O
-ci/test_standalone_gate.py`: 128/128 each).
+covers 134 checks (`python -B ci/test_standalone_gate.py` and `python -B -O
+ci/test_standalone_gate.py`: 134/134 each).
 
 Consolidated strict gate evidence: fresh Ninja Release configure (the S11,
-S12 and S14 configuration-time guards ran: 65 command sources and 5 fixture
+S12 and S14 configuration-time guards ran: 65 command sources and 6 fixture
 sources) and build, `ctest -N` 199 total / 12 `test_vc5*` / 6
 `test_vc5_artifact_scan*`; full serial `ci/run_standalone.py`: 199
 registered, 199 passed, 0 failed, 0 skipped, 2698.66 s, log SHA-256

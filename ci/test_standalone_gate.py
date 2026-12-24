@@ -739,7 +739,7 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
                     bindings.setdefault(path, set()).add(name)
         return bindings
 
-    def test_five_non_file_command_source_paths_are_present(self):
+    def test_six_non_file_command_source_paths_are_present(self):
         self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 140)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)

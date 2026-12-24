@@ -6,10 +6,11 @@
 Only the committed JSON manifests and schema are read; no raw corpus bytes are
 required. When HYPERCINE_REFERENCE_CORPUS_ROOT points at an extracted corpus,
 every declared artifact must exist inside that root with the declared byte
-length. Without that root the artifact-byte check is reported NOT_CHECKED and is
-never counted as a pass.
+length and SHA-256. Without that root the artifact-byte check is reported
+NOT_CHECKED and is never counted as a pass.
 """
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -25,12 +26,36 @@ MANIFEST_PATHS = (
     CORPUS / "phase3a_1080p_120_manifest.json",
 )
 ROOT_ENV = "HYPERCINE_REFERENCE_CORPUS_ROOT"
+HASH_CHUNK_BYTES = 1024 * 1024
 
 
 def configured_root():
     """Return the resolved optional corpus root from the environment."""
     value = os.environ.get(ROOT_ENV)
     return Path(value).resolve() if value else None
+
+
+def file_sha256(path, chunk_size=HASH_CHUNK_BYTES):
+    """Return the lowercase SHA-256 of a file read in bounded chunks."""
+    digest = hashlib.sha256()
+    with path.open("rb") as handle:
+        while True:
+            chunk = handle.read(chunk_size)
+            if not chunk:
+                break
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def _zero_sha256(byte_length):
+    """Return the SHA-256 of a zero-filled artifact of the given length."""
+    digest = hashlib.sha256()
+    remaining = byte_length
+    while remaining > 0:
+        chunk = min(remaining, HASH_CHUNK_BYTES)
+        digest.update(b"\x00" * chunk)
+        remaining -= chunk
+    return digest.hexdigest()
 
 QUALITY_ENUM = {
     "low": 1,
@@ -193,6 +218,20 @@ def _artifact_errors(artifact, where, seen_paths, root):
                 if actual != length:
                     errors.append("%s: byte_length %d differs from file length %d: %r"
                                   % (where, length, actual, rel))
+                else:
+                    expected = artifact.get("sha256")
+                    if not isinstance(expected, str):
+                        errors.append("%s: missing or non-string sha256" % where)
+                    else:
+                        try:
+                            actual_digest = file_sha256(target)
+                        except OSError:
+                            errors.append("%s: artifact unreadable: %r" % (where, rel))
+                        else:
+                            if actual_digest != expected:
+                                errors.append(
+                                    "%s: sha256 %s differs from file digest %s: %r"
+                                    % (where, expected, actual_digest, rel))
     return errors
 
 
@@ -332,24 +371,30 @@ class CommittedManifestGate(unittest.TestCase):
 
         The root is generated here from the committed declarations and contains
         no real corpus bytes. Only the one-frame/one-artifact view is materialized
-        so the test stays bounded while both manifests exercise the byte path.
+        so the test stays bounded while both manifests exercise the byte and
+        SHA-256 paths; the declared digest is recomputed for the zero-filled
+        synthetic bytes.
         """
         previous = os.environ.get(ROOT_ENV)
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory).resolve()
-            for _, document in self.manifests:
-                for artifact in _minimal(document)["artifacts"]:
-                    target = root / artifact["path"]
-                    target.parent.mkdir(parents=True, exist_ok=True)
-                    with target.open("wb") as handle:
-                        handle.truncate(artifact["byte_length"])
+            samples = []
+            for path, document in self.manifests:
+                sample = _minimal(document)
+                artifact = sample["artifacts"][0]
+                target = root / artifact["path"]
+                target.parent.mkdir(parents=True, exist_ok=True)
+                with target.open("wb") as handle:
+                    handle.truncate(artifact["byte_length"])
+                artifact["sha256"] = _zero_sha256(artifact["byte_length"])
+                samples.append((path, sample))
             os.environ[ROOT_ENV] = str(root)
             try:
                 self.assertEqual(configured_root(), root)
-                for path, document in self.manifests:
+                for path, sample in samples:
                     with self.subTest(manifest=path.name):
                         errors, bytes_checked = check_manifest(
-                            _minimal(document), self.schema, configured_root(), path.name)
+                            sample, self.schema, configured_root(), path.name)
                         self.assertEqual(errors, [])
                         self.assertTrue(bytes_checked)
             finally:
@@ -368,6 +413,7 @@ class CommittedManifestGate(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             with target.open("wb") as handle:
                 handle.truncate(artifact["byte_length"])
+            artifact["sha256"] = _zero_sha256(artifact["byte_length"])
             self.assertEqual(manifest_errors(good, root), [])
 
             target.unlink()
@@ -379,6 +425,33 @@ class CommittedManifestGate(unittest.TestCase):
             wrong_length = manifest_errors(good, root)
             self.assertTrue(any("differs from file length" in error
                                 for error in wrong_length))
+
+    def test_synthetic_root_accepts_matching_digest_and_rejects_wrong_digest(self):
+        """Same byte length with a wrong SHA-256 must be refused."""
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            _, document = self.manifests[0]
+            sample = _minimal(document)
+            artifact = sample["artifacts"][0]
+            target = root / artifact["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            payload = b"\x00" * artifact["byte_length"]
+            target.write_bytes(payload)
+            correct = hashlib.sha256(payload).hexdigest()
+            artifact["sha256"] = correct
+            errors, bytes_checked = check_manifest(
+                sample, self.schema, root, "synthetic")
+            self.assertEqual(errors, [])
+            self.assertTrue(bytes_checked)
+
+            artifact["sha256"] = ("0" if correct[0] != "0" else "1") + correct[1:]
+            errors, bytes_checked = check_manifest(
+                sample, self.schema, root, "synthetic")
+            self.assertTrue(bytes_checked)
+            self.assertTrue(any(
+                "sha256" in error and "differs from file digest" in error
+                for error in errors), errors)
+            self.assertEqual(target.stat().st_size, artifact["byte_length"])
 
     def test_without_root_reports_not_checked(self):
         previous = os.environ.pop(ROOT_ENV, None)
@@ -424,6 +497,7 @@ class CommittedManifestGate(unittest.TestCase):
             target.parent.mkdir(parents=True, exist_ok=True)
             target.write_bytes(b"abc")
             bad["artifacts"][0]["byte_length"] = 3
+            bad["artifacts"][0]["sha256"] = hashlib.sha256(b"abc").hexdigest()
             self.assertEqual(manifest_errors(bad, root), [])
             bad["artifacts"][0]["byte_length"] = 4
             self.assertTrue(manifest_errors(bad, root))
