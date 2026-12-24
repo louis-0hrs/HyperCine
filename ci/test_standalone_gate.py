@@ -536,7 +536,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 140)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 143)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -758,6 +758,15 @@ class StandaloneGateTests(unittest.TestCase):
         self.assertIn(name, REQUIRED)
         with self.assertRaisesRegex(ValueError, name):
             registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_media_surface_registration_is_required(self):
+        for name in ('media_surface_contract',
+                     'media_surface_include_boundary_contract',
+                     'media_surface_include_boundary_contract_optimized'):
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
     def test_backend_capability_gates_require_exit_zero_and_marker(self):
         # #653: PASS_REGULAR_EXPRESSION alone makes CTest ignore a failing exit

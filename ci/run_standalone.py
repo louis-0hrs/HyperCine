@@ -106,6 +106,9 @@ REQUIRED = {
     # must not disappear from standalone CI without the gate turning red.
     'backend_capability_matrix', 'backend_capability_selection',
     'backend_capability_refusals',
+    # #34 S4: the surface/ownership seam must stay in the standalone inventory.
+    'media_surface_contract', 'media_surface_include_boundary_contract',
+    'media_surface_include_boundary_contract_optimized',
     # SDK-free Python contracts shared with the regular test tree; they are
     # registered by hypercine_register_sdk_free_contracts(), so their absence
     # from this inventory would let a dropped registration stay green.
@@ -480,6 +483,15 @@ REQUIRED_COMMAND_SPECS = {
         '-DTEST_NAME=backend_capability_refusals',
         '-P', '{source}/cmake/require_success_marker.cmake'),
         ('cpu', 'capability', 'refusals'), 120),
+    # #34 S4: the surface seam uses the same exit-zero marker wrapper.
+    'media_surface_contract': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:test_media_surface_contract}',
+        '-DTEST_MARKER=MEDIA-SURFACE PASS',
+        '-DTEST_NAME=media_surface_contract',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('cpu', 'capability', 'surface', 'ownership'), 120),
+    'media_surface_include_boundary_contract': (('{python}', '-B', '{source}/tests/test_media_surface_include_boundary.py',), ('cpu', 'api', 'header', 'surface'), 120),
+    'media_surface_include_boundary_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_media_surface_include_boundary.py',), ('cpu', 'api', 'header', 'surface'), 120),
     'cpu_isa_selection': (('{target:test_cpu_isa}',), ('cpu', 'isa',), 60),
     'cuda_output_dir_platform_contract': (('{python}', '-B', '{source}/tests/test_cuda_output_dir_platform.py',), ('cuda', 'no-gpu', 'output-dir', 'platform-required',), 120),
     'dialect_capability_proof': (('{target:test_dialect_capability_proof}',), ('api', 'cpu',), 60),

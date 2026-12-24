@@ -1,0 +1,362 @@
+// Copyright (c) 2026 HyperCine Contributors.
+// Dual-licensed under the MIT License or Apache License, Version 2.0.
+// See LICENSE-MIT and LICENSE-APACHE for details.
+//
+// Issue #34, slice S4. Executable contract for the internal SDK-free surface
+// seam in src/core/media_surface.{h,cpp}: typed descriptor validation, move-only
+// handle ownership, and the fail-closed handoff planner and log. No GPU, no
+// corpus and no device probe: every device identity here is synthetic and only
+// the planner's decision is asserted. This file contains no second admission
+// rule; it calls the real implementation.
+#include "../../src/core/media_surface.h"
+
+#include <cstdint>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <type_traits>
+#include <vector>
+
+using namespace hypercine::standalone;
+using namespace hypercine::standalone::detail;
+
+namespace {
+
+void Require(bool ok, const std::string& message) {
+    if (!ok) throw std::runtime_error(message);
+}
+
+FrameSurfaceDescriptor Host(std::int64_t width = 1920, std::int64_t height = 1080,
+                            SourcePixelFormat format = SourcePixelFormat::Bgra8,
+                            std::uint64_t extent = 1920ull * 1080ull * 4ull) {
+    FrameSurfaceDescriptor d;
+    d.width = width;
+    d.height = height;
+    d.format = format;
+    d.storage = SurfaceStorage::HostLinear;
+    d.byte_extent = extent;
+    return d;
+}
+
+FrameSurfaceDescriptor Device(SurfaceBackend backend = SurfaceBackend::Cuda,
+                              bool confirmed = true, std::uint32_t vendor = 0x10de,
+                              std::uint32_t device = 0x0b38, std::uint32_t driver = 0x125a,
+                              std::int64_t width = 1920, std::int64_t height = 1080,
+                              SourcePixelFormat format = SourcePixelFormat::Bgra8,
+                              std::uint64_t extent = 1920ull * 1080ull * 4ull) {
+    FrameSurfaceDescriptor d;
+    d.width = width;
+    d.height = height;
+    d.format = format;
+    d.storage = SurfaceStorage::DeviceBuffer;
+    d.device.backend = backend;
+    d.device.confirmed = confirmed;
+    d.device.vendor_id = vendor;
+    d.device.device_id = device;
+    d.device.driver_version = driver;
+    d.byte_extent = extent;
+    return d;
+}
+
+void DescriptorValidation() {
+    Require(ValidateSurfaceDescriptor(Host()) == nullptr, "valid host descriptor refused");
+    Require(ValidateSurfaceDescriptor(Device()) == nullptr, "valid device descriptor refused");
+    Require(ValidateSurfaceDescriptor(Device(SurfaceBackend::Cuda, false)) == nullptr,
+            "unconfirmed device descriptor must be valid and staged, not invalid");
+
+    auto zero_width = Host();
+    zero_width.width = 0;
+    Require(ValidateSurfaceDescriptor(zero_width) != nullptr, "zero width accepted");
+    auto zero_height = Host();
+    zero_height.height = 0;
+    Require(ValidateSurfaceDescriptor(zero_height) != nullptr, "zero height accepted");
+    auto zero_extent = Host();
+    zero_extent.byte_extent = 0;
+    Require(ValidateSurfaceDescriptor(zero_extent) != nullptr, "zero byte extent accepted");
+    auto bad_format = Host();
+    bad_format.format = static_cast<SourcePixelFormat>(99);
+    Require(ValidateSurfaceDescriptor(bad_format) != nullptr, "unknown format accepted");
+
+    auto host_with_device = Host();
+    host_with_device.device = Device().device;
+    Require(ValidateSurfaceDescriptor(host_with_device) != nullptr,
+            "host-linear surface with device identity accepted");
+    auto host_confirmed = Host();
+    host_confirmed.device.confirmed = true;
+    Require(ValidateSurfaceDescriptor(host_confirmed) != nullptr,
+            "host-linear surface with confirmed CPU identity accepted");
+
+    auto device_with_cpu = Device();
+    device_with_cpu.device.backend = SurfaceBackend::Cpu;
+    Require(ValidateSurfaceDescriptor(device_with_cpu) != nullptr,
+            "device buffer with CPU backend accepted");
+    auto device_zero_extent = Device();
+    device_zero_extent.byte_extent = 0;
+    Require(ValidateSurfaceDescriptor(device_zero_extent) != nullptr,
+            "device buffer with zero extent accepted");
+}
+
+void DeviceIdentityRules() {
+    Require(!ConfirmedDeviceIdentity(DeviceIdentity{}), "default identity confirmed");
+    Require(!ConfirmedDeviceIdentity(Device(SurfaceBackend::Cuda, false).device),
+            "unconfirmed CUDA identity confirmed");
+    Require(!ConfirmedDeviceIdentity(Device(SurfaceBackend::Cpu, true).device),
+            "confirmed CPU identity accepted as device");
+    const auto cuda = Device(SurfaceBackend::Cuda).device;
+    const auto vulkan = Device(SurfaceBackend::Vulkan).device;
+    Require(ConfirmedDeviceIdentity(cuda), "confirmed CUDA identity rejected");
+    Require(SameConfirmedDevice(cuda, cuda), "identical confirmed identity did not match");
+    Require(!SameConfirmedDevice(cuda, Device(SurfaceBackend::Cuda, false).device),
+            "unconfirmed identity matched a confirmed device");
+    Require(!SameConfirmedDevice(cuda, vulkan), "different backend matched");
+    Require(!SameConfirmedDevice(cuda, Device(SurfaceBackend::Cuda, true, 0x1002).device),
+            "different vendor matched");
+    Require(!SameConfirmedDevice(cuda, Device(SurfaceBackend::Cuda, true, 0x10de, 0x1234).device),
+            "different device id matched");
+    Require(!SameConfirmedDevice(cuda, Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x9999).device),
+            "different driver version matched");
+    const auto unconfirmed_a = Device(SurfaceBackend::Cuda, false).device;
+    const auto unconfirmed_b = Device(SurfaceBackend::Cuda, false).device;
+    Require(!SameConfirmedDevice(unconfirmed_a, unconfirmed_b),
+            "two identical unconfirmed identities matched");
+}
+
+int releases = 0;
+void ReleaseHeap(void* owner) noexcept {
+    if (owner) {
+        ++releases;
+        delete static_cast<int*>(owner);
+    }
+}
+
+void HandleOwnership() {
+    static_assert(!std::is_copy_constructible<SurfaceHandle>::value,
+                  "SurfaceHandle must not be copy constructible (aliased ownership)");
+    static_assert(!std::is_copy_assignable<SurfaceHandle>::value,
+                  "SurfaceHandle must not be copy assignable (aliased ownership)");
+    static_assert(std::is_move_constructible<SurfaceHandle>::value,
+                  "SurfaceHandle must be move constructible");
+    static_assert(std::is_move_assignable<SurfaceHandle>::value,
+                  "SurfaceHandle must be move assignable");
+
+    const auto descriptor = Host();
+    {
+        auto handle = SurfaceHandle::Adopt(descriptor, new int(7), ReleaseHeap);
+        Require(!handle.empty() && static_cast<bool>(handle), "adopted handle is empty");
+        Require(handle.descriptor().width == descriptor.width &&
+                    handle.descriptor().height == descriptor.height &&
+                    handle.byte_extent() == descriptor.byte_extent,
+                "adopted handle lost its descriptor");
+
+        SurfaceHandle moved(std::move(handle));
+        Require(handle.empty() && !handle, "moved-from handle still owns a surface");
+        Require(handle.descriptor().width == 0 && handle.descriptor().byte_extent == 0,
+                "moved-from handle kept its descriptor");
+        Require(!moved.empty() && moved.descriptor().byte_extent == descriptor.byte_extent,
+                "move did not transfer ownership and descriptor");
+        Require(releases == 0, "move released the owner early");
+
+        SurfaceHandle target;
+        auto second = SurfaceHandle::Adopt(descriptor, new int(9), ReleaseHeap);
+        target = std::move(second);
+        Require(second.empty() && !target.empty() && releases == 0,
+                "move assignment did not transfer ownership");
+        target.Reset();
+        Require(target.empty() && releases == 1, "Reset did not release exactly once");
+        target.Reset();
+        Require(releases == 1, "second Reset released twice");
+    }
+    Require(releases == 2, "destructors did not release each remaining owner exactly once");
+
+    bool threw = false;
+    int stack_owner = 0;
+    try {
+        auto invalid = Host();
+        invalid.width = 0;
+        (void)SurfaceHandle::Adopt(invalid, &stack_owner, ReleaseHeap);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    Require(threw, "Adopt accepted an invalid descriptor");
+    threw = false;
+    try {
+        (void)SurfaceHandle::Adopt(Host(), nullptr, ReleaseHeap);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    Require(threw, "Adopt accepted a null owner");
+    threw = false;
+    try {
+        (void)SurfaceHandle::Adopt(Host(), &stack_owner, nullptr);
+    } catch (const std::invalid_argument&) {
+        threw = true;
+    }
+    Require(threw, "Adopt accepted a null release function");
+}
+
+void ExpectPlan(const SurfaceHandoffPlan& plan, SurfaceHandoffKind kind,
+                SurfaceHandoffReason reason, const std::string& staging_name,
+                std::uint64_t staged_bytes, const std::string& at) {
+    Require(plan.kind == kind, at + ": wrong kind");
+    Require(plan.reason == reason, at + ": wrong reason");
+    Require(plan.staging_name == staging_name, at + ": wrong staging name");
+    Require(plan.staged_bytes == staged_bytes, at + ": wrong staged byte count");
+    Require(plan.detail != nullptr && plan.detail[0] != '\0', at + ": empty detail");
+    Require(static_cast<bool>(plan) == (kind != SurfaceHandoffKind::Refused),
+            at + ": bool operator disagrees with Refused");
+}
+
+void HandoffMatrix() {
+    const auto host = Host();
+    const auto cuda = Device(SurfaceBackend::Cuda);
+    const auto cuda_other_driver =
+        Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x9999);
+    const auto vulkan = Device(SurfaceBackend::Vulkan);
+    const std::uint64_t bytes = host.byte_extent;
+
+    ExpectPlan(PlanSurfaceHandoff(host, Host()), SurfaceHandoffKind::DirectHostAccess,
+               SurfaceHandoffReason::CpuReadsHostLinear, "", 0, "host->host");
+    ExpectPlan(PlanSurfaceHandoff(host, cuda), SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::HostToDeviceStaging, "host-to-device-staging", bytes,
+               "host->device");
+    ExpectPlan(PlanSurfaceHandoff(cuda, Host()), SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::DeviceToHostStaging, "device-to-host-staging", bytes,
+               "device->host");
+    ExpectPlan(PlanSurfaceHandoff(cuda, cuda), SurfaceHandoffKind::ZeroCopySameDevice,
+               SurfaceHandoffReason::ConfirmedSameDevice, "", 0, "same device");
+    ExpectPlan(PlanSurfaceHandoff(cuda, cuda_other_driver),
+               SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::CrossDeviceStaging, "device-to-device-staging", bytes,
+               "same ids different driver");
+    ExpectPlan(PlanSurfaceHandoff(cuda, vulkan), SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::CrossDeviceStaging, "device-to-device-staging", bytes,
+               "different backend");
+    ExpectPlan(PlanSurfaceHandoff(Device(SurfaceBackend::Cuda, false), cuda),
+               SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::UnconfirmedDeviceStaging, "unconfirmed-device-staging",
+               bytes, "unconfirmed source");
+    ExpectPlan(PlanSurfaceHandoff(cuda, Device(SurfaceBackend::Cuda, false)),
+               SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::UnconfirmedDeviceStaging, "unconfirmed-device-staging",
+               bytes, "unconfirmed destination");
+    ExpectPlan(PlanSurfaceHandoff(Device(SurfaceBackend::Cuda, false),
+                                  Device(SurfaceBackend::Cuda, false)),
+               SurfaceHandoffKind::ExplicitStagingCopy,
+               SurfaceHandoffReason::UnconfirmedDeviceStaging, "unconfirmed-device-staging",
+               bytes, "both unconfirmed");
+
+    ExpectPlan(PlanSurfaceHandoff(host, Host(1920, 1080, SourcePixelFormat::Yuv422p10Native)),
+               SurfaceHandoffKind::Refused, SurfaceHandoffReason::FormatMismatch, "", 0,
+               "format mismatch");
+    ExpectPlan(PlanSurfaceHandoff(Host(1920, 1080), Host(1280, 720, SourcePixelFormat::Bgra8,
+                                                         1280ull * 720ull * 4ull)),
+               SurfaceHandoffKind::Refused, SurfaceHandoffReason::GeometryMismatch, "", 0,
+               "geometry mismatch");
+    auto small = Host();
+    small.byte_extent = bytes - 16;
+    ExpectPlan(PlanSurfaceHandoff(host, small), SurfaceHandoffKind::Refused,
+               SurfaceHandoffReason::InsufficientDestinationExtent, "", 0,
+               "destination too small");
+    auto invalid = Host();
+    invalid.height = 0;
+    ExpectPlan(PlanSurfaceHandoff(invalid, host), SurfaceHandoffKind::Refused,
+               SurfaceHandoffReason::InvalidSurface, "", 0, "invalid source");
+    ExpectPlan(PlanSurfaceHandoff(host, invalid), SurfaceHandoffKind::Refused,
+               SurfaceHandoffReason::InvalidSurface, "", 0, "invalid destination");
+
+    // Determinism: repeated calls return identical plans.
+    const auto first = PlanSurfaceHandoff(cuda, Host());
+    for (int i = 0; i < 8; ++i) {
+        const auto again = PlanSurfaceHandoff(cuda, Host());
+        Require(again.kind == first.kind && again.reason == first.reason &&
+                    again.staging_name == first.staging_name &&
+                    again.staged_bytes == first.staged_bytes,
+                "planner is not deterministic");
+    }
+}
+
+void LoggingContract() {
+    SurfaceHandoffLog log;
+    const auto host = Host();
+    const auto cuda = Device(SurfaceBackend::Cuda);
+
+    const auto direct = PlanAndRecordSurfaceHandoff(host, Host(), log);
+    Require(direct.kind == SurfaceHandoffKind::DirectHostAccess, "host->host changed");
+    Require(log.records().size() == 1 && log.StagingCopyCount() == 0,
+            "direct access log state wrong");
+    Require(log.Last() != nullptr && log.Last()->kind == direct.kind,
+            "direct access was not recorded");
+
+    const auto upload = PlanAndRecordSurfaceHandoff(host, cuda, log);
+    Require(upload.kind == SurfaceHandoffKind::ExplicitStagingCopy, "upload not staging");
+    Require(log.records().size() == 2 && log.StagingCopyCount() == 1,
+            "staging copy was not counted");
+    Require(log.Last() != nullptr && log.Last()->staging_name == "host-to-device-staging" &&
+                log.Last()->staged_bytes == host.byte_extent,
+            "staging copy log entry lost its name or byte count");
+
+    const auto refused = PlanAndRecordSurfaceHandoff(host, Device(SurfaceBackend::Cuda,
+                                                                  true, 0x10de, 0x0b38, 0x125a,
+                                                                  1920, 1080,
+                                                                  SourcePixelFormat::Yuy2,
+                                                                  host.byte_extent),
+                                                     log);
+    Require(refused.kind == SurfaceHandoffKind::Refused, "mismatch was not refused");
+    Require(log.records().size() == 3 && log.StagingCopyCount() == 1,
+            "refusal was not recorded or was counted as a copy");
+
+    SurfaceHandoffPlan unnamed;
+    unnamed.kind = SurfaceHandoffKind::ExplicitStagingCopy;
+    unnamed.reason = SurfaceHandoffReason::HostToDeviceStaging;
+    unnamed.staged_bytes = host.byte_extent;
+    bool threw = false;
+    try {
+        log.Record(unnamed);
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    Require(threw, "unnamed staging copy was accepted");
+
+    SurfaceHandoffPlan zero_copy_with_name;
+    zero_copy_with_name.kind = SurfaceHandoffKind::ZeroCopySameDevice;
+    zero_copy_with_name.reason = SurfaceHandoffReason::ConfirmedSameDevice;
+    zero_copy_with_name.staging_name = "implicit-copy";
+    threw = false;
+    try {
+        log.Record(zero_copy_with_name);
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    Require(threw, "non-copy plan with a staging name was accepted");
+
+    SurfaceHandoffPlan zero_bytes;
+    zero_bytes.kind = SurfaceHandoffKind::ExplicitStagingCopy;
+    zero_bytes.reason = SurfaceHandoffReason::HostToDeviceStaging;
+    zero_bytes.staging_name = "host-to-device-staging";
+    zero_bytes.staged_bytes = 0;
+    threw = false;
+    try {
+        log.Record(zero_bytes);
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    Require(threw, "zero-byte staging copy was accepted");
+    Require(log.records().size() == 3, "rejected records changed the log");
+}
+
+} // namespace
+
+int main() {
+    try {
+        DescriptorValidation();
+        DeviceIdentityRules();
+        HandleOwnership();
+        HandoffMatrix();
+        LoggingContract();
+        std::cout << "MEDIA-SURFACE PASS checks=5\n";
+        return 0;
+    } catch (const std::exception& error) {
+        std::cerr << "MEDIA-SURFACE FAIL: " << error.what() << '\n';
+        return 1;
+    }
+}

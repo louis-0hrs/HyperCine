@@ -257,6 +257,18 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/../ci/test_cuda_host_compiler.py")
     set_tests_properties(test_cuda_host_compiler_contract PROPERTIES
         LABELS "validation;toolchain" TIMEOUT 900)
+    # Issue #34 slice S4: the internal surface seam stays SDK-free and no public
+    # header exposes it or includes an SDK header. Both Python modes run the
+    # same scanner with planted-match controls; no SDK, GPU or corpus involved.
+    add_test(NAME media_surface_include_boundary_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${contracts}/test_media_surface_include_boundary.py")
+    add_test(NAME media_surface_include_boundary_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${contracts}/test_media_surface_include_boundary.py")
+    set_tests_properties(media_surface_include_boundary_contract
+        media_surface_include_boundary_contract_optimized
+        PROPERTIES LABELS "cpu;api;header;surface" TIMEOUT 120)
 endfunction()
 
 # Private synthetic scheduler: no SDK, codec kernels or GPU linkage.
@@ -448,6 +460,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         src/core/quality_profile_bridge.cpp
         src/core/encoder_capability.cpp
         src/core/encoder_backend_selection.cpp
+        src/core/media_surface.cpp
         src/core/encoder_wire_request.cpp)
     target_include_directories(hypercine_standalone PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
     # The six-profile quality mathematics lives in one shared SDK-free library
@@ -886,6 +899,27 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(backend_capability_refusals PROPERTIES
             LABELS "cpu;capability;refusals" TIMEOUT 120
             PASS_REGULAR_EXPRESSION "CAPABILITY-REFUSALS PASS")
+        # Issue #34 slice S4: typed internal surface descriptor, move-only
+        # owning handle, and a fail-closed handoff planner that permits
+        # zero-copy only on a confirmed same-device identity and otherwise
+        # returns a named staging copy recorded in a handoff log. No GPU,
+        # no device probe and no second admission rule.
+        add_executable(test_media_surface_contract
+            tests/encoder_capability/test_media_surface_contract.cpp
+            src/core/media_surface.cpp)
+        target_include_directories(test_media_surface_contract PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(test_media_surface_contract PRIVATE hypercine_standalone)
+        add_test(NAME media_surface_contract
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_media_surface_contract>"
+                "-DTEST_MARKER=MEDIA-SURFACE PASS"
+                "-DTEST_NAME=media_surface_contract"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(media_surface_contract PROPERTIES
+            LABELS "cpu;capability;surface;ownership" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "MEDIA-SURFACE PASS")
         if(HYPERCINE_ENABLE_CUDA)
             # Issue #259 step 2: the same capability-gated session, now with the
             # existing internal CUDA frontend. GPU-required, no skip exit: a host
