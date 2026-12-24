@@ -110,11 +110,19 @@ struct FrontendAccess {
         encoder.frontend_=std::move(candidate);
     }
     // Test seam for tombstone identity. Not a production control: the public
-    // gate still rejects anything that is not Full on both sides.
+    // gate still rejects anything that is not Full on both sides. The setters
+    // refuse a moved-from owner like every other session operation, so an
+    // inactive encoder cannot be handed a fresh diagnostic identity.
     static uint32_t DiagnosticSerial(const FilmScan3Encoder& encoder) noexcept { return encoder.diagnostic_serial_; }
     static uint32_t HashSession(const FilmScan3Encoder& encoder) noexcept { return encoder.hash_session_; }
-    static void SetDiagnosticSerial(FilmScan3Encoder& encoder, uint32_t serial) noexcept { encoder.diagnostic_serial_ = serial; }
-    static void SetHashSession(FilmScan3Encoder& encoder, uint32_t session) noexcept { encoder.hash_session_ = session; }
+    static void SetDiagnosticSerial(FilmScan3Encoder& encoder, uint32_t serial) {
+        if (!encoder.active_) throw std::logic_error("moved-from FilmScan3 encoder is inactive");
+        encoder.diagnostic_serial_ = serial;
+    }
+    static void SetHashSession(FilmScan3Encoder& encoder, uint32_t session) {
+        if (!encoder.active_) throw std::logic_error("moved-from FilmScan3 encoder is inactive");
+        encoder.hash_session_ = session;
+    }
 };
 void ValidateFilmScan3Input(const uint8_t*, std::size_t, int, int, std::size_t);
 void ValidateWaveletInput(const Plane&, int);
