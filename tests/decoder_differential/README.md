@@ -171,7 +171,12 @@ that the sequence manifest does not model is not claimed.
 Under the sequence work directory, `ffmpeg-selected-<repeat>.p10` retains the
 complete selected-frame stream from each repeat in decode order. Extracted
 frames from the first repeat are written separately as
-`ffmpeg-frame-<frame_index:04d>.p10` using their manifest indices.
+`ffmpeg-frame-<frame_index:04d>.p10` using their manifest indices. This exact
+filename format is reserved for generated frames under `--work/sequence`:
+reusing `--work` replaces those regular files so a successful run leaves only
+its current extracted frames. The cleanup does not follow links, recurse into
+subdirectories, or touch files with other names. Use a dedicated `--work`
+directory and copy any evidence you want to keep before reusing it.
 
 ## Output and failure behavior
 

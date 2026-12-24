@@ -349,9 +349,11 @@ class MetricsTest(unittest.TestCase):
                 index = int(command[1].parent.name.split('_')[1])
                 command[2].write_bytes(raw[index])
 
-        def ffmpeg(_args, _wrapped, output, **_kwargs):
+        def ffmpeg(_args, _wrapped, output, *, filters, frames, **_kwargs):
             # select emits in input order regardless of the predicate's term order.
-            output.write_bytes(raw[0] + raw[2])
+            emitted = {select_filter([0, 2]): raw[0] + raw[2], select_filter([0]): raw[0]}[filters]
+            self.assertEqual(len(emitted), frames * len(raw[0]))
+            output.write_bytes(emitted)
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -370,17 +372,35 @@ class MetricsTest(unittest.TestCase):
             manifest = dict(frames=frames, profile=dict(quality='filmscan3'), artifacts=artifacts)
             (tier/'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
             args = SimpleNamespace(work=root/'work', sdk_dump='sdk_dump')
+            outputs = args.work/'sequence'
+            # Neither lookalikes nor directories are generated frame files.
+            sentinels = (outputs/'ffmpeg-frame-notes.p10',
+                         outputs/'ffmpeg-frame-00002.p10',
+                         outputs/'ffmpeg-frame-0007.p10'/'keep',
+                         args.work/'ffmpeg-frame-0002.p10')
+            sentinels[2].parent.mkdir(parents=True)
+            for path in sentinels:
+                path.write_bytes(b'keep')
+            reports = []
             with patch.object(differential, 'run', side_effect=sdk_dump), \
                     patch.object(differential, 'ffmpeg_raw', side_effect=ffmpeg):
-                report = differential.sequence_arm(corpus, 'filmscan3', 'sequence-120f', [2, 0], args)
-            outputs = args.work/'sequence'
-            for repeat in range(2):
-                with self.subTest(repeat=repeat):
-                    self.assertEqual((outputs/f'ffmpeg-selected-{repeat}.p10').read_bytes(),
-                                     raw[0] + raw[2])
-            extracted = {path.name: path.read_bytes() for path in outputs.glob('ffmpeg-frame-*.p10')}
-            self.assertEqual(extracted, {'ffmpeg-frame-0000.p10': raw[0],
-                                         'ffmpeg-frame-0002.p10': raw[2]})
+                for requested, expected in (([2, 0], [0, 2]), ([0], [0])):
+                    with self.subTest(requested=requested):
+                        reports.append(differential.sequence_arm(
+                            corpus, 'filmscan3', 'sequence-120f', requested, args))
+                        for repeat in range(2):
+                            with self.subTest(repeat=repeat):
+                                self.assertEqual((outputs/f'ffmpeg-selected-{repeat}.p10').read_bytes(),
+                                                 b''.join(raw[i] for i in expected))
+                        extracted = {path.name: path.read_bytes()
+                                     for path in outputs.glob('ffmpeg-frame-*.p10')
+                                     if path.is_file() and path not in sentinels}
+                        self.assertEqual(extracted, {f'ffmpeg-frame-{i:04d}.p10': raw[i] for i in expected})
+            for path in sentinels:
+                self.assertEqual(path.read_bytes(), b'keep')
+        report, reused = reports
+        self.assertEqual(reused['sampled_indices'], [0])
+        self.assertEqual([frame['frame_index'] for frame in reused['frames']], [0])
         by_index = {frame['frame_index']: frame for frame in report['frames']}
         self.assertEqual(set(by_index), {0, 2})
         for index, frame in by_index.items():
