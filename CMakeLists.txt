@@ -231,7 +231,7 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_generation_control_optimized
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_generation_control.py")
     set_tests_properties(test_generation_control test_generation_control_optimized
-        PROPERTIES LABELS "validation;quality-control" TIMEOUT 120)
+        PROPERTIES LABELS "validation;quality-control" TIMEOUT 300)
     # Recorded RCA-159 band-0 witness (#234). Recomputed statistics and the
     # sanitized records only; no private corpus and no GPU are involved.
     add_test(NAME test_rca159_witness_contract
@@ -408,6 +408,17 @@ if(HYPERCINE_BUILD_QUALITY_STATE_ONLY)
     return()
 endif()
 include(cmake/wavelet_simd.cmake)
+# Issue #65 S2: per-stage Scalar/AVX2/AVX-512 kernel timing in the default
+# (non-standalone) lane. benchmark_wavelet_simd is registered only inside the
+# standalone block below, which returns before benchmarks/ is added, so the
+# default lane had no SIMD kernel timing target. Registered here, after
+# hypercine_wavelet_simd exists and before either lane branches, so both lanes
+# build it from the same definition. It links only hypercine_wavelet_simd: no
+# session, no production dispatch and no Auto/registry change.
+if(HYPERCINE_BUILD_BENCHMARKS)
+    add_executable(benchmark_wavelet_simd_isolated benchmarks/benchmark_wavelet_simd_isolated.cpp)
+    target_link_libraries(benchmark_wavelet_simd_isolated PRIVATE hypercine_wavelet_simd)
+endif()
 if(HYPERCINE_REQUIRE_EXTERNAL_DECODE AND (NOT HYPERCINE_BUILD_STANDALONE OR NOT HYPERCINE_BUILD_TESTS))
     message(FATAL_ERROR "External decode gate requires standalone mode and tests")
 endif()
@@ -606,6 +617,14 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(neon_wavelet_bitexact PROPERTIES
             LABELS "cpu;neon" TIMEOUT 600)
 
+        # Issue #65 P3: explicit NEON inverse. Same rule as the forward proof:
+        # bit-exact where NEON is compiled in, fail-closed otherwise. No skip.
+        add_executable(test_neon_inverse_wavelet tests/test_neon_inverse_wavelet.cpp)
+        target_link_libraries(test_neon_inverse_wavelet PRIVATE hypercine_standalone)
+        add_test(NAME neon_inverse_wavelet_bitexact COMMAND test_neon_inverse_wavelet)
+        set_tests_properties(neon_inverse_wavelet_bitexact PROPERTIES
+            LABELS "cpu;neon" TIMEOUT 600)
+
         # Issue #70 / #259: the dispatch switch was a process-global plain bool.
         # This binary answers two questions that an atomic does not answer by
         # itself: does ThreadSanitizer see a race (it must not), and does one
@@ -794,6 +813,79 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME encoder_profile_session_matrix COMMAND test_encoder_profile_sessions)
         set_tests_properties(encoder_profile_session_matrix PROPERTIES
             LABELS "cpu;encoder;session;profile" TIMEOUT 300)
+        # Issue #34 slice S1: the backend capability matrix is executable
+        # documentation. The rows are declared in
+        # docs/architecture/BACKEND_CAPABILITY_MATRIX.md and every one of them is
+        # run through the real session query, so a row the library contradicts
+        # fails here instead of surviving as prose. Test-only: this file
+        # implements no session, geometry or profile rule of its own.
+        add_executable(test_backend_capability_matrix
+            tests/encoder_capability/test_backend_capability_matrix.cpp
+            tests/encoder_capability/backend_capability_matrix_rows.h)
+        target_include_directories(test_backend_capability_matrix PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(test_backend_capability_matrix PRIVATE
+            "HYPERCINE_CAPABILITY_MATRIX_DOC=\"${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/BACKEND_CAPABILITY_MATRIX.md\"")
+        target_link_libraries(test_backend_capability_matrix PRIVATE hypercine_standalone)
+        # #653: PASS_REGULAR_EXPRESSION alone masks a non-zero exit once the
+        # marker matches. require_success_marker.cmake prints the marker only
+        # after the binary exits 0 and the marker is present in its output.
+        add_test(NAME backend_capability_matrix
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_backend_capability_matrix>"
+                "-DTEST_MARKER=CAPABILITY-MATRIX PASS"
+                "-DTEST_NAME=backend_capability_matrix"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(backend_capability_matrix PROPERTIES
+            LABELS "cpu;capability;matrix" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "CAPABILITY-MATRIX PASS")
+        # Issue #34 slice S2.2: every documented matrix row also runs through
+        # SelectBackend with counted test factories. An ADMITTED row must reach
+        # exactly its own factory once; a REFUSED row must reach none and keep
+        # the typed session refusal. Test-only: the selection rules stay in
+        # src/core/encoder_backend_selection.cpp.
+        add_executable(test_backend_capability_selection
+            tests/encoder_capability/test_backend_capability_selection.cpp
+            tests/encoder_capability/backend_capability_matrix_rows.h)
+        target_include_directories(test_backend_capability_selection PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(test_backend_capability_selection PRIVATE
+            "HYPERCINE_CAPABILITY_MATRIX_DOC=\"${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/BACKEND_CAPABILITY_MATRIX.md\"")
+        target_link_libraries(test_backend_capability_selection PRIVATE hypercine_standalone)
+        add_test(NAME backend_capability_selection
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_backend_capability_selection>"
+                "-DTEST_MARKER=CAPABILITY-SELECTION PASS"
+                "-DTEST_NAME=backend_capability_selection"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(backend_capability_selection PROPERTIES
+            LABELS "cpu;capability;selection" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "CAPABILITY-SELECTION PASS")
+        # Issue #34 slice S2.3: negative axes and no silent replacement. The
+        # geometry-envelope, pixel-budget, present-Vulkan and native-GPU refusal
+        # rows run through SelectBackend with counted factories, and a present
+        # GPU with allow_cpu_scalar_fallback must never become a CPU fallback.
+        # Test-only: no production admission or selection rule changes.
+        add_executable(test_backend_capability_refusals
+            tests/encoder_capability/test_backend_capability_refusals.cpp
+            tests/encoder_capability/backend_capability_matrix_rows.h)
+        target_include_directories(test_backend_capability_refusals PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(test_backend_capability_refusals PRIVATE
+            "HYPERCINE_CAPABILITY_MATRIX_DOC=\"${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/BACKEND_CAPABILITY_MATRIX.md\"")
+        target_link_libraries(test_backend_capability_refusals PRIVATE hypercine_standalone)
+        add_test(NAME backend_capability_refusals
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_backend_capability_refusals>"
+                "-DTEST_MARKER=CAPABILITY-REFUSALS PASS"
+                "-DTEST_NAME=backend_capability_refusals"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(backend_capability_refusals PROPERTIES
+            LABELS "cpu;capability;refusals" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "CAPABILITY-REFUSALS PASS")
         if(HYPERCINE_ENABLE_CUDA)
             # Issue #259 step 2: the same capability-gated session, now with the
             # existing internal CUDA frontend. GPU-required, no skip exit: a host

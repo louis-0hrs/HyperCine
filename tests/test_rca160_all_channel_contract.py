@@ -32,21 +32,37 @@ selftest_spec = importlib.util.spec_from_file_location(
 selftest = importlib.util.module_from_spec(selftest_spec)
 selftest_spec.loader.exec_module(selftest)
 
+_REPORT = None
+
+
+def validated_report():
+    """Derive the read-only contract report once per test process.
+
+    The twelve read-only tests all inspect the same frozen tree; validate()
+    re-runs its Git verification and source scans on every call. The first
+    result is reused within this process only: the mutation and fresh-process
+    controls derive the report from their own tree.
+    """
+    global _REPORT
+    if _REPORT is None:
+        _REPORT = contract.validate()
+    return _REPORT
+
 
 class ReleasedPredicateTests(unittest.TestCase):
     def test_released_predicate_is_the_equality_form(self):
-        report = contract.validate()
+        report = validated_report()
         self.assertEqual(report["macro"]["define_line"], 230)
         self.assertEqual(
             report["macro"]["expression"],
             "((wavelet)->band_valid_flags == (wavelet)->band_started_flags)")
 
     def test_strict_mask_form_survives_only_as_a_comment(self):
-        report = contract.validate()
+        report = validated_report()
         self.assertEqual(report["macro"]["strict_form_commented_at"], 229)
 
     def test_flag_space_is_exhausted_not_sampled(self):
-        report = contract.validate()
+        report = validated_report()
         space = report["flag_space"]
         self.assertEqual(space["pairs_examined"], 256)
         self.assertEqual(space["released_accepted"], 16)
@@ -54,19 +70,19 @@ class ReleasedPredicateTests(unittest.TestCase):
         self.assertIn("0xE/0xE", space["released_without_lowpass_pairs"])
 
     def test_strict_predicate_accepts_no_band0_absent_pair(self):
-        report = contract.validate()
+        report = validated_report()
         self.assertEqual(report["flag_space"]["strict_accepted_without_lowpass"], 0)
 
 
 class GuardClassificationTests(unittest.TestCase):
     def test_all_transform_bands_valid_is_hollow(self):
-        report = contract.validate()
+        report = validated_report()
         guard = report["guards"]["AllTransformBandsValid"]
         self.assertEqual(guard["status"], "hollow")
         self.assertEqual(guard["context"], "if DEBUG || 1")
 
     def test_lowpass_check_is_assert_only_and_never_compiled(self):
-        report = contract.validate()
+        report = validated_report()
         guard = report["guards"]["AllLowpassBandsValid"]
         self.assertEqual(guard["status"], "assert-only")
         self.assertEqual(guard["context"], "if DEBUG")
@@ -75,24 +91,24 @@ class GuardClassificationTests(unittest.TestCase):
 
 class PublicationOrderTests(unittest.TestCase):
     def test_valid_flags_are_published_under_the_lock(self):
-        report = contract.validate()
+        report = validated_report()
         writers = report["writers"]
         self.assertEqual(len(writers["valid_flags_locks"]), 1)
 
     def test_started_flags_are_published_without_a_lock(self):
-        report = contract.validate()
+        report = validated_report()
         writers = report["writers"]
         self.assertEqual(writers["started_flags_locks"], [])
         self.assertEqual(writers["delayed_thread_start"], "1")
 
     def test_admission_decides_under_the_lock_and_rechecks_after_it(self):
-        report = contract.validate()
+        report = validated_report()
         admission = report["admission"]
         self.assertLess(admission["decision_line"], admission["unlock_line"])
         self.assertLess(admission["unlock_line"], admission["recheck_after_unlock_line"])
 
     def test_publication_follows_the_inverse_transform_in_both_branches(self):
-        report = contract.validate()
+        report = validated_report()
         publication = report["publication"]
         calls = publication["inverse_transform_lines"]
         publishes = publication["publish_lines"]
@@ -109,14 +125,62 @@ class PublicationOrderTests(unittest.TestCase):
 
 class ScopeTests(unittest.TestCase):
     def test_temporal_and_highpass_branches_remain_ungated(self):
-        report = contract.validate()
+        report = validated_report()
         ungated = report["ungated"]
         self.assertFalse(ungated["temporal_runtime_band0_check"])
         self.assertEqual(len(ungated["frame_publish_lines"]), 2)
 
     def test_frozen_tree_is_untouched(self):
-        report = contract.validate()
+        report = validated_report()
         self.assertEqual(report["upstream_tree"], "clean")
+
+
+class ReportReuseControls(unittest.TestCase):
+    """The per-process report reuse must not mask a re-derived or changed tree."""
+
+    def test_repeated_reads_derive_the_report_once(self):
+        calls = []
+
+        def counting_validate():
+            calls.append(1)
+            return {"verdict": "SYNTHETIC_CONTROL"}
+
+        with patch.object(sys.modules[__name__], "_REPORT", None), \
+                patch.object(contract, "validate", counting_validate):
+            first = validated_report()
+            second = validated_report()
+            third = validated_report()
+        self.assertEqual(len(calls), 1)
+        self.assertIs(first, second)
+        self.assertIs(first, third)
+
+    def test_fresh_process_rejects_a_mutated_tree(self):
+        """A fresh process must re-derive the report from its own tree.
+
+        The same mutation the self-test applies is rejected when a new process
+        imports this module with RCA160_ROOT pointing at the scratch tree; a
+        cache persisted across processes, or not bound to the tree, would reuse
+        the earlier green report and return 0.
+        """
+        entry = selftest.CASES[0]
+        validated_report()
+        with tempfile.TemporaryDirectory(prefix="rca160-fresh-") as temp:
+            root = Path(temp)
+            selftest.build_scratch(root)
+            selftest.apply_mutation(root, entry, selftest.normalise)
+            script = (
+                "import sys\n"
+                "sys.path.insert(0, sys.argv[1])\n"
+                "import test_rca160_all_channel_contract as module\n"
+                "module.validated_report()\n")
+            result = subprocess.run(
+                [sys.executable, "-B", "-c", script,
+                 str(Path(__file__).resolve().parent)],
+                capture_output=True, text=True, timeout=120,
+                env=dict(os.environ, RCA160_ROOT=str(root),
+                         PYTHONDONTWRITEBYTECODE="1"))
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn(entry["expected"], result.stderr)
 
 
 class FrozenTreeBindingTests(unittest.TestCase):
