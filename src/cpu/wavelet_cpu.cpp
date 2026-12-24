@@ -186,9 +186,9 @@ HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
     int16_t* highpass, int high_stride
 ) {
     // Each row carries its own borders, so horizontal strips do not share
-    // coefficients. Only a wide frame pays for the join; narrower levels stay
+    // coefficients. 1920-wide levels pay for the join; narrower ones stay
     // on the single core that already fits in L2.
-    if (width >= 2048 && height >= 512) {
+    if (width >= 1920 && height >= 512) {
         constexpr int threads = 8;
         std::vector<HyperCineStatus> status(static_cast<std::size_t>(threads), HYPERCINE_STATUS_SUCCESS);
         std::vector<std::thread> pool;
