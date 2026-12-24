@@ -148,12 +148,27 @@ __attribute__((always_inline)) inline void PutLocal(
     std::memcpy(out, &be, 4);
     out += 4;
 }
+struct BitState { uint64_t cache; unsigned pending; uint8_t* out; };
 __attribute__((noinline, cold))
-void FlushLongRun(uint64_t& cache, unsigned& pending, uint8_t*& out, uint8_t* end, unsigned run) {
+BitState FlushLongRun(BitState s, uint8_t* end, unsigned run) {
     for (const auto& r : detail::runs17) while (run >= r.count) {
-        PutLocal(cache, pending, out, end, r.code.bits, r.code.size);
+        PutLocal(s.cache, s.pending, s.out, end, r.code.bits, r.code.size);
         run -= r.count;
     }
+    return s;
+}
+// Copies into the cold call. The hot cache itself is never addressed, so a
+// run below 12 can stay in a register.
+__attribute__((always_inline)) inline void FlushRun(
+    uint64_t& cache, unsigned& pending, uint8_t*& out, uint8_t* end, unsigned run) {
+    if (run < 12u) {
+        PutLocal(cache, pending, out, end, 0, run);
+        return;
+    }
+    BitState s = FlushLongRun(BitState{cache, pending, out}, end, run);
+    cache = s.cache;
+    pending = s.pending;
+    out = s.out;
 }
 struct ReadyCode { uint32_t bits; unsigned size; };
 __attribute__((always_inline)) inline ReadyCode PrepCoefficient(int v) {
@@ -215,15 +230,10 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
     const int height=p.height;
     const int stride=p.stride;
     const int16_t* base=p.pixels.data();
-    auto flush=[&] {
-        if(run<12u) PutLocal(cache, pending, out, end, 0, run);
-        else FlushLongRun(cache, pending, out, end, run);
-        run=0;
-    };
     // The code for a coefficient does not depend on the bit cache. Load it
     // before flushing the zero run that precedes it, and load the next one
-    // before shifting the current one in. The long zero ladder is outside
-    // this function so the cache can stay in registers.
+    // before shifting the current one in. A short run never takes the
+    // cache's address, so the cache stays in a register across it.
     for(int y=0;y<height;++y) {
         const int16_t* row=base+static_cast<std::size_t>(y)*static_cast<std::size_t>(stride);
         int x=0;
@@ -232,7 +242,7 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
             if(x==width) break;
             ReadyCode cur=PrepCoefficient(row[x]);
             ++x;
-            if(run) flush();
+            if(run) { FlushRun(cache, pending, out, end, run); run=0; }
             while(x<width && row[x]!=0) {
                 ReadyCode nxt=PrepCoefficient(row[x]);
                 PutLocal(cache, pending, out, end, cur.bits, cur.size);
@@ -242,7 +252,7 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
             PutLocal(cache, pending, out, end, cur.bits, cur.size);
         }
     }
-    if(run) flush();
+    if(run) { FlushRun(cache, pending, out, end, run); run=0; }
     PutLocal(cache, pending, out, end, detail::band_end17.bits, detail::band_end17.size);
     if(pending) PutLocal(cache, pending, out, end, 0, 32u-pending);
     bits.CommitUnchecked(static_cast<std::size_t>(out-bits.UncheckedData()));
