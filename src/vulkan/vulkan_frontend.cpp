@@ -14,6 +14,9 @@
 //     in this translation unit.
 
 #include "hypercine/vulkan_frontend.h"
+#ifdef HYPERCINE_VULKAN_INVERSE_AVAILABLE
+#include "vulkan_inverse.h"
+#endif
 
 #include <vulkan/vulkan.h>
 
@@ -783,7 +786,9 @@ struct VulkanFrontend::Impl : lifetime::Sink {
                        std::vector<VkDeviceSize> sizes,
                        const std::vector<Buffer>& buffers,
                        const void* push, uint32_t push_bytes,
-                       uint32_t gx, uint32_t gy, uint32_t gz) {
+                       uint32_t gx, uint32_t gy, uint32_t gz, bool host_readback = false) {
+        if (host_readback && !vkCmdPipelineBarrier)
+            throw std::runtime_error("Vulkan inverse requires vkCmdPipelineBarrier");
         // descriptor set
         VkDescriptorSetAllocateInfo ai{};
         ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -866,6 +871,14 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         vkCmdDispatch(cmd, gx, gy, gz);
         if (timestamps)
             vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query_pool, 1);
+        if (host_readback) {
+            VkMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+        }
         if (take_fault(detail::Stage::EndCommandBuffer))
             throw std::runtime_error("vkEndCommandBuffer failed (injected)");
         if (vkEndCommandBuffer(cmd) != VK_SUCCESS)
@@ -1311,6 +1324,10 @@ std::string VulkanFrontend::ShaderFingerprint() const {
        << std::hex << color_cg709_spv_fnv1a64 << std::dec << "\n";
     ss << "wavelet_h26 words " << wavelet_h26_spv_words << " fnv1a64 "
        << std::hex << wavelet_h26_spv_fnv1a64 << std::dec << "\n";
+#ifdef HYPERCINE_VULKAN_INVERSE_AVAILABLE
+    ss << "inverse_spatial26 words " << inverse_spatial26_spv_words << " fnv1a64 "
+       << std::hex << inverse_spatial26_spv_fnv1a64 << std::dec << "\n";
+#endif
     return ss.str();
 }
 
@@ -1560,5 +1577,83 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
     download(low_buf, low, width, height / 2, low_stride);
     download(high_buf, high, width, height / 2, high_stride);
 }
+
+#ifdef HYPERCINE_VULKAN_INVERSE_AVAILABLE
+standalone::Plane InverseSpatial26(VulkanFrontend& frontend, const standalone::WaveletLevel& level) {
+    const int width = level.bands[0].width;
+    const int height = level.bands[0].height;
+    // Bound all products and the shader's indices before looking at storage.
+    if (width < 3 || width > 960 || height < 3 || height > 540)
+        throw std::invalid_argument("Vulkan inverse subband geometry out of bounds");
+    for (const auto& band : level.bands) {
+        if (band.width != width || band.height != height)
+            throw std::invalid_argument("Vulkan inverse subband shapes differ");
+        if (band.stride < width || band.stride % 8 != 0 ||
+            !standalone::PlaneStorageFits(band.stride, height))
+            throw std::invalid_argument("Vulkan inverse subband stride is invalid");
+        if (band.pixels.size() < static_cast<std::size_t>(band.stride) * height)
+            throw std::invalid_argument("Vulkan inverse subband storage is truncated");
+    }
+
+    auto* impl = frontend.impl_;
+    if (!impl)
+        throw InverseSpatial26Unavailable("Vulkan inverse has no usable device: " + frontend.info().notes);
+    impl->require_usable();
+    const auto type = impl->props.deviceType;
+    if (type != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && type != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+        throw InverseSpatial26Unavailable(std::string("Vulkan inverse requires a physical GPU; selected ") +
+                                          impl->props.deviceName);
+
+    const std::size_t band_size = static_cast<std::size_t>(width) * height;
+    const auto bytes = 4 * band_size * sizeof(int32_t); // identical upload and download sizes
+    const auto gx = (static_cast<uint32_t>(width) + 7) / 8;
+    const auto gy = (static_cast<uint32_t>(height) + 7) / 8;
+    const auto& limits = impl->props.limits;
+    if (bytes > limits.maxStorageBufferRange || gx > limits.maxComputeWorkGroupCount[0] ||
+        gy > limits.maxComputeWorkGroupCount[1] || limits.maxComputeWorkGroupSize[0] < 8 ||
+        limits.maxComputeWorkGroupSize[1] < 8 || limits.maxComputeWorkGroupInvocations < 64)
+        throw std::runtime_error("Vulkan inverse exceeds device dispatch limits");
+
+    // Each input is owning, aligned storage. Only compact active rows cross
+    // the device boundary; no device-specific stride is exposed to callers.
+    std::vector<int32_t> packed(4 * band_size);
+    for (std::size_t b = 0; b < level.bands.size(); ++b) {
+        const auto& band = level.bands[b];
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+                packed[b * band_size + static_cast<std::size_t>(y) * width + x] =
+                    band.pixels[static_cast<std::size_t>(y) * band.stride + x];
+    }
+    standalone::Plane result(2 * width, 2 * height); // zero-initialized, including padding
+
+    struct Buffers {
+        VulkanFrontend::Impl* self;
+        std::vector<VulkanFrontend::Impl::Buffer> items;
+        ~Buffers() { for (auto& b : items) self->destroy(b); }
+    } owned{impl, {}};
+    owned.items.reserve(2);
+    owned.items.push_back(impl->make_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    owned.items.push_back(impl->make_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    auto& input = owned.items[0];
+    auto& output = owned.items[1];
+
+    struct Push { uint32_t width, height; } push{static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
+    auto pipe = impl->make_pipeline(inverse_spatial26_spv, inverse_spatial26_spv_words, 2, sizeof(Push));
+    struct PipeGuard {
+        VulkanFrontend::Impl* self;
+        VulkanFrontend::Impl::Pipeline* p;
+        ~PipeGuard() { self->destroy_pipeline(*p); }
+    } pipe_guard{impl, &pipe};
+
+    std::memcpy(input.mapped, packed.data(), bytes);
+    impl->run(pipe, 2, {}, {input, output}, &push, sizeof(Push), gx, gy, 1, true);
+    std::memcpy(packed.data(), output.mapped, bytes);
+    for (int y = 0; y < result.height; ++y)
+        for (int x = 0; x < result.width; ++x)
+            result.pixels[static_cast<std::size_t>(y) * result.stride + x] =
+                static_cast<int16_t>(packed[static_cast<std::size_t>(y) * result.width + x]);
+    return result;
+}
+#endif
 
 }} // namespace hypercine::vulkan
