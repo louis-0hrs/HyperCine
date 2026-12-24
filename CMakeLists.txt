@@ -1053,6 +1053,23 @@ if(HYPERCINE_BUILD_STANDALONE)
                         "$<TARGET_FILE:test_vulkan_filmscan3>")
                 set_tests_properties(vulkan_implicit_layer_enable_environment PROPERTIES
                     LABELS "vulkan;linux" TIMEOUT 900 RUN_SERIAL TRUE)
+                # #420 S24: host-cached-memory gate. Test-only; Linux-only.
+                add_executable(test_vulkan_host_cached_memory tests/test_vulkan_host_cached_memory.cpp)
+                target_link_libraries(test_vulkan_host_cached_memory PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_host_cached_memory COMMAND test_vulkan_host_cached_memory)
+                set_tests_properties(vulkan_host_cached_memory PROPERTIES
+                    LABELS "vulkan;linux" TIMEOUT 300 RUN_SERIAL TRUE)
+                # #420 S24 selector gate: portable, no Vulkan loader or device.
+                # It calls the production admission helper used by
+                # pick_buffer_memory_type(), and is separate from the A2 timing
+                # gate above.
+                add_executable(test_vulkan_memory_selector tests/test_vulkan_memory_selector.cpp)
+                target_sources(test_vulkan_memory_selector PRIVATE src/vulkan/vulkan_admission.cpp)
+                target_include_directories(test_vulkan_memory_selector PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
+                target_link_libraries(test_vulkan_memory_selector PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_memory_selector_controls COMMAND test_vulkan_memory_selector)
+                set_tests_properties(vulkan_memory_selector_controls PROPERTIES
+                    LABELS "vulkan;memory-selector;linux" TIMEOUT 120)
             endif()
         endif()
         if(HYPERCINE_ENABLE_CUDA)
