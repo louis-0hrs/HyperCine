@@ -227,7 +227,8 @@ HyperCineStatus HyperCine_ForwardVertical26_NEON(
 
     const int half_h = height / 2;
 
-    for (int r = 0; r < half_h; ++r) {
+    auto vertical_rows = [&](int r_begin, int r_end) {
+    for (int r = r_begin; r < r_end; ++r) {
         const int y = r * 2;
         const int16_t* row0 = src + y * src_stride;
         const int16_t* row1 = src + (y + 1) * src_stride;
@@ -305,6 +306,23 @@ HyperCineStatus HyperCine_ForwardVertical26_NEON(
             sum = FloorDivide8(sum + 4) + static_cast<int32_t>(row0[x]) - row1[x];
             high_row[x] = Saturate16S(sum);
         }
+    }
+    };
+    // Output rows do not depend on each other. r == 0 and r == half_h - 1
+    // stay the real borders, so a strip edge does not grow a new one.
+    if (width >= 960 && half_h >= 768) {
+        constexpr int threads = 8;
+        std::vector<std::thread> pool;
+        pool.reserve(static_cast<std::size_t>(threads));
+        const int base = half_h / threads;
+        for (int t = 0; t < threads; ++t) {
+            const int r0 = t * base;
+            const int r1 = (t + 1 == threads) ? half_h : r0 + base;
+            pool.emplace_back([&, r0, r1] { vertical_rows(r0, r1); });
+        }
+        for (auto& worker : pool) worker.join();
+    } else {
+        vertical_rows(0, half_h);
     }
     return HYPERCINE_STATUS_SUCCESS;
 }
