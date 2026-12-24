@@ -5,6 +5,7 @@
 #include "standalone_codebook.h"
 #include "entropy_fast.h"
 #include <algorithm>
+#include <array>
 #include <stdexcept>
 #include <utility>
 
@@ -118,6 +119,16 @@ void Lowpass(Sample& s, const Plane& p) {
     s.Tag(kMarker,0x1B4B); s.End(start,kSubbandSize);
 }
 }
+struct FusedCode { uint8_t size; uint32_t bits; };
+constexpr std::array<FusedCode,1024> FusedMagnitude() {
+    std::array<FusedCode,1024> out{};
+    for (unsigned m=0;m<1024;++m) {
+        const auto code=detail::magnitude17[kInverseCubic[m]];
+        out[m]=FusedCode{static_cast<uint8_t>(code.size), code.bits};
+    }
+    return out;
+}
+inline constexpr auto kFusedMagnitude=FusedMagnitude();
 std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
     if (p.width<1 || p.width>kMaxDimension || p.width%8 || p.height<1 || p.height>kMaxDimension || p.stride<p.width || p.stride%8 ||
         !PlaneStorageFits(p.stride,p.height) ||
@@ -125,22 +136,49 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
         throw std::invalid_argument("invalid entropy plane");
     // <=26 bits per signed coefficient plus the 26-bit end marker and word
     // padding fit in 4*(N+1) bytes: one bounded allocation, no vector growth.
-    detail::EntropyBits bits(capacity,4*(static_cast<std::size_t>(p.width)*p.height+1));
+    const std::size_t coefficients=static_cast<std::size_t>(p.width)*static_cast<std::size_t>(p.height);
+    const std::size_t bound=4*(coefficients+1);
+    detail::EntropyBits bits(capacity,bound);
+    // The checked emitter rejects a short caller capacity. The unchecked emitter
+    // is only for a capacity that already covers the proven bound, so it cannot
+    // accept a coefficient stream the checked emitter would have refused.
+    if (capacity<bound) {
+        unsigned run=0;
+        auto flush=[&] {
+            for(const auto& r:detail::runs17) while(run>=r.count) {
+                bits.Put(r.code.bits,r.code.size); run-=r.count;
+            }
+        };
+        for(int y=0;y<p.height;++y) for(int x=0;x<p.width;++x) {
+            const int v=p.pixels[y*p.stride+x];
+            if (!v) { ++run; continue; }
+            if(run) flush();
+            const auto magnitude=static_cast<unsigned>(v<0 ? -v:v);
+            const auto code=detail::magnitude17[kInverseCubic[std::min(1023u,magnitude)]];
+            bits.Put((code.bits<<1) | (v<0 ? 1u:0u),code.size+1);
+        }
+        flush(); bits.Put(detail::band_end17.bits,detail::band_end17.size); bits.Finish();
+        return std::move(bits.bytes);
+    }
+    bits.BeginUnchecked(bound);
     unsigned run=0;
     auto flush=[&] {
         for(const auto& r:detail::runs17) while(run>=r.count) {
-            bits.Put(r.code.bits,r.code.size); run-=r.count;
+            bits.PutUnchecked(r.code.bits,r.code.size); run-=r.count;
         }
     };
-    for(int y=0;y<p.height;++y) for(int x=0;x<p.width;++x) {
-        const int v=p.pixels[y*p.stride+x];
-        if (!v) { ++run; continue; }
-        if(run) flush();
-        const auto magnitude=static_cast<unsigned>(v<0 ? -v:v);
-        const auto code=detail::magnitude17[kInverseCubic[std::min(1023u,magnitude)]];
-        bits.Put((code.bits<<1) | (v<0 ? 1u:0u),code.size+1);
+    for(int y=0;y<p.height;++y) {
+        const int16_t* row=p.pixels.data()+static_cast<std::size_t>(y)*static_cast<std::size_t>(p.stride);
+        for(int x=0;x<p.width;++x) {
+            const int v=row[x];
+            if (!v) { ++run; continue; }
+            if(run) flush();
+            const unsigned magnitude=static_cast<unsigned>(v<0 ? -v:v);
+            const auto code=kFusedMagnitude[magnitude<1024u ? magnitude : 1024u-1];
+            bits.PutUnchecked((code.bits<<1) | (v<0 ? 1u:0u), static_cast<unsigned>(code.size)+1u);
+        }
     }
-    flush(); bits.Put(detail::band_end17.bits,detail::band_end17.size); bits.Finish();
+    flush(); bits.PutUnchecked(detail::band_end17.bits,detail::band_end17.size); bits.FinishUnchecked();
     return std::move(bits.bytes);
 }
 std::vector<uint8_t> EncodeBgra(const uint8_t* data, std::size_t bytes, int width, int height, std::size_t stride) {
