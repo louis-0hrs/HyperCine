@@ -335,7 +335,8 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
         std::atomic<std::size_t> cursor{0};
         std::mutex error_mu;
         std::exception_ptr error;
-        const unsigned workers=std::min<unsigned>(6u,static_cast<unsigned>(dense.size()));
+        std::sort(dense.begin(),dense.end(),[](const PackJob& a,const PackJob& b){return a.cap>b.cap;});
+        const unsigned workers=std::min<unsigned>(8u,static_cast<unsigned>(dense.size()));
         std::vector<std::thread> pool;
         pool.reserve(workers);
         for(unsigned w=0;w<workers;++w) {
