@@ -71,6 +71,29 @@ BASIS_COMMITTED = 'committed_artifacts'
 BASIS_LOCAL = 'local_decoder'
 BASES = (BASIS_COMMITTED, BASIS_LOCAL)
 
+# The two legacy-control rows share one packet. Bind each row id to its own
+# direction and comparison set so those fields cannot be swapped between them.
+ROW_BINDINGS = {
+    'legacy-gopro-packet-control': {
+        'packet': 'windows-oracle/control.cfhd',
+        'direction': 'legacy-gopro-packet-to-gopro-sdk-decoder',
+        'comparisons': frozenset((
+            (BASIS_COMMITTED, 'windows-oracle/control.sdk-p10',
+             'standalone/canonical.input-p10'),
+            (BASIS_LOCAL, 'local/ffmpeg-cfhd/control.p10',
+             'windows-oracle/control.sdk-p10'),
+        )),
+    },
+    'legacy-gopro-packet-ffmpeg-control': {
+        'packet': 'windows-oracle/control.cfhd',
+        'direction': 'legacy-gopro-packet-to-external-decoder',
+        'comparisons': frozenset((
+            (BASIS_LOCAL, 'local/ffmpeg-cfhd/control.p10',
+             'standalone/canonical.input-p10'),
+        )),
+    },
+}
+
 COMPARISON_KEYS = ('basis', 'decoder', 'capture', 'against', 'metrics', 'verdict')
 METRIC_KEYS = ('psnr_db', 'max_error', 'mismatches', 'samples')
 DECODER_KEYS = ('id', 'version', 'binary_sha256')
@@ -398,6 +421,37 @@ def _control_row(artifacts, payloads, live):
     }
 
 
+def _legacy_external_row(artifacts, payloads, live):
+    """The legacy control packet, decoded by one named local FFmpeg build."""
+    packet = 'windows-oracle/control.cfhd'
+    source = artifact_ref(artifacts, 'standalone/canonical.input-p10',
+                          'encoder_input_p10')
+    comparisons = []
+    live_record = (live or {}).get('windows-oracle/control.cfhd')
+    if live_record is not None:
+        identity, payload = live_record
+        comparisons.append(comparison(
+            BASIS_LOCAL, identity, local_ref('control.p10', payload), source,
+            diff_metrics(payload, payloads['standalone/canonical.input-p10'],
+                         SAMPLE_COUNT)))
+    return {
+        'id': 'legacy-gopro-packet-ffmpeg-control',
+        'packet': {'artifact': packet,
+                   'sha256': required_sha(artifacts, packet, 'legacy_gopro_packet'),
+                   'role': 'legacy_gopro_packet',
+                   'producer': 'legacy GoPro encoder (control packet)',
+                   'source_commit': None},
+        'direction': 'legacy-gopro-packet-to-external-decoder',
+        'scope': dict(ADMITTED_SCOPE),
+        'comparisons': comparisons,
+        'status': derive_status(comparisons),
+        'limitations': ['One frozen control packet decoded by one named local '
+                        'FFmpeg build against its committed source. It is not a '
+                        'corpus and does not qualify other GoPro bitstreams or '
+                        'other decoder builds.'],
+    }
+
+
 def _metal_row(artifacts):
     """Metal-written packets have no decoded-pixel capture in this repository."""
     return {
@@ -446,6 +500,7 @@ def build_matrix(artifacts, payloads, live=None):
     rows = [_packet_rows(artifacts, payloads, pattern, live)
             for pattern in ('flat', 'canonical', 'gradient')]
     rows.append(_control_row(artifacts, payloads, live))
+    rows.append(_legacy_external_row(artifacts, payloads, live))
     rows.append(_metal_row(artifacts))
     context = None
     if live:
@@ -483,11 +538,13 @@ def validate_matrix(matrix, fixtures=None):
         _validate_comparisons(row)
         _validate_status_scope(row)
         require(row['direction'] in ('hypercine-packet-to-external-decoder',
-                                     'legacy-gopro-packet-to-gopro-sdk-decoder'),
+                                     'legacy-gopro-packet-to-gopro-sdk-decoder',
+                                     'legacy-gopro-packet-to-external-decoder'),
                 'unmeasured compatibility direction')
         if fixtures is not None:
             _reverify_packet(row, fixtures)
             _reverify_comparisons(row, *verified)
+        _validate_row_binding(row)
     _validate_backlog(matrix.get('backlog'))
     # Return a verification report, never promote unavailable historical captures.
     result = copy.deepcopy(matrix)
@@ -605,17 +662,32 @@ def _reverify_comparisons(row, artifacts, payloads):
     require(row['packet']['source_commit'] == artifacts[packet]['source_commit'], 'packet source commit mismatch')
     group, filename = packet.split('/', 1)
     stem = filename[:-5]
-    expected_direction = ('legacy-gopro-packet-to-gopro-sdk-decoder' if group == 'windows-oracle'
-                          else 'hypercine-packet-to-external-decoder')
-    require(row['direction'] == expected_direction, 'unmeasured compatibility direction')
     producers = {'standalone': 'HyperCine standalone CPU encoder',
                  'windows-oracle': 'legacy GoPro encoder (control packet)',
                  'macos-filmscan3': 'HyperCine Metal FilmScan3 encoder (macOS)'}
     require(row['packet']['producer'] == producers.get(group), 'packet producer mismatch')
-    captures = {'standalone/' + stem + '.p10', 'windows-oracle/' + stem + '.sdk-p10'}
-    if group != 'standalone':
-        captures = {'windows-oracle/' + stem + '.sdk-p10'} if group == 'windows-oracle' else set()
     source = 'standalone/' + ('canonical' if stem == 'control' else stem) + '.input-p10'
+    if group == 'standalone':
+        expected_direction = 'hypercine-packet-to-external-decoder'
+        captures = {'standalone/' + stem + '.p10',
+                    'windows-oracle/' + stem + '.sdk-p10'}
+        allowed_against = captures | {source}
+        allowed_local_against = allowed_against
+    elif group == 'windows-oracle':
+        captures = {'windows-oracle/' + stem + '.sdk-p10'}
+        if filename == 'control.cfhd' and row['direction'] == 'legacy-gopro-packet-to-external-decoder':
+            expected_direction = 'legacy-gopro-packet-to-external-decoder'
+            captures = set()
+            allowed_against = {source}
+            allowed_local_against = {source}
+        else:
+            expected_direction = 'legacy-gopro-packet-to-gopro-sdk-decoder'
+            allowed_against = captures | {source}
+            allowed_local_against = captures
+    else:
+        expected_direction = 'hypercine-packet-to-external-decoder'
+        captures = allowed_against = allowed_local_against = set()
+    require(row['direction'] == expected_direction, 'unmeasured compatibility direction')
     for item in row['comparisons']:
         values = {}
         for field in ('capture', 'against'):
@@ -624,7 +696,10 @@ def _reverify_comparisons(row, artifacts, payloads):
                 require(key == 'local/ffmpeg-cfhd/' + stem + '.p10', 'local capture packet linkage mismatch')
                 continue
             require(key in artifacts, 'comparison artifact not manifest-listed')
-            require(key in (captures if field == 'capture' else captures | {source}), 'comparison packet linkage mismatch')
+            allowed = (captures if field == 'capture' else
+                       (allowed_local_against if item['basis'] == BASIS_LOCAL
+                        else allowed_against))
+            require(key in allowed, 'comparison packet linkage mismatch')
             role = ('encoder_input_p10' if key.endswith('.input-p10') else
                     'gopro_sdk_decoded_p10' if key.endswith('.sdk-p10') else 'committed_ffmpeg_decoded_p10')
             require(artifacts[key]['role'] == role, 'comparison role mismatch')
@@ -635,6 +710,27 @@ def _reverify_comparisons(row, artifacts, payloads):
                     'comparison metrics mismatch')
             decoder = 'gopro-sdk-decoder' if item['capture']['artifact'].endswith('.sdk-p10') else 'ffmpeg-cfhd'
             require(item['decoder']['id'] == decoder, 'capture decoder role mismatch')
+
+
+def _validate_row_binding(row):
+    """Bind a legacy row id to its packet, direction and comparison set."""
+    binding = ROW_BINDINGS.get(row['id'])
+    if binding is None:
+        if row['packet']['artifact'] == 'windows-oracle/control.cfhd':
+            raise ValueError('row id not bound to legacy packet')
+        return
+    require(row['packet']['artifact'] == binding['packet'], 'row id packet mismatch')
+    require(row['direction'] == binding['direction'], 'row id direction mismatch')
+    seen = set()
+    for item in row['comparisons']:
+        signature = (item['basis'], item['capture']['artifact'],
+                     item['against']['artifact'])
+        require(signature in binding['comparisons'], 'row id comparison set mismatch')
+        require(signature not in seen, 'duplicate comparison in row')
+        seen.add(signature)
+    committed = {signature for signature in binding['comparisons']
+                 if signature[0] == BASIS_COMMITTED}
+    require(committed <= seen, 'row id missing mandatory committed comparison')
 
 
 def _validate_backlog(backlog):
