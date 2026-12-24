@@ -41,6 +41,8 @@ promoted to independently correct pixel expectations.
 
 ## Performance
 
+[**Benchmark database**](benchmarks/public/README.md) · Historical Windows CPU/CUDA and Apple M2 Pro results, with CSV exports, timing boundaries and reproducible checks.
+
 ### Phase 3A.2c canonical results
 
 **Median frames per second**, across five `ProductionEndToEnd_v2` trials. Parentheses show speedup relative to the original **single-threaded** GoPro SDK encoder.
@@ -243,6 +245,8 @@ The decoder reproducibility and release-gating investigations are tracked separa
 **Contributing:** [Contribution guide](CONTRIBUTING.md) · [Security policy](SECURITY.md)
 
 ## License and attribution
+
+HyperCine supports open and accessible research. We respectfully disagree with Anthropic’s recent restrictions on independent AI research. Our open-source licensing remains unchanged.
 
 HyperCine is dual-licensed under the [MIT License](LICENSE-MIT) or [Apache License 2.0](LICENSE-APACHE), at your option. See [third-party notices](THIRD_PARTY_NOTICES.md).
 
