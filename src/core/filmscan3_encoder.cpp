@@ -323,6 +323,27 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
                     uint64_t* slot=coefficient_hashing_ ? &result.coefficient_fnv64[c*10+sub_level+(b-1)] : nullptr;
                     dense.push_back(PackJob{&p,4*(static_cast<std::size_t>(p.width)*p.height+1),&payloads[c][lv][b-1],q,slot});
                 }
+            } else if(coefficients>=131072u) {
+                // The wide probe missed. These bands are still large, which is
+                // the flat and gradient case. Quantize each band on the job
+                // that already packs it. The three bands do not alias, and the
+                // hash slot is per band. The serial divisor and pixel order are
+                // unchanged.
+                start=stamp();
+                std::future<std::vector<uint8_t>> jobs[3];
+                for(int b=1;b<4;++b) {
+                    Plane* plane=&bands[b];
+                    const unsigned q=result.tables.quant[c*12+lv*4+b];
+                    const std::size_t cap=4*(static_cast<std::size_t>(plane->width)*plane->height+1);
+                    uint64_t* slot=coefficient_hashing_ ? &result.coefficient_fnv64[c*10+sub_level+(b-1)] : nullptr;
+                    jobs[b-1]=std::async(std::launch::async,[plane,q,cap,slot]{
+                        QuantizeFilmScan3Block(plane->pixels.data(),plane->pixels.size(),q);
+                        if(slot) *slot=Hash(*plane);
+                        return PackHighpass(*plane,cap);
+                    });
+                }
+                for(int i=0;i<3;++i) payloads[c][lv][i]=jobs[i].get();
+                timing.entropy_ms+=elapsed(start);
             } else {
                 for(int b=1;b<4;++b) {
                     auto& p=bands[b];const auto q=result.tables.quant[c*12+lv*4+b];
@@ -333,23 +354,8 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
                         result.coefficient_fnv64[c*10+sub_level+(b-1)]=Hash(p);
                         timing.coefficient_hash_ms+=elapsed(start);
                     }
-                }
-                if(coefficients>=131072u) {
                     start=stamp();
-                    std::future<std::vector<uint8_t>> jobs[3];
-                    for(int b=1;b<4;++b) {
-                        const Plane* plane=&bands[b];
-                        const std::size_t cap=4*(static_cast<std::size_t>(plane->width)*plane->height+1);
-                        jobs[b-1]=std::async(std::launch::async,[plane,cap]{ return PackHighpass(*plane,cap); });
-                    }
-                    for(int i=0;i<3;++i) payloads[c][lv][i]=jobs[i].get();
-                    timing.entropy_ms+=elapsed(start);
-                } else {
-                    start=stamp();
-                    for(int b=1;b<4;++b) {
-                        auto& p=bands[b];
-                        payloads[c][lv][b-1]=PackHighpass(p,4*(static_cast<std::size_t>(p.width)*p.height+1));
-                    }
+                    payloads[c][lv][b-1]=PackHighpass(p,4*(static_cast<std::size_t>(p.width)*p.height+1));
                     timing.entropy_ms+=elapsed(start);
                 }
             }
