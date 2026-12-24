@@ -14,7 +14,7 @@ keine `Auto`-Dispatch-Aenderung, kein Merge, kein Ready-Flip, kein Release.
   Tree `5b7935271b9b04cad4f7c2a090a06647a338edad`.
 - Geaenderte Dateien (nur Messwerkzeug, zwei Dateien, +176/-34):
   - `benchmarks/bench_host.h` — Blob `586af2f3218aa0b5669e3a6066b23465c6ef9120`,
-    SHA-256 `5372c1bea3cb5851a704ad3fcf7e1211e91e60028989b6224ea1d9d7aa535bc7`.
+    SHA-256 (LF-Git-Blob) `a9ef780efcd10b5d8dd91c4209b74c54c1fc5d9c0b47b8e072c2a0ad4c54e52a`.
   - `benchmarks/benchmark_wavelet_simd.cpp` — Blob `7df9e6c300ab6ebce6482759965053357951fc5b`,
     SHA-256 `80edef4dfec461233811cf0f44756bf3c6626be2a3c489420553f5c740154f9d`.
 - `git diff 5778a97..6e7d831 -- src include upstream` ist leer (0 Bytes); keine
