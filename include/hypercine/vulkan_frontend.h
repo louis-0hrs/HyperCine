@@ -114,6 +114,7 @@ private:
     friend standalone::WaveletLevel ForwardLevel26(VulkanFrontend&, const standalone::Plane&, int);
     void forward_horizontal(const int16_t*, int, int, int, int16_t*, int, int16_t*, int, int prescale);
 
+    friend standalone::Plane InverseSpatial26(VulkanFrontend&, const standalone::WaveletLevel&);
     struct Impl;
     Impl* impl_;
     DeviceInfo info_;
