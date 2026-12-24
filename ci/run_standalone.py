@@ -502,6 +502,7 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_api': (('{target:test_filmscan3}',), ('cpu', 'filmscan3',), 300),
     'filmscan3_autonomous_manifest': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}',), ('filmscan3', 'reference-oracle', 'validation',), 300),
     'filmscan3_backend_selection': (('{target:test_filmscan3_backend}',), ('cpu', 'encoder', 'filmscan3',), 120),
+    'filmscan3_cg709_simd': (('{target:test_cg709_simd}',), ('cpu', 'simd', 'filmscan3',), 180),
     'filmscan3_cg709_neon': (('{target:test_neon_cg709}',), ('cpu', 'filmscan3', 'neon',), 120),
     'filmscan3_cli_4k_ffmpeg_gate': (('{python}', '{source}/tests/validate_filmscan3_4k_ffmpeg.py', '--encoder', '{target:hypercine_encode_filmscan3}', '--frames', '1', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}',), ('cli', 'cpu', 'external-decode', 'output-safety',), 180),
     'filmscan3_external_decode': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}', '--ffmpeg', '{ffmpeg}',), ('external-decode', 'filmscan3', 'validation',), 300),
