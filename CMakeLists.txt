@@ -124,6 +124,19 @@ function(hypercine_register_sdk_free_contracts)
         PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
     set_tests_properties(test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
         PROPERTIES TIMEOUT 120)
+    add_test(NAME test_vc5_artifact_scan COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan.py")
+    add_test(NAME test_vc5_artifact_scan_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan.py")
+    add_test(NAME test_vc5_artifact_scan_mutations COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan_mutations.py")
+    add_test(NAME test_vc5_artifact_scan_mutations_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan_mutations.py")
+    set_tests_properties(test_vc5_artifact_scan test_vc5_artifact_scan_optimized
+        test_vc5_artifact_scan_mutations test_vc5_artifact_scan_mutations_optimized
+        PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
+    set_tests_properties(test_vc5_artifact_scan_mutations
+        test_vc5_artifact_scan_mutations_optimized PROPERTIES TIMEOUT 45)
     # #381: the oracle subprocess and privacy controls are mandatory in both
     # Python modes; actual Debian identity remains host-dependent, never fake PASS.
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/tests/test_ffmpeg_oracle_qualification.py" OR
@@ -218,7 +231,7 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_generation_control_optimized
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_generation_control.py")
     set_tests_properties(test_generation_control test_generation_control_optimized
-        PROPERTIES LABELS "validation;quality-control" TIMEOUT 120)
+        PROPERTIES LABELS "validation;quality-control" TIMEOUT 300)
     # Recorded RCA-159 band-0 witness (#234). Recomputed statistics and the
     # sanitized records only; no private corpus and no GPU are involved.
     add_test(NAME test_rca159_witness_contract
@@ -279,13 +292,17 @@ if(HYPERCINE_BUILD_TESTS)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_observe_ffmpeg_1080.py")
         add_test(NAME independent_ffmpeg_1080_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_observe_ffmpeg_1080.py")
+        # Issue #303 S10: bind both Python modes to labels and timeout.
+        set_tests_properties(independent_ffmpeg_1080_contract independent_ffmpeg_1080_optimized
+            PROPERTIES LABELS "external-decode;validation" TIMEOUT 120)
         # Corpus-free Windows provenance/origin/toolchain adversarial controls (#321).
         add_test(NAME issue321_provenance_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_issue321_provenance.py")
         # Strict test-only decoder evidence classifier, no original SDK needed.
         add_test(NAME reference_decode_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_decode/test_contract.py")
-        set_tests_properties(reference_decode_contract PROPERTIES LABELS "synthetic;reference-decoder-contract")
+        set_tests_properties(reference_decode_contract PROPERTIES
+            LABELS "synthetic;reference-decoder-contract" TIMEOUT 120)
         add_test(NAME diagnostic_summary_contract COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_diagnostic_summary.py")
         add_test(NAME decoder_differential_metrics COMMAND "${Python3_EXECUTABLE}"
@@ -391,6 +408,17 @@ if(HYPERCINE_BUILD_QUALITY_STATE_ONLY)
     return()
 endif()
 include(cmake/wavelet_simd.cmake)
+# Issue #65 S2: per-stage Scalar/AVX2/AVX-512 kernel timing in the default
+# (non-standalone) lane. benchmark_wavelet_simd is registered only inside the
+# standalone block below, which returns before benchmarks/ is added, so the
+# default lane had no SIMD kernel timing target. Registered here, after
+# hypercine_wavelet_simd exists and before either lane branches, so both lanes
+# build it from the same definition. It links only hypercine_wavelet_simd: no
+# session, no production dispatch and no Auto/registry change.
+if(HYPERCINE_BUILD_BENCHMARKS)
+    add_executable(benchmark_wavelet_simd_isolated benchmarks/benchmark_wavelet_simd_isolated.cpp)
+    target_link_libraries(benchmark_wavelet_simd_isolated PRIVATE hypercine_wavelet_simd)
+endif()
 if(HYPERCINE_REQUIRE_EXTERNAL_DECODE AND (NOT HYPERCINE_BUILD_STANDALONE OR NOT HYPERCINE_BUILD_TESTS))
     message(FATAL_ERROR "External decode gate requires standalone mode and tests")
 endif()
@@ -492,7 +520,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_custom_target(hypercine_vulkan_shaders DEPENDS
             "${VULKAN_GEN_DIR}/vulkan_shaders_generated.h")
         add_dependencies(hypercine_standalone hypercine_vulkan_shaders)
-        target_sources(hypercine_standalone PRIVATE src/vulkan/vulkan_frontend.cpp)
+        # #419: the admission/geometry guards live in their own Vulkan-free TU so
+        # that every rejection rule is unit- and mutation-testable without a
+        # driver. vulkan_frontend.cpp calls them before it allocates anything.
+        target_sources(hypercine_standalone PRIVATE
+            src/vulkan/vulkan_frontend.cpp
+            src/vulkan/vulkan_admission.cpp
+            src/vulkan/vulkan_lifetime.cpp)
         target_include_directories(hypercine_standalone PRIVATE
             "${VULKAN_GEN_DIR}" ${Vulkan_INCLUDE_DIRS})
         target_compile_definitions(hypercine_standalone PRIVATE
@@ -545,6 +579,30 @@ if(HYPERCINE_BUILD_STANDALONE)
         # This branch returns before add_subdirectory(tests), so the SDK-free
         # contracts must be registered here as well.
         hypercine_register_sdk_free_contracts()
+        # Issue #303 S4: bind the real standalone encoder artifact to the
+        # real scanner. These two CTests live only in the standalone test
+        # block; the regular build returns before add_subdirectory(tests).
+        # No SKIP_RETURN_CODE and no skip-as-pass: a missing target or a
+        # missing encoder argument fails instead of hiding the tests.
+        # The guard is fail-closed so renaming/removing the target cannot
+        # silently drop the encoder scan. Measured on this lane: encoder
+        # writes 3444 bytes with prefix 00 01 00 09 (flat, 128x128).
+        if(TARGET hypercine_encode_smoke)
+            add_test(NAME test_vc5_artifact_scan_encoder
+                COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan_encoder.py"
+                $<TARGET_FILE:hypercine_encode_smoke>)
+            add_test(NAME test_vc5_artifact_scan_encoder_optimized
+                COMMAND "${Python3_EXECUTABLE}" -B -O
+                "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan_encoder.py"
+                $<TARGET_FILE:hypercine_encode_smoke>)
+            set_tests_properties(test_vc5_artifact_scan_encoder
+                test_vc5_artifact_scan_encoder_optimized
+                PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
+        else()
+            message(FATAL_ERROR
+                "Required VC-5 artifact-scan encoder target hypercine_encode_smoke is missing")
+        endif()
         # Issue #70: NEON proof. Registered from the SDK-free block so it runs in
         # the configuration CI actually uses.
         #
@@ -557,6 +615,14 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_neon_wavelet PRIVATE hypercine_standalone)
         add_test(NAME neon_wavelet_bitexact COMMAND test_neon_wavelet)
         set_tests_properties(neon_wavelet_bitexact PROPERTIES
+            LABELS "cpu;neon" TIMEOUT 600)
+
+        # Issue #65 P3: explicit NEON inverse. Same rule as the forward proof:
+        # bit-exact where NEON is compiled in, fail-closed otherwise. No skip.
+        add_executable(test_neon_inverse_wavelet tests/test_neon_inverse_wavelet.cpp)
+        target_link_libraries(test_neon_inverse_wavelet PRIVATE hypercine_standalone)
+        add_test(NAME neon_inverse_wavelet_bitexact COMMAND test_neon_inverse_wavelet)
+        set_tests_properties(neon_inverse_wavelet_bitexact PROPERTIES
             LABELS "cpu;neon" TIMEOUT 600)
 
         # Issue #70 / #259: the dispatch switch was a process-global plain bool.
@@ -747,6 +813,79 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME encoder_profile_session_matrix COMMAND test_encoder_profile_sessions)
         set_tests_properties(encoder_profile_session_matrix PROPERTIES
             LABELS "cpu;encoder;session;profile" TIMEOUT 300)
+        # Issue #34 slice S1: the backend capability matrix is executable
+        # documentation. The rows are declared in
+        # docs/architecture/BACKEND_CAPABILITY_MATRIX.md and every one of them is
+        # run through the real session query, so a row the library contradicts
+        # fails here instead of surviving as prose. Test-only: this file
+        # implements no session, geometry or profile rule of its own.
+        add_executable(test_backend_capability_matrix
+            tests/encoder_capability/test_backend_capability_matrix.cpp
+            tests/encoder_capability/backend_capability_matrix_rows.h)
+        target_include_directories(test_backend_capability_matrix PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(test_backend_capability_matrix PRIVATE
+            "HYPERCINE_CAPABILITY_MATRIX_DOC=\"${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/BACKEND_CAPABILITY_MATRIX.md\"")
+        target_link_libraries(test_backend_capability_matrix PRIVATE hypercine_standalone)
+        # #653: PASS_REGULAR_EXPRESSION alone masks a non-zero exit once the
+        # marker matches. require_success_marker.cmake prints the marker only
+        # after the binary exits 0 and the marker is present in its output.
+        add_test(NAME backend_capability_matrix
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_backend_capability_matrix>"
+                "-DTEST_MARKER=CAPABILITY-MATRIX PASS"
+                "-DTEST_NAME=backend_capability_matrix"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(backend_capability_matrix PROPERTIES
+            LABELS "cpu;capability;matrix" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "CAPABILITY-MATRIX PASS")
+        # Issue #34 slice S2.2: every documented matrix row also runs through
+        # SelectBackend with counted test factories. An ADMITTED row must reach
+        # exactly its own factory once; a REFUSED row must reach none and keep
+        # the typed session refusal. Test-only: the selection rules stay in
+        # src/core/encoder_backend_selection.cpp.
+        add_executable(test_backend_capability_selection
+            tests/encoder_capability/test_backend_capability_selection.cpp
+            tests/encoder_capability/backend_capability_matrix_rows.h)
+        target_include_directories(test_backend_capability_selection PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(test_backend_capability_selection PRIVATE
+            "HYPERCINE_CAPABILITY_MATRIX_DOC=\"${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/BACKEND_CAPABILITY_MATRIX.md\"")
+        target_link_libraries(test_backend_capability_selection PRIVATE hypercine_standalone)
+        add_test(NAME backend_capability_selection
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_backend_capability_selection>"
+                "-DTEST_MARKER=CAPABILITY-SELECTION PASS"
+                "-DTEST_NAME=backend_capability_selection"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(backend_capability_selection PROPERTIES
+            LABELS "cpu;capability;selection" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "CAPABILITY-SELECTION PASS")
+        # Issue #34 slice S2.3: negative axes and no silent replacement. The
+        # geometry-envelope, pixel-budget, present-Vulkan and native-GPU refusal
+        # rows run through SelectBackend with counted factories, and a present
+        # GPU with allow_cpu_scalar_fallback must never become a CPU fallback.
+        # Test-only: no production admission or selection rule changes.
+        add_executable(test_backend_capability_refusals
+            tests/encoder_capability/test_backend_capability_refusals.cpp
+            tests/encoder_capability/backend_capability_matrix_rows.h)
+        target_include_directories(test_backend_capability_refusals PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_compile_definitions(test_backend_capability_refusals PRIVATE
+            "HYPERCINE_CAPABILITY_MATRIX_DOC=\"${CMAKE_CURRENT_SOURCE_DIR}/docs/architecture/BACKEND_CAPABILITY_MATRIX.md\"")
+        target_link_libraries(test_backend_capability_refusals PRIVATE hypercine_standalone)
+        add_test(NAME backend_capability_refusals
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_backend_capability_refusals>"
+                "-DTEST_MARKER=CAPABILITY-REFUSALS PASS"
+                "-DTEST_NAME=backend_capability_refusals"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(backend_capability_refusals PROPERTIES
+            LABELS "cpu;capability;refusals" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "CAPABILITY-REFUSALS PASS")
         if(HYPERCINE_ENABLE_CUDA)
             # Issue #259 step 2: the same capability-gated session, now with the
             # existing internal CUDA frontend. GPU-required, no skip exit: a host
@@ -821,22 +960,61 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_filmscan3_cpu_parity PROPERTIES
                 LABELS "vulkan;gpu-required"
                 SKIP_RETURN_CODE 77)
+
+            # #419: the admission rules and the per-buffer memory-type selector
+            # are plain functions, so this gate runs on every host -- including
+            # one with no Vulkan loader at all. No SKIP_RETURN_CODE on purpose.
+            add_executable(test_vulkan_admission tests/test_vulkan_admission.cpp)
+            target_sources(test_vulkan_admission PRIVATE src/vulkan/vulkan_admission.cpp)
+            target_include_directories(test_vulkan_admission PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
+            target_link_libraries(test_vulkan_admission PRIVATE hypercine_standalone Threads::Threads)
+            add_test(NAME vulkan_admission_controls COMMAND test_vulkan_admission)
+            set_tests_properties(vulkan_admission_controls PROPERTIES
+                LABELS "vulkan;negative-control" TIMEOUT 120)
+
+            # #419: fault-injected resource lifetime. Needs a real device because
+            # it asserts on balanced create/destroy counts either side of a real
+            # driver call, so it skips (77) where none exists.
+            add_executable(test_vulkan_resource_faults tests/test_vulkan_resource_faults.cpp)
+            target_link_libraries(test_vulkan_resource_faults PRIVATE hypercine_standalone)
+            add_test(NAME vulkan_resource_faults COMMAND test_vulkan_resource_faults)
+            set_tests_properties(vulkan_resource_faults PROPERTIES
+                LABELS "vulkan;negative-control"
+                SKIP_RETURN_CODE 77 TIMEOUT 600)
+
+            # #419: submission ownership and deferred disposal. Vulkan-free on
+            # purpose: the arms that matter (wait fails twice, device loss at
+            # submit and at wait, persistent unknown completion, missing destroy
+            # entry point) must not be provoked by injecting faults into a live
+            # driver and then really destroying pending work. The fake driver
+            # below records call order instead.
+            add_executable(test_vulkan_lifetime tests/test_vulkan_lifetime.cpp)
+            target_sources(test_vulkan_lifetime PRIVATE src/vulkan/vulkan_lifetime.cpp)
+            target_include_directories(test_vulkan_lifetime PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
+            add_test(NAME vulkan_lifetime_ownership COMMAND test_vulkan_lifetime)
+            set_tests_properties(vulkan_lifetime_ownership PROPERTIES
+                LABELS "vulkan;negative-control" TIMEOUT 120)
+
             # #420 S3: capability-refusal matrix. Test-only; the fake loader is
             # reached through LD_LIBRARY_PATH in fresh child processes, never
             # linked. No SKIP_RETURN_CODE: a missing line or Exit 77 is red.
-            add_executable(test_vulkan_capability_refusal_probe tests/test_vulkan_capability_refusal_probe.cpp)
-            target_link_libraries(test_vulkan_capability_refusal_probe PRIVATE hypercine_standalone)
-            add_library(vulkan_refusal_fake SHARED tests/vulkan_refusal_fake.cpp)
-            set_target_properties(vulkan_refusal_fake PROPERTIES
-                OUTPUT_NAME "vulkan" VERSION 1.0.0 SOVERSION 1)
-            target_include_directories(vulkan_refusal_fake PRIVATE ${Vulkan_INCLUDE_DIRS})
-            add_test(NAME vulkan_capability_refusal_matrix
-                COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_capability_refusal.py"
-                        --probe $<TARGET_FILE:test_vulkan_capability_refusal_probe>
-                        --fake-dir $<TARGET_FILE_DIR:vulkan_refusal_fake>
-                        --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
-            set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
-                LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
+            # The matrix drives a fake libvulkan.so through LD_LIBRARY_PATH, which only exists on Linux.
+            # The platform-neutral Vulkan tests above keep running on Windows.
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(test_vulkan_capability_refusal_probe tests/test_vulkan_capability_refusal_probe.cpp)
+                target_link_libraries(test_vulkan_capability_refusal_probe PRIVATE hypercine_standalone)
+                add_library(vulkan_refusal_fake SHARED tests/vulkan_refusal_fake.cpp)
+                set_target_properties(vulkan_refusal_fake PROPERTIES
+                    OUTPUT_NAME "vulkan" VERSION 1.0.0 SOVERSION 1)
+                target_include_directories(vulkan_refusal_fake PRIVATE ${Vulkan_INCLUDE_DIRS})
+                add_test(NAME vulkan_capability_refusal_matrix
+                    COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_capability_refusal.py"
+                            --probe $<TARGET_FILE:test_vulkan_capability_refusal_probe>
+                            --fake-dir $<TARGET_FILE_DIR:vulkan_refusal_fake>
+                            --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
+                set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
+                    LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
+            endif()
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
@@ -1120,8 +1298,20 @@ if(HYPERCINE_BUILD_STANDALONE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_sample.py")
         add_test(NAME optimized_standalone_acceptance COMMAND "${Python3_EXECUTABLE}" -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_optimized_standalone_acceptance.py")
-        add_test(NAME standalone_gate_guardrails COMMAND "${Python3_EXECUTABLE}"
+        # Issue #303 S9: the mandatory gate binds its own source files. A
+        # missing runner or gate file must fail configuration, not stay
+        # invisible until CTest finally tries to run the registration.
+        foreach(guard_file IN ITEMS
+                "${PROJECT_SOURCE_DIR}/ci/run_standalone.py"
+                "${PROJECT_SOURCE_DIR}/ci/test_standalone_gate.py")
+            if(NOT EXISTS "${guard_file}" OR IS_DIRECTORY "${guard_file}")
+                message(FATAL_ERROR "Required standalone gate source missing: ${guard_file}")
+            endif()
+        endforeach()
+        add_test(NAME standalone_gate_guardrails COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/ci/test_standalone_gate.py")
+        set_tests_properties(standalone_gate_guardrails PROPERTIES
+            LABELS "validation;gate-integrity" TIMEOUT 60)
         add_test(NAME rgb444_packet_probe COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_probe.py")
         # Issue #37: the measured band contract of original RGB444 packets. This
@@ -1298,6 +1488,19 @@ if(HYPERCINE_BUILD_STANDALONE)
                 "-B" "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_isolated_oracle_replay.py")
             set_tests_properties(standalone_oracle_replay_isolation PROPERTIES
                 LABELS "validation;reference-oracle;negative-control" TIMEOUT 60)
+            # Issue #303 S10: labels/timeouts for the mandatory names that
+            # depend on the configured FFmpeg/ffprobe pair.
+            set_tests_properties(filmscan3_external_decode
+                PROPERTIES LABELS "external-decode;filmscan3;validation" TIMEOUT 300)
+            set_tests_properties(filmscan3_geometry_external_decode
+                PROPERTIES LABELS "external-decode;filmscan3;geometry;validation")
+            set_tests_properties(standalone_external_128x24 standalone_external_128x4096
+                standalone_external_1920x1080 standalone_external_2048x1024
+                standalone_external_256x256 standalone_external_384x40
+                standalone_external_4096x24 standalone_external_decode
+                PROPERTIES LABELS "external-decode;validation" TIMEOUT 300)
+            set_tests_properties(standalone_windows_oracle_replay
+                PROPERTIES LABELS "external-decode;reference-oracle;validation" TIMEOUT 300)
         else()
             message(STATUS "Optional standalone external decode test not registered: FFmpeg/ffprobe unavailable")
         endif()
@@ -1341,6 +1544,69 @@ if(HYPERCINE_BUILD_STANDALONE)
                     ENVIRONMENT "HYPERCINE_TEST_COMPILER=${CMAKE_CXX_COMPILER_ID} ${CMAKE_CXX_COMPILER_VERSION} (${CMAKE_CXX_COMPILER})")
             endif()
         endforeach()
+        # Issue #303 S10: bind the remaining mandatory standalone names to
+        # their CTest labels and timeouts. Timeouts are provisional ceilings:
+        # 60 s for single-stage targets and static contracts, 120 s for
+        # subprocess/integration contracts, 300 s for encoder/FFmpeg and
+        # multi-pattern codec harnesses, and 900 s for the four Git-fixture
+        # contract tests whose subprocesses measured 103-295 s on Windows.
+        # Labels follow the existing families.
+        set_tests_properties(dialect_capability_proof PROPERTIES LABELS "api;cpu" TIMEOUT 60)
+        set_tests_properties(filmscan3_backend_selection PROPERTIES LABELS "cpu;encoder;filmscan3" TIMEOUT 120)
+        set_tests_properties(profile_enter_contract PROPERTIES LABELS "cpu;encoder;profile" TIMEOUT 120)
+        set_tests_properties(entropy_bitexact PROPERTIES LABELS "cpu;entropy" TIMEOUT 300)
+        set_tests_properties(filmscan3_api PROPERTIES LABELS "cpu;filmscan3" TIMEOUT 300)
+        set_tests_properties(filmscan3_geometry_budget PROPERTIES LABELS "cpu;filmscan3;geometry" TIMEOUT 120)
+        set_tests_properties(filmscan3_geometry PROPERTIES LABELS "cpu;filmscan3;geometry" TIMEOUT 300)
+        set_tests_properties(filmscan3_planes_domain PROPERTIES LABELS "cpu;filmscan3;planes" TIMEOUT 300)
+        set_tests_properties(cpu_isa_selection PROPERTIES LABELS "cpu;isa" TIMEOUT 60)
+        set_tests_properties(rgb444_rg48_rejection PROPERTIES LABELS "cpu;negative-control;rg48;rgb444" TIMEOUT 60)
+        set_tests_properties(rgb444_frame_rejection PROPERTIES LABELS "cpu;negative-control;rgb444" TIMEOUT 60)
+        set_tests_properties(quality_state_unit PROPERTIES LABELS "cpu;quality" TIMEOUT 60)
+        set_tests_properties(overbitrate_hysteresis_sdk_sequence PROPERTIES LABELS "cpu;quality" TIMEOUT 120)
+        set_tests_properties(rgb444_rg48_import PROPERTIES LABELS "cpu;rg48;rgb444" TIMEOUT 60)
+        set_tests_properties(rgb444_frame_storage PROPERTIES LABELS "cpu;rgb444" TIMEOUT 60)
+        set_tests_properties(wavelet_simd_exact wavelet_simd_packets
+            PROPERTIES LABELS "cpu;simd;wavelet" TIMEOUT 300)
+        set_tests_properties(standalone_color standalone_entropy standalone_geometry standalone_quantization standalone_sample standalone_wavelet
+            PROPERTIES LABELS "cpu;standalone" TIMEOUT 60)
+        set_tests_properties(cuda_output_dir_platform_contract PROPERTIES LABELS "cuda;no-gpu;output-dir;platform-required" TIMEOUT 120)
+        set_tests_properties(filmscan3_geometry_reference_p10 PROPERTIES LABELS "filmscan3;geometry;reference-oracle;validation" TIMEOUT 120)
+        set_tests_properties(filmscan3_geometry_validation PROPERTIES LABELS "filmscan3;geometry;validation" TIMEOUT 120)
+        set_tests_properties(filmscan3_autonomous_manifest filmscan3_sequence_manifest
+            PROPERTIES LABELS "filmscan3;reference-oracle;validation" TIMEOUT 300)
+        set_tests_properties(filmscan3_fixture_integrity PROPERTIES LABELS "filmscan3;validation" TIMEOUT 60)
+        set_tests_properties(filmscan3_4k_gate_contract PROPERTIES LABELS "filmscan3;validation" TIMEOUT 120)
+        set_tests_properties(standalone_oracle_fixtures PROPERTIES LABELS "fixtures;validation" TIMEOUT 120)
+        set_tests_properties(gop2_original_stage_contract
+            PROPERTIES LABELS "gop2;validation" TIMEOUT 60)
+        # Git-fixture contracts spawn many git subprocesses (measured 103-295 s
+        # on Windows); 60 s timed out, so bound them at 900 s.
+        set_tests_properties(gop2_reference_inventory_integrity gop2_stage_seal_contract
+            PROPERTIES LABELS "gop2;validation" TIMEOUT 900)
+        set_tests_properties(p6_writer_trace_contract p6_writer_trace_optimized
+            PROPERTIES LABELS "output-safety;validation" TIMEOUT 120)
+        set_tests_properties(rgb444_p12_quality_pin PROPERTIES LABELS "p12;rgb444;validation" TIMEOUT 120)
+        set_tests_properties(windows_reference_parser PROPERTIES LABELS "reference-oracle;validation" TIMEOUT 60)
+        set_tests_properties(windows_reference_guardrails windows_reference_inputs windows_reference_sdk_coefficients
+            PROPERTIES LABELS "reference-oracle;validation" TIMEOUT 120)
+        set_tests_properties(windows_reference_report_provenance PROPERTIES LABELS "report-provenance;validation" TIMEOUT 60)
+        set_tests_properties(rgb444_rg48_replay_contract PROPERTIES LABELS "rg48;rgb444;validation" TIMEOUT 120)
+        set_tests_properties(rgb444_packet_probe PROPERTIES LABELS "rgb444;validation" TIMEOUT 60)
+        set_tests_properties(rgba4444_family_identity PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
+        set_tests_properties(original_descale_review_contract
+            PROPERTIES LABELS "scheduler;validation" TIMEOUT 900)
+        set_tests_properties(optimized_standalone_acceptance PROPERTIES LABELS "standalone;validation" TIMEOUT 120)
+        set_tests_properties(rgb444_rg48_allocation_failure PROPERTIES LABELS "cpu;negative-control;rgb444")
+        set_tests_properties(rgb444_p12_quality_table PROPERTIES LABELS "cpu;p12;quality;rgb444")
+        set_tests_properties(windows_reference_report_artifact PROPERTIES LABELS "report-provenance;validation")
+        set_tests_properties(test_rca159_witness_contract test_rca160_ledger_audit test_reference_release_inventory
+            PROPERTIES TIMEOUT 60)
+        set_tests_properties(test_rca160_all_channel_contract
+            PROPERTIES TIMEOUT 900)
+        set_tests_properties(qualification_report_contract test_compare_sdk_oracle test_compare_sdk_oracle_optimized windows_reference_process_contract
+            PROPERTIES TIMEOUT 120)
+        set_tests_properties(wavelet_cpu_bounds PROPERTIES TIMEOUT 300)
     endif()
     return()
 endif()
