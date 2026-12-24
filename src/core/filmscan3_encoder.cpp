@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "hypercine/filmscan3.h"
 #include "filmscan3_backend.h"
+#include "scoped_launch.h"
 #include "quality_profile_bridge.h"
 #include <algorithm>
 #include <atomic>
@@ -362,26 +363,24 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
         std::exception_ptr error;
         std::sort(dense.begin(),dense.end(),[](const PackJob& a,const PackJob& b){return a.cap>b.cap;});
         const unsigned workers=std::min<unsigned>(8u,static_cast<unsigned>(dense.size()));
-        std::vector<std::thread> pool;
-        pool.reserve(workers);
-        for(unsigned w=0;w<workers;++w) {
-            pool.emplace_back([&]{
-                try {
-                    for(;;) {
-                        const std::size_t i=cursor.fetch_add(1,std::memory_order_relaxed);
-                        if(i>=dense.size()) return;
-                        auto& job=dense[i];
-                        QuantizeFilmScan3Block(job.plane->pixels.data(),job.plane->pixels.size(),job.quant);
-                        if(job.hash_slot) *job.hash_slot=Hash(*job.plane);
-                        *job.dest=PackHighpass(*job.plane,job.cap);
-                    }
-                } catch(...) {
-                    std::lock_guard<std::mutex> lock(error_mu);
-                    if(!error) error=std::current_exception();
+        // Constructors are join-guarded. A failure after one live worker joins
+        // that worker before the exception leaves, and the worker has not
+        // quantized or packed. The sample and the session stay untouched.
+        detail::LaunchJoin(detail::LaunchSite::DensePack, workers, [&](unsigned) {
+            try {
+                for(;;) {
+                    const std::size_t i=cursor.fetch_add(1,std::memory_order_relaxed);
+                    if(i>=dense.size()) return;
+                    auto& job=dense[i];
+                    QuantizeFilmScan3Block(job.plane->pixels.data(),job.plane->pixels.size(),job.quant);
+                    if(job.hash_slot) *job.hash_slot=Hash(*job.plane);
+                    *job.dest=PackHighpass(*job.plane,job.cap);
                 }
-            });
-        }
-        for(auto& worker:pool) worker.join();
+            } catch(...) {
+                std::lock_guard<std::mutex> lock(error_mu);
+                if(!error) error=std::current_exception();
+            }
+        });
         if(error) std::rethrow_exception(error);
         timing.entropy_ms+=elapsed(start);
     }

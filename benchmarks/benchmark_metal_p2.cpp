@@ -2,6 +2,7 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "../tests/metal_audit.h"
+#include "../src/core/filmscan3_backend.h"
 #include "../tests/reference_frame_generator.h"
 #include <chrono>
 #include <iomanip>
@@ -16,6 +17,7 @@ double ms(Clock::time_point t){return std::chrono::duration<double,std::milli>(C
 class CpuMeter final : public detail::Frontend {
 public:
  double conversion_ms=0,wavelet_ms=0;detail::HostTiming host;
+ bool neon_cg709=false;
  // The geometry must travel with the meter. Without this override the encoder
  // falls back to the default 1920x1080 while the Metal side encodes the real
  // geometry, and the packet comparison then fails with a size mismatch that
@@ -23,7 +25,9 @@ public:
  FilmScan3Geometry geometry{};
  FilmScan3Geometry Geometry() const noexcept override { return geometry; }
  Planes Convert(const uint8_t* p,std::size_t n,int w,int h,std::size_t s) override {
-  auto t=Clock::now();auto out=ConvertFilmScan3Bgra(p,n,w,h,s);conversion_ms+=ms(t);return out;
+  auto t=Clock::now();
+  auto out=neon_cg709 ? detail::ConvertFilmScan3BgraNeon(p,n,w,h,s) : ConvertFilmScan3Bgra(p,n,w,h,s);
+  conversion_ms+=ms(t);return out;
  }
  WaveletLevel Forward(const Plane& p,int s) override {auto t=Clock::now();auto out=ForwardLevel(p,s);wavelet_ms+=ms(t);return out;}
  std::string DeviceName() const override {return "CPU scalar measured";}
@@ -38,6 +42,7 @@ int main(int argc, char** argv){try{
  hypercine::EncodingQuality quality = hypercine::EncodingQuality::FilmScan3;
  bool hashing = true;
  bool only_4k = false;
+ bool neon_cg709 = false;
  for (int i = 1; i < argc; ++i) {
   const std::string arg = argv[i];
   if (arg == "--4k-only") only_4k = true;
@@ -50,6 +55,11 @@ int main(int argc, char** argv){try{
    else if (name == "filmscan2") quality = hypercine::EncodingQuality::FilmScan2;
    else if (name == "filmscan3") quality = hypercine::EncodingQuality::FilmScan3;
    else throw std::invalid_argument("unknown quality");
+  } else if (arg == "--cg709" && i + 1 < argc) {
+   const std::string mode = argv[++i];
+   if (mode == "scalar") neon_cg709 = false;
+   else if (mode == "neon") neon_cg709 = true;
+   else throw std::invalid_argument("cg709 must be scalar or neon");
   } else if (arg == "--coefficient-hash" && i + 1 < argc) {
    const std::string mode = argv[++i];
    if (mode == "full") hashing = true;
@@ -59,7 +69,7 @@ int main(int argc, char** argv){try{
  }
  const char* quality_name = hypercine::EncodingQualityName(quality);
  const char* hash_name = hashing ? "full" : "diagnostic_off";
- std::cout<<std::setprecision(10)<<"{\"schema\":1,\"quality\":\""<<quality_name<<"\",\"coefficient_hash\":\""<<hash_name<<"\",\"runs\":[";bool first=true;
+ std::cout<<std::setprecision(10)<<"{\"schema\":1,\"quality\":\""<<quality_name<<"\",\"coefficient_hash\":\""<<hash_name<<"\",\"cg709\":\""<<(neon_cg709?"neon":"scalar")<<"\",\"runs\":[";bool first=true;
  // Two real geometries, not one relabelled. Scenarios 0-4 stay at 1080p so the
  // earlier numbers remain comparable; 5-8 are genuine 3840x2160 input with the
  // matching 15360-byte stride. A report that cannot tell these apart is how the
@@ -83,6 +93,7 @@ int main(int argc, char** argv){try{
   auto gpu=detail::MetalFrontend(geom);detail::FrontendAccess::Use(metal,gpu);
   auto cpu_meter=std::make_shared<CpuMeter>();
   cpu_meter->geometry = geom;
+  cpu_meter->neon_cg709 = neon_cg709;
   detail::FrontendAccess::Use(cpu,cpu_meter);
   const int frames = (scenario==4?120 : scenario==3?16 : scenario==8?16 : 32);
   for(int i=0;i<frames;++i){
@@ -94,6 +105,9 @@ int main(int argc, char** argv){try{
    auto m=[&]{auto t=Clock::now();b=metal.Encode(input.data(),input.size(),gstride);mt=ms(t);};
    if(i%2){m();c();}else{c();m();}
    metal_test::EqualPacket(a.sample,b.sample);auto after=detail::ReadMetalTiming(*gpu);
+   if(a.state.frame_index!=b.state.frame_index || a.state.fs_rate_limiter!=b.state.fs_rate_limiter || a.state.previous_sample_bytes!=b.state.previous_sample_bytes || a.state.fs_overbitrate!=b.state.fs_overbitrate)
+    throw std::logic_error("cpu/metal frame state diverged");
+   if(hashing && !FilmScan3FullCoefficientHashesEqual(a,b)) throw std::logic_error("cpu/metal coefficient hashes diverged");
    if(!first)std::cout<<',';first=false;
    std::cout<<"{\"device\":\""<<gpu->DeviceName()<<"\",\"scenario\":"<<scenario<<",\"width\":"<<gw<<",\"height\":"<<gh<<",\"frame\":"<<i<<",\"cpu_ms\":"<<ct<<",\"metal_ms\":"<<mt
     <<",\"input_sha256\":\""<<sha256(input.data(),input.size())<<"\",\"packet_sha256\":\""<<sha256(b.sample.data(),b.sample.size())<<"\",\"sample_bytes\":"<<b.sample.size()<<",\"limiter\":"<<b.state.fs_rate_limiter

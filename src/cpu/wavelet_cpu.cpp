@@ -3,6 +3,8 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 
 #include "hypercine/wavelet.h"
+#include "../core/scoped_launch.h"
+#include <system_error>
 #include <atomic>
 #include <cstddef>
 #include <thread>
@@ -185,26 +187,39 @@ HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
     int16_t* lowpass, int low_stride,
     int16_t* highpass, int high_stride
 ) {
+    // Public pointers, geometry and strides are checked before any strip
+    // pointer is formed. A null base plus a wide y offset is not a status
+    // return if the arithmetic happens first.
+    if (!src || !lowpass || !highpass) return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    if (width < 6 || (width % 2) != 0 || height <= 0) return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    if (!CpuPlaneExtentFits(width, height, src_stride) ||
+        !CpuPlaneExtentFits(width / 2, height, low_stride) ||
+        !CpuPlaneExtentFits(width / 2, height, high_stride)) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
     // Each row carries its own borders, so horizontal strips do not share
     // coefficients. 1920-wide levels pay for the join; narrower ones stay
     // on the single core that already fits in L2.
     if (width >= 1920 && height >= 512) {
-        constexpr int threads = 8;
-        std::vector<HyperCineStatus> status(static_cast<std::size_t>(threads), HYPERCINE_STATUS_SUCCESS);
-        std::vector<std::thread> pool;
-        pool.reserve(static_cast<std::size_t>(threads));
-        const int base = height / threads;
-        for (int t = 0; t < threads; ++t) {
-            const int y0 = t * base;
-            const int y1 = (t + 1 == threads) ? height : y0 + base;
-            pool.emplace_back([=, &status] {
-                status[static_cast<std::size_t>(t)] = ForwardHorizontalNeonSerial(
-                    src + static_cast<std::ptrdiff_t>(y0) * src_stride, width, y1 - y0, src_stride,
-                    lowpass + static_cast<std::ptrdiff_t>(y0) * low_stride, low_stride,
-                    highpass + static_cast<std::ptrdiff_t>(y0) * high_stride, high_stride);
-            });
+        constexpr unsigned threads = 8;
+        std::vector<HyperCineStatus> status(threads, HYPERCINE_STATUS_SUCCESS);
+        const int base = height / static_cast<int>(threads);
+        try {
+            hypercine::standalone::detail::LaunchJoin(
+                hypercine::standalone::detail::LaunchSite::HorizontalNeon, threads,
+                [&](unsigned t) {
+                    const int y0 = static_cast<int>(t) * base;
+                    const int y1 = (t + 1 == threads) ? height : y0 + base;
+                    status[t] = ForwardHorizontalNeonSerial(
+                        src + static_cast<std::ptrdiff_t>(y0) * src_stride, width, y1 - y0, src_stride,
+                        lowpass + static_cast<std::ptrdiff_t>(y0) * low_stride, low_stride,
+                        highpass + static_cast<std::ptrdiff_t>(y0) * high_stride, high_stride);
+                });
+        } catch (const hypercine::standalone::detail::LaunchFailure&) {
+            return HYPERCINE_STATUS_OUT_OF_MEMORY;
+        } catch (const std::system_error&) {
+            return HYPERCINE_STATUS_OUT_OF_MEMORY;
         }
-        for (auto& worker : pool) worker.join();
         for (const auto part : status) {
             if (part != HYPERCINE_STATUS_SUCCESS) return part;
         }
@@ -311,16 +326,21 @@ HyperCineStatus HyperCine_ForwardVertical26_NEON(
     // Output rows do not depend on each other. r == 0 and r == half_h - 1
     // stay the real borders, so a strip edge does not grow a new one.
     if (width >= 960 && half_h >= 768) {
-        constexpr int threads = 8;
-        std::vector<std::thread> pool;
-        pool.reserve(static_cast<std::size_t>(threads));
-        const int base = half_h / threads;
-        for (int t = 0; t < threads; ++t) {
-            const int r0 = t * base;
-            const int r1 = (t + 1 == threads) ? half_h : r0 + base;
-            pool.emplace_back([&, r0, r1] { vertical_rows(r0, r1); });
+        constexpr unsigned threads = 8;
+        const int base = half_h / static_cast<int>(threads);
+        try {
+            hypercine::standalone::detail::LaunchJoin(
+                hypercine::standalone::detail::LaunchSite::VerticalNeon, threads,
+                [&](unsigned t) {
+                    const int r0 = static_cast<int>(t) * base;
+                    const int r1 = (t + 1 == threads) ? half_h : r0 + base;
+                    vertical_rows(r0, r1);
+                });
+        } catch (const hypercine::standalone::detail::LaunchFailure&) {
+            return HYPERCINE_STATUS_OUT_OF_MEMORY;
+        } catch (const std::system_error&) {
+            return HYPERCINE_STATUS_OUT_OF_MEMORY;
         }
-        for (auto& worker : pool) worker.join();
     } else {
         vertical_rows(0, half_h);
     }
