@@ -3,11 +3,14 @@
 Copyright (c) 2026 HyperCine Contributors.
 Dual-licensed under MIT OR Apache-2.0; see LICENSE-MIT and LICENSE-APACHE.
 
-This Windows audit sends the **same packet bytes** to the frozen GoPro SDK and
-FFmpeg. It does not change decoder arithmetic or establish which decoder is correct.
+This audit sends the **same packet bytes** to the frozen GoPro SDK and FFmpeg.
+It does not change decoder arithmetic or establish which decoder is correct.
 Python uses only the standard library; FFmpeg is an external executable.
 
-Build the CPU SDK configuration and run its complete suite:
+## Build and run the corpus-free checks
+
+Use a fresh build directory. On **Windows** (Visual Studio x64), build the CPU SDK
+configuration and run its complete suite:
 
 ```powershell
 cmake -S . -B build -A x64 -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_BUILD_BENCHMARKS=OFF
@@ -15,11 +18,56 @@ cmake --build build --config Release --parallel
 ctest --test-dir build -C Release --output-on-failure
 ```
 
-Configure `HYPERCINE_GOLDEN_DIR` locally to the six-quality corpus root from
-#24. Set `FFMPEG` and `FFPROBE` locally to the executable paths. Run:
+On **Linux** (Ninja, C/C++ toolchain and Python 3), build the frozen SDK
+archive and dump tool with the GPU backends and standalone encoder disabled.
+Run CTest with a writable temporary directory outside any Git working tree.
+If the system default or an inherited `TMPDIR` is inside a checkout, export
+`TMPDIR` pointing to an absolute, writable directory outside all checkouts
+before running CTest. The full suite includes an upstream-immutability check
+that needs temporary directories Git does not recognize as repositories.
+
+```sh
+cmake -S . -B build/decoder-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DHYPERCINE_BUILD_UPSTREAM=ON -DHYPERCINE_BUILD_TESTS=ON \
+  -DHYPERCINE_BUILD_STANDALONE=OFF -DHYPERCINE_BUILD_BENCHMARKS=OFF \
+  -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_METAL=OFF \
+  -DHYPERCINE_ENABLE_VULKAN=OFF
+cmake --build build/decoder-sdk --parallel 2
+ctest --test-dir build/decoder-sdk -R '^decoder_differential_(metrics|yu64_unpack)$' --output-on-failure --no-tests=error
+ctest --test-dir build/decoder-sdk --output-on-failure
+```
+
+Expect two tests in the filtered run **with the SDK-enabled build above**:
+`decoder_differential_metrics` requires Python 3 and checks the comparison
+logic; `decoder_differential_yu64_unpack` requires the SDK archive and checks
+the dump tool on synthetic planes. Neither needs FFmpeg or a corpus. An SDK-free
+build can run the metrics test, but does not provide `decoder_sdk_dump` or the
+YU64 unpack test.
+The Linux CUDA-ON inventory job builds the tool and checks its registration;
+that inventory check is not execution of the self-test.
+
+## Compare decoded output using the private corpus
+
+Set `HYPERCINE_GOLDEN_DIR` locally to the six-quality corpus root from #24 and
+set `FFMPEG` and `FFPROBE` to their executable paths. On Windows (PowerShell):
 
 ```powershell
 python tests/decoder_differential/compare.py --corpus "$env:HYPERCINE_GOLDEN_DIR" --sdk-dump build/tests/Release/decoder_sdk_dump.exe --ffmpeg "$env:FFMPEG" --ffprobe "$env:FFPROBE" --work build/decoder-differential --output build/decoder-differential-report.json
+```
+
+On Linux (using the Ninja build above), check that all three variables are
+non-empty before calling the comparison tool:
+
+```sh
+(
+  : "${HYPERCINE_GOLDEN_DIR:?set the private corpus root}"
+  : "${FFMPEG:?set the FFmpeg executable path}"
+  : "${FFPROBE:?set the FFprobe executable path}"
+  python3 tests/decoder_differential/compare.py \
+    --corpus "$HYPERCINE_GOLDEN_DIR" --sdk-dump build/decoder-sdk/tests/decoder_sdk_dump \
+    --ffmpeg "$FFMPEG" --ffprobe "$FFPROBE" \
+    --work build/decoder-sdk/decoder-differential --output build/decoder-sdk/decoder-differential-report.json
+)
 ```
 
 The corpus may use either the current tiered layout
@@ -30,6 +78,22 @@ hash mismatches, decoder failures, unexpected formats and invalid p10 values
 are errors. No substitution or inferred PASS.
 
 ## Fixed inventory
+
+Omit `--only` to run the default inventory (`--skip-sequence` disables the
+stateful arm). To select cases, pass comma-separated, case-sensitive label
+substrings, for example `--only 'low-3, historical-gradient'`. Surrounding
+whitespace is ignored. A supplied blank value or any empty list entry is a
+usage error before the audit starts; a valid selector that matches no enabled
+case is also a usage error. Selection does not change inventory order.
+
+The stateful arm compares the frames selected by `--sequence-indices`, a
+comma-separated list of unique non-negative frame indices (default
+`0,17,34,51,68,85,102,119`). Surrounding whitespace is ignored. A supplied
+blank value, empty list entry, non-integer, negative index or duplicate is a
+usage error before the audit starts, even when `--skip-sequence` or `--only`
+skips the sequence arm. Selected frames are decoded in manifest order and
+reported in decode order. The arm refuses an index outside the manifest
+(including an empty manifest) before reading or hashing any sequence packet.
 
 - **1080p, full detail:** Low/FilmScan2/FilmScan3, frame indices 0/3/6
   (FlatBlack/HorizontalGradient/DeterministicNoise).
@@ -103,6 +167,16 @@ frames. FFmpeg decodes the same multi-frame AVI and a `select` filter emits the
 same frame indices. The report records stateful and independent SDK hashes,
 FFmpeg hashes, reproducibility, and per-frame p10 statistics. Rate-control state
 that the sequence manifest does not model is not claimed.
+
+Under the sequence work directory, `ffmpeg-selected-<repeat>.p10` retains the
+complete selected-frame stream from each repeat in decode order. Extracted
+frames from the first repeat are written separately as
+`ffmpeg-frame-<frame_index:04d>.p10` using their manifest indices. This exact
+filename format is reserved for generated frames under `--work/sequence`:
+reusing `--work` replaces those regular files so a successful run leaves only
+its current extracted frames. The cleanup does not follow links, recurse into
+subdirectories, or touch files with other names. Use a dedicated `--work`
+directory and copy any evidence you want to keep before reusing it.
 
 ## Output and failure behavior
 
