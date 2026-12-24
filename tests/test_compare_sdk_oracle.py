@@ -525,6 +525,13 @@ class SharedOracleSupervisor(unittest.TestCase):
         except FileNotFoundError:
             return 0
 
+    def wait_for_file(self, path, timeout=10.0):
+        """Bounded wait for a fixture-owned marker; no process is probed."""
+        deadline = time.monotonic() + timeout
+        while not path.is_file() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return path.is_file()
+
     def settled_heartbeat(self, path, timeout=10.0):
         """Wait out a beat already in flight before recording the counter.
 
@@ -542,33 +549,50 @@ class SharedOracleSupervisor(unittest.TestCase):
             value = current
         return value
 
-    def descendant_pipe_case(self, root, delay=0.0):
+    def descendant_pipe_case(self, root, delay=0.0, stop_grace=0.0):
         """An ended parent whose grandchild inherits its captured stdout pipe.
 
         The readiness marker proves the grandchild started and held the pipe
         before the parent printed valid-prefix JSON. The heartbeat is the
         liveness witness: a killed grandchild stops advancing it, while a
         single delayed marker is equally absent for a grandchild the host
-        merely did not schedule inside the observation window.
+        merely did not schedule inside the observation window. The child also
+        polls the stop file during its initial delay and writes an explicit
+        completion acknowledgement in its finally block, so fixture cleanup
+        can await an owned exit instead of reading a quiet heartbeat while
+        the child has not started beating.
         """
         ready = Path(root) / 'descendant-started'
         beats = Path(root) / 'descendant-heartbeat'
         stop = Path(root) / 'descendant-stop'
         escaped = Path(root) / 'descendant-escaped'
+        done = Path(root) / 'descendant-done'
         descendant = self.child(root,
             'from pathlib import Path\nimport time\n'
             + 'beats = Path(' + repr(str(beats)) + ')\n'
             + 'stop = Path(' + repr(str(stop)) + ')\n'
             + 'escaped = Path(' + repr(str(escaped)) + ')\n'
-            + 'beats.write_bytes(b".")\n'
-            + 'Path(' + repr(str(ready)) + ').write_text("started")\n'
-            + 'time.sleep(' + repr(delay) + ')\n'
-            + 'escaped.write_text("escaped")\n'
-            + 'handle = open(beats, "ab", buffering=0)\n'
-            + 'deadline = time.monotonic() + 20\n'
-            + 'while time.monotonic() < deadline and not stop.exists():\n'
-            + '    handle.write(b".")\n'
-            + '    time.sleep(0.05)\n',
+            + 'done = Path(' + repr(str(done)) + ')\n'
+            + 'handle = None\n'
+            + 'try:\n'
+            + '    beats.write_bytes(b".")\n'
+            + '    Path(' + repr(str(ready)) + ').write_text("started")\n'
+            + '    wake = time.monotonic() + ' + repr(delay) + '\n'
+            + '    while time.monotonic() < wake and not stop.exists():\n'
+            + '        time.sleep(0.01)\n'
+            + '    if not stop.exists():\n'
+            + '        escaped.write_text("escaped")\n'
+            + '        handle = open(beats, "ab", buffering=0)\n'
+            + '        deadline = time.monotonic() + 20\n'
+            + '        while time.monotonic() < deadline and not stop.exists():\n'
+            + '            handle.write(b".")\n'
+            + '            time.sleep(0.05)\n'
+            + '    if stop.exists():\n'
+            + '        time.sleep(' + repr(stop_grace) + ')\n'
+            + 'finally:\n'
+            + '    if handle is not None:\n'
+            + '        handle.close()\n'
+            + '    done.write_text("exited")\n',
             'descendant.py')
         parent = self.child(root,
             'import subprocess,sys,time,pathlib\n'
@@ -578,15 +602,34 @@ class SharedOracleSupervisor(unittest.TestCase):
             + ').is_file(): time.sleep(0.01)\n'
             + 'print(\'{"streams":[{"codec_name":"cfhd"}]}\',flush=True)\n',
             'parent.py')
-        return parent, ready, beats, stop, escaped
+        return parent, ready, beats, stop, escaped, done
 
     def assert_stopped(self, beats, stopped):
         """The witness that the repaired arm actually decides containment."""
         self.assertEqual(self.heartbeat(beats), stopped,
                          'owned grandchild survived cleanup')
 
-    def stop_descendant(self, stop, beats):
-        """Stop a deliberately surviving grandchild; never leave it running."""
+    def stop_descendant(self, stop, done):
+        """Stop a deliberately surviving grandchild and await its exit ack.
+
+        The heartbeat only shows whether a beating writer kept advancing. A
+        child still inside its pre-heartbeat delay never advances it, and a
+        quiet interval cannot distinguish a stopped child from one that never
+        started beating. Fixture cleanup publishes STOP and waits for the
+        child's own completion acknowledgement, written in its finally block,
+        before the temporary directory may be removed.
+        """
+        stop.write_text('stop', encoding='utf-8')
+        if not self.wait_for_file(done):
+            self.fail('surviving grandchild never acknowledged stop')
+
+    def legacy_stop_descendant(self, stop, beats):
+        """The reviewed-head helper, kept only as the causal control.
+
+        It publishes STOP and returns after one 300 ms interval in which the
+        heartbeat did not advance, so it also returns while a child is still
+        inside its initial delay and has not started beating yet.
+        """
         stop.write_text('stop', encoding='utf-8')
         deadline = time.monotonic() + 10
         while time.monotonic() < deadline:
@@ -599,7 +642,7 @@ class SharedOracleSupervisor(unittest.TestCase):
     def test_ended_parent_with_descendant_pipe_never_yields_partial_json(self):
         """Native runners must reject a valid JSON prefix with missing pipe EOF."""
         with tempfile.TemporaryDirectory() as directory:
-            parent, ready, beats, _, _ = self.descendant_pipe_case(directory)
+            parent, ready, beats, _, _, done = self.descendant_pipe_case(directory)
             with self.assertRaisesRegex(ValueError, 'external tool rejected'):
                 compare.run_bounded(parent, 1.0, 65536)
             self.assertTrue(ready.is_file(), 'grandchild never entered the held-pipe case')
@@ -607,6 +650,50 @@ class SharedOracleSupervisor(unittest.TestCase):
             self.assertGreaterEqual(stopped, 1, 'grandchild heartbeat never started')
             time.sleep(2.0)
             self.assert_stopped(beats, stopped)
+            self.assertFalse(done.is_file(),
+                             'terminated grandchild acknowledged a graceful stop')
+
+    def test_fixture_cleanup_awaits_exit_ack_during_initial_delay(self):
+        """STOP published before the heartbeat starts must not outlive cleanup.
+
+        The reviewed helper returned after one quiet 300 ms heartbeat
+        interval. A child still inside its initial delay has not started
+        beating, so that helper returned while the child was alive and the
+        temporary directory could be removed under it. The child now polls
+        STOP during the delay and acknowledges its exit in its finally block;
+        corrected cleanup waits for that acknowledgement.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            parent, ready, beats, stop, escaped, done = self.descendant_pipe_case(
+                directory, delay=10.0, stop_grace=3.0)
+            process = subprocess.Popen(parent, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            try:
+                self.assertTrue(self.wait_for_file(ready), 'child never started')
+                self.assertEqual(self.heartbeat(beats), 1,
+                                 'heartbeat advanced before the initial delay ended')
+                started = time.monotonic()
+                self.legacy_stop_descendant(stop, beats)
+                self.assertLess(time.monotonic() - started, 1.0)
+                # The old helper returned while the child was still alive: it
+                # had not acknowledged its exit and never wrote its escape.
+                self.assertFalse(done.is_file(),
+                                 'legacy helper waited for the child to exit')
+                self.assertFalse(escaped.is_file(), 'child escaped instead of stopping')
+                corrected = time.monotonic()
+                self.stop_descendant(stop, done)
+                self.assertGreaterEqual(time.monotonic() - corrected, 1.0,
+                                        'corrected cleanup did not await the child exit')
+                self.assertTrue(done.is_file(), 'cleanup returned without an acknowledgement')
+                self.assertFalse(escaped.is_file(), 'child escaped instead of stopping')
+            finally:
+                try:
+                    self.stop_descendant(stop, done)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=10)
 
     def test_unscheduled_grandchild_is_still_witnessed_after_cleanup(self):
         """Absence of one delayed marker is not evidence that a child died.
@@ -615,7 +702,9 @@ class SharedOracleSupervisor(unittest.TestCase):
         runner, exactly as in the merged positive control, so the grandchild
         survives. This child is not scheduled inside the old observation
         window, so the legacy one-shot marker is absent for it as well and
-        that shape reports PASS. The heartbeat must advance once it runs.
+        that shape reports PASS. Once the delayed writer is active, the same
+        settled-sampling and observation path as the positive arm must reject
+        the survivor.
         """
         source = Path(compare.compat_process.__file__).read_text(encoding='utf-8')
         old, new = (('limits.Basic.Flags = 0x2000', 'limits.Basic.Flags = 0')
@@ -629,24 +718,28 @@ class SharedOracleSupervisor(unittest.TestCase):
             spec = importlib.util.spec_from_file_location('compat_process_omission', path)
             mutant = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mutant)
-            parent, ready, beats, stop, escaped = self.descendant_pipe_case(
+            parent, ready, beats, stop, escaped, done = self.descendant_pipe_case(
                 directory, delay=4.0)
             try:
                 with self.assertRaisesRegex(ValueError, 'tool timeout'):
                     mutant.run_bounded(parent, 1.0, 65536)
                 self.assertTrue(ready.is_file(), 'grandchild never entered the held-pipe case')
-                stopped = self.heartbeat(beats)
                 time.sleep(2.0)
                 self.assertFalse(escaped.exists(),
                                  'the legacy shape would pass this survivor')
                 deadline = time.monotonic() + 10
-                while self.heartbeat(beats) == stopped and time.monotonic() < deadline:
+                while self.heartbeat(beats) < 2 and time.monotonic() < deadline:
                     time.sleep(0.05)
+                self.assertGreaterEqual(self.heartbeat(beats), 2,
+                                        'delayed survivor writer never became active')
+                self.assertTrue(escaped.is_file(), 'survivor writer never escaped')
+                observed = self.settled_heartbeat(beats)
+                time.sleep(2.0)
                 # The repaired check itself must reject this survivor.
                 with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
-                    self.assert_stopped(beats, stopped)
+                    self.assert_stopped(beats, observed)
             finally:
-                self.stop_descendant(stop, beats)
+                self.stop_descendant(stop, done)
 
     def test_one_heartbeat_in_flight_is_not_a_survivor(self):
         """A last beat published during the refusal is not a live grandchild.
@@ -695,15 +788,12 @@ class SharedOracleSupervisor(unittest.TestCase):
         keeps advancing under the same reader.
         """
         with tempfile.TemporaryDirectory() as directory:
-            parent, ready, beats, stop, _ = self.descendant_pipe_case(directory)
+            parent, ready, beats, stop, _, done = self.descendant_pipe_case(directory)
             process = subprocess.Popen(parent, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL)
             try:
-                deadline = time.monotonic() + 10
-                while not ready.is_file() and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                self.assertTrue(ready.is_file(), 'witness never started')
+                self.assertTrue(self.wait_for_file(ready), 'witness never started')
                 started = self.heartbeat(beats)
                 with open(beats, 'rb'):
                     time.sleep(1.0)
@@ -711,7 +801,7 @@ class SharedOracleSupervisor(unittest.TestCase):
                                         'heartbeat stalled while a reader held the file')
             finally:
                 process.wait(timeout=10)
-                self.stop_descendant(stop, beats)
+                self.stop_descendant(stop, done)
 
     def test_stdout_and_ffprobe_parsers_reject_malformed_data(self):
         self.assertEqual(compare.bounded_stdout_text(b'ffmpeg version 7.1\n'),
