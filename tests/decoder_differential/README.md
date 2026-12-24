@@ -92,8 +92,8 @@ comma-separated list of unique non-negative frame indices (default
 blank value, empty list entry, non-integer, negative index or duplicate is a
 usage error before the audit starts, even when `--skip-sequence` or `--only`
 skips the sequence arm. Selected frames are decoded in manifest order and
-reported in decode order; an index outside the manifest is refused when the
-arm loads that manifest.
+reported in decode order. The arm refuses an index outside the manifest
+(including an empty manifest) before reading or hashing any sequence packet.
 
 - **1080p, full detail:** Low/FilmScan2/FilmScan3, frame indices 0/3/6
   (FlatBlack/HorizontalGradient/DeterministicNoise).
@@ -167,6 +167,16 @@ frames. FFmpeg decodes the same multi-frame AVI and a `select` filter emits the
 same frame indices. The report records stateful and independent SDK hashes,
 FFmpeg hashes, reproducibility, and per-frame p10 statistics. Rate-control state
 that the sequence manifest does not model is not claimed.
+
+Under the sequence work directory, `ffmpeg-selected-<repeat>.p10` retains the
+complete selected-frame stream from each repeat in decode order. Extracted
+frames from the first repeat are written separately as
+`ffmpeg-frame-<frame_index:04d>.p10` using their manifest indices. This exact
+filename format is reserved for generated frames under `--work/sequence`:
+reusing `--work` replaces those regular files so a successful run leaves only
+its current extracted frames. The cleanup does not follow links, recurse into
+subdirectories, or touch files with other names. Use a dedicated `--work`
+directory and copy any evidence you want to keep before reusing it.
 
 ## Output and failure behavior
 
