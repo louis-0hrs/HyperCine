@@ -137,3 +137,122 @@ and makes no product, quality or SMPTE VC-5/GoPro claim. Host attention:
 independent exact-head review of the Draft PR at `9a45267` / `511842c` plus
 this docs-only receipt; keep Draft, no merge or Ready transition before that
 review.
+
+## Review fix — F1/F2 on head `3f80a41`
+
+Date: 2026-12-24 (UTC). Lane: Windows x86_64 CPU/Python (scheduled
+`wochentags` run; continuing the IN_PROGRESS claim at
+[issue #34 comment 8026181136](https://github.com/louis-0hrs/HyperCine/issues/34#issuecomment-8026181136)).
+This section responds only to the independent review of `0f23eef` at
+[PR #728 review 6492803472](https://github.com/louis-0hrs/HyperCine/pull/728#pullrequestreview-6492803472).
+The sections above remain the historical author receipt for `9a45267` /
+`0f23eef`.
+
+### Exact identities
+
+- Base `main` / merge base: unchanged at
+  `5179ac72da776a35b9171cc4d56ea5d062d1294b`; branch
+  `test/issue34-s4-surface-ownership-20261224`.
+- Reviewed parent: `0f23eefb4fb703f6bea9b8d48151ea74eb3fd802`, tree
+  `9b029e21d40c6a513b4664c9805f9921b66dd394`.
+- Fix commit (exact tested head):
+  `3f80a41a055ab8a69d3c2776b583b9705b02e91c`, tree
+  `09c096c6b8f3c75f7a30f444c2c5d22ca2cae074`; one commit, four files,
+  +183/−24; author and committer `hypercine-agent`.
+- `git diff 5179ac7..3f80a41 -- upstream/ include/ src/cuda/ src/metal/
+  src/vulkan/` is empty and `git status --porcelain upstream/` is empty.
+- Changed files (SHA-256 over the working file / Git blob at `3f80a41`):
+  - `src/core/media_surface.cpp`: `deb3ddae70de470d9c09134ce67ad339fe857732115002bf093dea4c31e78b6a`
+    / `347e2a67da20e64daf322c6a3b56a2e83b85a891`
+  - `src/core/media_surface.h`: `d48bd371526c2e45e2c6cfc8b08570917a3d9cded4efc4941bd92249e908e6ef`
+    / `f4cd58e2b5868c941ba9c6e2262c0ace0fe46f86`
+  - `tests/encoder_capability/test_media_surface_contract.cpp`:
+    `28669261a839ff45eea501fc09ee85e3844bff28732799223e5acbb13d2c9dfe`
+    / `e4332b9ad3f976c917953ec71fa0b2ae58027e71`
+  - `docs/architecture/MEDIA_SURFACE_OWNERSHIP.md`:
+    `84a57222bb2f782337dfda11dc13d7be9796a6c1297484a556a75e9d346644a7`
+    / `b50d6d41886e5e9f06cba30fcaea48a8b0da5876`
+
+### Findings addressed
+
+- **F1.** `ValidateSurfaceDescriptor` now accepts a `DeviceBuffer` only for
+  `SurfaceBackend::Metal`, `Cuda` or `Vulkan` and returns
+  `unknown surface device backend` for any other value; `ConfirmedDeviceIdentity`
+  switches over the same three backends and returns false for `Cpu` and for any
+  out-of-range value. `SameConfirmedDevice` therefore never matches two
+  fabricated unknown-backend identities. New contract cases refuse backend
+  values `0` and `99` with `confirmed=true` and `confirmed=false`, accept valid
+  `Metal`/`Vulkan` descriptors and confirmed `Metal`/`Cuda`/`Vulkan` identities,
+  and assert the planner returns `Refused / InvalidSurface` (never
+  `ZeroCopySameDevice`) for unknown-backend self-handoffs and cross handoffs.
+- **Non-blocking log observation closed.** `SurfaceHandoffLog::Record` now
+  rejects an unknown handoff kind or reason (`std::logic_error`) instead of
+  recording a forged plan as a non-copy decision; contract cases refuse forged
+  `kind=99` and `reason=99` and assert the log is unchanged.
+- **F2.** The contract now pins width-only (`1920x1080` → `1280x1080`) and
+  height-only (`1920x1080` → `1920x720`) geometry mismatches with a destination
+  extent equal to the source, plus a device height-only mismatch; and a
+  live-target move assignment that must release the overwritten owner exactly
+  once (release count 2 → 3), retain the incoming owner (next `Reset` → 4),
+  and not release again on a second `Reset` or destruction.
+- `docs/architecture/MEDIA_SURFACE_OWNERSHIP.md` states the explicit backend
+  list, the log enum rule and the direct-include scope of the scanner.
+
+### Tests on exact head `3f80a41` / tree `09c096c`
+
+Windows 11 Pro x86_64, 16 logical CPUs, CPython 3.12.10, MSVC 19.44,
+CMake/CTest 3.31.12, Ninja 1.13.2, FFmpeg 9.0.2; Release; build directory
+outside the repository at a short path.
+
+- Full standalone build: exit 0, 210 CTests registered.
+- `test_media_surface_contract.exe`: `MEDIA-SURFACE PASS checks=5`, exit 0.
+- Python boundary contract on the working tree: **7/7 OK** normal (1.106 s)
+  and **7/7 OK** `-O` (0.571 s).
+- `ci/test_standalone_gate.py`: **72 tests OK** (22.909 s).
+- Focused CTest `-R media_surface`: **3/3 passed**, 0 failed (2.81 s total).
+- Full serial strict standalone gate via `ci/run_standalone.py --build-dir
+  <outside> --system Windows --machine x86_64`: **PASS, 210 registered / 210
+  passed / 0 failed / 0 skipped**, `ctest_parallel_jobs: 1`, total
+  2645.03 s, exit 0. In that run
+  `media_surface_include_boundary_contract` 1.03 s, `_optimized` 0.92 s and
+  `media_surface_contract` 0.28 s. `scalar_original_stage_replay: NOT_RUN`;
+  `windows_binaries: NOT REQUIRED` (versioned manifests/fixtures, optional
+  corpus separate).
+- Nine red/restore mutation controls at `3f80a41` (each file restored
+  byte-identically; `media_surface.cpp` SHA-256 after restore
+  `deb3ddae...78b6a`, baseline contract PASS again):
+  1. N1 `ConfirmedDeviceIdentity` back to `confirmed && backend != Cpu` → RED
+     (`unknown backend 99 with confirmed=true accepted as confirmed device`).
+  2. N2 `ValidateSurfaceDescriptor` accepts any non-CPU backend → RED
+     (`confirmed device buffer with unknown backend 99 accepted`).
+  3. N3 `Record` drops unknown-kind rejection → RED
+     (`unknown handoff kind 99 was accepted`).
+  4. N4 `Record` drops unknown-reason rejection → RED
+     (`unknown handoff reason 99 was accepted`).
+  5. M7 height comparison removed (previous survivor) → RED
+     (`height-only geometry mismatch: wrong kind`).
+  6. M8 `Reset()` removed from move assignment (previous survivor) → RED
+     (`move assignment over a live handle did not release the overwritten owner once`).
+  7. M16 width comparison removed → RED
+     (`width-only geometry mismatch: wrong kind`).
+  8. M17 `SameConfirmedDevice` drops identity confirmation → RED
+     (`two identical confirmed unknown-backend 99 identities matched`).
+  9. M18 `Record` accepts an unnamed staging copy → RED
+     (`unnamed staging copy was accepted`).
+
+Safe log hashes (SHA-256): strict gate log
+`47d259b9d0b35e8a81c8ab48e21302aafd77ee058f657fc5377069df685a6c49`;
+mutation log
+`6529bbbd68ff8bdaf0d5e41ed2268c34e9e9938314f82ced043fa0209e369b00`;
+full build log
+`f601ae3e49d5135240cbd1f02c69a02febf91d0392af9b6feb31ff02169b4030`.
+
+### Limits and next action
+
+The fix changes only the internal seam source, its contract and the
+architecture doc. The SDK-mode configure trio re-run at `9a45267` was not
+re-run for this internal source-only fix; Linux, macOS, CUDA/Metal/Vulkan and
+the private corpus are NOT_RUN. This remains a planning and ownership seam
+only, with no product, quality or SMPTE VC-5/GoPro claim. Next action:
+independent exact-head review of Draft #728 at this head (fix `3f80a41` plus
+this docs-only receipt); keep Draft, no merge or Ready transition.
