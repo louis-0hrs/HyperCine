@@ -22,6 +22,7 @@ option(HYPERCINE_BUILD_TESTS "Build HyperCine reference tests" ON)
 option(HYPERCINE_BUILD_BENCHMARKS "Build HyperCine benchmark tool" ON)
 option(HYPERCINE_ENABLE_CUDA "Enable CUDA acceleration backends" OFF)
 option(HYPERCINE_ENABLE_METAL "Enable experimental Apple Metal FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION "Register the named Linux NVIDIA A2/Mesa S23 test; requires HYPERCINE_S23_QUALIFIED_ENV=device=22 at test time" OFF)
 option(HYPERCINE_BUILD_QUALITY_STATE_ONLY "Build only the portable quality-state calculator and its tests" OFF)
 # Declared here, ahead of the CUDA configure block, so the policy guards below can
 # see it. The standalone path itself still lives further down; only the option
@@ -1046,13 +1047,17 @@ if(HYPERCINE_BUILD_STANDALONE)
                             --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
                 set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
                     LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
-                # #420 S23: implicit layer enable_environment gate. Test-only; Linux-only.
-                add_test(NAME vulkan_implicit_layer_enable_environment
-                    COMMAND "${Python3_EXECUTABLE}" -B
-                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_implicit_layer_enable_environment.py"
-                        "$<TARGET_FILE:test_vulkan_filmscan3>")
-                set_tests_properties(vulkan_implicit_layer_enable_environment PROPERTIES
-                    LABELS "vulkan;linux" TIMEOUT 900 RUN_SERIAL TRUE)
+                # #420 S23: named NVIDIA A2 / Mesa loader qualification, not generic Vulkan.
+                # Opt in at configure time; the test itself still fails closed unless
+                # HYPERCINE_S23_QUALIFIED_ENV=device=22 and its pinned prerequisites hold.
+                if(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION)
+                    add_test(NAME vulkan_implicit_layer_enable_environment
+                        COMMAND "${Python3_EXECUTABLE}" -B
+                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_implicit_layer_enable_environment.py"
+                            "$<TARGET_FILE:test_vulkan_filmscan3>")
+                    set_tests_properties(vulkan_implicit_layer_enable_environment PROPERTIES
+                        LABELS "vulkan;linux;qualification" TIMEOUT 900 RUN_SERIAL TRUE)
+                endif()
                 # #420 S24: host-cached-memory gate. Test-only; Linux-only.
                 add_executable(test_vulkan_host_cached_memory tests/test_vulkan_host_cached_memory.cpp)
                 target_link_libraries(test_vulkan_host_cached_memory PRIVATE hypercine_standalone)
