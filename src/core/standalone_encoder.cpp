@@ -138,6 +138,11 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
     // padding fit in 4*(N+1) bytes: one bounded allocation, no vector growth.
     const std::size_t coefficients=static_cast<std::size_t>(p.width)*static_cast<std::size_t>(p.height);
     const std::size_t bound=4*(coefficients+1);
+    // runs17 is greedy and has no length between 1 and 12. A shorter run is
+    // only the terminal 1-bit zero repeated, so it can be one shift.
+    static_assert(sizeof(detail::runs17)/sizeof(detail::runs17[0])==8);
+    static_assert(detail::runs17[6].count==12);
+    static_assert(detail::runs17[7].count==1 && detail::runs17[7].code.size==1 && detail::runs17[7].code.bits==0);
     detail::EntropyBits bits(capacity,bound);
     // The checked emitter rejects a short caller capacity. The unchecked emitter
     // is only for a capacity that already covers the proven bound, so it cannot
@@ -145,6 +150,11 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
     if (capacity<bound) {
         unsigned run=0;
         auto flush=[&] {
+            if(run<12u) {
+                if(run) bits.Put(0,run);
+                run=0;
+                return;
+            }
             for(const auto& r:detail::runs17) while(run>=r.count) {
                 bits.Put(r.code.bits,r.code.size); run-=r.count;
             }
@@ -163,6 +173,11 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
     bits.BeginUnchecked(bound);
     unsigned run=0;
     auto flush=[&] {
+        if(run<12u) {
+            if(run) bits.PutUnchecked(0,run);
+            run=0;
+            return;
+        }
         for(const auto& r:detail::runs17) while(run>=r.count) {
             bits.PutUnchecked(r.code.bits,r.code.size); run-=r.count;
         }
