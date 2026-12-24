@@ -42,7 +42,9 @@ Current tree anchors:
 
 1. **No ASIC factory on the CFHD sample path.** No file under `src/`,
    `include/`, `tools/` or `benchmarks/` may reference an identifier declared
-   below. The contract scans those roots and fails closed on a match.
+   below. The contract scans those roots and fails closed on a match. The
+   contract test additionally pins a minimum mandatory identifier inventory per
+   family in test code, independent of the two editable representations below.
 2. **No CFHD routing.** CFHD wavelet and entropy coefficients are never handed
    to NVENC, VCN/AMF, oneVPL/Quick Sync or VideoToolbox. Their bitstream formats
    are different products, not a substitute for CFHD.
@@ -55,18 +57,28 @@ Current tree anchors:
    are bit-identical, or that an ASIC output matches a CFHD packet. Decoder
    verdicts in `tests/compatibility/matrix.json` remain CFHD interoperability
    evidence only.
-5. **What the contract proves and does not prove.** It is a bounded static scan
-   of the tracked text of the product and sample roots. It executes no ASIC, makes
-   no timing, quality, conformance or SDK claim, and cannot catch a symbol name
-   computed at runtime; a match is a fail-closed review trigger. Frozen
-   `upstream/` is exempt because it is the immutable reference SDK and is never
-   scanned.
+5. **What the contract proves and does not prove.** The repository scan is a
+   bounded static read of exactly the Git-tracked files under the four roots
+   (`git ls-files -z -- src include tools benchmarks`), scanned as raw bytes
+   with no extension or text filter, so a tracked compiled or binary input is
+   scanned too; untracked working-tree files are outside this policy. Synthetic
+   fixtures use the same raw-byte scan over every regular file under explicitly
+   required fixture roots. Both modes fail closed: an absent scanned root, a
+   scanned root that is not a directory, or any symbolic link at a scanned root
+   or beneath one raises instead of being skipped. The doc and record must both
+   carry every mandatory identifier pinned in
+   `tests/test_media_asic_boundary.py`; additive identifiers are allowed when
+   both representations agree. The contract executes no ASIC, makes no timing,
+   quality, conformance or SDK claim, and cannot catch a symbol name computed at
+   runtime; a match is a fail-closed review trigger. Frozen `upstream/` is
+   exempt because it is the immutable reference SDK and is never scanned.
 
 ## Machine-readable block
 
 The two blocks below are read by `tests/test_media_asic_boundary.py` and must
 equal `tests/compatibility/asic-boundary.json`; editing one side alone fails the
-contract. The `asic-boundary` columns are
+contract, and removing a mandatory identifier from both sides fails the
+independent inventory pin in the contract test. The `asic-boundary` columns are
 `family vendor adapter comma-separated-identifiers`.
 
 ```asic-boundary

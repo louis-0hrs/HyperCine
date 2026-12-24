@@ -6,14 +6,21 @@
 Issue #34 slice S6. The contract binds the architecture page
 docs/architecture/MEDIA_ASIC_BOUNDARY.md to
 tests/compatibility/asic-boundary.json and scans the product and sample roots
-for the declared fixed-function encoder identifiers. Synthetic planted matches
-prove the scanner is not vacuous; the frozen upstream/ reference tree is exempt.
-Corpus-free, no hardware and no decoder are involved.
+for the declared fixed-function encoder identifiers. The repository scan reads
+exactly the Git-tracked files under those roots as raw bytes; synthetic
+fixtures use the same scan over explicitly required root directories. Both
+fail closed on absent, non-directory or symlink roots and on symlinks beneath
+them. A mandatory identifier inventory per family is pinned in this test
+module independently of the two editable representations; synthetic planted
+matches prove the scanner is not vacuous; the frozen upstream/ reference tree
+is exempt. Corpus-free, no hardware and no decoder are involved.
 """
 import copy
 import json
+import os
 from pathlib import Path
 import re
+import subprocess
 import tempfile
 import unittest
 
@@ -22,6 +29,18 @@ DOC_PATH = ROOT / 'docs' / 'architecture' / 'MEDIA_ASIC_BOUNDARY.md'
 RECORD_PATH = ROOT / 'tests' / 'compatibility' / 'asic-boundary.json'
 SCHEMA = 'hypercine.media-asic-boundary/1'
 REQUIRED_FAMILIES = ('nvenc', 'amf', 'vpl', 'videotoolbox')
+REQUIRED_IDENTIFIERS = {
+    'nvenc': ('NV_ENC_', 'NVENCAPI', 'nvEncodeAPI', 'h264_nvenc',
+              'hevc_nvenc', 'av1_nvenc'),
+    'amf': ('AMFCreateComponent', 'AMFContext', 'amfrt_factory',
+            'AMF_SURFACE', 'h264_amf', 'hevc_amf', 'av1_amf'),
+    'vpl': ('MFXCreateSession', 'MFXVideoENCODE', 'mfxSession',
+            'mfxFrameSurface1', 'mfxLoader', 'h264_qsv', 'hevc_qsv',
+            'av1_qsv'),
+    'videotoolbox': ('VideoToolbox', 'VTCompressionSession',
+                     'VTDecompressionSession', 'VTSessionCreate',
+                     'VTRegisterProfessionalVideoWorkflowVideoEncoders'),
+}
 REQUIRED_ROOTS = ('src', 'include', 'tools', 'benchmarks')
 REQUIRED_FROZEN_ROOTS = ('upstream',)
 REQUIRED_VERDICTS = {
@@ -41,6 +60,26 @@ def parse_block(text, name):
     match = re.search(r'```' + re.escape(name) + r'\n(.*?)```', text, re.DOTALL)
     require(match is not None, 'missing ' + name + ' block')
     return match.group(1)
+
+
+def remove_doc_identifier(text, family, token):
+    lines = text.splitlines(keepends=True)
+    for index, line in enumerate(lines):
+        stripped = line.strip()
+        if not stripped or stripped.startswith('#'):
+            continue
+        parts = stripped.split()
+        if len(parts) != 4 or parts[0] != family:
+            continue
+        tokens = parts[3].split(',')
+        if token not in tokens:
+            continue
+        tokens.remove(token)
+        leading = line[:len(line) - len(line.lstrip())]
+        ending = line[len(line.rstrip('\r\n')):]
+        lines[index] = leading + ' '.join(parts[:3] + [','.join(tokens)]) + ending
+        return ''.join(lines)
+    raise ValueError('doc token not found: ' + family + ':' + token)
 
 
 def parse_doc(text):
@@ -130,6 +169,11 @@ def validate_record(record):
                 'ASIC family with a malformed identifier: ' + family)
         require(len(tokens) == len(set(tokens)),
                 'ASIC family with a duplicate identifier: ' + family)
+        mandatory = REQUIRED_IDENTIFIERS.get(family, ())
+        missing = [token for token in mandatory if token not in tokens]
+        if missing:
+            raise ValueError('ASIC family missing mandatory identifier: '
+                             + family + ':' + missing[0])
     require(set(seen) == set(REQUIRED_FAMILIES),
             'ASIC boundary families must be exactly '
             + ', '.join(REQUIRED_FAMILIES))
@@ -209,25 +253,102 @@ def scan_file(path, index):
     return hits
 
 
-def scan_tree(root, record):
+def checked_scanned_root(root, base):
+    directory = Path(root) / base
+    if directory.is_symlink():
+        raise ValueError('ASIC boundary scan refuses symlink scanned root: '
+                         + base)
+    if not directory.exists():
+        raise ValueError('ASIC boundary scan missing scanned root: ' + base)
+    if not directory.is_dir():
+        raise ValueError('ASIC boundary scan scanned root is not a directory: '
+                         + base)
+    return directory
+
+
+def scan_relative_files(root, relatives, record):
     root = Path(root)
     index = identifier_index(record)
     frozen = tuple(record['frozen_exempt_roots'])
     findings = set()
-    for base in record['scanned_roots']:
-        directory = root / base
-        if not directory.is_dir():
+    for relative in sorted(set(relatives)):
+        parts = relative.split('/')
+        for depth in range(1, len(parts)):
+            if root.joinpath(*parts[:depth]).is_symlink():
+                raise ValueError(
+                    'ASIC boundary scan refuses symlink path component: '
+                    + relative)
+        path = root / relative
+        if path.is_symlink():
+            raise ValueError('ASIC boundary scan refuses symlink: ' + relative)
+        if not path.is_file():
+            raise ValueError(
+                'ASIC boundary scan entry is not a regular file: ' + relative)
+        if any(relative == name or relative.startswith(name + '/')
+               for name in frozen):
             continue
-        for path in sorted(directory.rglob('*')):
-            if not path.is_file() or path.is_symlink():
-                continue
-            relative = path.relative_to(root).as_posix()
-            if any(relative == name or relative.startswith(name + '/')
-                   for name in frozen):
-                continue
-            for family, token in scan_file(path, index):
-                findings.add((relative, family, token))
+        for family, token in scan_file(path, index):
+            findings.add((relative, family, token))
     return sorted(findings)
+
+
+def scan_tree(root, record):
+    """Scan every regular file in explicitly required fixture roots."""
+    root = Path(root)
+    relatives = []
+    for base in record['scanned_roots']:
+        directory = checked_scanned_root(root, base)
+        for dirpath, dirnames, filenames in os.walk(directory, followlinks=False):
+            current = Path(dirpath)
+            dirnames.sort()
+            for name in dirnames:
+                entry = current / name
+                if entry.is_symlink():
+                    raise ValueError('ASIC boundary scan refuses symlink: '
+                                     + entry.relative_to(root).as_posix())
+            for name in sorted(filenames):
+                entry = current / name
+                relative = entry.relative_to(root).as_posix()
+                if entry.is_symlink():
+                    raise ValueError('ASIC boundary scan refuses symlink: '
+                                     + relative)
+                if not entry.is_file():
+                    raise ValueError(
+                        'ASIC boundary scan entry is not a regular file: '
+                        + relative)
+                relatives.append(relative)
+    return scan_relative_files(root, relatives, record)
+
+
+def tracked_repository_files(root, roots):
+    root = Path(root).resolve()
+    top = subprocess.run(['git', '-C', str(root), 'rev-parse',
+                          '--show-toplevel'], stdout=subprocess.PIPE,
+                         stderr=subprocess.PIPE, check=False)
+    require(top.returncode == 0,
+            'ASIC boundary repository scan requires a Git worktree')
+    toplevel = Path(os.fsdecode(top.stdout.strip())).resolve()
+    require(toplevel == root,
+            'ASIC boundary repository scan root is not the Git worktree top level')
+    listed = subprocess.run(['git', '-C', str(root), 'ls-files', '-z', '--',
+                             *roots], stdout=subprocess.PIPE,
+                            stderr=subprocess.PIPE, check=False)
+    require(listed.returncode == 0, 'ASIC boundary git ls-files failed')
+    return sorted({os.fsdecode(raw) for raw in listed.stdout.split(b'\0') if raw})
+
+
+def scan_repository(root, record):
+    """Scan exactly the Git-tracked files under the required roots."""
+    root = Path(root)
+    for base in record['scanned_roots']:
+        checked_scanned_root(root, base)
+    relatives = tracked_repository_files(root, record['scanned_roots'])
+    return scan_relative_files(root, relatives, record)
+
+
+def make_fixture_roots(root):
+    for base in REQUIRED_ROOTS:
+        (Path(root) / base).mkdir(parents=True, exist_ok=True)
 
 
 class MediaAsicBoundary(unittest.TestCase):
@@ -235,15 +356,25 @@ class MediaAsicBoundary(unittest.TestCase):
         self.doc_text = DOC_PATH.read_text(encoding='utf-8')
         self.record = json.loads(RECORD_PATH.read_text(encoding='utf-8'))
 
+    def _git(self, root, *args):
+        result = subprocess.run(['git', '-C', str(root), *args],
+                                stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                check=False)
+        self.assertEqual(result.returncode, 0, os.fsdecode(result.stderr))
+
     def test_doc_and_record_agree_and_cover_required_families(self):
         record = load_boundary(self.doc_text, copy.deepcopy(self.record))
         self.assertEqual(sorted(item['id'] for item in record['families']),
                          sorted(REQUIRED_FAMILIES))
         self.assertEqual(record['scanned_roots'], list(REQUIRED_ROOTS))
+        self.assertEqual(set(REQUIRED_IDENTIFIERS), set(REQUIRED_FAMILIES))
+        for item in record['families']:
+            for token in REQUIRED_IDENTIFIERS[item['id']]:
+                self.assertIn(token, item['identifiers'])
 
     def test_repository_product_and_sample_roots_are_clean(self):
         record = load_boundary(self.doc_text, copy.deepcopy(self.record))
-        self.assertEqual(scan_tree(ROOT, record), [])
+        self.assertEqual(scan_repository(ROOT, record), [])
 
     def test_planted_identifier_in_each_family_is_detected(self):
         record = load_boundary(self.doc_text, copy.deepcopy(self.record))
@@ -275,10 +406,10 @@ class MediaAsicBoundary(unittest.TestCase):
         record = load_boundary(self.doc_text, copy.deepcopy(self.record))
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            make_fixture_roots(root)
             (root / 'upstream' / 'Codec').mkdir(parents=True)
             (root / 'upstream' / 'Codec' / 'demo.c').write_text(
                 'NV_ENC_OpenEncodeSession();\n', encoding='utf-8')
-            (root / 'src').mkdir()
             (root / 'src' / 'clean.c').write_text('int x;\n', encoding='utf-8')
             self.assertEqual(scan_tree(root, record), [])
 
@@ -287,11 +418,176 @@ class MediaAsicBoundary(unittest.TestCase):
         token = b'MFXCreateSession'
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
+            make_fixture_roots(root)
             target = root / 'src' / 'chunk.c'
-            target.parent.mkdir(parents=True)
             target.write_bytes(b'a' * (CHUNK_BYTES - 4) + token + b'\n')
             self.assertEqual(scan_tree(root, record),
                              [('src/chunk.c', 'vpl', 'MFXCreateSession')])
+
+    def test_every_mandatory_identifier_is_pinned(self):
+        for family in REQUIRED_FAMILIES:
+            for token in REQUIRED_IDENTIFIERS[family]:
+                with self.subTest(family=family, token=token):
+                    broken = copy.deepcopy(self.record)
+                    entry = next(item for item in broken['families']
+                                 if item['id'] == family)
+                    entry['identifiers'].remove(token)
+                    broken_doc = remove_doc_identifier(self.doc_text, family,
+                                                       token)
+                    with self.assertRaisesRegex(ValueError,
+                                                'mandatory identifier'):
+                        validate_record(broken)
+                    with self.assertRaisesRegex(ValueError,
+                                                'mandatory identifier'):
+                        load_boundary(broken_doc, broken)
+                    with self.assertRaisesRegex(ValueError, 'disagree'):
+                        load_boundary(broken_doc, copy.deepcopy(self.record))
+                    restored = load_boundary(self.doc_text,
+                                             copy.deepcopy(self.record))
+                    with tempfile.TemporaryDirectory() as directory:
+                        root = Path(directory)
+                        make_fixture_roots(root)
+                        (root / 'src' / 'probe.c').write_text(
+                            'probe = "' + token + '"\n', encoding='utf-8')
+                        self.assertEqual(scan_tree(root, restored),
+                                         [('src/probe.c', family, token)])
+
+    def test_additive_identifier_must_match_and_is_scanned(self):
+        extra = 'custom_asic_probe'
+        record = copy.deepcopy(self.record)
+        record['families'][0]['identifiers'].append(extra)
+        doc = self.doc_text.replace(
+            'h264_nvenc,hevc_nvenc,av1_nvenc',
+            'h264_nvenc,hevc_nvenc,av1_nvenc,' + extra)
+        self.assertNotEqual(doc, self.doc_text)
+        loaded = load_boundary(doc, record)
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            make_fixture_roots(root)
+            (root / 'src' / 'probe.c').write_text(extra + '\n', encoding='utf-8')
+            self.assertEqual(scan_tree(root, loaded),
+                             [('src/probe.c', 'nvenc', extra)])
+        with self.assertRaisesRegex(ValueError, 'disagree'):
+            load_boundary(self.doc_text, copy.deepcopy(record))
+
+    def test_missing_or_substituted_roots_fail_closed(self):
+        record = load_boundary(self.doc_text, copy.deepcopy(self.record))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            make_fixture_roots(root)
+            (root / 'clean.c').write_text('int x;\n', encoding='utf-8')
+            self.assertEqual(scan_tree(root, record), [])
+            for base in REQUIRED_ROOTS:
+                original = root / base
+                aside = root / (base + '-aside')
+                original.rmdir()
+                with self.subTest(base=base, state='missing'), \
+                        self.assertRaisesRegex(ValueError,
+                                               'missing scanned root'):
+                    scan_tree(root, record)
+                original.write_text('not a directory\n', encoding='utf-8')
+                with self.subTest(base=base, state='file'), \
+                        self.assertRaisesRegex(ValueError, 'not a directory'):
+                    scan_tree(root, record)
+                original.unlink()
+                aside.mkdir()
+                os.symlink(aside, original, target_is_directory=True)
+                with self.subTest(base=base, state='symlink'), \
+                        self.assertRaisesRegex(ValueError,
+                                               'symlink scanned root'):
+                    scan_tree(root, record)
+                original.unlink()
+                aside.rmdir()
+                original.mkdir()
+            self.assertEqual(scan_tree(root, record), [])
+
+    def test_symlink_entries_are_refused_not_skipped(self):
+        record = load_boundary(self.doc_text, copy.deepcopy(self.record))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            make_fixture_roots(root)
+            (root / 'src' / 'real.c').write_text(
+                'NV_ENC_OpenEncodeSession();\n', encoding='utf-8')
+            link = root / 'src' / 'link.c'
+            os.symlink(root / 'src' / 'real.c', link)
+            with self.assertRaisesRegex(ValueError, 'refuses symlink'):
+                scan_tree(root, record)
+            link.unlink()
+            linked_dir = root / 'src' / 'linked_dir'
+            os.symlink(root / 'include', linked_dir,
+                       target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'refuses symlink'):
+                scan_tree(root, record)
+            linked_dir.unlink()
+            self.assertEqual(scan_tree(root, record),
+                             [('src/real.c', 'nvenc', 'NV_ENC_')])
+
+    def test_repository_scan_is_tracked_and_scans_compiled_inputs(self):
+        record = load_boundary(self.doc_text, copy.deepcopy(self.record))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            make_fixture_roots(root)
+            (root / 'src' / 'tracked.c').write_text(
+                'h264_nvenc\n', encoding='utf-8')
+            (root / 'src' / 'compiled.bin').write_bytes(
+                b'\x00\x01\xffhevc_nvenc\x00\x02')
+            (root / 'include' / 'clean.h').write_text(
+                'int clean;\n', encoding='utf-8')
+            (root / 'tools' / 'clean.py').write_text(
+                'print("clean")\n', encoding='utf-8')
+            (root / 'benchmarks' / 'clean.cpp').write_text(
+                'int clean();\n', encoding='utf-8')
+            self._git(root, 'init', '-q')
+            self._git(root, 'add', '-A')
+            self._git(root, '-c', 'user.name=hypercine-test',
+                      '-c', 'user.email=test@example.invalid',
+                      '-c', 'commit.gpgsign=false', 'commit', '-q', '-m',
+                      'fixture')
+            expected = [
+                ('src/compiled.bin', 'nvenc', 'hevc_nvenc'),
+                ('src/tracked.c', 'nvenc', 'h264_nvenc'),
+            ]
+            self.assertEqual(scan_repository(root, record), expected)
+            untracked = root / 'src' / 'untracked.c'
+            untracked.write_text('av1_nvenc\n', encoding='utf-8')
+            self.assertEqual(scan_repository(root, record), expected)
+            untracked.unlink()
+            original = root / 'tools'
+            tracked_tool = original / 'clean.py'
+            tracked_text = tracked_tool.read_text(encoding='utf-8')
+            tracked_tool.unlink()
+            original.rmdir()
+            with self.assertRaisesRegex(ValueError, 'missing scanned root'):
+                scan_repository(root, record)
+            original.write_text('not a directory\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'not a directory'):
+                scan_repository(root, record)
+            original.unlink()
+            aside = root / 'aside'
+            aside.mkdir()
+            os.symlink(aside, original, target_is_directory=True)
+            with self.assertRaisesRegex(ValueError, 'symlink scanned root'):
+                scan_repository(root, record)
+            original.unlink()
+            aside.rmdir()
+            original.mkdir()
+            tracked_tool.write_text(tracked_text, encoding='utf-8')
+            os.symlink(root / 'include' / 'clean.h', root / 'src' / 'link.h')
+            self._git(root, 'add', 'src/link.h')
+            self._git(root, '-c', 'user.name=hypercine-test',
+                      '-c', 'user.email=test@example.invalid',
+                      '-c', 'commit.gpgsign=false', 'commit', '-q', '-m',
+                      'tracked symlink')
+            with self.assertRaisesRegex(ValueError, 'refuses symlink'):
+                scan_repository(root, record)
+
+    def test_repository_scan_refuses_non_git_root(self):
+        record = load_boundary(self.doc_text, copy.deepcopy(self.record))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            make_fixture_roots(root)
+            with self.assertRaisesRegex(ValueError, 'Git worktree'):
+                scan_repository(root, record)
 
     def test_empty_or_partial_roots_are_refused(self):
         for roots in ([], ['src'], list(REQUIRED_ROOTS) + ['docs'],
