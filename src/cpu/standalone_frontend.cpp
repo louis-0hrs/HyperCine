@@ -218,16 +218,18 @@ WaveletLevel ForwardLevel(const Plane& in, int prescale, WaveletIsa isa) {
                 low.pixels.data(),low.stride,high.pixels.data(),high.stride,resolved,allow_fallback) != HYPERCINE_STATUS_SUCCESS)
             throw std::runtime_error("horizontal transform failed");
     } else {
-        // Reuse the existing scalar filter for individually rounded highpass taps.
+        // Round each tap before the highpass filter. That rounding is not the
+        // NEON lowpass identity, so the lowpass is rewritten from the original
+        // pair sum below. The highpass of the rounded plane matches either
+        // kernel, and the normal dispatch keeps the scalar fallback.
         Plane scaled(in.width,in.height);
         for (int y=0;y<in.height;++y) for (int x=0;x<in.width;++x) {
             int v = in.pixels[y*in.stride+x]+3;
             scaled.pixels[y*scaled.stride+x] = static_cast<int16_t>(v>=0 ? v/4 : -((-v+3)/4));
         }
-        // Prescaled path stays scalar on purpose: it rounds each tap individually
-        // before filtering, which the NEON interior identity does not model.
-        HyperCine_ForwardHorizontal26_CPU(scaled.pixels.data(),in.width,in.height,scaled.stride,
-                                        low.pixels.data(),low.stride,high.pixels.data(),high.stride);
+        if (ForwardHorizontal26(scaled.pixels.data(),in.width,in.height,scaled.stride,
+                low.pixels.data(),low.stride,high.pixels.data(),high.stride,resolved,allow_fallback) != HYPERCINE_STATUS_SUCCESS)
+            throw std::runtime_error("horizontal transform failed");
         // Lowpass rounding is applied to the pair sum, not each individual tap.
         for (int y=0;y<in.height;++y) for (int x=0;x<in.width/2;++x) {
             const int v = in.pixels[y*in.stride+2*x]+in.pixels[y*in.stride+2*x+1]+3;
