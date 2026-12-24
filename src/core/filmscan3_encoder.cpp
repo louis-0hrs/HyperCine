@@ -9,6 +9,7 @@
 #include <stdexcept>
 #include <utility>
 #include <chrono>
+#include <future>
 namespace hypercine { namespace standalone {
 FilmScan3Tables ComputeFilmScan3Tables(int limiter) {
     if(limiter<0 || limiter>20) throw std::invalid_argument("invalid FilmScan3 limiter");
@@ -280,21 +281,44 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
             s.Tag(4,0x0d0d);s.Tag(37,lv?3:5);s.Tag(38,lv+1);s.Tag(39,lv+1);s.Tag(40,4);
             s.Tag(41,p.width);s.Tag(42,p.height);s.Tag(43,0);s.Tag(44,0);s.Tag(45,result.tables.scale[c*12+lv*4]);s.Tag(46,0);
             const auto level=s.Begin(0x2100);
+            // Quantize and hash in band order first. The three payloads do not
+            // depend on each other, so a large level can be packed concurrently
+            // and appended afterwards in the same order. entropy_ms is the wall
+            // time of that pack, not the sum of the worker times.
+            const int sub_level=sub;
+            std::vector<uint8_t> packed[3];
+            const std::size_t coefficients=static_cast<std::size_t>(bands[1].width)*static_cast<std::size_t>(bands[1].height);
             for(int b=1;b<4;++b) {
                 auto& p=bands[b];const auto at=c*12+lv*4+b;const auto q=result.tables.quant[at];
                 start=stamp();QuantizeFilmScan3Block(p.pixels.data(),p.pixels.size(),q);
                 timing.quant_ms+=elapsed(start);
                 if(coefficient_hashing_){
                     start=stamp();
-                    result.coefficient_fnv64[c*10+sub]=Hash(p);
+                    result.coefficient_fnv64[c*10+sub_level+(b-1)]=Hash(p);
                     timing.coefficient_hash_ms+=elapsed(start);
                 }
-                start=stamp();
-                const auto entropy=PackHighpass(p,4*(static_cast<std::size_t>(p.width)*p.height+1));
-                timing.entropy_ms+=elapsed(start);
+            }
+            start=stamp();
+            if(coefficients>=131072u) {
+                std::future<std::vector<uint8_t>> jobs[3];
+                for(int b=1;b<4;++b) {
+                    const Plane* plane=&bands[b];
+                    const std::size_t cap=4*(static_cast<std::size_t>(plane->width)*plane->height+1);
+                    jobs[b-1]=std::async(std::launch::async,[plane,cap]{ return PackHighpass(*plane,cap); });
+                }
+                for(int i=0;i<3;++i) packed[i]=jobs[i].get();
+            } else {
+                for(int b=1;b<4;++b) {
+                    auto& p=bands[b];
+                    packed[b-1]=PackHighpass(p,4*(static_cast<std::size_t>(p.width)*p.height+1));
+                }
+            }
+            timing.entropy_ms+=elapsed(start);
+            for(int b=1;b<4;++b) {
+                auto& p=bands[b];const auto at=c*12+lv*4+b;const auto q=result.tables.quant[at];
                 s.Tag(4,0x0e0e);s.Tag(48,b);s.Tag(72,1);s.Tag(49,p.width);s.Tag(50,p.height);s.Tag(51,sub++);
                 s.Tag(52,3);s.Tag(53,q);s.Tag(54,result.tables.scale[at]);
-                const auto band=s.Begin(0x2000);s.Tag(55,0);s.Append(entropy);s.Tag(56,0);s.End(band,0x2000);
+                const auto band=s.Begin(0x2000);s.Tag(55,0);s.Append(packed[b-1]);s.Tag(56,0);s.End(band,0x2000);
             }
             s.Tag(4,0x0c0c);s.End(level,0x2100);
         }
