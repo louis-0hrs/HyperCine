@@ -10,6 +10,8 @@
 #include <utility>
 #include <chrono>
 #include <future>
+#include <mutex>
+#include <thread>
 namespace hypercine { namespace standalone {
 FilmScan3Tables ComputeFilmScan3Tables(int limiter) {
     if(limiter<0 || limiter>20) throw std::invalid_argument("invalid FilmScan3 limiter");
@@ -266,30 +268,34 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
     s.Tag(-80,static_cast<unsigned>(static_cast<int>(quality_)));s.Tag(-81,0x1a0);s.Tag(-83,0x2000);
     const auto sample=s.Begin(0x2200);Metadata(s,metadata,state_.frame_index);
     s.Tag(-63,0);s.Tag(-64,0);s.Tag(-65,16);s.Tag(-66,9);s.Tag(68,1);
+    // Quantize and hash in the historical band order, then pack. Dense large
+    // bands from every channel share one worker set so a luma band does not
+    // wait for chroma to start. Sparse bands stay on the three-wide path:
+    // creating workers for a run-length band costs more than it saves.
+    // entropy_ms is wall time, never the sum of the workers.
+    std::vector<uint8_t> payloads[3][3][3];
+    struct PackJob { const Plane* plane; std::size_t cap; std::vector<uint8_t>* dest; };
+    std::vector<PackJob> dense;
     for(int c=0;c<3;++c) {
-        if(c){s.Tag(1,3);s.Tag(62,c);}const auto begin=s.bytes.size();
         auto& channel=pyramid.levels[c];
-        WaveletLevel* levels[]={&channel[0],&channel[1],&channel[2]};int sub=0;
+        WaveletLevel* levels[]={&channel[0],&channel[1],&channel[2]};
+        int sub=0;
         auto start=stamp();
         if(coefficient_hashing_){
             result.coefficient_fnv64[c*10+sub]=Hash(channel[2].bands[0]);
             timing.coefficient_hash_ms+=elapsed(start);
         }
-        ++sub;Lowpass(s,channel[2].bands[0]);
+        ++sub;
         for(int lv=2;lv>=0;--lv) {
-            auto& bands=levels[lv]->bands;const auto& p=bands[0];
-            s.Tag(4,0x0d0d);s.Tag(37,lv?3:5);s.Tag(38,lv+1);s.Tag(39,lv+1);s.Tag(40,4);
-            s.Tag(41,p.width);s.Tag(42,p.height);s.Tag(43,0);s.Tag(44,0);s.Tag(45,result.tables.scale[c*12+lv*4]);s.Tag(46,0);
-            const auto level=s.Begin(0x2100);
-            // Quantize and hash in band order first. The three payloads do not
-            // depend on each other, so a large level can be packed concurrently
-            // and appended afterwards in the same order. entropy_ms is the wall
-            // time of that pack, not the sum of the worker times.
+            auto& bands=levels[lv]->bands;
             const int sub_level=sub;
-            std::vector<uint8_t> packed[3];
             const std::size_t coefficients=static_cast<std::size_t>(bands[1].width)*static_cast<std::size_t>(bands[1].height);
+            int nonzero=0;
+            const int sample=std::min(bands[1].width,32);
+            for(int x=0;x<sample;++x) if(bands[1].pixels[x]) ++nonzero;
+            const bool wide=coefficients>=131072u && nonzero>=8;
             for(int b=1;b<4;++b) {
-                auto& p=bands[b];const auto at=c*12+lv*4+b;const auto q=result.tables.quant[at];
+                auto& p=bands[b];const auto q=result.tables.quant[c*12+lv*4+b];
                 start=stamp();QuantizeFilmScan3Block(p.pixels.data(),p.pixels.size(),q);
                 timing.quant_ms+=elapsed(start);
                 if(coefficient_hashing_){
@@ -298,27 +304,73 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
                     timing.coefficient_hash_ms+=elapsed(start);
                 }
             }
-            start=stamp();
-            if(coefficients>=131072u) {
+            if(wide) {
+                for(int b=1;b<4;++b) {
+                    const Plane* plane=&bands[b];
+                    dense.push_back(PackJob{plane,4*(static_cast<std::size_t>(plane->width)*plane->height+1),&payloads[c][lv][b-1]});
+                }
+            } else if(coefficients>=131072u) {
+                start=stamp();
                 std::future<std::vector<uint8_t>> jobs[3];
                 for(int b=1;b<4;++b) {
                     const Plane* plane=&bands[b];
                     const std::size_t cap=4*(static_cast<std::size_t>(plane->width)*plane->height+1);
                     jobs[b-1]=std::async(std::launch::async,[plane,cap]{ return PackHighpass(*plane,cap); });
                 }
-                for(int i=0;i<3;++i) packed[i]=jobs[i].get();
+                for(int i=0;i<3;++i) payloads[c][lv][i]=jobs[i].get();
+                timing.entropy_ms+=elapsed(start);
             } else {
+                start=stamp();
                 for(int b=1;b<4;++b) {
                     auto& p=bands[b];
-                    packed[b-1]=PackHighpass(p,4*(static_cast<std::size_t>(p.width)*p.height+1));
+                    payloads[c][lv][b-1]=PackHighpass(p,4*(static_cast<std::size_t>(p.width)*p.height+1));
                 }
+                timing.entropy_ms+=elapsed(start);
             }
-            timing.entropy_ms+=elapsed(start);
+            sub+=3;
+        }
+    }
+    if(!dense.empty()) {
+        auto start=stamp();
+        std::atomic<std::size_t> cursor{0};
+        std::mutex error_mu;
+        std::exception_ptr error;
+        const unsigned workers=std::min<unsigned>(6u,static_cast<unsigned>(dense.size()));
+        std::vector<std::thread> pool;
+        pool.reserve(workers);
+        for(unsigned w=0;w<workers;++w) {
+            pool.emplace_back([&]{
+                try {
+                    for(;;) {
+                        const std::size_t i=cursor.fetch_add(1,std::memory_order_relaxed);
+                        if(i>=dense.size()) return;
+                        *dense[i].dest=PackHighpass(*dense[i].plane,dense[i].cap);
+                    }
+                } catch(...) {
+                    std::lock_guard<std::mutex> lock(error_mu);
+                    if(!error) error=std::current_exception();
+                }
+            });
+        }
+        for(auto& worker:pool) worker.join();
+        if(error) std::rethrow_exception(error);
+        timing.entropy_ms+=elapsed(start);
+    }
+    for(int c=0;c<3;++c) {
+        if(c){s.Tag(1,3);s.Tag(62,c);}const auto begin=s.bytes.size();
+        auto& channel=pyramid.levels[c];
+        WaveletLevel* levels[]={&channel[0],&channel[1],&channel[2]};int sub=0;
+        ++sub;Lowpass(s,channel[2].bands[0]);
+        for(int lv=2;lv>=0;--lv) {
+            auto& bands=levels[lv]->bands;const auto& p=bands[0];
+            s.Tag(4,0x0d0d);s.Tag(37,lv?3:5);s.Tag(38,lv+1);s.Tag(39,lv+1);s.Tag(40,4);
+            s.Tag(41,p.width);s.Tag(42,p.height);s.Tag(43,0);s.Tag(44,0);s.Tag(45,result.tables.scale[c*12+lv*4]);s.Tag(46,0);
+            const auto level=s.Begin(0x2100);
             for(int b=1;b<4;++b) {
                 auto& p=bands[b];const auto at=c*12+lv*4+b;const auto q=result.tables.quant[at];
                 s.Tag(4,0x0e0e);s.Tag(48,b);s.Tag(72,1);s.Tag(49,p.width);s.Tag(50,p.height);s.Tag(51,sub++);
                 s.Tag(52,3);s.Tag(53,q);s.Tag(54,result.tables.scale[at]);
-                const auto band=s.Begin(0x2000);s.Tag(55,0);s.Append(packed[b-1]);s.Tag(56,0);s.End(band,0x2000);
+                const auto band=s.Begin(0x2000);s.Tag(55,0);s.Append(payloads[c][lv][b-1]);s.Tag(56,0);s.End(band,0x2000);
             }
             s.Tag(4,0x0c0c);s.End(level,0x2100);
         }
