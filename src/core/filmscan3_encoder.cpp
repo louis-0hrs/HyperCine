@@ -53,6 +53,24 @@ public:
         Check(v.size());
         bytes.insert(bytes.end(),v.begin(),v.end());
     }
+    // Grow once. reserve does not change a single output byte.
+    void Reserve(std::size_t extra) {
+        if(extra>capacity_ || bytes.size()>capacity_-extra) return;
+        const auto need=bytes.size()+extra;
+        if(bytes.capacity()<need) bytes.reserve(need);
+    }
+    void AppendRowU16(const int16_t* row,int width) {
+        const auto bytes_n=static_cast<std::size_t>(width)*2u;
+        Check(bytes_n);
+        const auto at=bytes.size();
+        bytes.resize(at+bytes_n);
+        auto* dst=bytes.data()+at;
+        for(int x=0;x<width;++x) {
+            const auto v=static_cast<uint16_t>(row[x]);
+            dst[2*x]=static_cast<uint8_t>(v>>8);
+            dst[2*x+1]=static_cast<uint8_t>(v);
+        }
+    }
     std::size_t Begin(unsigned key) {auto n=bytes.size();Tag(key,0);return n;}
     void End(std::size_t at,unsigned key) {
         if(bytes.size()%4 || at>bytes.size() || bytes.size()-at<4)throw std::logic_error("unaligned CFHD chunk");
@@ -102,7 +120,7 @@ void Lowpass(Writer& s,const Plane& p) {
     s.Tag(4,0x1a4a);s.Tag(25,0);s.Tag(26,3);s.Tag(27,p.width);s.Tag(28,p.height);
     for(int tag:{31,29,32,30,33})s.Tag(tag,0);
     s.Tag(34,1);s.Tag(35,16);auto start=s.Begin(0x2000);s.Tag(4,0x0f0f);
-    for(int y=0;y<p.height;++y)for(int x=0;x<p.width;++x)s.U16(static_cast<uint16_t>(p.pixels[y*p.stride+x]));
+    for(int y=0;y<p.height;++y) s.AppendRowU16(p.pixels.data()+static_cast<std::size_t>(y)*p.stride,p.width);
     s.Tag(4,0x1b4b);s.End(start,0x2000);
 }
 }
@@ -274,7 +292,7 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
     // creating workers for a run-length band costs more than it saves.
     // entropy_ms is wall time, never the sum of the workers.
     std::vector<uint8_t> payloads[3][3][3];
-    struct PackJob { const Plane* plane; std::size_t cap; std::vector<uint8_t>* dest; };
+    struct PackJob { Plane* plane; std::size_t cap; std::vector<uint8_t>* dest; unsigned quant; uint64_t* hash_slot; };
     std::vector<PackJob> dense;
     for(int c=0;c<3;++c) {
         auto& channel=pyramid.levels[c];
@@ -294,38 +312,45 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
             const int sample=std::min(bands[1].width,32);
             for(int x=0;x<sample;++x) if(bands[1].pixels[x]) ++nonzero;
             const bool wide=coefficients>=131072u && nonzero>=8;
-            for(int b=1;b<4;++b) {
-                auto& p=bands[b];const auto q=result.tables.quant[c*12+lv*4+b];
-                start=stamp();QuantizeFilmScan3Block(p.pixels.data(),p.pixels.size(),q);
-                timing.quant_ms+=elapsed(start);
-                if(coefficient_hashing_){
-                    start=stamp();
-                    result.coefficient_fnv64[c*10+sub_level+(b-1)]=Hash(p);
-                    timing.coefficient_hash_ms+=elapsed(start);
-                }
-            }
             if(wide) {
-                for(int b=1;b<4;++b) {
-                    const Plane* plane=&bands[b];
-                    dense.push_back(PackJob{plane,4*(static_cast<std::size_t>(plane->width)*plane->height+1),&payloads[c][lv][b-1]});
-                }
-            } else if(coefficients>=131072u) {
-                start=stamp();
-                std::future<std::vector<uint8_t>> jobs[3];
-                for(int b=1;b<4;++b) {
-                    const Plane* plane=&bands[b];
-                    const std::size_t cap=4*(static_cast<std::size_t>(plane->width)*plane->height+1);
-                    jobs[b-1]=std::async(std::launch::async,[plane,cap]{ return PackHighpass(*plane,cap); });
-                }
-                for(int i=0;i<3;++i) payloads[c][lv][i]=jobs[i].get();
-                timing.entropy_ms+=elapsed(start);
-            } else {
-                start=stamp();
+                // The quant of a wide band depends only on that band. Doing it
+                // on the pack worker takes it off the serial path in front of
+                // the entropy wall. The nonzero probe above already ran.
                 for(int b=1;b<4;++b) {
                     auto& p=bands[b];
-                    payloads[c][lv][b-1]=PackHighpass(p,4*(static_cast<std::size_t>(p.width)*p.height+1));
+                    const auto q=result.tables.quant[c*12+lv*4+b];
+                    uint64_t* slot=coefficient_hashing_ ? &result.coefficient_fnv64[c*10+sub_level+(b-1)] : nullptr;
+                    dense.push_back(PackJob{&p,4*(static_cast<std::size_t>(p.width)*p.height+1),&payloads[c][lv][b-1],q,slot});
                 }
-                timing.entropy_ms+=elapsed(start);
+            } else {
+                for(int b=1;b<4;++b) {
+                    auto& p=bands[b];const auto q=result.tables.quant[c*12+lv*4+b];
+                    start=stamp();QuantizeFilmScan3Block(p.pixels.data(),p.pixels.size(),q);
+                    timing.quant_ms+=elapsed(start);
+                    if(coefficient_hashing_){
+                        start=stamp();
+                        result.coefficient_fnv64[c*10+sub_level+(b-1)]=Hash(p);
+                        timing.coefficient_hash_ms+=elapsed(start);
+                    }
+                }
+                if(coefficients>=131072u) {
+                    start=stamp();
+                    std::future<std::vector<uint8_t>> jobs[3];
+                    for(int b=1;b<4;++b) {
+                        const Plane* plane=&bands[b];
+                        const std::size_t cap=4*(static_cast<std::size_t>(plane->width)*plane->height+1);
+                        jobs[b-1]=std::async(std::launch::async,[plane,cap]{ return PackHighpass(*plane,cap); });
+                    }
+                    for(int i=0;i<3;++i) payloads[c][lv][i]=jobs[i].get();
+                    timing.entropy_ms+=elapsed(start);
+                } else {
+                    start=stamp();
+                    for(int b=1;b<4;++b) {
+                        auto& p=bands[b];
+                        payloads[c][lv][b-1]=PackHighpass(p,4*(static_cast<std::size_t>(p.width)*p.height+1));
+                    }
+                    timing.entropy_ms+=elapsed(start);
+                }
             }
             sub+=3;
         }
@@ -345,7 +370,10 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
                     for(;;) {
                         const std::size_t i=cursor.fetch_add(1,std::memory_order_relaxed);
                         if(i>=dense.size()) return;
-                        *dense[i].dest=PackHighpass(*dense[i].plane,dense[i].cap);
+                        auto& job=dense[i];
+                        QuantizeFilmScan3Block(job.plane->pixels.data(),job.plane->pixels.size(),job.quant);
+                        if(job.hash_slot) *job.hash_slot=Hash(*job.plane);
+                        *job.dest=PackHighpass(*job.plane,job.cap);
                     }
                 } catch(...) {
                     std::lock_guard<std::mutex> lock(error_mu);
@@ -356,6 +384,15 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
         for(auto& worker:pool) worker.join();
         if(error) std::rethrow_exception(error);
         timing.entropy_ms+=elapsed(start);
+    }
+    {
+        std::size_t extra=4096;
+        for(int c=0;c<3;++c) {
+            const auto& ll=pyramid.levels[c][2].bands[0];
+            extra+=static_cast<std::size_t>(ll.width)*static_cast<std::size_t>(ll.height)*2u;
+            for(int lv=0;lv<3;++lv) for(int b=0;b<3;++b) extra+=payloads[c][lv][b].size();
+        }
+        s.Reserve(extra);
     }
     for(int c=0;c<3;++c) {
         if(c){s.Tag(1,3);s.Tag(62,c);}const auto begin=s.bytes.size();
