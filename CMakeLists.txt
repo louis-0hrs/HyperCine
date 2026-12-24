@@ -638,6 +638,12 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(neon_inverse_wavelet_bitexact PROPERTIES
             LABELS "cpu;neon" TIMEOUT 600)
 
+        add_executable(test_neon_cg709 tests/test_neon_cg709.cpp)
+        target_link_libraries(test_neon_cg709 PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_cg709_neon COMMAND test_neon_cg709)
+        set_tests_properties(filmscan3_cg709_neon PROPERTIES
+            LABELS "cpu;filmscan3;neon" TIMEOUT 120)
+
         # Issue #70 / #259: the dispatch switch was a process-global plain bool.
         # This binary answers two questions that an atomic does not answer by
         # itself: does ThreadSanitizer see a race (it must not), and does one
