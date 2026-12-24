@@ -8,17 +8,21 @@ required. When HYPERCINE_REFERENCE_CORPUS_ROOT points at an extracted corpus,
 every declared artifact must exist inside that root with the declared byte
 length and a streaming SHA-256 digest matching the manifest. That mode reports
 the public-safe status CONTENT_VERIFIED only when every check passes; a content
-or sizing mismatch fails closed. Without that root the artifact content check is
-reported NOT_CHECKED and is never counted as a pass.
+or sizing mismatch, or an unresolvable/unreadable artifact, fails closed as
+CONTENT_MISMATCH with a relative-path-only diagnostic. Without that root the
+artifact content check is reported NOT_CHECKED and is never counted as a pass.
 """
+import contextlib
 import copy
 import hashlib
+import io
 import json
 import os
 from pathlib import Path
 import re
 import tempfile
 import unittest
+from unittest import mock
 
 REPO = Path(__file__).resolve().parents[1]
 CORPUS = REPO / "tests" / "reference_corpus"
@@ -196,27 +200,47 @@ def _artifact_errors(artifact, where, seen_paths, root):
         errors.append("%s: duplicate artifact path %r" % (where, rel))
     seen_paths.add(rel)
     if root is not None:
-        target = (root / rel).resolve()
+        try:
+            target = (root / rel).resolve()
+        except (OSError, RuntimeError, ValueError):
+            errors.append("%s: artifact path could not be resolved inside the corpus root: %r"
+                          % (where, rel))
+            return errors
         if root != target and root not in target.parents:
             errors.append("%s: artifact escapes the corpus root: %r" % (where, rel))
-        elif not target.is_file():
+            return errors
+        try:
+            present = target.is_file()
+        except (OSError, RuntimeError, ValueError):
+            errors.append("%s: artifact file could not be inspected: %r" % (where, rel))
+            return errors
+        if not present:
             errors.append("%s: missing artifact file: %r" % (where, rel))
         else:
             length = artifact.get("byte_length")
             if isinstance(length, int) and not isinstance(length, bool):
-                actual = target.stat().st_size
-                if actual != length:
-                    errors.append("%s: byte_length %d differs from file length %d: %r"
-                                  % (where, length, actual, rel))
+                try:
+                    actual = target.stat().st_size
+                except (OSError, RuntimeError, ValueError):
+                    errors.append("%s: artifact file could not be inspected: %r"
+                                  % (where, rel))
+                else:
+                    if actual != length:
+                        errors.append("%s: byte_length %d differs from file length %d: %r"
+                                      % (where, length, actual, rel))
             expected = artifact.get("sha256")
             if not isinstance(expected, str) or re.fullmatch(r"[0-9a-f]{64}", expected) is None:
                 errors.append("%s: artifact has no valid sha256 for content verification: %r"
                               % (where, rel))
             else:
-                actual_sha = _sha256_file(target)
-                if actual_sha != expected:
-                    errors.append("%s: sha256 differs from declared digest %s: %r"
-                                  % (where, expected, rel))
+                try:
+                    actual_sha = _sha256_file(target)
+                except (OSError, RuntimeError, ValueError):
+                    errors.append("%s: artifact content could not be read: %r" % (where, rel))
+                else:
+                    if actual_sha != expected:
+                        errors.append("%s: sha256 differs from declared digest %s: %r"
+                                      % (where, expected, rel))
     return errors
 
 
@@ -460,6 +484,82 @@ class CommittedManifestGate(unittest.TestCase):
         finally:
             if previous is not None:
                 os.environ[ROOT_ENV] = previous
+
+    def test_filesystem_failures_fail_closed_with_sanitized_diagnostics(self):
+        """Resolve/stat/open/read failures return CONTENT_MISMATCH, never a traceback."""
+        sentinel = "PRIVATE-CORPUS-SENTINEL-9f2c41"
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory).resolve() / sentinel
+            root.mkdir()
+            _, document = self.manifests[0]
+            sample = _minimal(document)
+            artifact = sample["artifacts"][0]
+            payload = bytes([0xA5]) * artifact["byte_length"]
+            artifact["sha256"] = hashlib.sha256(payload).hexdigest()
+            target = root / artifact["path"]
+            target.parent.mkdir(parents=True, exist_ok=True)
+            target.write_bytes(payload)
+            secret = "private filesystem detail at %s" % target
+
+            class _FailingReadHandle:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc_info):
+                    return False
+
+                def read(self, size=-1):
+                    raise OSError(secret)
+
+            cases = (
+                ("resolve-oserror",
+                 (mock.patch.object(Path, "resolve", side_effect=PermissionError(secret)),),
+                 "could not be resolved"),
+                ("resolve-symlink-loop",
+                 (mock.patch.object(Path, "resolve", side_effect=RuntimeError(
+                     "Symlink loop from '%s'" % target)),),
+                 "could not be resolved"),
+                ("inspect-isfile-oserror",
+                 (mock.patch.object(Path, "is_file", side_effect=OSError(secret)),),
+                 "could not be inspected"),
+                ("inspect-stat-permission",
+                 (mock.patch.object(Path, "is_file", return_value=True),
+                  mock.patch.object(Path, "stat", side_effect=PermissionError(secret))),
+                 "could not be inspected"),
+                ("inspect-stat-missing",
+                 (mock.patch.object(Path, "is_file", return_value=True),
+                  mock.patch.object(Path, "stat", side_effect=FileNotFoundError(secret))),
+                 "could not be inspected"),
+                ("open-permission",
+                 (mock.patch.object(Path, "open", side_effect=PermissionError(secret)),),
+                 "could not be read"),
+                ("open-missing",
+                 (mock.patch.object(Path, "open", side_effect=FileNotFoundError(secret)),),
+                 "could not be read"),
+                ("read-oserror",
+                 (mock.patch.object(Path, "open", return_value=_FailingReadHandle()),),
+                 "could not be read"),
+            )
+            for label, patchers, expected in cases:
+                with self.subTest(case=label):
+                    stdout = io.StringIO()
+                    stderr = io.StringIO()
+                    with contextlib.ExitStack() as stack:
+                        for patcher in patchers:
+                            stack.enter_context(patcher)
+                        with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                            errors, status = check_manifest(
+                                sample, self.schema, root, "control")
+                    self.assertEqual(status, CONTENT_MISMATCH)
+                    self.assertTrue(errors)
+                    self.assertTrue(any(expected in error for error in errors), errors)
+                    output = "\n".join(errors) + stdout.getvalue() + stderr.getvalue()
+                    self.assertNotIn(sentinel, output)
+                    self.assertNotIn(str(root), output)
+
+            errors, status = check_manifest(sample, self.schema, root, "control")
+            self.assertEqual(errors, [])
+            self.assertEqual(status, CONTENT_VERIFIED)
 
     def test_schema_version_two_is_rejected(self):
         path, document = self.manifests[0]
