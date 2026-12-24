@@ -34,6 +34,17 @@ void GuardJoinsBeforeRelease() {
     Require(caught, "launch fault did not throw");
     Require(ran.load() == 0, "worker ran before the launch was released");
 }
+void UnavailableNeonRefuses() {
+    // The stub never forms a strip pointer. Its contract is NOT_SUPPORTED for
+    // every argument, including null, rather than the validating NEON kernel.
+    int16_t dummy = 7;
+    Require(HyperCine_ForwardHorizontal26_NEON(nullptr, 1920, 512, 1920, &dummy, 960, &dummy, 960)
+                == HYPERCINE_STATUS_NOT_SUPPORTED,
+            "unavailable horizontal NEON did not refuse");
+    Require(HyperCine_ForwardVertical26_NEON(&dummy, 960, 1536, 960, nullptr, 960, &dummy, 960)
+                == HYPERCINE_STATUS_NOT_SUPPORTED,
+            "unavailable vertical NEON did not refuse");
+}
 void HorizontalRejectsBeforePointers() {
     const int width = 1920;
     const int height = 512;
@@ -211,15 +222,36 @@ void Cg709CompositionMatches() {
     }
 }
 }
+void Cg709RequestMatchesBuild() {
+    FilmScan3Geometry probe;
+    probe.width = 128;
+    probe.height = 24;
+    bool neon_color = false;
+    try {
+        neon_color = detail::CpuFrontend(probe, WaveletIsa::Auto, detail::Cg709Isa::Neon) != nullptr;
+    } catch (const std::runtime_error&) {
+        neon_color = false;
+    }
+    if (!neon_color) {
+        Require(detail::DefaultCpuCg709() == detail::Cg709Isa::Scalar,
+                "non-NEON CG709 default is not scalar");
+        return;
+    }
+    Cg709CompositionMatches();
+}
 int main() {
     try {
         GuardJoinsBeforeRelease();
-        HorizontalRejectsBeforePointers();
-        HorizontalLaunchLeavesBuffers();
-        VerticalLaunchLeavesBuffers();
+        if (HyperCine_IsNEONWaveletAvailable()) {
+            HorizontalRejectsBeforePointers();
+            HorizontalLaunchLeavesBuffers();
+            VerticalLaunchLeavesBuffers();
+        } else {
+            UnavailableNeonRefuses();
+        }
         EncoderFaultDoesNotAdvance();
         EncoderRetryMatchesClean();
-        Cg709CompositionMatches();
+        Cg709RequestMatchesBuild();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
