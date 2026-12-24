@@ -222,6 +222,69 @@ void Cg709CompositionMatches() {
     }
 }
 }
+void DefaultColorMatchesExplicitScalar() {
+    // The ordinary constructor is the Apple default: CG709 NEON there, scalar
+    // everywhere else. The other session is the same wavelet policy with the
+    // color conversion forced to scalar. Packets, rate state and full
+    // coefficient hashes have to match for every session quality, not only
+    // FilmScan 1. Geometry is validated in the constructor, before any
+    // pyramid or retained highpass payload exists.
+#if defined(__APPLE__) && defined(__ARM_NEON)
+    Require(detail::DefaultCpuCg709() == detail::Cg709Isa::Neon,
+            "Apple default CG709 is not NEON");
+#else
+    Require(detail::DefaultCpuCg709() == detail::Cg709Isa::Scalar,
+            "non-Apple default CG709 is not scalar");
+#endif
+    FilmScan3Geometry geom;
+    geom.width = 1920;
+    geom.height = 1080;
+    const auto stride = static_cast<std::size_t>(geom.width) * 4;
+    std::vector<uint8_t> input(stride * geom.height);
+    const hypercine::EncodingQuality qualities[] = {
+        hypercine::EncodingQuality::Low, hypercine::EncodingQuality::Medium,
+        hypercine::EncodingQuality::High, hypercine::EncodingQuality::FilmScan1,
+        hypercine::EncodingQuality::FilmScan2, hypercine::EncodingQuality::FilmScan3};
+    for (const auto quality : qualities) {
+        FilmScan3Encoder ordinary{geom};
+        FilmScan3Encoder scalar{geom};
+        ordinary.SetSessionQuality(quality);
+        scalar.SetSessionQuality(quality);
+        ordinary.SetCoefficientHashing(true);
+        scalar.SetCoefficientHashing(true);
+        detail::FrontendAccess::Use(
+            scalar, detail::CpuFrontend(geom, WaveletIsa::Auto, detail::Cg709Isa::Scalar));
+        for (int frame = 0; frame < 3; ++frame) {
+            reference_fixture::GeneratePhase3AFrame(
+                geom.width, geom.height, frame, reference_fixture::Phase3APattern::DeterministicNoise,
+                input.data(), static_cast<int>(stride), 0x1337beef);
+            const auto a = ordinary.Encode(input.data(), input.size(), stride);
+            const auto b = scalar.Encode(input.data(), input.size(), stride);
+            Require(a.sample == b.sample, "default CG709 packet diverged from explicit scalar");
+            SameState(a.state, b.state, "default CG709 frame state diverged");
+            Require(a.tables.quant == b.tables.quant && a.tables.scale == b.tables.scale,
+                    "default CG709 tables diverged");
+            Require(a.coefficient_hash == FilmScan3CoefficientHash::Full &&
+                        FilmScan3FullCoefficientHashesEqual(a, b),
+                    "default CG709 hashes diverged");
+        }
+        SameState(ordinary.state(), scalar.state(), "default CG709 session state diverged");
+    }
+    bool budget = false;
+    try {
+        FilmScan3Encoder refused{FilmScan3Geometry{12288, 8040}};
+    } catch (const std::length_error&) {
+        budget = true;
+    }
+    Require(budget, "12K encoder constructor did not refuse on the pixel budget");
+    bool format = false;
+    try {
+        FilmScan3Encoder refused{FilmScan3Geometry{17520, 8040}};
+    } catch (const std::invalid_argument&) {
+        format = true;
+    }
+    Require(format, "17K encoder constructor did not refuse the unaligned width");
+}
 void Cg709RequestMatchesBuild() {
     FilmScan3Geometry probe;
     probe.width = 128;
@@ -252,6 +315,7 @@ int main() {
         EncoderFaultDoesNotAdvance();
         EncoderRetryMatchesClean();
         Cg709RequestMatchesBuild();
+        DefaultColorMatchesExplicitScalar();
     } catch (const std::exception& e) {
         std::cerr << e.what() << '\n';
         return 1;
