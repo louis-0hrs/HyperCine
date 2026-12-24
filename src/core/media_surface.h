@@ -47,7 +47,8 @@ struct DeviceIdentity {
     std::uint32_t driver_version = 0;
 };
 
-// True only for a probed, non-CPU backend identity.
+// True only for a probed identity whose backend is Metal, Cuda or Vulkan.
+// The CPU backend and any unknown backend value are never confirmed.
 bool ConfirmedDeviceIdentity(const DeviceIdentity& identity) noexcept;
 
 // True only when both identities are confirmed and describe the same device:
@@ -70,8 +71,9 @@ struct FrameSurfaceDescriptor {
 };
 
 // Returns nullptr when the descriptor is valid, otherwise a stable reason.
-// DeviceBuffer without a non-CPU backend and HostLinear with a device identity
-// are both refused: an ambiguous storage domain cannot be handed off safely.
+// DeviceBuffer without one of the known non-CPU backends (Metal, Cuda or
+// Vulkan) and HostLinear with a device identity are both refused: an ambiguous
+// or unknown storage domain cannot be handed off safely.
 const char* ValidateSurfaceDescriptor(const FrameSurfaceDescriptor& descriptor) noexcept;
 
 // Move-only owning handle for one surface. Copying would alias ownership, so
@@ -162,8 +164,8 @@ struct SurfaceHandoffRecord {
 // staging name: an unnamed implicit copy is what this seam exists to prevent.
 class SurfaceHandoffLog final {
 public:
-    // Throws std::logic_error for a copy plan without a staging name or a
-    // staging name on a non-copy plan.
+    // Throws std::logic_error for a copy plan without a staging name, a
+    // staging name on a non-copy plan, or an unknown handoff kind or reason.
     void Record(const SurfaceHandoffPlan& plan);
     const std::vector<SurfaceHandoffRecord>& records() const noexcept { return records_; }
     std::size_t StagingCopyCount() const noexcept;

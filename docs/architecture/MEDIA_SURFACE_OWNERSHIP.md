@@ -34,17 +34,21 @@ device id and driver version.
 Descriptor rules (`ValidateSurfaceDescriptor`):
 
 - Geometry must be positive and `byte_extent` must be nonzero.
-- A `DeviceBuffer` requires a non-CPU backend. It may be unconfirmed; the
-  planner then treats it as unknown and stages it.
+- A `DeviceBuffer` requires one of the known non-CPU backends (`Metal`, `Cuda`
+  or `Vulkan`). An out-of-range backend value is refused even when `confirmed`
+  is true. A device buffer may be unconfirmed; the planner then treats it as
+  unknown and stages it.
 - A `HostLinear` surface must carry the default CPU/unconfirmed identity. A
   host-linear descriptor that claims a device is ambiguous and is refused.
-- Unknown enum values are refused.
+- Unknown enum values are refused, including unknown pixel formats, storage
+  kinds and device backends.
 
-`ConfirmedDeviceIdentity` is true only for `confirmed && backend != Cpu`.
-`SameConfirmedDevice` compares backend, vendor id, device id and driver version
-and is false whenever either side is unconfirmed, including two copies of the
-same default/unconfirmed value. A build flag or a caller's guess is not a
-probe.
+`ConfirmedDeviceIdentity` is true only for `confirmed` with a `Metal`, `Cuda`
+or `Vulkan` backend; the CPU backend and any out-of-range backend value are
+never confirmed. `SameConfirmedDevice` compares backend, vendor id, device id
+and driver version and is false whenever either side is unconfirmed, including
+two copies of the same default/unconfirmed value or two identical fabricated
+out-of-range backend values. A build flag or a caller's guess is not a probe.
 
 ## Ownership handle
 
@@ -85,11 +89,13 @@ source byte count; nothing is an implicit copy and nothing silently converts.
 ## Logging rule
 
 `SurfaceHandoffLog::Record` refuses an `ExplicitStagingCopy` with an empty
-staging name or zero staged bytes, and refuses a non-copy plan that names a
-staging buffer. `PlanAndRecordSurfaceHandoff` plans and records in one call so
-a copy decision cannot be returned to a consumer without a log entry; refusals
-are recorded too, so every decision is visible. `StagingCopyCount()` counts
-only actual copies and `Last()` returns the most recent record.
+staging name or zero staged bytes, refuses a non-copy plan that names a
+staging buffer, and refuses a plan with an unknown handoff kind or reason so a
+forged plan cannot be recorded as a non-copy decision.
+`PlanAndRecordSurfaceHandoff` plans and records in one call so a copy decision
+cannot be returned to a consumer without a log entry; refusals are recorded
+too, so every decision is visible. `StagingCopyCount()` counts only actual
+copies and `Last()` returns the most recent record.
 
 ## Include boundary
 
@@ -101,9 +107,12 @@ VideoToolbox, OpenCL or SYCL header, and none exposes the seam identifiers.
 contract scans real headers and seam sources, ignores comments, and proves
 itself with planted `<cuda.h>`, `<d3d12.h>`, `Metal/Metal.h` and
 `libavcodec/avcodec.h` includes plus a planted header in a scratch copy of the
-public tree. The existing `public_header_c`, `public_header_cpp`,
-`cpu_isa_include_boundary_contract` and `upstream_off_configure_contract`
-gates remain unchanged and are re-run as part of S4 evidence.
+public tree. The scan covers the `*.h` headers under `include/hypercine/` and
+inspects their include directives directly; transitive SDK inclusion through an
+intermediate project header is outside this scanner's scope. The existing
+`public_header_c`, `public_header_cpp`, `cpu_isa_include_boundary_contract`
+and `upstream_off_configure_contract` gates remain unchanged and are re-run as
+part of S4 evidence.
 
 ## Out of scope
 

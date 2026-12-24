@@ -12,7 +12,15 @@
 namespace hypercine { namespace standalone { namespace detail {
 
 bool ConfirmedDeviceIdentity(const DeviceIdentity& identity) noexcept {
-    return identity.confirmed && identity.backend != SurfaceBackend::Cpu;
+    if (!identity.confirmed) return false;
+    switch (identity.backend) {
+    case SurfaceBackend::Metal:
+    case SurfaceBackend::Cuda:
+    case SurfaceBackend::Vulkan:
+        return true;
+    default:
+        return false;
+    }
 }
 
 bool SameConfirmedDevice(const DeviceIdentity& a, const DeviceIdentity& b) noexcept {
@@ -43,9 +51,16 @@ const char* ValidateSurfaceDescriptor(const FrameSurfaceDescriptor& descriptor) 
             return "host-linear surface must not carry a device identity";
         return nullptr;
     case SurfaceStorage::DeviceBuffer:
-        if (descriptor.device.backend == SurfaceBackend::Cpu)
+        switch (descriptor.device.backend) {
+        case SurfaceBackend::Metal:
+        case SurfaceBackend::Cuda:
+        case SurfaceBackend::Vulkan:
+            return nullptr;
+        case SurfaceBackend::Cpu:
             return "device buffer requires a non-CPU backend";
-        return nullptr;
+        default:
+            return "unknown surface device backend";
+        }
     }
     return "unknown surface storage";
 }
@@ -111,6 +126,36 @@ SurfaceHandoffPlan Staging(SurfaceHandoffReason reason, const char* name,
     plan.detail = detail;
     return plan;
 }
+
+bool KnownHandoffKind(SurfaceHandoffKind kind) noexcept {
+    switch (kind) {
+    case SurfaceHandoffKind::ZeroCopySameDevice:
+    case SurfaceHandoffKind::DirectHostAccess:
+    case SurfaceHandoffKind::ExplicitStagingCopy:
+    case SurfaceHandoffKind::Refused:
+        return true;
+    default:
+        return false;
+    }
+}
+
+bool KnownHandoffReason(SurfaceHandoffReason reason) noexcept {
+    switch (reason) {
+    case SurfaceHandoffReason::ConfirmedSameDevice:
+    case SurfaceHandoffReason::CpuReadsHostLinear:
+    case SurfaceHandoffReason::DeviceToHostStaging:
+    case SurfaceHandoffReason::HostToDeviceStaging:
+    case SurfaceHandoffReason::CrossDeviceStaging:
+    case SurfaceHandoffReason::UnconfirmedDeviceStaging:
+    case SurfaceHandoffReason::InvalidSurface:
+    case SurfaceHandoffReason::FormatMismatch:
+    case SurfaceHandoffReason::GeometryMismatch:
+    case SurfaceHandoffReason::InsufficientDestinationExtent:
+        return true;
+    default:
+        return false;
+    }
+}
 } // namespace
 
 SurfaceHandoffPlan PlanSurfaceHandoff(const FrameSurfaceDescriptor& source,
@@ -159,6 +204,10 @@ SurfaceHandoffPlan PlanSurfaceHandoff(const FrameSurfaceDescriptor& source,
 }
 
 void SurfaceHandoffLog::Record(const SurfaceHandoffPlan& plan) {
+    if (!KnownHandoffKind(plan.kind))
+        throw std::logic_error("unknown surface handoff kind");
+    if (!KnownHandoffReason(plan.reason))
+        throw std::logic_error("unknown surface handoff reason");
     const bool copy = plan.kind == SurfaceHandoffKind::ExplicitStagingCopy;
     if (copy && plan.staging_name.empty())
         throw std::logic_error("explicit staging copy requires a non-empty staging name");

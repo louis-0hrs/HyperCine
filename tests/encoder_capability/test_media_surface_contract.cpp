@@ -90,6 +90,21 @@ void DescriptorValidation() {
     device_with_cpu.device.backend = SurfaceBackend::Cpu;
     Require(ValidateSurfaceDescriptor(device_with_cpu) != nullptr,
             "device buffer with CPU backend accepted");
+    Require(ValidateSurfaceDescriptor(Device(SurfaceBackend::Metal)) == nullptr,
+            "valid Metal device descriptor refused");
+    Require(ValidateSurfaceDescriptor(Device(SurfaceBackend::Vulkan)) == nullptr,
+            "valid Vulkan device descriptor refused");
+
+    // An unknown backend value is refused even when callers set confirmed=true.
+    auto device_unknown_99 = Device(static_cast<SurfaceBackend>(99), true);
+    Require(ValidateSurfaceDescriptor(device_unknown_99) != nullptr,
+            "confirmed device buffer with unknown backend 99 accepted");
+    auto device_unknown_0 = Device(static_cast<SurfaceBackend>(0), true);
+    Require(ValidateSurfaceDescriptor(device_unknown_0) != nullptr,
+            "confirmed device buffer with unknown backend 0 accepted");
+    auto device_unknown_unconfirmed = Device(static_cast<SurfaceBackend>(99), false);
+    Require(ValidateSurfaceDescriptor(device_unknown_unconfirmed) != nullptr,
+            "unconfirmed device buffer with unknown backend 99 accepted");
     auto device_zero_extent = Device();
     device_zero_extent.byte_extent = 0;
     Require(ValidateSurfaceDescriptor(device_zero_extent) != nullptr,
@@ -102,9 +117,22 @@ void DeviceIdentityRules() {
             "unconfirmed CUDA identity confirmed");
     Require(!ConfirmedDeviceIdentity(Device(SurfaceBackend::Cpu, true).device),
             "confirmed CPU identity accepted as device");
+    const auto unknown_99 = Device(static_cast<SurfaceBackend>(99), true).device;
+    const auto unknown_0 = Device(static_cast<SurfaceBackend>(0), true).device;
+    Require(!ConfirmedDeviceIdentity(unknown_99),
+            "unknown backend 99 with confirmed=true accepted as confirmed device");
+    Require(!ConfirmedDeviceIdentity(unknown_0),
+            "unknown backend 0 with confirmed=true accepted as confirmed device");
+    Require(!SameConfirmedDevice(unknown_99, unknown_99),
+            "two identical confirmed unknown-backend 99 identities matched");
+    Require(!SameConfirmedDevice(unknown_0, unknown_0),
+            "two identical confirmed unknown-backend 0 identities matched");
     const auto cuda = Device(SurfaceBackend::Cuda).device;
     const auto vulkan = Device(SurfaceBackend::Vulkan).device;
+    const auto metal = Device(SurfaceBackend::Metal).device;
     Require(ConfirmedDeviceIdentity(cuda), "confirmed CUDA identity rejected");
+    Require(ConfirmedDeviceIdentity(vulkan), "confirmed Vulkan identity rejected");
+    Require(ConfirmedDeviceIdentity(metal), "confirmed Metal identity rejected");
     Require(SameConfirmedDevice(cuda, cuda), "identical confirmed identity did not match");
     Require(!SameConfirmedDevice(cuda, Device(SurfaceBackend::Cuda, false).device),
             "unconfirmed identity matched a confirmed device");
@@ -167,6 +195,25 @@ void HandleOwnership() {
         Require(releases == 1, "second Reset released twice");
     }
     Require(releases == 2, "destructors did not release each remaining owner exactly once");
+
+    // Move-assigning onto a live handle must release the overwritten owner
+    // exactly once and keep the incoming owner; the moved-from source is empty.
+    {
+        SurfaceHandle target = SurfaceHandle::Adopt(descriptor, new int(11), ReleaseHeap);
+        auto incoming = SurfaceHandle::Adopt(descriptor, new int(12), ReleaseHeap);
+        Require(releases == 2 && !target.empty() && !incoming.empty(),
+                "adopting live handles released early");
+        target = std::move(incoming);
+        Require(releases == 3,
+                "move assignment over a live handle did not release the overwritten owner once");
+        Require(incoming.empty() && !target.empty(),
+                "move assignment over a live handle left source or target wrong");
+        target.Reset();
+        Require(releases == 4, "move-assigned target did not release the incoming owner once");
+        target.Reset();
+        Require(releases == 4, "second Reset after live-target assignment released twice");
+    }
+    Require(releases == 4, "destructor after live-target assignment released again");
 
     bool threw = false;
     int stack_owner = 0;
@@ -252,6 +299,36 @@ void HandoffMatrix() {
                                                          1280ull * 720ull * 4ull)),
                SurfaceHandoffKind::Refused, SurfaceHandoffReason::GeometryMismatch, "", 0,
                "geometry mismatch");
+    // Width and height are pinned independently; the destination extent is
+    // large enough that only the geometry comparison can refuse these.
+    ExpectPlan(PlanSurfaceHandoff(Host(1920, 1080),
+                                  Host(1280, 1080, SourcePixelFormat::Bgra8, bytes)),
+               SurfaceHandoffKind::Refused, SurfaceHandoffReason::GeometryMismatch, "", 0,
+               "width-only geometry mismatch");
+    ExpectPlan(PlanSurfaceHandoff(Host(1920, 1080),
+                                  Host(1920, 720, SourcePixelFormat::Bgra8, bytes)),
+               SurfaceHandoffKind::Refused, SurfaceHandoffReason::GeometryMismatch, "", 0,
+               "height-only geometry mismatch");
+    ExpectPlan(PlanSurfaceHandoff(cuda,
+                                  Device(SurfaceBackend::Cuda, true, 0x10de, 0x0b38, 0x125a,
+                                         1920, 720, SourcePixelFormat::Bgra8, bytes)),
+               SurfaceHandoffKind::Refused, SurfaceHandoffReason::GeometryMismatch, "", 0,
+               "device height-only geometry mismatch");
+    // Out-of-range backend values never validate and never enable zero-copy.
+    const auto unknown_backend_99 = Device(static_cast<SurfaceBackend>(99), true);
+    const auto unknown_backend_0 = Device(static_cast<SurfaceBackend>(0), true);
+    ExpectPlan(PlanSurfaceHandoff(unknown_backend_99, unknown_backend_99),
+               SurfaceHandoffKind::Refused, SurfaceHandoffReason::InvalidSurface, "", 0,
+               "unknown backend 99 self-handoff");
+    ExpectPlan(PlanSurfaceHandoff(unknown_backend_0, unknown_backend_0),
+               SurfaceHandoffKind::Refused, SurfaceHandoffReason::InvalidSurface, "", 0,
+               "unknown backend 0 self-handoff");
+    ExpectPlan(PlanSurfaceHandoff(cuda, unknown_backend_99),
+               SurfaceHandoffKind::Refused, SurfaceHandoffReason::InvalidSurface, "", 0,
+               "confirmed device to unknown backend 99");
+    ExpectPlan(PlanSurfaceHandoff(unknown_backend_0, cuda),
+               SurfaceHandoffKind::Refused, SurfaceHandoffReason::InvalidSurface, "", 0,
+               "unknown backend 0 to confirmed device");
     auto small = Host();
     small.byte_extent = bytes - 16;
     ExpectPlan(PlanSurfaceHandoff(host, small), SurfaceHandoffKind::Refused,
@@ -341,6 +418,28 @@ void LoggingContract() {
         threw = true;
     }
     Require(threw, "zero-byte staging copy was accepted");
+
+    SurfaceHandoffPlan unknown_kind;
+    unknown_kind.kind = static_cast<SurfaceHandoffKind>(99);
+    unknown_kind.reason = SurfaceHandoffReason::ConfirmedSameDevice;
+    threw = false;
+    try {
+        log.Record(unknown_kind);
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    Require(threw, "unknown handoff kind 99 was accepted");
+
+    SurfaceHandoffPlan unknown_reason;
+    unknown_reason.kind = SurfaceHandoffKind::DirectHostAccess;
+    unknown_reason.reason = static_cast<SurfaceHandoffReason>(99);
+    threw = false;
+    try {
+        log.Record(unknown_reason);
+    } catch (const std::logic_error&) {
+        threw = true;
+    }
+    Require(threw, "unknown handoff reason 99 was accepted");
     Require(log.records().size() == 3, "rejected records changed the log");
 }
 
