@@ -11,7 +11,9 @@ import json
 import math
 import operator
 from pathlib import Path
+import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -178,13 +180,13 @@ def run(command, timeout=300):
 
 
 def manifest_root(corpus, quality, tier):
-    legacy = corpus/quality/'manifest.json'
-    if legacy.exists():
-        return corpus/quality
-    tiered = corpus/quality/tier/'manifest.json'
-    if not tiered.exists():
-        raise FileNotFoundError(f'No manifest for {quality}/{tier} in corpus')
-    return corpus/quality/tier
+    tiered = corpus/quality/tier
+    if (tiered/'manifest.json').exists():
+        return tiered
+    legacy = corpus/quality
+    if (legacy/'manifest.json').exists():
+        return legacy
+    raise FileNotFoundError(f'No manifest for {quality}/{tier} in corpus')
 
 
 def load_manifest(root):
@@ -356,13 +358,15 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
     frames = sorted(manifest['frames'], key=lambda f: f['frame_order'])
     if [f['frame_index'] for f in frames] != list(range(len(frames))):
         raise ValueError('Sequence manifest is not contiguous')
+    if any(i < 0 or i >= len(frames) for i in indices):
+        raise ValueError('Sequence sample index outside manifest')
     packets = [verified_packet(root, manifest, frame) for frame in frames]
     width, height = frames[0]['width'], frames[0]['height']
     if any((f['width'], f['height']) != (width, height) for f in frames):
         raise ValueError('Mixed geometry in sequence manifest')
-    if any(i < 0 or i >= len(frames) for i in indices):
-        raise ValueError('Sequence sample index outside manifest')
     work = Path(args.work)/'sequence'
+    if work.resolve() != work.parent.resolve()/work.name:
+        raise ValueError('Sequence work directory must not redirect to another location')
     work.mkdir(parents=True, exist_ok=True)
     listing = work/'packets.txt'
     listing.write_text('\n'.join(str(root/f"frames/{manifest['profile']['quality']}-sequence-{width}x{height}/frame_{f['frame_index']:04d}/sdk.cfhd") for f in frames) + '\n', encoding='utf-8')
@@ -388,14 +392,20 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
         ffmpeg_hashes.append([digest(raw[n*frame_bytes:(n+1)*frame_bytes]) for n in range(len(indices))])
     records = []
     raw = (work/'ffmpeg-selected-0.p10').read_bytes()
+    # Only canonical index names are reserved; do not recurse or follow links.
+    for path in work.iterdir():
+        if re.fullmatch(r'ffmpeg-frame-(?:[0-9]{4}|[1-9][0-9]{4,})\.p10', path.name) and \
+                stat.S_ISREG(path.lstat().st_mode):
+            path.unlink()
     for position, index in enumerate(indices):
         independent = work/f'independent_{index:04d}.p10'
         # Independent per-packet control: same packet, fresh decoder instance.
         packet_path = root/f"frames/{manifest['profile']['quality']}-sequence-{width}x{height}/frame_{index:04d}/sdk.cfhd"
         run([args.sdk_dump, packet_path, independent, width, height])
-        ffmpeg_frame = work/f'ffmpeg-selected-{position}.p10'
+        ffmpeg_frame = work/f'ffmpeg-frame-{index:04d}.p10'
         frame_bytes = width*height*4
-        ffmpeg_frame.write_bytes(raw[position*frame_bytes:(position+1)*frame_bytes])
+        with ffmpeg_frame.open('xb') as extracted:
+            extracted.write(raw[position*frame_bytes:(position+1)*frame_bytes])
         stateful_frame = work/'stateful-0'/f'frame_{index:04d}.p10'
         planes = compare(stateful_frame.read_bytes(), ffmpeg_frame.read_bytes(), width, height)
         records.append(dict(frame_index=index, pattern=frames[index]['pattern'],
