@@ -204,6 +204,25 @@ HYPERCINE_ENTROPY_ALWAYS_INLINE ReadyCode PrepCoefficient(int v) {
     const auto code = kFusedMagnitude[magnitude < 1024u ? magnitude : 1023u];
     return ReadyCode{code.bits | static_cast<uint32_t>(v < 0), code.size};
 }
+// Dense FilmScan 1 bands keep almost every nonzero inside -128..127.
+// The signed entry already includes the sign bit and the extra size.
+constexpr std::array<ReadyCode,256> HotSigned() {
+    std::array<ReadyCode,256> out{};
+    for (int i=0;i<256;++i) {
+        const int v=i-128;
+        const unsigned mag=static_cast<unsigned>(v<0 ? -v : v);
+        const auto code=kFusedMagnitude[mag];
+        out[static_cast<unsigned>(i)]=ReadyCode{code.bits | static_cast<uint32_t>(v<0), code.size};
+    }
+    return out;
+}
+inline constexpr auto kHotSigned=HotSigned();
+static_assert(kHotSigned[128].bits==0 && kHotSigned[128].size==2);
+HYPERCINE_ENTROPY_ALWAYS_INLINE ReadyCode PrepFast(int v) {
+    const unsigned idx=static_cast<unsigned>(v+128);
+    if (idx<256u) return kHotSigned[idx];
+    return PrepCoefficient(v);
+}
 HYPERCINE_ENTROPY_NOINLINE
 std::vector<uint8_t> PackHighpassChecked(const Plane& p, detail::EntropyBits& bits) {
     unsigned run=0;
@@ -268,11 +287,11 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
         while(x<width) {
             while(x<width && row[x]==0) { ++run; ++x; }
             if(x==width) break;
-            ReadyCode cur=PrepCoefficient(row[x]);
+            ReadyCode cur=PrepFast(row[x]);
             ++x;
             if(run) { FlushRun(cache, pending, out, end, run); run=0; }
             while(x<width && row[x]!=0) {
-                ReadyCode nxt=PrepCoefficient(row[x]);
+                ReadyCode nxt=PrepFast(row[x]);
                 PutLocal(cache, pending, out, end, cur.bits, cur.size);
                 cur=nxt;
                 ++x;
