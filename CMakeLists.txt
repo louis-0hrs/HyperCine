@@ -150,6 +150,19 @@ function(hypercine_register_sdk_free_contracts)
     set_tests_properties(ffmpeg_oracle_process_contract
         ffmpeg_oracle_process_contract_optimized PROPERTIES
         LABELS "validation;reference-oracle" TIMEOUT 120)
+    # Issue #10 slice 2: the committed corpus manifests must stay schema-conform.
+    # Runner-free: reads only the committed JSON; HYPERCINE_REFERENCE_CORPUS_ROOT
+    # optionally enables the artifact existence and byte-length checks. Registered
+    # here so the standalone build does not return without these two tests.
+    add_test(NAME reference_corpus_manifest_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_manifest.py")
+    add_test(NAME reference_corpus_manifest_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_manifest.py")
+    set_tests_properties(reference_corpus_manifest_contract
+        reference_corpus_manifest_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
     set(contracts "${PROJECT_SOURCE_DIR}/tests")
     foreach(required_file IN ITEMS
             "${PROJECT_SOURCE_DIR}/tests/test_compat_qualification.py"
@@ -1350,8 +1363,45 @@ if(HYPERCINE_BUILD_STANDALONE)
         endforeach()
         add_test(NAME standalone_gate_guardrails COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/ci/test_standalone_gate.py")
+        # #303: the mirrored gate measured 45-60 s on the Windows host, so the
+        # 60 s ceiling was reached or exceeded; bound it at 180 s.
         set_tests_properties(standalone_gate_guardrails PROPERTIES
-            LABELS "validation;gate-integrity" TIMEOUT 60)
+            LABELS "validation;gate-integrity" TIMEOUT 180)
+        # Issue #303 S11: the upstream verifier sources the runner imports
+        # and the gate requires must also fail configuration when missing;
+        # a deleted verifier is not left to fail only when the gate runs.
+        foreach(guard_file IN ITEMS
+                "${PROJECT_SOURCE_DIR}/ci/check_upstream_immutable.py"
+                "${PROJECT_SOURCE_DIR}/ci/test_upstream_immutable.py")
+            if(NOT EXISTS "${guard_file}" OR IS_DIRECTORY "${guard_file}")
+                message(FATAL_ERROR "Required standalone upstream verifier source missing: ${guard_file}")
+            endif()
+        endforeach()
+        # Issue #303 S12: every .py/.json source argument of the mandatory
+        # standalone commands must exist when configuring, not only when CTest
+        # runs it; the helper imports the runner, so it follows the S11 guard.
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/ci/check_required_command_sources.py"
+                "${PROJECT_SOURCE_DIR}"
+            RESULT_VARIABLE required_command_sources_result
+            ERROR_VARIABLE required_command_sources_error)
+        if(NOT required_command_sources_result STREQUAL "0")
+            message(FATAL_ERROR "${required_command_sources_error}")
+        endif()
+        # Issue #303 S14: the six remaining {source} fixture arguments of
+        # the mandatory standalone commands (four files, two directories)
+        # must exist with the expected type when configuring; the helper
+        # imports the S12 helper, so it follows the S12 guard.
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/ci/check_required_command_fixture_sources.py"
+                "${PROJECT_SOURCE_DIR}"
+            RESULT_VARIABLE required_command_fixture_sources_result
+            ERROR_VARIABLE required_command_fixture_sources_error)
+        if(NOT required_command_fixture_sources_result STREQUAL "0")
+            message(FATAL_ERROR "${required_command_fixture_sources_error}")
+        endif()
         add_test(NAME rgb444_packet_probe COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_probe.py")
         # Issue #37: the measured band contract of original RGB444 packets. This
