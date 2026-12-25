@@ -269,17 +269,15 @@ std::vector<FilmScan3Frame> FilmScan3Encoder::EncodeSequence(
     auto submit=[&](const uint8_t* frame,std::size_t frame_bytes,std::size_t frame_stride) {
         selected->SubmitTransform(frame,frame_bytes,geometry.width,geometry.height,frame_stride,false);
     };
-    // Abandon only a submit that Complete has not already cleared.
+    // A failed pull can leave a staged input even when no command is in flight.
     struct Drain {
         detail::Frontend* frontend=nullptr;
-        bool armed=false;
+        bool armed=true;
         ~Drain() { if(armed && frontend) frontend->AbandonTransform(); }
     } drain{selected.get()};
     const auto fill=Clock::now();
     submit(data,bytes,stride);
-    drain.armed=true;
     auto prepared=selected->CompleteTransform();
-    drain.armed=false;
     if(on_slot) on_slot(slot_context, -1, elapsed(fill));
     // The frame after the one about to be packed is copied before the steady
     // slots. Its replacement is then copied while that pack runs, into the
@@ -303,7 +301,6 @@ std::vector<FilmScan3Frame> FilmScan3Encoder::EncodeSequence(
         const auto slot=Clock::now();
         if(have_upcoming) {
             submit(upcoming,upcoming_bytes,upcoming_stride);
-            drain.armed=true;
         }
         if(have_after) {
             selected->BeginInputStage(after,after_bytes,geometry.width,geometry.height,after_stride);
@@ -318,10 +315,12 @@ std::vector<FilmScan3Frame> FilmScan3Encoder::EncodeSequence(
         }
         if(have_upcoming) {
             prepared=selected->CompleteTransform();
-            drain.armed=false;
         }
         if(on_slot) on_slot(slot_context, static_cast<int>(out.back().state.frame_index), elapsed(slot));
-        if(!have_upcoming) return out;
+        if(!have_upcoming) {
+            drain.armed=false;
+            return out;
+        }
         upcoming=after; upcoming_bytes=after_bytes; upcoming_stride=after_stride;
         have_upcoming=have_after;
     }

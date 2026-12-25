@@ -55,7 +55,8 @@ struct Frontend {
     virtual FrontendFrame CompleteTransform() {
         throw std::logic_error("frontend cannot overlap a following frame");
     }
-    // Waits out a submit and drops it. Nothing in flight is not an error.
+    // Waits out a submit and discards any staged input and borrowed frame.
+    // Safe after FinishInputStage, even when no command is in flight.
     virtual void AbandonTransform() noexcept {}
     // Serial Encode() drops the previous borrowed frame before reusing its slot.
     // EncodeSequence does not: that frame is still being packed.

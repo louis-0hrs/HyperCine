@@ -134,8 +134,12 @@ public:
     FilmScan3Frame Encode(const Planes& planes);
     FilmScan3Frame Encode(const Planes& planes, const FilmScan3Metadata& metadata);
     // Pulls frames in order. pull returns false at the end. The bytes it
-    // exposes only have to stay valid until pull returns; Metal copies them
-    // before the next pull. Each sample, limiter state and coefficient hash
+    // exposes must stay readable and unchanged after pull returns until the
+    // next pull or until EncodeSequence exits, whichever comes first. Metal
+    // copies them before the next pull. On failure, already packed frames
+    // have advanced session state even though no vector is returned. A
+    // prefetched frame may have been pulled but not packed. Each sample,
+    // limiter state and coefficient hash
     // matches Encode() on the same bytes. On Metal, the wavelet command for
     // frame N+1 is submitted before the CPU packs frame N. Other backends
     // stay serial. on_slot may be null. It is called with frame < 0 and the

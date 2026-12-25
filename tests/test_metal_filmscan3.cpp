@@ -175,6 +175,34 @@ int main(int argc,char** argv){try{
         const auto twice=detail::ReadMetalTiming(*seq_gpu);
         if(twice.buffer_allocations!=allocated || twice.command_buffers-once.command_buffers!=6 || twice.waits-once.waits!=6)
             throw std::runtime_error("overlapped workspace was not reused");
+        // A throwing third pull leaves the second frame staged but not submitted.
+        // A new sequence must consume its own input, not that abandoned frame.
+        seq_metal.Reset();
+        metal_src.first=0;
+        bool interrupted=false;
+        try {
+            seq_metal.EncodeSequence(+[](void* ctx,const uint8_t*& data,std::size_t& bytes,std::size_t& stride) {
+                auto* source=static_cast<std::pair<int, AlignedVector<uint8_t>*>*>(ctx);
+                if(source->first==2) throw std::runtime_error("third pull");
+                GeneratePhase3AFrame(1920,1080,source->first,static_cast<Phase3APattern>(source->first%11),
+                                     source->second->data(),7680,0x1337beef);
+                data=source->second->data(); bytes=source->second->size(); stride=7680;
+                ++source->first;
+                return true;
+            }, &metal_src);
+        } catch(const std::runtime_error& error) {
+            interrupted=std::string(error.what())=="third pull";
+        }
+        if(!interrupted || seq_metal.state().frame_index!=0)
+            throw std::runtime_error("interrupted sequence committed a frame");
+        metal_src.first=0;
+        auto retry=seq_metal.EncodeSequence(+pull, &metal_src);
+        if(retry.size()!=serial.size()) throw std::runtime_error("retry sequence length diverged");
+        for(std::size_t i=0;i<serial.size();++i) {
+            metal_test::EqualPacket(serial[i].sample, retry[i].sample);
+            if(!FilmScan3FullCoefficientHashesEqual(serial[i], retry[i]))
+                throw std::runtime_error("retry sequence coefficient hashes diverged");
+        }
         std::cout<<"PASS overlapped 6-frame sequence matches serial packets and reuses the Metal workspace\n";
     }
     rusage usage{};getrusage(RUSAGE_SELF,&usage);std::cout<<"process_peak_rss_bytes="<<usage.ru_maxrss<<"\nPASS exact full-storage planes, 3 wavelet levels, borders/prescale, packets, repeated encode/reset\n";

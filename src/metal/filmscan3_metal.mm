@@ -225,6 +225,9 @@ public:
     bool OverlapsNextFrame() const noexcept override { return true; }
     void ReleaseBorrowedFrame() noexcept override { held_=-1; }
     void AbandonTransform() noexcept override {
+        // StageGuard has joined the copy. Never consume a staged frame from a failed sequence.
+        staged_slot_=-1;
+        held_=-1;
         if(!inflight_.active) return;
         @autoreleasepool {
             if(inflight_.command) [inflight_.command waitUntilCompleted];
