@@ -91,6 +91,14 @@ public:
     }
     void AbandonTransform() noexcept override { inner_->AbandonTransform(); }
     void ReleaseBorrowedFrame() noexcept override { inner_->ReleaseBorrowedFrame(); }
+    void BeginInputStage(const uint8_t* data, std::size_t bytes, int width, int height,
+                         std::size_t stride) override {
+        RequireBoundGeometry();
+        if(width!=geometry_.width || height!=geometry_.height)
+            throw std::invalid_argument("staged frame differs from the bound session");
+        inner_->BeginInputStage(data, bytes, width, height, stride);
+    }
+    void FinishInputStage() override { inner_->FinishInputStage(); }
 };
 class Cpu final : public Frontend {
     FilmScan3Geometry geometry_;

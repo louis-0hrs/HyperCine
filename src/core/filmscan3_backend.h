@@ -60,6 +60,13 @@ struct Frontend {
     // Serial Encode() drops the previous borrowed frame before reusing its slot.
     // EncodeSequence does not: that frame is still being packed.
     virtual void ReleaseBorrowedFrame() noexcept {}
+    // Copy the next input into the idle Metal buffer without committing it.
+    // The source must stay unchanged until FinishInputStage. A frontend that
+    // does not overlap throws. Finish is a no-op when nothing is staged.
+    virtual void BeginInputStage(const uint8_t*, std::size_t, int, int, std::size_t) {
+        throw std::logic_error("frontend cannot stage an input");
+    }
+    virtual void FinishInputStage() {}
     virtual bool ProfileHost() const { return false; }
     virtual void RecordHostTiming(const HostTiming&) {}
 };

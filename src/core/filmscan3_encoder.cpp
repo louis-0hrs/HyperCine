@@ -281,24 +281,49 @@ std::vector<FilmScan3Frame> FilmScan3Encoder::EncodeSequence(
     auto prepared=selected->CompleteTransform();
     drain.armed=false;
     if(on_slot) on_slot(slot_context, -1, elapsed(fill));
+    // The frame after the one about to be packed is copied before the steady
+    // slots. Its replacement is then copied while that pack runs, into the
+    // input buffer the GPU is not reading. The caller's bytes may be one
+    // buffer, so the copy finishes before the next pull.
+    const uint8_t* upcoming=nullptr; std::size_t upcoming_bytes=0, upcoming_stride=0;
+    bool have_upcoming=pull(context,upcoming,upcoming_bytes,upcoming_stride);
+    if(have_upcoming) {
+        selected->BeginInputStage(upcoming,upcoming_bytes,geometry.width,geometry.height,upcoming_stride);
+        selected->FinishInputStage();
+    }
+    struct StageGuard {
+        detail::Frontend* frontend=nullptr;
+        bool armed=false;
+        ~StageGuard() { if(armed && frontend) frontend->FinishInputStage(); }
+    } stage{selected.get()};
     std::vector<FilmScan3Frame> out;
     for(;;) {
-        const uint8_t* next_data=nullptr; std::size_t next_bytes=0, next_stride=0;
-        const bool more=pull(context,next_data,next_bytes,next_stride);
+        const uint8_t* after=nullptr; std::size_t after_bytes=0, after_stride=0;
+        const bool have_after=have_upcoming && pull(context,after,after_bytes,after_stride);
         const auto slot=Clock::now();
-        if(more) {
-            submit(next_data,next_bytes,next_stride);
+        if(have_upcoming) {
+            submit(upcoming,upcoming_bytes,upcoming_stride);
             drain.armed=true;
+        }
+        if(have_after) {
+            selected->BeginInputStage(after,after_bytes,geometry.width,geometry.height,after_stride);
+            stage.armed=true;
         }
         // Copy the frontend pointer. EncodePrepared stores its by-value argument
         // and must not empty the pointer this loop still submits through.
         out.push_back(EncodePrepared(selected, std::move(prepared), DefaultMetadata(state_.frame_index)));
-        if(more) {
+        if(stage.armed) {
+            selected->FinishInputStage();
+            stage.armed=false;
+        }
+        if(have_upcoming) {
             prepared=selected->CompleteTransform();
             drain.armed=false;
         }
         if(on_slot) on_slot(slot_context, static_cast<int>(out.back().state.frame_index), elapsed(slot));
-        if(!more) return out;
+        if(!have_upcoming) return out;
+        upcoming=after; upcoming_bytes=after_bytes; upcoming_stride=after_stride;
+        have_upcoming=have_after;
     }
 }
 FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend> selected,
