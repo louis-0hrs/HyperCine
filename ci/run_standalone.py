@@ -107,6 +107,9 @@ REQUIRED = {
     # must not disappear from standalone CI without the gate turning red.
     'backend_capability_matrix', 'backend_capability_selection',
     'backend_capability_refusals',
+    # #34 S4: the surface/ownership seam must stay in the standalone inventory.
+    'media_surface_contract', 'media_surface_include_boundary_contract',
+    'media_surface_include_boundary_contract_optimized',
     # #34 S6: losing the ASIC boundary contract would let a fixed-function
     # encoder reference enter the CFHD sample path unnoticed.
     'media_asic_boundary_contract', 'media_asic_boundary_contract_optimized',
@@ -490,6 +493,15 @@ REQUIRED_COMMAND_SPECS = {
         '-DTEST_NAME=backend_capability_refusals',
         '-P', '{source}/cmake/require_success_marker.cmake'),
         ('cpu', 'capability', 'refusals'), 120),
+    # #34 S4: the surface seam uses the same exit-zero marker wrapper.
+    'media_surface_contract': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:test_media_surface_contract}',
+        '-DTEST_MARKER=MEDIA-SURFACE PASS',
+        '-DTEST_NAME=media_surface_contract',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('cpu', 'capability', 'surface', 'ownership'), 120),
+    'media_surface_include_boundary_contract': (('{python}', '-B', '{source}/tests/test_media_surface_include_boundary.py',), ('cpu', 'api', 'header', 'surface'), 120),
+    'media_surface_include_boundary_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_media_surface_include_boundary.py',), ('cpu', 'api', 'header', 'surface'), 120),
     # #34 S7: the measured-performance selection seam and per-device
     # measurement schema verifier stay bound in the strict gate.
     'measured_backend_selection_contract': (('{cmake}',
