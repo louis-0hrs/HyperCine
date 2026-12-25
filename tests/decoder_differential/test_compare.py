@@ -60,12 +60,26 @@ class SelectionTest(unittest.TestCase):
         sha = digest(packet)
         frame = dict(frame_index=3, width=1920, height=1080, pattern='Gradient', sdk_sha256=sha)
         artifact = dict(path=relative, byte_length=len(packet), sha256=sha)
-        (root/'manifest.json').write_text(json.dumps(dict(profile=dict(quality='low'),
-                                                           frames=[frame], artifacts=[artifact])), encoding='utf-8')
+        manifest = dict(profile=dict(quality='low'), frames=[frame], artifacts=[artifact])
+        tier_manifest = json.dumps(manifest)
+        (root/'manifest.json').write_text(tier_manifest, encoding='utf-8')
+        # Both manifests describe valid packets for this case. Only the exact
+        # tier is requested; matching geometry alone cannot distinguish them.
+        legacy_packet = b'synthetic legacy packet'
+        legacy_path = root.parent/relative
+        legacy_path.parent.mkdir(parents=True)
+        legacy_path.write_bytes(legacy_packet)
+        legacy_sha = digest(legacy_packet)
+        legacy_manifest = json.dumps(dict(
+            profile=manifest['profile'], frames=[dict(frame, sdk_sha256=legacy_sha)],
+            artifacts=[dict(artifact, byte_length=len(legacy_packet), sha256=legacy_sha)]))
+        (root.parent/'manifest.json').write_text(legacy_manifest, encoding='utf-8')
         self.invoke('low-3')
         self.audit.assert_called_once()
         self.assertEqual(self.audit.call_args.args[:4], (packet, 1920, 1080, 'low-3'))
-        self.assertEqual(json.loads(self.output.read_text(encoding='utf-8'))['corpus']['inventory'], ['low-3'])
+        report = json.loads(self.output.read_text(encoding='utf-8'))
+        self.assertEqual(report['corpus']['inventory'], ['low-3'])
+        self.assertEqual(report['cases'][0]['corpus_manifest_sha256'], digest(tier_manifest.encode('utf-8')))
 
     def test_only_exact_historical_label_needs_no_corpus(self):
         self.invoke('historical-gradient')
@@ -349,9 +363,11 @@ class MetricsTest(unittest.TestCase):
                 index = int(command[1].parent.name.split('_')[1])
                 command[2].write_bytes(raw[index])
 
-        def ffmpeg(_args, _wrapped, output, **_kwargs):
+        def ffmpeg(_args, _wrapped, output, *, filters, frames, **_kwargs):
             # select emits in input order regardless of the predicate's term order.
-            output.write_bytes(raw[0] + raw[2])
+            emitted = {select_filter([0, 2]): raw[0] + raw[2], select_filter([0]): raw[0]}[filters]
+            self.assertEqual(len(emitted), frames * len(raw[0]))
+            output.write_bytes(emitted)
 
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
@@ -370,9 +386,35 @@ class MetricsTest(unittest.TestCase):
             manifest = dict(frames=frames, profile=dict(quality='filmscan3'), artifacts=artifacts)
             (tier/'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
             args = SimpleNamespace(work=root/'work', sdk_dump='sdk_dump')
+            outputs = args.work/'sequence'
+            # Neither lookalikes nor directories are generated frame files.
+            sentinels = (outputs/'ffmpeg-frame-notes.p10',
+                         outputs/'ffmpeg-frame-00002.p10',
+                         outputs/'ffmpeg-frame-0007.p10'/'keep',
+                         args.work/'ffmpeg-frame-0002.p10')
+            sentinels[2].parent.mkdir(parents=True)
+            for path in sentinels:
+                path.write_bytes(b'keep')
+            reports = []
             with patch.object(differential, 'run', side_effect=sdk_dump), \
                     patch.object(differential, 'ffmpeg_raw', side_effect=ffmpeg):
-                report = differential.sequence_arm(corpus, 'filmscan3', 'sequence-120f', [2, 0], args)
+                for requested, expected in (([2, 0], [0, 2]), ([0], [0])):
+                    with self.subTest(requested=requested):
+                        reports.append(differential.sequence_arm(
+                            corpus, 'filmscan3', 'sequence-120f', requested, args))
+                        for repeat in range(2):
+                            with self.subTest(repeat=repeat):
+                                self.assertEqual((outputs/f'ffmpeg-selected-{repeat}.p10').read_bytes(),
+                                                 b''.join(raw[i] for i in expected))
+                        extracted = {path.name: path.read_bytes()
+                                     for path in outputs.glob('ffmpeg-frame-*.p10')
+                                     if path.is_file() and path not in sentinels}
+                        self.assertEqual(extracted, {f'ffmpeg-frame-{i:04d}.p10': raw[i] for i in expected})
+            for path in sentinels:
+                self.assertEqual(path.read_bytes(), b'keep')
+        report, reused = reports
+        self.assertEqual(reused['sampled_indices'], [0])
+        self.assertEqual([frame['frame_index'] for frame in reused['frames']], [0])
         by_index = {frame['frame_index']: frame for frame in report['frames']}
         self.assertEqual(set(by_index), {0, 2})
         for index, frame in by_index.items():
@@ -389,6 +431,27 @@ class MetricsTest(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, 'Sequence indices must be nonempty and unique'):
                     differential.sequence_arm(None, 'filmscan3', 'sequence-120f', indices, None)
                 discover.assert_not_called()
+
+    def test_sequence_refuses_out_of_range_indices_before_packet_io(self):
+        frames = [dict(frame_order=i, frame_index=i, width=2, height=2) for i in range(2)]
+        for manifest_frames, indices in ((frames, [-1]), (frames, [0, 2]), ([], [0])):
+            with self.subTest(frame_count=len(manifest_frames), indices=indices), \
+                    tempfile.TemporaryDirectory() as directory:
+                root = Path(directory)
+                manifest_dir = root/'corpus'/'filmscan3'/'sequence-120f'
+                manifest_dir.mkdir(parents=True)
+                (manifest_dir/'manifest.json').write_text(
+                    json.dumps(dict(frames=manifest_frames)), encoding='utf-8')
+                args = SimpleNamespace(work=root/'work')
+                with patch.object(differential, 'verified_packet') as packet, \
+                        patch.object(differential, 'run') as sdk, \
+                        patch.object(differential, 'ffmpeg_raw') as ffmpeg:
+                    with self.assertRaisesRegex(ValueError, 'Sequence sample index outside manifest'):
+                        differential.sequence_arm(root/'corpus', 'filmscan3', 'sequence-120f', indices, args)
+                    packet.assert_not_called()
+                    sdk.assert_not_called()
+                    ffmpeg.assert_not_called()
+                self.assertFalse(args.work.exists())
 
     def test_tiered_manifest_discovery(self):
         with tempfile.TemporaryDirectory() as directory:
