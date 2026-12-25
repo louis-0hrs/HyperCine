@@ -1047,6 +1047,14 @@ if(HYPERCINE_BUILD_STANDALONE)
                 set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
                     LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
             endif()
+            # #420 S5a: 1080p throughput table, test-only. S5b rollback
+            # accounting is blocked on #423 and is not implemented here.
+            add_executable(test_vulkan_throughput_table tests/test_vulkan_throughput_table.cpp)
+            target_link_libraries(test_vulkan_throughput_table PRIVATE hypercine_standalone)
+            add_test(NAME vulkan_throughput_table COMMAND test_vulkan_throughput_table)
+            set_tests_properties(vulkan_throughput_table PROPERTIES
+                LABELS "vulkan;throughput;linux"
+                TIMEOUT 600)
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
