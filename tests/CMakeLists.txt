@@ -41,6 +41,17 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(reference_decode_matched_input_positive PROPERTIES
         LABELS "reference-decoder-matched-input;validation"
         SKIP_RETURN_CODE 77 TIMEOUT 120)
+    # Issue #159 S3: bounded synthetic control probe contract. Uses a fake
+    # child (no decoder, no private packet) to prove the pre-registered n,
+    # the linux_synthetic_control label, Wilson intervals, and fail-closed
+    # behaviour for missing/truncated arms, failed children, and timeouts.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME reference_decode_synthetic_control_contract
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/reference_decode/test_synthetic_control.py")
+        set_tests_properties(reference_decode_synthetic_control_contract PROPERTIES
+            LABELS "reference-decoder-synthetic-control;validation" TIMEOUT 180)
+    endif()
     # The runner must use the CTest that configured this build. CMAKE_CTEST_COMMAND
     # is only set by include(CTest); this project calls enable_testing() directly.
     if(CMAKE_CTEST_COMMAND)

@@ -22,7 +22,9 @@ from math import comb
 
 def load_cell(path):
     rows = []
+    per_process = []
     for name in sorted(glob.glob(os.path.join(path, "*.jsonl"))):
+        count = 0
         for line in open(name, encoding="utf-8"):
             line = line.strip()
             if not line.startswith("{"):
@@ -31,7 +33,9 @@ def load_cell(path):
             if "call" not in record:
                 continue
             rows.append(record)
-    return rows
+            count += 1
+        per_process.append(count)
+    return rows, per_process
 
 
 def normalise(record):
@@ -55,7 +59,7 @@ def normalise(record):
 
 
 def summarise(path, experiment):
-    raw = load_cell(path)
+    raw, per_process = load_cell(path)
     if not raw:
         return None
     rows = [normalise(r) for r in raw]
@@ -64,12 +68,14 @@ def summarise(path, experiment):
     counts = collections.Counter(r["digest"] for r in rows)
     modal, modal_calls = counts.most_common(1)[0]
     first = rows[0]
+    calls_per_process = sorted(set(per_process))
     return {
         "experiment": experiment,
         "cell": os.path.basename(path),
-        "fresh_processes": len(glob.glob(os.path.join(path, "*.jsonl"))),
+        "fresh_processes": len(per_process),
         "decode_calls": len(rows),
-        "calls_per_process": 1,
+        "calls_per_process": (calls_per_process[0] if len(calls_per_process) == 1
+                              else calls_per_process),
         "affinity_cpus": first["cpus"],
         "decoder_threads": first["threads"],
         "worker_threads": first["workers"],

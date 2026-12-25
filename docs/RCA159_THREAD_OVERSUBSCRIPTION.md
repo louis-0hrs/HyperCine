@@ -349,6 +349,57 @@ matched-packet parity, no decode-output oracle and no GPU backend were exercised
 the numbers bind to the commit/tree above and do not transfer to another SHA.
 The gate stays `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
 
+## Bounded synthetic control arm (S3, pre-registered 2026-12-25)
+
+This slice adds a bounded, test-only synthetic control probe
+(`tests/reference_decode/synthetic_control.py`) that records a divergent-frame
+rate and the frame-digest population on a Linux CPU-only host **without** the
+private pinned packet. It needs no private bytes and is not a substitute
+oracle: its evidence kind is `linux_synthetic_control`, its classification is
+`SYNTHETIC_CONTROL`, and it is **never** reported as `PASS` and never as
+`original_sdk_matched_input`.
+
+**Pre-registered before any measured run** (fixed in code as `PREREGISTRATION`
+and in this section):
+
+| Arm | Fresh processes | Calls per process | Decode calls |
+| --- | ---: | ---: | ---: |
+| `within_process` | 10 | 10 | **100** |
+| `fresh_process` | 60 | 1 | **60** |
+
+- Input: deterministic 1920x1080 BGRA gradient encoded in-process by
+  `tools/hypercine_decoder_thread_probe.cpp` (encode mode, no packet file).
+- Arm configuration: `TAG_CPU_MAX` metadata cap 8, single-CPU affinity
+  (`affinity_cpus = 1`); both values are recorded on every call.
+- Child deadline: **20 s**; on expiry the child process group is killed.
+- Bounds: one fixed-size child stdout read buffer (64 KiB) and a bounded child
+  output size; the process file reader is bounded too. No private paths and no
+  raw packet bytes are written to the summary.
+- Statistic: divergent calls are calls whose `frame_sha256` differs from the
+  arm's modal digest. Each arm reports its digest population and a **Wilson
+  95% interval**, not a bare point estimate.
+- Output: one `*.jsonl` per fresh process under
+  `<out>/within_process/` and `<out>/fresh_process/`, in the existing probe
+  vocabulary consumed by `ci/build_rca159_evidence.py`, plus a sanitized
+  `synthetic_control_summary.json`.
+- Fail-closed: a missing arm, missing/truncated process file, missing
+  measurement field, non-zero decode code, skipped call ordinal, timeout, or a
+  run whose sample sizes differ from the pre-registered n reports
+  `BLOCKED_INCOMPLETE` and exits 1; it never silently passes.
+
+Reproduce (with a built `hypercine_decoder_thread_probe`):
+
+```sh
+python3 -B tests/reference_decode/synthetic_control.py \
+  --probe build/hypercine_decoder_thread_probe --out rca159-synthetic
+python3 ci/build_rca159_evidence.py rca159-synthetic-builder.json rca159-synthetic
+# Re-evaluate an existing sweep without running; exits 1 if any arm is missing:
+python3 -B tests/reference_decode/synthetic_control.py --evaluate rca159-synthetic
+```
+
+Measured receipt: [`docs/validation/rca159_synthetic_control_2026-12-25.json`](validation/rca159_synthetic_control_2026-12-25.json)
+(filled after the pre-registered run; see the result section below).
+
 ## Suggested next step
 
 The ratio walk requested by the previous pass is done, and it replaced the "sharp at
