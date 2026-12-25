@@ -77,6 +77,19 @@ public:
         RequirePlaneGeometry(planes);
         return inner_->TransformPlanes(planes,audit);
     }
+    bool OverlapsNextFrame() const noexcept override { return inner_->OverlapsNextFrame(); }
+    void SubmitTransform(const uint8_t* data,std::size_t bytes,int width,int height,
+                         std::size_t stride,bool audit) override {
+        RequireBoundGeometry();
+        if(width!=geometry_.width || height!=geometry_.height)
+            throw std::invalid_argument("transform dimensions differ from the bound session");
+        inner_->SubmitTransform(data,bytes,width,height,stride,audit);
+    }
+    FrontendFrame CompleteTransform() override {
+        RequireBoundGeometry();
+        return inner_->CompleteTransform();
+    }
+    void AbandonTransform() noexcept override { inner_->AbandonTransform(); }
 };
 class Cpu final : public Frontend {
     FilmScan3Geometry geometry_;

@@ -45,6 +45,18 @@ struct Frontend {
     // The base implementation refuses, so a backend without a native planes
     // path cannot silently treat BGRA storage as 10-bit planes.
     virtual FrontendFrame TransformPlanes(const Planes&, bool audit=false);
+    // True only when a second frame's wavelet can run while the first is packed.
+    // Submit/Complete throw unless an implementation overrides both.
+    virtual bool OverlapsNextFrame() const noexcept { return false; }
+    virtual void SubmitTransform(const uint8_t*, std::size_t, int, int, std::size_t, bool audit=false) {
+        (void)audit;
+        throw std::logic_error("frontend cannot overlap a following frame");
+    }
+    virtual FrontendFrame CompleteTransform() {
+        throw std::logic_error("frontend cannot overlap a following frame");
+    }
+    // Waits out a submit and drops it. Nothing in flight is not an error.
+    virtual void AbandonTransform() noexcept {}
     virtual bool ProfileHost() const { return false; }
     virtual void RecordHostTiming(const HostTiming&) {}
 };

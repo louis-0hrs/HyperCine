@@ -40,6 +40,10 @@ class Metal final : public Frontend {
         Surface low,high;
     };
     std::shared_ptr<Workspace> workspace_;
+    // One resident workspace. The CPU pack reads the downloaded planes, so
+    // the next submit may reuse these buffers as soon as Complete returns.
+    struct Inflight { bool active=false; bool audit=false; id<MTLCommandBuffer> command=nil; };
+    Inflight inflight_;
     Surface AllocateSurface(int w,int h) {
         Surface out;out.width=w;out.height=h;out.stride=(w+7)&~7;
         out.buffer=Buffer(out.Bytes());return out;
@@ -133,7 +137,17 @@ public:
         timing_.host.entropy_ms+=t.entropy_ms;timing_.host.framing_ms+=t.framing_ms;
     }
     void FailNextCompletion() { fail_next_completion_=true; }
-    FrontendFrame Transform(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride,bool audit) override {
+    ~Metal() override { AbandonTransform(); }
+    bool OverlapsNextFrame() const noexcept override { return true; }
+    void AbandonTransform() noexcept override {
+        if(!inflight_.active) return;
+        @autoreleasepool {
+            if(inflight_.command) [inflight_.command waitUntilCompleted];
+            inflight_.command=nil;inflight_.active=false;
+        }
+    }
+    void SubmitTransform(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride,bool audit) override {
+        if(inflight_.active) throw std::logic_error("Metal frame is already in flight");
         ValidateFilmScan3Input(input,bytes,w,h,stride);
         if(stride>UINT32_MAX || stride*static_cast<std::size_t>(h)>UINT32_MAX)
             throw std::length_error("Metal input stride exceeds 32-bit indexing");
@@ -177,12 +191,22 @@ public:
                 }
                 [encoder endEncoding];timing_.wavelet_dispatches+=3;
             }
+            inflight_.command=command;inflight_.audit=audit;inflight_.active=true;
             [command commit];++timing_.command_buffers;timing_.submit_ms+=Milliseconds(submitted);
+        }
+    }
+    FrontendFrame CompleteTransform() override {
+        if(!inflight_.active || !inflight_.command) throw std::logic_error("No Metal frame is in flight");
+        @autoreleasepool {
+            id<MTLCommandBuffer> command=inflight_.command;
+            const bool audit=inflight_.audit;
             const auto wait=Clock::now();[command waitUntilCompleted];++timing_.waits;timing_.wait_ms+=Milliseconds(wait);
+            // Clear before any failure return so a later frame can reuse the workspace.
+            inflight_.command=nil;inflight_.active=false;
             if(command.status!=MTLCommandBufferStatusCompleted)throw Error("Metal pyramid command failed",command.error);
             timing_.batch_gpu_ms+=(command.GPUEndTime-command.GPUStartTime)*1000;
             if(fail_next_completion_) {fail_next_completion_=false;throw Error("Injected Metal completion failure after GPU completion");}
-            const auto read=Clock::now();FrontendFrame out;
+            const auto read=Clock::now();FrontendFrame out;auto& pool=*workspace_;
             for(int c=0;c<3;++c) {
                 if(audit)out.color[c]=Download(pool.color[c]);
                 for(int l=0;l<3;++l)for(int b=0;b<4;++b)
@@ -190,6 +214,10 @@ public:
             }
             timing_.readback_ms+=Milliseconds(read);return out;
         }
+    }
+    FrontendFrame Transform(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride,bool audit) override {
+        SubmitTransform(input,bytes,w,h,stride,audit);
+        return CompleteTransform();
     }
     Planes Convert(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride) override {
         ValidateFilmScan3Input(input,bytes,w,h,stride);

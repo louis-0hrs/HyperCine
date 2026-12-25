@@ -240,6 +240,65 @@ FilmScan3Frame FilmScan3Encoder::Encode(const Planes& planes,const FilmScan3Meta
     auto pyramid=frontend.TransformPlanes(planes);
     return EncodePrepared(std::move(selected),std::move(pyramid),metadata);
 }
+std::vector<FilmScan3Frame> FilmScan3Encoder::EncodeSequence(
+    bool (*pull)(void*, const uint8_t*&, std::size_t&, std::size_t&),
+    void* context,
+    void (*on_slot)(void*, int, double),
+    void* slot_context) {
+    if(!pull) throw std::invalid_argument("null FilmScan3 frame pull");
+    if(!active_) throw std::logic_error("moved-from FilmScan3 encoder is inactive");
+    auto selected=frontend_ ? frontend_ : detail::BindFrontend(detail::CpuFrontend());
+    using Clock=std::chrono::steady_clock;
+    auto elapsed=[](Clock::time_point start){
+        return std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    };
+    const uint8_t* data=nullptr; std::size_t bytes=0, stride=0;
+    if(!pull(context,data,bytes,stride)) return {};
+    if(!selected->OverlapsNextFrame()) {
+        std::vector<FilmScan3Frame> out;
+        for(;;) {
+            const auto start=Clock::now();
+            out.push_back(Encode(data,bytes,stride));
+            if(on_slot) on_slot(slot_context, static_cast<int>(out.back().state.frame_index), elapsed(start));
+            if(!pull(context,data,bytes,stride)) return out;
+        }
+    }
+    const auto geometry=selected->Geometry();
+    auto submit=[&](const uint8_t* frame,std::size_t frame_bytes,std::size_t frame_stride) {
+        selected->SubmitTransform(frame,frame_bytes,geometry.width,geometry.height,frame_stride,false);
+    };
+    // Abandon only a submit that Complete has not already cleared.
+    struct Drain {
+        detail::Frontend* frontend=nullptr;
+        bool armed=false;
+        ~Drain() { if(armed && frontend) frontend->AbandonTransform(); }
+    } drain{selected.get()};
+    const auto fill=Clock::now();
+    submit(data,bytes,stride);
+    drain.armed=true;
+    auto prepared=selected->CompleteTransform();
+    drain.armed=false;
+    if(on_slot) on_slot(slot_context, -1, elapsed(fill));
+    std::vector<FilmScan3Frame> out;
+    for(;;) {
+        const uint8_t* next_data=nullptr; std::size_t next_bytes=0, next_stride=0;
+        const bool more=pull(context,next_data,next_bytes,next_stride);
+        const auto slot=Clock::now();
+        if(more) {
+            submit(next_data,next_bytes,next_stride);
+            drain.armed=true;
+        }
+        // Copy the frontend pointer. EncodePrepared stores its by-value argument
+        // and must not empty the pointer this loop still submits through.
+        out.push_back(EncodePrepared(selected, std::move(prepared), DefaultMetadata(state_.frame_index)));
+        if(more) {
+            prepared=selected->CompleteTransform();
+            drain.armed=false;
+        }
+        if(on_slot) on_slot(slot_context, static_cast<int>(out.back().state.frame_index), elapsed(slot));
+        if(!more) return out;
+    }
+}
 FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend> selected,
                                                 detail::FrontendFrame&& prepared,
                                                 const FilmScan3Metadata& metadata) {
