@@ -45,6 +45,18 @@ Current tree anchors:
    below. The contract scans those roots and fails closed on a match. The
    contract test additionally pins a minimum mandatory identifier inventory per
    family in test code, independent of the two editable representations below.
+   The scan is not narrowed by file type or directory: production and compiled
+   inputs, executable benchmark and tool sources, and build wiring beneath the
+   four roots are all protected. The single allowance is an exact-text list of
+   harmless documentation and renderer mentions (the `asic-prose` block and
+   `documentation_mentions` in the record): each row names one path, one
+   declared family and identifier, and the exact case-sensitive string. Only
+   that exact string in that exact file is masked, and only for the identifier
+   it contains; the row must still be present in the file (a stale mention
+   fails closed), may not contain another declared identifier, and must sit
+   under a scanned root. Any other occurrence — including a new mention in an
+   allowlisted file, or an ASIC API use in a benchmark, tool or Python source —
+   is still a finding.
 2. **No CFHD routing.** CFHD wavelet and entropy coefficients are never handed
    to NVENC, VCN/AMF, oneVPL/Quick Sync or VideoToolbox. Their bitstream formats
    are different products, not a substitute for CFHD.
@@ -68,14 +80,20 @@ Current tree anchors:
    or beneath one raises instead of being skipped. The doc and record must both
    carry every mandatory identifier pinned in
    `tests/test_media_asic_boundary.py`; additive identifiers are allowed when
-   both representations agree. The contract executes no ASIC, makes no timing,
-   quality, conformance or SDK claim, and cannot catch a symbol name computed at
-   runtime; a match is a fail-closed review trigger. Frozen `upstream/` is
-   exempt because it is the immutable reference SDK and is never scanned.
+   both representations agree. The exact-text mention allowance is bound to the
+   tracked file that carries it: the repository scan fails closed when a listed
+   path is not a scanned tracked file, and both modes fail when a listed string
+   is missing from its file. The existing evidence wording of the public
+   benchmark tables and the leaderboard renderer is preserved as-is; the scan
+   was not satisfied by rewriting it. The contract executes no ASIC, makes no
+   timing, quality, conformance or SDK claim, and cannot catch a symbol name
+   computed at runtime; a match is a fail-closed review trigger. Frozen
+   `upstream/` is exempt because it is the immutable reference SDK and is never
+   scanned.
 
 ## Machine-readable block
 
-The two blocks below are read by `tests/test_media_asic_boundary.py` and must
+The three blocks below are read by `tests/test_media_asic_boundary.py` and must
 equal `tests/compatibility/asic-boundary.json`; editing one side alone fails the
 contract, and removing a mandatory identifier from both sides fails the
 independent inventory pin in the contract test. The `asic-boundary` columns are
@@ -103,6 +121,23 @@ verdict cfhd_wavelet_entropy_path programmable-compute-only
 verdict fixed_function_asic_cfhd_routing prohibited
 verdict cross_vendor_asic_bitstream_identity not-claimed
 ```
+
+```asic-prose
+# path family identifier exact harmless text
+benchmarks/public/README.md videotoolbox VideoToolbox VideoToolbox ProRes encode and decode
+benchmarks/public/README.md videotoolbox VideoToolbox Apple M2 Pro CPU / VideoToolbox
+benchmarks/public/RESEARCH.md videotoolbox VideoToolbox VideoToolbox ProRes hardware encode
+benchmarks/public/RESEARCH.md videotoolbox VideoToolbox native VideoToolbox which uses four
+benchmarks/public/generate_leaderboard.py videotoolbox VideoToolbox VT denotes VideoToolbox hardware. CLI includes file I/O and verification.
+benchmarks/public/m2-speed.md videotoolbox VideoToolbox VT denotes VideoToolbox hardware. CLI includes file I/O and verification.
+```
+
+The `asic-prose` rows are `path family identifier exact harmless text` and spell
+out every exact documentation or renderer mention that the scan masks. The text
+is case-sensitive, must still be present in the named file, must contain its
+listed identifier and no other declared identifier, and masks only that
+identifier in that file. All other scanned files and all other occurrences stay
+subject to the guard.
 
 ## Relation to the other slices
 

@@ -5,7 +5,7 @@ These tables preserve historical measurements. The Windows records can be checke
 | Study | Device and scope | Results |
 | --- | --- | --- |
 | Phase 3A.2c | Windows, Ryzen 9 7940HS and RTX 4090 Laptop GPU. Upstream CPU and three CUDA input paths, 1080p through 8K | [Encode](windows.md) · [CSV](windows.csv) |
-| 22 Dec 2026 | Apple M2 Pro, native 4K 10-bit 4:2:2. CPU CFHD encode, Apple VT ProRes encode and decode, separate CLI roundtrips | [Throughput](m2-speed.md) · [CSV](m2-speed.csv) |
+| 22 Dec 2026 | Apple M2 Pro, native 4K 10-bit 4:2:2. CPU CFHD encode, VideoToolbox ProRes encode and decode, separate CLI roundtrips | [Throughput](m2-speed.md) · [CSV](m2-speed.csv) |
 | 22 Dec 2026 | Apple M2 Pro, 1080p30, four synthetic scenes and ten profiles | [Bitrate and quality](m2-quality.md) · [CSV](m2-quality.csv) |
 | Experimental | M2 Pro, 4K BGRA8 FilmScan 1, CPU and Metal, local benchmark changes | [Research notes](RESEARCH.md) |
 
@@ -47,7 +47,7 @@ The adapter requires exactly one headline row per resolution and input mode. The
 | Device lane | Recorded | Pending |
 | --- | --- | --- |
 | Windows CPU / NVIDIA CUDA | Phase 3A.2c historical encode | Shared current fixture and verified decode |
-| Apple M2 Pro CPU / Apple VT | Native-plane research, quality and throughput | Common cross-device workload |
+| Apple M2 Pro CPU / VideoToolbox | Native-plane research, quality and throughput | Common cross-device workload |
 | Apple NEON / Metal | Separate experimental Metal BGRA study | NEON measurements and reviewed Metal build |
 | AMD OpenCL / Vulkan | Pending | Supported path and device evidence |
 | Linux CPU / CUDA | Pending | Same fixture, quality and timing contract |

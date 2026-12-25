@@ -13,7 +13,12 @@ fail closed on absent, non-directory or symlink roots and on symlinks beneath
 them. A mandatory identifier inventory per family is pinned in this test
 module independently of the two editable representations; synthetic planted
 matches prove the scanner is not vacuous; the frozen upstream/ reference tree
-is exempt. Corpus-free, no hardware and no decoder are involved.
+is exempt. The only allowance is an exact-text list of harmless documentation
+and renderer mentions enumerated per path in the record (the asic-prose
+block); each listed text masks only its own declared identifier in that file,
+must still be present there, and any other occurrence in the same or another
+scanned file remains a finding. Corpus-free, no hardware and no decoder are
+involved.
 """
 import copy
 import json
@@ -82,6 +87,20 @@ def remove_doc_identifier(text, family, token):
     raise ValueError('doc token not found: ' + family + ':' + token)
 
 
+def parse_prose(text):
+    mentions = []
+    for line in parse_block(text, 'asic-prose').splitlines():
+        line = line.strip()
+        if not line or line.startswith('#'):
+            continue
+        parts = line.split(None, 3)
+        require(len(parts) == 4, 'malformed asic-prose row: ' + line)
+        path, family, identifier, snippet = parts
+        mentions.append({'path': path, 'family': family,
+                         'identifier': identifier, 'text': snippet})
+    return mentions
+
+
 def parse_doc(text):
     require(isinstance(text, str), 'doc text is not a string')
     families = {}
@@ -119,6 +138,7 @@ def parse_doc(text):
             require(parts[1] not in scope['verdicts'],
                     'duplicate verdict key: ' + parts[1])
             scope['verdicts'][parts[1]] = parts[2]
+    scope['documentation_mentions'] = parse_prose(text)
     return families, scope
 
 
@@ -148,6 +168,7 @@ def validate_record(record):
     require(isinstance(families, list) and families,
             'ASIC boundary declares no families')
     seen = set()
+    identifiers_by_family = {}
     for item in families:
         require(isinstance(item, dict), 'malformed ASIC family entry')
         require(set(item) == {'id', 'vendor', 'adapter', 'identifiers'},
@@ -161,6 +182,7 @@ def validate_record(record):
         require(isinstance(item['adapter'], str) and item['adapter'],
                 'ASIC family without an adapter: ' + family)
         tokens = item['identifiers']
+        identifiers_by_family[family] = tokens
         require(isinstance(tokens, list) and tokens
                 and all(isinstance(token, str) and token
                         and token.strip() == token
@@ -177,7 +199,57 @@ def validate_record(record):
     require(set(seen) == set(REQUIRED_FAMILIES),
             'ASIC boundary families must be exactly '
             + ', '.join(REQUIRED_FAMILIES))
+    validate_mentions(record, identifiers_by_family)
     return record
+
+
+def validate_mentions(record, identifiers_by_family):
+    mentions = record.get('documentation_mentions')
+    require(isinstance(mentions, list),
+            'ASIC boundary record must list documentation mentions')
+    needles = sorted({token.lower() for tokens in identifiers_by_family.values()
+                      for token in tokens})
+    seen = set()
+    for item in mentions:
+        require(isinstance(item, dict),
+                'malformed ASIC documentation mention')
+        require(set(item) == {'path', 'family', 'identifier', 'text'},
+                'ASIC documentation mention carries unexpected fields')
+        path, family = item['path'], item['family']
+        identifier, text = item['identifier'], item['text']
+        require(isinstance(path, str) and path and '\\' not in path
+                and not path.startswith('/'),
+                'malformed ASIC documentation mention path: ' + str(path))
+        parts = path.split('/')
+        require(len(parts) >= 2
+                and all(part and part not in ('.', '..') for part in parts),
+                'malformed ASIC documentation mention path: ' + path)
+        require(parts[0] in record['scanned_roots'],
+                'ASIC documentation mention outside scanned roots: ' + path)
+        require(isinstance(family, str) and family in identifiers_by_family,
+                'ASIC documentation mention names an unknown family: '
+                + str(family))
+        require(isinstance(identifier, str)
+                and identifier in identifiers_by_family[family],
+                'ASIC documentation mention names an undeclared identifier: '
+                + family + ':' + str(identifier))
+        require(isinstance(text, str) and text and text == text.strip()
+                and '\n' not in text and '\r' not in text,
+                'ASIC documentation mention text is malformed')
+        lowered = text.lower()
+        require(identifier.lower() in lowered,
+                'ASIC documentation mention text lacks its identifier: ' + path)
+        others = [needle for needle in needles
+                  if needle != identifier.lower() and needle in lowered]
+        if others:
+            raise ValueError('ASIC documentation mention text contains '
+                             'another ASIC identifier: ' + path + ':'
+                             + others[0])
+        key = (path, family, identifier, text)
+        require(key not in seen,
+                'duplicate ASIC documentation mention: ' + path + ':'
+                + identifier)
+        seen.add(key)
 
 
 def doc_model(families, scope):
@@ -187,7 +259,9 @@ def doc_model(families, scope):
                          for name, value in families.items()},
             'scanned_roots': list(scope['scanned_roots']),
             'frozen_exempt_roots': list(scope['frozen_roots']),
-            'verdicts': dict(scope['verdicts'])}
+            'verdicts': dict(scope['verdicts']),
+            'documentation_mentions': [dict(item) for item in
+                                       scope['documentation_mentions']]}
 
 
 def record_model(record):
@@ -197,7 +271,9 @@ def record_model(record):
                          for item in record['families']},
             'scanned_roots': list(record['scanned_roots']),
             'frozen_exempt_roots': list(record['frozen_exempt_roots']),
-            'verdicts': dict(record['verdicts'])}
+            'verdicts': dict(record['verdicts']),
+            'documentation_mentions': [dict(item) for item in
+                                       record['documentation_mentions']]}
 
 
 def load_boundary(doc_text=None, record=None):
@@ -266,12 +342,40 @@ def checked_scanned_root(root, base):
     return directory
 
 
-def scan_relative_files(root, relatives, record):
+def mention_index(record):
+    index = {}
+    for item in record['documentation_mentions']:
+        index.setdefault(item['path'], []).append(
+            (item['family'], item['identifier'],
+             item['text'].encode('utf-8')))
+    return index
+
+
+def scan_masked_file(path, relative, index, mentions):
+    data = path.read_bytes()
+    for family, identifier, snippet in mentions:
+        if snippet not in data:
+            raise ValueError('stale ASIC documentation mention: ' + relative
+                             + ':' + family + ':' + identifier)
+        data = data.replace(snippet, b'\0' * len(snippet))
+    lower = data.lower()
+    return {index[needle] for needle in index if needle in lower}
+
+
+def scan_relative_files(root, relatives, record, strict_mentions=False):
     root = Path(root)
     index = identifier_index(record)
     frozen = tuple(record['frozen_exempt_roots'])
+    mentions = mention_index(record)
+    relatives = sorted(set(relatives))
+    if strict_mentions:
+        for relative in sorted(mentions):
+            if relative not in relatives:
+                raise ValueError(
+                    'ASIC boundary documentation mention path is not scanned: '
+                    + relative)
     findings = set()
-    for relative in sorted(set(relatives)):
+    for relative in relatives:
         parts = relative.split('/')
         for depth in range(1, len(parts)):
             if root.joinpath(*parts[:depth]).is_symlink():
@@ -287,7 +391,11 @@ def scan_relative_files(root, relatives, record):
         if any(relative == name or relative.startswith(name + '/')
                for name in frozen):
             continue
-        for family, token in scan_file(path, index):
+        if relative in mentions:
+            hits = scan_masked_file(path, relative, index, mentions[relative])
+        else:
+            hits = scan_file(path, index)
+        for family, token in hits:
             findings.add((relative, family, token))
     return sorted(findings)
 
@@ -343,7 +451,7 @@ def scan_repository(root, record):
     for base in record['scanned_roots']:
         checked_scanned_root(root, base)
     relatives = tracked_repository_files(root, record['scanned_roots'])
-    return scan_relative_files(root, relatives, record)
+    return scan_relative_files(root, relatives, record, strict_mentions=True)
 
 
 def make_fixture_roots(root):
@@ -524,6 +632,7 @@ class MediaAsicBoundary(unittest.TestCase):
 
     def test_repository_scan_is_tracked_and_scans_compiled_inputs(self):
         record = load_boundary(self.doc_text, copy.deepcopy(self.record))
+        record['documentation_mentions'] = []
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
             make_fixture_roots(root)
@@ -580,6 +689,177 @@ class MediaAsicBoundary(unittest.TestCase):
                       'tracked symlink')
             with self.assertRaisesRegex(ValueError, 'refuses symlink'):
                 scan_repository(root, record)
+
+    def _prose_fixture(self, root):
+        make_fixture_roots(root)
+        public = root / 'benchmarks' / 'public'
+        public.mkdir(parents=True)
+        (public / 'README.md').write_text(
+            'CPU CFHD encode, VideoToolbox ProRes encode and decode, separate '
+            'CLI roundtrips\n'
+            '| Apple M2 Pro CPU / VideoToolbox | Native-plane research |\n',
+            encoding='utf-8')
+        (public / 'RESEARCH.md').write_text(
+            'or VideoToolbox ProRes hardware encode and separate hardware '
+            'decode; except native VideoToolbox which uses four.\n',
+            encoding='utf-8')
+        (public / 'generate_leaderboard.py').write_text(
+            'def text():\n'
+            '    return "VT denotes VideoToolbox hardware. CLI includes file '
+            'I/O and verification. "\n', encoding='utf-8')
+        (public / 'm2-speed.md').write_text(
+            'VT denotes VideoToolbox hardware. CLI includes file I/O and '
+            'verification. Each operation and profile has its own scope.\n',
+            encoding='utf-8')
+
+    def test_benign_benchmark_prose_and_label_mentions_pass(self):
+        record = load_boundary(self.doc_text, copy.deepcopy(self.record))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._prose_fixture(root)
+            self.assertEqual(scan_tree(root, record), [])
+
+    def test_planted_asic_use_in_benchmark_and_tool_sources_still_fails(self):
+        record = load_boundary(self.doc_text, copy.deepcopy(self.record))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._prose_fixture(root)
+            public = root / 'benchmarks' / 'public'
+            (public / 'probe.cpp').write_text(
+                'VTCompressionSessionRef session = nullptr;\n', encoding='utf-8')
+            generator = public / 'generate_leaderboard.py'
+            generator.write_text(
+                'import VideoToolbox\n' + generator.read_text(encoding='utf-8'),
+                encoding='utf-8')
+            (root / 'benchmarks' / 'CMakeLists.txt').write_text(
+                'target_link_libraries(probe PRIVATE nvEncodeAPI)\n',
+                encoding='utf-8')
+            (root / 'tools' / 'probe.py').write_text(
+                'name = "hevc_qsv"\n', encoding='utf-8')
+            self.assertEqual(scan_tree(root, record), [
+                ('benchmarks/CMakeLists.txt', 'nvenc', 'nvEncodeAPI'),
+                ('benchmarks/public/generate_leaderboard.py', 'videotoolbox',
+                 'VideoToolbox'),
+                ('benchmarks/public/probe.cpp', 'videotoolbox',
+                 'VTCompressionSession'),
+                ('tools/probe.py', 'vpl', 'hevc_qsv'),
+            ])
+
+    def test_stale_or_unlisted_documentation_mention_fails(self):
+        record = load_boundary(self.doc_text, copy.deepcopy(self.record))
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._prose_fixture(root)
+            speed = root / 'benchmarks' / 'public' / 'm2-speed.md'
+            original = speed.read_bytes()
+            speed.write_text(original.decode('utf-8').replace(
+                'VideoToolbox', 'Apple hardware'), encoding='utf-8')
+            with self.assertRaisesRegex(
+                    ValueError, 'stale ASIC documentation mention'):
+                scan_tree(root, record)
+            speed.write_bytes(original)
+            relocated = root / 'src' / 'note.txt'
+            relocated.write_text(
+                'VideoToolbox ProRes encode and decode\n', encoding='utf-8')
+            self.assertEqual(scan_tree(root, record),
+                             [('src/note.txt', 'videotoolbox', 'VideoToolbox')])
+
+    def test_repository_scan_binds_mentions_to_tracked_files(self):
+        record = load_boundary(self.doc_text, copy.deepcopy(self.record))
+        paths = sorted({item['path'] for item in
+                        record['documentation_mentions']})
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            make_fixture_roots(root)
+            for relative in paths:
+                target = root / relative
+                target.parent.mkdir(parents=True, exist_ok=True)
+                target.write_bytes((ROOT / relative).read_bytes())
+            self._git(root, 'init', '-q')
+            self._git(root, 'add', '-A')
+            self._git(root, '-c', 'user.name=hypercine-test',
+                      '-c', 'user.email=test@example.invalid',
+                      '-c', 'commit.gpgsign=false', 'commit', '-q', '-m',
+                      'fixture')
+            self.assertEqual(scan_repository(root, record), [])
+            speed = root / 'benchmarks' / 'public' / 'm2-speed.md'
+            speed.write_text(speed.read_text(encoding='utf-8')
+                             + '\nimport VideoToolbox\n', encoding='utf-8')
+            self._git(root, 'add', '-A')
+            self._git(root, '-c', 'user.name=hypercine-test',
+                      '-c', 'user.email=test@example.invalid',
+                      '-c', 'commit.gpgsign=false', 'commit', '-q', '-m',
+                      'planted')
+            self.assertEqual(scan_repository(root, record), [
+                ('benchmarks/public/m2-speed.md', 'videotoolbox',
+                 'VideoToolbox')])
+            (root / paths[0]).unlink()
+            self._git(root, 'rm', '-q', '--cached', paths[0])
+            with self.assertRaisesRegex(
+                    ValueError, 'documentation mention path is not scanned'):
+                scan_repository(root, record)
+
+    def test_documentation_mention_record_and_doc_must_agree(self):
+        broken = copy.deepcopy(self.record)
+        broken['documentation_mentions'] = broken['documentation_mentions'][:-1]
+        with self.assertRaisesRegex(ValueError, 'disagree'):
+            load_boundary(self.doc_text, broken)
+        broken = copy.deepcopy(self.record)
+        broken['documentation_mentions'] = []
+        with self.assertRaisesRegex(ValueError, 'disagree'):
+            load_boundary(self.doc_text, broken)
+        line = ('benchmarks/public/m2-speed.md videotoolbox VideoToolbox VT '
+                'denotes VideoToolbox hardware. CLI includes file I/O and '
+                'verification.\n')
+        self.assertIn(line, self.doc_text)
+        dropped = self.doc_text.replace(line, '')
+        self.assertNotEqual(dropped, self.doc_text)
+        with self.assertRaisesRegex(ValueError, 'disagree'):
+            load_boundary(dropped, copy.deepcopy(self.record))
+        malformed = self.doc_text.replace(
+            line, 'benchmarks/public/m2-speed.md videotoolbox\n')
+        with self.assertRaisesRegex(ValueError, 'malformed asic-prose row'):
+            load_boundary(malformed, copy.deepcopy(self.record))
+        broken = copy.deepcopy(self.record)
+        broken['documentation_mentions'][0]['identifier'] = (
+            'VTCompressionSession')
+        with self.assertRaisesRegex(ValueError, 'lacks its identifier'):
+            validate_record(broken)
+        broken = copy.deepcopy(self.record)
+        broken['documentation_mentions'][0]['family'] = 'nvenc'
+        with self.assertRaisesRegex(ValueError, 'undeclared identifier'):
+            validate_record(broken)
+        broken = copy.deepcopy(self.record)
+        broken['documentation_mentions'][0]['path'] = '../README.md'
+        with self.assertRaisesRegex(
+                ValueError, 'malformed ASIC documentation mention path'):
+            validate_record(broken)
+        broken = copy.deepcopy(self.record)
+        broken['documentation_mentions'][0]['path'] = 'docs/README.md'
+        with self.assertRaisesRegex(ValueError, 'outside scanned roots'):
+            validate_record(broken)
+        broken = copy.deepcopy(self.record)
+        broken['documentation_mentions'][0]['text'] = (
+            'VTCompressionSession VideoToolbox')
+        with self.assertRaisesRegex(ValueError, 'another ASIC identifier'):
+            validate_record(broken)
+        broken = copy.deepcopy(self.record)
+        broken['documentation_mentions'][0]['text'] = 'Apple hardware'
+        with self.assertRaisesRegex(ValueError, 'lacks its identifier'):
+            validate_record(broken)
+        broken = copy.deepcopy(self.record)
+        broken['documentation_mentions'].append(
+            copy.deepcopy(broken['documentation_mentions'][0]))
+        with self.assertRaisesRegex(
+                ValueError, 'duplicate ASIC documentation mention'):
+            validate_record(broken)
+        broken = copy.deepcopy(self.record)
+        broken['documentation_mentions'][0]['extra'] = 'x'
+        with self.assertRaisesRegex(ValueError, 'unexpected fields'):
+            validate_record(broken)
+        missing = self.doc_text.split('```asic-prose', 1)[0]
+        with self.assertRaisesRegex(ValueError, 'missing asic-prose block'):
+            load_boundary(missing, copy.deepcopy(self.record))
 
     def test_repository_scan_refuses_non_git_root(self):
         record = load_boundary(self.doc_text, copy.deepcopy(self.record))

@@ -77,7 +77,7 @@ def outputs(directory=SUBMISSIONS):
             {i: 4 for i in range(10, 15)}, links=True),
         "m2-speed": render("M2 Pro · historical 4K throughput",
             "Native 10-bit 4:2:2, four timed trials. Frames per trial include all sub-batches. "
-            "VT denotes Apple hardware video encode or decode. CLI includes file I/O and verification. "
+            "VT denotes VideoToolbox hardware. CLI includes file I/O and verification. "
             "Each operation and profile has its own scope.",
             ("Operation", "Codec", "Profile", "Frames", "Median fps", "Min fps", "Max fps"),
             speed, {4: 3, 5: 3, 6: 3}),
