@@ -1947,6 +1947,29 @@ endif()
 if(HYPERCINE_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+    # Issue #159 S4: bounded worker-cap / affinity arms (1, 2, 4, 8 LP) with a
+    # per-child timeout and clean-exit flags. The contract test carries the
+    # synthetic and negative controls; the positive arm runs the real probe on a
+    # synthetic gradient packet and is labelled as a synthetic control, never an
+    # oracle. Registered here because the probe target is defined above.
+    if(TARGET hypercine_decoder_thread_probe)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME rca159_worker_cap_affinity_contract
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/rca159_worker_cap/test_worker_cap_affinity.py")
+            set_tests_properties(rca159_worker_cap_affinity_contract PROPERTIES
+                LABELS "validation;rca159;worker-cap" TIMEOUT 120)
+            add_test(NAME rca159_worker_cap_affinity_positive
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/rca159_worker_cap/worker_cap_affinity.py"
+                    --probe $<TARGET_FILE:hypercine_decoder_thread_probe>
+                    --out "${CMAKE_BINARY_DIR}/rca159-s4-arms")
+            set_tests_properties(rca159_worker_cap_affinity_positive PROPERTIES
+                LABELS "validation;rca159;worker-cap;synthetic-control"
+                TIMEOUT 600)
+        endif()
+    endif()
 endif()
 
 # Benchmarks
