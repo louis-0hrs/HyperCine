@@ -153,6 +153,35 @@ version banner. The digest is recorded, not externally pinned: `--verify`
 checks the artifact's internal consistency, not the presence of that binary. It
 never writes into the fixture directories.
 
+## Fixed-function ASIC boundary
+
+`asic-boundary.json` is the machine-readable form of the negative boundary in
+`docs/architecture/MEDIA_ASIC_BOUNDARY.md` (issue #34 slice S6). It is not a
+row in `matrix.json`: NVENC, VCN/AMF, oneVPL/Quick Sync and VideoToolbox
+produce their own H.264/HEVC/AV1 bitstreams, cannot emit a CFHD packet and are
+not a compatibility direction of this matrix. The record declares the product
+and sample roots (`src/`, `include/`, `tools/`, `benchmarks/`) and the
+fixed-function encoder identifiers those roots must not reference. The
+`media_asic_boundary_contract` CTests (`tests/test_media_asic_boundary.py`)
+require the doc block and this record to agree, pin a mandatory identifier
+inventory per family independently in test code (additive identifiers are
+allowed when both sides agree), scan exactly the Git-tracked files under those
+roots as raw bytes, refuse absent, non-directory or symlink roots and symlinks
+beneath them, and fail if a declared family or mandatory identifier is removed.
+Frozen `upstream/` is never scanned. The scan is not narrowed by file type or
+directory: production and compiled inputs, executable benchmark and tool
+sources, Python files and build wiring under the four roots remain protected.
+The only allowance is the exact-text list in the record's
+`documentation_mentions` (the `asic-prose` block of the architecture page):
+the scanner independently pins all six rows. Each allows one exact case-sensitive
+occurrence in one named tracked file and
+masks only the declared identifier it contains; the string must still be
+present in that file (a stale mention fails), may not contain another declared
+identifier, and any other occurrence of the identifier — including an
+additional mention in an allowlisted file or a planted ASIC API use in a
+benchmark or tool source — remains a finding. The existing public benchmark
+wording is unchanged from `main`; it was not reworded to satisfy the scan.
+
 ## Rules for editing
 
 - Originals are never moved, renamed or rewritten. The runner opens each file
