@@ -94,27 +94,17 @@ def isolated_root(temp):
 
 
 def clean_root(temp):
-    """Private checkout whose clean status needs only the pinned sources written.
+    """Complete private checkout for repository provenance controls.
 
-    The shared no-checkout template leaves its index empty. read-tree records
-    HEAD, checkout-index materialises the pinned sources from that commit and
-    skip-worktree marks every other tracked path, so `git status` sees the same
-    clean tree as a full checkout without writing those files.
+    The no-checkout clone template is still reused by the other isolated
+    fixtures. This test must materialise all tracked paths, including ignore
+    rules and unrelated tracked files whose changes affect Git dirty status.
     """
     root = template_copy(temp)
     subprocess.run(["git", "-C", str(root), "read-tree", "HEAD"],
                    check=True, capture_output=True, timeout=8)
-    subprocess.run(["git", "-C", str(root), "checkout-index", "-f", "--",
-                    *PINNED_SOURCE_FILES],
-                   check=True, capture_output=True, timeout=8)
-    tracked = subprocess.check_output(["git", "-C", str(root), "ls-files", "-z"],
-                                      timeout=8)
-    skipped = [path for path in tracked.split(b"\0")
-               if path and path.decode("utf-8") not in PINNED_SOURCE_FILES]
-    subprocess.run(["git", "-C", str(root), "update-index", "--skip-worktree",
-                    "-z", "--stdin"],
-                   input=b"\0".join(skipped) + b"\0",
-                   check=True, capture_output=True, timeout=8)
+    subprocess.run(["git", "-C", str(root), "checkout-index", "--all", "--force", "--index"],
+                   check=True, capture_output=True, timeout=60)
     return root
 
 
@@ -219,10 +209,45 @@ class SyntheticLedgerTests(unittest.TestCase):
                                                text=True, timeout=8).strip()
 
             git("config", "--local", "status.showUntrackedFiles", "no")
+            self.assertTrue((root / ".gitignore").is_file(),
+                            "clean checkout lacks tracked ignore rules")
+            self.assertEqual(git("ls-files", "--", ".gitignore"), ".gitignore")
+            self.assertFalse(any(line[:2].upper() == "S "
+                                 for line in git("ls-files", "-v").splitlines()),
+                             "clean checkout masks tracked paths with skip-worktree")
+            self.assertEqual(git("ls-files", "--deleted"), "")
+            self.assertEqual(git("status", "--porcelain", "--untracked-files=normal"), "")
             clean = generator.ledger(root)
             self.assertFalse(clean["source"]["dirty"])
             self.assertEqual(clean["source"]["commit"], git("rev-parse", "HEAD"))
             self.assertEqual(clean["source"]["committed_tree"], git("rev-parse", "HEAD^{tree}"))
+
+            # Exercise the repository's own ignore rules, independently of
+            # the explicit clone-local exclude rule below.
+            ignored_name = "vc5-test-repository-ignored.log"
+            (root / ignored_name).write_bytes(b"repository-ignored fixture\n")
+            self.assertTrue(git("check-ignore", "--", ignored_name))
+            self.assertFalse(generator.ledger(root)["source"]["dirty"])
+
+            # A tracked file outside the six pinned inputs must still affect
+            # provenance. Neither editing nor deleting it changes the packet
+            # or the pinned-source manifest.
+            tracked = root / "README.md"
+            self.assertEqual(git("ls-files", "--", tracked.name), tracked.name)
+            original = tracked.read_bytes()
+            for remove in (False, True):
+                with self.subTest(deleted=remove):
+                    if remove:
+                        tracked.unlink()
+                    else:
+                        tracked.write_bytes(original + b"\nsynthetic provenance mutation\n")
+                    try:
+                        dirty = generator.ledger(root)
+                        self.assertEqual(dirty["source"], dict(clean["source"], dirty=True))
+                        self.assertEqual(dirty["packet"], clean["packet"])
+                    finally:
+                        tracked.write_bytes(original)
+                    self.assertFalse(generator.ledger(root)["source"]["dirty"])
 
             with (root / ".git" / "info" / "exclude").open("a", encoding="utf-8") as ignore:
                 ignore.write("\n/vc5-test-ignored.tmp\n")
