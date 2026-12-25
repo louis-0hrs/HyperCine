@@ -53,7 +53,11 @@ def sha256_bytes(data):
 
 
 def sha256_meta(path):
-    return sha256_bytes(canonical_lf(path.read_bytes()))
+    try:
+        return sha256_bytes(canonical_lf(path.read_bytes()))
+    except OSError as exc:
+        raise ClaimError('metadata file cannot be read: %s (%s)'
+                         % (path.name, error_detail(exc))) from None
 
 
 def error_detail(exc):
@@ -71,7 +75,7 @@ def load_json(path, label=None):
         return json.loads(text)
     except (OSError, UnicodeDecodeError, json.JSONDecodeError) as exc:
         raise ClaimError('invalid JSON metadata: %s (%s)'
-                         % (label, error_detail(exc))) from exc
+                         % (label, error_detail(exc))) from None
 
 
 def is_digest(value):
@@ -110,9 +114,9 @@ def confined_path(root, value, label):
     if candidate.exists():
         try:
             candidate.resolve().relative_to(root_path.resolve())
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError):
             raise ClaimError('%s escapes the root directory: %s'
-                             % (label, value)) from exc
+                             % (label, value)) from None
     return candidate
 
 
@@ -151,7 +155,11 @@ def manifest_int(row, key, label):
 def check_corpus_boundary(corpus):
     if not corpus.is_dir():
         raise ClaimError('missing corpus directory: ' + CORPUS_REL)
-    entries = {entry.name: entry for entry in corpus.iterdir()}
+    try:
+        entries = {entry.name: entry for entry in corpus.iterdir()}
+    except OSError as exc:
+        raise ClaimError('corpus directory cannot be read (%s)'
+                         % error_detail(exc)) from None
     actual = set(entries)
     unexpected = sorted(actual - CORPUS_FILES)
     missing = sorted(CORPUS_FILES - actual)
@@ -174,6 +182,9 @@ def summarize(manifest):
     artifacts = manifest.get('artifacts')
     if not isinstance(frames, list) or not isinstance(artifacts, list):
         raise ClaimError('manifest frames/artifacts must be arrays')
+    runs = manifest.get('runs', [])
+    if not isinstance(runs, list) or any(not isinstance(run, dict) for run in runs):
+        raise ClaimError('manifest runs must be an array of objects')
     by_size = {}
     for frame in frames:
         if not isinstance(frame, dict):
@@ -210,7 +221,7 @@ def summarize(manifest):
         'bands': sum(row['bands'] for row in by_size.values()),
         'band_matches': sum(row['band_matches'] for row in by_size.values()),
         'artifact_bytes': artifact_bytes,
-        'runs': manifest.get('runs', []),
+        'runs': runs,
         'by_size': by_size,
     }
 
@@ -276,7 +287,7 @@ def verify_claims(root, archive=None):
     try:
         readme = readme_path.read_text(encoding='utf-8')
     except (OSError, UnicodeDecodeError) as exc:
-        raise ClaimError('invalid corpus README (%s)' % error_detail(exc)) from exc
+        raise ClaimError('invalid corpus README (%s)' % error_detail(exc)) from None
     if CLAIM_BINDING_HEADING not in readme:
         raise ClaimError('README claim-binding section missing')
 
@@ -476,7 +487,7 @@ def verify_claims(root, archive=None):
             actual_length, actual_digest = stream_sha256(candidate)
         except OSError as exc:
             raise ClaimError('archive cannot be read (%s)'
-                             % error_detail(exc)) from exc
+                             % error_detail(exc)) from None
         if actual_length != parse_count(archive_bytes):
             raise ClaimError('archive byte length mismatch: expected %s, got %d'
                              % (archive_bytes, actual_length))

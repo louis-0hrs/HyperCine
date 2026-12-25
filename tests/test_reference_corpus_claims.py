@@ -11,7 +11,9 @@ import hashlib
 import importlib.util
 import io
 import json
+import os
 from pathlib import Path
+import subprocess
 import tempfile
 import unittest
 from unittest import mock
@@ -192,6 +194,14 @@ class Fixture(unittest.TestCase):
     def rewrite_manifest(self, manifest):
         data = write_json(self.corpus / 'manifest.json', manifest)
         self.provenance['files'][0]['sha256'] = digest(data)
+        self.write_provenance()
+
+    def rewrite_sequence(self, manifest):
+        data = write_json(self.corpus / 'phase3a_1080p_120_manifest.json',
+                          manifest)
+        for row in self.provenance['files']:
+            if row['path'] == SEQUENCE_REL:
+                row['sha256'] = digest(data)
         self.write_provenance()
 
     def rewrite_readme(self, text):
@@ -630,6 +640,196 @@ class Fixture(unittest.TestCase):
                 write_json(self.corpus / 'import_provenance.json', value)
                 with self.assertRaisesRegex(claims.ClaimError, pattern):
                     claims.verify_claims(self.root)
+
+    def test_sequence_runs_malformed_shapes_raise_claim_error(self):
+        shapes = (
+            {'status': 'complete'},
+            ['not-a-dict'],
+            1,
+            'complete',
+            [1],
+            [None],
+            None,
+        )
+        for runs in shapes:
+            with self.subTest(runs=runs):
+                manifest = sequence_manifest()
+                manifest['runs'] = runs
+                self.rewrite_sequence(manifest)
+                with self.assertRaisesRegex(
+                        claims.ClaimError,
+                        'manifest runs must be an array of objects'):
+                    claims.verify_claims(self.root)
+        manifest = sequence_manifest()
+        del manifest['runs']
+        self.rewrite_sequence(manifest)
+        with self.assertRaisesRegex(claims.ClaimError,
+                                    'Tier C sequence run claim mismatch'):
+            claims.verify_claims(self.root)
+
+    def test_tier_a_runs_malformed_shapes_raise_claim_error(self):
+        for runs in ({'status': 'complete'}, 1, ['not-a-dict'], None):
+            with self.subTest(runs=runs):
+                manifest = tier_a_manifest()
+                manifest['runs'] = runs
+                self.rewrite_manifest(manifest)
+                with self.assertRaisesRegex(
+                        claims.ClaimError,
+                        'manifest runs must be an array of objects'):
+                    claims.verify_claims(self.root)
+        manifest = tier_a_manifest()
+        del manifest['runs']
+        self.rewrite_manifest(manifest)
+        with self.assertRaisesRegex(claims.ClaimError,
+                                    'Tier A runs count mismatch'):
+            claims.verify_claims(self.root)
+
+    def test_colon_route_rejected_without_a_drive(self):
+        self.assertEqual(
+            claims.safe_route('build-corpus/tier-a.zip', 'archive_path'),
+            ['build-corpus', 'tier-a.zip'])
+        with self.assertRaisesRegex(
+                claims.ClaimError,
+                'without a drive, colon or backslash'):
+            claims.safe_route('build-corpus/tier:a.zip', 'archive_path')
+
+    def test_non_bool_normalized_equal_rejected(self):
+        for value in (1, 0, 'true', None):
+            with self.subTest(value=value):
+                manifest = tier_a_manifest()
+                manifest['frames'][0]['normalized_equal'] = value
+                self.rewrite_manifest(manifest)
+                with self.assertRaisesRegex(
+                        claims.ClaimError,
+                        'manifest frame normalized_equal must be a boolean'):
+                    claims.verify_claims(self.root)
+
+    def test_overlong_digest_rejected(self):
+        self.assertTrue(claims.is_digest('a' * 64))
+        for value in ('a' * 65, 'a' * 63, 'A' * 64, 'g' * 64, '', None, 123):
+            with self.subTest(value=value):
+                self.assertFalse(claims.is_digest(value))
+        self.provenance['portable_generator']['sha256'] = 'a' * 65
+        self.write_provenance()
+        with self.assertRaisesRegex(claims.ClaimError,
+                                    'invalid portable_generator sha256'):
+            claims.verify_claims(self.root)
+        self.provenance['portable_generator']['sha256'] = digest(
+            (self.root / GENERATOR_REL).read_bytes())
+        self.provenance['files'][0]['sha256'] = 'b' * 65
+        self.write_provenance()
+        with self.assertRaisesRegex(claims.ClaimError,
+                                    'invalid import_provenance sha256'):
+            claims.verify_claims(self.root)
+
+    def test_oserror_diagnostics_are_sanitized(self):
+        original_read_bytes = Path.read_bytes
+        manifest_path = self.corpus / 'manifest.json'
+
+        def guarded_manifest(path):
+            if path == manifest_path:
+                raise OSError(13, 'Permission denied',
+                              '/private-sentinel-dir/manifest.json')
+            return original_read_bytes(path)
+
+        with mock.patch.object(Path, 'read_bytes', guarded_manifest):
+            with self.assertRaises(claims.ClaimError) as ctx:
+                claims.verify_claims(self.root)
+        message = str(ctx.exception)
+        self.assertIn('metadata file cannot be read: manifest.json', message)
+        self.assertIn('Permission denied', message)
+        self.assertNotIn('private-sentinel-dir', message)
+        self.assertNotIn(str(self.root), message)
+        self.assertIsNone(ctx.exception.__cause__)
+
+        provenance_path = self.corpus / 'import_provenance.json'
+
+        def guarded_provenance(path):
+            if path == provenance_path:
+                raise OSError(13, 'Permission denied',
+                              '/private-sentinel-dir/import_provenance.json')
+            return original_read_bytes(path)
+
+        with mock.patch.object(Path, 'read_bytes', guarded_provenance):
+            with self.assertRaises(claims.ClaimError) as ctx:
+                claims.verify_claims(self.root)
+        message = str(ctx.exception)
+        self.assertIn('invalid JSON metadata: import_provenance.json', message)
+        self.assertIn('Permission denied', message)
+        self.assertNotIn('private-sentinel-dir', message)
+        self.assertIsNone(ctx.exception.__cause__)
+
+        with mock.patch.object(
+                Path, 'iterdir',
+                side_effect=OSError(13, 'Permission denied',
+                                    '/private-sentinel-dir/corpus')):
+            with self.assertRaises(claims.ClaimError) as ctx:
+                claims.verify_claims(self.root)
+        message = str(ctx.exception)
+        self.assertIn('corpus directory cannot be read (Permission denied)',
+                      message)
+        self.assertNotIn('private-sentinel-dir', message)
+        self.assertNotIn(str(self.root), message)
+        self.assertIsNone(ctx.exception.__cause__)
+
+        archive, _ = self.configure_external_archive(b'external bytes')
+
+        def broken_stream(path, chunk_size=None):
+            raise OSError(5, 'Input/output error',
+                          '/private-sentinel-dir/archive.zip')
+
+        with mock.patch.object(claims, 'stream_sha256', broken_stream):
+            with self.assertRaises(claims.ClaimError) as ctx:
+                claims.verify_claims(self.root, archive)
+        message = str(ctx.exception)
+        self.assertIn('archive cannot be read (Input/output error)', message)
+        self.assertNotIn('private-sentinel-dir', message)
+        self.assertIsNone(ctx.exception.__cause__)
+
+    def test_link_check_reads_junction_flag(self):
+        class FakeLink:
+            def __init__(self, symlink=False, junction=False):
+                self._symlink = symlink
+                self._junction = junction
+
+            def is_symlink(self):
+                return self._symlink
+
+            def is_junction(self):
+                return self._junction
+
+        self.assertFalse(claims.is_link(FakeLink()))
+        self.assertTrue(claims.is_link(FakeLink(symlink=True)))
+        self.assertTrue(claims.is_link(FakeLink(junction=True)))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows junction required')
+    def test_directory_junction_escape_rejected(self):
+        target = self.root / 'real-generator-dir'
+        target.mkdir()
+        (target / 'gen.h').write_bytes(b'// junction generator\n')
+        junction = self.root / 'linked-generator-dir'
+        result = subprocess.run(
+            ['cmd', '/c', 'mklink', '/J', str(junction), str(target)],
+            capture_output=True)
+        if result.returncode != 0:
+            self.skipTest('mklink /J unavailable')
+        self.provenance['portable_generator'] = {
+            'path': 'linked-generator-dir/gen.h',
+            'sha256': digest((target / 'gen.h').read_bytes()),
+            'adaptations': ['synthetic'],
+        }
+        self.write_provenance()
+        with self.assertRaisesRegex(claims.ClaimError, 'symbolic link'):
+            claims.verify_claims(self.root)
+
+    def test_corpus_metadata_directory_rejected(self):
+        readme = self.corpus / 'README.md'
+        readme.unlink()
+        readme.mkdir()
+        with self.assertRaisesRegex(
+                claims.ClaimError,
+                'corpus metadata is not a regular file: README.md'):
+            claims.verify_claims(self.root)
 
 
 if __name__ == '__main__':
