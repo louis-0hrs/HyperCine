@@ -90,6 +90,7 @@ public:
         return inner_->CompleteTransform();
     }
     void AbandonTransform() noexcept override { inner_->AbandonTransform(); }
+    void ReleaseBorrowedFrame() noexcept override { inner_->ReleaseBorrowedFrame(); }
 };
 class Cpu final : public Frontend {
     FilmScan3Geometry geometry_;

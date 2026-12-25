@@ -237,7 +237,7 @@ std::vector<uint8_t> PackHighpassChecked(const Plane& p, detail::EntropyBits& bi
         }
     };
     for(int y=0;y<p.height;++y) for(int x=0;x<p.width;++x) {
-        const int v=p.pixels[y*p.stride+x];
+        const int v=p.samples()[y*p.stride+x];
         if (!v) { ++run; continue; }
         if(run) flush();
         const auto magnitude=static_cast<unsigned>(v<0 ? -v:v);
@@ -251,7 +251,7 @@ std::vector<uint8_t> PackHighpassChecked(const Plane& p, detail::EntropyBits& bi
 std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
     if (p.width<1 || p.width>kMaxDimension || p.width%8 || p.height<1 || p.height>kMaxDimension || p.stride<p.width || p.stride%8 ||
         !PlaneStorageFits(p.stride,p.height) ||
-        p.pixels.size()<static_cast<std::size_t>(p.stride)*p.height)
+        p.sample_count()<static_cast<std::size_t>(p.stride)*p.height)
         throw std::invalid_argument("invalid entropy plane");
     // <=26 bits per signed coefficient plus the 26-bit end marker and word
     // padding fit in 4*(N+1) bytes: one bounded allocation, no vector growth.
@@ -276,7 +276,7 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
     const int width=p.width;
     const int height=p.height;
     const int stride=p.stride;
-    const int16_t* base=p.pixels.data();
+    const int16_t* base=p.samples();
     // The code for a coefficient does not depend on the bit cache. Load it
     // before flushing the zero run that precedes it, and load the next one
     // before shifting the current one in. A short run never takes the

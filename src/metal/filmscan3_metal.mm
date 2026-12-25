@@ -39,17 +39,28 @@ class Metal final : public Frontend {
         std::array<std::array<std::array<Surface,4>,3>,3> bands;
         Surface low,high;
     };
-    std::shared_ptr<Workspace> workspace_;
-    // One resident workspace. The CPU pack reads the downloaded planes, so
-    // the next submit may reuse these buffers as soon as Complete returns.
-    struct Inflight { bool active=false; bool audit=false; id<MTLCommandBuffer> command=nil; };
+    // Slot 0 is the serial workspace. Slot 1 exists only while a borrowed
+    // frame is still being packed and the next wavelet needs somewhere to land.
+    std::array<std::shared_ptr<Workspace>,2> slots_;
+    int held_=-1;
+    struct Inflight { bool active=false; bool audit=false; int slot=0; id<MTLCommandBuffer> command=nil; };
     Inflight inflight_;
+    void NoteResident() {
+        std::size_t resident=0;
+        for(const auto& slot:slots_) if(slot) resident+=slot->bytes;
+        timing_.peak_buffer_bytes=std::max(timing_.peak_buffer_bytes,resident);
+    }
+    int PickSlot() const {
+        if(held_==0) return 1;
+        return 0;
+    }
     Surface AllocateSurface(int w,int h) {
         Surface out;out.width=w;out.height=h;out.stride=(w+7)&~7;
         out.buffer=Buffer(out.Bytes());return out;
     }
-    void Prepare(int w,int h,std::size_t stride) {
-        if(workspace_ && workspace_->width==w && workspace_->height==h && workspace_->input_stride==stride)return;
+    void Prepare(int slot,int w,int h,std::size_t stride) {
+        auto& workspace=slots_[slot];
+        if(workspace && workspace->width==w && workspace->height==h && workspace->input_stride==stride)return;
         auto next=std::make_shared<Workspace>();
         next->width=w;next->height=h;next->input_stride=stride;
         const auto input_bytes=stride*(h-1)+static_cast<std::size_t>(w)*4;
@@ -66,8 +77,8 @@ class Metal final : public Frontend {
         // pass writes active samples; initially zero padding remains untouched.
         next->low=AllocateSurface(w/2,h);next->high=AllocateSurface(w/2,h);
         next->bytes+=next->low.Bytes()+next->high.Bytes();
-        timing_.peak_buffer_bytes=std::max(timing_.peak_buffer_bytes,next->bytes);
-        workspace_=std::move(next);
+        workspace=std::move(next);
+        NoteResident();
     }
     Plane Download(const Surface& s,bool pixels=true) {
         Plane p(1,1);p.width=s.width;p.height=s.height;p.stride=s.stride;p.pixels.clear();
@@ -77,6 +88,10 @@ class Metal final : public Frontend {
             ++timing_.readback_copies;timing_.readback_bytes+=s.Bytes();
         }
         return p;
+    }
+    // Production pack quantizes these samples in place. Audit keeps the copy above.
+    Plane ViewBand(const Surface& s) {
+        return Plane(s.width,s.height,s.stride,static_cast<int16_t*>(s.buffer.contents));
     }
     id<MTLBuffer> Buffer(std::size_t bytes,const void* input=nullptr) {
         if(bytes>device_.maxBufferLength) throw std::length_error("Metal buffer capacity exceeded");
@@ -139,6 +154,7 @@ public:
     void FailNextCompletion() { fail_next_completion_=true; }
     ~Metal() override { AbandonTransform(); }
     bool OverlapsNextFrame() const noexcept override { return true; }
+    void ReleaseBorrowedFrame() noexcept override { held_=-1; }
     void AbandonTransform() noexcept override {
         if(!inflight_.active) return;
         @autoreleasepool {
@@ -152,7 +168,8 @@ public:
         if(stride>UINT32_MAX || stride*static_cast<std::size_t>(h)>UINT32_MAX)
             throw std::length_error("Metal input stride exceeds 32-bit indexing");
         @autoreleasepool {
-            Prepare(w,h,stride);auto& pool=*workspace_;
+            const int slot=PickSlot();
+            Prepare(slot,w,h,stride);auto& pool=*slots_[slot];
             const auto upload=Clock::now();
             const auto input_bytes=stride*(h-1)+static_cast<std::size_t>(w)*4;
             std::memcpy(pool.input.contents,input,input_bytes);
@@ -191,7 +208,7 @@ public:
                 }
                 [encoder endEncoding];timing_.wavelet_dispatches+=3;
             }
-            inflight_.command=command;inflight_.audit=audit;inflight_.active=true;
+            inflight_.command=command;inflight_.audit=audit;inflight_.slot=slot;inflight_.active=true;
             [command commit];++timing_.command_buffers;timing_.submit_ms+=Milliseconds(submitted);
         }
     }
@@ -206,12 +223,17 @@ public:
             if(command.status!=MTLCommandBufferStatusCompleted)throw Error("Metal pyramid command failed",command.error);
             timing_.batch_gpu_ms+=(command.GPUEndTime-command.GPUStartTime)*1000;
             if(fail_next_completion_) {fail_next_completion_=false;throw Error("Injected Metal completion failure after GPU completion");}
-            const auto read=Clock::now();FrontendFrame out;auto& pool=*workspace_;
+            const int slot=inflight_.slot;
+            const auto read=Clock::now();FrontendFrame out;auto& pool=*slots_[slot];
             for(int c=0;c<3;++c) {
                 if(audit)out.color[c]=Download(pool.color[c]);
-                for(int l=0;l<3;++l)for(int b=0;b<4;++b)
-                    out.levels[c][l].bands[b]=Download(pool.bands[c][l][b],audit || l==2 || b!=0);
+                for(int l=0;l<3;++l)for(int b=0;b<4;++b) {
+                    const bool keep=audit || l==2 || b!=0;
+                    if(keep && !audit) out.levels[c][l].bands[b]=ViewBand(pool.bands[c][l][b]);
+                    else out.levels[c][l].bands[b]=Download(pool.bands[c][l][b],keep);
+                }
             }
+            if(!audit) held_=slot;
             timing_.readback_ms+=Milliseconds(read);return out;
         }
     }

@@ -95,10 +95,10 @@ int main(int argc,char** argv){try{
        after_reuse.command_buffers-before_reuse.command_buffers!=105 ||
        after_reuse.waits-before_reuse.waits!=105 ||
        after_reuse.upload_copies-before_reuse.upload_copies!=105 ||
-       after_reuse.readback_copies-before_reuse.readback_copies!=105*30 ||
+       after_reuse.readback_copies-before_reuse.readback_copies!=0 ||
        after_reuse.wavelet_dispatches-before_reuse.wavelet_dispatches!=105*27)
         throw std::runtime_error("resident allocation/submission/copy contract failed");
-    std::cout<<"PASS 105 sequential changing frames, zero buffer allocations, 1 upload/command/wait and 30 readbacks per frame; completion-failure recovery\n";
+    std::cout<<"PASS 105 sequential changing frames, zero buffer allocations, 1 upload/command/wait and 0 production readbacks per frame; completion-failure recovery\n";
     Reject([&]{timed->Transform(input.data(),input.size(),1920,1080,std::numeric_limits<std::size_t>::max()-15);});
     bool oversized=false;
     try {timed->Transform(input.data(),input.size(),4096,4096,16384);}catch(const std::length_error&){oversized=true;}
@@ -165,7 +165,7 @@ int main(int argc,char** argv){try{
                 throw std::runtime_error("Metal sequence coefficient hashes diverged");
         }
         const auto once=detail::ReadMetalTiming(*seq_gpu);
-        if(once.command_buffers!=6 || once.waits!=6 || once.upload_copies!=6 || once.readback_copies!=6*30 || once.wavelet_dispatches!=6*27)
+        if(once.command_buffers!=6 || once.waits!=6 || once.upload_copies!=6 || once.readback_copies!=0 || once.wavelet_dispatches!=6*27)
             throw std::runtime_error("overlapped submission contract failed");
         const auto allocated=once.buffer_allocations;
         seq_metal.Reset();

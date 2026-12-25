@@ -57,6 +57,9 @@ struct Frontend {
     }
     // Waits out a submit and drops it. Nothing in flight is not an error.
     virtual void AbandonTransform() noexcept {}
+    // Serial Encode() drops the previous borrowed frame before reusing its slot.
+    // EncodeSequence does not: that frame is still being packed.
+    virtual void ReleaseBorrowedFrame() noexcept {}
     virtual bool ProfileHost() const { return false; }
     virtual void RecordHostTiming(const HostTiming&) {}
 };

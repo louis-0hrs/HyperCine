@@ -37,6 +37,12 @@ Plane::Plane(int w, int h) : width(w), height(h), stride(0) {
         throw std::length_error("plane exceeds allocation budget");
     pixels.resize(static_cast<std::size_t>(stride) * h);
 }
+Plane::Plane(int w, int h, int stride_in, int16_t* external)
+    : width(w), height(h), stride(stride_in), borrowed(external) {
+    if (!external || w < 1 || h < 1 || w > kMaxDimension || h > kMaxDimension ||
+        stride < w || stride % 8 || !PlaneStorageFits(stride, h))
+        throw std::invalid_argument("invalid borrowed plane");
+}
 Planes ConvertBgra(const uint8_t* data, std::size_t bytes, int width, int height, std::size_t stride) {
     ValidateGeometry(width,height);
     const auto row = static_cast<std::size_t>(width)*4;
