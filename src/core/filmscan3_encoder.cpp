@@ -397,7 +397,11 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
             int nonzero=0;
             const int sample=std::min(bands[1].width,32);
             for(int x=0;x<sample;++x) if(bands[1].samples()[x]) ++nonzero;
-            const bool wide=coefficients>=131072u && nonzero>=8;
+            // Bands under the old 131072 cutoff are still dense on noise. They used
+            // to pack on the calling thread before this pool, so their time sat on
+            // top of the wall. Sparse bands do not join: a run-length band is
+            // cheaper on its current path than as another job.
+            const bool wide=coefficients>=32768u && nonzero>=8;
             if(wide) {
                 // The quant of a wide band depends only on that band. Doing it
                 // on the pack worker takes it off the serial path in front of
