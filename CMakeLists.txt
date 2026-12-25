@@ -246,6 +246,22 @@ function(hypercine_register_sdk_free_contracts)
         LABELS "validation;toolchain" TIMEOUT 900)
 endfunction()
 
+# Issue #36 stage F1 format-corpus helpers are header-only and need no CineForm
+# SDK. Register their unit test from both the regular test tree and the
+# standalone branch, which returns before add_subdirectory(tests). Windows uses
+# CNG bcrypt; non-Windows uses the portable FIPS 180-4 path in the header.
+function(hypercine_register_format_corpus_helper_test)
+    if(TARGET test_format_corpus_export)
+        return()
+    endif()
+    add_executable(test_format_corpus_export
+        "${PROJECT_SOURCE_DIR}/tests/test_format_corpus_export.cpp")
+    if(WIN32)
+        target_link_libraries(test_format_corpus_export PRIVATE bcrypt)
+    endif()
+    add_test(NAME format_corpus_export_helpers COMMAND test_format_corpus_export)
+endfunction()
+
 # Private synthetic scheduler: no SDK, codec kernels or GPU linkage.
 option(HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY "Build only the synthetic decode task graph" OFF)
 if(HYPERCINE_BUILD_TESTS OR HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY)
@@ -543,6 +559,7 @@ if(HYPERCINE_BUILD_STANDALONE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/macos-filmscan3/flat.cfhd")
         # This branch returns before add_subdirectory(tests), so the SDK-free
         # contracts must be registered here as well.
+        hypercine_register_format_corpus_helper_test()
         hypercine_register_sdk_free_contracts()
         # Issue #70: NEON proof. Registered from the SDK-free block so it runs in
         # the configuration CI actually uses.
