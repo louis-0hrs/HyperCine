@@ -1017,6 +1017,19 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_test(NAME encoder_cuda_profile_matrix COMMAND test_encoder_cuda_profile_matrix)
             set_tests_properties(encoder_cuda_profile_matrix PROPERTIES
                 LABELS "cuda;gpu-required;encoder;profile-measurement" RUN_SERIAL TRUE TIMEOUT 1800)
+            # Issue #34 slice S5: one real native CUDA backend proof, fail-closed.
+            # GPU-required with no skip exit: device/driver identity, maximum
+            # qualified geometry, required-GPU abort, recorded opt-in fallback
+            # reason and a real dispatch compared against scalar.
+            add_executable(test_encoder_cuda_backend_proof tests/encoder_capability/test_encoder_cuda_backend_proof.cpp)
+            target_include_directories(test_encoder_cuda_backend_proof PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/cuda")
+            target_link_libraries(test_encoder_cuda_backend_proof PRIVATE
+                hypercine_standalone CUDA::cudart Threads::Threads)
+            add_test(NAME encoder_cuda_backend_proof COMMAND test_encoder_cuda_backend_proof)
+            set_tests_properties(encoder_cuda_backend_proof PROPERTIES
+                LABELS "cuda;gpu-required;encoder;backend-proof" RUN_SERIAL TRUE TIMEOUT 900)
         endif()
         if(HYPERCINE_ENABLE_METAL)
             add_executable(test_encoder_metal_session tests/test_encoder_metal_session.cpp)
