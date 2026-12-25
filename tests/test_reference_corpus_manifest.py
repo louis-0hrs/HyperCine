@@ -11,6 +11,8 @@ the public-safe status CONTENT_VERIFIED only when every check passes; a content
 or sizing mismatch, or an unresolvable/unreadable artifact, fails closed as
 CONTENT_MISMATCH with a relative-path-only diagnostic. Without that root the
 artifact content check is reported NOT_CHECKED and is never counted as a pass.
+A configured root that cannot be resolved fails closed as a sanitized
+configuration error, never as NOT_CHECKED.
 """
 import contextlib
 import copy
@@ -20,6 +22,8 @@ import json
 import os
 from pathlib import Path
 import re
+import subprocess
+import sys
 import tempfile
 import unittest
 from unittest import mock
@@ -37,10 +41,34 @@ CONTENT_VERIFIED = "CONTENT_VERIFIED"
 CONTENT_MISMATCH = "CONTENT_MISMATCH"
 
 
+class CorpusRootConfigurationError(RuntimeError):
+    """Configured corpus root could not be resolved; the message is sanitized."""
+
+
 def configured_root():
-    """Return the resolved optional corpus root from the environment."""
+    """Return the resolved optional corpus root from the environment.
+
+    An unset or empty variable returns None. A configured root that cannot be
+    resolved raises CorpusRootConfigurationError with a sanitized message; the
+    configured path and the underlying error text never appear in it.
+    """
     value = os.environ.get(ROOT_ENV)
-    return Path(value).resolve() if value else None
+    if not value:
+        return None
+    try:
+        return Path(value).resolve()
+    except (OSError, RuntimeError, ValueError) as error:
+        if isinstance(error, PermissionError):
+            reason = "permission denied"
+        elif isinstance(error, RuntimeError):
+            reason = "symbolic link loop or unresolvable path"
+        elif isinstance(error, ValueError):
+            reason = "invalid path"
+        else:
+            reason = "filesystem error"
+        raise CorpusRootConfigurationError(
+            "%s: configured corpus root could not be resolved (%s)" % (ROOT_ENV, reason)
+        ) from None
 
 
 def _sha256_file(path):
@@ -349,6 +377,30 @@ def _minimal(document):
     return sample
 
 
+_GATE_ENTRY_DRIVER = (
+    "import sys, unittest\n"
+    "from pathlib import Path\n"
+    "from unittest import mock\n"
+    "sys.path.insert(0, sys.argv[1])\n"
+    "import test_reference_corpus_manifest as module\n"
+    "selection, mode, root = sys.argv[2], sys.argv[3], sys.argv[4]\n"
+    "if mode == 'permission':\n"
+    "    error = PermissionError('private filesystem detail at ' + root)\n"
+    "elif mode == 'symlink-loop':\n"
+    "    error = RuntimeError('Symlink loop from ' + repr(root))\n"
+    "else:\n"
+    "    error = None\n"
+    "patcher = mock.patch.object(Path, 'resolve', side_effect=error) if error else None\n"
+    "if patcher is not None:\n"
+    "    patcher.start()\n"
+    "program = unittest.main(module=module, exit=False,\n"
+    "    argv=['test_reference_corpus_manifest.py', selection])\n"
+    "if patcher is not None:\n"
+    "    patcher.stop()\n"
+    "sys.exit(0 if program.result.wasSuccessful() else 1)\n"
+)
+
+
 class CommittedManifestGate(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
@@ -560,6 +612,67 @@ class CommittedManifestGate(unittest.TestCase):
             errors, status = check_manifest(sample, self.schema, root, "control")
             self.assertEqual(errors, [])
             self.assertEqual(status, CONTENT_VERIFIED)
+
+    def test_unresolvable_configured_root_is_sanitized_configuration_failure(self):
+        """Unset/valid roots are unchanged; unresolvable roots fail nonzero, sanitized."""
+        sentinel = "PRIVATE-CORPUS-SENTINEL-3b7f12"
+        tests_dir = str(Path(__file__).resolve().parent)
+        optimization = [] if __debug__ else ["-O"]
+        with tempfile.TemporaryDirectory() as directory:
+            resolved_directory = Path(directory).resolve()
+            root = str(resolved_directory / sentinel)
+            previous = os.environ.get(ROOT_ENV)
+            try:
+                os.environ.pop(ROOT_ENV, None)
+                self.assertIsNone(configured_root())
+                os.environ[ROOT_ENV] = root
+                self.assertEqual(configured_root(), resolved_directory / sentinel)
+                for label, error in (
+                    ("permission", PermissionError("private filesystem detail at %s" % root)),
+                    ("symlink-loop", RuntimeError("Symlink loop from '%s'" % root)),
+                ):
+                    with self.subTest(case="direct-" + label):
+                        with mock.patch.object(Path, "resolve", side_effect=error):
+                            with self.assertRaises(CorpusRootConfigurationError) as caught:
+                                configured_root()
+                        message = str(caught.exception)
+                        self.assertIn(ROOT_ENV, message)
+                        self.assertIn("could not be resolved", message)
+                        self.assertNotIn(sentinel, message)
+                        self.assertNotIn(root, message)
+            finally:
+                if previous is None:
+                    os.environ.pop(ROOT_ENV, None)
+                else:
+                    os.environ[ROOT_ENV] = previous
+
+            configured = dict(os.environ)
+            configured[ROOT_ENV] = root
+            unset = {key: value for key, value in os.environ.items() if key != ROOT_ENV}
+            cases = (
+                ("permission", "permission", "CommittedManifestGate", configured, 1),
+                ("symlink-loop", "symlink-loop", "CommittedManifestGate", configured, 1),
+                ("unset-root", "unset",
+                 "CommittedManifestGate.test_without_root_reports_not_checked", unset, 0),
+            )
+            for label, mode, selection, env, expected in cases:
+                with self.subTest(case="gate-" + label):
+                    completed = subprocess.run(
+                        [sys.executable, "-B"] + optimization + [
+                            "-c", _GATE_ENTRY_DRIVER, tests_dir, selection, mode, root],
+                        env=env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                        universal_newlines=True, timeout=120)
+                    output = completed.stdout + completed.stderr
+                    self.assertEqual(completed.returncode, expected, output)
+                    if expected:
+                        self.assertIn("CorpusRootConfigurationError", output)
+                        self.assertIn("ERROR: setUpClass", output)
+                        self.assertIn("FAILED (errors=1)", output)
+                        self.assertNotIn("NOT_CHECKED", output)
+                    else:
+                        self.assertIn("OK", output)
+                    self.assertNotIn(sentinel, output)
+                    self.assertNotIn(root, output)
 
     def test_schema_version_two_is_rejected(self):
         path, document = self.manifests[0]
