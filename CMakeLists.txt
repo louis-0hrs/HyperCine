@@ -359,6 +359,10 @@ if(HYPERCINE_BUILD_TESTS)
 endif()
 
 option(HYPERCINE_ENABLE_VULKAN "Enable experimental Vulkan compute FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_INVERSE "Enable internal Vulkan inverse 2-6 experiment" OFF)
+if(HYPERCINE_ENABLE_VULKAN_INVERSE AND (NOT HYPERCINE_ENABLE_VULKAN OR NOT HYPERCINE_BUILD_STANDALONE))
+    message(FATAL_ERROR "Vulkan inverse requires HYPERCINE_ENABLE_VULKAN=ON and HYPERCINE_BUILD_STANDALONE=ON")
+endif()
 option(HYPERCINE_REQUIRE_EXTERNAL_DECODE "Require standalone FFmpeg decode tests" OFF)
 # This path intentionally returns before any SDK include directory or target.
 set(HYPERCINE_QUALITY_ORACLE_ROOT "" CACHE PATH "Optional verified Windows quality-profile corpus root")
@@ -520,6 +524,10 @@ if(HYPERCINE_BUILD_STANDALONE)
             "${VULKAN_SHADER_DIR}/color_cg709.comp"
             "${VULKAN_SHADER_DIR}/wavelet_h26.comp"
             "${VULKAN_SHADER_DIR}/wavelet_v26.comp")
+        if(HYPERCINE_ENABLE_VULKAN_INVERSE)
+            list(APPEND VULKAN_SHADER_SOURCES "${VULKAN_SHADER_DIR}/inverse_spatial26.comp")
+            target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_VULKAN_INVERSE_AVAILABLE=1)
+        endif()
         # Deterministic GLSL -> SPIR-V embedder; dlopen("libshaderc") keeps the
         # shader compiler optional on the build host (see the tool's header).
         add_executable(vulkan_spirv_embed tools/vulkan_spirv_embed.cpp)
@@ -1019,6 +1027,24 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_lifetime_ownership PROPERTIES
                 LABELS "vulkan;negative-control" TIMEOUT 120)
 
+            if(HYPERCINE_ENABLE_VULKAN_INVERSE)
+                add_executable(test_vulkan_inverse_spatial tests/test_vulkan_inverse_spatial.cpp)
+                target_include_directories(test_vulkan_inverse_spatial PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
+                target_link_libraries(test_vulkan_inverse_spatial PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_inverse_spatial26 COMMAND test_vulkan_inverse_spatial)
+                set_tests_properties(vulkan_inverse_spatial26 PROPERTIES
+                    LABELS "vulkan;gpu-required" SKIP_RETURN_CODE 77 TIMEOUT 120)
+                # Force a fresh loader process without an ICD on all platforms.
+                set(inverse_no_icd "${CMAKE_CURRENT_BINARY_DIR}/missing-vulkan-inverse-icd.json")
+                foreach(case IN ITEMS invalid-only expect-no-device)
+                    add_test(NAME vulkan_inverse_spatial26_${case}
+                        COMMAND ${CMAKE_COMMAND} -E env "VK_DRIVER_FILES=${inverse_no_icd}"
+                                "VK_ICD_FILENAMES=${inverse_no_icd}"
+                                $<TARGET_FILE:test_vulkan_inverse_spatial> --${case})
+                    set_tests_properties(vulkan_inverse_spatial26_${case} PROPERTIES
+                        LABELS "vulkan;capability-refusal" TIMEOUT 30)
+                endforeach()
+            endif()
             # #420 S3: capability-refusal matrix. Test-only; the fake loader is
             # reached through LD_LIBRARY_PATH in fresh child processes, never
             # linked. No SKIP_RETURN_CODE: a missing line or Exit 77 is red.
@@ -1039,6 +1065,14 @@ if(HYPERCINE_BUILD_STANDALONE)
                 set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
                     LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
             endif()
+            # #420 S5a: 1080p throughput table, test-only. S5b rollback
+            # accounting is blocked on #423 and is not implemented here.
+            add_executable(test_vulkan_throughput_table tests/test_vulkan_throughput_table.cpp)
+            target_link_libraries(test_vulkan_throughput_table PRIVATE hypercine_standalone)
+            add_test(NAME vulkan_throughput_table COMMAND test_vulkan_throughput_table)
+            set_tests_properties(vulkan_throughput_table PROPERTIES
+                LABELS "vulkan;throughput;linux"
+                TIMEOUT 600)
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
