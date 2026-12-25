@@ -536,7 +536,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 141)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 144)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -758,6 +758,64 @@ class StandaloneGateTests(unittest.TestCase):
         self.assertIn(name, REQUIRED)
         with self.assertRaisesRegex(ValueError, name):
             registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_measurement_selection_registration_is_required(self):
+        # #34 S7: losing the measured-performance selection seam or its schema
+        # verifier (normal and optimized) must turn the standalone gate red.
+        for name in ('measured_backend_selection_contract',
+                     'media_measurement_schema_contract',
+                     'media_measurement_schema_contract_optimized'):
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_measurement_selection_gate_uses_marker_wrapper(self):
+        # #34 S7: the C++ selection gate must print its marker only through the
+        # exit-zero-checking wrapper, like the capability gates, and the Python
+        # schema contract must stay bound in both Python modes.
+        root = Path(__file__).resolve().parent.parent
+        cmake_text = (root / 'CMakeLists.txt').read_text()
+        name = 'measured_backend_selection_contract'
+        target = 'test_measured_backend_selection'
+        marker = 'MEDIA-MEASUREMENT-SELECTION PASS'
+        block = cmake_text.split(f'add_test(NAME {name}', 1)[1]
+        block = block.split(f'set_tests_properties({name}', 1)[0]
+        self.assertIn('require_success_marker.cmake', block)
+        self.assertIn(f'-DTEST_EXECUTABLE=$<TARGET_FILE:{target}>', block)
+        self.assertIn(f'-DTEST_MARKER={marker}', block)
+        self.assertNotIn(f'COMMAND {target}', block)
+        properties = cmake_text.split(f'set_tests_properties({name}', 1)[1]
+        properties = properties.split(')', 1)[0]
+        self.assertIn(f'PASS_REGULAR_EXPRESSION "{marker}"', properties)
+        self.assertNotIn(name, runner.COMPAT_COMMAND_PROPERTIES)
+        for python_name in ('media_measurement_schema_contract',
+                            'media_measurement_schema_contract_optimized'):
+            spec = runner.REQUIRED_COMMAND_SPECS[python_name]
+            self.assertIn('tests/test_measurement_artifact_contract.py', ' '.join(spec[0]))
+            self.assertEqual(spec[2], 120)
+
+    def test_cuda_measurement_benchmark_contracts_are_gpu_required(self):
+        # #34 S7: the CUDA-on measurement benchmark contracts must stay inside
+        # the benchmark_media_measurement block, stay GPU-required, serialize
+        # on the device and never turn a missing device into a skip-as-pass.
+        # They are CUDA-on registrations and are not part of REQUIRED.
+        benchmarks = (Path(__file__).resolve().parent.parent / 'benchmarks'
+                      / 'CMakeLists.txt').read_text()
+        self.assertIn('if(HYPERCINE_BUILD_TESTS AND TARGET benchmark_media_measurement)',
+                      benchmarks)
+        block = benchmarks.split(
+            'if(HYPERCINE_BUILD_TESTS AND TARGET benchmark_media_measurement)', 1)[1]
+        block = block.split('endif()', 1)[0]
+        for name in ('media_measurement_artifact_contract',
+                     'media_measurement_real_artifact_contract'):
+            with self.subTest(name=name):
+                self.assertIn(f'add_test(NAME {name}', block)
+                properties = block.split(f'set_tests_properties({name}', 1)[1].split(')', 1)[0]
+                self.assertIn('gpu-required', properties)
+                self.assertIn('RUN_SERIAL TRUE', properties)
+                self.assertNotIn('SKIP_RETURN_CODE', properties)
+                self.assertNotIn(name, REQUIRED)
 
     def test_backend_capability_gates_require_exit_zero_and_marker(self):
         # #653: PASS_REGULAR_EXPRESSION alone makes CTest ignore a failing exit

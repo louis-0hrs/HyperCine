@@ -107,6 +107,11 @@ REQUIRED = {
     # must not disappear from standalone CI without the gate turning red.
     'backend_capability_matrix', 'backend_capability_selection',
     'backend_capability_refusals',
+    # #34 S7: the measured-performance selection seam and its schema verifier
+    # must stay in the strict standalone inventory.
+    'measured_backend_selection_contract',
+    'media_measurement_schema_contract',
+    'media_measurement_schema_contract_optimized',
     # SDK-free Python contracts shared with the regular test tree; they are
     # registered by hypercine_register_sdk_free_contracts(), so their absence
     # from this inventory would let a dropped registration stay green.
@@ -481,6 +486,16 @@ REQUIRED_COMMAND_SPECS = {
         '-DTEST_NAME=backend_capability_refusals',
         '-P', '{source}/cmake/require_success_marker.cmake'),
         ('cpu', 'capability', 'refusals'), 120),
+    # #34 S7: the measured-performance selection seam and per-device
+    # measurement schema verifier stay bound in the strict gate.
+    'measured_backend_selection_contract': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:test_measured_backend_selection}',
+        '-DTEST_MARKER=MEDIA-MEASUREMENT-SELECTION PASS',
+        '-DTEST_NAME=measured_backend_selection_contract',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('cpu', 'measurement', 'selection'), 120),
+    'media_measurement_schema_contract': (('{python}', '-B', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
+    'media_measurement_schema_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
     'cpu_isa_selection': (('{target:test_cpu_isa}',), ('cpu', 'isa',), 60),
     'cuda_output_dir_platform_contract': (('{python}', '-B', '{source}/tests/test_cuda_output_dir_platform.py',), ('cuda', 'no-gpu', 'output-dir', 'platform-required',), 120),
     'dialect_capability_proof': (('{target:test_dialect_capability_proof}',), ('api', 'cpu',), 60),
