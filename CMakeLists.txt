@@ -288,6 +288,17 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/../ci/test_cuda_host_compiler.py")
     set_tests_properties(test_cuda_host_compiler_contract PROPERTIES
         LABELS "validation;toolchain" TIMEOUT 900)
+    # Issue #34 slice S7: schema and selection verifier for the per-device
+    # measurement artifact. Synthetic controls only here; no GPU is probed.
+    add_test(NAME media_measurement_schema_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${contracts}/test_measurement_artifact_contract.py")
+    add_test(NAME media_measurement_schema_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${contracts}/test_measurement_artifact_contract.py")
+    set_tests_properties(media_measurement_schema_contract
+        media_measurement_schema_contract_optimized
+        PROPERTIES LABELS "cpu;measurement;schema" TIMEOUT 120)
 endfunction()
 
 # Private synthetic scheduler: no SDK, codec kernels or GPU linkage.
@@ -483,6 +494,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         src/core/quality_profile_bridge.cpp
         src/core/encoder_capability.cpp
         src/core/encoder_backend_selection.cpp
+        src/core/measured_backend_selection.cpp
         src/core/encoder_wire_request.cpp)
     target_include_directories(hypercine_standalone PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
     # The six-profile quality mathematics lives in one shared SDK-free library
@@ -931,6 +943,23 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(backend_capability_refusals PROPERTIES
             LABELS "cpu;capability;refusals" TIMEOUT 120
             PASS_REGULAR_EXPRESSION "CAPABILITY-REFUSALS PASS")
+        # Issue #34 slice S7: measured-performance selection seam, pure function
+        # over caller-supplied records. No GPU is probed or executed.
+        add_executable(test_measured_backend_selection
+            tests/encoder_capability/test_measured_backend_selection.cpp)
+        target_include_directories(test_measured_backend_selection PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(test_measured_backend_selection PRIVATE hypercine_standalone)
+        add_test(NAME measured_backend_selection_contract
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_measured_backend_selection>"
+                "-DTEST_MARKER=MEDIA-MEASUREMENT-SELECTION PASS"
+                "-DTEST_NAME=measured_backend_selection_contract"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(measured_backend_selection_contract PROPERTIES
+            LABELS "cpu;measurement;selection" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "MEDIA-MEASUREMENT-SELECTION PASS")
         if(HYPERCINE_ENABLE_CUDA)
             # Issue #259 step 2: the same capability-gated session, now with the
             # existing internal CUDA frontend. GPU-required, no skip exit: a host
