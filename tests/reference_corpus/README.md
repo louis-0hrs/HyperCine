@@ -39,6 +39,8 @@ The runner-free, standard-library check prints the current SHA-256 next to each 
 - The Tier A archive length/hash and the "verified Tier A + Tier C files" statements to `manifest.json` / `phase3a_1080p_120_manifest.json`; the archive and raw files are absent from Git, so their bytes remain `PENDING` until a readable archive is supplied (`--archive` verifies the Tier A archive).
 - The corpus directory boundary: `tests/reference_corpus/` must contain exactly the five metadata files; an unexpected unindexed file or a missing file exits 1.
 
+Manifest-controlled routes (`portable_generator`, `archive_path` and `import_provenance.json` file rows) must be relative routes confined to the root; absolute, parent, symlink or junction escapes are rejected. The JSON report and failure messages stay root-relative (no host path), a schema version must be an exact integer, absent band hashes are not matches, and archive bytes are hashed by streaming.
+
 No private corpus root, Windows/CUDA export, codec, pixel or hardware qualification is claimed by this metadata gate.
 
 ## Captured local bundle (2026-10-14)

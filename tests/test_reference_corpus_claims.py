@@ -14,6 +14,7 @@ import json
 from pathlib import Path
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 TOOLS = ROOT / 'tools'
@@ -188,6 +189,38 @@ class Fixture(unittest.TestCase):
     def write_provenance(self):
         write_json(self.corpus / 'import_provenance.json', self.provenance)
 
+    def rewrite_manifest(self, manifest):
+        data = write_json(self.corpus / 'manifest.json', manifest)
+        self.provenance['files'][0]['sha256'] = digest(data)
+        self.write_provenance()
+
+    def rewrite_readme(self, text):
+        (self.corpus / 'README.md').write_bytes(text.encode('utf-8'))
+
+    def configure_external_archive(self, payload, route='build-corpus/external.zip'):
+        outside = tempfile.TemporaryDirectory()
+        self.addCleanup(outside.cleanup)
+        archive = Path(outside.name) / 'external.zip'
+        archive.write_bytes(payload)
+        manifest = tier_a_manifest()
+        manifest['artifact_bundle'] = {
+            'archive_path': route,
+            'archive_sha256': digest(payload),
+            'byte_length': len(payload),
+        }
+        self.rewrite_manifest(manifest)
+        text = (readme_text().replace(ARCHIVE_PATH, route)
+                .replace(format(ARCHIVE_BYTES, ','), str(len(payload)))
+                .replace(ARCHIVE_SHA, digest(payload)))
+        self.rewrite_readme(text)
+        return archive, outside
+
+    def make_symlink(self, link, target, target_is_directory=False):
+        try:
+            link.symlink_to(target, target_is_directory=target_is_directory)
+        except (OSError, NotImplementedError):
+            self.skipTest('host has no symlink privilege')
+
     def replace_readme(self, old, new):
         path = self.corpus / 'README.md'
         text = path.read_text(encoding='utf-8')
@@ -334,6 +367,269 @@ class Fixture(unittest.TestCase):
             code = claims.main(['--root', str(self.root)])
         self.assertEqual(code, 1)
         self.assertIn('unexpected unindexed corpus file', err.getvalue())
+
+    def _report_strings(self, node):
+        if isinstance(node, dict):
+            for value in node.values():
+                yield from self._report_strings(value)
+        elif isinstance(node, list):
+            for value in node:
+                yield from self._report_strings(value)
+        elif isinstance(node, str):
+            yield node
+
+    def test_json_report_does_not_emit_host_root(self):
+        out = io.StringIO()
+        with contextlib.redirect_stdout(out):
+            code = claims.main(['--root', str(self.root), '--json'])
+        self.assertEqual(code, 0)
+        report = json.loads(out.getvalue())
+        self.assertEqual(report['root'], '.')
+        host = str(self.root)
+        for value in self._report_strings(report):
+            self.assertNotIn(host, value)
+
+    def test_missing_supplied_archive_error_is_sanitized(self):
+        missing = self.root / 'private-sentinel-dir' / 'missing.zip'
+        with self.assertRaises(claims.ClaimError) as ctx:
+            claims.verify_claims(self.root, missing)
+        message = str(ctx.exception)
+        self.assertIn('supplied archive not found', message)
+        self.assertNotIn('private-sentinel-dir', message)
+        self.assertNotIn(str(self.root), message)
+
+    def test_supplied_archive_outside_root_stays_intentional_and_sanitized(self):
+        payload = b'explicit external archive bytes'
+        archive, outside = self.configure_external_archive(payload)
+        report = claims.verify_claims(self.root, archive)
+        self.assertEqual(report['archive']['status'], 'REPRODUCED')
+        self.assertEqual(report['archive']['path'], 'build-corpus/external.zip')
+        self.assertEqual(report['archive']['actual_byte_length'], len(payload))
+        self.assertEqual(report['archive']['actual_sha256'], digest(payload))
+        for value in self._report_strings(report):
+            self.assertNotIn(outside.name, value)
+
+    def test_archive_hash_is_streamed_not_read_whole(self):
+        payload = b'abcdefghij' * 5
+        archive, _ = self.configure_external_archive(payload)
+        original_read_bytes = Path.read_bytes
+
+        def guarded(path):
+            if path == archive:
+                raise AssertionError('archive was read with Path.read_bytes')
+            return original_read_bytes(path)
+
+        with mock.patch.object(claims, 'ARCHIVE_CHUNK_SIZE', 7), \
+                mock.patch.object(Path, 'read_bytes', guarded):
+            report = claims.verify_claims(self.root, archive)
+        self.assertEqual(report['archive']['status'], 'REPRODUCED')
+        self.assertEqual(report['archive']['actual_byte_length'], len(payload))
+        self.assertEqual(report['archive']['actual_sha256'], digest(payload))
+
+    def test_generator_route_must_be_confined_relative(self):
+        routes = (
+            '/private-sentinel-dir/gen.h', 'C:/private-sentinel-dir/gen.h',
+            '../gen.h', './tests/reference_frame_generator.h',
+            'tests/../reference_frame_generator.h',
+            'tests\\reference_frame_generator.h',
+            'tests//reference_frame_generator.h', '',
+        )
+        for route in routes:
+            with self.subTest(route=route):
+                self.provenance['portable_generator']['path'] = route
+                self.write_provenance()
+                with self.assertRaises(claims.ClaimError) as ctx:
+                    claims.verify_claims(self.root)
+                self.assertNotIn('private-sentinel-dir', str(ctx.exception))
+
+    def test_archive_route_must_be_confined_relative(self):
+        routes = (
+            '/private-sentinel-dir/tier-a.zip', 'C:/private-sentinel-dir/tier-a.zip',
+            '../tier-a.zip', 'build-corpus/../tier-a.zip',
+            'build-corpus\\tier-a.zip', 'build-corpus//tier-a.zip',
+        )
+        for route in routes:
+            with self.subTest(route=route):
+                manifest = tier_a_manifest()
+                manifest['artifact_bundle']['archive_path'] = route
+                self.rewrite_manifest(manifest)
+                self.rewrite_readme(readme_text().replace(ARCHIVE_PATH, route))
+                with self.assertRaises(claims.ClaimError) as ctx:
+                    claims.verify_claims(self.root)
+                self.assertNotIn('private-sentinel-dir', str(ctx.exception))
+
+    def test_provenance_pin_route_must_be_confined(self):
+        base = [dict(row) for row in self.provenance['files']]
+        for route in ('/private-sentinel-dir/pin.json',
+                      'C:/private-sentinel-dir/pin.json',
+                      '../pin.json', 'tests/../pin.json'):
+            with self.subTest(route=route):
+                self.provenance['files'] = [dict(row) for row in base] + [
+                    {'path': route, 'sha256': '0' * 64}]
+                self.write_provenance()
+                with self.assertRaises(claims.ClaimError) as ctx:
+                    claims.verify_claims(self.root)
+                self.assertNotIn('private-sentinel-dir', str(ctx.exception))
+
+    def test_generator_symlink_escape_rejected(self):
+        outside = self.root / 'outside-generator.h'
+        outside.write_bytes(b'// outside generator sentinel\n')
+        link = self.root / 'generator-link.h'
+        self.make_symlink(link, outside)
+        self.provenance['portable_generator'] = {
+            'path': 'generator-link.h',
+            'sha256': digest(outside.read_bytes()),
+            'adaptations': ['synthetic'],
+        }
+        self.write_provenance()
+        with self.assertRaisesRegex(claims.ClaimError, 'symbolic link'):
+            claims.verify_claims(self.root)
+
+    def test_archive_symlink_escape_rejected(self):
+        payload = b'outside archive bytes'
+        outside = self.root / 'outside-archive.zip'
+        outside.write_bytes(payload)
+        self.make_symlink(self.root / 'bundle.zip', outside)
+        manifest = tier_a_manifest()
+        manifest['artifact_bundle'] = {
+            'archive_path': 'bundle.zip',
+            'archive_sha256': digest(payload),
+            'byte_length': len(payload),
+        }
+        self.rewrite_manifest(manifest)
+        text = (readme_text().replace(ARCHIVE_PATH, 'bundle.zip')
+                .replace(format(ARCHIVE_BYTES, ','), str(len(payload)))
+                .replace(ARCHIVE_SHA, digest(payload)))
+        self.rewrite_readme(text)
+        with self.assertRaisesRegex(claims.ClaimError, 'symbolic link'):
+            claims.verify_claims(self.root)
+
+    def test_provenance_pin_symlink_route_rejected(self):
+        outside = self.root / 'outside-pin.json'
+        outside.write_bytes(b'{}\n')
+        self.make_symlink(self.root / 'tests' / 'linked-pin.json', outside)
+        self.provenance['files'].append(
+            {'path': 'tests/linked-pin.json', 'sha256': '0' * 64})
+        self.write_provenance()
+        with self.assertRaisesRegex(claims.ClaimError, 'symbolic link'):
+            claims.verify_claims(self.root)
+
+    def test_symlinked_corpus_metadata_rejected(self):
+        outside = self.root / 'outside-readme.md'
+        outside.write_bytes((self.corpus / 'README.md').read_bytes())
+        readme = self.corpus / 'README.md'
+        readme.unlink()
+        self.make_symlink(readme, outside)
+        with self.assertRaisesRegex(claims.ClaimError, 'symbolic link'):
+            claims.verify_claims(self.root)
+
+    def test_bool_schema_const_is_not_an_integer_version(self):
+        write_json(self.corpus / 'manifest.schema.json',
+                   {'properties': {'schema_version': {'const': True}}})
+        with self.assertRaisesRegex(claims.ClaimError,
+                                    'does not declare schema version 1'):
+            claims.verify_claims(self.root)
+
+    def test_bool_manifest_schema_version_rejected(self):
+        manifest = tier_a_manifest()
+        manifest['schema_version'] = True
+        self.rewrite_manifest(manifest)
+        with self.assertRaisesRegex(claims.ClaimError,
+                                    'manifest schema_version is not 1'):
+            claims.verify_claims(self.root)
+
+    def test_bool_artifact_byte_length_rejected(self):
+        manifest = tier_a_manifest()
+        manifest['artifacts'][0]['byte_length'] = True
+        self.rewrite_manifest(manifest)
+        with self.assertRaisesRegex(
+                claims.ClaimError,
+                'manifest artifact byte_length must be a non-negative integer'):
+            claims.verify_claims(self.root)
+
+    def test_boolean_is_not_an_integer_run_count(self):
+        self.assertTrue(claims.strict_int_matches(1, 1))
+        self.assertFalse(claims.strict_int_matches(True, 1))
+        manifest = tier_a_manifest()
+        manifest['runs'][0]['requested_frames'] = True
+        manifest['runs'][0]['exported_frames'] = True
+        self.rewrite_manifest(manifest)
+        self.rewrite_readme(
+            readme_text().replace('Tier A export: 40/40 frames',
+                                  'Tier A export: 1/1 frames'))
+        with self.assertRaisesRegex(claims.ClaimError,
+                                    'Tier A 128x128 frame claim mismatch'):
+            claims.verify_claims(self.root)
+
+    def test_band_equal_requires_both_present_equal_hash_pairs(self):
+        full = {'sdk_coeff_fnv64': 'coeff', 'cuda_coeff_fnv64': 'coeff',
+                'sdk_payload_sha256': 'payload',
+                'cuda_payload_sha256': 'payload'}
+        self.assertTrue(claims.band_equal(full))
+        self.assertFalse(claims.band_equal({}))
+        for key in sorted(full):
+            missing = dict(full)
+            del missing[key]
+            self.assertFalse(claims.band_equal(missing), key)
+            empty = dict(full)
+            empty[key] = ''
+            self.assertFalse(claims.band_equal(empty), key)
+        for keys in (('sdk_coeff_fnv64', 'cuda_coeff_fnv64'),
+                     ('sdk_payload_sha256', 'cuda_payload_sha256')):
+            both_absent = dict(full)
+            del both_absent[keys[0]]
+            del both_absent[keys[1]]
+            self.assertFalse(claims.band_equal(both_absent), keys)
+
+    def test_absent_band_hashes_reduce_reproduced_matches(self):
+        manifest = tier_a_manifest()
+        for frame in manifest['frames']:
+            if (frame['width'], frame['height']) == (1920, 1080):
+                for row in frame['bands']:
+                    for key in ('sdk_coeff_fnv64', 'cuda_coeff_fnv64',
+                                'sdk_payload_sha256', 'cuda_payload_sha256'):
+                        row.pop(key, None)
+        self.rewrite_manifest(manifest)
+        with self.assertRaisesRegex(claims.ClaimError,
+                                    'Tier A 1920x1080 band claim mismatch'):
+            claims.verify_claims(self.root)
+
+    def test_malformed_provenance_variants_are_rejected(self):
+        generator = self.provenance['portable_generator']
+        files = self.provenance['files']
+        valid_generator_sha = generator['sha256']
+        cases = (
+            (['not-an-object'], 'must be a JSON object'),
+            ({'files': {}, 'portable_generator': generator},
+             'files must be an array'),
+            ({'files': ['row'], 'portable_generator': generator},
+             'invalid import_provenance file row'),
+            ({'files': [{'path': MANIFEST_REL}], 'portable_generator': generator},
+             'invalid import_provenance file row'),
+            ({'files': [{'path': MANIFEST_REL, 'sha256': True}],
+              'portable_generator': generator}, 'invalid import_provenance sha256'),
+            ({'files': files + [dict(files[0])], 'portable_generator': generator},
+             'duplicate import_provenance file row'),
+            ({'files': files, 'portable_generator': []},
+             'missing portable_generator provenance'),
+            ({'files': files, 'portable_generator': {'path': GENERATOR_REL}},
+             'missing portable_generator provenance'),
+            ({'files': files, 'portable_generator': {'path': GENERATOR_REL,
+                                                     'sha256': 123}},
+             'invalid portable_generator sha256'),
+            ({'files': files, 'portable_generator': {'path': 123,
+                                                     'sha256': valid_generator_sha}},
+             'must be a non-empty relative route'),
+            ({'files': files, 'portable_generator': {
+                'path': GENERATOR_REL, 'sha256': valid_generator_sha,
+                'adaptations': 'not-a-list'}},
+             'invalid portable_generator adaptations'),
+        )
+        for value, pattern in cases:
+            with self.subTest(pattern=pattern):
+                write_json(self.corpus / 'import_provenance.json', value)
+                with self.assertRaisesRegex(claims.ClaimError, pattern):
+                    claims.verify_claims(self.root)
 
 
 if __name__ == '__main__':
