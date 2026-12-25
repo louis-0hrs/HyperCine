@@ -262,6 +262,23 @@ class SyntheticControlContract(unittest.TestCase):
         self.assertEqual(cells[probe.ARM_WITHIN]['calls_per_process'], 10)
         self.assertEqual(cells[probe.ARM_FRESH]['calls_per_process'], 1)
         self.assertEqual(cells[probe.ARM_WITHIN]['divergent_calls'], 0)
+        self.assertIsNone(cells[probe.ARM_WITHIN]['modal_frame_sha256'])
+        self.assertEqual(len(cells[probe.ARM_WITHIN]['modal_by_ordinal']), 10)
+        # A mixed cell keeps the per-ordinal rate: 5 divergent of 100, not 95.
+        out2, report2 = self.complete_run(
+            FAKE_PROBE_DIVERGE='1',
+            FAKE_PROBE_COUNTER=str(self.root / 'builder-counter'))
+        self.assertTrue(report2['complete'])
+        destination2 = self.root / 'builder-divergent.json'
+        run2 = subprocess.run(
+            [sys.executable, '-B', str(REPO / 'ci/build_rca159_evidence.py'),
+             str(destination2), str(out2)],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(run2.returncode, 0, run2.stderr)
+        cells2 = {cell['cell']: cell
+                  for cell in json.loads(destination2.read_text(encoding='utf-8'))['cells']}
+        self.assertEqual(cells2[probe.ARM_WITHIN]['divergent_calls'], 5)
+        self.assertEqual(cells2[probe.ARM_FRESH]['divergent_calls'], 0)
 
     def test_missing_arm_blocks_never_passes(self):
         out, report = self.complete_run()

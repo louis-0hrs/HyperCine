@@ -402,8 +402,46 @@ python3 ci/build_rca159_evidence.py rca159-synthetic-builder.json rca159-synthet
 python3 -B tests/reference_decode/synthetic_control.py --evaluate rca159-synthetic
 ```
 
-Measured receipt: [`docs/validation/rca159_synthetic_control_2026-12-25.json`](validation/rca159_synthetic_control_2026-12-25.json)
-(filled after the pre-registered run; see the result section below).
+Measured receipt: [`docs/validation/rca159_synthetic_control_2026-12-25.json`](validation/rca159_synthetic_control_2026-12-25.json).
+See the result section immediately below.
+
+### Result — pre-registered synthetic control run (2026-12-25)
+
+Run on this host (AMD EPYC 7601, 48 logical CPUs, Linux x86-64 CPU-only) after
+the pre-registration above, with one synthetic packet of 364240 bytes
+(`packet_sha256` recorded in the receipt) decoded by every process. The
+receipt is the sanitized summary written by the probe; it carries **no private
+paths and no raw packet bytes**.
+
+| Arm | Processes | Calls | Divergent | Rate | Wilson 95% interval | Distinct digests |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `within_process` (10 x 10) | 10 | 100 | 23 | **23.0%** | 15.84% – 32.15% | 31 |
+| `fresh_process` (60 x 1) | 60 | 60 | 18 | **30.0%** | 19.90% – 42.51% | 13 |
+| combined (descriptive) | 70 | 160 | 41 | **25.6%** | 19.49% – 32.91% | 42 |
+
+- Arm configuration recorded on every call: `cpu_max = 8`,
+  `decoder_threads = 5`, `worker_threads = 4`, `affinity_cpus = 1`,
+  `oversubscribed = true`; all 160 calls returned `code = 0` at
+  1920x1080, pitch 7680.
+- Evidence kind: `linux_synthetic_control`; classification:
+  `SYNTHETIC_CONTROL`; `original_sdk_oracle = false`; never `PASS`.
+- The fresh-process arm's modal digest is the single-call digest
+  (`b9312ee5...`); the within-process arm reports a modal digest per call
+  ordinal because repeated decodes advance the frozen SDK's deterministic
+  per-call phase. Ordinal 9 was 10/10 modal; ordinals 0 and 1 showed the most
+  scatter, consistent with sampling noise under a shared host.
+- These rates agree in order with the earlier packet-based synthetic batches
+  (19.4% / 23.0% range), but they are **host-specific**: this is a synthetic
+  gradient control without the private packet, not an oracle, not matched-input
+  parity, and not a release gate. The gate stays
+  `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
+- Negative and mutation controls: the contract test (`17` methods) covers
+  missing/truncated arms, a packet digest that differs across processes, an
+  encode failure, failed children, a removed/non-positive timeout, a hanging
+  child killed at the deadline, and label/interval/count mutation checks; all
+  fail-closed paths report `BLOCKED_INCOMPLETE` and exit 1, never `PASS`.
+  `ci/build_rca159_evidence.py` consumes the same sweep directory and reports
+  the same 2 cells / 160 calls at 23.0% and 30.0% (ordinal-aware builder).
 
 ## Suggested next step
 
