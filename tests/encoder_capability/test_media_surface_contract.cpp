@@ -576,6 +576,39 @@ void LoggingContract() {
         threw = true;
     }
     Require(threw, "unknown handoff reason 99 was accepted");
+    const auto expect_rejected = [&](const SurfaceHandoffPlan& plan, const char* message) {
+        const auto size = log.records().size();
+        const auto copies = log.StagingCopyCount();
+        try {
+            log.Record(plan);
+        } catch (const std::logic_error&) {
+            Require(log.records().size() == size && log.StagingCopyCount() == copies,
+                    "rejected plan changed the log");
+            return;
+        }
+        throw std::runtime_error(message);
+    };
+    const auto zero_copy = PlanSurfaceHandoff(cuda, cuda);
+    for (auto plan : {direct, zero_copy, refused}) {
+        plan.staged_bytes = 12345;
+        expect_rejected(plan, "non-copy plan with staged bytes was accepted");
+    }
+    for (auto plan : {direct, zero_copy, refused}) {
+        plan.reason = SurfaceHandoffReason::AccessDomainStaging;
+        expect_rejected(plan, "non-copy plan with a staging reason was accepted");
+    }
+    auto wrong_copy = upload;
+    wrong_copy.reason = SurfaceHandoffReason::ConfirmedSameDevice;
+    expect_rejected(wrong_copy, "staging copy with a zero-copy reason was accepted");
+    auto wrong_direct = direct;
+    wrong_direct.reason = SurfaceHandoffReason::InvalidSurface;
+    expect_rejected(wrong_direct, "direct access with a refusal reason was accepted");
+    auto wrong_zero_copy = zero_copy;
+    wrong_zero_copy.reason = SurfaceHandoffReason::CpuReadsHostLinear;
+    expect_rejected(wrong_zero_copy, "zero-copy with a host-access reason was accepted");
+    auto wrong_refusal = refused;
+    wrong_refusal.reason = SurfaceHandoffReason::ConfirmedSameDevice;
+    expect_rejected(wrong_refusal, "refusal with a zero-copy reason was accepted");
     Require(log.records().size() == 3, "rejected records changed the log");
 }
 

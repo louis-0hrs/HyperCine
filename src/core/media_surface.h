@@ -202,8 +202,8 @@ struct SurfaceHandoffRecord {
 // staging name: an unnamed implicit copy is what this seam exists to prevent.
 class SurfaceHandoffLog final {
 public:
-    // Throws std::logic_error for a copy plan without a staging name, a
-    // staging name on a non-copy plan, or an unknown handoff kind or reason.
+    // Throws std::logic_error before appending if the kind and reason disagree,
+    // either is unknown, or the staging name and byte count violate the plan.
     void Record(const SurfaceHandoffPlan& plan);
     const std::vector<SurfaceHandoffRecord>& records() const noexcept { return records_; }
     std::size_t StagingCopyCount() const noexcept;

@@ -159,22 +159,25 @@ bool KnownHandoffKind(SurfaceHandoffKind kind) noexcept {
     }
 }
 
-bool KnownHandoffReason(SurfaceHandoffReason reason) noexcept {
+SurfaceHandoffKind KindForReason(SurfaceHandoffReason reason) {
     switch (reason) {
     case SurfaceHandoffReason::ConfirmedSameDevice:
+        return SurfaceHandoffKind::ZeroCopySameDevice;
     case SurfaceHandoffReason::CpuReadsHostLinear:
+        return SurfaceHandoffKind::DirectHostAccess;
     case SurfaceHandoffReason::DeviceToHostStaging:
     case SurfaceHandoffReason::HostToDeviceStaging:
     case SurfaceHandoffReason::CrossDeviceStaging:
     case SurfaceHandoffReason::UnconfirmedDeviceStaging:
+    case SurfaceHandoffReason::AccessDomainStaging:
+        return SurfaceHandoffKind::ExplicitStagingCopy;
     case SurfaceHandoffReason::InvalidSurface:
     case SurfaceHandoffReason::FormatMismatch:
     case SurfaceHandoffReason::GeometryMismatch:
     case SurfaceHandoffReason::InsufficientDestinationExtent:
-    case SurfaceHandoffReason::AccessDomainStaging:
-        return true;
+        return SurfaceHandoffKind::Refused;
     default:
-        return false;
+        throw std::logic_error("unknown surface handoff reason");
     }
 }
 } // namespace
@@ -233,8 +236,8 @@ SurfaceHandoffPlan PlanSurfaceHandoff(const FrameSurfaceDescriptor& source,
 void SurfaceHandoffLog::Record(const SurfaceHandoffPlan& plan) {
     if (!KnownHandoffKind(plan.kind))
         throw std::logic_error("unknown surface handoff kind");
-    if (!KnownHandoffReason(plan.reason))
-        throw std::logic_error("unknown surface handoff reason");
+    if (KindForReason(plan.reason) != plan.kind)
+        throw std::logic_error("surface handoff reason does not match kind");
     const bool copy = plan.kind == SurfaceHandoffKind::ExplicitStagingCopy;
     if (copy && plan.staging_name.empty())
         throw std::logic_error("explicit staging copy requires a non-empty staging name");
@@ -242,6 +245,8 @@ void SurfaceHandoffLog::Record(const SurfaceHandoffPlan& plan) {
         throw std::logic_error("non-copy handoff must not name a staging buffer");
     if (copy && plan.staged_bytes == 0)
         throw std::logic_error("explicit staging copy requires a nonzero byte count");
+    if (!copy && plan.staged_bytes != 0)
+        throw std::logic_error("non-copy handoff must not report staged bytes");
     SurfaceHandoffRecord record;
     record.kind = plan.kind;
     record.reason = plan.reason;

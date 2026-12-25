@@ -124,10 +124,10 @@ nothing silently converts.
 
 ## Logging rule
 
-`SurfaceHandoffLog::Record` refuses an `ExplicitStagingCopy` with an empty
-staging name or zero staged bytes, refuses a non-copy plan that names a
-staging buffer, and refuses a plan with an unknown handoff kind or reason so a
-forged plan cannot be recorded as a non-copy decision.
+`SurfaceHandoffLog::Record` checks the reason against the kind in the decision
+matrix. A staging copy requires a non-empty name and a positive byte count.
+All other decisions require an empty name and zero staged bytes. Unknown
+values and inconsistent plans raise `std::logic_error` before the log changes.
 `PlanAndRecordSurfaceHandoff` plans and records in one call so a copy decision
 cannot be returned to a consumer without a log entry; refusals are recorded
 too, so every decision is visible. `StagingCopyCount()` counts only actual
