@@ -484,3 +484,42 @@ than captured. The demand-zero result explains *what* the reader consumed, not
 *which* scheduling step let it run. That remains the instrumented-copy
 experiment, and it needs an owner decision because it cannot be done in the
 tracked `upstream/` tree.
+
+## Sanitizer receipt — ASan/UBSan arm and TSan feasibility (S5, 2026-12-26)
+
+**Evidence:** [`docs/validation/rca159_sanitizer_receipt_2026-12-26.json`](validation/rca159_sanitizer_receipt_2026-12-26.json).
+
+Local Linux x86-64 receipt measured on 2026-12-26 at base commit
+`7b50a543d739025b64c51546ca395a1b269555f2` (S2 head, tree
+`f78f8ec748b27548c79e2db0d6cadd792b827c4c`), standalone ON, upstream OFF,
+CUDA/Metal OFF, GCC 14.2.0, Release,
+`-fsanitize=address,undefined -fno-omit-frame-pointer`. Documentation-only
+slice: no source or `upstream/` change, no merge.
+
+- **ASan/UBSan arm (status PASS, local build/suite only, not an oracle PASS):**
+  configure exit 0 in 5.71 s; `-j8` build exit 0 in 49.52 s (165 targets,
+  0 warnings); `ctest -N` 218 tests; full suite 218/218 passed, 0 failed,
+  exit 0 in 314.55 s with `TMPDIR=/tmp`,
+  `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`,
+  `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`.
+- **Sanitizer site list: empty** — 0 matches for
+  `ERROR: AddressSanitizer|ERROR: LeakSanitizer|runtime error:` in the full
+  suite log. Instrumentation is verified (223 sanitizer flag occurrences in
+  `build.ninja` across compile and link, 192 ASan/UBSan symbols in
+  `libhypercine_standalone.a`), and three positive controls compiled with the
+  same flags each exit 1 and are caught by the same scan pattern: ASan
+  heap-buffer-overflow, UBSan signed-integer-overflow, and LSan leak
+  (256 bytes in 1 allocation). The clean suite is therefore not a vacuous run.
+- **TSan feasibility (ADVISORY):** separate build dir with `-fsanitize=thread`
+  configures (exit 0, 6.38 s) and builds (exit 0, 21.37 s, 165 targets,
+  0 warnings). A bounded subset of 10/218 multi-threaded scheduler/attachment/
+  ISA-session tests plus one standalone external decode test passes 10/10,
+  exit 0, 6.26 s with 0 race reports
+  (`TSAN_OPTIONS=halt_on_error=0:second_deadlock_stack=1`, `-j4`, 300 s
+  per-test timeout). Not the full suite.
+- **Limits:** x86-64 only, no GPU; the standalone SDK-free arm has `upstream/`
+  OFF, so the frozen upstream codec (the suspected race loci) is not compiled
+  or instrumented; no private packet and no original-SDK matched-input oracle;
+  sanitizer presence does not prove absence of races, and the TSan subset
+  result is advisory only. The gate stays
+  `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
