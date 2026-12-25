@@ -37,6 +37,7 @@ import argparse
 from collections import Counter
 import datetime
 import glob
+import hashlib
 import json
 import math
 import os
@@ -73,20 +74,25 @@ PREREGISTRATION = {
     'affinity_cpus': 1,
     'read_buffer_bytes': 65536,
     'interval': {'method': 'wilson', 'confidence': 0.95, 'z': 1.959963984540054},
-    'input': ('deterministic 1920x1080 BGRA gradient encoded in-process by '
-              'hypercine_decoder_thread_probe; no private packet'),
-    'probe_tool': 'tools/hypercine_decoder_thread_probe.cpp',
+    'divergence_definition': ('calls whose frame_sha256 differs from the modal '
+                              'digest for the same call ordinal within the arm'),
+    'input': ('deterministic 1920x1080 BGRA gradient encoded once per run and '
+              'decoded from the same synthetic packet bytes on every call; no '
+              'private packet'),
+    'probe_tool': 'tests/reference_decode/rca159_synthetic_probe.cpp',
     'evidence_kind': EVIDENCE_KIND,
 }
 
 # A completed run must match all of these fields. Bound fields are validated
 # separately so a bad plan fails closed instead of silently using no timeout.
 PREREGISTERED_KEYS = ('arms', 'child_timeout_seconds', 'cpu_max', 'affinity_cpus',
-                      'read_buffer_bytes', 'interval')
+                      'read_buffer_bytes', 'interval', 'divergence_definition')
 
 READ_BUFFER_DEFAULT = PREREGISTRATION['read_buffer_bytes']
 MAX_CHILD_OUTPUT_BYTES = 1 << 20
 MAX_PROCESS_FILE_BYTES = 1 << 20
+MAX_SYNTHETIC_PACKET_BYTES = 16 << 20
+PACKET_TEMP_NAME = '.synthetic_packet.cfhd'
 HEX64 = re.compile(r'^[0-9a-f]{64}$')
 HEADER_FIELDS = ('packet_bytes', 'packet_sha256', 'affinity_cpus', 'cpu_max')
 CALL_FIELDS = ('call', 'status', 'code', 'width', 'height', 'pitch',
@@ -173,25 +179,60 @@ def wilson_interval(divergent, calls, z=PREREGISTRATION['interval']['z']):
 
 
 def summarise_calls(calls):
-    """Divergent-frame count, digest population and Wilson interval for calls."""
+    """Per-ordinal divergent count, digest population and Wilson interval.
+
+    Repeated decodes in one process advance a deterministic per-call phase in
+    the frozen SDK (dither/state), so two ordinals can differ by construction.
+    Divergence is therefore counted against the modal digest *for the same call
+    ordinal* within the arm. The fresh-process arm only has ordinal 0, where
+    this is identical to the global modal digest.
+    """
     if not calls:
         raise ValueError('no calls to summarise')
-    digests = []
+    groups = {}
+    all_digests = []
     for call in calls:
-        digest = call.get('frame_sha256') if isinstance(call, dict) else None
+        if not isinstance(call, dict):
+            raise ValueError('call must be an object')
+        ordinal = call.get('call')
+        if type(ordinal) is not int or ordinal < 0:
+            raise ValueError('call record needs a non-negative integer ordinal')
+        digest = call.get('frame_sha256')
         if not isinstance(digest, str) or not HEX64.match(digest):
             raise ValueError('call is missing a valid frame_sha256')
-        digests.append(digest)
-    counts = Counter(digests)
+        groups.setdefault(ordinal, []).append(digest)
+        all_digests.append(digest)
+    modal_by_ordinal = []
+    divergent_total = 0
+    modal_total = 0
+    for ordinal in sorted(groups):
+        counts = Counter(groups[ordinal])
+        ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
+        modal, modal_calls = ordered[0]
+        group_calls = len(groups[ordinal])
+        divergent = group_calls - modal_calls
+        divergent_total += divergent
+        modal_total += modal_calls
+        modal_by_ordinal.append({
+            'call': ordinal,
+            'decode_calls': group_calls,
+            'modal_frame_sha256': modal,
+            'modal_frame_calls': modal_calls,
+            'divergent_calls': divergent,
+            'distinct_frame_digests': len(counts),
+        })
+    counts = Counter(all_digests)
     ordered = sorted(counts.items(), key=lambda item: (-item[1], item[0]))
-    modal, modal_calls = ordered[0]
-    total = len(digests)
-    divergent = total - modal_calls
+    total = len(all_digests)
+    divergent = divergent_total
     lower, upper = wilson_interval(divergent, total)
     return {
         'decode_calls': total,
-        'modal_frame_sha256': modal,
-        'modal_frame_calls': modal_calls,
+        'modal_definition': ('per call ordinal within the arm; the fresh-process '
+                             'arm has only ordinal 0'),
+        'modal_frame_sha256': (modal_by_ordinal[0]['modal_frame_sha256']
+                               if len(modal_by_ordinal) == 1 else None),
+        'modal_frame_calls': modal_total,
         'divergent_calls': divergent,
         'divergence_rate': round(divergent / total, 6),
         'divergence_rate_pct': round(100.0 * divergent / total, 4),
@@ -204,6 +245,7 @@ def summarise_calls(calls):
             'upper_pct': round(100.0 * upper, 4),
         },
         'distinct_frame_digests': len(counts),
+        'modal_by_ordinal': modal_by_ordinal,
         'digest_population': [
             {'frame_sha256': digest, 'calls': count} for digest, count in ordered
         ],
@@ -228,7 +270,8 @@ def _read_bounded(path, limit, chunk_bytes):
     return b''.join(chunks)
 
 
-def _parse_child_bytes(data, expected_calls, expected_cpu_max, expected_affinity):
+def _parse_child_bytes(data, expected_calls, expected_cpu_max, expected_affinity,
+                       expected_packet=None):
     """Parse and validate one process's JSONL bytes; return (header, calls)."""
     try:
         text = data.decode('utf-8')
@@ -260,6 +303,10 @@ def _parse_child_bytes(data, expected_calls, expected_cpu_max, expected_affinity
             or not isinstance(header['packet_sha256'], str)
             or not HEX64.match(header['packet_sha256'])):
         raise ProbeError('header packet fields invalid')
+    if expected_packet is not None:
+        if (header['packet_bytes'] != expected_packet['packet_bytes']
+                or header['packet_sha256'] != expected_packet['packet_sha256']):
+            raise ProbeError('header packet does not match the generated synthetic packet')
     if header['cpu_max'] != expected_cpu_max:
         raise ProbeError('cpu_max mismatch: expected %d, found %r'
                          % (expected_cpu_max, header['cpu_max']))
@@ -366,7 +413,7 @@ def _summarise_arm(arm_name, spec, header_list, calls, errors, process_info):
     return summary
 
 
-def _evaluate_arm(arm_name, spec, cell_dir, plan):
+def _evaluate_arm(arm_name, spec, cell_dir, plan, expected_packet=None):
     """Read one arm directory from disk (bounded); return (summary, calls)."""
     errors = []
     header_list = []
@@ -392,17 +439,23 @@ def _evaluate_arm(arm_name, spec, cell_dir, plan):
         try:
             data = _read_bounded(path, MAX_PROCESS_FILE_BYTES, plan['read_buffer_bytes'])
             header, parsed_calls = _parse_child_bytes(
-                data, spec['calls_per_process'], plan['cpu_max'], plan['affinity_cpus'])
+                data, spec['calls_per_process'], plan['cpu_max'], plan['affinity_cpus'],
+                expected_packet)
             header_list.append(header)
             calls.extend(parsed_calls)
         except (OSError, ProbeError) as error:
             errors.append('%s: %s: %s' % (arm_name, name, error))
             process_info[index]['ok'] = False
+    if header_list:
+        if len({header['packet_sha256'] for header in header_list}) != 1 or \
+                len({header['packet_bytes'] for header in header_list}) != 1:
+            errors.append('%s: synthetic packet differs across processes' % arm_name)
     summary = _summarise_arm(arm_name, spec, header_list, calls, errors, process_info)
     return summary, calls
 
 
-def _build_report(plan, arms, all_calls, extra_errors, measured_utc, environment):
+def _build_report(plan, arms, all_calls, extra_errors, measured_utc, environment,
+                  synthetic_input=None):
     errors = list(extra_errors)
     for name in ARM_NAMES:
         arm = arms.get(name)
@@ -416,6 +469,15 @@ def _build_report(plan, arms, all_calls, extra_errors, measured_utc, environment
     all_complete = all(arms.get(name, {}).get('complete') for name in ARM_NAMES)
     complete = all_complete and not errors and prereg_match
     total_summary = summarise_calls(all_calls) if complete and all_calls else None
+    if synthetic_input is None and complete:
+        first = arms[ARM_WITHIN]
+        if first['packet_bytes'] and first['packet_sha256']:
+            synthetic_input = {
+                'packet_bytes': first['packet_bytes'][0],
+                'packet_sha256': first['packet_sha256'][0],
+                'generated_once_per_run': True,
+                'raw_packet_bytes_in_output': False,
+            }
     report = {
         'schema': SCHEMA,
         'issue': 'https://github.com/louis-0hrs/HyperCine/issues/159',
@@ -442,6 +504,7 @@ def _build_report(plan, arms, all_calls, extra_errors, measured_utc, environment
             'affinity_cpus': PREREGISTRATION['affinity_cpus'],
             'read_buffer_bytes': PREREGISTRATION['read_buffer_bytes'],
             'interval': dict(PREREGISTRATION['interval']),
+            'divergence_definition': PREREGISTRATION['divergence_definition'],
             'input': PREREGISTRATION['input'],
         },
         'plan': {
@@ -451,9 +514,11 @@ def _build_report(plan, arms, all_calls, extra_errors, measured_utc, environment
             'affinity_cpus': plan['affinity_cpus'],
             'read_buffer_bytes': plan['read_buffer_bytes'],
             'interval': dict(plan['interval']),
+            'divergence_definition': plan['divergence_definition'],
         },
         'preregistration_match': prereg_match,
         'environment': environment,
+        'synthetic_input': synthetic_input,
         'arms': {name: arms.get(name) for name in ARM_NAMES},
         'total': total_summary,
         'fail_closed': {
@@ -513,7 +578,7 @@ def _kill_process_group(process):
             pass
 
 
-def run_child(probe, calls, cpu_max, cpu_index, plan, env=None):
+def run_child(argv, cpu_index, plan, env=None):
     """Run one bounded child process; never hangs past the plan deadline."""
     timeout = float(plan['child_timeout_seconds'])
     if not math.isfinite(timeout) or timeout <= 0:
@@ -521,15 +586,16 @@ def run_child(probe, calls, cpu_max, cpu_index, plan, env=None):
     buffer_bytes = plan['read_buffer_bytes']
 
     def pin_affinity():
-        if hasattr(os, 'sched_setaffinity'):
+        if cpu_index is not None and hasattr(os, 'sched_setaffinity'):
             os.sched_setaffinity(0, {cpu_index})
 
     started = time.monotonic()
     try:
         process = subprocess.Popen(
-            [str(probe), str(calls), str(cpu_max), '1'],
+            [str(part) for part in argv],
             stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
-            preexec_fn=pin_affinity if hasattr(os, 'sched_setaffinity') else None,
+            preexec_fn=(pin_affinity if (cpu_index is not None
+                                         and hasattr(os, 'sched_setaffinity')) else None),
             start_new_session=True, close_fds=True, env=env)
     except OSError:
         return {'data': b'', 'exit_code': None, 'timed_out': False,
@@ -587,15 +653,68 @@ def run_child(probe, calls, cpu_max, cpu_index, plan, env=None):
             'output_bytes': total_bytes}
 
 
-def run_arm(probe, arm_name, spec, plan, out_dir, cpu_index, env=None):
+def _hash_file_bounded(path, limit, chunk_bytes):
+    """Hash one synthetic packet file with a fixed-size buffer."""
+    digest = hashlib.sha256()
+    size = 0
+    with open(path, 'rb') as handle:
+        while True:
+            block = handle.read(chunk_bytes)
+            if not block:
+                break
+            size += len(block)
+            if size > limit:
+                raise ProbeError('synthetic packet exceeds bounded size')
+            digest.update(block)
+    return size, digest.hexdigest()
+
+
+def _generate_packet(probe, packet_path, plan, env):
+    """Encode the synthetic packet once and verify the file against the header."""
+    result = run_child([probe, '--encode', packet_path], None, plan, env=env)
+    if result['timed_out']:
+        return None, 'packet encode timed out after %ss' % plan['child_timeout_seconds']
+    if result['error']:
+        return None, 'packet encode failed: %s' % result['error']
+    lines = [line.strip() for line in result['data'].decode('utf-8', 'replace').splitlines()
+             if line.strip()]
+    if len(lines) != 1:
+        return None, 'packet encode emitted %d records' % len(lines)
+    try:
+        header = json.loads(lines[0])
+    except ValueError:
+        return None, 'packet encode emitted invalid json'
+    if (not isinstance(header, dict) or type(header.get('packet_bytes')) is not int
+            or header['packet_bytes'] <= 0
+            or not isinstance(header.get('packet_sha256'), str)
+            or not HEX64.match(header['packet_sha256'])):
+        return None, 'packet encode header invalid'
+    try:
+        size, digest = _hash_file_bounded(packet_path, MAX_SYNTHETIC_PACKET_BYTES,
+                                          plan['read_buffer_bytes'])
+    except (OSError, ProbeError) as error:
+        return None, 'packet file verification failed: %s' % error
+    if size != header['packet_bytes'] or digest != header['packet_sha256']:
+        return None, 'packet file does not match encode header'
+    return {
+        'packet_bytes': size,
+        'packet_sha256': digest,
+        'generated_once_per_run': True,
+        'raw_packet_bytes_in_output': False,
+        'encode_elapsed_seconds': result['elapsed_seconds'],
+    }, None
+
+
+def run_arm(probe, arm_name, spec, plan, out_dir, cpu_index, env=None,
+            packet_path=None, expected_packet=None):
     """Run every fresh process of one arm, then validate its on-disk output."""
     cell_dir = os.path.join(str(out_dir), arm_name)
     os.makedirs(cell_dir, exist_ok=True)
     process_info = []
     for index in range(spec['processes']):
         environment = dict(env) if env is not None else None
-        result = run_child(probe, spec['calls_per_process'], plan['cpu_max'],
-                           cpu_index, plan, env=environment)
+        result = run_child([probe, str(spec['calls_per_process']), str(plan['cpu_max']),
+                            str(packet_path)], cpu_index, plan, env=environment)
         index_name = os.path.join(cell_dir, 'p%02d.jsonl' % index)
         with open(index_name, 'wb') as handle:
             handle.write(result['data'])
@@ -611,23 +730,24 @@ def run_arm(probe, arm_name, spec, plan, out_dir, cpu_index, env=None):
         process_info.append(entry)
     # Re-evaluate the arm from disk with the same fail-closed rules used by
     # --evaluate, then merge the per-process run metadata (timeouts/exit codes).
-    summary, calls = _evaluate_arm(arm_name, spec, cell_dir, plan)
-    merged_info = []
+    summary, calls = _evaluate_arm(arm_name, spec, cell_dir, plan, expected_packet)
+    errors = list(summary.get('errors', []))
     for entry in process_info:
-        parsed_ok = not any(
-            error.startswith('%s: p%02d.jsonl:' % (arm_name, entry['process']))
-            for error in summary.get('errors', []))
-        merged_info.append({
-            'process': entry['process'],
-            'error': entry['error'],
-            'timed_out': entry['timed_out'],
-            'timeout_seconds': entry['timeout_seconds'],
-            'ok': parsed_ok and not entry['error'] and not entry['timed_out'],
-        })
-    summary = _summarise_arm(arm_name, spec, [], calls, summary.get('errors', []),
-                             merged_info)
-    if summary['summary'] is not None:
-        summary['summary'] = summarise_calls(calls)
+        if entry.get('timed_out'):
+            errors.append('%s: process %d timed out after %ss'
+                          % (arm_name, entry['process'], entry['timeout_seconds']))
+        elif entry.get('error'):
+            errors.append('%s: process %d %s'
+                          % (arm_name, entry['process'], entry['error']))
+    failed = set(summary.get('failed_processes', []))
+    failed.update(entry['process'] for entry in process_info
+                  if entry.get('error') or entry.get('timed_out'))
+    summary['errors'] = sorted(set(errors))
+    summary['timeouts'] = sum(1 for entry in process_info if entry.get('timed_out'))
+    summary['failed_processes'] = sorted(failed)
+    summary['processes_ok'] = max(0, spec['processes'] - len(summary['failed_processes']))
+    summary['complete'] = (not summary['errors'] and summary['summary'] is not None
+                           and summary['decode_calls'] == spec['decode_calls'])
     return summary, calls
 
 
@@ -662,15 +782,33 @@ def run_probe(probe, out_dir, plan=None, measured_utc=None, env=None):
     if len(available) < plan['affinity_cpus']:
         raise ProbeError('not enough CPUs for requested affinity')
     os.makedirs(str(out_dir), exist_ok=True)
+    packet_path = os.path.join(str(out_dir), PACKET_TEMP_NAME)
+    packet_info, encode_error = _generate_packet(probe, packet_path, plan, env)
     arms = {}
     all_calls = []
-    for name in ARM_NAMES:
-        summary, calls = run_arm(probe, name, plan['arms'][name], plan,
-                                 out_dir, cpu_index, env=env)
-        arms[name] = summary
-        all_calls.extend(calls)
-    report = _build_report(plan, arms, all_calls, [],
-                           measured_utc or _today_utc(), _environment(cpu_index))
+    extra_errors = []
+    try:
+        if encode_error:
+            extra_errors.append(encode_error)
+            for name in ARM_NAMES:
+                arms[name] = _empty_arm_summary(
+                    name, plan['arms'][name], '%s: not run: %s' % (name, encode_error))
+        else:
+            for name in ARM_NAMES:
+                summary, calls = run_arm(probe, name, plan['arms'][name], plan,
+                                         out_dir, cpu_index, env=env,
+                                         packet_path=packet_path,
+                                         expected_packet=packet_info)
+                arms[name] = summary
+                all_calls.extend(calls)
+    finally:
+        try:
+            os.unlink(packet_path)
+        except OSError:
+            pass
+    report = _build_report(plan, arms, all_calls, extra_errors,
+                           measured_utc or _today_utc(), _environment(cpu_index),
+                           synthetic_input=packet_info)
     summary_path = os.path.join(str(out_dir), 'synthetic_control_summary.json')
     with open(summary_path, 'w', encoding='utf-8') as handle:
         json.dump(report, handle, indent=2, sort_keys=True)

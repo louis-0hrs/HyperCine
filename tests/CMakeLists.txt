@@ -11,6 +11,14 @@ include_directories(
     ${CMAKE_SOURCE_DIR}/upstream/Example/WaveletDemo
 )
 
+# Issue #159 S3: test-only synthetic control probe. Linux only because it
+# records sched_getaffinity() and /proc/self/status worker threads.
+if(TARGET CFHDCodecStatic AND UNIX AND NOT APPLE)
+    add_executable(rca159_synthetic_probe
+        reference_decode/rca159_synthetic_probe.cpp)
+    target_link_libraries(rca159_synthetic_probe PRIVATE CFHDCodecStatic)
+endif()
+
 # 0. SDK-free fail-closed reference-oracle contract.
 # Runs on every platform and does not require the original GoPro SDK.
 add_executable(test_reference_oracle test_reference_oracle.cpp)
@@ -51,6 +59,18 @@ if(Python3_Interpreter_FOUND)
                 "${CMAKE_CURRENT_SOURCE_DIR}/reference_decode/test_synthetic_control.py")
         set_tests_properties(reference_decode_synthetic_control_contract PROPERTIES
             LABELS "reference-decoder-synthetic-control;validation" TIMEOUT 180)
+        if(TARGET rca159_synthetic_probe)
+            # Actual bounded probe run on this host (synthetic input only, no
+            # private packet): validates the pre-registered 10x10 / 60 arms and
+            # writes only sanitized JSONL + summary under the build tree.
+            add_test(NAME reference_decode_synthetic_control_probe
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/reference_decode/synthetic_control.py"
+                    --probe "$<TARGET_FILE:rca159_synthetic_probe>"
+                    --out "${CMAKE_CURRENT_BINARY_DIR}/rca159-synthetic-control")
+            set_tests_properties(reference_decode_synthetic_control_probe PROPERTIES
+                LABELS "reference-decoder-synthetic-control;validation" TIMEOUT 300)
+        endif()
     endif()
     # The runner must use the CTest that configured this build. CMAKE_CTEST_COMMAND
     # is only set by include(CTest); this project calls enable_testing() directly.

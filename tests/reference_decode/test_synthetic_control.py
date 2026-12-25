@@ -7,6 +7,7 @@ No decoder is built or required here: a small fake probe emits the existing
 probe-vocabulary JSONL so every fail-closed rule can be exercised cheaply.
 """
 import copy
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -27,17 +28,35 @@ MODAL_DIGEST = 'a' * 64
 ALT_DIGEST = 'b' * 64
 
 FAKE_PROBE = r'''#!/bin/sh
+if [ "$1" = "--encode" ]; then
+  if [ -n "$FAKE_PROBE_ENCODE_FAIL" ]; then exit 4; fi
+  printf 'synthetic-fake-packet' > "$2"
+  bytes=$(wc -c < "$2" | tr -d ' ')
+  sha=$(sha256sum "$2" | cut -d' ' -f1)
+  echo "{\"packet_bytes\":$bytes,\"packet_sha256\":\"$sha\",\"affinity_cpus\":1,\"cpu_max\":0}"
+  exit 0
+fi
 calls=${1:-1}
 cpu_max=${2:-0}
+packet=$3
 if [ -n "$FAKE_PROBE_HANG" ]; then sleep 60; fi
 if [ -n "$FAKE_PROBE_FAIL" ] && [ "$calls" = "1" ]; then exit 3; fi
-echo "{\"packet_bytes\":1234,\"packet_sha256\":\"''' + ('c' * 64) + r'''\",\"affinity_cpus\":1,\"cpu_max\":$cpu_max}"
+bytes=$(wc -c < "$packet" | tr -d ' ')
+sha=$(sha256sum "$packet" | cut -d' ' -f1)
+echo "{\"packet_bytes\":$bytes,\"packet_sha256\":\"$sha\",\"affinity_cpus\":1,\"cpu_max\":$cpu_max}"
 if [ -n "$FAKE_PROBE_DROP_CALLS" ] && [ "$calls" -gt 1 ]; then calls=$((calls - 1)); fi
 i=0
 while [ "$i" -lt "$calls" ]; do
   digest=''' + ('a' * 64) + r'''
   if [ -n "$FAKE_PROBE_DIVERGE" ] && [ "$i" = "1" ] && [ "$calls" -gt 1 ]; then
-    digest=''' + ('b' * 64) + r'''
+    if [ -n "$FAKE_PROBE_COUNTER" ]; then
+      n=$(cat "$FAKE_PROBE_COUNTER" 2>/dev/null || echo 0)
+      n=$((n + 1))
+      echo "$n" > "$FAKE_PROBE_COUNTER"
+      if [ $((n % 2)) -eq 1 ]; then digest=''' + ('b' * 64) + r'''; fi
+    else
+      digest=''' + ('b' * 64) + r'''
+    fi
   fi
   if [ -n "$FAKE_PROBE_BAD_CPU_MAX" ]; then
     used=$((cpu_max + 1))
@@ -119,8 +138,8 @@ class SyntheticControlContract(unittest.TestCase):
                 probe.wilson_interval(*bad)
 
     def test_call_summary_counts_population_and_interval(self):
-        calls = ([{'frame_sha256': MODAL_DIGEST}] * 90
-                 + [{'frame_sha256': ALT_DIGEST}] * 10)
+        calls = ([{'call': 0, 'frame_sha256': MODAL_DIGEST}] * 90
+                 + [{'call': 0, 'frame_sha256': ALT_DIGEST}] * 10)
         summary = probe.summarise_calls(calls)
         self.assertEqual(summary['decode_calls'], 100)
         self.assertEqual(summary['modal_frame_sha256'], MODAL_DIGEST)
@@ -134,10 +153,36 @@ class SyntheticControlContract(unittest.TestCase):
         self.assertAlmostEqual(summary['wilson_95pct']['lower'], round(lower, 6), places=6)
         self.assertAlmostEqual(summary['wilson_95pct']['upper'], round(upper, 6), places=6)
         self.assertEqual(summary['wilson_95pct']['method'], 'wilson')
+        self.assertEqual(summary['modal_by_ordinal'][0]['call'], 0)
+        self.assertIsNotNone(summary['modal_definition'])
         with self.assertRaises(ValueError):
             probe.summarise_calls([])
         with self.assertRaises(ValueError):
-            probe.summarise_calls([{'frame_sha256': 'not-a-digest'}])
+            probe.summarise_calls([{'call': 0, 'frame_sha256': 'not-a-digest'}])
+        with self.assertRaises(ValueError):
+            probe.summarise_calls([{'frame_sha256': MODAL_DIGEST}])
+
+    def test_divergence_is_counted_per_call_ordinal(self):
+        # A deterministic per-ordinal phase (different digest for each ordinal,
+        # repeated across processes) is not divergence.
+        deterministic = ([{'call': 0, 'frame_sha256': MODAL_DIGEST}] * 10
+                         + [{'call': 1, 'frame_sha256': ALT_DIGEST}] * 10)
+        summary = probe.summarise_calls(deterministic)
+        self.assertEqual(summary['decode_calls'], 20)
+        self.assertEqual(summary['divergent_calls'], 0)
+        self.assertEqual(summary['distinct_frame_digests'], 2)
+        self.assertEqual(len(summary['modal_by_ordinal']), 2)
+        self.assertIsNone(summary['modal_frame_sha256'])
+        # Scatter at one ordinal is counted; the clean ordinal is not.
+        mixed = ([{'call': 0, 'frame_sha256': MODAL_DIGEST}] * 10
+                 + [{'call': 1, 'frame_sha256': MODAL_DIGEST}] * 5
+                 + [{'call': 1, 'frame_sha256': ALT_DIGEST}] * 5)
+        summary = probe.summarise_calls(mixed)
+        self.assertEqual(summary['divergent_calls'], 5)
+        self.assertEqual(summary['modal_frame_calls'], 15)
+        by_ordinal = {entry['call']: entry for entry in summary['modal_by_ordinal']}
+        self.assertEqual(by_ordinal[0]['divergent_calls'], 0)
+        self.assertEqual(by_ordinal[1]['divergent_calls'], 5)
 
     def test_complete_fake_run_is_labelled_synthetic_control_not_pass(self):
         out, report = self.complete_run()
@@ -162,6 +207,8 @@ class SyntheticControlContract(unittest.TestCase):
             self.assertEqual(arm['calls_per_process'], calls // processes)
             self.assertEqual(arm['cpu_max'], [8])
             self.assertEqual(arm['affinity_cpus'], [1])
+            self.assertEqual(arm['packet_sha256'],
+                             [hashlib.sha256(b'synthetic-fake-packet').hexdigest()])
             self.assertTrue(arm['oversubscribed'])
             self.assertEqual(arm['summary']['divergent_calls'], 0)
             self.assertEqual(arm['summary']['distinct_frame_digests'], 1)
@@ -181,16 +228,21 @@ class SyntheticControlContract(unittest.TestCase):
         for name, processes in ((probe.ARM_WITHIN, 10), (probe.ARM_FRESH, 60)):
             files = sorted((out / name).glob('*.jsonl'))
             self.assertEqual(len(files), processes)
+        self.assertFalse((out / probe.PACKET_TEMP_NAME).exists())
+        self.assertEqual(report['synthetic_input']['packet_sha256'],
+                         hashlib.sha256(b'synthetic-fake-packet').hexdigest())
 
     def test_fake_run_divergent_population_is_counted(self):
-        out, report = self.complete_run(FAKE_PROBE_DIVERGE='1')
+        out, report = self.complete_run(
+            FAKE_PROBE_DIVERGE='1',
+            FAKE_PROBE_COUNTER=str(self.root / 'probe-counter'))
         within = report['arms'][probe.ARM_WITHIN]
         fresh = report['arms'][probe.ARM_FRESH]
-        self.assertEqual(within['summary']['divergent_calls'], 10)
-        self.assertEqual(within['summary']['modal_frame_calls'], 90)
+        self.assertEqual(within['summary']['divergent_calls'], 5)
+        self.assertEqual(within['summary']['modal_frame_calls'], 95)
         self.assertEqual(within['summary']['distinct_frame_digests'], 2)
         self.assertEqual(fresh['summary']['divergent_calls'], 0)
-        self.assertEqual(report['total']['divergent_calls'], 10)
+        self.assertEqual(report['total']['divergent_calls'], 5)
         self.assertEqual(report['total']['decode_calls'], 160)
 
     def test_output_is_consumed_by_existing_evidence_builder(self):
@@ -262,6 +314,30 @@ class SyntheticControlContract(unittest.TestCase):
         self.assertEqual(report['status'], probe.STATUS_BLOCKED)
         self.assertTrue(any('cpu_max mismatch' in error
                             for error in report['arms'][probe.ARM_WITHIN]['errors']))
+
+    def test_packet_difference_across_processes_blocks(self):
+        out, report = self.complete_run()
+        self.assertTrue(report['complete'])
+        original = report['synthetic_input']['packet_sha256']
+        path = out / probe.ARM_WITHIN / 'p00.jsonl'
+        path.write_text(path.read_text(encoding='utf-8').replace(original, 'd' * 64),
+                        encoding='utf-8')
+        evaluated = probe.evaluate_sweep(out)
+        self.assertFalse(evaluated['complete'])
+        self.assertTrue(any('differs across processes' in error
+                            for error in evaluated['arms'][probe.ARM_WITHIN]['errors']))
+
+    def test_encode_failure_blocks_all_arms(self):
+        out = self.root / 'encode-fail'
+        report, _ = probe.run_probe(self.fake, out,
+                                    env=dict(os.environ, FAKE_PROBE_ENCODE_FAIL='1'))
+        self.assertFalse(report['complete'])
+        self.assertEqual(report['status'], probe.STATUS_BLOCKED)
+        self.assertEqual(report['classification'], 'SYNTHETIC_CONTROL')
+        self.assertTrue(any('packet encode' in error
+                            for error in report['fail_closed']['errors']))
+        for name in probe.ARM_NAMES:
+            self.assertFalse(report['arms'][name]['complete'])
 
     def test_timeout_kills_child_and_blocks(self):
         out = self.root / 'timeout-run'

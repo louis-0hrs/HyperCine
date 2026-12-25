@@ -367,8 +367,10 @@ and in this section):
 | `within_process` | 10 | 10 | **100** |
 | `fresh_process` | 60 | 1 | **60** |
 
-- Input: deterministic 1920x1080 BGRA gradient encoded in-process by
-  `tools/hypercine_decoder_thread_probe.cpp` (encode mode, no packet file).
+- Input: deterministic 1920x1080 BGRA gradient encoded **once per run** by the
+  test-only `tests/reference_decode/rca159_synthetic_probe.cpp`; every call
+  decodes a fresh copy of the same synthetic packet bytes (no private packet,
+  and an in-place bitstream mutation cannot leak between calls).
 - Arm configuration: `TAG_CPU_MAX` metadata cap 8, single-CPU affinity
   (`affinity_cpus = 1`); both values are recorded on every call.
 - Child deadline: **20 s**; on expiry the child process group is killed.
@@ -376,8 +378,11 @@ and in this section):
   output size; the process file reader is bounded too. No private paths and no
   raw packet bytes are written to the summary.
 - Statistic: divergent calls are calls whose `frame_sha256` differs from the
-  arm's modal digest. Each arm reports its digest population and a **Wilson
-  95% interval**, not a bare point estimate.
+  modal digest for the **same call ordinal within the arm**. Repeated decodes
+  in one process advance a deterministic per-call phase in the frozen SDK, so
+  ordinal grouping separates that phase from true non-determinism; the
+  fresh-process arm has only ordinal 0. Each arm reports its digest population
+  and a **Wilson 95% interval**, not a bare point estimate.
 - Output: one `*.jsonl` per fresh process under
   `<out>/within_process/` and `<out>/fresh_process/`, in the existing probe
   vocabulary consumed by `ci/build_rca159_evidence.py`, plus a sanitized
@@ -387,11 +392,11 @@ and in this section):
   run whose sample sizes differ from the pre-registered n reports
   `BLOCKED_INCOMPLETE` and exits 1; it never silently passes.
 
-Reproduce (with a built `hypercine_decoder_thread_probe`):
+Reproduce (with the built `rca159_synthetic_probe` target):
 
 ```sh
 python3 -B tests/reference_decode/synthetic_control.py \
-  --probe build/hypercine_decoder_thread_probe --out rca159-synthetic
+  --probe build/tests/rca159_synthetic_probe --out rca159-synthetic
 python3 ci/build_rca159_evidence.py rca159-synthetic-builder.json rca159-synthetic
 # Re-evaluate an existing sweep without running; exits 1 if any arm is missing:
 python3 -B tests/reference_decode/synthetic_control.py --evaluate rca159-synthetic
