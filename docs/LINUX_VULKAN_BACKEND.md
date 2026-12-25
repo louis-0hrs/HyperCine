@@ -372,3 +372,42 @@ is known to be idle, never while a submission could still be pending.
    was selected once for the process and reused for every buffer, ignoring each
    buffer's `memoryTypeBits`. Harmless on the recorded driver, wrong in general,
    and the reason `select_memory_type` exists.
+
+## Opt-in inverse 2–6 arithmetic (#542)
+
+The standalone build can also enable an **internal** generic inverse wavelet
+stage with `HYPERCINE_ENABLE_VULKAN_INVERSE=ON` (default OFF, requires
+`HYPERCINE_ENABLE_VULKAN=ON`). It takes one level of dequantized signed S16
+`LL/LH/HL/HH` bands, each with the same active dimensions from 3×3 to 960×540.
+The owning planes may have different row pitches, in multiples of eight S16
+samples. Uploads ignore input padding; the returned doubled plane has zero
+padding. The shader reproduces the scalar vertical and horizontal passes,
+including arithmetic shifts at the edges and S16 saturation between passes.
+Callers compose levels by supplying the previous result as the next LL.
+
+This does **not** implement the separate CFHD wavelet 5→4 arithmetic, parse a
+bitstream, change decoder admission, or run in the decoder scheduler. It
+requires a discrete or integrated Vulkan GPU; a CPU ICD is refused, not used
+as a fallback. A Vulkan-OFF build still needs neither Vulkan nor shaderc.
+
+```sh
+cmake -S . -B build-vulkan -DCMAKE_BUILD_TYPE=Release \
+  -DHYPERCINE_BUILD_STANDALONE=ON -DHYPERCINE_BUILD_UPSTREAM=OFF \
+  -DHYPERCINE_BUILD_TESTS=ON -DHYPERCINE_ENABLE_VULKAN=ON \
+  -DHYPERCINE_ENABLE_VULKAN_INVERSE=ON
+cmake --build build-vulkan --config Release
+ctest --test-dir build-vulkan -C Release -R '^vulkan_inverse_spatial26' --output-on-failure
+# Single-config generators; use the Release subdirectory for multi-config builds.
+./build-vulkan/test_vulkan_inverse_spatial --gpu-required
+```
+
+The parity test uses `HyperCine_InverseSpatial2D_CPU` for every active sample
+and separately checks zero output padding. It treats missing hardware as a
+CTest skip unless invoked with `--gpu-required`. The invalid-input and
+no-device CTests force a loader with no ICD and cannot skip. Before parity,
+the same binary also runs the lost-device and unresolved-wait quarantine
+controls through the existing fault seam (or run only those with
+`--quarantine-only`). They require any usable Vulkan frontend, including a
+software device, and assert that `InverseSpatial26` refuses before creating a
+buffer or pipeline or reaching the queue. This is a stage-level arithmetic
+check, not external decoder or codec qualification.
