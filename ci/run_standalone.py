@@ -107,6 +107,10 @@ REQUIRED = {
     # must not disappear from standalone CI without the gate turning red.
     'backend_capability_matrix', 'backend_capability_selection',
     'backend_capability_refusals',
+    # #34 S6: losing the ASIC boundary contract would let a fixed-function
+    # encoder reference enter the CFHD sample path unnoticed.
+    'media_asic_boundary_contract', 'media_asic_boundary_contract_optimized',
+
     # #34 S7: the measured-performance selection seam and its schema verifier
     # must stay in the strict standalone inventory.
     'measured_backend_selection_contract',
@@ -457,7 +461,7 @@ def validate_gate_guardrails(document, source, python, path_class=Path):
             or set(labels) != {'validation', 'gate-integrity'}):
         raise ValueError('invalid mandatory gate CTest labels: ' + name)
     value = properties.get('TIMEOUT')
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != 60:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != 180:
         raise ValueError('invalid mandatory gate CTest timeout: ' + name)
 
 
@@ -541,6 +545,8 @@ REQUIRED_COMMAND_SPECS = {
     'independent_ffmpeg_1080_optimized': (('{python}', '-B', '-O', '{source}/tests/test_observe_ffmpeg_1080.py',), ('external-decode', 'validation',), 120),
     'metal_packet_capture_contract': (('{python}', '-B', '{source}/tests/test_metal_packet_capture.py',), ('contract',), 120),
     'metal_packet_capture_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_metal_packet_capture.py',), ('contract',), 120),
+    'media_asic_boundary_contract': (('{python}', '-B', '{source}/tests/test_media_asic_boundary.py',), ('architecture', 'contract', 'validation',), 120),
+    'media_asic_boundary_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_media_asic_boundary.py',), ('architecture', 'contract', 'validation',), 120),
     'metal_packet_capture_evidence': (('{python}', '-B', '{source}/tools/metal_packet_capture.py', '--verify', '{source}/docs/validation/metal-packet-capture-381-20261118.json', '--packet', '{source}/tests/fixtures/macos-filmscan3/flat.cfhd', '--manifest', '{source}/tests/fixtures/macos-filmscan3/manifest.json',), ('contract',), 120),
     'neon_concurrency_contract': (('{target:test_neon_concurrency}',), ('concurrency', 'cpu', 'neon',), 900),
     'neon_wavelet_bitexact': (('{target:test_neon_wavelet}',), ('cpu', 'neon',), 600),

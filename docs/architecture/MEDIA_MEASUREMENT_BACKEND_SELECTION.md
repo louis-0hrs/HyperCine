@@ -23,6 +23,11 @@ The first six fields keep their existing meaning and order. The new fields are
 appended and filled by the slot at launch/sync from runtime observations; none
 is estimated from another device or from a model.
 
+**C ABI:** Appending fields increases the size of the public
+`HyperCineGpuTiming` structure. Rebuild every caller against the matching
+header and library before using `HyperCine_GpuSlotSync`. An older caller
+can supply a smaller buffer than the library writes.
+
 | Field | Meaning | How it is obtained |
 | --- | --- | --- |
 | `wait_ms` | Host wall time blocked in `HyperCine_GpuSlotSync` until the completion event is observed | `steady_clock` around `cudaEventSynchronize(ev_d1)` |
@@ -37,6 +42,9 @@ no stale value from a previous launch can be read. `h2d_ms`, `compute_ms` and
 `d2h_ms` remain CUDA-event elapsed times on the stream timeline; `wait_ms` is a
 host measurement and can exceed the sum of the three events because it also
 contains the remaining kernel/D2H time outstanding when `Sync` is entered.
+The verifier requires a positive serialized wait within `total_ms`, which
+covers launch through completion. A zero can indicate a duration below the
+reporting resolution. It does not substantiate a measured wait in the artifact.
 
 ### What these numbers do and do not say
 
@@ -128,7 +136,11 @@ build; registered in `benchmarks/CMakeLists.txt`) writes one JSON artifact:
 - `selection[]`: for each geometry, candidates are the admitted measured
   `cpu_scalar` device 0 and `cuda` device 0; the CUDA sample is the pinned
   `total_ms` (the resident-path number), the CPU sample is the CPU `total_ms`.
-  The seam's decision is recorded verbatim.
+  The seam's decision is recorded verbatim. It compares full-precision values,
+  while v1 records milliseconds to six decimal places. If rounding makes the
+  samples equal, the verifier accepts only an explicit tie refusal. A selected
+  winner at that precision cannot be independently established. The verifier
+  rejects that artifact without changing the runtime decision.
 
 The artifact is written through the existing fail-closed writer in
 `benchmarks/bench_host.h`: a device, directory or unwritable sink fails nonzero

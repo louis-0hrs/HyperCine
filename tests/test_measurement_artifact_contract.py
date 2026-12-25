@@ -273,9 +273,16 @@ def validate_artifact(document):
             if missing:
                 errors.append(f'{label} CUDA record misses required fields: {missing}')
                 continue
-            for field in ('h2d_ms', 'd2h_ms', 'wait_ms'):
+            for field in ('h2d_ms', 'd2h_ms'):
                 if not _number(record.get(field)) or record[field] < 0:
                     errors.append(f'{label} {field} must be finite and non-negative')
+            # Sync is inside the measured launch-to-completion wall interval.
+            # A zero after serialization cannot substantiate a wait measurement.
+            wait = record['wait_ms']
+            if not _number(wait) or wait <= 0:
+                errors.append(f'{label} wait_ms must be finite and positive for verified timing')
+            elif _number(total) and wait > total:
+                errors.append(f'{label} wait_ms cannot exceed total_ms')
             if not _number(record.get('compute_ms')) or record['compute_ms'] <= 0:
                 errors.append(f'{label} CUDA compute_ms must be positive')
             h2d, d2h, bands = expected_transfer_shape(width, height)
@@ -437,6 +444,26 @@ class MeasurementArtifactContract(unittest.TestCase):
         broken['selection'][0].update(status='selected', reason='none', kind='cuda',
                                       device_index=0, milliseconds=1.5)
         self.assertTrue(validate_artifact(broken))
+
+    def test_wait_must_be_observable_and_inside_wall_time(self):
+        for index in (0, 1):
+            for value in (0.0, 2.0):
+                with self.subTest(index=index, wait_ms=value):
+                    document = valid_artifact()
+                    document['measurements'][index]['wait_ms'] = value
+                    errors = validate_artifact(document)
+                    self.assertTrue(any('wait_ms' in error for error in errors), errors)
+
+    def test_rounded_near_tie_cannot_prove_a_winner(self):
+        cpu_ms, cuda_ms = 1.0000004, 1.0000001
+        decision = _selection(128, 24, cpu_ms, cuda_ms)
+        self.assertEqual(decision['kind'], 'cuda')
+        rounded = valid_artifact(cpu_ms=float(f'{cpu_ms:.6f}'),
+                                 cuda_ms=float(f'{cuda_ms:.6f}'))
+        rounded['selection'][0].update(status='selected', reason='none', kind='cuda',
+                                       device_index=0, milliseconds=1.0)
+        self.assertTrue(any('ambiguous_tie' in error for error in validate_artifact(rounded)))
+        self.assertEqual(validate_artifact(valid_artifact(cpu_ms=cpu_ms, cuda_ms=cuda_ms)), [])
 
     def test_zero_or_nonfinite_timing_is_rejected(self):
         for value in (0.0, -1.0, float('nan'), float('inf')):
