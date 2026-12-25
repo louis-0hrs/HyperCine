@@ -4,7 +4,7 @@
   "files": [
     {
       "path": "tests/reference_corpus/manifest.json",
-      "sha256": "8c995f2c86dffadb67c6964d11b1f92921699165f7aeda4253b29c8ff60efd0f"
+      "sha256": "aabd1ef9c1ebc02891c8b229f0adf85130c0218ad9d32280aadcf2df3c1ebb43"
     },
     {
       "path": "tests/reference_corpus/manifest.schema.json",
@@ -12,7 +12,7 @@
     },
     {
       "path": "tests/reference_corpus/phase3a_1080p_120_manifest.json",
-      "sha256": "ebe40fcf14bf35847d4be2990051d0675cb8f7dd38e91d83a584c60fdbf0b865"
+      "sha256": "67e4e8e062a561b6d2cb3ea06f563cf68e9be2a2f398f7ba7e1b745fe9b9954d"
     }
   ],
   "generator_source_sha256": "569dfc35ba063e0cd20a450a866b6d7eec600ee643e051b08784c3a8c1c1697b",
