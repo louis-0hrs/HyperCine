@@ -173,7 +173,8 @@ directory: production and compiled inputs, executable benchmark and tool
 sources, Python files and build wiring under the four roots remain protected.
 The only allowance is the exact-text list in the record's
 `documentation_mentions` (the `asic-prose` block of the architecture page):
-each row allows one exact case-sensitive string in one named tracked file and
+the scanner independently pins all six rows. Each allows one exact case-sensitive
+occurrence in one named tracked file and
 masks only the declared identifier it contains; the string must still be
 present in that file (a stale mention fails), may not contain another declared
 identifier, and any other occurrence of the identifier — including an

@@ -56,6 +56,20 @@ REQUIRED_VERDICTS = {
 CHUNK_BYTES = 1 << 20
 
 
+# Independent of the editable doc/record pair. Only these six exact snippets
+# may mask one occurrence each. The executable renderer has one label.
+RENDERER_LABEL = ('VT denotes VideoToolbox hardware. CLI includes file I/O '
+                  'and verification.')
+APPROVED_PROSE = frozenset({
+    ('benchmarks/public/README.md', 'VideoToolbox ProRes encode and decode'),
+    ('benchmarks/public/README.md', 'Apple M2 Pro CPU / VideoToolbox'),
+    ('benchmarks/public/RESEARCH.md', 'VideoToolbox ProRes hardware encode'),
+    ('benchmarks/public/RESEARCH.md', 'native VideoToolbox which uses four'),
+    ('benchmarks/public/generate_leaderboard.py', RENDERER_LABEL),
+    ('benchmarks/public/m2-speed.md', RENDERER_LABEL),
+})
+
+
 def require(ok, reason):
     if not ok:
         raise ValueError(reason)
@@ -250,6 +264,9 @@ def validate_mentions(record, identifiers_by_family):
                 'duplicate ASIC documentation mention: ' + path + ':'
                 + identifier)
         seen.add(key)
+    require(seen == {(path, 'videotoolbox', 'VideoToolbox', text)
+                     for path, text in APPROVED_PROSE},
+            'ASIC documentation mentions disagree with approved ASIC prose')
 
 
 def doc_model(families, scope):
@@ -343,6 +360,8 @@ def checked_scanned_root(root, base):
 
 
 def mention_index(record):
+    # A direct scan must also reject a record that bypassed load_boundary.
+    validate_record(record)
     index = {}
     for item in record['documentation_mentions']:
         index.setdefault(item['path'], []).append(
@@ -357,7 +376,9 @@ def scan_masked_file(path, relative, index, mentions):
         if snippet not in data:
             raise ValueError('stale ASIC documentation mention: ' + relative
                              + ':' + family + ':' + identifier)
-        data = data.replace(snippet, b'\0' * len(snippet))
+        require(data.count(snippet) == 1,
+                'repeated ASIC documentation mention: ' + relative + ':' + identifier)
+        data = data.replace(snippet, b'\0' * len(snippet), 1)
     lower = data.lower()
     return {index[needle] for needle in index if needle in lower}
 
@@ -632,10 +653,9 @@ class MediaAsicBoundary(unittest.TestCase):
 
     def test_repository_scan_is_tracked_and_scans_compiled_inputs(self):
         record = load_boundary(self.doc_text, copy.deepcopy(self.record))
-        record['documentation_mentions'] = []
         with tempfile.TemporaryDirectory() as directory:
             root = Path(directory)
-            make_fixture_roots(root)
+            self._prose_fixture(root)
             (root / 'src' / 'tracked.c').write_text(
                 'h264_nvenc\n', encoding='utf-8')
             (root / 'src' / 'compiled.bin').write_bytes(
@@ -711,6 +731,48 @@ class MediaAsicBoundary(unittest.TestCase):
             'VT denotes VideoToolbox hardware. CLI includes file I/O and '
             'verification. Each operation and profile has its own scope.\n',
             encoding='utf-8')
+
+    def test_paired_production_exception_is_refused(self):
+        path = 'src/core/encoder_capability.cpp'
+        record = copy.deepcopy(self.record)
+        record['documentation_mentions'].append(
+            dict(path=path, family='nvenc', identifier='NV_ENC_', text='NV_ENC_'))
+        marker = chr(96) * 3 + 'asic-prose'
+        end = self.doc_text.index(chr(96) * 3, self.doc_text.index(marker) + len(marker))
+        doc = self.doc_text[:end] + path + ' nvenc NV_ENC_ NV_ENC_\n' + self.doc_text[end:]
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._prose_fixture(root)
+            (root / path).parent.mkdir(parents=True)
+            (root / path).write_text('NV_ENC_OpenEncodeSession();\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'approved ASIC prose'):
+                scan_tree(root, load_boundary(doc, record))
+
+    def test_paired_renderer_exception_is_refused(self):
+        path = 'benchmarks/public/generate_leaderboard.py'
+        record = copy.deepcopy(self.record)
+        renderer = next(x for x in record['documentation_mentions'] if x['path'] == path)
+        previous = renderer['text']
+        renderer['text'] = 'import VideoToolbox'
+        doc = self.doc_text.replace(path + ' videotoolbox VideoToolbox ' + previous,
+                                    path + ' videotoolbox VideoToolbox import VideoToolbox')
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._prose_fixture(root)
+            (root / path).write_text('import VideoToolbox\n', encoding='utf-8')
+            with self.assertRaisesRegex(ValueError, 'approved ASIC prose'):
+                scan_tree(root, load_boundary(doc, record))
+
+    def test_repeated_renderer_literal_is_refused(self):
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            self._prose_fixture(root)
+            generator = root / 'benchmarks/public/generate_leaderboard.py'
+            with generator.open('a', encoding='utf-8') as stream:
+                stream.write('    use("VT denotes VideoToolbox hardware. CLI includes file '
+                             'I/O and verification.")\n')
+            with self.assertRaisesRegex(ValueError, 'repeated ASIC documentation mention'):
+                scan_tree(root, load_boundary(self.doc_text, self.record))
 
     def test_benign_benchmark_prose_and_label_mentions_pass(self):
         record = load_boundary(self.doc_text, copy.deepcopy(self.record))

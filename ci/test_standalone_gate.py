@@ -418,6 +418,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     ))
     representative_sources = (
         'ci/test_cuda_host_compiler.py',
+        'tests/test_media_asic_boundary.py',
         'docs/validation/extreme-geometry-c0.json',
         'tests/fixtures/macos-filmscan3/manifest.json',
         'tests/test_cuda_output_dir_platform.py',
@@ -433,6 +434,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
         self.assertEqual(sum(path.endswith('.json') for path in paths), 5)
         self.assertNotIn('..', paths)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in paths))
+        self.assertIn('tests/test_media_asic_boundary.py', paths)
         self.assertIn('docs/validation/extreme-geometry-c0.json', paths)
         self.assertIn('docs/validation/macos-decode-p7/public-sdk-fixture.json', paths)
         for path in paths:
@@ -2139,12 +2141,13 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
             'fixture_occurrences': sum(occurrences.values()),
         }
 
-    def test_source_tokens_are_96_paths_and_two_root_tokens(self):
+    def test_source_tokens_are_101_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
         self.assertEqual(len(specs), 143)
         with_path, roots, other = self.source_token_bindings(specs)
         self.assertEqual((len(with_path), len(roots), other), (101, 2, 0))
         self.assertEqual(len(with_path) + len(roots) + other, 103)
+        self.assertEqual(with_path.count('tests/test_media_asic_boundary.py'), 2)
         unique = tuple(sorted(set(with_path)))
         py_json = tuple(path for path in unique if path.endswith(('.py', '.json')))
         fixture = tuple(path for path in unique if path not in set(py_json))

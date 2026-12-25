@@ -137,7 +137,10 @@ out every exact documentation or renderer mention that the scan masks. The text
 is case-sensitive, must still be present in the named file, must contain its
 listed identifier and no other declared identifier, and masks only that
 identifier in that file. All other scanned files and all other occurrences stay
-subject to the guard.
+subject to the guard. The scanner pins these six path, family, identifier and
+text combinations independently of the two editable inventories. Each snippet
+must occur exactly once. A repeated renderer label or a paired expansion of
+the document and record fails the contract.
 
 ## Relation to the other slices
 
