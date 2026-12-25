@@ -786,6 +786,33 @@ class Fixture(unittest.TestCase):
         self.assertNotIn('private-sentinel-dir', message)
         self.assertIsNone(ctx.exception.__cause__)
 
+    def test_readme_read_error_is_sanitized(self):
+        readme_path = self.corpus / 'README.md'
+        original_read_text = Path.read_text
+
+        def guarded_readme(path, *args, **kwargs):
+            if path == readme_path:
+                raise OSError(13, 'Permission denied',
+                              '/private-sentinel-dir/README.md')
+            return original_read_text(path, *args, **kwargs)
+
+        with mock.patch.object(Path, 'read_text', guarded_readme):
+            with self.assertRaises(claims.ClaimError) as ctx:
+                claims.verify_claims(self.root)
+        message = str(ctx.exception)
+        self.assertIn('invalid corpus README (Permission denied)', message)
+        self.assertNotIn('private-sentinel-dir', message)
+        self.assertNotIn(str(self.root), message)
+        self.assertIsNone(ctx.exception.__cause__)
+
+        readme_path.write_bytes(b'\xff\xfe invalid utf-8\n')
+        with self.assertRaises(claims.ClaimError) as ctx:
+            claims.verify_claims(self.root)
+        message = str(ctx.exception)
+        self.assertIn('invalid corpus README (UnicodeDecodeError)', message)
+        self.assertNotIn(str(self.root), message)
+        self.assertIsNone(ctx.exception.__cause__)
+
     def test_link_check_reads_junction_flag(self):
         class FakeLink:
             def __init__(self, symlink=False, junction=False):
