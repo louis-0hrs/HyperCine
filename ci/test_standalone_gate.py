@@ -3423,9 +3423,9 @@ class RequiredCommandReferenceCorpusContentTests(unittest.TestCase):
             137,
         ),
         'tests/reference_corpus/README.md': (
-            5201,
-            '2ac4dacd01d76e4bc10f4a83fc4f0c47616ca55f23fe193411efbf0f3651927e',
-            33,
+            7228,
+            '59e9ed6dbb583cd8b668ec8a22732d9700c681b3101afa088fa31df2f4de2592',
+            54,
         ),
     }
     BOUND_PATTERNS = (
@@ -3503,6 +3503,7 @@ class RequiredCommandReferenceCorpusContentTests(unittest.TestCase):
         '# Windows/CUDA Reference Corpus',
         '## Build and export (Windows, MSVC, CUDA)',
         '## File and sample conventions',
+        '## Claim binding (issue #10 scheibe 1, 2026-12-23)',
         '## Captured local bundle (2026-10-14)',
         '## Verification performed',
     )
@@ -3774,7 +3775,7 @@ class RequiredCommandReferenceCorpusContentTests(unittest.TestCase):
         if not text.endswith('\n'):
             raise ValueError('Reference corpus README has no final newline')
         lines = text[:-1].split('\n')
-        if len(lines) != 33:
+        if len(lines) != 54:
             raise ValueError('Reference corpus README line count mismatch')
         headings = tuple(line for line in lines if line.startswith('#'))
         if headings != cls.README_HEADINGS:
@@ -3815,8 +3816,8 @@ class RequiredCommandReferenceCorpusContentTests(unittest.TestCase):
                 texts[relative] = text
                 total_bytes += len(data)
                 total_lines += line_count
-        self.assertEqual(total_bytes, 9016)
-        self.assertEqual(total_lines, 198)
+        self.assertEqual(total_bytes, 11043)
+        self.assertEqual(total_lines, 219)
         self.assertEqual(tuple(sorted(self.JSON_FILES)), (
             'tests/reference_corpus/import_provenance.json',
             'tests/reference_corpus/manifest.schema.json',
@@ -3827,7 +3828,7 @@ class RequiredCommandReferenceCorpusContentTests(unittest.TestCase):
         readme = self.check_reference_readme(
             texts['tests/reference_corpus/README.md'])
         self.assertEqual(readme, {
-            'lines': 33, 'headings': 5, 'schema_mentions': 1,
+            'lines': 54, 'headings': 6, 'schema_mentions': 2,
         })
         scope = self.check_reference_corpus_scope(
             self.root, self.BOUND_PATTERNS)
@@ -3985,7 +3986,7 @@ class RequiredCommandReferenceCorpusContentTests(unittest.TestCase):
                 '43feb87843398db1b6eb6efbbaf89e8b2b6efccf64cdf255c8484d7406b8b9a9',
             'tests/reference_corpus/manifest.schema.json': self.UNBOUND_ACTUAL,
             'tests/reference_corpus/README.md':
-                '2ac4dacd01d76e4bc10f4a83fc4f0c47616ca55f23fe193411efbf0f3651927e',
+                '59e9ed6dbb583cd8b668ec8a22732d9700c681b3101afa088fa31df2f4de2592',
             'tests/reference_corpus/manifest.json':
                 'aabd1ef9c1ebc02891c8b229f0adf85130c0218ad9d32280aadcf2df3c1ebb43',
             'tests/reference_corpus/phase3a_1080p_120_manifest.json':
