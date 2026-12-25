@@ -868,6 +868,20 @@ class StandaloneGateTests(unittest.TestCase):
         self.assertIn('RUN_SERIAL TRUE', properties)
         self.assertNotIn('SKIP_RETURN_CODE', properties)
 
+    def test_cuda_backend_proof_is_gpu_required_and_guarded(self):
+        # Issue #34 slice S5: the native CUDA backend proof must stay inside the
+        # CUDA block, stay GPU-required and never turn a missing device into a
+        # skip-as-pass. It is a CUDA-on registration and is not in REQUIRED.
+        cmake = (Path(__file__).resolve().parent.parent / 'CMakeLists.txt').read_text()
+        block = cmake.split('# Issue #259 step 2: the same capability-gated session', 1)[1].split('endif()', 1)[0]
+        registration = 'add_test(NAME encoder_cuda_backend_proof COMMAND test_encoder_cuda_backend_proof)'
+        self.assertIn(registration, block)
+        properties = block.split('set_tests_properties(encoder_cuda_backend_proof', 1)[1].split(')', 1)[0]
+        self.assertIn('gpu-required', properties)
+        self.assertIn('RUN_SERIAL TRUE', properties)
+        self.assertNotIn('SKIP_RETURN_CODE', properties)
+        self.assertNotIn('encoder_cuda_backend_proof', REQUIRED)
+
     def test_metal_enabled_requires_all_existing_metal_gates(self):
         cache = {'HYPERCINE_ENABLE_METAL': 'ON'}
         required = required_tests(cache)
