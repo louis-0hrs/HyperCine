@@ -4,8 +4,9 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 #
 # S26: opt-in qualification of the S25 4K host-cached copy-out on llvmpipe.
-# test-only; no Vulkan headers, no new geometry. The S25 binary (446 lines at
-# #660) is not modified:
+# test-only; no Vulkan headers, no new geometry. The S25 binary is invoked
+# with its explicit --measure-wall mode, which runs the measured wall checks
+# and prints the legacy five-row summary without asserting A2 identity:
 #   * explicit opt-in: HYPERCINE_LLVMPIPE_ICD must name the llvmpipe ICD
 #     manifest; there is no hard-coded default and no silent skip;
 #   * inherited VK_* driver/ICD overrides are removed and both ICD path
@@ -127,7 +128,7 @@ def main():
 
     try:
         child = subprocess.run(
-            [binary],
+            [binary, "--measure-wall"],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,

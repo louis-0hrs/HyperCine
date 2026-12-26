@@ -3,11 +3,11 @@
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
 #
-# S28: run the S25 4K host-cached copy-out binary once on NVIDIA A2 and
-# additionally enforce A2-calibrated 4K wall ceilings. test-only; no Vulkan
-# headers, no new geometry, no C++ harness, no new target. S25's binary stays
-# the measurement; S28 is the tighter follow-up check on the same three wall
-# measurements:
+# S28: run the S25 4K host-cached copy-out binary once on NVIDIA A2 with its
+# explicit --measure-wall timing mode and additionally enforce A2-calibrated
+# 4K wall ceilings. test-only; no Vulkan headers, no new geometry, no C++
+# harness, no new target. S25's binary stays the measurement; S28 is the
+# tighter follow-up check on the same three wall measurements:
 #   * explicit opt-in: HYPERCINE_A2_ICD must name the NVIDIA A2 ICD manifest;
 #     there is no hard-coded default ICD path and no silent skip;
 #   * exactly one fresh S25 child process, timeout 600 s, Exit 0 (not 77);
@@ -146,7 +146,7 @@ def verify_child_env(env, icd):
 
 def run_s25(binary, env):
     proc = subprocess.Popen(
-        [binary],
+        [binary, "--measure-wall"],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
