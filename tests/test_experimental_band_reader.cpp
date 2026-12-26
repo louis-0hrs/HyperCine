@@ -660,6 +660,10 @@ struct Report {
     std::size_t loss_stranger = 0;
     std::size_t loss_even = 0;
     std::size_t loss_odd = 0;
+    std::size_t loss_search_agree = 0;
+    std::size_t loss_search_wrong = 0;
+    std::size_t loss_search_none = 0;
+    std::size_t loss_search_many = 0;
     std::vector<int> loss_hits;
     int max_abs = 0;
     int unquant_max_abs = 0;
@@ -964,7 +968,7 @@ int main() {
             }
         auto check = [](const SampleBands& bands, const hypercine::standalone::Planes& color, auto quant_of,
                         bool film_quant, const uint8_t* bgra, std::size_t bgra_bytes, const char* name,
-                        bool search_picture) -> Report {
+                        bool search_picture, bool search_hits) -> Report {
             if (bands.lowpass.size() != 3 || bands.highpass.size() != 27) Fail(std::string(name) + " band count");
             Report report;
             std::size_t high = 0;
@@ -1117,6 +1121,15 @@ int main() {
                             report.loss_hits.push_back(row * loss_y.width + x);
                             if (x & 1) ++report.loss_odd;
                             else ++report.loss_even;
+                            if (search_hits) {
+                                static const auto blues = BluesForLumaNeed();
+                                const Rgb hit = InvertCode(y_code, cr, cb, blues);
+                                const int found = (hit.b << 16) | (hit.g << 8) | hit.r;
+                                if (hit.hits == 1 && found == who) ++report.loss_search_agree;
+                                else if (hit.hits == 0) ++report.loss_search_none;
+                                else if (hit.hits > 1) ++report.loss_search_many;
+                                else ++report.loss_search_wrong;
+                            }
                             if (bgra) {
                                 const int image_row = loss_y.height - 1 - row;
                                 const auto* pixel = bgra + (static_cast<std::size_t>(image_row) * loss_y.width + x) * 4u;
@@ -1151,6 +1164,24 @@ int main() {
             const auto packet_picture = ToBgra(packet_planes[0], packet_planes[1], packet_planes[2], blues);
             const int width = packet_planes[0].width;
             const int height = packet_planes[0].height;
+            for (int index : report.loss_hits) {
+                const int x = index % width;
+                const int row = index / width;
+                const int image_row = height - 1 - row;
+                const auto* pixel = loss_picture.bgra.data() +
+                                    (static_cast<std::size_t>(image_row) * width + x) * 4u;
+                const int y_code = loss_planes[0].pixels[static_cast<std::size_t>(row) * loss_planes[0].stride + x];
+                const int cr = loss_planes[1].pixels[static_cast<std::size_t>(row) * loss_planes[1].stride + x / 2];
+                const int cb = loss_planes[2].pixels[static_cast<std::size_t>(row) * loss_planes[2].stride + x / 2];
+                const int who = OwnerOf(y_code, cr, cb);
+                if (pixel[3] != 255) {
+                    ++report.loss_search_none;
+                    continue;
+                }
+                const int found = (int(pixel[0]) << 16) | (int(pixel[1]) << 8) | int(pixel[2]);
+                if (found == who) ++report.loss_search_agree;
+                else ++report.loss_search_wrong;
+            }
             std::size_t even_miss = 0;
             for (int y = 0; y < height; ++y)
                 for (int x = 0; x < width; x += 2) {
@@ -1185,7 +1216,7 @@ int main() {
         };
         const auto standalone = ReadSampleBands(EncodeBgra(image.data(), image.size(), 128, 24, 128 * 4));
         const auto standalone_gap = check(standalone, ConvertBgra(image.data(), image.size(), 128, 24, 128 * 4),
-              [](int, int, int) { return 2u; }, false, nullptr, 0, "standalone", false);
+              [](int, int, int) { return 2u; }, false, nullptr, 0, "standalone", false, false);
         for (const auto& band : standalone.highpass)
             if (band.quant != 2) Fail("standalone quant tag");
 
@@ -1259,7 +1290,7 @@ int main() {
                           if (quant < 1) Fail(std::string(item->name) + " quant table");
                           return quant;
                       },
-                      true, pixels, bytes, item->name, search_picture);
+                      true, pixels, bytes, item->name, search_picture, !search_picture && item == begin);
                 if (item->quality == hypercine::EncodingQuality::FilmScan3) {
                     batch.filmscan = gap;
                     batch.filmscan_sample = frame.sample;
@@ -1285,7 +1316,7 @@ int main() {
                           if (quant < 1) Fail(second_name + " quant table");
                           return quant;
                       },
-                      true, pixels, bytes, second_name.c_str(), false);
+                      true, pixels, bytes, second_name.c_str(), false, false);
                 const bool changed = second.tables.quant != frame.tables.quant;
                 if (!changed && (gap2.source_gap != gap.source_gap || gap2.max_abs != gap.max_abs ||
                                  gap2.quant_gap != gap.quant_gap || gap2.quant_max_abs != gap.quant_max_abs ||
@@ -1424,12 +1455,28 @@ int main() {
             if (report.loss_neighbor != 0 || report.loss_stranger != wrong)
                 Fail(std::string(label) + " prescale-2 hit was the even neighbor");
         };
+        auto expect_search = [](const Report& report, bool searched, const char* label) {
+            const std::size_t seen = report.loss_search_agree + report.loss_search_wrong +
+                                     report.loss_search_none + report.loss_search_many;
+            if (!searched) {
+                if (seen != 0) Fail(std::string(label) + " searched a skipped frame");
+                return;
+            }
+            if (report.loss_search_agree != report.loss_false || report.loss_search_wrong != 0 ||
+                report.loss_search_none != 0 || report.loss_search_many != 0)
+                Fail(std::string(label) + " search did not return the table owner");
+        };
         for (int i = 0; i < 6; ++i) expect_loss(*smooth_reports[i], 0, 3072, smooth_expected[i].label);
         for (int i = 0; i < 6; ++i) expect_loss(*noise_reports[i], 3, 3069, noise_expected[i].label);
         for (int i = 0; i < 6; ++i) expect_loss(*hd_reports[i], 452, 2073148, hd_expected[i].label);
         for (int i = 0; i < 6; ++i)
             expect_loss(hd_batch.frame2[static_cast<std::size_t>(i)].report, 452, 2073148,
                         hd_frame2_expected[i].label);
+        for (int i = 0; i < 6; ++i) expect_search(*smooth_reports[i], true, smooth_expected[i].label);
+        for (int i = 0; i < 6; ++i) expect_search(*noise_reports[i], true, noise_expected[i].label);
+        for (int i = 0; i < 6; ++i) expect_search(*hd_reports[i], i == 0, hd_expected[i].label);
+        for (int i = 0; i < 6; ++i)
+            expect_search(hd_batch.frame2[static_cast<std::size_t>(i)].report, false, hd_frame2_expected[i].label);
         for (int i = 1; i < 6; ++i) {
             if (noise_reports[i]->loss_hits != noise_reports[0]->loss_hits)
                 Fail("noise prescale-2 hits moved between qualities");
@@ -1574,6 +1621,8 @@ int main() {
                       << " " << label << "_loss_stranger=" << report.loss_stranger
                       << " " << label << "_loss_even=" << report.loss_even
                       << " " << label << "_loss_odd=" << report.loss_odd
+                      << " " << label << "_loss_search_agree=" << report.loss_search_agree
+                      << " " << label << "_loss_search_wrong=" << report.loss_search_wrong
                       << " " << label << "_absent=" << report.bgra_absent
                       << " " << label << "_ambiguous=" << report.bgra_ambiguous;
         };
@@ -1605,7 +1654,9 @@ int main() {
                       << " " << label << "_loss_neighbor=" << report.loss_neighbor
                       << " " << label << "_loss_stranger=" << report.loss_stranger
                       << " " << label << "_loss_even=" << report.loss_even
-                      << " " << label << "_loss_odd=" << report.loss_odd;
+                      << " " << label << "_loss_odd=" << report.loss_odd
+                      << " " << label << "_loss_search_agree=" << report.loss_search_agree
+                      << " " << label << "_loss_search_wrong=" << report.loss_search_wrong;
         };
         for (const auto& extra : hd_batch.others) print_planes(extra.label, extra.report);
         print_planes("p1080_filmscan3", hd_batch.filmscan);
