@@ -1,8 +1,8 @@
 # RCA #159 — thread oversubscription, not "1 logical processor"
 
-**Scope:** Linux CPU-only, pristine frozen upstream SDK (`upstream/` untouched).
-**Status of this document:** measurement and method correction. No production change, no merge, no release.
-**Evidence:** [`docs/validation/rca159_thread_oversubscription_2026-10-18.json`](validation/rca159_thread_oversubscription_2026-10-18.json).
+**Scope:** Linux CPU-only. Sections through the 2026-10-24 measurements use the pristine frozen upstream SDK (`upstream/` untouched); the S5 receipt uses the standalone SDK-free configuration (`HYPERCINE_BUILD_UPSTREAM=OFF`). No section claims a Windows parity result.
+**Status of this document:** measurement, method correction, and claim-level reconciliation for slices S1-S5. No production change, no merge, no release. S6 remains `BLOCKED_MATCHED_INPUT`; the gate stays `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
+**Evidence:** claim-level map below; packet-based measurements in [`docs/validation/rca159_thread_oversubscription_2026-10-18.json`](validation/rca159_thread_oversubscription_2026-10-18.json), [`rca159_ratio_boundary_2026-10-18.json`](validation/rca159_ratio_boundary_2026-10-18.json) and [`rca159_prefix_mechanism_2026-10-24.json`](validation/rca159_prefix_mechanism_2026-10-24.json); slice receipts in the table below.
 
 ## Why this exists
 
@@ -43,19 +43,40 @@ CPUs available to an unchanged 36-thread decode**. That is a different experimen
 the one they were described as running, and it is the experiment that turns out to
 matter.
 
-## Evidence tiers
+## Claim levels and evidence map (S7, 2026-12-26)
 
-This document separates three claims that are easy to read into each other, and
-each section below is labelled with the tier it belongs to:
+**Plan:** S7 of the [2026-12-13 slice plan](https://github.com/louis-0hrs/HyperCine/issues/159#issuecomment-7677997467).
+This is the single claim -> evidence -> test/job map for the #159 Linux CPU-only
+lane. It keeps the two evidence classes in separate columns:
 
-| Tier | Meaning | Where |
-| --- | --- | --- |
-| **OBSERVED** | directly measured on the recorded hardware and tools, with run counts | [What was measured](#what-was-measured-observed), [Ratio sweep](#ratio-sweep--where-the-transition-actually-is-observed-and-correlated), [Hash domain](#hash-domain-observed) |
-| **CORRELATED** | a statistical association with the test that supports it, stated as association only | [Ratio sweep](#ratio-sweep--where-the-transition-actually-is-observed-and-correlated) (Fisher tests) |
-| **PROVEN CAUSE** | a mechanism shown to produce the defect | none — see [What is *not* claimed](#what-is-not-claimed) |
+- **Synthetic Linux control** — locally generated synthetic input; evidence kind
+  `linux_synthetic_control`, classification `SYNTHETIC_CONTROL`; never `PASS`
+  and never `original_sdk_matched_input`.
+- **Original SDK oracle** — the matched-input arm, evidence kind
+  `original_sdk_matched_input`; a lane is `BLOCKED_MATCHED_INPUT` or
+  `MATCHED_INPUT_MISMATCH` until both pinned artifacts verify.
 
-Nothing in the third tier exists for this defect. The gate stays
-`REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
+Claim-level words in the section headings keep their earlier meaning:
+**OBSERVED** = directly measured on the recorded hardware and tools, with run
+counts; **CORRELATED** = a statistical association with the test that supports
+it, stated as association only; **PROVEN CAUSE** = a mechanism shown to produce
+the defect (none exists; see [What is *not* claimed](#what-is-not-claimed)).
+`Test / job` names the local CTest target or hosted matrix entry; a row with no
+automated job says so.
+
+| Claim | Evidence receipt | Synthetic Linux control | Original SDK oracle | Test / job |
+| --- | --- | --- | --- | --- |
+| CPU-only configure, build and full CTest suite on Linux x86-64 (S1; OBSERVED, local) | [`rca159_cpu_baseline_2026-12-25.json`](validation/rca159_cpu_baseline_2026-12-25.json): 118/118 passed, 0 failed, 39 targets, 2 warnings (frozen `upstream/` sources) | n/a — build/suite receipt, no decode-output claim | no — no packet, no parity | Local `ctest` 118/118 (receipt commands). Hosted matrix entry `Standalone full decode (Linux x64 Release)` is SDK-free (`HYPERCINE_BUILD_STANDALONE=ON`, `HYPERCINE_BUILD_UPSTREAM=OFF`) and is not this 118-test configuration. |
+| Fail-closed matched-input gate and evidence-class labels (S2; contract) | [PR #744](https://github.com/louis-0hrs/HyperCine/pull/744): `tests/reference_decode/matched_input.py`, `docs/REFERENCE_DECODE_CONTRACT.md` | negative/classifier controls only; synthetic stays `SYNTHETIC_CONTROL`, never `PASS` | gate defined; positive arm needs private bytes and exits 77 `BLOCKED_MATCHED_INPUT` on runners without them | CTest `reference_decode_contract` (required synthetic/absent-input/BLOCKED controls) and `reference_decode_matched_input_positive` (non-required; CTest SKIP/77 without private bytes). |
+| Bounded synthetic control rate and digest population (S3; OBSERVED, host-specific) | [PR #745](https://github.com/louis-0hrs/HyperCine/pull/745): `docs/validation/rca159_synthetic_control_2026-12-25.json`; 160 calls, 41 divergent (25.6%); `within_process` 23/100 = 23.0% (Wilson 95% 15.84–32.15%), `fresh_process` 18/60 = 30.0% (19.90–42.51%); all `code = 0` | **yes** — `linux_synthetic_control`; synthetic packet (364240 B), not the pinned 900396-byte packet | no — `original_sdk_oracle: false` | [PR #745](https://github.com/louis-0hrs/HyperCine/pull/745): `tests/reference_decode/synthetic_control.py`; CTest `reference_decode_synthetic_control_contract` and `reference_decode_synthetic_control_probe` (registered in PR #745). |
+| Worker-cap/affinity arms 1, 2, 4, 8 LP with clean exit and timeout recording (S4; OBSERVED, host-contended) | [PR #747](https://github.com/louis-0hrs/HyperCine/pull/747): `docs/validation/rca159_worker_cap_affinity_2026-12-25.json`; 4 arms x 20 fresh processes, 80 calls, 0 timeouts, 20/20 clean per arm; divergent 0/20 lp1, 1/20 lp2, 1/20 lp4, 0/20 lp8; `host_contended: true`, `vm_controlled: false` | **yes** — `linux_synthetic_control`; synthetic gradient packet | no — `original_sdk_oracle: false` | [PR #747](https://github.com/louis-0hrs/HyperCine/pull/747): `tests/rca159_worker_cap/test_worker_cap_affinity.py`; CTest `rca159_worker_cap_affinity_contract` and `rca159_worker_cap_affinity_positive` (registered in PR #747). |
+| Standalone ASan/UBSan suite clean; TSan feasibility (S5; OBSERVED local / TSan ADVISORY) | [`rca159_sanitizer_receipt_2026-12-26.json`](validation/rca159_sanitizer_receipt_2026-12-26.json): 218/218 passed, 0 sanitizer sites, 3 positive controls; TSan bounded 10/218 subset, 10/10, 0 race reports | n/a — standalone SDK-free suite; no packet and no synthetic decode control | no — `upstream/` codec not compiled or instrumented; `original_sdk_oracle: false` | Local `ctest` 218/218 with ASan/UBSan; TSan subset 10/218. Hosted `Standalone full decode (Linux x64 ASan UBSan)` is a separate arm and is not claimed by the local receipt. |
+| Matched-input original-SDK parity arm (S6) | Slice plan S6 (2026-12-13); no receipt on this stack | n/a — a synthetic control can never satisfy S6 | **status `BLOCKED_MATCHED_INPUT`**; no parity claim in this slice | None in this stack; hosted CI cannot supply the private bytes. |
+| Oversubscription/ratio/prefix measurements on the pinned packet (2026-10-18, 2026-10-24; OBSERVED / CORRELATED, no PROVEN CAUSE) | [`rca159_thread_oversubscription_2026-10-18.json`](validation/rca159_thread_oversubscription_2026-10-18.json), [`rca159_ratio_boundary_2026-10-18.json`](validation/rca159_ratio_boundary_2026-10-18.json), [`rca159_prefix_mechanism_2026-10-24.json`](validation/rca159_prefix_mechanism_2026-10-24.json) | no — pinned 900396-byte packet, not synthetic input | no — Linux original-SDK decode of the pinned packet; not the S6 matched-input parity arm | `tools/hypercine_decoder_thread_probe.cpp`; `ci/rca159_thread_sweep.sh`, `ci/rca159_ratio_sweep.sh`, `ci/rca159_interleaved.sh`, `ci/rca159_smt_control.sh`, `ci/rca159_cliff.sh`; builders `ci/build_rca159_evidence.py` and `ci/build_rca159_ratio_evidence.py`. |
+
+**Gate status:** `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`. S6 stays
+`BLOCKED_MATCHED_INPUT`. No row is a Windows parity, release-gate or
+safety-certification claim.
 
 ## What was measured (OBSERVED)
 
@@ -252,12 +273,15 @@ Windows parity or release claim. The gate stays
   necessary condition in these runs; which specific interleaving corrupts the frame
   is not established. A race that only manifests under preemption is consistent with
   the data, but consistent is not proven.
-- **No sanitizer conclusion is revised.** The previous ASan/UBSan/TSan results stand
-  as recorded; they were obtained on arms whose thread counts are now known to have
-  been unrecorded.
+- **No sanitizer conclusion is revised.** The 2026-10-18 ASan/UBSan/TSan results
+  stand as recorded; they were obtained on arms whose thread counts were not
+  recorded. The S5 standalone receipt does not revise them either: it builds with
+  `HYPERCINE_BUILD_UPSTREAM=OFF`, so it does not compile or instrument the frozen
+  `upstream/Codec` loci.
 - **No Windows parity claim.** These are Linux CPU-only measurements on the frozen
-  upstream tree. A Linux build reproducing the Windows modal frame on the pinned
-  packet (recorded earlier on this issue) does not extend to this failure mode.
+  upstream tree. S6 (the matched-input original-SDK parity arm) remains
+  `BLOCKED_MATCHED_INPUT`; earlier issue-comment observations are not receipts and
+  do not extend to this failure mode.
 
 ## Reproduction
 
@@ -349,11 +373,12 @@ matched-packet parity, no decode-output oracle and no GPU backend were exercised
 the numbers bind to the commit/tree above and do not transfer to another SHA.
 The gate stays `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
 
-## Suggested next step
+## Open questions after the 2026-10-24 measurements
 
-The ratio walk requested by the previous pass is done, and it replaced the "sharp at
-1.0" boundary with a gradient. The remaining questions, in the order the evidence
-supports them:
+At the close of the 2026-10-24 mechanism pass, these questions remained open
+(retained here so later slices are read against the same limits). The ratio walk
+requested by the previous pass is done, and it replaced the "sharp at 1.0" boundary
+with a gradient. The questions, in the order the evidence supports them:
 
 1. **Why does a preempted worker produce a partially reconstructed frame at all?**
    That is the mechanism question this lane keeps deferring, and it is now the only
