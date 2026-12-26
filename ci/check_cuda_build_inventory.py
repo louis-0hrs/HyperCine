@@ -30,6 +30,9 @@ of losing coverage:
 
 Usage:
   python3 ci/check_cuda_build_inventory.py --build-dir build-cuda --log build.log
+  python3 ci/check_cuda_build_inventory.py --build-dir build-cuda-sm52 \\
+      --log build-sm52.log --require-sm52-elf tests/test_phase2c \\
+      hypercine_m4_resolution_probe
 """
 import argparse
 import json
@@ -91,6 +94,14 @@ TOTAL_TESTS_LINE = re.compile(r'^\s*Total Tests:\s*(\d+)\s*$')
 # Ninja prints `[68/167] Building CXX object path/to/file.o`. Only compile
 # edges count as compiled objects; links and custom commands do not match.
 OBJECT_LINE = re.compile(r'^\[\d+/\d+\] Building (?:C|CXX|CUDA) object ')
+# Issue #116 G0: `cuobjdump --list-elf` prints one `ELF file N: ...` line per
+# embedded cubin, e.g. `ELF file    1: test_phase2c.1.sm_52.cubin`.
+# `--list-ptx` prints the PTX entries similarly. A build that emits only PTX
+# or an sm_86 cubin still exits zero, so the sm_52 gate matches the ELF line
+# itself instead of trusting either the exit code or any `sm_52` substring.
+ELF_LINE = re.compile(r'^\s*ELF file\s+\d+:\s+(.+?)\s*$')
+SM52_ELF_LINE = re.compile(r'^\s*ELF file\s+\d+:\s+\S*\.sm_52\.cubin\s*$')
+PTX_LINE = re.compile(r'^\s*PTX file\s+\d+:\s+(.+?)\s*$')
 
 
 def built_executable(build_dir, subdir, name):
@@ -161,6 +172,57 @@ def compiled_tus(build_dir):
     return len(files), None
 
 
+def cuobjdump_listing(cuobjdump, flag, path, label):
+    """Run `cuobjdump --list-elf|--list-ptx` on one binary."""
+    try:
+        result = subprocess.run(
+            [cuobjdump, flag, path],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+            text=True, timeout=120)
+    except (OSError, subprocess.SubprocessError) as exc:
+        return None, 'cannot run cuobjdump {} on {}: {}'.format(
+            flag, label, exc)
+    if result.returncode != 0:
+        return None, 'cuobjdump {} exited {} on {}: {}'.format(
+            flag, result.returncode, label,
+            (result.stdout or '').strip()[:400])
+    return result.stdout or '', None
+
+
+def sm52_elf_artifacts(build_dir, binaries, cuobjdump='cuobjdump'):
+    """Require a real sm_52 ELF cubin in every listed binary.
+
+    Returns (verified, failures). `verified` holds one
+    (binary, elfs, ptxs) row per binary; PTX for sm_52 alone is refused
+    because it does not prove that an sm_52 cubin was compiled.
+    """
+    verified = []
+    failures = []
+    for binary in binaries:
+        path = os.path.join(build_dir, binary)
+        if not os.path.isfile(path):
+            failures.append('sm_52 artifact {} was not built'.format(binary))
+            continue
+        elf, error = cuobjdump_listing(cuobjdump, '--list-elf', path, binary)
+        if error:
+            failures.append(error)
+            continue
+        elf_files = [line for line in elf.splitlines() if ELF_LINE.match(line)]
+        if not any(SM52_ELF_LINE.match(line) for line in elf.splitlines()):
+            names = [ELF_LINE.match(line).group(1) for line in elf_files]
+            failures.append(
+                '{} has no sm_52 ELF cubin in cuobjdump --list-elf: {}'.format(
+                    binary, ', '.join(names) or 'no ELF entries'))
+            continue
+        ptx, error = cuobjdump_listing(cuobjdump, '--list-ptx', path, binary)
+        if error:
+            failures.append(error)
+            continue
+        ptx_files = [line for line in ptx.splitlines() if PTX_LINE.match(line)]
+        verified.append((binary, len(elf_files), len(ptx_files)))
+    return verified, failures
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--build-dir', required=True)
@@ -172,6 +234,12 @@ def main():
                     default=MIN_REGISTERED_TESTS)
     ap.add_argument('--ctest', default='ctest',
                     help='ctest executable to probe (default: ctest)')
+    ap.add_argument('--cuobjdump', default='cuobjdump',
+                    help='cuobjdump executable to probe (default: cuobjdump)')
+    ap.add_argument('--require-sm52-elf', nargs='+', default=[],
+                    metavar='BINARY',
+                    help='build-dir-relative binaries that must contain '
+                         'an sm_52 ELF cubin')
     args = ap.parse_args()
 
     failures = []
@@ -250,18 +318,32 @@ def main():
             'expected at least {}: a source file was dropped from the '
             'configuration'.format(tus, args.min_compiled_tus))
 
+    # 5) Optional sm_52 ELF check: a PTX-only or sm_86-only build is not
+    #    an sm_52 compile gate.
+    sm52 = []
+    if args.require_sm52_elf:
+        sm52, sm52_failures = sm52_elf_artifacts(
+            args.build_dir, args.require_sm52_elf, args.cuobjdump)
+        failures.extend(sm52_failures)
+
     if failures:
         print('FAIL: CUDA-ON build inventory check')
         for item in failures:
             print('  - ' + item)
         return 1
 
+    sm52_note = ''
+    if args.require_sm52_elf:
+        sm52_note = (', sm_52 ELF verified in {} artifact(s): {}'.format(
+            len(sm52),
+            ', '.join('{} ({} ELF, {} PTX)'.format(*row) for row in sm52)))
     print('PASS: CUDA-ON build inventory complete '
           '({} benchmark executables, {} test executables, {} objects '
           'compiled, {} translation units registered, {} CTest tests '
-          'registered, 0 error lines)'.format(
+          'registered, 0 error lines{})'.format(
               len(CUDA_BENCHMARKS) + len(ALWAYS_BENCHMARKS),
-              len(CUDA_TESTS) + len(UPSTREAM_TESTS), compiled, tus, total))
+              len(CUDA_TESTS) + len(UPSTREAM_TESTS), compiled, tus, total,
+              sm52_note))
     return 0
 
 
