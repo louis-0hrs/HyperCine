@@ -342,6 +342,7 @@ endif()
 
 option(HYPERCINE_ENABLE_VULKAN "Enable experimental Vulkan compute FilmScan3 frontend" OFF)
 option(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION "Register the NVIDIA A2 S24 host-cached-memory qualification test" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION "Register the NVIDIA A2 S25 4K host-cached-memory qualification test" OFF)
 option(HYPERCINE_ENABLE_VULKAN_INVERSE "Enable internal Vulkan inverse 2-6 experiment" OFF)
 if(HYPERCINE_ENABLE_VULKAN_INVERSE AND (NOT HYPERCINE_ENABLE_VULKAN OR NOT HYPERCINE_BUILD_STANDALONE))
     message(FATAL_ERROR "Vulkan inverse requires HYPERCINE_ENABLE_VULKAN=ON and HYPERCINE_BUILD_STANDALONE=ON")
@@ -1074,6 +1075,24 @@ if(HYPERCINE_BUILD_STANDALONE)
                 add_test(NAME vulkan_memory_selector_controls COMMAND test_vulkan_memory_selector)
                 set_tests_properties(vulkan_memory_selector_controls PROPERTIES
                     LABELS "vulkan;memory-selector;linux" TIMEOUT 120)
+            endif()
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(test_vulkan_host_cached_memory_4k tests/test_vulkan_host_cached_memory_4k.cpp)
+                target_link_libraries(test_vulkan_host_cached_memory_4k PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_host_cached_memory_4k COMMAND test_vulkan_host_cached_memory_4k)
+                set_tests_properties(vulkan_host_cached_memory_4k PROPERTIES
+                    LABELS "vulkan;linux" TIMEOUT 600 RUN_SERIAL TRUE)
+                # #420 S25 optional NVIDIA A2 qualification entry. OFF keeps
+                # the default correctness inventory (parity/readback and
+                # negative controls) green on any Vulkan host; ON adds a
+                # separate named test that refuses every non-A2 session and
+                # enforces the calibrated 260/150/170 ms 4K ceilings.
+                if(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION)
+                    add_test(NAME vulkan_host_cached_memory_4k_a2
+                        COMMAND test_vulkan_host_cached_memory_4k --require-a2)
+                    set_tests_properties(vulkan_host_cached_memory_4k_a2 PROPERTIES
+                        LABELS "vulkan;a2-qualification;linux" TIMEOUT 600 RUN_SERIAL TRUE)
+                endif()
             endif()
         endif()
         if(HYPERCINE_ENABLE_CUDA)
