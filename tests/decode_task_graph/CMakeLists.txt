@@ -12,7 +12,7 @@ add_library(hypercine_decode_spatial_attachment STATIC
 target_include_directories(hypercine_decode_spatial_attachment PRIVATE ../../src/cpu)
 target_link_libraries(hypercine_decode_spatial_attachment PUBLIC hypercine_decode_task_graph)
 target_compile_features(hypercine_decode_spatial_attachment PUBLIC cxx_std_17)
-# Fault-injection seam used only by the T1/T2 gate below (see decode_task_graph.h).
+# Test-only publication seam and wait observation (see decode_task_graph.h).
 # It is a compile-time switch: a build without this definition has no seam.
 if(HYPERCINE_BUILD_TESTS)
     target_compile_definitions(hypercine_decode_task_graph PRIVATE
@@ -116,6 +116,22 @@ if(HYPERCINE_BUILD_TESTS)
     # S2 output completion: a callback return is not a result. Completion is a
     # BufferVersion of this generation retained by the graph. Same worker matrix
     # as the T1/T2 gate. Synthetic only; no decoder integration.
+    # S2 liveness (issue #195): run() returning is a drain, not a checkpoint.
+    # Every fixture is an S2 topology shape already used by the gates above.
+    # In both arms -- success (true) and abort (false) -- every node must be
+    # terminal (Completed/Failed/Canceled) and quiescent() must hold at every
+    # worker width. Removing the terminal/quiescent requirement must fail this
+    # gate.
+    add_executable(test_scheduler_progress_195 test_scheduler_progress_195.cpp)
+    target_link_libraries(test_scheduler_progress_195 PRIVATE hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_progress_195_workers_${workers}
+                 COMMAND test_scheduler_progress_195 ${workers})
+        set_tests_properties(scheduler_progress_195_workers_${workers} PROPERTIES
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "SCHEDULER-PROGRESS-195 PASS")
+    endforeach()
+
     add_executable(test_scheduler_s2_output_144 test_scheduler_s2_output_144.cpp)
     target_link_libraries(test_scheduler_s2_output_144 PRIVATE hypercine_decode_task_graph)
     foreach(workers 1 2 4 16)
@@ -155,6 +171,22 @@ if(HYPERCINE_BUILD_TESTS)
         set_tests_properties(scheduler_band0_relation_195_workers_${workers} PROPERTIES
             TIMEOUT 120
             PASS_REGULAR_EXPRESSION "SCHEDULER-BAND0 PASS")
+    endforeach()
+
+    # #195 S5: full supported research-unit plane extents (480x270 bands,
+    # 960x540 lowpass, padded 32-byte pitches) through the typed producer
+    # relation. Not a 1080p/4K frame path and not a decoder integration.
+    # Exit status alone decides: a PASS marker cannot mask a non-zero exit.
+    add_executable(test_scheduler_full_plane_195 test_scheduler_full_plane_195.cpp)
+    target_compile_definitions(test_scheduler_full_plane_195 PRIVATE
+        HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK=1)
+    target_link_libraries(test_scheduler_full_plane_195
+        PRIVATE hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_full_plane_195_workers_${workers}
+                 COMMAND test_scheduler_full_plane_195 ${workers})
+        set_tests_properties(scheduler_full_plane_195_workers_${workers} PROPERTIES
+            TIMEOUT 120)
     endforeach()
 
     # T4 plane dependency (issue #144). Synthetic four-band edge plus the
