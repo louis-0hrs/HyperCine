@@ -5,6 +5,7 @@
 """Real temporary-Git controls; the repository's upstream/ is never modified."""
 import os
 from pathlib import Path
+import re
 import shlex
 import shutil
 import subprocess
@@ -20,6 +21,194 @@ else:
 
 FROZEN_UPSTREAM_TREE = checker.FROZEN_UPSTREAM_TREE
 verify_upstream = checker.verify_upstream
+
+# Original SDK commit whose root tree is FROZEN_UPSTREAM_TREE. The verifier's
+# docstring names it and the documents below quote it; this is the commit
+# identity the documentation must keep, not a second independent tree pin.
+# test_documented_baseline_matches_the_verifier_commit requires that copy in
+# the verifier docstring to agree with this one.
+FROZEN_UPSTREAM_BASELINE = '11574d0295771edccadd17af14af74a539f924c7'
+# Every maintained document that states the reference identity as current
+# project context. A rotation cannot be found by scanning for the right value,
+# so each carrier is named here and checked for the pins it quotes.
+DOCUMENTED_PINS = {
+    'README.md': (FROZEN_UPSTREAM_BASELINE,),
+    'AGENTS.md': (FROZEN_UPSTREAM_BASELINE,),
+    'THIRD_PARTY_NOTICES.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/CUDA_PHASE1.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/EXTREME_RESOLUTION_17K_FEASIBILITY.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/FFMPEG_VS_GOPRO_DECODER.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/NEXT_INVERSE_STAGE_144.md': (FROZEN_UPSTREAM_TREE,
+                                       FROZEN_UPSTREAM_BASELINE),
+    'docs/REFERENCE_BASELINE.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/REFERENCE_CINEFORM_FORMAT_F1.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/REFERENCE_CINEFORM_FORMAT_F2.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/REFERENCE_CINEFORM_FORMAT_MATRIX.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/SCALAR_INVERSE_STAGE_144.md': (FROZEN_UPSTREAM_TREE,
+                                        FROZEN_UPSTREAM_BASELINE),
+    'docs/SMALL_CHROMA_ORACLE.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/UPSTREAM.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/validation/frozen_reference_gates_363.md': (FROZEN_UPSTREAM_TREE,
+                                                     FROZEN_UPSTREAM_BASELINE),
+}
+# Receipts record the identity a run actually used; they are frozen evidence,
+# not current statements, so they keep the value they were written with instead
+# of being updated when the pin moves. Classify each reviewed receipt explicitly:
+# a directory may also contain current policy, so no directory is exempt.
+RECEIPT_DOCUMENTS = frozenset({
+    'docs/FUNDAMENTAL_SAFETY_AUDIT_20261111.md',
+    'docs/ISSUE321_WINDOWS_CORPUS_VERIFICATION.md',
+    'docs/SAFETY_CONTINUATION_20261112.md',
+    'docs/SDK_GOLDENS_REFRESH_46.md',
+    'docs/validation/DESCALE_CONTRACT_ORACLE_144_20261214.md',
+    'docs/validation/GOP2_ISSUE189.md',
+    'docs/validation/GOP2_ISSUE189_PHASEB.md',
+    'docs/validation/INVENTORY_CLASS_BLOB_IDENTITY_374_20261212.md',
+    'docs/validation/INVENTORY_CLASS_BUDGET_374_20261211.md',
+    'docs/validation/INVENTORY_CLASS_CEILING_374_20261212.md',
+    'docs/validation/INVENTORY_CLASS_TRACE_374_20261212.md',
+    'docs/validation/ISSUE321_INDEPENDENT_RECHECK_20261031.md',
+    'docs/validation/ISSUE363_DOCUMENTED_BASELINE_20261213.md',
+    'docs/validation/ISSUE383_EDGES_CASE_20261211.md',
+    'docs/validation/ISSUE383_PERSISTENT_REPEAT_20261214.md',
+    'docs/validation/ISSUE383_QUALITY_MATRIX_20261211.md',
+    'docs/validation/ISSUE383_WINDOWS_NATIVE_20261211.md',
+    'docs/validation/ISSUE429_WINDOWS_LAUNCH_TIMING_20261212.md',
+    'docs/validation/OUTPUT_OWNERSHIP_367_S5_20261216.md',
+    'docs/validation/RGB444_SAMPLE_BOUNDS_364_20261211.md',
+    'docs/validation/SCALAR_INVERSE_WINDOWS_REVIEW_144.md',
+    'docs/validation/SDK_GAP_CORPUS_SNAPSHOT_364_20261210.md',
+    'docs/validation/WINDOWS_PROFILE_REFERENCE_PLAN_20261027.md',
+    'docs/validation/WINDOWS_QUALIFICATION_20261027.md',
+    'docs/validation/frozen_reference_gates_363_windows_20261209.md',
+    'tests/reference_rgb444/README.md',
+})
+# C/C++ sources that state the reference commit as current identity. They
+# compile it into binaries or write it into generated evidence, so a rotated
+# verifier pin leaves them emitting the old identity; the tracked-markdown scan
+# cannot see a compiled literal. Each carrier is named here and checked for the
+# commit it states, and an unregistered ninth source fails the discovery rule.
+COMPILED_PIN_CARRIERS = {
+    'benchmarks/benchmark_codec.cpp': (FROZEN_UPSTREAM_BASELINE,),
+    'src/core/standalone_codebook.h': (FROZEN_UPSTREAM_BASELINE,),
+    'tests/windows_reference_process.cpp': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/format_corpus_export.cpp': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/format_corpus_probe.cpp': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/gop2_reference_export.cpp': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/gop2_stage_extract.cpp': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/reference_corpus_export.cpp': (FROZEN_UPSTREAM_BASELINE,),
+}
+COMPILED_PIN_EXTENSIONS = ('.c', '.cc', '.cpp', '.cxx', '.cu', '.cuh',
+                           '.h', '.hpp')
+# Tracked Python sources that state a reference pin. They assert or emit the
+# identity from code, so neither the tracked-markdown scan nor the compiled
+# registry can see them. Whether a source checks the pin or writes it into
+# generated evidence, a stale value is wrong, so each must state the current
+# pins it is registered with; a newly quoted pin must be classified too.
+PYTHON_PIN_CARRIERS = {
+    'ci/build_rca159_evidence.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tests/decoder_differential/compare.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tests/test_windows_reference_process.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tests/validate_windows_reference_process.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/gop2_reference_inventory.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/inspect_issue321_origin.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/prepare_gop2_stage_sdk.py': (FROZEN_UPSTREAM_BASELINE,
+                                       FROZEN_UPSTREAM_TREE),
+    'tools/sdk_gap_corpus.py': (FROZEN_UPSTREAM_BASELINE,),
+    'tools/verify_windows_sdk_corpus.py': (FROZEN_UPSTREAM_BASELINE,),
+}
+# The verifier module and this control define and compare the pins; they are
+# the source of truth the registered carriers are held to, not registrations.
+# DocumentedPinTests holds the verifier docstring to FROZEN_UPSTREAM_BASELINE
+# and its tree constant is what verify_upstream enforces.
+PYTHON_PIN_SOURCES = ('ci/check_upstream_immutable.py',
+                      'ci/test_upstream_immutable.py')
+HEX40 = re.compile(r'\b[0-9a-f]{40}\b')
+
+
+def missing_pins(text, pins):
+    tokens = set(HEX40.findall(text))
+    return [pin for pin in pins if pin not in tokens]
+
+
+def quoted_reference_pins(text):
+    """Reference pins a source states, in registry order.
+
+    `missing_pins` only answers whether a registered pin is absent, so a
+    carrier that keeps its pin and also states another reference pin passes
+    both that check and the unregistered-file scan. Comparing the whole
+    quoted tuple with the registered one rejects a dropped and an extra pin
+    instead of matching one constructed rotation constant.
+    """
+    tokens = set(HEX40.findall(text))
+    return tuple(pin for pin in (FROZEN_UPSTREAM_BASELINE, FROZEN_UPSTREAM_TREE)
+                 if pin in tokens)
+
+
+def documented_baseline_mismatches(docstring, expected):
+    """Commits the verifier docstring names, unless they are exactly `expected`.
+
+    FROZEN_UPSTREAM_BASELINE restates the commit identity the verifier's
+    docstring names. Rotating either copy alone would leave the documented
+    carriers checked against a stale commit while the verifier names the new one,
+    so a disagreement is reported rather than settled in either direction.
+    """
+    tokens = HEX40.findall(docstring or '')
+    return [] if tokens == [expected] else tokens or ['no documented commit']
+
+
+def unregistered_carriers(root):
+    """Markdown that quotes a reference pin without being classified above."""
+    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
+                             capture_output=True, check=True).stdout
+    carriers = []
+    for raw in listing.split(b'\0'):
+        if not raw:
+            continue
+        name = raw.decode('utf-8')
+        if (not name.endswith('.md') or name.startswith('upstream/')
+                or name in DOCUMENTED_PINS or name in RECEIPT_DOCUMENTS):
+            continue
+        tokens = set(HEX40.findall((root / name).read_text(encoding='utf-8')))
+        if tokens & {FROZEN_UPSTREAM_TREE, FROZEN_UPSTREAM_BASELINE}:
+            carriers.append(name)
+    return carriers
+
+
+def unregistered_compiled_carriers(root):
+    """C/C++ sources that quote a reference pin without being classified above."""
+    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
+                             capture_output=True, check=True).stdout
+    carriers = []
+    for raw in listing.split(b'\0'):
+        if not raw:
+            continue
+        name = raw.decode('utf-8')
+        if (not name.endswith(COMPILED_PIN_EXTENSIONS)
+                or name.startswith('upstream/') or name in COMPILED_PIN_CARRIERS):
+            continue
+        tokens = set(HEX40.findall((root / name).read_text(encoding='utf-8')))
+        if tokens & {FROZEN_UPSTREAM_TREE, FROZEN_UPSTREAM_BASELINE}:
+            carriers.append(name)
+    return carriers
+
+
+def unregistered_python_carriers(root):
+    """Python sources that quote a reference pin without being classified above."""
+    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
+                             capture_output=True, check=True).stdout
+    carriers = []
+    for raw in listing.split(b'\0'):
+        if not raw:
+            continue
+        name = raw.decode('utf-8')
+        if (not name.endswith('.py') or name.startswith('upstream/')
+                or name in PYTHON_PIN_CARRIERS or name in PYTHON_PIN_SOURCES):
+            continue
+        tokens = set(HEX40.findall((root / name).read_text(encoding='utf-8')))
+        if tokens & {FROZEN_UPSTREAM_TREE, FROZEN_UPSTREAM_BASELINE}:
+            carriers.append(name)
+    return carriers
 
 
 class FrozenUpstreamTests(unittest.TestCase):
@@ -282,6 +471,186 @@ class FrozenUpstreamTests(unittest.TestCase):
         with patch.object(checker.subprocess, 'run', side_effect=FileNotFoundError), \
              self.assertRaisesRegex(ValueError, 'Git verification unavailable'):
             self.verify()
+
+
+class DocumentedPinTests(unittest.TestCase):
+    """A rotated reference pin must not survive silently in the documentation."""
+
+    def test_documented_baseline_matches_the_verifier_commit(self):
+        self.assertEqual(
+            documented_baseline_mismatches(checker.__doc__, FROZEN_UPSTREAM_BASELINE),
+            [], 'the documented baseline disagrees with the verifier docstring')
+
+    def test_a_rotation_of_either_copy_is_reported(self):
+        # The two copies are only useful if one can be rotated without the
+        # other: a new commit in the docstring and an old constant would make
+        # the documents pass while the verifier names a different SDK commit.
+        rotated_docstring = (checker.__doc__ or '').replace(
+            FROZEN_UPSTREAM_BASELINE, '0' * 40)
+        self.assertEqual(
+            documented_baseline_mismatches(rotated_docstring, FROZEN_UPSTREAM_BASELINE),
+            ['0' * 40])
+        self.assertEqual(documented_baseline_mismatches(checker.__doc__, '1' * 40),
+                         [FROZEN_UPSTREAM_BASELINE])
+        self.assertEqual(documented_baseline_mismatches(
+            'commits %s and %s' % (FROZEN_UPSTREAM_BASELINE, '2' * 40),
+            FROZEN_UPSTREAM_BASELINE), [FROZEN_UPSTREAM_BASELINE, '2' * 40])
+        self.assertEqual(documented_baseline_mismatches(None, FROZEN_UPSTREAM_BASELINE),
+                         ['no documented commit'])
+
+    def test_every_carrier_states_the_verifier_pins(self):
+        root = Path(__file__).resolve().parents[1]
+        missing = ['%s: %s' % (name, pin)
+                   for name, pins in DOCUMENTED_PINS.items()
+                   for pin in missing_pins((root / name).read_text(encoding='utf-8'), pins)]
+        self.assertEqual(missing, [], 'documented reference pin is stale')
+
+    def test_a_rotation_in_each_carrier_is_reported(self):
+        # The list is only discriminating if a rotation in any named document's
+        # own text is reported, so rotate the pin in the document itself rather
+        # than in a synthetic copy of one line.
+        root = Path(__file__).resolve().parents[1]
+        for name, pins in DOCUMENTED_PINS.items():
+            text = (root / name).read_text(encoding='utf-8')
+            self.assertEqual(missing_pins(text, pins), [], name)
+            for pin in pins:
+                rotated = text.replace(pin, '0' * 40)
+                self.assertEqual(missing_pins(rotated, pins), [pin], name)
+
+    def test_a_new_carrier_must_be_registered(self):
+        # An unregistered document that quotes the pin is how the earlier
+        # three-document list went stale; adding one must fail until named.
+        root = Path(__file__).resolve().parents[1]
+        self.assertEqual(unregistered_carriers(root), [],
+                         'register the new document or classify it as a receipt')
+
+    def test_receipt_directories_do_not_exempt_current_policy(self):
+        # A new current statement beside a dated receipt is still a new
+        # carrier. Use a real Git index so the discovery rule itself is tested.
+        repository = Path(__file__).resolve().parents[1]
+        historical_name = 'docs/validation/SCALAR_INVERSE_WINDOWS_REVIEW_144.md'
+        historical_bytes = (repository / historical_name).read_bytes()
+        self.assertIn(historical_name, RECEIPT_DOCUMENTS)
+        historical_tokens = set(HEX40.findall(historical_bytes.decode('utf-8')))
+        visible_historical = [historical_name] if historical_tokens & {
+            FROZEN_UPSTREAM_BASELINE, FROZEN_UPSTREAM_TREE} else []
+        policy_names = sorted(prefix + 'current-reference-policy.md' for prefix in
+                              ('benchmarks/', 'docs/evidence/',
+                               'docs/validation/', 'tests/'))
+        environment = dict(os.environ, GIT_CONFIG_NOSYSTEM='1',
+                           GIT_CONFIG_GLOBAL=os.devnull, GIT_TERMINAL_PROMPT='0')
+        for key in ('GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_COMMON_DIR',
+                    'GIT_OBJECT_DIRECTORY', 'GIT_ALTERNATE_OBJECT_DIRECTORIES'):
+            environment.pop(key, None)
+        with tempfile.TemporaryDirectory(prefix='reference-policy-') as temporary:
+            root = Path(temporary)
+            subprocess.run(['git', '-C', str(root), 'init', '-q'],
+                           capture_output=True, check=True, env=environment, timeout=30)
+            historical = root / historical_name
+            historical.parent.mkdir(parents=True, exist_ok=True)
+            historical.write_bytes(historical_bytes)
+            for name in policy_names:
+                policy = root / name
+                policy.parent.mkdir(parents=True, exist_ok=True)
+                policy.write_text('# Current policy\n' + FROZEN_UPSTREAM_BASELINE + '\n',
+                                  encoding='utf-8')
+            subprocess.run(['git', '-C', str(root), 'add', '--',
+                            historical_name, *policy_names], capture_output=True,
+                           check=True, env=environment, timeout=30)
+            with patch.dict(os.environ, environment, clear=True):
+                self.assertEqual(unregistered_carriers(root), policy_names)
+                # Classifying a current carrier means naming its expected pin.
+                with patch.dict(DOCUMENTED_PINS,
+                                {name: (FROZEN_UPSTREAM_BASELINE,) for name in policy_names}):
+                    self.assertEqual(unregistered_carriers(root), [])
+                # The receipt is exempt because of its reviewed identity,
+                # not because of its directory or a rewritten historical pin.
+                with patch(__name__ + '.RECEIPT_DOCUMENTS',
+                           RECEIPT_DOCUMENTS - {historical_name}):
+                    self.assertEqual(unregistered_carriers(root),
+                                     sorted(policy_names + visible_historical))
+                self.assertEqual(unregistered_carriers(root), policy_names)
+            self.assertEqual(historical.read_bytes(), historical_bytes)
+
+
+class CompiledPinTests(unittest.TestCase):
+    """A compiled state of the reference pin must not survive its rotation.
+
+    The documented-pin control reads tracked markdown. These carriers compile
+    or write the same commit into binaries and generated evidence, where a
+    rotated verifier pin leaves the old identity behind unseen.
+    """
+
+    def setUp(self):
+        self.root = Path(__file__).resolve().parents[1]
+
+    def carrier_text(self, name):
+        return (self.root / name).read_text(encoding='utf-8')
+
+    def test_every_compiled_carrier_states_the_verifier_baseline(self):
+        missing = ['%s: %s' % (name, pin)
+                   for name, pins in COMPILED_PIN_CARRIERS.items()
+                   for pin in missing_pins(self.carrier_text(name), pins)]
+        self.assertEqual(missing, [], 'compiled reference pin is stale')
+
+    def test_a_compiled_rotation_is_reported(self):
+        # The registry is only discriminating if a rotation in any named
+        # source's own literal is reported, so rotate it in the carrier.
+        for name, pins in COMPILED_PIN_CARRIERS.items():
+            text = self.carrier_text(name)
+            self.assertEqual(missing_pins(text, pins), [], name)
+            for pin in pins:
+                rotated = text.replace(pin, '0' * 40)
+                self.assertEqual(missing_pins(rotated, pins), [pin], name)
+
+    def test_every_compiled_carrier_states_exactly_its_registered_pins(self):
+        # A registered carrier may not also state a reference pin it is not
+        # classified with: that passes the missing-pin control above and the
+        # unregistered-file scan, because the file itself is registered.
+        mismatched = ['%s: %s != %s' % (name, quoted, tuple(pins))
+                      for name, pins in sorted(COMPILED_PIN_CARRIERS.items())
+                      for quoted in [quoted_reference_pins(self.carrier_text(name))]
+                      if quoted != tuple(pins)]
+        self.assertEqual(mismatched, [],
+                         'compiled carrier pin set is stale or unclassified')
+
+    def test_a_new_compiled_carrier_must_be_registered(self):
+        self.assertEqual(unregistered_compiled_carriers(self.root), [],
+                         'register the new source or stop compiling the pin')
+
+
+class PythonPinTests(unittest.TestCase):
+    """A Python state of the reference pin must not survive its rotation.
+
+    The documented-pin control reads tracked markdown and the compiled control
+    reads C/C++ sources; neither sees a Python module that asserts or emits the
+    same commit into generated evidence. Whether a source checks the pin or
+    writes it, a stale value is wrong, so every registered source must state
+    exactly the reference pins it is classified with.
+    """
+
+    def setUp(self):
+        self.root = Path(__file__).resolve().parents[1]
+
+    def carrier_text(self, name):
+        return (self.root / name).read_text(encoding='utf-8')
+
+    def test_every_python_carrier_states_the_reference_pins(self):
+        tested = [(name, quoted_reference_pins(self.carrier_text(name)))
+                  for name in sorted(PYTHON_PIN_CARRIERS)]
+        self.assertEqual(tested, sorted(PYTHON_PIN_CARRIERS.items()),
+                         'python reference pin is stale or unclassified')
+
+    def test_a_python_rotation_is_reported(self):
+        for name, pins in PYTHON_PIN_CARRIERS.items():
+            text = self.carrier_text(name)
+            for pin in pins:
+                rotated = text.replace(pin, '0' * 40)
+                self.assertEqual(missing_pins(rotated, (pin,)), [pin], name)
+
+    def test_a_new_python_carrier_must_be_registered(self):
+        self.assertEqual(unregistered_python_carriers(self.root), [],
+                         'register the new source or stop quoting the pin')
 
 
 if __name__ == '__main__':
