@@ -14,8 +14,14 @@
 //   * 3 wall-time ceilings at 3840x2160 (1 warmup + 7 timings, median):
 //     color <= 260.0 ms, wavelet_h <= 150.0 ms, wavelet_v <= 170.0 ms;
 //     total 6 checks.
-// The ceilings are host-specific (NVIDIA A2). Another host is red, never a
-// skip: a missing device is a failure with Exit 1, not 77.
+// The ceilings are host-specific (NVIDIA A2). The default CTest entry runs
+// only the device-independent correctness work (parity, poison/freshness and
+// negative controls) and reports the A2 timing section as NOT_RUN. The strict
+// 260/150/170 ms ceilings and the exact NVIDIA A2 identity check run only in
+// the explicit A2 qualification lane: configure with
+// HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION=ON and run with --require-a2.
+// That lane is fail-closed: a missing, software or non-exact A2 session is
+// refused, never skipped (Exit 1, not 77).
 //
 // Wall-time hardening (PR #660): the parity cases above are checked against
 // the CPU reference, and every measured repetition is preceded by a fully
@@ -729,19 +735,166 @@ bool run_negative_controls(hypercine::vulkan::VulkanFrontend& vk,
     return ok;
 }
 
+// ---- NVIDIA A2 qualification contract -------------------------------------
+// The default entry keeps running correctness on every Vulkan device and
+// reports A2 timing as NOT_RUN. The explicit --require-a2 entry accepts only a
+// real NVIDIA A2 session (exact name, PCI id 10de:25b6, not software) and must
+// run all three timed 4K calls within the calibrated ceilings.
+constexpr const char* kA2DeviceName = "NVIDIA A2";
+constexpr uint32_t kA2VendorId = 0x10de;
+constexpr uint32_t kA2DeviceId = 0x25b6;
+constexpr double kCeilingColorMs = 260.0;
+constexpr double kCeilingHMs = 150.0;
+constexpr double kCeilingVMs = 170.0;
+
+// Returns nullptr when the device is an acceptable A2 session, otherwise a
+// short refusal reason. Every check is independent and pinned by the synthetic
+// self-test below, so removing any one of them turns qualification red.
+const char* a2_identity_refusal(const hypercine::vulkan::DeviceInfo& device) {
+    if (!device.available) return "no Vulkan device";
+    if (device.software_device) return "software device";
+    if (device.device_name != kA2DeviceName)
+        return "device name is not exactly \"NVIDIA A2\"";
+    if (device.vendor_id != kA2VendorId) return "vendor ID is not 0x10de";
+    if (device.device_id != kA2DeviceId) return "device ID is not 0x25b6";
+    return nullptr;
+}
+
+bool a2_ceilings_ok(double color_ms, double h_ms, double v_ms) {
+    return color_ms <= kCeilingColorMs && h_ms <= kCeilingHMs &&
+           v_ms <= kCeilingVMs;
+}
+
+// Synthetic decisions pin every identity and ceiling branch without needing a
+// second physical GPU. The ceiling cases use the documented 260/150/170 ms
+// limits literally, so tightening or loosening a constant fails this self-test.
+bool a2_synthetic_selftest() {
+    using hypercine::vulkan::DeviceInfo;
+    auto make = []() {
+        DeviceInfo d;
+        d.available = true;
+        d.device_name = kA2DeviceName;
+        d.vendor_id = kA2VendorId;
+        d.device_id = kA2DeviceId;
+        d.software_device = false;
+        return d;
+    };
+
+    struct IdentityCase {
+        const char* name;
+        bool expect_accept;
+        DeviceInfo device;
+    };
+    const IdentityCase identity_cases[] = {
+        {"exact NVIDIA A2 GPU", true, make()},
+        {"missing device", false,
+         [&] { DeviceInfo d = make(); d.available = false; return d; }()},
+        {"software llvmpipe", false,
+         [&] { DeviceInfo d = make(); d.software_device = true; return d; }()},
+        {"name with suffix", false,
+         [&] { DeviceInfo d = make(); d.device_name = "NVIDIA A2 (extra)"; return d; }()},
+        {"name with prefix", false,
+         [&] { DeviceInfo d = make(); d.device_name = "NVIDIA A20"; return d; }()},
+        {"name lowercase", false,
+         [&] { DeviceInfo d = make(); d.device_name = "nvidia a2"; return d; }()},
+        {"wrong vendor", false,
+         [&] { DeviceInfo d = make(); d.vendor_id = 0x1002; return d; }()},
+        {"wrong device", false,
+         [&] { DeviceInfo d = make(); d.device_id = 0x25b7; return d; }()},
+    };
+
+    bool ok = true;
+    int decisions = 0;
+    for (const IdentityCase& c : identity_cases) {
+        const bool accepted = a2_identity_refusal(c.device) == nullptr;
+        ++decisions;
+        if (accepted != c.expect_accept) {
+            std::printf("S25 A2_SELFTEST FAIL: identity case %s accepted=%d expected=%d\n",
+                        c.name, accepted ? 1 : 0, c.expect_accept ? 1 : 0);
+            ok = false;
+        }
+    }
+
+    struct CeilingCase {
+        const char* name;
+        double color_ms;
+        double h_ms;
+        double v_ms;
+        bool expect_accept;
+    };
+    const CeilingCase ceiling_cases[] = {
+        {"documented ceilings met", 240.0, 130.0, 140.0, true},
+        {"exact 260/150/170", 260.0, 150.0, 170.0, true},
+        {"color above 260", 260.1, 150.0, 170.0, false},
+        {"wavelet_h above 150", 260.0, 150.1, 170.0, false},
+        {"wavelet_v above 170", 260.0, 150.0, 170.1, false},
+    };
+    for (const CeilingCase& c : ceiling_cases) {
+        const bool accepted = a2_ceilings_ok(c.color_ms, c.h_ms, c.v_ms);
+        ++decisions;
+        if (accepted != c.expect_accept) {
+            std::printf("S25 A2_SELFTEST FAIL: ceiling case %s accepted=%d expected=%d\n",
+                        c.name, accepted ? 1 : 0, c.expect_accept ? 1 : 0);
+            ok = false;
+        }
+    }
+    std::printf("S25 A2_SELFTEST: %d synthetic identity/ceiling decisions %s\n",
+                decisions, ok ? "passed" : "FAILED");
+    return ok;
+}
+
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    bool require_a2 = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--require-a2") == 0) {
+            require_a2 = true;
+        } else {
+            std::printf("S25 USAGE: %s [--require-a2]\n", argv[0]);
+            return 2;
+        }
+    }
+
+    if (require_a2 && !a2_synthetic_selftest()) {
+        std::printf("S25 A2_QUALIFICATION: FAIL (synthetic identity/ceiling decisions)\n");
+        std::printf("S25 RESULT: FAIL (A2 qualification self-test)\n");
+        return 1;
+    }
+
     auto info = hypercine::vulkan::DiscoverDevice();
     if (!info.available) {
+        if (require_a2) {
+            std::printf("S25 A2_QUALIFICATION: FAIL (refused: no Vulkan device)\n");
+        }
         std::printf("S25 RESULT: FAIL (no Vulkan device)\n");
         return 1;
     }
 
     hypercine::vulkan::VulkanFrontend vk;
-    if (!vk.info().available) {
+    const hypercine::vulkan::DeviceInfo& session = vk.info();
+    if (!session.available) {
+        if (require_a2) {
+            std::printf("S25 A2_QUALIFICATION: FAIL (refused: no Vulkan device)\n");
+        }
         std::printf("S25 RESULT: FAIL (no Vulkan device)\n");
         return 1;
+    }
+
+    if (require_a2) {
+        std::printf("S25 SESSION: device_name=\"%s\" vendor_id=0x%04x device_id=0x%04x "
+                    "device_type=%s software=%s api_version=0x%x driver_version=0x%x\n",
+                    session.device_name.c_str(), session.vendor_id, session.device_id,
+                    hypercine::vulkan::DeviceTypeName(session.device_type),
+                    session.software_device ? "true" : "false",
+                    session.api_version, session.driver_version);
+        const char* refusal = a2_identity_refusal(session);
+        if (refusal != nullptr) {
+            std::printf("S25 A2_QUALIFICATION: FAIL (refused: %s)\n", refusal);
+            std::printf("S25 RESULT: FAIL (A2 qualification refused session)\n");
+            return 1;
+        }
+        std::printf("S25 A2_QUALIFICATION: IDENTITY PASS (exact NVIDIA A2, vendor=0x10de, device=0x25b6)\n");
     }
 
     const int W = 3840, H = 2160;
@@ -753,28 +906,26 @@ int main() {
     parity_ok &= run_wavelet_v_parity(vk, W, H, samples);
 
     const int reps = 7;
-    const double ceiling_color = 260.0;
-    const double ceiling_h = 150.0;
-    const double ceiling_v = 170.0;
-
     double color_ms = 0.0, h_ms = 0.0, v_ms = 0.0;
     uint64_t checked_color = 0, checked_h = 0, checked_v = 0;
     uint64_t compared_color = 0, compared_h = 0, compared_v = 0;
     bool measured_ok = true;
-    {
-        ColorWallCase c(W, H, 0x52435701u);
-        measured_ok &= measure_wall_checked(c, vk, "measured_color", reps,
-                                            color_ms, checked_color, compared_color);
-    }
-    {
-        WaveletHWallCase c(W, H, 0x52435702u);
-        measured_ok &= measure_wall_checked(c, vk, "measured_wavelet_h", reps,
-                                            h_ms, checked_h, compared_h);
-    }
-    {
-        WaveletVWallCase c(W, H, 0x52435703u);
-        measured_ok &= measure_wall_checked(c, vk, "measured_wavelet_v", reps,
-                                            v_ms, checked_v, compared_v);
+    if (require_a2) {
+        {
+            ColorWallCase c(W, H, 0x52435701u);
+            measured_ok &= measure_wall_checked(c, vk, "measured_color", reps,
+                                                color_ms, checked_color, compared_color);
+        }
+        {
+            WaveletHWallCase c(W, H, 0x52435702u);
+            measured_ok &= measure_wall_checked(c, vk, "measured_wavelet_h", reps,
+                                                h_ms, checked_h, compared_h);
+        }
+        {
+            WaveletVWallCase c(W, H, 0x52435703u);
+            measured_ok &= measure_wall_checked(c, vk, "measured_wavelet_v", reps,
+                                                v_ms, checked_v, compared_v);
+        }
     }
 
     uint64_t negative_checks = 0;
@@ -787,35 +938,54 @@ int main() {
     const uint64_t expected_wavelet_v =
         static_cast<uint64_t>(W) * (H / 2) * 2u * expected_checks;
     const bool counts_ok =
-        checked_color == expected_checks && checked_h == expected_checks &&
-        checked_v == expected_checks &&
-        compared_color == expected_color && compared_h == expected_wavelet_h &&
-        compared_v == expected_wavelet_v;
+        !require_a2 ||
+        (checked_color == expected_checks && checked_h == expected_checks &&
+         checked_v == expected_checks &&
+         compared_color == expected_color && compared_h == expected_wavelet_h &&
+         compared_v == expected_wavelet_v);
 
-    const bool wall_ok = color_ms <= ceiling_color && h_ms <= ceiling_h && v_ms <= ceiling_v;
+    const bool wall_ok = !require_a2 ||
+                         (color_ms <= kCeilingColorMs && h_ms <= kCeilingHMs &&
+                          v_ms <= kCeilingVMs);
 
     const uint64_t cases = 3;
-    const uint64_t wall_checks = 3;
+    const uint64_t wall_checks = require_a2 ? 3u : 0u;
     const uint64_t checks = cases + wall_checks + negative_checks;
     std::printf("S25 cases=%llu samples=%llu wall_checks=%llu checks=%llu\n",
                 static_cast<unsigned long long>(cases),
                 static_cast<unsigned long long>(samples),
                 static_cast<unsigned long long>(wall_checks),
                 static_cast<unsigned long long>(checks));
-    std::printf("S25 wall_ms color=%.1f wavelet_h=%.1f wavelet_v=%.1f ceilings=%.1f/%.1f/%.1f\n",
-                color_ms, h_ms, v_ms, ceiling_color, ceiling_h, ceiling_v);
-    std::printf("S25 measured_checks color=%llu/%llu wavelet_h=%llu/%llu wavelet_v=%llu/%llu\n",
-                static_cast<unsigned long long>(checked_color),
-                static_cast<unsigned long long>(reps + 1),
-                static_cast<unsigned long long>(checked_h),
-                static_cast<unsigned long long>(reps + 1),
-                static_cast<unsigned long long>(checked_v),
-                static_cast<unsigned long long>(reps + 1));
-    std::printf("S25 measured_samples color=%llu wavelet_h=%llu wavelet_v=%llu poison=0x%04X\n",
-                static_cast<unsigned long long>(compared_color),
-                static_cast<unsigned long long>(compared_h),
-                static_cast<unsigned long long>(compared_v),
-                static_cast<unsigned int>(static_cast<uint16_t>(kPoison)));
+    if (require_a2) {
+        std::printf("S25 wall_ms color=%.1f wavelet_h=%.1f wavelet_v=%.1f ceilings=%.1f/%.1f/%.1f\n",
+                    color_ms, h_ms, v_ms, kCeilingColorMs, kCeilingHMs, kCeilingVMs);
+        std::printf("S25 measured_checks color=%llu/%llu wavelet_h=%llu/%llu wavelet_v=%llu/%llu\n",
+                    static_cast<unsigned long long>(checked_color),
+                    static_cast<unsigned long long>(reps + 1),
+                    static_cast<unsigned long long>(checked_h),
+                    static_cast<unsigned long long>(reps + 1),
+                    static_cast<unsigned long long>(checked_v),
+                    static_cast<unsigned long long>(reps + 1));
+        std::printf("S25 measured_samples color=%llu wavelet_h=%llu wavelet_v=%llu poison=0x%04X\n",
+                    static_cast<unsigned long long>(compared_color),
+                    static_cast<unsigned long long>(compared_h),
+                    static_cast<unsigned long long>(compared_v),
+                    static_cast<unsigned int>(static_cast<uint16_t>(kPoison)));
+        if (!wall_ok) {
+            std::printf("S25 A2_QUALIFICATION: FAIL (ceiling check: measured %.1f/%.1f/%.1f > %.1f/%.1f/%.1f)\n",
+                        color_ms, h_ms, v_ms, kCeilingColorMs, kCeilingHMs, kCeilingVMs);
+        } else if (!counts_ok || !measured_ok) {
+            std::printf("S25 A2_QUALIFICATION: FAIL (timed calls=%llu wall_ok=%d)\n",
+                        static_cast<unsigned long long>(wall_checks), wall_ok ? 1 : 0);
+        } else {
+            std::printf("S25 A2_QUALIFICATION: PASS (3/3 timed calls within ceilings %.1f/%.1f/%.1f)\n",
+                        kCeilingColorMs, kCeilingHMs, kCeilingVMs);
+        }
+    } else {
+        std::printf("S25 A2_QUALIFICATION: NOT_RUN (device=%s; opt in with "
+                    "HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION=ON and --require-a2; "
+                    "no timing claim)\n", session.device_name.c_str());
+    }
 
     if (!parity_ok || !measured_ok || !wall_ok || !counts_ok || !negative_ok ||
         g_failures != 0 || samples != 33177600ull) {
@@ -826,8 +996,14 @@ int main() {
         return 1;
     }
 
-    std::printf("S25 RESULT: PASS (3 parity cases, 33177600 samples, 3 host-cached 4K wall ceilings, %llu negative controls; host-specific %s)\n",
-                static_cast<unsigned long long>(negative_checks),
-                vk.info().device_name.c_str());
+    if (require_a2) {
+        std::printf("S25 RESULT: PASS (3 parity cases, 33177600 samples, 3 host-cached 4K wall ceilings, %llu negative controls; host-specific %s)\n",
+                    static_cast<unsigned long long>(negative_checks),
+                    session.device_name.c_str());
+    } else {
+        std::printf("S25 RESULT: PASS (3 parity cases, 33177600 samples, %llu negative controls, A2 qualification NOT_RUN; host-specific %s)\n",
+                    static_cast<unsigned long long>(negative_checks),
+                    session.device_name.c_str());
+    }
     return 0;
 }

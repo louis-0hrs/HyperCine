@@ -429,6 +429,8 @@ if(HYPERCINE_BUILD_TESTS)
 endif()
 
 option(HYPERCINE_ENABLE_VULKAN "Enable experimental Vulkan compute FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION "Register the NVIDIA A2 S24 host-cached-memory qualification test" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION "Register the NVIDIA A2 S25 4K host-cached-memory qualification test" OFF)
 # S26 is an opt-in llvmpipe qualification lane, not a generic Linux test. The
 # manifest path comes only from an explicit cache value or environment variable;
 # when neither is set, the live test is not registered at all. The wrapper
@@ -1205,6 +1207,16 @@ if(HYPERCINE_BUILD_STANDALONE)
                 add_test(NAME vulkan_host_cached_memory COMMAND test_vulkan_host_cached_memory)
                 set_tests_properties(vulkan_host_cached_memory PROPERTIES
                     LABELS "vulkan;linux" TIMEOUT 300 RUN_SERIAL TRUE)
+                # #420 S24 optional NVIDIA A2 qualification entry. OFF keeps the
+                # default parity/controls inventory unchanged; ON adds a
+                # separate named test that refuses every non-A2 session and
+                # requires all three wall ceilings.
+                if(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION)
+                    add_test(NAME vulkan_host_cached_memory_a2
+                        COMMAND test_vulkan_host_cached_memory --require-a2)
+                    set_tests_properties(vulkan_host_cached_memory_a2 PROPERTIES
+                        LABELS "vulkan;a2-qualification;linux" TIMEOUT 300 RUN_SERIAL TRUE)
+                endif()
                 # #420 S24 selector gate: portable, no Vulkan loader or device.
                 # It calls the production admission helper used by
                 # pick_buffer_memory_type(), and is separate from the A2 timing
@@ -1223,6 +1235,17 @@ if(HYPERCINE_BUILD_STANDALONE)
                 add_test(NAME vulkan_host_cached_memory_4k COMMAND test_vulkan_host_cached_memory_4k)
                 set_tests_properties(vulkan_host_cached_memory_4k PROPERTIES
                     LABELS "vulkan;linux" TIMEOUT 600 RUN_SERIAL TRUE)
+                # #420 S25 optional NVIDIA A2 qualification entry. OFF keeps
+                # the default correctness inventory (parity/readback and
+                # negative controls) green on any Vulkan host; ON adds a
+                # separate named test that refuses every non-A2 session and
+                # enforces the calibrated 260/150/170 ms 4K ceilings.
+                if(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION)
+                    add_test(NAME vulkan_host_cached_memory_4k_a2
+                        COMMAND test_vulkan_host_cached_memory_4k --require-a2)
+                    set_tests_properties(vulkan_host_cached_memory_4k_a2 PROPERTIES
+                        LABELS "vulkan;a2-qualification;linux" TIMEOUT 600 RUN_SERIAL TRUE)
+                endif()
             endif()
             # S26: opt-in llvmpipe qualification lane. On a host without an
             # explicit HYPERCINE_LLVMPIPE_ICD the test is not registered, so
