@@ -49,6 +49,8 @@ FAKE_ROWS = [
     "S25 measured_checks color=8/8 wavelet_h=8/8 wavelet_v=8/8",
     "S25 measured_samples color=132710400 wavelet_h=66355200 "
     "wavelet_v=66355200 poison=0x5A5A",
+    "S25 LLVMPIPE_QUALIFICATION: PASS (software llvmpipe identity; "
+    "3/3 timed calls within ceilings 260.0/150.0/170.0)",
     "S25 RESULT: PASS (3 parity cases, 33177600 samples, "
     "3 host-cached 4K wall ceilings, 12 negative controls; "
     "host-specific llvmpipe (LLVM 19.1.7, 256 bits))",
