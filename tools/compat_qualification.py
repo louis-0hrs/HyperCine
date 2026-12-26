@@ -496,7 +496,20 @@ def backlog_rows():
     ]
 
 
-def build_matrix(artifacts, payloads, live=None):
+def recorded_output(out):
+    """Name the record's own file; an absolute path is reduced to its name.
+
+    The recorded command must stay reproducible without publishing a host path
+    into committed evidence, so only a repository-relative `--out` is written
+    verbatim.
+    """
+    if not out:
+        return ''
+    path = Path(out)
+    return path.name if path.is_absolute() else path.as_posix()
+
+
+def build_matrix(artifacts, payloads, live=None, out=None):
     rows = [_packet_rows(artifacts, payloads, pattern, live)
             for pattern in ('flat', 'canonical', 'gradient')]
     rows.append(_control_row(artifacts, payloads, live))
@@ -506,7 +519,9 @@ def build_matrix(artifacts, payloads, live=None):
     if live:
         context = {'host': platform.platform(),
                    'command': 'tools/compat_qualification.py --ffmpeg FFMPEG '
-                              '--ffprobe FFPROBE --out tests/compatibility/matrix.json'}
+                              '--ffprobe FFPROBE' + (
+                                  '' if not out else
+                                  ' --out ' + recorded_output(out))}
     return {'schema': 'hypercine.compat-matrix/1',
             'generated_by': 'tools/compat_qualification.py',
             'measurement_context': context,
@@ -796,7 +811,7 @@ def main(argv=None):
         if args.ffmpeg:
             require(args.ffprobe, '--ffmpeg requires --ffprobe')
             live = live_measurements(root, args.ffmpeg, args.ffprobe)
-        matrix = build_matrix(artifacts, payloads, live)
+        matrix = build_matrix(artifacts, payloads, live, args.out)
         validate_matrix(matrix)
         if args.out:
             with open(args.out, 'w', encoding='utf-8') as stream:
