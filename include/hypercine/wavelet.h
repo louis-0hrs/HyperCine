@@ -315,8 +315,13 @@ bool HyperCine_IsNEONWaveletEnabled(void);
  * @brief ARM64 NEON 1-level 2-6 forward horizontal wavelet.
  *
  * Contract is identical to HyperCine_ForwardHorizontal26_CPU, including every
- * border tap and the rounding rule. Verified bit-exact against the scalar
- * kernel; returns HYPERCINE_STATUS_NOT_SUPPORTED when NEON is not compiled in.
+ * border tap, the rounding rule and the full plane-extent/stride preflight:
+ * the same overflowing source, lowpass and highpass geometry is rejected with
+ * HYPERCINE_STATUS_INVALID_ARGUMENT before arithmetic, allocation or any output
+ * store. The scratch allocation is contained: failure returns
+ * HYPERCINE_STATUS_OUT_OF_MEMORY with caller outputs untouched. Verified
+ * bit-exact against the scalar kernel; returns HYPERCINE_STATUS_NOT_SUPPORTED
+ * when NEON is not compiled in.
  */
 HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
     const int16_t* src, int width, int height, int src_stride,
@@ -327,7 +332,11 @@ HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
 /**
  * @brief ARM64 NEON 1-level 2-6 forward vertical wavelet.
  *
- * Same contract as HyperCine_ForwardVertical26_CPU, verified bit-exact.
+ * Same contract as HyperCine_ForwardVertical26_CPU, including the full
+ * plane-extent/stride preflight: the same overflowing source, lowpass and
+ * highpass geometry is rejected with HYPERCINE_STATUS_INVALID_ARGUMENT before
+ * the loop or any output store. This pass allocates no scratch, so it makes no
+ * allocation-failure claim. Verified bit-exact against the scalar kernel.
  */
 HyperCineStatus HyperCine_ForwardVertical26_NEON(
     const int16_t* src, int width, int height, int src_stride,
