@@ -550,6 +550,7 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_report_provenance': (('{python}', '-B', '{source}/tests/test_filmscan3_report_provenance.py',), ('report-provenance', 'validation',), 30),
     'filmscan3_report_provenance_optimized': (('{python}', '-B', '-O', '{source}/tests/test_filmscan3_report_provenance.py',), ('report-provenance', 'validation',), 30),
     'filmscan3_sequence_manifest': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}', '--sequence',), ('filmscan3', 'reference-oracle', 'validation',), 300),
+    'filmscan3_writer_overflow': (('{target:test_filmscan3_writer_overflow}',), ('geometry', 'chunk-cap'), 300),
     'gop2_original_stage_contract': (('{python}', '-B', '{source}/tests/test_gop2_stage_contract.py',), ('gop2', 'validation',), 60),
     'gop2_reference_inventory_integrity': (('{python}', '-B', '{source}/tests/test_gop2_reference_inventory.py',), ('gop2', 'validation',), 900),
     'gop2_stage_seal_contract': (('{python}', '-B', '{source}/tests/test_gop2_stage_seal.py',), ('gop2', 'validation',), 900),

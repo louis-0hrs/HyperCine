@@ -13,6 +13,7 @@
 #include <cstdio>
 #include <stdexcept>
 #include <string>
+#include <utility>
 #include <vector>
 
 namespace {
@@ -42,6 +43,12 @@ bool TagEquals(const std::vector<uint8_t>& bytes, const uint8_t (&tag)[4]) {
     for (std::size_t i = 0; i < 4; ++i)
         if (bytes[i] != tag[i]) return false;
     return true;
+}
+
+bool PayloadIntact(const std::vector<uint8_t>& bytes, std::size_t content) {
+    if (bytes.size() != content + 4) return false;
+    if (content == 0) return true;
+    return bytes[4] == 0x5a && bytes.back() == 0x5a;
 }
 
 struct RowResult {
@@ -134,9 +141,7 @@ int main() {
             Check(!result.threw, row.name);
             Check(result.error.empty(), row.name);
             Check(result.bytes.size() == content + 4, row.name);
-            Check(content == 0 ||
-                      (result.bytes[4] == 0x5a && result.bytes.back() == 0x5a),
-                  row.name);
+            Check(PayloadIntact(result.bytes, content), row.name);
         } else {
             Check(result.threw, row.name);
             Check(result.error == row.error, row.name);
@@ -151,6 +156,21 @@ int main() {
         const auto content = kWordLimit * 4;
         const auto result = RunRow(kWordLimit, content + 4);
         Check(!result.threw && result.bytes.size() == kChunkLimitBytes, "exact 64 MiB capacity");
+    }
+
+    // Early-refusal safety control: a refused first nonempty Append leaves
+    // only the four-byte chunk tag (or an empty buffer). Payload inspection
+    // must reject those by actual size instead of reading bytes[4].
+    {
+        const auto refused = RunRow(0xfffffeu, 4);
+        Check(refused.threw && refused.error == "CFHD capacity exceeded",
+              "early refusal control: first nonempty append refused");
+        Check(refused.bytes.size() == 4, "early refusal control: tag-only buffer");
+        const std::vector<uint8_t> tag_only{0x22, 0x00, 0x00, 0x00};
+        Check(!PayloadIntact(tag_only, 0xfffffeu * 4u),
+              "early refusal control: tag-only payload rejected");
+        Check(!PayloadIntact({}, 0xfffffeu * 4u),
+              "early refusal control: empty payload rejected");
     }
 
     std::printf("FILMSCAN3-WRITER-OVERFLOW %s checks=%d failures=%d\n",
