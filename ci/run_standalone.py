@@ -162,6 +162,9 @@ REQUIRED |= {'temporal_attachment_144_workers_' + str(w) for w in (1, 2, 4, 16)}
 # worker width would let the two-stage ceiling or the refusal stay green
 # untested.
 REQUIRED |= {'scheduler_generation_budget_144_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #144 slice 5: cancellation and first-error precedence across a two-stage
+# chain. Losing a worker width would let a chain ordering stay green untested.
+REQUIRED |= {'scheduler_t6_chain_144_workers_' + str(w) for w in (1, 2, 4, 16)}
 
 
 def ctest_parallel_jobs(value):
@@ -617,6 +620,10 @@ REQUIRED_COMMAND_SPECS = {
     'scheduler_generation_budget_144_workers_16': (('{target:tests/decode_task_graph/test_scheduler_generation_budget_144}', '16',), ('scheduler', 'validation',), 180),
     'scheduler_generation_budget_144_workers_2': (('{target:tests/decode_task_graph/test_scheduler_generation_budget_144}', '2',), ('scheduler', 'validation',), 180),
     'scheduler_generation_budget_144_workers_4': (('{target:tests/decode_task_graph/test_scheduler_generation_budget_144}', '4',), ('scheduler', 'validation',), 180),
+    'scheduler_t6_chain_144_workers_1': (('{target:tests/decode_task_graph/test_scheduler_t6_chain_144}', '1',), ('scheduler', 'validation',), 120),
+    'scheduler_t6_chain_144_workers_16': (('{target:tests/decode_task_graph/test_scheduler_t6_chain_144}', '16',), ('scheduler', 'validation',), 120),
+    'scheduler_t6_chain_144_workers_2': (('{target:tests/decode_task_graph/test_scheduler_t6_chain_144}', '2',), ('scheduler', 'validation',), 120),
+    'scheduler_t6_chain_144_workers_4': (('{target:tests/decode_task_graph/test_scheduler_t6_chain_144}', '4',), ('scheduler', 'validation',), 120),
     'sdk_gap_corpus_snapshot_contract': (('{python}', '-B', '{source}/tests/test_sdk_gap_corpus_snapshot.py',), ('reference-oracle', 'validation',), 120),
     'sdk_gap_corpus_snapshot_optimized': (('{python}', '-B', '-O', '{source}/tests/test_sdk_gap_corpus_snapshot.py',), ('reference-oracle', 'validation',), 120),
     'spatial_descale_arithmetic': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', 'arithmetic',), ('scheduler', 'validation',), 120),
