@@ -403,6 +403,34 @@ if(HYPERCINE_BUILD_TESTS)
     add_test(NAME wavelet_cpu_bounds COMMAND test_wavelet_cpu_bounds)
     set_tests_properties(wavelet_cpu_bounds PROPERTIES LABELS "cpu;api;memory-safety")
 
+    # Issue #542 S1/S2. S2 is pure host admission: geometry, pointer, stride,
+    # buffer and alias rules in one Vulkan-header-free, loader-free translation
+    # unit, so every refusal is unit- and mutation-testable without a device.
+    # S1 freezes one generic 2-6 inverse spatial level against the scalar
+    # oracle and links only that CPU translation unit plus the admission module.
+    # No shader, no dispatch, no device and no Vulkan header is involved.
+    add_library(hypercine_inverse_spatial_admission STATIC src/core/inverse_spatial_admission.cpp)
+    target_include_directories(hypercine_inverse_spatial_admission PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    target_compile_features(hypercine_inverse_spatial_admission PUBLIC cxx_std_17)
+    set_target_properties(hypercine_inverse_spatial_admission PROPERTIES CXX_EXTENSIONS OFF)
+    if(NOT HYPERCINE_BUILD_UPSTREAM)
+        # Keep the admission build free of any SDK include directory.
+        set_property(TARGET hypercine_inverse_spatial_admission PROPERTY INCLUDE_DIRECTORIES
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+    endif()
+
+    add_executable(test_inverse_spatial_admission tests/test_inverse_spatial_admission.cpp)
+    target_link_libraries(test_inverse_spatial_admission PRIVATE hypercine_inverse_spatial_admission)
+    add_test(NAME inverse_spatial26_admission COMMAND test_inverse_spatial_admission)
+    set_tests_properties(inverse_spatial26_admission PROPERTIES LABELS "cpu;host-admission;scalar-inverse")
+
+    add_executable(test_inverse_spatial26_contract tests/test_inverse_spatial26_contract.cpp
+        src/cpu/wavelet_cpu.cpp)
+    target_include_directories(test_inverse_spatial26_contract PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_link_libraries(test_inverse_spatial26_contract PRIVATE hypercine_inverse_spatial_admission)
+    add_test(NAME inverse_spatial26_contract COMMAND test_inverse_spatial26_contract)
+    set_tests_properties(inverse_spatial26_contract PROPERTIES LABELS "cpu;scalar-inverse;contract")
+
     # hypercine.h exposes upstream type definitions. Check it only in SDK mode;
     # the strict standalone compile database must remain entirely SDK-free.
     if(HYPERCINE_BUILD_UPSTREAM AND NOT HYPERCINE_BUILD_STANDALONE AND NOT HYPERCINE_BUILD_QUALITY_STATE_ONLY)
