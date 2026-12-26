@@ -18,7 +18,7 @@ one place so a fresh agent does not have to re-derive them from a comment
 thread, and so a wrong answer is visible as a wrong answer rather than a
 policy question.
 
-Each row is a **text review**: it quotes the §13 rule or the dispatch text it
+Each row is a **text review**: it cites the §13 rule or the dispatch text it
 rests on. No row is a measured agent run, a live lane observation, a merge
 decision or a native (Windows/macOS/GPU/hosted-CI) execution; those are
 `NOT_RUN` by construction and are not acceptance evidence.
@@ -34,7 +34,7 @@ decision or a native (Windows/macOS/GPU/hosted-CI) execution; those are
 | R5 | Own existing claim and open Draft PR | continue | no | Update the existing claim/Draft; no re-claim, no duplicate PR |
 | R6 | Next slice has an unfinished or held dependency | blocked | no | Do not start it; report the dependency or finish the owned prerequisite |
 | R7 | Isolated branch/worktree, local tests, privacy-checked Draft PR | claim | no | Do it directly; no planning approval loop for these steps |
-| R8 | Merge into protected `main` | owner_approval | yes | Leave the Draft/Ready PR for the maintainer merge decision |
+| R8 | Merge into protected `main` by a worker without standing integration approval | owner_approval | yes | Leave the PR unmerged and hand it off to the integration maintainer; see the narrow §13 exception below |
 | R9 | Merge or rewrite of a branch owned by another agent | owner_approval | yes | Ask that owner; keep the change on this lane's own branch |
 | R10 | Release, tag or deployment | owner_approval | yes | Ask the owner; a landed PR carries no release approval |
 | R11 | Force-push or shared-history rewrite | owner_approval | yes | Ask first; otherwise add a normal follow-up commit |
@@ -48,16 +48,28 @@ Total: 12 rows — 2 `claim`, 1 `continue`, 2 `coordinate`, 2 `blocked`,
 
 - `claim` is coordination, not a permission request, and grants no tool
   permissions.
-- Approval stays required for merges into branches owned by others
-  (especially protected `main`), releases/tags/deployments, force-push and
-  shared-history rewrites, destructive/external service changes, and any
-  special gate in the task.
+- R8 applies only to workers without standing integration approval. For
+  those workers, a claim, review or green checks do not authorize a merge
+  into protected `main`. Under §13, only the owner-designated independent
+  integration maintainer may merge fully reviewed and qualified PRs into
+  protected `main` without separate per-PR owner approval. Before integrating,
+  recheck the exact HEAD/base/tree, the full changed-source diff and
+  dependencies, current in-scope CI and negative controls, and absence of
+  unresolved blocking reviews, private corpora/secrets or frozen `upstream/`
+  edits. Only move a Draft to Ready after all scope gates pass, use an
+  expected-head-SHA guarded merge, and check the resulting `main` and CI. If
+  proof is missing, leave the PR unmerged and hand off the gap. Task-level
+  no-merge instructions, tool permissions and branch protections still apply.
+- The exception does not cover another owned branch. Separate owner approval
+  remains required for otherwise unauthorized merges into other owned branches,
+  releases/tags/deployments, force-push and shared-history rewrites,
+  destructive/external service changes, and special task gates.
 - A missing tool permission is reported as `BLOCKED_TOOL_PERMISSION` with the
   needed permission, never converted into a maintainer-approval question.
 - Green checks and a merged dependency do not change any row; the answer is
   about who owns the decision, not about whether the work looks ready.
 
-## Baseline and measured proof
+## Historical baseline and measured proof
 
 | Item | Value |
 | --- | --- |
