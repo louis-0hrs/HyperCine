@@ -273,7 +273,16 @@ class InventoryTest(unittest.TestCase):
             environment = properties.get("ENVIRONMENT", [])
             if not isinstance(environment, list):
                 environment = [environment]
-            self.assertIn("HYPERCINE_LLVMPIPE_ICD=%s" % manifest, environment)
+            icd_entries = [
+                entry for entry in environment
+                if entry.startswith("HYPERCINE_LLVMPIPE_ICD=")
+            ]
+            self.assertEqual(len(icd_entries), 1, environment)
+            icd_value = icd_entries[0].split("=", 1)[1]
+            self.assertEqual(
+                os.path.normcase(os.path.normpath(icd_value)),
+                os.path.normcase(os.path.normpath(str(manifest))),
+            )
         s27_command = inventory[S27]["command"]
         self.assertTrue(any("llvmpipe_ceilings.py" in part for part in s27_command))
         self.assertTrue(any(part.endswith("test_vulkan_host_cached_memory_4k_llvmpipe.py")
