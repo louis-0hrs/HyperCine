@@ -1220,6 +1220,12 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME entropy_bitexact COMMAND test_entropy_bitexact)
         add_executable(test_experimental_band_reader tests/test_experimental_band_reader.cpp)
         target_link_libraries(test_experimental_band_reader PRIVATE hypercine_standalone)
+        if(HYPERCINE_ENABLE_METAL)
+            target_include_directories(test_experimental_band_reader PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_compile_definitions(test_experimental_band_reader PRIVATE
+                HYPERCINE_EXPERIMENTAL_METAL_CHAIN=1)
+        endif()
         add_test(NAME experimental_band_reader COMMAND test_experimental_band_reader)
         set_tests_properties(experimental_band_reader PROPERTIES LABELS "experimental;cpu" TIMEOUT 120)
         add_executable(test_standalone tests/test_standalone.cpp)

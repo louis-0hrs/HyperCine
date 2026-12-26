@@ -12,13 +12,18 @@
 // lowpass. Those planes match the same inverse of the forward coefficients
 // after the same quantizer and knot. They are not the source samples. The
 // FilmScan planes then go through the same BGRA search the reconstruct test
-// already uses. That search is not a decoder entry. Odd-pixel chroma stays
+// already uses. That search is not a decoder entry. Samples outside the
+// 0..1024 code range are counted. Where the experimental Metal chain is
+// compiled, its snapshots must match these CPU planes. Odd-pixel chroma stays
 // unresolved, and prescale 2 still does not return the source. This
 // standalone tree does not link the reference SDK, so DecodeBandRuns is not
 // the oracle.
 
 #include "hypercine/filmscan3.h"
 #include "hypercine/wavelet.h"
+#if defined(HYPERCINE_EXPERIMENTAL_METAL_CHAIN)
+#include "metal_inverse_experimental.h"
+#endif
 #include "hypercine/standalone.h"
 #include "../src/core/standalone_codebook.h"
 
@@ -451,6 +456,77 @@ std::size_t ImageDiffer(const std::vector<uint8_t>& a, const std::vector<uint8_t
     return n;
 }
 
+
+struct Span {
+    int min = 32767;
+    int max = -32768;
+    std::size_t below = 0;
+    std::size_t above = 0;
+};
+
+void Accumulate(Span& span, const Plane& plane) {
+    for (int y = 0; y < plane.height; ++y)
+        for (int x = 0; x < plane.width; ++x) {
+            const int sample = plane.pixels[static_cast<std::size_t>(y) * plane.stride + x];
+            if (sample < span.min) span.min = sample;
+            if (sample > span.max) span.max = sample;
+            if (sample < 0) ++span.below;
+            if (sample > 1024) ++span.above;
+        }
+}
+
+#if defined(HYPERCINE_EXPERIMENTAL_METAL_CHAIN)
+// Same packet planes the CPU inverse just consumed. Level 0 is the only host
+// lowpass. Later lowpasses stay on the device. Not a second kernel.
+void MetalAgrees(const Plane& low, const std::vector<Plane>& high, const char* name) {
+    if (high.size() != 9) Fail(std::string(name) + " metal bands");
+    std::vector<Plane> cpu;
+    std::vector<Plane> snaps;
+    cpu.reserve(3);
+    snaps.reserve(3);
+    Plane current = low;
+    for (int level = 0; level < 3; ++level) {
+        const Plane& lh = high[static_cast<std::size_t>(level * 3)];
+        const Plane& hl = high[static_cast<std::size_t>(level * 3 + 1)];
+        const Plane& hh = high[static_cast<std::size_t>(level * 3 + 2)];
+        if (level > 0) {
+            const Plane& previous = high[static_cast<std::size_t>((level - 1) * 3)];
+            if (lh.width != previous.width * 2 || lh.height != previous.height * 2)
+                Fail(std::string(name) + " metal level did not double");
+        }
+        current = InverseOnce(current, lh, hl, hh);
+        cpu.push_back(current);
+        snaps.push_back(Plane(current.width, current.height));
+    }
+    hypercine::detail::MetalInverseChainLevel levels[3] = {};
+    for (int level = 0; level < 3; ++level) {
+        const Plane& lh = high[static_cast<std::size_t>(level * 3)];
+        const Plane& hl = high[static_cast<std::size_t>(level * 3 + 1)];
+        const Plane& hh = high[static_cast<std::size_t>(level * 3 + 2)];
+        auto& slot = levels[level];
+        if (level == 0) {
+            slot.ll = low.pixels.data();
+            slot.ll_stride = low.stride;
+        }
+        slot.lh = lh.pixels.data();
+        slot.lh_stride = lh.stride;
+        slot.hl = hl.pixels.data();
+        slot.hl_stride = hl.stride;
+        slot.hh = hh.pixels.data();
+        slot.hh_stride = hh.stride;
+        slot.width = lh.width;
+        slot.height = lh.height;
+        slot.snapshot = snaps[static_cast<std::size_t>(level)].pixels.data();
+        slot.snapshot_stride = snaps[static_cast<std::size_t>(level)].stride;
+    }
+    if (hypercine::detail::MetalInverseExperimentalChain(levels, 3) != HYPERCINE_STATUS_SUCCESS)
+        Fail(std::string(name) + " Metal chain failed");
+    for (int level = 0; level < 3; ++level)
+        if (ActiveDiffer(snaps[static_cast<std::size_t>(level)], cpu[static_cast<std::size_t>(level)]))
+            Fail(std::string(name) + " Metal stage " + std::to_string(level) + " diverged");
+}
+#endif
+
 struct Report {
     std::size_t source_gap = 0;
     int max_abs = 0;
@@ -465,6 +541,8 @@ struct Report {
     std::size_t bgra_ambiguous = 0;
     std::size_t unquant_absent = 0;
     std::size_t unquant_ambiguous = 0;
+    Span code;
+    Span unquant_code;
 };
 
 }  // namespace
@@ -629,10 +707,12 @@ int main() {
                         knot_high.push_back(FromSamples(plane.width, plane.height, want));
                         ++high;
                     }
-                const Plane from_packet = InverseThree(
-                    FromSamples(low.width, low.height,
-                                ReadLowpass(low.bytes.data(), low.bytes.size(), low.width * low.height)),
-                    packet_high);
+                const Plane packet_low = FromSamples(
+                    low.width, low.height, ReadLowpass(low.bytes.data(), low.bytes.size(), low.width * low.height));
+                const Plane from_packet = InverseThree(packet_low, packet_high);
+#if defined(HYPERCINE_EXPERIMENTAL_METAL_CHAIN)
+                MetalAgrees(packet_low, packet_high, name);
+#endif
                 const Plane from_forward = InverseThree(
                     FromSamples(coarse.bands[0].width, coarse.bands[0].height, Raw(coarse.bands[0])),
                     knot_high);
@@ -645,6 +725,11 @@ int main() {
                 report.quant_gap += ActiveDiffer(from_packet, loss);
                 report.quant_max_abs = std::max(report.quant_max_abs, MaxAbs(from_packet, loss));
                 if (film_quant) {
+                    Accumulate(report.code, from_packet);
+                    Accumulate(report.unquant_code, loss);
+                    Span source_code;
+                    Accumulate(source_code, source_plane);
+                    if (source_code.below || source_code.above) Fail("source left the 0..1024 code range");
                     exact_planes.push_back(exact);
                     loss_planes.push_back(loss);
                     packet_planes.push_back(from_packet);
@@ -729,7 +814,21 @@ int main() {
                   << " filmscan_bgra_absent=" << filmscan_gap.bgra_absent
                   << " filmscan_bgra_ambiguous=" << filmscan_gap.bgra_ambiguous
                   << " filmscan_unquant_absent=" << filmscan_gap.unquant_absent
-                  << " filmscan_unquant_ambiguous=" << filmscan_gap.unquant_ambiguous << "\n";
+                  << " filmscan_unquant_ambiguous=" << filmscan_gap.unquant_ambiguous
+                  << " filmscan_code_min=" << filmscan_gap.code.min
+                  << " filmscan_code_max=" << filmscan_gap.code.max
+                  << " filmscan_below=" << filmscan_gap.code.below
+                  << " filmscan_above=" << filmscan_gap.code.above
+                  << " filmscan_unquant_code_min=" << filmscan_gap.unquant_code.min
+                  << " filmscan_unquant_code_max=" << filmscan_gap.unquant_code.max
+                  << " filmscan_unquant_below=" << filmscan_gap.unquant_code.below
+                  << " filmscan_unquant_above=" << filmscan_gap.unquant_code.above
+#if defined(HYPERCINE_EXPERIMENTAL_METAL_CHAIN)
+                  << " metal=1"
+#else
+                  << " metal=0"
+#endif
+                  << "\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
