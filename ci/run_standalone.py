@@ -20,6 +20,9 @@ else:
     from check_upstream_immutable import verify_upstream
 
 REQUIRED = {
+    # #115: bounded GPU diagnostic report schema; dropping it would let the
+    # diagnostic collector contract disappear from standalone CI unnoticed.
+    'test_gpu_diagnostic_report',
     # Public P7 audit must actually execute on each standalone lane.
     'p7_plane_contract', 'p7_json_contract', 'p7_public_sdk_fixture',
     'upstream_immutable', 'upstream_immutable_guardrails',
@@ -627,6 +630,9 @@ REQUIRED_COMMAND_SPECS = {
     'test_compare_sdk_oracle': (('{python}', '{source}/tests/test_compare_sdk_oracle.py',), ('reference-oracle',), 120),
     'test_compare_sdk_oracle_optimized': (('{python}', '-B', '-O', '{source}/tests/test_compare_sdk_oracle.py',), ('reference-oracle',), 120),
     'test_cuda_host_compiler_contract': (('{python}', '-B', '{source}/tests/../ci/test_cuda_host_compiler.py',), ('toolchain', 'validation',), 900),
+    # #115: CPU-only GPU diagnostic report schema; bound with its own labels
+    # and timeout so it cannot vanish from the standalone inventory silently.
+    'test_gpu_diagnostic_report': (('{target:test_gpu_diagnostic_report}',), ('cpu', 'diagnostics',), 60),
     # #383 S3: each generation-control run measured ~234 s on Windows; the
     # registered ceiling is 300 s, not the 120 s static tier.
     'test_generation_control': (('{python}', '-B', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 300),
