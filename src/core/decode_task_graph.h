@@ -305,11 +305,19 @@ struct TaskSpec {
     std::function<bool()> published{};
 };
 
-// Three SDK channels (Y, V, U) times four wavelet5 bands times the 2 MiB plane
-// cap is 24 MiB of owned input, plus one 2 MiB lowpass. Synthetic ceiling for
-// one generation, not a frame cache and not a licence to overlap generations.
+// Two-stage spatial->temporal chain ceiling (#144 slice 4). One generation may
+// retain, per SDK channel (Y, V, U), four wavelet5 bands, four wavelet4 bands
+// (the spatial lowpass is one of the temporal inputs) and one wavelet2 lowpass.
+// At the 2 MiB plane cap that is 3 * (4 + 4) * 2 MiB + 3 * 2 MiB = 54 MiB of
+// owned storage: a synthetic ceiling for the two-stage chain, not a frame cache
+// and not a licence to overlap generations. The previous 26 MiB ceiling was
+// sized for the spatial stage alone and refuses a real padded two-stage chain,
+// which retains up to 31,363,203 bytes for all three channels. A tighter
+// GraphLimits::generation_budget_bytes value is honored; a larger one is
+// clamped down to this ceiling; zero admits no owned publication.
 inline constexpr std::size_t kPlaneGenerationBudget =
-    (24u * 1024u * 1024u) + (2u * 1024u * 1024u);
+    (3u * 4u * 2u * 1024u * 1024u) + (3u * 4u * 2u * 1024u * 1024u) +
+    (3u * 2u * 1024u * 1024u);
 
 // Graph-owned copies are read by later SIMD consumers that require 32-byte
 // data alignment (kS3PlaneAlign). std::vector<unsigned char> does not promise
@@ -360,9 +368,10 @@ struct GraphLimits {
     // way to make a decoder graph lax -- a graph that publishes keeps the rule.
     bool require_published_output = true;
     // T4. Ceiling for graph-owned publication, typed and untyped alike. The
-    // absolute maximum is kPlaneGenerationBudget; a smaller value is a tighter
-    // cap; a larger value is clamped down to it; zero admits no owned publication
-    // of any kind. The decision and the charge both live in
+    // absolute maximum is the two-stage kPlaneGenerationBudget (54 MiB); a
+    // smaller value is a tighter cap; a larger value is clamped down to it;
+    // zero admits no owned publication of any kind. The decision and the charge
+    // both live in
     // commit_copy_locked(), which every publication path calls, so a plain
     // publish() pays exactly like publish_plane(). This comment previously said
     // untyped publish() did not spend the budget -- true before BUDGET-ALL, false
