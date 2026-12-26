@@ -427,12 +427,12 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 150)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 152)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
-        self.assertEqual(len(paths), 69)
-        self.assertEqual(len(set(paths)), 69)
+        self.assertEqual(len(paths), 70)
+        self.assertEqual(len(set(paths)), 70)
         self.assertEqual(paths, tuple(sorted(paths)))
-        self.assertEqual(sum(path.endswith('.py') for path in paths), 63)
+        self.assertEqual(sum(path.endswith('.py') for path in paths), 64)
         self.assertEqual(sum(path.endswith('.json') for path in paths), 6)
         self.assertNotIn('..', paths)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in paths))
@@ -446,25 +446,25 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
         guarded = set(self.legacy_guarded_sources)
         self.assertEqual(len(guarded), 6)
         self.assertTrue(guarded <= set(paths))
-        self.assertEqual(len(set(paths) - guarded), 63)
+        self.assertEqual(len(set(paths) - guarded), 64)
         for path_class in (PurePosixPath, PureWindowsPath):
             with self.subTest(path_class=path_class.__name__):
                 self.assertEqual(
                     source_guard.required_command_source_paths(
                         runner.REQUIRED_COMMAND_SPECS, path_class),
                     paths)
-        self.assertEqual(source_guard.check_required_command_sources(self.root), 69)
+        self.assertEqual(source_guard.check_required_command_sources(self.root), 70)
         result = subprocess.run(
             [sys.executable, '-B',
              str(self.root / 'ci' / 'check_required_command_sources.py'), str(self.root)],
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), 'Required standalone command sources: 69')
+        self.assertEqual(result.stdout.strip(), 'Required standalone command sources: 70')
         self.assertEqual(result.stderr, '')
 
     def test_missing_or_directory_command_source_is_refused(self):
         paths = source_guard.required_command_source_paths()
-        self.assertEqual(len(paths), 69)
+        self.assertEqual(len(paths), 70)
         for relative in self.representative_sources:
             self.assertIn(relative, paths)
         helper = self.root / 'ci' / 'check_required_command_sources.py'
@@ -474,7 +474,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
                 target = tree.joinpath(*relative.split('/'))
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text('placeholder\n', encoding='utf-8')
-            self.assertEqual(source_guard.check_required_command_sources(tree), 69)
+            self.assertEqual(source_guard.check_required_command_sources(tree), 70)
             for relative in paths:
                 target = tree.joinpath(*relative.split('/'))
                 expected = 'Required standalone command source missing: ' + relative
@@ -690,8 +690,9 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        # 150: main's 149 plus #17 S3's rgb444_p12_entropy.
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 150)
+        # 152: main's 149 plus #17 rgb444_p12_entropy, rgb444_p12_negative and
+        # rgb444_p12_mutants.
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 152)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -729,7 +730,8 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         'tests/fixtures/windows-oracle': ('standalone_windows_oracle_replay',),
         'tests/verify_filmscan3_fixtures.cmake': ('filmscan3_fixture_integrity',),
         'tests/verify_oracle_fixtures.cmake': ('standalone_oracle_fixtures',),
-        'upstream/Example/videos/CFHDsample444.AVI': ('rgb444_p12_entropy',),
+        'upstream/Example/videos/CFHDsample444.AVI':
+            ('rgb444_p12_entropy', 'rgb444_p12_negative'),
     }
     fixture_directories = frozenset((
         'tests/fixtures/standalone',
@@ -750,15 +752,15 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         return bindings
 
     def test_six_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 150)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 152)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
-        self.assertEqual(len(paths), 76)
+        self.assertEqual(len(paths), 77)
         self.assertNotIn('..', paths)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in paths))
         py_json = tuple(path for path in paths if path.endswith(('.py', '.json')))
-        self.assertEqual(len(py_json), 69)
-        self.assertEqual(sum(path.endswith('.py') for path in py_json), 63)
+        self.assertEqual(len(py_json), 70)
+        self.assertEqual(sum(path.endswith('.py') for path in py_json), 64)
         self.assertEqual(sum(path.endswith('.json') for path in py_json), 6)
         self.assertEqual(
             py_json, source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS))
@@ -783,9 +785,9 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         expected = {path: set(names) for path, names in self.fixture_sources.items()}
         self.assertEqual({path: bindings[path] for path in expected}, expected)
         commands = set().union(*expected.values())
-        self.assertEqual(len(commands), 11)
+        self.assertEqual(len(commands), 12)
         self.assertTrue(commands <= set(runner.REQUIRED_COMMAND_SPECS))
-        self.assertEqual(sum(len(bindings[path]) for path in expected), 12)
+        self.assertEqual(sum(len(bindings[path]) for path in expected), 13)
         occurrences = 0
         for name in commands:
             for template in runner.REQUIRED_COMMAND_SPECS[name][0]:
@@ -793,7 +795,7 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
                     relative = match.group(1).lstrip('/')
                     if source_guard.normalize_command_source(relative) in expected:
                         occurrences += 1
-        self.assertEqual(occurrences, 12)
+        self.assertEqual(occurrences, 13)
         self.assertFalse(set(expected) & set(source_guard.required_command_source_paths()))
 
 
@@ -825,7 +827,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         return paths
 
     def test_six_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 150)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 152)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -834,12 +836,12 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
                         with_path += 1
                     else:
                         root_tokens += 1
-        self.assertEqual((with_path, root_tokens), (109, 2))
+        self.assertEqual((with_path, root_tokens), (111, 2))
         source_paths = self.all_source_paths()
-        self.assertEqual(len(source_paths), 76)
+        self.assertEqual(len(source_paths), 77)
         py_json = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
-        self.assertEqual(len(py_json), 69)
-        self.assertEqual(sum(path.endswith('.py') for path in py_json), 63)
+        self.assertEqual(len(py_json), 70)
+        self.assertEqual(sum(path.endswith('.py') for path in py_json), 64)
         self.assertEqual(sum(path.endswith('.json') for path in py_json), 6)
         remaining = source_paths - set(py_json)
         expected = set(self.fixture_files) | set(self.fixture_directories)
@@ -866,12 +868,12 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
                         bindings.setdefault(normalized, set()).add(name)
                         occurrences += 1
         commands = set().union(*bindings.values())
-        self.assertEqual(len(commands), 11)
+        self.assertEqual(len(commands), 12)
         self.assertTrue(commands <= set(runner.REQUIRED_COMMAND_SPECS))
-        self.assertEqual(occurrences, 12)
-        self.assertEqual(sum(len(names) for names in bindings.values()), 12)
+        self.assertEqual(occurrences, 13)
+        self.assertEqual(sum(len(names) for names in bindings.values()), 13)
         self.assertFalse(remaining & set(py_json))
-        self.assertEqual(len(remaining | set(py_json)), 76)
+        self.assertEqual(len(remaining | set(py_json)), 77)
         self.assertNotIn('..', remaining)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in remaining))
         self.assertFalse(any(':' in path for path in remaining))
@@ -896,7 +898,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
     def test_missing_or_wrong_type_fixture_source_is_refused(self):
         py_json = source_guard.required_command_source_paths()
         entries = fixture_guard.required_command_fixture_source_paths()
-        self.assertEqual(len(py_json), 69)
+        self.assertEqual(len(py_json), 70)
         self.assertEqual(len(entries), 7)
         helper = self.root / 'ci' / 'check_required_command_fixture_sources.py'
         with tempfile.TemporaryDirectory() as directory:
@@ -1112,9 +1114,9 @@ class RequiredCommandFixturePathHygieneTests(unittest.TestCase):
         'tests/fixtures/macos-filmscan3/flat.cfhd': 'file',
         'tests/verify_filmscan3_fixtures.cmake': 'file',
         'tests/verify_oracle_fixtures.cmake': 'file',
+        'upstream/Example/videos/CFHDsample444.AVI': 'file',
         'tests/fixtures/standalone': 'directory',
         'tests/fixtures/windows-oracle': 'directory',
-        'upstream/Example/videos/CFHDsample444.AVI': 'file',
     }
     MANIFEST_DECLARATIONS = {
         'tests/fixtures/standalone/manifest.json': (12, 0, 0),
@@ -1941,7 +1943,8 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         'measured_backend_selection_contract': 1,
         'metal_packet_capture_evidence': 1, 'wavelet_simd_packets': 1,
         'standalone_oracle_fixtures': 2, 'standalone_windows_oracle_replay': 1,
-        'filmscan3_fixture_integrity': 1, 'rgb444_p12_entropy': 1,
+        'filmscan3_fixture_integrity': 1,
+        'rgb444_p12_entropy': 1, 'rgb444_p12_negative': 1,
     }
     root_tokens = {
         ('filmscan3_fixture_integrity', 1): '-DROOT={source}',
@@ -1949,7 +1952,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 150
+    specifications = 152
     fixture_files = 5
     fixture_directories = 2
     fixture_paths = 7
@@ -1958,13 +1961,13 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     file_literals = 20
     directory_literals = 8
     pairwise_comparisons = 6
-    source_tokens = 111
-    path_tokens = 109
+    source_tokens = 113
+    path_tokens = 111
     root_token_count = 2
-    py_json_paths = 69
-    py_paths = 63
+    py_json_paths = 70
+    py_paths = 64
     json_paths = 6
-    unique_paths = 76
+    unique_paths = 77
 
     @classmethod
     def source_token_bindings(cls, specs=None):
@@ -2157,20 +2160,20 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_107_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 150)
+        self.assertEqual(len(specs), 152)
         with_path, roots, other = self.source_token_bindings(specs)
-        self.assertEqual((len(with_path), len(roots), other), (109, 2, 0))
-        self.assertEqual(len(with_path) + len(roots) + other, 111)
+        self.assertEqual((len(with_path), len(roots), other), (111, 2, 0))
+        self.assertEqual(len(with_path) + len(roots) + other, 113)
         self.assertEqual(with_path.count('tests/test_media_asic_boundary.py'), 2)
         self.assertEqual(with_path.count('tests/test_media_surface_include_boundary.py'), 2)
         self.assertEqual(with_path.count('tests/test_measurement_artifact_contract.py'), 2)
         unique = tuple(sorted(set(with_path)))
         py_json = tuple(path for path in unique if path.endswith(('.py', '.json')))
         fixture = tuple(path for path in unique if path not in set(py_json))
-        self.assertEqual((len(unique), len(py_json), len(fixture)), (76, 69, 7))
+        self.assertEqual((len(unique), len(py_json), len(fixture)), (77, 70, 7))
         self.assertEqual(len(unique), len(py_json) + len(fixture))
         self.assertEqual((sum(path.endswith('.py') for path in py_json),
-                          sum(path.endswith('.json') for path in py_json)), (63, 6))
+                          sum(path.endswith('.json') for path in py_json)), (64, 6))
         entries = fixture_guard.required_command_fixture_source_paths(specs)
         files = tuple(path for path, directory in entries if not directory)
         directories = tuple(path for path, directory in entries if directory)
@@ -2204,7 +2207,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
             if count:
                 occurrences[name] = count
         self.assertEqual(occurrences, self.fixture_commands)
-        self.assertEqual((len(occurrences), sum(occurrences.values())), (11, 12))
+        self.assertEqual((len(occurrences), sum(occurrences.values())), (12, 13))
         self.assertEqual(len(fixture_set), 7)
 
     def test_four_fixture_literal_sets_match_the_required_command_derivation(self):
@@ -2220,7 +2223,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (150, 111, 109, 2, 0, 76, 69, 63, 6, 7, 5, 2, 4, 28, 20, 8, 6, 11, 12))
+            (152, 113, 111, 2, 0, 77, 70, 64, 6, 7, 5, 2, 4, 28, 20, 8, 6, 12, 13))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
             self.assertEqual((len(paths), len(files), len(directories)), (7, 5, 2))
@@ -2251,7 +2254,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         self.assertEqual(len(entries), 7)
         self.assertEqual(sum(directory for _path, directory in entries), 2)
         self.assertEqual(sum(not directory for _path, directory in entries), 5)
-        self.assertEqual(len(source.command_source_bindings()), 76)
+        self.assertEqual(len(source.command_source_bindings()), 77)
 
     def test_derivation_and_root_token_drift_is_refused(self):
         specs = runner.REQUIRED_COMMAND_SPECS
@@ -2347,7 +2350,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         derived = self.source_token_bindings(specs)
         counts = self.check_derivation_sync(derived, literals, roots, specs)
         self.assertEqual((counts['source_tokens'], counts['literal_sets'],
-                          counts['path_literals']), (111, 4, 28))
+                          counts['path_literals']), (113, 4, 28))
 
 
 class RequiredCommandFixtureAttributeBindingTests(unittest.TestCase):
@@ -18883,6 +18886,22 @@ class StandaloneGateTests(unittest.TestCase):
         # frozen sample's payload consumption and coefficient pins vanish
         # from the standalone gate.
         name = 'rgb444_p12_entropy'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_rgb444_p12_negative_registration_is_mandatory(self):
+        # #17 S4: losing the negative-control registration would let the
+        # six malformed-input refusals vanish from the standalone gate.
+        name = 'rgb444_p12_negative'
+        self.assertIn(name, REQUIRED)
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_rgb444_p12_mutants_registration_is_mandatory(self):
+        # #17 S4: losing the mutation-control registration would let the
+        # single-rule mutants survive without failing the standalone gate.
+        name = 'rgb444_p12_mutants'
         self.assertIn(name, REQUIRED)
         with self.assertRaisesRegex(ValueError, name):
             registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
