@@ -97,6 +97,20 @@ if(HYPERCINE_BUILD_TESTS)
             PASS_REGULAR_EXPRESSION "SCHEDULER-CONTRACT PASS")
     endforeach()
 
+    # #195 S3: the gate's own wait must not spin. wait_for() used
+    # std::this_thread::yield(); it now parks on a condition variable
+    # (tests/scheduler_wait_195.h). This measured Linux witness fails when the
+    # spin is restored, while the scheduler contract rules above still HOLD.
+    # getrusage is Linux/POSIX, so it is registered only on Linux.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_executable(test_scheduler_no_spin_195 test_scheduler_no_spin_195.cpp)
+        target_link_libraries(test_scheduler_no_spin_195 PRIVATE Threads::Threads)
+        add_test(NAME scheduler_no_spin_195 COMMAND test_scheduler_no_spin_195)
+        set_tests_properties(scheduler_no_spin_195 PROPERTIES
+            TIMEOUT 30
+            PASS_REGULAR_EXPRESSION "S3-NO-SPIN PASS")
+    endif()
+
     # T1/T2 gate for issues #144 and #195: topology rejected before the first
     # worker, versioned publication with release/acquire, bounded consumer wait
     # and a write-once error slot. A rule that does not hold exits non-zero.
