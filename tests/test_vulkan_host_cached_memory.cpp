@@ -702,24 +702,164 @@ bool run_negative_controls(hypercine::vulkan::VulkanFrontend& vk,
     return ok;
 }
 
+// ---- NVIDIA A2 qualification contract -------------------------------------
+// The historical default entry keeps its substring trigger and NOT_RUN
+// behavior. The explicit --require-a2 entry must accept only a real NVIDIA A2
+// session (exact name, PCI id 10de:25b6, not software) and must run all three
+// timed calls within these ceilings.
+constexpr const char* kA2DeviceName = "NVIDIA A2";
+constexpr uint32_t kA2VendorId = 0x10de;
+constexpr uint32_t kA2DeviceId = 0x25b6;
+constexpr double kCeilingColorMs = 100.0;
+constexpr double kCeilingHMs = 60.0;
+constexpr double kCeilingVMs = 60.0;
+
+// Returns nullptr when the device is an acceptable A2 session, otherwise a
+// short refusal reason. Every check is independent and pinned by the synthetic
+// self-test below, so removing any one of them turns qualification red.
+const char* a2_identity_refusal(const hypercine::vulkan::DeviceInfo& device) {
+    if (!device.available) return "no Vulkan device";
+    if (device.software_device) return "software device";
+    if (device.device_name != kA2DeviceName)
+        return "device name is not exactly \"NVIDIA A2\"";
+    if (device.vendor_id != kA2VendorId) return "vendor ID is not 0x10de";
+    if (device.device_id != kA2DeviceId) return "device ID is not 0x25b6";
+    return nullptr;
+}
+
+bool a2_ceilings_ok(double color_ms, double h_ms, double v_ms) {
+    return color_ms <= kCeilingColorMs && h_ms <= kCeilingHMs && v_ms <= kCeilingVMs;
+}
+
+// Synthetic decisions pin every identity and ceiling branch without needing a
+// second physical GPU. They are evaluated only for --require-a2.
+bool a2_synthetic_selftest() {
+    using hypercine::vulkan::DeviceInfo;
+    auto make = []() {
+        DeviceInfo d;
+        d.available = true;
+        d.device_name = kA2DeviceName;
+        d.vendor_id = kA2VendorId;
+        d.device_id = kA2DeviceId;
+        d.software_device = false;
+        return d;
+    };
+
+    struct IdentityCase {
+        const char* name;
+        bool expect_accept;
+        DeviceInfo device;
+    };
+    const IdentityCase identity_cases[] = {
+        {"exact NVIDIA A2 GPU", true, make()},
+        {"missing device", false, [&] { DeviceInfo d = make(); d.available = false; return d; }()},
+        {"software llvmpipe", false, [&] { DeviceInfo d = make(); d.software_device = true; return d; }()},
+        {"name with suffix", false, [&] { DeviceInfo d = make(); d.device_name = "NVIDIA A2 (extra)"; return d; }()},
+        {"name with prefix", false, [&] { DeviceInfo d = make(); d.device_name = "NVIDIA A20"; return d; }()},
+        {"name lowercase", false, [&] { DeviceInfo d = make(); d.device_name = "nvidia a2"; return d; }()},
+        {"wrong vendor", false, [&] { DeviceInfo d = make(); d.vendor_id = 0x1002; return d; }()},
+        {"wrong device", false, [&] { DeviceInfo d = make(); d.device_id = 0x25b7; return d; }()},
+    };
+
+    bool ok = true;
+    int decisions = 0;
+    for (const IdentityCase& c : identity_cases) {
+        const bool accepted = a2_identity_refusal(c.device) == nullptr;
+        ++decisions;
+        if (accepted != c.expect_accept) {
+            std::printf("S24 A2_SELFTEST FAIL: identity case %s accepted=%d expected=%d\n",
+                        c.name, accepted ? 1 : 0, c.expect_accept ? 1 : 0);
+            ok = false;
+        }
+    }
+
+    struct CeilingCase {
+        const char* name;
+        double color_ms;
+        double h_ms;
+        double v_ms;
+        bool expect_accept;
+    };
+    const CeilingCase ceiling_cases[] = {
+        {"all ceilings met", 45.0, 27.0, 28.0, true},
+        {"exact ceilings", kCeilingColorMs, kCeilingHMs, kCeilingVMs, true},
+        {"color above ceiling", kCeilingColorMs + 0.1, kCeilingHMs, kCeilingVMs, false},
+        {"wavelet_h above ceiling", kCeilingColorMs, kCeilingHMs + 0.1, kCeilingVMs, false},
+        {"wavelet_v above ceiling", kCeilingColorMs, kCeilingHMs, kCeilingVMs + 0.1, false},
+    };
+    for (const CeilingCase& c : ceiling_cases) {
+        const bool accepted = a2_ceilings_ok(c.color_ms, c.h_ms, c.v_ms);
+        ++decisions;
+        if (accepted != c.expect_accept) {
+            std::printf("S24 A2_SELFTEST FAIL: ceiling case %s accepted=%d expected=%d\n",
+                        c.name, accepted ? 1 : 0, c.expect_accept ? 1 : 0);
+            ok = false;
+        }
+    }
+    std::printf("S24 A2_SELFTEST: %d synthetic identity/ceiling decisions %s\n",
+                decisions, ok ? "passed" : "FAILED");
+    return ok;
+}
+
 } // namespace
 
-int main() {
-    auto info = hypercine::vulkan::DiscoverDevice();
-    if (!info.available) {
-        std::printf("S24 RESULT: FAIL (no Vulkan device)\n");
+int main(int argc, char** argv) {
+    bool require_a2 = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--require-a2") == 0) {
+            require_a2 = true;
+        } else {
+            std::printf("S24 USAGE: %s [--require-a2]\n", argv[0]);
+            return 2;
+        }
+    }
+
+    if (require_a2 && !a2_synthetic_selftest()) {
+        std::printf("S24 A2_QUALIFICATION: FAIL (synthetic identity/ceiling decisions)\n");
+        std::printf("S24 RESULT: FAIL (A2 qualification self-test)\n");
         return 1;
     }
 
     hypercine::vulkan::VulkanFrontend vk;
-    if (!vk.info().available) {
+    const hypercine::vulkan::DeviceInfo& session = vk.info();
+    if (!session.available) {
         std::printf("S24 RESULT: FAIL (no Vulkan device)\n");
+        if (!session.notes.empty()) {
+            std::printf("S24 NOTES: %s\n", session.notes.c_str());
+        }
+        if (require_a2) {
+            std::printf("S24 A2_QUALIFICATION: FAIL (refused: no Vulkan device)\n");
+        }
         return 1;
     }
+
+    // Native receipt: identity of the session that was actually opened. The
+    // frontend fills this from the properties of the reopened physical device,
+    // not from a discovery scan that ran before the reopen.
+    std::printf("S24 SESSION: device_name=\"%s\" vendor_id=0x%04x device_id=0x%04x "
+                "device_type=%s software=%s api_version=0x%x driver_version=0x%x\n",
+                session.device_name.c_str(), session.vendor_id, session.device_id,
+                hypercine::vulkan::DeviceTypeName(session.device_type),
+                session.software_device ? "true" : "false",
+                session.api_version, session.driver_version);
+
+    if (require_a2) {
+        const char* refusal = a2_identity_refusal(session);
+        if (refusal != nullptr) {
+            std::printf("S24 A2_QUALIFICATION: FAIL (refused: %s)\n", refusal);
+            std::printf("S24 RESULT: FAIL (A2 qualification refused session)\n");
+            return 1;
+        }
+        std::printf("S24 A2_QUALIFICATION: IDENTITY PASS (exact NVIDIA A2, vendor=0x10de, device=0x25b6)\n");
+    }
+
     // Parity is portable across a real device (llvmpipe included). The wall
     // ceilings below are an explicit NVIDIA A2 measurement; another host gets
     // NOT_RUN for that section, never a timing claim or a fabricated pass.
-    const bool is_a2 = std::strstr(vk.info().device_name.c_str(), "NVIDIA A2") != nullptr;
+    // The default entry keeps the historical substring trigger. Qualification
+    // mode has already enforced exact identity and always runs all three calls.
+    const bool default_substring_a2 = std::strstr(session.device_name.c_str(), "NVIDIA A2") != nullptr;
+    const bool run_wall = require_a2 || default_substring_a2;
 
     const int geometries[3][2] = {{128, 24}, {256, 256}, {1920, 1088}};
     uint64_t samples = 0;
@@ -735,15 +875,12 @@ int main() {
 
     const int W = 1920, H = 1088;
     const int reps = 7;
-    const double ceiling_color = 100.0;
-    const double ceiling_h = 60.0;
-    const double ceiling_v = 60.0;
 
     double color_ms = 0.0, h_ms = 0.0, v_ms = 0.0;
     bool wall_ok = true;
     uint64_t wall_checks = 0;
     uint64_t wall_compared = 0;
-    if (is_a2) {
+    if (run_wall) {
         ColorWallCase color(W, H, 0x52435701u);
         wall_ok &= measure_wall(color, vk, "color", reps, color_ms, wall_compared);
         ++wall_checks;
@@ -753,12 +890,16 @@ int main() {
         WaveletVWallCase wv(W, H, 0x52435703u);
         wall_ok &= measure_wall(wv, vk, "wavelet_v", reps, v_ms, wall_compared);
         ++wall_checks;
-        wall_ok = wall_ok && color_ms <= ceiling_color && h_ms <= ceiling_h &&
-                   v_ms <= ceiling_v;
-        std::printf("S24 A2_PERF: RUN (device=%s)\n", vk.info().device_name.c_str());
+        const bool ceilings_ok = a2_ceilings_ok(color_ms, h_ms, v_ms);
+        wall_ok = wall_ok && ceilings_ok;
+        if (require_a2 && !ceilings_ok) {
+            std::printf("S24 A2_QUALIFICATION: FAIL (ceiling check: measured %.1f/%.1f/%.1f > %.1f/%.1f/%.1f)\n",
+                        color_ms, h_ms, v_ms, kCeilingColorMs, kCeilingHMs, kCeilingVMs);
+        }
+        std::printf("S24 A2_PERF: RUN (device=%s)\n", session.device_name.c_str());
     } else {
         std::printf("S24 A2_PERF: NOT_RUN (device=%s is not the requested NVIDIA A2; "
-                    "no timing claim, parity only)\n", vk.info().device_name.c_str());
+                    "no timing claim, parity only)\n", session.device_name.c_str());
     }
 
     // Negative controls run on every device (they need a real dispatch, not a
@@ -773,28 +914,45 @@ int main() {
                 static_cast<unsigned long long>(samples),
                 static_cast<unsigned long long>(wall_checks),
                 static_cast<unsigned long long>(checks));
-    if (is_a2) {
+    if (run_wall) {
         std::printf("S24 wall_ms color=%.1f wavelet_h=%.1f wavelet_v=%.1f ceilings=%.1f/%.1f/%.1f\n",
-                    color_ms, h_ms, v_ms, ceiling_color, ceiling_h, ceiling_v);
+                    color_ms, h_ms, v_ms, kCeilingColorMs, kCeilingHMs, kCeilingVMs);
+    }
+
+    if (require_a2) {
+        if (wall_checks != 3 || !wall_ok) {
+            std::printf("S24 A2_QUALIFICATION: FAIL (timed calls=%llu wall_ok=%d)\n",
+                        static_cast<unsigned long long>(wall_checks), wall_ok ? 1 : 0);
+        } else {
+            std::printf("S24 A2_QUALIFICATION: PASS (3/3 timed calls within ceilings %.1f/%.1f/%.1f)\n",
+                        kCeilingColorMs, kCeilingHMs, kCeilingVMs);
+        }
     }
 
     if (!parity_ok || !wall_ok || !negative_ok || g_failures != 0 ||
-        samples != 8630272ull) {
-        std::printf("S24 RESULT: FAIL (parity_ok=%d wall_ok=%d negative_ok=%d failures=%d samples=%llu)\n",
+        samples != 8630272ull || (require_a2 && wall_checks != 3)) {
+        std::printf("S24 RESULT: FAIL (parity_ok=%d wall_ok=%d negative_ok=%d failures=%d samples=%llu wall_checks=%llu)\n",
                     parity_ok ? 1 : 0, wall_ok ? 1 : 0, negative_ok ? 1 : 0,
-                    g_failures, static_cast<unsigned long long>(samples));
+                    g_failures, static_cast<unsigned long long>(samples),
+                    static_cast<unsigned long long>(wall_checks));
         return 1;
     }
 
-    if (is_a2) {
+    if (require_a2) {
+        std::printf("S24 RESULT: PASS (9 parity cases, %llu negative controls, 8630272 samples, "
+                    "%llu poisoned-output A2 wall ceilings; qualified session=%s vendor=0x%04x device=0x%04x)\n",
+                    static_cast<unsigned long long>(negative_checks),
+                    static_cast<unsigned long long>(wall_checks),
+                    session.device_name.c_str(), session.vendor_id, session.device_id);
+    } else if (default_substring_a2) {
         std::printf("S24 RESULT: PASS (9 parity cases, %llu negative controls, 8630272 samples, %llu poisoned-output A2 wall ceilings; host-specific %s)\n",
                     static_cast<unsigned long long>(negative_checks),
                     static_cast<unsigned long long>(wall_checks),
-                    vk.info().device_name.c_str());
+                    session.device_name.c_str());
     } else {
         std::printf("S24 RESULT: PASS (9 parity cases, %llu negative controls, 8630272 samples; A2 performance NOT_RUN on %s)\n",
                     static_cast<unsigned long long>(negative_checks),
-                    vk.info().device_name.c_str());
+                    session.device_name.c_str());
     }
     return 0;
 }

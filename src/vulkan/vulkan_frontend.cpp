@@ -1214,7 +1214,37 @@ void reset_counters() {
 
 } // namespace detail
 
+namespace {
+
+// Build the public device report from the properties of one concrete physical
+// device. Discovery and the opened session both go through this, but a session
+// fills its report only after the device has been reopened and the logical
+// device exists, so callers never see stale identities from a separate
+// discovery enumeration.
+DeviceInfo device_info_from_properties(const VkPhysicalDeviceProperties& props,
+                                       uint32_t compute_family) {
+    DeviceInfo out;
+    out.available = true;
+    out.device_name = props.deviceName;
+    out.vendor_id = props.vendorID;
+    out.device_id = props.deviceID;
+    out.device_type = static_cast<uint32_t>(props.deviceType);
+    out.software_device = (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ||
+                          (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER);
+    out.api_version = props.apiVersion;
+    out.driver_version = props.driverVersion;
+    out.compute_queue_family = compute_family;
+    out.max_storage_buffer_range = props.limits.maxStorageBufferRange;
+    out.max_compute_workgroup_invocations = props.limits.maxComputeWorkGroupInvocations;
+    return out;
+}
+
+} // namespace
+
 VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
+    // Probe first, as before, so an unavailable system fails before the session
+    // bundle is built. The report filled here is provisional and is replaced
+    // below from the physical device this session actually reopens.
     info_ = DiscoverDevice();
     if (!info_.available) return;
     InstanceBundle b;
@@ -1264,6 +1294,13 @@ VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
         impl_->limits.max_compute_workgroup_invocations =
             b.props.limits.maxComputeWorkGroupInvocations;
         impl_->create_device(b);
+        // Confirm the identity of this actual session from the physical device
+        // that was just reopened and used to create the logical device. Do not
+        // reuse the separate discovery enumeration that ran before the reopen.
+        VkPhysicalDeviceProperties session_props{};
+        g_api.vkGetPhysicalDeviceProperties(impl_->physical, &session_props);
+        impl_->props = session_props;
+        info_ = device_info_from_properties(session_props, impl_->queue_family);
     } catch (const std::exception& e) {
         info_.available = false;
         info_.notes = e.what();
@@ -1291,18 +1328,7 @@ DeviceInfo DiscoverDevice() {
     InstanceBundle b;
     std::string why;
     if (!open_instance(b, why)) { out.notes = why; return out; }
-    out.available = true;
-    out.device_name = b.props.deviceName;
-    out.vendor_id = b.props.vendorID;
-    out.device_id = b.props.deviceID;
-    out.device_type = static_cast<uint32_t>(b.props.deviceType);
-    out.software_device = (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ||
-                          (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER);
-    out.api_version = b.props.apiVersion;
-    out.driver_version = b.props.driverVersion;
-    out.compute_queue_family = b.compute_family;
-    out.max_storage_buffer_range = b.props.limits.maxStorageBufferRange;
-    out.max_compute_workgroup_invocations = b.props.limits.maxComputeWorkGroupInvocations;
+    out = device_info_from_properties(b.props, b.compute_family);
     if (b.instance && g_api.vkDestroyInstance) {
         g_api.vkDestroyInstance(b.instance, nullptr);
         g_objects_destroyed.fetch_add(1, std::memory_order_relaxed);
