@@ -182,6 +182,52 @@ def instance_token(pid):
     return 'linux:%s:%s' % (boot_token(), fields[19])
 
 
+def linux_process_fields(pid):
+    """Read the field list of a Linux process entry.
+
+    ENOENT (the entry was reaped) and ESRCH (the pid resolved and the task
+    then disappeared before its stat was generated) both mean the process
+    object is gone, so they are reported as no fields. Every other read
+    failure is an unknown answer and so is a malformed or truncated entry:
+    those raise instead of answering, so no caller can read an unreadable
+    entry as a termination it cannot prove.
+    """
+    entry = Path('/proc') / str(pid) / 'stat'
+    try:
+        text = entry.read_text(encoding='utf-8', errors='replace')
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    parts = text.rsplit(')', 1)
+    fields = parts[1].split() if len(parts) == 2 else []
+    # A valid entry always carries its start time, so a shorter list proves
+    # neither liveness nor termination.
+    if len(fields) < 20:
+        raise ValueError('unparsable /proc/%d/stat entry' % pid)
+    return fields
+
+
+def wait_for_linux_process_exit(pid, deadline, identity=None):
+    """Report whether the Linux process entry ``pid`` names has exited."""
+    while True:
+        fields = linux_process_fields(pid)
+        # Losing the process object is the one observed exit.
+        if fields is None:
+            return True
+        # The entry is re-read every pass, so a token that changed proves
+        # the identifier was handed to another process: the started child
+        # owns the number no longer and has exited.
+        if identity and (
+                'linux:%s:%s' % (boot_token(), fields[19]) != identity):
+            return True
+        # An exited child can briefly remain an unreaped zombie: that state
+        # is an exit even while its entry is listed.
+        if fields[0] in ('Z', 'X'):
+            return True
+        if time.monotonic() >= deadline:
+            return False
+        time.sleep(0.02)
+
+
 def observe_process_exit(pid, seconds, *, identity=None):
     """Report whether the started process that owns ``pid`` has exited.
 
@@ -197,6 +243,8 @@ def observe_process_exit(pid, seconds, *, identity=None):
     stranger's end. Without the token only the number is left, so every
     assertion that promises a process exit passes one. An expired window is
     never an exit, and losing the process object is the one observed exit.
+    An unreadable or malformed entry is neither: it refuses to answer
+    rather than reporting a termination it cannot prove.
     """
     deadline = time.monotonic() + seconds
     if sys.platform == 'win32':
@@ -231,27 +279,7 @@ def observe_process_exit(pid, seconds, *, identity=None):
         finally:
             kernel.CloseHandle(handle)
     if Path('/proc/self').is_dir():
-        entry = Path('/proc') / str(pid) / 'stat'
-        while True:
-            try:
-                # An exited child can briefly remain an unreaped zombie:
-                # that state is an exit even while its entry is listed.
-                fields = entry.read_text(encoding='utf-8', errors='replace').rsplit(
-                    ')', 1)[1].split()
-                state = fields[0]
-            except (OSError, IndexError):
-                return True
-            # The entry is re-read every pass, so a token that changed
-            # proves the identifier was handed to another process: the
-            # started child owns the number no longer and has exited.
-            if identity and (len(fields) < 20 or
-                             'linux:%s:%s' % (boot_token(), fields[19]) != identity):
-                return True
-            if state in ('Z', 'X'):
-                return True
-            if time.monotonic() >= deadline:
-                return False
-            time.sleep(0.02)
+        return wait_for_linux_process_exit(pid, deadline, identity)
     if sys.platform == 'darwin':
         while True:
             current = instance_token(pid)
