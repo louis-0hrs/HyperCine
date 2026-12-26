@@ -351,17 +351,19 @@ bool open_instance(InstanceBundle& out, std::string& why) {
     return true;
 }
 
-// Host-visible and host-coherent for P1. The buffer's own memoryTypeBits decide
-// which of those types are legal for it: choosing one global type and hoping it
-// is allowed for every buffer is the defect this replaced.
+// Per-buffer host-visible and host-coherent selection for P1. The buffer's own
+// memoryTypeBits decide which types are legal for it: choosing one global type
+// and hoping it is allowed for every buffer is the defect this replaced.
+// Prefer HOST_CACHED when the device offers an allowed cached type, and fall
+// back to plain HOST_VISIBLE|HOST_COHERENT when it does not.
 uint32_t pick_buffer_memory_type(const VkPhysicalDeviceMemoryProperties& mem,
                                 uint32_t memory_type_bits) {
     uint32_t flags[32];
     const uint32_t n = mem.memoryTypeCount > 32u ? 32u : mem.memoryTypeCount;
     for (uint32_t i = 0; i < n; ++i) flags[i] = mem.memoryTypes[i].propertyFlags;
-    const int32_t idx = admission::select_memory_type(
-        n, flags, memory_type_bits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0u);
+    const uint32_t base = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const int32_t idx = admission::select_preferred_memory_type(
+        n, flags, memory_type_bits, base, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0u);
     return idx < 0 ? kInvalid : static_cast<uint32_t>(idx);
 }
 
@@ -1212,7 +1214,37 @@ void reset_counters() {
 
 } // namespace detail
 
+namespace {
+
+// Build the public device report from the properties of one concrete physical
+// device. Discovery and the opened session both go through this, but a session
+// fills its report only after the device has been reopened and the logical
+// device exists, so callers never see stale identities from a separate
+// discovery enumeration.
+DeviceInfo device_info_from_properties(const VkPhysicalDeviceProperties& props,
+                                       uint32_t compute_family) {
+    DeviceInfo out;
+    out.available = true;
+    out.device_name = props.deviceName;
+    out.vendor_id = props.vendorID;
+    out.device_id = props.deviceID;
+    out.device_type = static_cast<uint32_t>(props.deviceType);
+    out.software_device = (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ||
+                          (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER);
+    out.api_version = props.apiVersion;
+    out.driver_version = props.driverVersion;
+    out.compute_queue_family = compute_family;
+    out.max_storage_buffer_range = props.limits.maxStorageBufferRange;
+    out.max_compute_workgroup_invocations = props.limits.maxComputeWorkGroupInvocations;
+    return out;
+}
+
+} // namespace
+
 VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
+    // Probe first, as before, so an unavailable system fails before the session
+    // bundle is built. The report filled here is provisional and is replaced
+    // below from the physical device this session actually reopens.
     info_ = DiscoverDevice();
     if (!info_.available) return;
     InstanceBundle b;
@@ -1262,6 +1294,13 @@ VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
         impl_->limits.max_compute_workgroup_invocations =
             b.props.limits.maxComputeWorkGroupInvocations;
         impl_->create_device(b);
+        // Confirm the identity of this actual session from the physical device
+        // that was just reopened and used to create the logical device. Do not
+        // reuse the separate discovery enumeration that ran before the reopen.
+        VkPhysicalDeviceProperties session_props{};
+        g_api.vkGetPhysicalDeviceProperties(impl_->physical, &session_props);
+        impl_->props = session_props;
+        info_ = device_info_from_properties(session_props, impl_->queue_family);
     } catch (const std::exception& e) {
         info_.available = false;
         info_.notes = e.what();
@@ -1289,18 +1328,7 @@ DeviceInfo DiscoverDevice() {
     InstanceBundle b;
     std::string why;
     if (!open_instance(b, why)) { out.notes = why; return out; }
-    out.available = true;
-    out.device_name = b.props.deviceName;
-    out.vendor_id = b.props.vendorID;
-    out.device_id = b.props.deviceID;
-    out.device_type = static_cast<uint32_t>(b.props.deviceType);
-    out.software_device = (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ||
-                          (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER);
-    out.api_version = b.props.apiVersion;
-    out.driver_version = b.props.driverVersion;
-    out.compute_queue_family = b.compute_family;
-    out.max_storage_buffer_range = b.props.limits.maxStorageBufferRange;
-    out.max_compute_workgroup_invocations = b.props.limits.maxComputeWorkGroupInvocations;
+    out = device_info_from_properties(b.props, b.compute_family);
     if (b.instance && g_api.vkDestroyInstance) {
         g_api.vkDestroyInstance(b.instance, nullptr);
         g_objects_destroyed.fetch_add(1, std::memory_order_relaxed);

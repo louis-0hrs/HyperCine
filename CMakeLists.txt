@@ -22,6 +22,7 @@ option(HYPERCINE_BUILD_TESTS "Build HyperCine reference tests" ON)
 option(HYPERCINE_BUILD_BENCHMARKS "Build HyperCine benchmark tool" ON)
 option(HYPERCINE_ENABLE_CUDA "Enable CUDA acceleration backends" OFF)
 option(HYPERCINE_ENABLE_METAL "Enable experimental Apple Metal FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION "Register the named Linux NVIDIA A2/Mesa S23 test; requires HYPERCINE_S23_QUALIFIED_ENV=device=22 at test time" OFF)
 option(HYPERCINE_BUILD_QUALITY_STATE_ONLY "Build only the portable quality-state calculator and its tests" OFF)
 # Declared here, ahead of the CUDA configure block, so the policy guards below can
 # see it. The standalone path itself still lives further down; only the option
@@ -423,6 +424,7 @@ if(HYPERCINE_BUILD_TESTS)
 endif()
 
 option(HYPERCINE_ENABLE_VULKAN "Enable experimental Vulkan compute FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION "Register the NVIDIA A2 S24 host-cached-memory qualification test" OFF)
 option(HYPERCINE_ENABLE_VULKAN_INVERSE "Enable internal Vulkan inverse 2-6 experiment" OFF)
 if(HYPERCINE_ENABLE_VULKAN_INVERSE AND (NOT HYPERCINE_ENABLE_VULKAN OR NOT HYPERCINE_BUILD_STANDALONE))
     message(FATAL_ERROR "Vulkan inverse requires HYPERCINE_ENABLE_VULKAN=ON and HYPERCINE_BUILD_STANDALONE=ON")
@@ -1181,6 +1183,44 @@ if(HYPERCINE_BUILD_STANDALONE)
                             --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
                 set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
                     LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
+                # #420 S23: named NVIDIA A2 / Mesa loader qualification, not generic Vulkan.
+                # Opt in at configure time; the test itself still fails closed unless
+                # HYPERCINE_S23_QUALIFIED_ENV=device=22 and its pinned prerequisites hold.
+                if(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION)
+                    add_test(NAME vulkan_implicit_layer_enable_environment
+                        COMMAND "${Python3_EXECUTABLE}" -B
+                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_implicit_layer_enable_environment.py"
+                            "$<TARGET_FILE:test_vulkan_filmscan3>")
+                    set_tests_properties(vulkan_implicit_layer_enable_environment PROPERTIES
+                        LABELS "vulkan;linux;qualification" TIMEOUT 900 RUN_SERIAL TRUE)
+                endif()
+                # #420 S24: host-cached-memory gate. Test-only; Linux-only.
+                add_executable(test_vulkan_host_cached_memory tests/test_vulkan_host_cached_memory.cpp)
+                target_link_libraries(test_vulkan_host_cached_memory PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_host_cached_memory COMMAND test_vulkan_host_cached_memory)
+                set_tests_properties(vulkan_host_cached_memory PROPERTIES
+                    LABELS "vulkan;linux" TIMEOUT 300 RUN_SERIAL TRUE)
+                # #420 S24 optional NVIDIA A2 qualification entry. OFF keeps the
+                # default parity/controls inventory unchanged; ON adds a
+                # separate named test that refuses every non-A2 session and
+                # requires all three wall ceilings.
+                if(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION)
+                    add_test(NAME vulkan_host_cached_memory_a2
+                        COMMAND test_vulkan_host_cached_memory --require-a2)
+                    set_tests_properties(vulkan_host_cached_memory_a2 PROPERTIES
+                        LABELS "vulkan;a2-qualification;linux" TIMEOUT 300 RUN_SERIAL TRUE)
+                endif()
+                # #420 S24 selector gate: portable, no Vulkan loader or device.
+                # It calls the production admission helper used by
+                # pick_buffer_memory_type(), and is separate from the A2 timing
+                # gate above.
+                add_executable(test_vulkan_memory_selector tests/test_vulkan_memory_selector.cpp)
+                target_sources(test_vulkan_memory_selector PRIVATE src/vulkan/vulkan_admission.cpp)
+                target_include_directories(test_vulkan_memory_selector PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
+                target_link_libraries(test_vulkan_memory_selector PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_memory_selector_controls COMMAND test_vulkan_memory_selector)
+                set_tests_properties(vulkan_memory_selector_controls PROPERTIES
+                    LABELS "vulkan;memory-selector;linux" TIMEOUT 120)
             endif()
             # #420 S5a: 1080p throughput table, test-only. S5b rollback
             # accounting is blocked on #423 and is not implemented here.
