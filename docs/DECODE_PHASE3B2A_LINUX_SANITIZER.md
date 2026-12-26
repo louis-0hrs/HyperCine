@@ -5,6 +5,8 @@ hardware. Windows could not instrument this branch at all (Compute Sanitizer
 `No attachable process found`, RTX 4090 / WDDM / CUDA 12.8 / driver 610.62), so the
 windows-side decoder result stayed unproven. This report covers the Linux side.
 
+**Evidence archive (Issue #2 S2).** The `benchmarks/results/` logs and the `decode_phase3b2a_head_b11b3da_linux_sanitizer/` receipt cited below (the S1-pinned eight-path receipt) were moved out of the PR #12 diff without changing their bytes. Retrieve them from the pre-archive commit `c4a5e913054819d73dc40d15fde4ffd9f104b5a4` (tree `5e421eefe78002559c0dd0e229c8927ac3f8324e`) with `git show c4a5e913054819d73dc40d15fde4ffd9f104b5a4:<path>`.
+
 ## Exact source under test
 
 | Item | Value |
