@@ -128,6 +128,127 @@ and cycling transforms, wrong channels/range, missing or unstable decoders, and
 the accidental reuse of `x[0]`. Test the actual chained inputs, not just the final
 score. Include HyperCine, qualified GoPro and mixed CFHD chains where available.
 
+### Read TV-range excursions separately from PSNR
+
+The [bounded FFmpeg control](validation/ISSUE383_FFMPEG_GENERATION_CONTROL.md)
+reports `cases.<pattern>.rows[].component_extrema` separately for Y, U and V.
+`below_tv_min` and `above_tv_max` count samples strictly outside the declared
+10-bit TV interval: 64–940 for Y and 64–960 for U/V, inclusive. `at_zero` and
+`at_1023` count the storage rails, not the TV limits. The counters neither clamp
+samples nor prove that clipping occurred. PSNR uses a peak of 1023 and cannot
+indicate which side of a range limit the samples landed on. If an older report
+lacks these fields, treat them as unmeasured, not zero.
+
+### Read 12-bit GBR(A) separately from the YUV path
+
+The bounded FFmpeg control accepts `--pixel-format` with the unchanged default
+`yuv422p10le` and the native 12-bit `gbrp12le` / `gbrap12le` layouts. Those two
+are admitted only by their exact names; `gbrp`, `gbrap`, 8-bit or other
+spellings are refused before any encoder or decoder process starts.
+
+For `gbrp12le` the report names its three components in stored order as
+`G`, `B`, `R`; `gbrap12le` adds `A` as a fourth component. They are never
+reported as `Y`, `U`, `V`. Alpha is measured as its own component at every
+generation and quality level; no claim is made that alpha is lossless. The
+12-bit sample domain is `0..4095`, enforced on the source and on every decoded
+frame, and PSNR uses a peak of 4095. `component_extrema` for a GBR(A) report
+contains `min`, `max`, `at_zero` and `at_4095`; TV-range counters such as
+`below_tv_min` and `above_tv_max` are YUV-only and are absent from an RGB
+report.
+
+No color flags are passed for a GBR(A) frame. The control records the actual
+metadata state reported by `ffprobe` for the measured AVIs (`color_range`,
+`color_space`, `color_primaries`, `color_transfer` as `unknown`;
+`chroma_location` as `unspecified`) rather than claiming requested flags.
+Scratch plans, scratch budgets, frame byte sizes and `-fs` bounds use the
+format-specific plane counts: 49,152 bytes per `gbrp12le` frame and 65,536
+bytes per `gbrap12le` frame.
+
+### Read 12-bit GBR(A) checker and edges separately from the other patterns
+
+For `gbrp12le` and `gbrap12le`, the `checker` and `edges` patterns are
+admitted with the same full 12-bit `0..4095` domain. `checker` sets every
+sample of every plane — `G`, `B`, `R` and, for `gbrap12le`, the separate `A` —
+to `0` or `4095` on an even `(x + y)` grid. `edges` is a half-width step at
+`x == width / 2`: the low half holds `0` except one isolated `4095` sample at
+`(width / 2 - 3, 5)`, and the high half holds `4095` except one isolated `0`
+sample at `(width / 2 + 3, 11)`. For `gbrap12le` the fourth plane carries
+the same pattern; it is not a flat `2048` component. A `4095` sample is the
+storage rail, not a TV-range limit: `below_tv_min` and `above_tv_max` remain
+absent from every GBR(A) report. `gbrp`, `gbrap` and other 8-bit aliases still
+admit neither pattern.
+
+The `gbrp12le` `checker` and `edges` patterns are measured across all six
+quality options as a 12-report matrix (2 patterns x 6 levels). The
+`gbrap12le` `checker` and `edges` patterns are measured across all six
+quality options as a separate 12-report matrix (2 patterns x 6 levels), with
+the fourth `A` plane reported as its own component in every row. Those
+reports are measurements, not a quality threshold, pass/fail bound or claim
+that alpha is lossless.
+
+This remains an FFmpeg-only control; the measured host and pinned FFmpeg build
+are recorded in each receipt. No Bayer format is listed by the
+pinned `cfhd` encoder and none is admitted; GPU/CUDA/Metal/Vulkan, 1080p/4K,
+private corpus, HyperCine/GoPro results and normative VC-5
+qualification stay out of scope and unmeasured.
+
+### Read decoder repeatability separately from PSNR
+
+The bounded FFmpeg control records
+`cases.<pattern>.fresh_process_decoder_repeat_sha256` (the primary decode plus
+four fresh-process decodes of the same immutable encoded packet) and
+`cases.<pattern>.same_process_decoder_repeat_sha256` (two decoder
+instances in one FFmpeg process). Both checks use generation 1 only.
+The root `worker_configuration` gives totals for the run. Each row reports
+the extra work in that generation, with both counts zero after generation 1.
+Thread counts record requested settings. The runner compares decoded bytes
+before recording hashes. A mismatch disqualifies the control.
+
+The earlier draft called the second list
+`persistent_session_decoder_repeat_sha256`. That name also referred to two
+separate instances. Reusing an SDK decoder handle remains untested
+(`sdk_session_reuse` is `NOT_RUN`). Treat absent evidence as unmeasured.
+Repeat agreement alone cannot establish pixel correctness.
+
+From the checkout root, bind `HYPERCINE_FFMPEG` to a trusted local executable
+and `HYPERCINE_FFMPEG_SHA256` to its independently verified digest. Run this
+POSIX shell example with scratch space outside the checkout:
+
+```sh
+(
+  set -eu
+  scratch=$(mktemp -d)
+  for quality in film1 film2; do
+    python3 -B tools/measure_cfhd_generations.py \
+      --ffmpeg "$HYPERCINE_FFMPEG" --ffmpeg-sha256 "$HYPERCINE_FFMPEG_SHA256" \
+      --case checker --quality "$quality" --output "$scratch/$quality.json"
+  done
+  python3 -B - "$scratch" <<'PY'
+import json
+from pathlib import Path
+import sys
+
+for quality in ("film1", "film2"):
+    report = json.loads((Path(sys.argv[1]) / (quality + ".json")).read_bytes())
+    first = report["cases"]["checker"]["rows"][0]
+    print(quality, "generation 1 luma PSNR:", first["versus_original"]["Y"]["psnr_db"])
+    for component in ("Y", "U", "V"):
+        fields = first["component_extrema"][component]
+        print(component, {key: fields[key] for key in (
+            "below_tv_min", "above_tv_max", "at_zero", "at_1023",
+        )})
+PY
+)
+```
+
+Each invocation runs all 50 generations; the example prints only the first
+row. In the [#501 control](https://github.com/louis-0hrs/HyperCine/pull/501),
+both first-generation luma PSNR values rounded to 50.6551 dB and neither had
+luma rail hits, but `film1` had 4,096 luma samples below 64 and 4,096 above
+940, while `film2` had none. Treat those counts as build- and case-specific,
+not universal presets or acceptance thresholds. This measures a synthetic
+FFmpeg chain, not HyperCine quality, GoPro interoperability or VC-5 conformance.
+
 ## Run the synthetic VC-5 evidence check
 
 The [partial inspector and synthetic packet guide](validation/VC5_INSPECTOR_303.md)
@@ -152,6 +273,79 @@ packet hash and source identifiers across the ledger and the report, and require
 command succeeds precisely because it observes that blocked verdict. This checks
 synthetic structure and evidence consistency, not normative VC-5 conformance,
 CFHD interoperability or decoded-pixel equality. It does not replace full CTest.
+
+The [partial artifact-scan guide](validation/VC5_INSPECTOR_303.md#artifact-scan)
+describes a bounded deterministic directory scan that reuses the inspector's
+evidence. It is partial and non-oracle: it does not decode, does not validate
+legacy CFHD payload structure, does not compare pixels and does not run a
+qualified reference decoder. A scan result is not a conformance PASS and does
+not replace the synthetic check, a decoder or full CTest.
+
+### Save the inspector report for review
+
+The tests discard their temporary files. To keep the packet, ledger, context and
+report for inspection, run this POSIX shell example from the checkout root with
+`TMPDIR` unset or pointing outside the checkout. It reuses the ledger test's
+synthetic context factory rather than hand-copying the inspector schema.
+
+```sh
+scratch=$(mktemp -d) && python3 -B - "$scratch" <<'PY'
+import json
+from pathlib import Path
+import runpy
+import subprocess
+import sys
+
+scratch = Path(sys.argv[1])
+generator = [sys.executable, "-B", "tools/vc5_synthetic_packet.py"]
+packet, ledger_file, context_file, report_file = (
+    scratch / name for name in ("packet.bin", "ledger.json", "context.json", "report.json")
+)
+for path, args in ((packet, ["--packet"]), (ledger_file, [])):
+    with path.open("xb") as output:
+        subprocess.run(generator + args, stdout=output, check=True, timeout=15)
+ledger = json.loads(ledger_file.read_bytes())
+context_for = runpy.run_path("tests/test_vc5_synthetic_ledger.py")["context_for"]
+context_file.write_text(json.dumps(context_for(ledger)), encoding="utf-8")
+result = subprocess.run(
+    [sys.executable, "-B", "tools/vc5_inspect.py", "--input", str(packet),
+     "--context", str(context_file)], capture_output=True, timeout=10,
+)
+report = json.loads(result.stdout)
+packet_identity = {key: ledger["packet"][key] for key in ("bytes", "sha256")}
+if (result.returncode != 2 or report.get("verdict") != "BLOCKED"
+        or report["syntax"]["status"] != "PASS" or report["input"] != packet_identity):
+    raise SystemExit("Unexpected synthetic inspector result")
+report_file.write_bytes(result.stdout)
+print("Saved report:", report_file)
+PY
+```
+
+The example exits successfully only after checking the inspector's expected exit
+2, the structured verdict and the reported packet identity. `context.json` is
+synthetic and records no decoder run. Keep these exploratory files in scratch;
+they are not conformance evidence or a substitute for the tests above.
+
+### Interpret the inspector exit and JSON together
+
+For inspection (`--input` and `--context`), exit 2 has two forms. A report
+with `schema: "hypercine.vc5-evidence/1"` and `verdict: "BLOCKED"` contains
+inspection evidence. For the recipe above, `syntax.status` is `PASS`; the
+`checks` rows say which prerequisites are missing. A refusal such as an
+unreadable context also exits 2, but returns only
+`{"error":"INSPECTION_REFUSED","verdict":"BLOCKED"}`. It produced no evidence
+report, and callers must not try to read `syntax`, `input` or `checks` from it.
+
+| Exit | Interpretation for an inspection caller |
+| :--- | :--- |
+| 1 | A report with `verdict: "FAIL"`; read `reason` and `checks` for the demonstrated failure. |
+| 2 | A `BLOCKED` report or a refusal without a report; distinguish them by the JSON form above. |
+| 3 | A report with `verdict: "UNQUALIFIED"` or `"NOT_APPLICABLE"`; preserve the distinction. Legacy framing under `identify` is not a VC-5 failure or a CFHD validation. |
+
+Keep a finite process deadline and treat a timeout, missing JSON or an
+unexpected exit/JSON combination as an execution error, not an acceptance
+verdict. `--help` exits 0 with help text, not an evidence report. No exit or
+report from this partial inspector establishes conformance.
 
 ## Migration and executable milestones
 
