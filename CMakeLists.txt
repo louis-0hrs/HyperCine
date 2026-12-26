@@ -143,6 +143,15 @@ function(hypercine_register_sdk_free_contracts)
         "${PROJECT_SOURCE_DIR}/tests/test_s26_s25_output_parser.py")
     set_tests_properties(s26_s25_output_parser s26_s25_output_parser_optimized
         PROPERTIES LABELS "validation;s26-llvmpipe-parser" TIMEOUT 30)
+    # S27: the llvmpipe ceilings lane and its S26 predecessor share one
+    # explicit opt-in. Default configurations register neither; an explicit
+    # invalid/missing ICD stays registered and fails closed at run time.
+    add_test(NAME s27_llvmpipe_inventory COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_s27_llvmpipe_inventory.py")
+    add_test(NAME s27_llvmpipe_inventory_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_s27_llvmpipe_inventory.py")
+    set_tests_properties(s27_llvmpipe_inventory s27_llvmpipe_inventory_optimized
+        PROPERTIES LABELS "validation;s27-llvmpipe-inventory" TIMEOUT 120)
     # #381: the oracle subprocess and privacy controls are mandatory in both
     # Python modes; actual Debian identity remains host-dependent, never fake PASS.
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/tests/test_ffmpeg_oracle_qualification.py" OR
@@ -1258,6 +1267,22 @@ if(HYPERCINE_BUILD_STANDALONE)
                         "$<TARGET_FILE:test_vulkan_host_cached_memory_4k>")
                 set_tests_properties(vulkan_host_cached_memory_4k_llvmpipe PROPERTIES
                     LABELS "vulkan;linux;software;llvmpipe-opt-in" TIMEOUT 600 RUN_SERIAL TRUE
+                    ENVIRONMENT "HYPERCINE_LLVMPIPE_ICD=${HYPERCINE_LLVMPIPE_ICD}")
+            endif()
+            # S27 shares S26's explicit opt-in: without HYPERCINE_LLVMPIPE_ICD
+            # the ceilings lane is not registered, so a supported default
+            # Vulkan configuration stays green instead of failing in the
+            # wrapper's mandatory ICD check. With the opt-in set (even to a
+            # missing/invalid path) both tests stay registered and fail closed
+            # at run time; there is no SKIP_RETURN_CODE.
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HYPERCINE_LLVMPIPE_ICD)
+                add_test(NAME vulkan_host_cached_memory_4k_llvmpipe_ceilings
+                    COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_llvmpipe_ceilings.py"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_llvmpipe.py"
+                        "$<TARGET_FILE:test_vulkan_host_cached_memory_4k>")
+                set_tests_properties(vulkan_host_cached_memory_4k_llvmpipe_ceilings PROPERTIES
+                    LABELS "vulkan;linux;software;llvmpipe-opt-in" TIMEOUT 660 RUN_SERIAL TRUE
                     ENVIRONMENT "HYPERCINE_LLVMPIPE_ICD=${HYPERCINE_LLVMPIPE_ICD}")
             endif()
             # #420 S5a: 1080p throughput table, test-only. S5b rollback

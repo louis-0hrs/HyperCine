@@ -143,7 +143,12 @@ def main():
         return fail("cannot start S25 binary: %s" % exc)
 
     output = child.stdout or ""
+    # The shared parser validates the S25 LLVMPIPE_QUALIFICATION row, but S26
+    # keeps its published twenty-line stdout contract (12 negative + 5 S25
+    # summary + 3 S26 rows) so downstream S27 wrappers stay unchanged.
     for line in output.splitlines():
+        if line.startswith("S25 LLVMPIPE_QUALIFICATION: "):
+            continue
         print(line)
 
     try:
