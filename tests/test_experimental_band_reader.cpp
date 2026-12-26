@@ -10,9 +10,12 @@
 // sample carries the same bands plus a sized metadata blob, which the walk
 // skips. The existing CPU inverse then consumes the cubic knots and that
 // lowpass. Those planes match the same inverse of the forward coefficients
-// after the same quantizer and knot. They are not the source samples, and
-// this is not a BGRA picture. This standalone tree does not link the
-// reference SDK, so DecodeBandRuns is not the oracle.
+// after the same quantizer and knot. They are not the source samples. The
+// FilmScan planes then go through the same BGRA search the reconstruct test
+// already uses. That search is not a decoder entry. Odd-pixel chroma stays
+// unresolved, and prescale 2 still does not return the source. This
+// standalone tree does not link the reference SDK, so DecodeBandRuns is not
+// the oracle.
 
 #include "hypercine/filmscan3.h"
 #include "hypercine/wavelet.h"
@@ -26,7 +29,6 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
-#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -353,6 +355,118 @@ int MaxAbs(const Plane& a, const Plane& b) {
     return max_abs;
 }
 
+
+int Term(int pixel, int coeff) {
+    const long long product = static_cast<long long>(pixel) * coeff;
+    if (product >= 0) return static_cast<int>(product / 512);
+    return static_cast<int>(-(((-product) + 511) / 512));
+}
+
+int Code(int r, int g, int b, int c0, int c1, int c2, int offset) {
+    const int value = Term(r, c0) + Term(g, c1) + Term(b, c2);
+    const int scaled = 4 * value + offset;
+    return scaled >= 0 ? scaled / 16 : -(((-scaled) + 15) / 16);
+}
+
+int Luma(int r, int g, int b) { return Code(r, g, b, 1499, 5029, 507, 1024); }
+int CrOf(int r, int g, int b) { return Code(r, g, b, 3596, -3268, -327, 8192); }
+int CbOf(int r, int g, int b) { return Code(r, g, b, -827, -2768, 3596, 8192); }
+
+struct Rgb { int r = 0, g = 0, b = 0; int hits = 0; };
+
+std::array<std::vector<int>, 400> BluesForLumaNeed() {
+    std::array<std::vector<int>, 400> table;
+    for (int b = 0; b < 256; ++b) {
+        const int need = Term(b, 507);
+        if (need < 0 || need >= static_cast<int>(table.size())) Fail("luma term left the table");
+        table[static_cast<std::size_t>(need)].push_back(b);
+    }
+    return table;
+}
+
+// Same search as the reconstruct test. Not a new color converter.
+Rgb InvertCode(int y, int cr, int cb, const std::array<std::vector<int>, 400>& blues) {
+    int hits = 0;
+    Rgb found;
+    for (int extra = 0; extra < 4; ++extra) {
+        const int value = 4 * (y - 64) + extra;
+        for (int r = 0; r < 256; ++r) {
+            const int red = Term(r, 1499);
+            for (int g = 0; g < 256; ++g) {
+                const int need = value - red - Term(g, 5029);
+                if (need < 0 || need >= static_cast<int>(blues.size())) continue;
+                for (int b : blues[static_cast<std::size_t>(need)]) {
+                    if (CrOf(r, g, b) != cr || CbOf(r, g, b) != cb || Luma(r, g, b) != y) continue;
+                    ++hits;
+                    found = Rgb{r, g, b, 1};
+                    if (hits > 1) return Rgb{0, 0, 0, 2};
+                }
+            }
+        }
+    }
+    return hits == 1 ? found : Rgb{};
+}
+
+struct Picture {
+    std::vector<uint8_t> bgra;
+    std::size_t unresolved = 0;
+    std::size_t absent = 0;
+    std::size_t ambiguous = 0;
+};
+
+Picture ToBgra(const Plane& y, const Plane& cr, const Plane& cb, const std::array<std::vector<int>, 400>& blues) {
+    if (cr.width * 2 != y.width || cb.width != cr.width || cr.height != y.height || cb.height != y.height)
+        Fail("reconstructed color planes are not 4:2:2");
+    Picture out;
+    out.bgra.assign(static_cast<std::size_t>(y.width) * y.height * 4u, 0);
+    for (int row = 0; row < y.height; ++row) {
+        const int image_row = y.height - 1 - row;
+        for (int x = 0; x < y.width; ++x) {
+            const int chroma_x = x / 2;
+            const Rgb rgb = InvertCode(
+                y.pixels[static_cast<std::size_t>(row) * y.stride + x],
+                cr.pixels[static_cast<std::size_t>(row) * cr.stride + chroma_x],
+                cb.pixels[static_cast<std::size_t>(row) * cb.stride + chroma_x], blues);
+            auto* pixel = out.bgra.data() + (static_cast<std::size_t>(image_row) * y.width + x) * 4u;
+            if (rgb.hits != 1) {
+                ++out.unresolved;
+                if (rgb.hits == 0) ++out.absent;
+                else ++out.ambiguous;
+                continue;
+            }
+            pixel[0] = static_cast<uint8_t>(rgb.b);
+            pixel[1] = static_cast<uint8_t>(rgb.g);
+            pixel[2] = static_cast<uint8_t>(rgb.r);
+            pixel[3] = 255;
+        }
+    }
+    return out;
+}
+
+std::size_t ImageDiffer(const std::vector<uint8_t>& a, const std::vector<uint8_t>& b) {
+    if (a.size() != b.size()) Fail("image size diverged");
+    std::size_t n = 0;
+    for (std::size_t i = 0; i < a.size(); i += 4)
+        if (a[i] != b[i] || a[i + 1] != b[i + 1] || a[i + 2] != b[i + 2] || a[i + 3] != b[i + 3]) ++n;
+    return n;
+}
+
+struct Report {
+    std::size_t source_gap = 0;
+    int max_abs = 0;
+    int unquant_max_abs = 0;
+    std::size_t quant_gap = 0;
+    int quant_max_abs = 0;
+    std::size_t bgra_source_gap = 0;
+    std::size_t bgra_even_gap = 0;
+    std::size_t bgra_odd_gap = 0;
+    std::size_t bgra_unresolved = 0;
+    std::size_t bgra_absent = 0;
+    std::size_t bgra_ambiguous = 0;
+    std::size_t unquant_absent = 0;
+    std::size_t unquant_ambiguous = 0;
+};
+
 }  // namespace
 
 int main() {
@@ -455,12 +569,13 @@ int main() {
                 pixel[3] = 255;
             }
         auto check = [](const SampleBands& bands, const hypercine::standalone::Planes& color, auto quant_of,
-                        bool film_quant, const char* name) {
+                        bool film_quant, const uint8_t* bgra, std::size_t bgra_bytes, const char* name) -> Report {
             if (bands.lowpass.size() != 3 || bands.highpass.size() != 27) Fail(std::string(name) + " band count");
+            Report report;
             std::size_t high = 0;
-            std::size_t gap = 0;
-            int max_abs = 0;
-            int unquant_max = 0;
+            std::vector<Plane> exact_planes;
+            std::vector<Plane> loss_planes;
+            std::vector<Plane> packet_planes;
             for (int channel = 0; channel < 3; ++channel) {
                 std::vector<Plane> packet_high;
                 std::vector<Plane> knot_high;
@@ -484,7 +599,7 @@ int main() {
                 loss = InverseOnce(loss, fine.bands[1], fine.bands[2], fine.bands[3]);
                 if (!ActiveDiffer(loss, source_plane))
                     Fail(std::string(name) + " prescale-2 stage matched its source");
-                unquant_max = std::max(unquant_max, MaxAbs(loss, source_plane));
+                report.unquant_max_abs = std::max(report.unquant_max_abs, MaxAbs(loss, source_plane));
                 const auto& low = bands.lowpass[static_cast<std::size_t>(channel)];
                 if (low.width != coarse.bands[0].width || low.height != coarse.bands[0].height || low.quant != 1)
                     Fail(std::string(name) + " lowpass tags");
@@ -525,15 +640,63 @@ int main() {
                     Fail(std::string(name) + " packet inverse diverged from the quantized forward");
                 if (from_packet.width != source_plane.width || from_packet.height != source_plane.height)
                     Fail(std::string(name) + " inverse size");
-                gap += ActiveDiffer(from_packet, source_plane);
-                max_abs = std::max(max_abs, MaxAbs(from_packet, source_plane));
+                report.source_gap += ActiveDiffer(from_packet, source_plane);
+                report.max_abs = std::max(report.max_abs, MaxAbs(from_packet, source_plane));
+                report.quant_gap += ActiveDiffer(from_packet, loss);
+                report.quant_max_abs = std::max(report.quant_max_abs, MaxAbs(from_packet, loss));
+                if (film_quant) {
+                    exact_planes.push_back(exact);
+                    loss_planes.push_back(loss);
+                    packet_planes.push_back(from_packet);
+                }
             }
-            if (!gap) Fail(std::string(name) + " reconstruction matched the source planes");
-            return std::tuple<std::size_t, int, int>{gap, max_abs, unquant_max};
+            if (!report.source_gap) Fail(std::string(name) + " reconstruction matched the source planes");
+            if (!film_quant) return report;
+            if (packet_planes.size() != 3 || !bgra ||
+                bgra_bytes != static_cast<std::size_t>(packet_planes[0].width) * packet_planes[0].height * 4u)
+                Fail("filmscan picture bytes");
+            if (exact_planes.size() != 3 || loss_planes.size() != 3) Fail("picture planes");
+            const auto blues = BluesForLumaNeed();
+            const auto exact_picture = ToBgra(exact_planes[0], exact_planes[1], exact_planes[2], blues);
+            const auto loss_picture = ToBgra(loss_planes[0], loss_planes[1], loss_planes[2], blues);
+            const auto packet_picture = ToBgra(packet_planes[0], packet_planes[1], packet_planes[2], blues);
+            const int width = packet_planes[0].width;
+            const int height = packet_planes[0].height;
+            std::size_t even_miss = 0;
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; x += 2) {
+                    const auto at = (static_cast<std::size_t>(y) * width + x) * 4u;
+                    if (exact_picture.bgra[at] != bgra[at] || exact_picture.bgra[at + 1] != bgra[at + 1] ||
+                        exact_picture.bgra[at + 2] != bgra[at + 2])
+                        ++even_miss;
+                }
+            if (even_miss) Fail("prescale-0 even pixels did not return: " + std::to_string(even_miss));
+            // Odd pixels share the neighboring chroma, so a code can have no
+            // 8-bit triple. Even pixels of the prescale-0 chain must return.
+            if (!exact_picture.unresolved) Fail("4:2:2 odd pixels were all resolved");
+            report.bgra_source_gap = ImageDiffer(packet_picture.bgra, std::vector<uint8_t>(bgra, bgra + bgra_bytes));
+            report.bgra_unresolved = packet_picture.unresolved;
+            report.bgra_absent = packet_picture.absent;
+            report.bgra_ambiguous = packet_picture.ambiguous;
+            report.unquant_absent = loss_picture.absent;
+            report.unquant_ambiguous = loss_picture.ambiguous;
+            // An unresolved pixel is stored as zeros. A source pixel that is
+            // also zero in RGB is not a decoded match.
+            for (int y = 0; y < height; ++y)
+                for (int x = 0; x < width; ++x) {
+                    const auto at = (static_cast<std::size_t>(y) * width + x) * 4u;
+                    const bool resolved = packet_picture.bgra[at + 3] == 255;
+                    const bool miss = !resolved || packet_picture.bgra[at] != bgra[at] ||
+                                      packet_picture.bgra[at + 1] != bgra[at + 1] ||
+                                      packet_picture.bgra[at + 2] != bgra[at + 2];
+                    if (miss) (x & 1 ? report.bgra_odd_gap : report.bgra_even_gap) += 1;
+                }
+            if (!report.bgra_source_gap) Fail("packet picture matched the source");
+            return report;
         };
         const auto standalone = ReadSampleBands(EncodeBgra(image.data(), image.size(), 128, 24, 128 * 4));
         const auto standalone_gap = check(standalone, ConvertBgra(image.data(), image.size(), 128, 24, 128 * 4),
-              [](int, int, int) { return 2u; }, false, "standalone");
+              [](int, int, int) { return 2u; }, false, nullptr, 0, "standalone");
         for (const auto& band : standalone.highpass)
             if (band.quant != 2) Fail("standalone quant tag");
 
@@ -546,15 +709,27 @@ int main() {
                   if (quant < 1) Fail("filmscan quant table");
                   return quant;
               },
-              true, "filmscan");
+              true, image.data(), image.size(), "filmscan");
         std::cout << "PASS experimental band reader highpass=27 lowpass=3 filmscan=1 gap=" << gap
                   << " knot=" << knot
-                  << " standalone_source_gap=" << std::get<0>(standalone_gap)
-                  << " standalone_maxabs=" << std::get<1>(standalone_gap)
-                  << " standalone_unquant_maxabs=" << std::get<2>(standalone_gap)
-                  << " filmscan_source_gap=" << std::get<0>(filmscan_gap)
-                  << " filmscan_maxabs=" << std::get<1>(filmscan_gap)
-                  << " filmscan_unquant_maxabs=" << std::get<2>(filmscan_gap) << "\n";
+                  << " standalone_source_gap=" << standalone_gap.source_gap
+                  << " standalone_maxabs=" << standalone_gap.max_abs
+                  << " standalone_unquant_maxabs=" << standalone_gap.unquant_max_abs
+                  << " standalone_quant_gap=" << standalone_gap.quant_gap
+                  << " standalone_quant_maxabs=" << standalone_gap.quant_max_abs
+                  << " filmscan_source_gap=" << filmscan_gap.source_gap
+                  << " filmscan_maxabs=" << filmscan_gap.max_abs
+                  << " filmscan_unquant_maxabs=" << filmscan_gap.unquant_max_abs
+                  << " filmscan_quant_gap=" << filmscan_gap.quant_gap
+                  << " filmscan_quant_maxabs=" << filmscan_gap.quant_max_abs
+                  << " filmscan_bgra_source_gap=" << filmscan_gap.bgra_source_gap
+                  << " filmscan_bgra_even=" << filmscan_gap.bgra_even_gap
+                  << " filmscan_bgra_odd=" << filmscan_gap.bgra_odd_gap
+                  << " filmscan_bgra_unresolved=" << filmscan_gap.bgra_unresolved
+                  << " filmscan_bgra_absent=" << filmscan_gap.bgra_absent
+                  << " filmscan_bgra_ambiguous=" << filmscan_gap.bgra_ambiguous
+                  << " filmscan_unquant_absent=" << filmscan_gap.unquant_absent
+                  << " filmscan_unquant_ambiguous=" << filmscan_gap.unquant_ambiguous << "\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
