@@ -9,12 +9,16 @@
 // picture compared here is the CPU reconstruction, not the source frame.
 
 #include "metal_inverse.h"
+#include "metal_inverse_experimental.h"
 #include "hypercine/filmscan3.h"
 #include "hypercine/standalone.h"
 #include "hypercine/wavelet.h"
 
+#include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdint>
+#include <cstdlib>
 #include <iostream>
 #include <stdexcept>
 #include <string>
@@ -164,6 +168,114 @@ std::size_t ImageDiffer(const std::vector<uint8_t>& a, const std::vector<uint8_t
     return n;
 }
 
+
+void CheckResident(const std::string& name, const WaveletLevel* const* waves, const Plane* const* expect, int count) {
+    Plane snaps[3] = {Plane(1, 1), Plane(1, 1), Plane(1, 1)};
+    hypercine::detail::MetalInverseChainLevel levels[3] = {};
+    for (int i = 0; i < count; ++i) {
+        snaps[i] = Plane(expect[i]->width, expect[i]->height);
+        auto& level = levels[i];
+        level = {};
+        if (i == 0) {
+            level.ll = waves[i]->bands[0].pixels.data();
+            level.ll_stride = waves[i]->bands[0].stride;
+        }
+        level.lh = waves[i]->bands[1].pixels.data();
+        level.lh_stride = waves[i]->bands[1].stride;
+        level.hl = waves[i]->bands[2].pixels.data();
+        level.hl_stride = waves[i]->bands[2].stride;
+        level.hh = waves[i]->bands[3].pixels.data();
+        level.hh_stride = waves[i]->bands[3].stride;
+        level.width = waves[i]->bands[0].width;
+        level.height = waves[i]->bands[0].height;
+        level.snapshot = snaps[i].pixels.data();
+        level.snapshot_stride = snaps[i].stride;
+    }
+    if (hypercine::detail::MetalInverseExperimentalChain(levels, count) != HYPERCINE_STATUS_SUCCESS)
+        Fail(name + " resident chain failed");
+    for (int i = 0; i < count; ++i)
+        if (Differ(snaps[i], *expect[i]))
+            Fail(name + " resident stage " + std::to_string(i) + " diverged from CPU");
+}
+
+double Median(double* values, int count) {
+    std::sort(values, values + count);
+    return values[count / 2];
+}
+
+void BenchResident(int width, int height) {
+    Plane source(width, height);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            source.pixels[static_cast<std::size_t>(y) * source.stride + x] =
+                static_cast<int16_t>(((x * 17 + y * 3) & 4095) - 1500);
+    const WaveletLevel fine = Forward(source, 0);
+    const WaveletLevel middle = Forward(fine.bands[0], 0);
+    const WaveletLevel coarse = Forward(middle.bands[0], 0);
+    Plane host_low(coarse.bands[0].width * 2, coarse.bands[0].height * 2);
+    Plane host_mid(middle.bands[0].width * 2, middle.bands[0].height * 2);
+    Plane host_color(width, height);
+    auto host_once = [&]() {
+        auto run = [](const Plane& ll, const Plane& lh, const Plane& hl, const Plane& hh, Plane& dst) {
+            if (hypercine::detail::MetalInverseSpatial2D(
+                    ll.pixels.data(), ll.stride, lh.pixels.data(), lh.stride, hl.pixels.data(), hl.stride,
+                    hh.pixels.data(), hh.stride, ll.width, ll.height, dst.pixels.data(), dst.stride) !=
+                HYPERCINE_STATUS_SUCCESS)
+                Fail("host bench inverse failed");
+        };
+        run(coarse.bands[0], coarse.bands[1], coarse.bands[2], coarse.bands[3], host_low);
+        run(host_low, middle.bands[1], middle.bands[2], middle.bands[3], host_mid);
+        run(host_mid, fine.bands[1], fine.bands[2], fine.bands[3], host_color);
+    };
+    auto resident_once = [&](Plane& low, Plane& mid, Plane& color) {
+        const WaveletLevel* waves[] = {&coarse, &middle, &fine};
+        hypercine::detail::MetalInverseChainLevel levels[3] = {};
+        Plane* snaps[] = {&low, &mid, &color};
+        for (int i = 0; i < 3; ++i) {
+            auto& level = levels[i];
+            level = {};
+            if (i == 0) {
+                level.ll = waves[i]->bands[0].pixels.data();
+                level.ll_stride = waves[i]->bands[0].stride;
+            }
+            level.lh = waves[i]->bands[1].pixels.data();
+            level.lh_stride = waves[i]->bands[1].stride;
+            level.hl = waves[i]->bands[2].pixels.data();
+            level.hl_stride = waves[i]->bands[2].stride;
+            level.hh = waves[i]->bands[3].pixels.data();
+            level.hh_stride = waves[i]->bands[3].stride;
+            level.width = waves[i]->bands[0].width;
+            level.height = waves[i]->bands[0].height;
+            level.snapshot = snaps[i]->pixels.data();
+            level.snapshot_stride = snaps[i]->stride;
+        }
+        if (hypercine::detail::MetalInverseExperimentalChain(levels, 3) != HYPERCINE_STATUS_SUCCESS)
+            Fail("resident bench failed");
+    };
+    host_once();
+    Plane low(coarse.bands[0].width * 2, coarse.bands[0].height * 2);
+    Plane mid(middle.bands[0].width * 2, middle.bands[0].height * 2);
+    Plane color(width, height);
+    resident_once(low, mid, color);
+    constexpr int kIters = 7;
+    double host_ms[kIters] = {};
+    double resident_ms[kIters] = {};
+    for (int i = 0; i < kIters; ++i) {
+        const auto t0 = std::chrono::steady_clock::now();
+        host_once();
+        host_ms[i] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
+        if (i == 0 && (Differ(host_low, low) || Differ(host_mid, mid) || Differ(host_color, color)))
+            Fail("bench host and resident stages diverged");
+        const auto t1 = std::chrono::steady_clock::now();
+        resident_once(low, mid, color);
+        resident_ms[i] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+    }
+    std::cout << "resident bench " << width << "x" << height
+              << " host_median_ms=" << Median(host_ms, kIters)
+              << " resident_median_ms=" << Median(resident_ms, kIters)
+              << " iters=" << kIters << '\n';
+}
+
 }  // namespace
 
 int main() {
@@ -172,6 +284,34 @@ int main() {
             std::cerr << "SKIP: no Metal device\n";
             return 77;
         }
+        if (hypercine::detail::MetalInverseExperimentalChain(nullptr, 1) != HYPERCINE_STATUS_INVALID_ARGUMENT)
+            Fail("chain accepted a null level list");
+        {
+            Plane band(8, 8);
+            Plane marker(16, 16);
+            for (int16_t& sample : marker.pixels) sample = 0x1111;
+            hypercine::detail::MetalInverseChainLevel bad[2] = {};
+            bad[0].ll = band.pixels.data();
+            bad[0].ll_stride = band.stride;
+            bad[0].lh = band.pixels.data();
+            bad[0].lh_stride = band.stride;
+            bad[0].hl = band.pixels.data();
+            bad[0].hl_stride = band.stride;
+            bad[0].hh = band.pixels.data();
+            bad[0].hh_stride = band.stride;
+            bad[0].width = 8;
+            bad[0].height = 8;
+            bad[0].snapshot = marker.pixels.data();
+            bad[0].snapshot_stride = marker.stride;
+            bad[1] = bad[0];
+            bad[1].ll = nullptr;
+            bad[1].width = 8;
+            if (hypercine::detail::MetalInverseExperimentalChain(bad, 2) != HYPERCINE_STATUS_INVALID_ARGUMENT)
+                Fail("chain accepted a level that does not double");
+            for (int16_t sample : marker.pixels)
+                if (sample != 0x1111) Fail("rejected chain wrote a snapshot");
+        }
+
         const auto blues = BluesForLumaNeed();
         for (int r = 0; r < 256; r += 17)
             for (int g = 0; g < 256; g += 19)
@@ -244,6 +384,12 @@ int main() {
             lossy_cpu[c] = InverseLevel(cpu_from_recon, film_fine.bands[1], film_fine.bands[2], film_fine.bands[3], false);
             lossy_metal[c] = InverseLevel(metal_from_recon, film_fine.bands[1], film_fine.bands[2], film_fine.bands[3], true);
             RequireSame(std::string(names[c]) + " chained color", lossy_cpu[c], lossy_metal[c]);
+            const WaveletLevel* exact_waves[] = {&middle, &fine};
+            const Plane* exact_expect[] = {&cpu_mid, &exact_cpu[c]};
+            CheckResident(std::string(names[c]) + " prescale0", exact_waves, exact_expect, 2);
+            const WaveletLevel* film_waves[] = {&film_coarse, &film_middle, &film_fine};
+            const Plane* film_expect[] = {&cpu_coarse, &cpu_from_recon, &lossy_cpu[c]};
+            CheckResident(std::string(names[c]) + " prescale2", film_waves, film_expect, 3);
         }
 
         const auto exact_picture = ToBgra(exact_cpu[0], exact_cpu[1], exact_cpu[2], blues);
@@ -267,6 +413,14 @@ int main() {
         if (ImageDiffer(lossy_picture.bgra, lossy_metal_picture.bgra)) Fail("prescale reference image diverged");
         const auto source_gap = ImageDiffer(lossy_picture.bgra, source);
         if (!source_gap) Fail("prescale-2 picture unexpectedly matched the source");
+        if (std::getenv("HYPERCINE_CHAIN_BENCH")) {
+            try {
+                BenchResident(1920, 1080);
+                BenchResident(3840, 2160);
+            } catch (const std::exception& ex) {
+                Fail(std::string("resident bench ") + ex.what());
+            }
+        }
         std::cout << "PASS experimental reconstruct"
                   << " prescale0_even_exact=1"
                   << " prescale0_odd_mismatch=" << odd_miss
