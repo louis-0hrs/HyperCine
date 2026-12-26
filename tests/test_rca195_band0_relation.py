@@ -84,11 +84,11 @@ class CommittedRecordTests(unittest.TestCase):
         record = contract.validate()
         self.assertEqual(record["validate"]["signature_line"], 26)
         self.assertEqual(record["validate"]["missing_producer_line"], 53)
-        self.assertEqual(record["admitted_input"]["signature_line"], 324)
-        self.assertEqual(record["admitted_input"]["joint_admission_line"], 344)
-        self.assertEqual(record["publish_plane"]["signature_line"], 221)
-        self.assertEqual(record["publish_plane"]["key_guard_line"], 233)
-        self.assertEqual(record["input_plane"]["identity_line"], 272)
+        self.assertEqual(record["admitted_input"]["signature_line"], 334)
+        self.assertEqual(record["admitted_input"]["joint_admission_line"], 354)
+        self.assertEqual(record["publish_plane"]["signature_line"], 231)
+        self.assertEqual(record["publish_plane"]["key_guard_line"], 243)
+        self.assertEqual(record["input_plane"]["identity_line"], 282)
         self.assertEqual(record["task_key"]["equality_line"], 43)
 
 
@@ -168,7 +168,7 @@ class ScratchDriftTests(unittest.TestCase):
         write_lf(path, text.replace(marker, "// extra note\n" + marker, 1))
         record = contract.validate(self.root)
         self.assertEqual(record["validate"]["signature_line"], 27)
-        self.assertEqual(record["publish_plane"]["key_guard_line"], 234)
+        self.assertEqual(record["publish_plane"]["key_guard_line"], 244)
 
 
 class SelfTestTests(unittest.TestCase):

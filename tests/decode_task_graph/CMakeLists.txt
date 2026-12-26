@@ -149,6 +149,22 @@ if(HYPERCINE_BUILD_TESTS)
         TIMEOUT 30
         PASS_REGULAR_EXPRESSION "DECODE-S3 PASS")
 
+    # S1 producer relation (issue #195). Synthetic only: the reported case is
+    # a consumer that declares {band 1, band 0} and reads band 1 under the
+    # name band 0. The typed overloads admit the declared producer key
+    # instead of the ordinal. Removing that key admission (falling back to the
+    # ordinal path) must turn S1-typed-band0 red.
+    add_executable(test_scheduler_band0_relation_195 test_scheduler_band0_relation_195.cpp)
+    target_link_libraries(test_scheduler_band0_relation_195
+        PRIVATE hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_band0_relation_195_workers_${workers}
+                 COMMAND test_scheduler_band0_relation_195 ${workers})
+        set_tests_properties(scheduler_band0_relation_195_workers_${workers} PROPERTIES
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "SCHEDULER-BAND0 PASS")
+    endforeach()
+
     # T4 plane dependency (issue #144). Synthetic four-band edge plus the
     # generation budget. Not a decoder and not a fix for the #195 SDK races.
     # Guards: T4-EXTENT, T4-BUDGET, T4-KEY, T4-STALE, T4-IDENTITY, T4-GEOMETRY.

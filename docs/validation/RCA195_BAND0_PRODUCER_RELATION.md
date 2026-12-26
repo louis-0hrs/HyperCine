@@ -22,24 +22,24 @@ overload of Drafts #538/#578 is not part of this slice and is not claimed.
 
 ## Source anchors
 
-Base `main` `0f355eeb38d6fc674c9846d4287db37e8a73dc91` (tree
-`1525d7325ed99b484e7a42b8e6743a35c5f3cf54`). Only these two wrapper files
+Source tree after forward-merging `main` `488fa42d66a8974ea0efe49e3f53976c356e77b5`
+(tree `c7b8615e3caad6a53afa4257e546df71bc831660`). Only these two wrapper files
 are read; no path in the frozen reference tree is cited.
 
 | File | LF SHA-256 | Lines |
 | --- | --- | ---: |
-| `src/core/decode_task_graph.cpp` | `2600c5ef8eb437e6ff7ccc5a7ca71d5d916194d540dc2e9acf17a1679b6e5ada` | 547 |
-| `src/core/decode_task_graph.h` | `c53d65727eda76be288110cdbdb78dd6ae9ca08dedab9d87481fbdd0d7a79207` | 467 |
+| `src/core/decode_task_graph.cpp` | `8f8e2efebcbd4a823e0120ac8fe0b2fcf1a8740d44a822dfea9d24493141aa99` | 619 |
+| `src/core/decode_task_graph.h` | `601b802b13c3e4bce7f5dcb2c040a8669d8e946d3daca625b09d9277eb2aad43` | 517 |
 
 ## The relation derived from source
 
 | Rule id | Function | Signature line | Guard lines |
 | --- | --- | ---: | --- |
 | `producer-existence` | `DecodeTaskGraph::validate()` | 26 | duplicate key 38, duplicate edge 50, producer lookup 52, missing producer 53, cycle 65 |
-| `joint-admission` | `admitted_input()` | 324 | stop/error precedence 330, acquire-load 333, zero version 334, generation 337, joint admission 344 |
-| `plane-key` | `publish_plane()` | 221 | key guard 233, extent 244, budget 248, copy commit 252 |
-| `plane-publication` | `publish_plane()` | 221 | state 227, version 228, field checks 229, extent 244, budget 248, copy commit 252 |
-| `typed-plane` | `input_plane()` | 260 | generation 267, stop/error 268, key comparison 272, `admitted_input()` 276, extent 281 |
+| `joint-admission` | `admitted_input()` | 334 | stop/error precedence 340, acquire-load 343, zero version 344, generation 347, joint admission 354 |
+| `plane-key` | `publish_plane()` | 231 | key guard 243, extent 254, budget 258, copy commit 262 |
+| `plane-publication` | `publish_plane()` | 231 | state 237, version 238, field checks 239, extent 254, budget 258, copy commit 262 |
+| `typed-plane` | `input_plane()` | 270 | generation 277, stop/error 278, key comparison 282, `admitted_input()` 286, extent 291 |
 | `producer-relation` | `TaskKey::operator==` | 43 | equality of channel, transform, level, frame and band |
 
 What the graph admits today:
