@@ -23,7 +23,8 @@
 // existing search was run on that map. On the pinned stride it returns
 // the other pixel, or no pixel. A hit there is still the wrong pixel. A reconstructed 1920x1080
 // code is counted against that image. None of these reconstructed
-// triples is in it. The count is not a picture. Prescale 2 still does not return the source. The same
+// triples is in it. The prescale-2 inverse, before quantization, is
+// counted separately. Neither count is a picture. Prescale 2 still does not return the source. The same
 // walk runs for all six session qualities. The wavelet stays the 0,2,0
 // prescale chain; only the quant tables change. A second frame is
 // deterministic noise, so the 27 payloads are dense, and it uses the same
@@ -651,6 +652,9 @@ struct Report {
     std::size_t code_source = 0;
     std::size_t code_false = 0;
     std::size_t code_absent = 0;
+    std::size_t loss_source = 0;
+    std::size_t loss_false = 0;
+    std::size_t loss_absent = 0;
     int max_abs = 0;
     int unquant_max_abs = 0;
     std::size_t quant_gap = 0;
@@ -1082,6 +1086,35 @@ int main() {
                     Fail(std::string(name) + " code class count");
                 if (report.code_source || report.code_false)
                     Fail(std::string(name) + " reconstructed triple landed in the exact image");
+                if (loss_planes.size() != 3) Fail(std::string(name) + " loss planes");
+                const Plane& loss_y = loss_planes[0];
+                const Plane& loss_cr = loss_planes[1];
+                const Plane& loss_cb = loss_planes[2];
+                if (loss_y.width != y_plane.width || loss_cr.width != cr_plane.width || loss_cb.width != cb_plane.width)
+                    Fail(std::string(name) + " loss shape");
+                for (int row = 0; row < loss_y.height; ++row) {
+                    for (int x = 0; x < loss_y.width; ++x) {
+                        const int chroma_x = x / 2;
+                        const int y_code = loss_y.pixels[static_cast<std::size_t>(row) * loss_y.stride + x];
+                        const int cr = loss_cr.pixels[static_cast<std::size_t>(row) * loss_cr.stride + chroma_x];
+                        const int cb = loss_cb.pixels[static_cast<std::size_t>(row) * loss_cb.stride + chroma_x];
+                        const int source_y = src_y.pixels[static_cast<std::size_t>(row) * src_y.stride + x];
+                        const int source_cr = src_cr.pixels[static_cast<std::size_t>(row) * src_cr.stride + chroma_x];
+                        const int source_cb = src_cb.pixels[static_cast<std::size_t>(row) * src_cb.stride + chroma_x];
+                        const bool encoded = y_code == source_y && cr == source_cr && cb == source_cb;
+                        const int who = OwnerOf(y_code, cr, cb);
+                        if (encoded) {
+                            if (who < 0) Fail(std::string(name) + " prescale-2 triple left the exact image");
+                            ++report.loss_source;
+                        } else if (who >= 0) {
+                            ++report.loss_false;
+                        } else {
+                            ++report.loss_absent;
+                        }
+                    }
+                }
+                if (report.loss_source + report.loss_false + report.loss_absent != class_pixels)
+                    Fail(std::string(name) + " prescale-2 class count");
             }
             if (!film_quant || !search_picture) return report;
             if (packet_planes.size() != 3 || !bgra ||
@@ -1360,6 +1393,17 @@ int main() {
                      std::to_string(hd_frame2_expected[i].table_changed));
         }
 
+        auto expect_loss = [](const Report& report, std::size_t wrong, std::size_t absent, const char* label) {
+            if (report.loss_source != 0 || report.loss_false != wrong || report.loss_absent != absent)
+                Fail(std::string(label) + " prescale-2 image class changed");
+        };
+        for (int i = 0; i < 6; ++i) expect_loss(*smooth_reports[i], 0, 3072, smooth_expected[i].label);
+        for (int i = 0; i < 6; ++i) expect_loss(*noise_reports[i], 3, 3069, noise_expected[i].label);
+        for (int i = 0; i < 6; ++i) expect_loss(*hd_reports[i], 452, 2073148, hd_expected[i].label);
+        for (int i = 0; i < 6; ++i)
+            expect_loss(hd_batch.frame2[static_cast<std::size_t>(i)].report, 452, 2073148,
+                        hd_frame2_expected[i].label);
+
         // The unquantized prescale-2 path is outside 0..1024 for noise and
         // 1080p; it is asserted separately from the reconstructed path.
         if (filmscan_gap.unquant_code.min != 15 || filmscan_gap.unquant_code.max != 178 ||
@@ -1453,6 +1497,9 @@ int main() {
                   << " filmscan_code_source=" << filmscan_gap.code_source
                   << " filmscan_code_false=" << filmscan_gap.code_false
                   << " filmscan_code_absent=" << filmscan_gap.code_absent
+                  << " filmscan_loss_source=" << filmscan_gap.loss_source
+                  << " filmscan_loss_false=" << filmscan_gap.loss_false
+                  << " filmscan_loss_absent=" << filmscan_gap.loss_absent
                   << " filmscan_below=" << filmscan_gap.code.below
                   << " filmscan_above=" << filmscan_gap.code.above
                   << " filmscan_unquant_code_min=" << filmscan_gap.unquant_code.min
@@ -1477,6 +1524,9 @@ int main() {
                       << " " << label << "_code_source=" << report.code_source
                       << " " << label << "_code_false=" << report.code_false
                       << " " << label << "_code_absent=" << report.code_absent
+                      << " " << label << "_loss_source=" << report.loss_source
+                      << " " << label << "_loss_false=" << report.loss_false
+                      << " " << label << "_loss_absent=" << report.loss_absent
                       << " " << label << "_absent=" << report.bgra_absent
                       << " " << label << "_ambiguous=" << report.bgra_ambiguous;
         };
@@ -1500,7 +1550,10 @@ int main() {
                       << " " << label << "_above=" << report.code.above
                       << " " << label << "_code_source=" << report.code_source
                       << " " << label << "_code_false=" << report.code_false
-                      << " " << label << "_code_absent=" << report.code_absent;
+                      << " " << label << "_code_absent=" << report.code_absent
+                      << " " << label << "_loss_source=" << report.loss_source
+                      << " " << label << "_loss_false=" << report.loss_false
+                      << " " << label << "_loss_absent=" << report.loss_absent;
         };
         for (const auto& extra : hd_batch.others) print_planes(extra.label, extra.report);
         print_planes("p1080_filmscan3", hd_batch.filmscan);
