@@ -404,7 +404,9 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
         }
     };
     const std::size_t sample_limit=g.sample_capacity_bytes ? g.sample_capacity_bytes : 8*pixels+16384;
-    const std::size_t warm_need=state_.previous_sample_bytes && state_.previous_sample_bytes<=sample_limit-65536
+    // Small packets already frame in well under a tenth of a millisecond.
+    // Warming those pages only adds a thread. 2 MB is the noise packet, not flat.
+    const std::size_t warm_need=state_.previous_sample_bytes>=2u*1024u*1024u && state_.previous_sample_bytes<=sample_limit-65536
         ? state_.previous_sample_bytes+65536 : 0;
     PageWarm page_warm(warm_need);
     // Quantize and hash in the historical band order, then pack. Dense large
