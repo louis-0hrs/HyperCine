@@ -544,6 +544,7 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_geometry_bounds': (('{python}', '-B', '{source}/tests/test_filmscan3_geometry_bounds.py',), ('bounded-read', 'cpu', 'validation',), 60),
     'filmscan3_geometry_bounds_optimized': (('{python}', '-B', '-O', '{source}/tests/test_filmscan3_geometry_bounds.py',), ('bounded-read', 'cpu', 'validation',), 60),
     'filmscan3_geometry_budget': (('{target:test_filmscan3_geometry_budget}',), ('cpu', 'filmscan3', 'geometry',), 120),
+    'filmscan3_writer_chunk_cap': (('{target:test_filmscan3_writer_chunk_cap}',), ('chunk-cap', 'geometry',), 300),
     'filmscan3_geometry_external_decode': (('{python}', '{source}/tests/validate_filmscan3_geometry.py', '--encoder', '{target:test_filmscan3_geometry}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--output-dir', '{build}/geometry-p4',), ('external-decode', 'filmscan3', 'geometry', 'validation',), 600),
     'filmscan3_geometry_reference_p10': (('{python}', '-O', '{source}/tests/test_geometry_reference_p10.py',), ('filmscan3', 'geometry', 'reference-oracle', 'validation',), 120),
     'filmscan3_geometry_validation': (('{python}', '{source}/tests/test_filmscan3_geometry_validation.py',), ('filmscan3', 'geometry', 'validation',), 120),
