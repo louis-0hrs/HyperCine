@@ -538,6 +538,25 @@ if(HYPERCINE_BUILD_STANDALONE)
         src/core/measured_backend_selection.cpp
         src/core/encoder_wire_request.cpp)
     target_include_directories(hypercine_standalone PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    # Explicit cg709 requests only. Keep ISA flags local to the two target files.
+    option(HYPERCINE_BUILD_X86_CG709 "Build experimental x86 cg709 kernels" ON)
+    target_sources(hypercine_standalone PRIVATE src/cpu/cg709_simd.cpp)
+    target_link_libraries(hypercine_standalone PRIVATE hypercine_cpu_isa)
+    if(HYPERCINE_BUILD_X86_CG709
+       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|i.86)$"
+       AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "[Aa][Rr][Mm]"
+       AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+        target_sources(hypercine_standalone PRIVATE src/cpu/cg709_avx2.cpp src/cpu/cg709_avx512.cpp)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_CG709_X86=1)
+        if(MSVC)
+            set_source_files_properties(src/cpu/cg709_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+            set_source_files_properties(src/cpu/cg709_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+        else()
+            set_source_files_properties(src/cpu/cg709_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
+            set_source_files_properties(src/cpu/cg709_avx512.cpp PROPERTIES
+                COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl")
+        endif()
+    endif()
     # The six-profile quality mathematics lives in one shared SDK-free library
     # (#29). The encoder consumes it instead of keeping a second table set.
     target_link_libraries(hypercine_standalone PRIVATE hypercine_quality_state)
@@ -1375,6 +1394,10 @@ if(HYPERCINE_BUILD_STANDALONE)
         # Issue #383: a native planes entry exists so a generation loop can run
         # without the declared 8-bit/4:2:2 re-entry. It must be byte-equal to the
         # converted path, not a second input dialect.
+        add_executable(test_cg709_simd tests/test_cg709_simd.cpp)
+        target_link_libraries(test_cg709_simd PRIVATE hypercine_standalone hypercine_cpu_isa)
+        add_test(NAME filmscan3_cg709_simd COMMAND test_cg709_simd)
+        set_tests_properties(filmscan3_cg709_simd PROPERTIES LABELS "cpu;simd;filmscan3" TIMEOUT 180)
         add_executable(test_filmscan3_planes tests/test_filmscan3_planes.cpp)
         target_link_libraries(test_filmscan3_planes PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_planes_domain COMMAND test_filmscan3_planes)

@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "filmscan3_backend.h"
 #include "encoder_session_config.h"
+#include "../cpu/cg709.h"
 namespace hypercine { namespace standalone { namespace detail {
 FrontendFrame WaveletPyramid(Frontend& frontend, Planes color, bool audit) {
     FrontendFrame out;
@@ -108,6 +109,11 @@ public:
         : geometry_(geometry), requested_(isa),
           resolved_(isa == WaveletIsa::Auto ? WaveletIsa::Auto : ResolveWaveletIsa(isa)),
           convert_(SelectConverter(color_isa)) {}
+    // Internal x86 selection binds an already-checked converter directly.
+    Cpu(FilmScan3Geometry geometry, WaveletIsa isa, Converter convert)
+        : geometry_(geometry), requested_(isa),
+          resolved_(isa == WaveletIsa::Auto ? WaveletIsa::Auto : ResolveWaveletIsa(isa)),
+          convert_(convert) {}
     FrontendBackend Backend() const noexcept override { return FrontendBackend::Cpu; }
     FilmScan3Geometry Geometry() const noexcept override { return geometry_; }
     WaveletIsa Isa() const noexcept override {
@@ -142,6 +148,11 @@ std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry) {
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry, WaveletIsa isa) {
     ValidateFilmScan3Geometry(geometry);
     return std::make_shared<Cpu>(geometry, isa);
+}
+std::shared_ptr<Frontend> CpuFrontendWithCg709(FilmScan3Geometry geometry, WaveletIsa wavelet,
+                                               hypercine::detail::CpuIsa color) {
+    ValidateFilmScan3Geometry(geometry);
+    return std::make_shared<Cpu>(geometry,wavelet,SelectCg709(color));
 }
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry, WaveletIsa isa, Cg709Isa color_isa) {
     ValidateFilmScan3Geometry(geometry);
