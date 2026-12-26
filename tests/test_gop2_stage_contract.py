@@ -293,6 +293,108 @@ class StageContractTests(ContractCase):
                 contract.validate_binding(*values)
 
 
+class BoundedDocumentTests(unittest.TestCase):
+    """Admission of the Phase-B JSON inputs, not a codec or native claim."""
+
+    def setUp(self):
+        import tempfile
+        self.addCleanup(self._cleanup)
+        self.root = Path(tempfile.mkdtemp(prefix='hypercine-stage-admission-'))
+        self.directories = [self.root]
+
+    def _cleanup(self):
+        import shutil
+        for directory in reversed(self.directories):
+            shutil.rmtree(directory, ignore_errors=True)
+
+    def committed_index(self):
+        return ROOT / 'docs/validation/gop2_issue189_phaseb_1920x1080_2026-10-19.json'
+
+    def test_declared_document_reads_at_its_declared_extent(self):
+        path = self.committed_index()
+        self.assertEqual(contract.bound_document(path, 'phase-B index'),
+                         json.loads(path.read_text(encoding='utf-8')))
+
+    def test_grown_document_is_refused_before_it_is_buffered(self):
+        path = self.root / 'grown.json'
+        with path.open('wb') as stream:
+            stream.truncate(contract.DOCUMENT_LIMIT + 1)
+        import tracemalloc
+        tracemalloc.start()
+        try:
+            with self.assertRaises(ValueError) as raised:
+                contract.bound_document(path, 'phase-B index')
+            peak = tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+        self.assertEqual(str(raised.exception),
+                         'phase-B index exceeds its %d-byte extent' % contract.DOCUMENT_LIMIT)
+        self.assertLess(peak, 8 << 20)
+
+    def test_empty_and_truncated_documents_are_refused(self):
+        empty = self.root / 'empty.json'
+        empty.write_bytes(b'')
+        with self.assertRaises(ValueError) as raised:
+            contract.bound_document(empty, 'stage comparison')
+        self.assertEqual(str(raised.exception),
+                         'stage comparison is not valid JSON document text')
+        truncated = self.root / 'truncated.json'
+        truncated.write_bytes(b'{"schema": "hypercine.gop2.stage_comparison/1", ')
+        with self.assertRaises(ValueError):
+            contract.bound_document(truncated, 'stage comparison')
+
+    def test_directory_and_missing_document_are_refused(self):
+        directory = self.root / 'stages'
+        directory.mkdir()
+        with self.assertRaises(ValueError) as raised:
+            contract.bound_document(directory, 'stage observations')
+        self.assertEqual(str(raised.exception),
+                         'stage observations is not a readable regular file')
+        with self.assertRaises(ValueError):
+            contract.bound_document(self.root / 'absent.json', 'stage observations')
+
+    def test_symlinked_document_is_refused(self):
+        target = self.root / 'target.json'
+        target.write_bytes(b'{"schema": "hypercine.gop2.stage_comparison/1"}')
+        link = self.root / 'linked.json'
+        try:
+            link.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest('host cannot create a symlink')
+        with self.assertRaises(ValueError) as raised:
+            contract.bound_document(link, 'stage comparison')
+        self.assertEqual(str(raised.exception),
+                         'stage comparison is not a readable regular file')
+
+    @unittest.skipIf(sys.platform == 'win32', 'POSIX FIFO only')
+    def test_fifo_is_refused_without_blocking(self):
+        import os
+        path = self.root / 'writerless.fifo'
+        os.mkfifo(path)
+        with self.assertRaises(ValueError) as raised:
+            contract.bound_document(path, 'private observer index')
+        self.assertEqual(str(raised.exception),
+                         'private observer index is not a readable regular file')
+
+    def test_sidecar_is_admitted_at_its_own_ceiling(self):
+        sidecar = self.root / 'stage.json.sha256'
+        sidecar.write_bytes(b'0' * 64 + b'  stage.json\n')
+        self.assertEqual(contract.bound_sidecar(sidecar, 'SHA sidecar'),
+                         '0' * 64 + '  stage.json\n')
+        cold = self.root / 'binary.sha256'
+        cold.write_bytes(b'\xff' * 64)
+        with self.assertRaises(ValueError) as raised:
+            contract.bound_sidecar(cold, 'SHA sidecar')
+        self.assertEqual(str(raised.exception), 'SHA sidecar is not a valid sidecar')
+        with self.assertRaises(ValueError):
+            contract.bound_sidecar(sidecar, 'SHA sidecar', 16)
+
+    def test_tool_has_no_unbounded_document_read(self):
+        source = (ROOT / 'tools/gop2_stage_contract.py').read_text(encoding='utf-8')
+        self.assertNotIn('json.loads((args.', source)
+        self.assertNotIn("'.json').read_text()", source)
+        self.assertIn('bound_document(', source)
+        self.assertIn('bound_sidecar(', source)
 class StageContractRefusalTests(ContractCase):
     """Exact refusal controls for checks a bare assertRaises(ValueError) cannot see.
 

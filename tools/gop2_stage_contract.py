@@ -9,11 +9,75 @@ remains required. Any absent/invalid/changed evidence exits 1, never a pass.
 """
 import argparse
 import json
+import os
 from pathlib import Path
+import stat
 import sys
 import gop2_reference_inventory as base
 
 CANDIDATE = '7ed4a82ed97598454c2680bd264dedf259e6e7dc'
+
+# Every Phase-B document is small JSON: the two committed phaseb indices are
+# ~160 KiB each and a per-artifact sidecar is a few KiB. The ceilings sit far
+# above those and far below a hostile file, and each read is bounded before the
+# parser sees a byte.
+DOCUMENT_LIMIT = 16 << 20
+SIDECAR_LIMIT = 256 << 10
+
+
+def bounded_bytes(path, name, limit):
+    """Read one Phase-B input at a declared byte ceiling.
+
+    `path.read_text()` buffers whatever the path holds, so a directory, a FIFO, a
+    symlink, an empty, a truncated or a grown input reached the caller with its
+    whole content. Here the file type and the extent are checked before the bytes
+    are buffered, and every refusal is one fixed reason.
+    """
+    try:
+        # Refuse a non-regular path before opening it: opening a FIFO without a
+        # writer blocks, and a pre-open stat keeps the ceiling check independent
+        # of the descriptor the read actually uses.
+        if not stat.S_ISREG(os.stat(path, follow_symlinks=False).st_mode):
+            raise ValueError('%s is not a readable regular file' % name)
+        descriptor = os.open(path, os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) |
+                             getattr(os, 'O_BINARY', 0))
+    except OSError:
+        raise ValueError('%s is not a readable regular file' % name)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('%s is not a readable regular file' % name)
+        if info.st_size > limit:
+            raise ValueError('%s exceeds its %d-byte extent' % (name, limit))
+        data = b''
+        while len(data) <= limit:
+            block = os.read(descriptor, min(1 << 20, limit + 1 - len(data)))
+            if not block:
+                break
+            data += block
+    finally:
+        os.close(descriptor)
+    if len(data) > limit:
+        raise ValueError('%s exceeds its %d-byte extent' % (name, limit))
+    return data
+
+
+def bound_document(path, name, limit=DOCUMENT_LIMIT):
+    """Read one Phase-B JSON document at its declared byte ceiling."""
+    data = bounded_bytes(path, name, limit)
+    try:
+        return json.loads(data)
+    except (UnicodeDecodeError, json.JSONDecodeError):
+        raise ValueError('%s is not valid JSON document text' % name)
+
+
+def bound_sidecar(path, name, limit=SIDECAR_LIMIT):
+    """Read one Phase-B digest sidecar line at its declared byte ceiling."""
+    data = bounded_bytes(path, name, limit)
+    try:
+        return data.decode('ascii')
+    except UnicodeDecodeError:
+        raise ValueError('%s is not a valid sidecar' % name)
 
 
 def identical(left, right):
@@ -148,20 +212,20 @@ def sha_sidecar(path, digest):
 
 
 def check_sha_sidecar(path, digest):
-    if path.with_name(path.name + '.sha256').read_text(encoding='ascii') != digest + '  ' + path.name + '\n':
+    if bound_sidecar(path.with_name(path.name + '.sha256'), 'SHA sidecar') != digest + '  ' + path.name + '\n':
         raise ValueError('SHA sidecar differs')
 
 
 def seal(args):
     if base.verify(args.reference)['reference_status'] != 'AVAILABLE':
         raise ValueError('original Phase-A reference unqualified')
-    observations = json.loads((args.stages / 'stage_observations.json').read_text())
+    observations = bound_document(args.stages / 'stage_observations.json', 'stage observations')
     metadata = validate_observations(observations)
-    comparison = json.loads((args.candidate / 'stage_comparison.json').read_text())
+    comparison = bound_document(args.candidate / 'stage_comparison.json', 'stage comparison')
     validate_comparison(comparison)
     if (comparison['width'], comparison['height']) != (observations['width'], observations['height']):
         raise ValueError('cross-geometry comparison')
-    observer = json.loads(args.observer.read_text())
+    observer = bound_document(args.observer, 'private observer index')
     if (observer.get('version') != 2 or observer.get('sdk_revision') != base.SDK or
             observer.get('tracked_upstream_modified') is not False):
         raise ValueError('private SDK provenance invalid')
@@ -249,12 +313,12 @@ def verify(args):
         raise ValueError('Phase-A reference untrustworthy')
     path = args.stages / 'phaseb_index.json'
     check_sha_sidecar(path, base.digest(path)['sha256'])
-    index = json.loads(path.read_text())
+    index = bound_document(path, 'phase-B index')
     if index.get('schema') != 'hypercine.gop2.phaseb_index/1':
         raise ValueError('unknown Phase-B index')
-    observations = json.loads((args.stages / 'stage_observations.json').read_text())
-    report = json.loads((args.candidate / 'stage_comparison.json').read_text())
-    reference_manifest = json.loads((args.reference / 'manifest.json').read_text())
+    observations = bound_document(args.stages / 'stage_observations.json', 'stage observations')
+    report = bound_document(args.candidate / 'stage_comparison.json', 'stage comparison')
+    reference_manifest = bound_document(args.reference / 'manifest.json', 'Phase-A manifest')
     validate_binding(index, observations, report, reference_manifest)
     if (base.digest(args.reference / 'original_sdk.cfhd') != index['input_packet'] or
             base.digest(args.reference / 'manifest.json') != index['phase_a_manifest'] or
@@ -265,7 +329,7 @@ def verify(args):
         raise ValueError('Phase-B index matrix incomplete')
     if {s['id'] for s in index['original_stages']} != set(validate_observations(index['observations'])):
         raise ValueError('Phase-B original index matrix incomplete or duplicated')
-    report = json.loads((args.candidate / 'stage_comparison.json').read_text())
+    report = bound_document(args.candidate / 'stage_comparison.json', 'stage comparison')
     validate_comparison({**report, 'comparisons': index['comparisons']})
     check_sha_sidecar(args.stages / 'stage_observations.json', index['observations_file']['sha256'])
     check_sha_sidecar(args.candidate / 'stage_comparison.json', index['comparison_file']['sha256'])
@@ -274,7 +338,7 @@ def verify(args):
         artifact = base.under(args.stages, item['id'])
         if base.digest(artifact) != {k: item[k] for k in ('sha256', 'byte_length')}:
             raise ValueError('original stage bytes changed')
-        if json.loads(artifact.with_name(artifact.name + '.json').read_text()) != item:
+        if bound_document(artifact.with_name(artifact.name + '.json'), 'stage sidecar', SIDECAR_LIMIT) != item:
             raise ValueError('original stage sidecar changed')
         check_sha_sidecar(artifact, item['sha256'])
     for item in index['comparisons']:
@@ -283,7 +347,7 @@ def verify(args):
         actual, expected = base.digest(actual_path), base.digest(expected_path)
         if actual != item['actual'] or expected != item['expected'] or (actual == expected) != item['equal']:
             raise ValueError('candidate/new-reference bytes changed')
-        if json.loads(actual_path.with_name(actual_path.name + '.json').read_text()) != item:
+        if bound_document(actual_path.with_name(actual_path.name + '.json'), 'comparison sidecar', SIDECAR_LIMIT) != item:
             raise ValueError('comparison sidecar changed')
         check_sha_sidecar(actual_path, item['actual']['sha256'])
         mismatches += actual != expected
