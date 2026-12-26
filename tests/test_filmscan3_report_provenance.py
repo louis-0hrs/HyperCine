@@ -112,9 +112,11 @@ class FilmScan3ReportProvenance(unittest.TestCase):
                 portable_command(VALIDATOR.name, arguments)
 
     def test_real_failing_child_and_missing_paths_are_private(self):
-        # Redirect only the fake encoder invocation to a real Python child.
-        # Its marker proves the process started, including on Windows where a
-        # shebang script cannot be executed as a native program.
+        # Redirect the fake encoder invocation to a real Python child. Its marker
+        # proves the process started, including on Windows where a shebang script
+        # cannot be executed as a native program. The output-path arm redirects
+        # too: a regression that reaches the encoder before refusing a
+        # non-directory output then leaves the marker visible.
         child = self.root / 'encoder-child.py'
         marker = self.root / 'encoder-child-ran'
         child.write_text('import os, pathlib, sys\n'
@@ -127,7 +129,7 @@ import validate_windows_reference as gate
 gate.checked_input = lambda *a, **k: None
 original = subprocess.run
 def run(command, **kwargs):
-    if os.environ['HC_TEST_KIND'] == 'failing-child' and command[0] == os.environ['HC_TEST_TARGET']:
+    if os.environ['HC_TEST_KIND'] in ('failing-child', 'output-path') and command[0] == os.environ['HC_TEST_TARGET']:
         command = [sys.executable, os.environ['HC_TEST_CHILD'], *command]
     return original(command, **kwargs)
 subprocess.run = run
@@ -151,6 +153,8 @@ runpy.run_path(sys.argv[0], run_name='__main__')
                 self.assertNotIn('Traceback', run.stderr + run.stdout)
                 self.assertNotIn('PASS', run.stderr + run.stdout)
                 self.assertFalse(self.report.exists())
+                # Only the failing-child arm may reach the encoder; the
+                # missing-path and output-path arms must fail before it runs.
                 self.assertEqual(marker.exists(), kind == 'failing-child')
                 if marker.exists():
                     self.assertEqual(marker.read_text(encoding='utf-8'), 'executed')
@@ -278,9 +282,13 @@ class FilmScan3TraceAndPixelContract(unittest.TestCase):
             with self.subTest(text=text), self.assertRaises(ValueError):
                 filmscan3.load_trace(text)
         import copy
-        changes = [('frame_index', False), ('frame_index', 0.0), ('quant', [True] * 36),
-                   ('scale', [1] * 35), ('coefficient_fnv64', ['0' * 16] * 29),
-                   ('coefficient_fnv64', ['x' * 16] * 30), ('sample_bytes', 0),
+        changes = [('frame_index', False), ('frame_index', 0.0), ('frame_index', 1),
+                   ('fs_rate_limiter', 1), ('previous_sample_bytes', 1),
+                   ('quant', [True] * 36), ('quant', [2] * 36),
+                   ('scale', [1] * 35), ('scale', [2] * 36),
+                   ('coefficient_fnv64', ['0' * 16] * 29),
+                   ('coefficient_fnv64', ['x' * 16] * 30),
+                   ('coefficient_fnv64', ['1' * 16] * 30), ('sample_bytes', 0),
                    ('coefficient_hash', 'diagnostic_off'), ('fs_overbitrate', False), ('fs_overbitrate', 17)]
         for key, value in changes:
             row = copy.deepcopy(self.row); row[key] = value

@@ -42,8 +42,14 @@ def build_sample(channels=3, wavelets=3, width=1920, height=1080,
                  precision=12, encoded_format=3, num_frames=1,
                  channel_geometry=None, channel_tag=None,
                  duplicate_subband=False, omit_lowpass_channel=None,
-                 bad_trailer=False):
-    """Build a source-shaped synthetic sample; never a real codec output."""
+                 bad_trailer=False, declared_channels=None, index_channels=None):
+    """Build a source-shaped synthetic sample; never a real codec output.
+
+    `declared_channels` and `index_channels` override their header declarations
+    independently for mismatch controls. Both default to the number of planes,
+    `channels`. The index precedes the encoded-format tag, as in canonical
+    encoder output.
+    """
     subbands = 1 + 3*wavelets
     lowpass_width, lowpass_height = scaled(width, height, wavelets)
     body = bytearray()
@@ -73,8 +79,12 @@ def build_sample(channels=3, wavelets=3, width=1920, height=1080,
                 body += tag(52, 3)+tag(53, 48)+tag(54, 32)+tag(72, 0)
                 payload = struct.pack('>I', 0x01020304 + channel*16 + level*4 + band)
                 body += chunk(0x2000, tag(55, 0)+payload+tag(56, 0))
-    header = tag(1, 9)+tag(2, 3)+struct.pack('>3I', 1000, 1200, 1400)
-    header += tag(10, 0)+tag(11, num_frames)+tag(12, channels)
+    index_count = channels if index_channels is None else index_channels
+    index_entries = b''.join(struct.pack('>I', 1000 + 200*channel)
+                             for channel in range(index_count))
+    header = tag(1, 9)+tag(2, index_count)+index_entries
+    header += tag(10, 0)+tag(11, num_frames)
+    header += tag(12, channels if declared_channels is None else declared_channels)
     header += tag(71, 120)+tag(84, encoded_format)
     header += tag(13, wavelets)+tag(14, subbands)+tag(15, 2)+tag(16, 3)
     header += tag(20, width)+tag(21, height)+tag(70, precision)
