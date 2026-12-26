@@ -51,8 +51,7 @@ def repository_identity(root=ROOT, timeout=IDENTITY_TIMEOUT_S):
     def git(*args):
         return subprocess.check_output(["git", "-C", str(root), *args],
                                        text=True, timeout=timeout).strip()
-    commit = git("rev-parse", "HEAD")
-    tree = git("rev-parse", "HEAD^{tree}")
+    commit, tree = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
     # Include non-ignored untracked files even if local status output hides them.
     # Skip the optional index write: after a fresh clone it costs seconds and
     # leaves the porcelain lines unchanged.

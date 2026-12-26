@@ -14,11 +14,16 @@ import json
 import os
 from pathlib import Path, PurePosixPath
 import re
+import stat
 import sys
+from p6_output_paths import Directory
 
 CANDIDATE = '7ed4a82ed97598454c2680bd264dedf259e6e7dc'
 SDK = '11574d0295771edccadd17af14af74a539f924c7'
 SAFE_ID = re.compile(r'[A-Za-z0-9_. /-]+\Z')
+# Resource budgets for one discovery walk, not CFHD or VC-5 format limits.
+MAX_MANIFEST_BYTES = 4 * 1024 * 1024
+MAX_INVENTORY_DEPTH = 64
 
 
 def safe_id(value):
@@ -74,46 +79,82 @@ def inventory(root):
     total_bytes = 0
     candidates = []
     unparsed = []
-    # Keep DirEntry's cached Windows enumeration metadata: a remote stat and
-    # resolve for every file unnecessarily multiply SMB round trips.
-    pending = [root]
-    while pending:
-        directory = pending.pop()
-        with os.scandir(directory) as scan:
-            entries = sorted(scan, key=lambda e: e.name)
-        for entry in entries:
-            if entry.is_symlink() or getattr(entry, 'is_junction', lambda: False)():
-                raise ValueError('linked corpus entry rejected')
-            if entry.is_dir(follow_symlinks=False):
-                pending.append(Path(entry.path))
+    # Each frame is [directory, relative, depth, names, index, children,
+    # child_index]. Only the frames of the current path stay pinned, so a
+    # completed child is closed before its next sibling is opened and a wide
+    # corpus cannot exhaust descriptors or Windows handles. Children are listed
+    # in sorted order and visited in reverse order, which keeps the record
+    # order of the previous traversal.
+    frames = []
+    try:
+        # Classification and reading share one pinned chain: descriptor-relative
+        # on POSIX, path opens protected by retained directory handles on Windows.
+        # Hash and parse consume one bounded snapshot, without claiming identity
+        # against a same-size leaf replacement before the read.
+        top = Directory.open(root)
+        frames.append([top, '', 0, [], 0, [], 0])
+        # Transfer ownership before enumeration, which can itself fail.
+        frames[-1][3] = sorted(top.names())
+        while frames:
+            frame = frames[-1]
+            directory, relative, depth, names, index, children, child_index = frame
+            if index < len(names):
+                name = names[index]
+                frame[4] = index + 1
+                info = directory.info(name)
+                entry = directory.path / name
+                if (stat.S_ISLNK(info.st_mode) or
+                        getattr(entry, 'is_junction', lambda: False)()):
+                    raise ValueError('linked corpus entry rejected')
+                child = f'{relative}/{name}' if relative else name
+                if stat.S_ISDIR(info.st_mode):
+                    children.append(name)
+                    continue
+                if not stat.S_ISREG(info.st_mode):
+                    raise ValueError('nonregular corpus file rejected')
+                safe_id(child)
+                total_bytes += info.st_size
+                ext = PurePosixPath(name).suffix.lower() or '(none)'
+                extensions[ext] = extensions.get(ext, 0) + 1
+                if ext != '.json':
+                    continue
+                if info.st_size > MAX_MANIFEST_BYTES:
+                    raise ValueError('manifest exceeds the read budget')
+                data = directory.read(name, MAX_MANIFEST_BYTES, exact=info.st_size)
+                record = {'id': child, 'byte_length': len(data),
+                          'sha256': hashlib.sha256(data).hexdigest()}
+                try:
+                    parsed = json.loads(data)
+                    # Discovery only: a text match must never qualify a reference.
+                    possible = bool(re.search(r'FIELDPLUS|2FRAME|GOP.?2|"gop(?:_size)?"\s*:\s*2',
+                                              data.decode('utf-8'), re.I))
+                    record['gop2_candidate'] = possible
+                    record['contains_artifact_index'] = isinstance(parsed, dict) and 'artifacts' in parsed
+                    if possible:
+                        candidates.append(child)
+                except (ValueError, UnicodeError, RecursionError):
+                    record['parse_status'] = 'INVALID_JSON'
+                    unparsed.append(child)
+                manifests.append(record)
                 continue
-            if not entry.is_file(follow_symlinks=False):
-                raise ValueError('nonregular corpus file rejected')
-            path = Path(entry.path)
-            relative = path.relative_to(root).as_posix()
-            safe_id(relative)
-            size = entry.stat(follow_symlinks=False).st_size
-            total_bytes += size
-            ext = path.suffix.lower() or '(none)'
-            extensions[ext] = extensions.get(ext, 0) + 1
-            if ext != '.json':
+            if child_index < len(children):
+                frame[6] = child_index + 1
+                if depth >= MAX_INVENTORY_DEPTH:
+                    raise ValueError('corpus nesting exceeds the depth budget')
+                name = children[len(children) - 1 - child_index]
+                pinned = directory.child(name)
+                frames.append([pinned, f'{relative}/{name}' if relative else name,
+                               depth + 1, [], 0, [], 0])
+                frames[-1][3] = sorted(pinned.names())
                 continue
-            data = path.read_bytes()
-            record = {'id': relative, 'byte_length': len(data),
-                      'sha256': hashlib.sha256(data).hexdigest()}
-            try:
-                parsed = json.loads(data)
-                # Discovery only: a text match must never qualify a reference.
-                possible = bool(re.search(r'FIELDPLUS|2FRAME|GOP.?2|"gop(?:_size)?"\s*:\s*2',
-                                          data.decode('utf-8'), re.I))
-                record['gop2_candidate'] = possible
-                record['contains_artifact_index'] = isinstance(parsed, dict) and 'artifacts' in parsed
-                if possible:
-                    candidates.append(relative)
-            except (ValueError, UnicodeError):
-                record['parse_status'] = 'INVALID_JSON'
-                unparsed.append(relative)
-            manifests.append(record)
+            frames.pop()
+            directory.close()
+    except (OSError, RuntimeError):
+        # Public integrity helpers use ValueError and never expose corpus paths.
+        raise ValueError('missing or unsafe corpus entry') from None
+    finally:
+        for frame in reversed(frames):
+            frame[0].close()
     required = []
     for w, h in ((1920, 1080), (3840, 2160)):
         for frame in (0, 1):
