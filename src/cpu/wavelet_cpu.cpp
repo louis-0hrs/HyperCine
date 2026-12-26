@@ -95,88 +95,99 @@ HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
     if (src_stride < width || low_stride < (width / 2) || high_stride < (width / 2)) {
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     }
+    if (!CpuPlaneExtentFits(width, height, src_stride) ||
+        !CpuPlaneExtentFits(width / 2, height, low_stride) ||
+        !CpuPlaneExtentFits(width / 2, height, high_stride)) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
 
     const int half_w = width / 2;
-    // pair[k] = in[2k] + in[2k+1], unclamped, as int32.
-    std::vector<int32_t> pair(static_cast<size_t>(half_w));
+    try {
+        // pair[k] = in[2k] + in[2k+1], unclamped, as int32.
+        std::vector<int32_t> pair(static_cast<size_t>(half_w));
 
-    for (int y = 0; y < height; ++y) {
-        const int16_t* in_row = src + y * src_stride;
-        int16_t* low_row = lowpass + y * low_stride;
-        int16_t* high_row = highpass + y * high_stride;
+        for (int y = 0; y < height; ++y) {
+            const int16_t* in_row = src + y * src_stride;
+            int16_t* low_row = lowpass + y * low_stride;
+            int16_t* high_row = highpass + y * high_stride;
 
-        // Pass 1: deinterleave, form pair sums, write saturating lowpass.
-        int c = 0;
-        for (; c + 8 <= half_w; c += 8) {
-            const int16x8x2_t ab = vld2q_s16(in_row + 2 * c);
-            const int32x4_t p_lo = vaddq_s32(vmovl_s16(vget_low_s16(ab.val[0])),
-                                             vmovl_s16(vget_low_s16(ab.val[1])));
-            const int32x4_t p_hi = vaddq_s32(vmovl_s16(vget_high_s16(ab.val[0])),
-                                             vmovl_s16(vget_high_s16(ab.val[1])));
-            vst1q_s32(pair.data() + c, p_lo);
-            vst1q_s32(pair.data() + c + 4, p_hi);
-            vst1q_s16(low_row + c, vqmovn_high_s32(vqmovn_s32(p_lo), p_hi));
+            // Pass 1: deinterleave, form pair sums, write saturating lowpass.
+            int c = 0;
+            for (; c + 8 <= half_w; c += 8) {
+                const int16x8x2_t ab = vld2q_s16(in_row + 2 * c);
+                const int32x4_t p_lo = vaddq_s32(vmovl_s16(vget_low_s16(ab.val[0])),
+                                                 vmovl_s16(vget_low_s16(ab.val[1])));
+                const int32x4_t p_hi = vaddq_s32(vmovl_s16(vget_high_s16(ab.val[0])),
+                                                 vmovl_s16(vget_high_s16(ab.val[1])));
+                vst1q_s32(pair.data() + c, p_lo);
+                vst1q_s32(pair.data() + c + 4, p_hi);
+                vst1q_s16(low_row + c, vqmovn_high_s32(vqmovn_s32(p_lo), p_hi));
+            }
+            for (; c < half_w; ++c) {
+                const int32_t p = static_cast<int32_t>(in_row[2 * c]) + in_row[2 * c + 1];
+                pair[c] = p;
+                low_row[c] = Saturate16S(p);
+            }
+
+            // Pass 2: interior highpass, 8 lanes per step.
+            // sum = ((pair[c+1] - pair[c-1] + 4) >> 3) + even[c] - odd[c]
+            const int interior_end = half_w - 1; // exclusive: last is a border case
+            c = 1;
+            for (; c + 8 <= interior_end; c += 8) {
+                const int32x4_t prev_lo = vld1q_s32(pair.data() + c - 1);
+                const int32x4_t prev_hi = vld1q_s32(pair.data() + c + 3);
+                const int32x4_t next_lo = vld1q_s32(pair.data() + c + 1);
+                const int32x4_t next_hi = vld1q_s32(pair.data() + c + 5);
+
+                const int32x4_t hp_lo = Shift8x4(vaddq_s32(vsubq_s32(next_lo, prev_lo),
+                                                            vdupq_n_s32(4)));
+                const int32x4_t hp_hi = Shift8x4(vaddq_s32(vsubq_s32(next_hi, prev_hi),
+                                                            vdupq_n_s32(4)));
+
+                const int16x8x2_t ab = vld2q_s16(in_row + 2 * c);
+                const int32x4_t diff_lo = vsubq_s32(vmovl_s16(vget_low_s16(ab.val[0])),
+                                                    vmovl_s16(vget_low_s16(ab.val[1])));
+                const int32x4_t diff_hi = vsubq_s32(vmovl_s16(vget_high_s16(ab.val[0])),
+                                                    vmovl_s16(vget_high_s16(ab.val[1])));
+
+                const int32x4_t sum_lo = vaddq_s32(hp_lo, diff_lo);
+                const int32x4_t sum_hi = vaddq_s32(hp_hi, diff_hi);
+                vst1q_s16(high_row + c, vqmovn_high_s32(vqmovn_s32(sum_lo), sum_hi));
+            }
+            for (; c < interior_end; ++c) {
+                int32_t hp = -pair[c - 1] + pair[c + 1];
+                hp = FloorDivide8(hp + 4);
+                high_row[c] = Saturate16S(hp + static_cast<int32_t>(in_row[2 * c])
+                                             - static_cast<int32_t>(in_row[2 * c + 1]));
+            }
+
+            // Pass 3: the two border coefficients, scalar.
+            {
+                const int32_t sum = 5 * static_cast<int32_t>(in_row[0])
+                                  - 11 * static_cast<int32_t>(in_row[1])
+                                  + 4 * static_cast<int32_t>(in_row[2])
+                                  + 4 * static_cast<int32_t>(in_row[3])
+                                  - static_cast<int32_t>(in_row[4])
+                                  - static_cast<int32_t>(in_row[5]);
+                high_row[0] = Saturate16S(FloorDivide8(sum + 4));
+            }
+            {
+                const int x = (half_w - 1) * 2;
+                const int32_t sum = 11 * static_cast<int32_t>(in_row[x])
+                                  - 5 * static_cast<int32_t>(in_row[x + 1])
+                                  - 4 * static_cast<int32_t>(in_row[x - 1])
+                                  - 4 * static_cast<int32_t>(in_row[x - 2])
+                                  + static_cast<int32_t>(in_row[x - 3])
+                                  + static_cast<int32_t>(in_row[x - 4]);
+                high_row[half_w - 1] = Saturate16S(FloorDivide8(sum + 4));
+            }
         }
-        for (; c < half_w; ++c) {
-            const int32_t p = static_cast<int32_t>(in_row[2 * c]) + in_row[2 * c + 1];
-            pair[c] = p;
-            low_row[c] = Saturate16S(p);
-        }
-
-        // Pass 2: interior highpass, 8 lanes per step.
-        // sum = ((pair[c+1] - pair[c-1] + 4) >> 3) + even[c] - odd[c]
-        const int interior_end = half_w - 1; // exclusive: last is a border case
-        c = 1;
-        for (; c + 8 <= interior_end; c += 8) {
-            const int32x4_t prev_lo = vld1q_s32(pair.data() + c - 1);
-            const int32x4_t prev_hi = vld1q_s32(pair.data() + c + 3);
-            const int32x4_t next_lo = vld1q_s32(pair.data() + c + 1);
-            const int32x4_t next_hi = vld1q_s32(pair.data() + c + 5);
-
-            const int32x4_t hp_lo = Shift8x4(vaddq_s32(vsubq_s32(next_lo, prev_lo),
-                                                        vdupq_n_s32(4)));
-            const int32x4_t hp_hi = Shift8x4(vaddq_s32(vsubq_s32(next_hi, prev_hi),
-                                                        vdupq_n_s32(4)));
-
-            const int16x8x2_t ab = vld2q_s16(in_row + 2 * c);
-            const int32x4_t diff_lo = vsubq_s32(vmovl_s16(vget_low_s16(ab.val[0])),
-                                                vmovl_s16(vget_low_s16(ab.val[1])));
-            const int32x4_t diff_hi = vsubq_s32(vmovl_s16(vget_high_s16(ab.val[0])),
-                                                vmovl_s16(vget_high_s16(ab.val[1])));
-
-            const int32x4_t sum_lo = vaddq_s32(hp_lo, diff_lo);
-            const int32x4_t sum_hi = vaddq_s32(hp_hi, diff_hi);
-            vst1q_s16(high_row + c, vqmovn_high_s32(vqmovn_s32(sum_lo), sum_hi));
-        }
-        for (; c < interior_end; ++c) {
-            int32_t hp = -pair[c - 1] + pair[c + 1];
-            hp = FloorDivide8(hp + 4);
-            high_row[c] = Saturate16S(hp + static_cast<int32_t>(in_row[2 * c])
-                                         - static_cast<int32_t>(in_row[2 * c + 1]));
-        }
-
-        // Pass 3: the two border coefficients, scalar.
-        {
-            const int32_t sum = 5 * static_cast<int32_t>(in_row[0])
-                              - 11 * static_cast<int32_t>(in_row[1])
-                              + 4 * static_cast<int32_t>(in_row[2])
-                              + 4 * static_cast<int32_t>(in_row[3])
-                              - static_cast<int32_t>(in_row[4])
-                              - static_cast<int32_t>(in_row[5]);
-            high_row[0] = Saturate16S(FloorDivide8(sum + 4));
-        }
-        {
-            const int x = (half_w - 1) * 2;
-            const int32_t sum = 11 * static_cast<int32_t>(in_row[x])
-                              - 5 * static_cast<int32_t>(in_row[x + 1])
-                              - 4 * static_cast<int32_t>(in_row[x - 1])
-                              - 4 * static_cast<int32_t>(in_row[x - 2])
-                              + static_cast<int32_t>(in_row[x - 3])
-                              + static_cast<int32_t>(in_row[x - 4]);
-            high_row[half_w - 1] = Saturate16S(FloorDivide8(sum + 4));
-        }
+        return HYPERCINE_STATUS_SUCCESS;
+    } catch (const std::bad_alloc&) {
+        return HYPERCINE_STATUS_OUT_OF_MEMORY;
+    } catch (const std::length_error&) {
+        return HYPERCINE_STATUS_OUT_OF_MEMORY;
     }
-    return HYPERCINE_STATUS_SUCCESS;
 }
 
 HyperCineStatus HyperCine_ForwardVertical26_NEON(
@@ -187,6 +198,11 @@ HyperCineStatus HyperCine_ForwardVertical26_NEON(
     if (!src || !lowpass || !highpass) return HYPERCINE_STATUS_INVALID_ARGUMENT;
     if (height < 6 || (height % 2) != 0 || width <= 0) return HYPERCINE_STATUS_INVALID_ARGUMENT;
     if (src_stride < width || low_stride < width || high_stride < width) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+    if (!CpuPlaneExtentFits(width, height, src_stride) ||
+        !CpuPlaneExtentFits(width, height / 2, low_stride) ||
+        !CpuPlaneExtentFits(width, height / 2, high_stride)) {
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     }
 

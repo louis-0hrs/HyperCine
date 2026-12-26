@@ -709,6 +709,17 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(neon_wavelet_bitexact PROPERTIES
             LABELS "cpu;neon" TIMEOUT 600)
 
+        # Issue #362 S2: the direct NEON forward entry points apply the scalar
+        # plane-extent/stride preflight before arithmetic, allocation or store,
+        # and the horizontal scratch allocation is contained as OUT_OF_MEMORY.
+        # Link only this translation unit so deterministic allocation failure
+        # stays local to the test process (no SDK, GPU or standalone library).
+        add_executable(test_wavelet_neon_bounds tests/test_wavelet_neon_bounds.cpp src/cpu/wavelet_cpu.cpp)
+        target_include_directories(test_wavelet_neon_bounds PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        add_test(NAME wavelet_neon_bounds COMMAND test_wavelet_neon_bounds)
+        set_tests_properties(wavelet_neon_bounds PROPERTIES
+            LABELS "cpu;neon;api;memory-safety" TIMEOUT 300)
+
         # Issue #65 P3: explicit NEON inverse. Same rule as the forward proof:
         # bit-exact where NEON is compiled in, fail-closed otherwise. No skip.
         add_executable(test_neon_inverse_wavelet tests/test_neon_inverse_wavelet.cpp)
