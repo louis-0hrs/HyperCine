@@ -53,7 +53,7 @@
   "generated_by": "tools/compat_qualification.py",
   "measurement_context": {
     "command": "tools/compat_qualification.py --ffmpeg FFMPEG --ffprobe FFPROBE --out tests/compatibility/matrix.json",
-    "host": "Linux-6.12.107+deb13-amd64-x86_64-with-glibc2.41"
+    "host": "Windows-11-10.0.26100-SP0"
   },
   "rows": [
     {
@@ -115,9 +115,9 @@
             "sha256": "427618421e3b4c84e8be9a39381f7607b294859dd37b91f439c81b0090e9593a"
           },
           "decoder": {
-            "binary_sha256": "e8a8d46f5225f3062cec7c07fb145d58ae73c603cb740dcd5bad34bfb54e455a",
+            "binary_sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
             "id": "ffmpeg-cfhd",
-            "version": "ffmpeg version 7.1.5-0+deb13u1"
+            "version": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev"
           },
           "metrics": {
             "max_error": 0,
@@ -138,9 +138,9 @@
             "sha256": "427618421e3b4c84e8be9a39381f7607b294859dd37b91f439c81b0090e9593a"
           },
           "decoder": {
-            "binary_sha256": "e8a8d46f5225f3062cec7c07fb145d58ae73c603cb740dcd5bad34bfb54e455a",
+            "binary_sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
             "id": "ffmpeg-cfhd",
-            "version": "ffmpeg version 7.1.5-0+deb13u1"
+            "version": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev"
           },
           "metrics": {
             "max_error": 0,
@@ -161,9 +161,9 @@
             "sha256": "427618421e3b4c84e8be9a39381f7607b294859dd37b91f439c81b0090e9593a"
           },
           "decoder": {
-            "binary_sha256": "e8a8d46f5225f3062cec7c07fb145d58ae73c603cb740dcd5bad34bfb54e455a",
+            "binary_sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
             "id": "ffmpeg-cfhd",
-            "version": "ffmpeg version 7.1.5-0+deb13u1"
+            "version": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev"
           },
           "metrics": {
             "max_error": 0,
@@ -256,9 +256,9 @@
             "sha256": "0f55d646a41090ac2cbed1b6d7d83815f6e747187f7533ab2eb707d78c3de84f"
           },
           "decoder": {
-            "binary_sha256": "e8a8d46f5225f3062cec7c07fb145d58ae73c603cb740dcd5bad34bfb54e455a",
+            "binary_sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
             "id": "ffmpeg-cfhd",
-            "version": "ffmpeg version 7.1.5-0+deb13u1"
+            "version": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev"
           },
           "metrics": {
             "max_error": 0,
@@ -279,9 +279,9 @@
             "sha256": "0f55d646a41090ac2cbed1b6d7d83815f6e747187f7533ab2eb707d78c3de84f"
           },
           "decoder": {
-            "binary_sha256": "e8a8d46f5225f3062cec7c07fb145d58ae73c603cb740dcd5bad34bfb54e455a",
+            "binary_sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
             "id": "ffmpeg-cfhd",
-            "version": "ffmpeg version 7.1.5-0+deb13u1"
+            "version": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev"
           },
           "metrics": {
             "max_error": 4,
@@ -302,9 +302,9 @@
             "sha256": "0f55d646a41090ac2cbed1b6d7d83815f6e747187f7533ab2eb707d78c3de84f"
           },
           "decoder": {
-            "binary_sha256": "e8a8d46f5225f3062cec7c07fb145d58ae73c603cb740dcd5bad34bfb54e455a",
+            "binary_sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
             "id": "ffmpeg-cfhd",
-            "version": "ffmpeg version 7.1.5-0+deb13u1"
+            "version": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev"
           },
           "metrics": {
             "max_error": 3,
@@ -397,9 +397,9 @@
             "sha256": "30a73209e9ca96bd4b052012c69b733572f8d179a9cfe4d8588e73d6d154513d"
           },
           "decoder": {
-            "binary_sha256": "e8a8d46f5225f3062cec7c07fb145d58ae73c603cb740dcd5bad34bfb54e455a",
+            "binary_sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
             "id": "ffmpeg-cfhd",
-            "version": "ffmpeg version 7.1.5-0+deb13u1"
+            "version": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev"
           },
           "metrics": {
             "max_error": 0,
@@ -420,9 +420,9 @@
             "sha256": "30a73209e9ca96bd4b052012c69b733572f8d179a9cfe4d8588e73d6d154513d"
           },
           "decoder": {
-            "binary_sha256": "e8a8d46f5225f3062cec7c07fb145d58ae73c603cb740dcd5bad34bfb54e455a",
+            "binary_sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
             "id": "ffmpeg-cfhd",
-            "version": "ffmpeg version 7.1.5-0+deb13u1"
+            "version": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev"
           },
           "metrics": {
             "max_error": 5,
@@ -443,9 +443,9 @@
             "sha256": "30a73209e9ca96bd4b052012c69b733572f8d179a9cfe4d8588e73d6d154513d"
           },
           "decoder": {
-            "binary_sha256": "e8a8d46f5225f3062cec7c07fb145d58ae73c603cb740dcd5bad34bfb54e455a",
+            "binary_sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
             "id": "ffmpeg-cfhd",
-            "version": "ffmpeg version 7.1.5-0+deb13u1"
+            "version": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev"
           },
           "metrics": {
             "max_error": 3,
@@ -515,9 +515,9 @@
             "sha256": "110c7e6472ca6d1e77287fc2f6ab8c28672b365d4d701c3afe6b9d45745c734b"
           },
           "decoder": {
-            "binary_sha256": "e8a8d46f5225f3062cec7c07fb145d58ae73c603cb740dcd5bad34bfb54e455a",
+            "binary_sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
             "id": "ffmpeg-cfhd",
-            "version": "ffmpeg version 7.1.5-0+deb13u1"
+            "version": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev"
           },
           "metrics": {
             "max_error": 3,
@@ -532,6 +532,55 @@
       "id": "legacy-gopro-packet-control",
       "limitations": [
         "One frozen control packet. It is not a corpus and does not qualify other GoPro bitstreams or other decoders."
+      ],
+      "packet": {
+        "artifact": "windows-oracle/control.cfhd",
+        "producer": "legacy GoPro encoder (control packet)",
+        "role": "legacy_gopro_packet",
+        "sha256": "2d9d57e3bd9334eca6e9a2e26b27df8a05555ee910bc673cdf0bd44a2671e411",
+        "source_commit": null
+      },
+      "scope": {
+        "bit_depth": 10,
+        "chroma_siting": "not asserted (no independent capture)",
+        "geometry": "128x128",
+        "gop": 1,
+        "pixel_format": "yuv422p10le",
+        "range": "studio (64-940)",
+        "scan": "progressive"
+      },
+      "status": "MEASURED_DIFFERENCE"
+    },
+    {
+      "comparisons": [
+        {
+          "against": {
+            "artifact": "standalone/canonical.input-p10",
+            "sha256": "d639417d370f765f7b384dbfeb9645387bbe8420ad7d7f78f319a6afd433f927"
+          },
+          "basis": "local_decoder",
+          "capture": {
+            "artifact": "local/ffmpeg-cfhd/control.p10",
+            "sha256": "110c7e6472ca6d1e77287fc2f6ab8c28672b365d4d701c3afe6b9d45745c734b"
+          },
+          "decoder": {
+            "binary_sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
+            "id": "ffmpeg-cfhd",
+            "version": "ffmpeg version 9.0.2-essentials_build-www.gyan.dev"
+          },
+          "metrics": {
+            "max_error": 279,
+            "mismatches": 24515,
+            "psnr_db": 38.881052,
+            "samples": 32768
+          },
+          "verdict": "DIFFERENT"
+        }
+      ],
+      "direction": "legacy-gopro-packet-to-external-decoder",
+      "id": "legacy-gopro-packet-ffmpeg-control",
+      "limitations": [
+        "One frozen control packet decoded by one named local FFmpeg build against its committed source. It is not a corpus and does not qualify other GoPro bitstreams or other decoder builds."
       ],
       "packet": {
         "artifact": "windows-oracle/control.cfhd",
