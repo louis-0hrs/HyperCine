@@ -458,35 +458,38 @@ extern "C" HyperCineGpuSlot* HyperCine_GpuSlotCreate(int max_width, int max_heig
         for (int level = 0; level < kLevels; ++level) cudaEventCreate(&slot->level_done[c][level]);
     }
     slot->bgra_capacity = ElemCount(max_width, max_height) * 4u;
-    if (cudaMalloc(&slot->d_bgra, slot->bgra_capacity) == cudaSuccess) {
-        slot->vram_bytes += slot->bgra_capacity;
-    } else {
-        (void)cudaGetLastError();
+    if (cudaMalloc(&slot->d_bgra, slot->bgra_capacity) != cudaSuccess) {
+        cudaGetLastError();
+        HyperCine_GpuSlotDestroy(slot);
+        return nullptr;
     }
+    slot->vram_bytes += slot->bgra_capacity;
 
     slot->horiz_elems = ElemCount(max_width / 2, max_height);
-    if (cudaMalloc(&slot->d_horiz_low, slot->horiz_elems * sizeof(int16_t)) == cudaSuccess) {
-        slot->vram_bytes += slot->horiz_elems * sizeof(int16_t);
-    } else {
-        (void)cudaGetLastError();
+    if (cudaMalloc(&slot->d_horiz_low, slot->horiz_elems * sizeof(int16_t)) != cudaSuccess ||
+        cudaMalloc(&slot->d_horiz_high, slot->horiz_elems * sizeof(int16_t)) != cudaSuccess) {
+        cudaGetLastError();
+        HyperCine_GpuSlotDestroy(slot);
+        return nullptr;
     }
-    if (cudaMalloc(&slot->d_horiz_high, slot->horiz_elems * sizeof(int16_t)) == cudaSuccess) {
-        slot->vram_bytes += slot->horiz_elems * sizeof(int16_t);
-    } else {
-        (void)cudaGetLastError();
-    }
+    slot->vram_bytes += 2 * slot->horiz_elems * sizeof(int16_t);
 
     for (int c = 0; c < kChannels; ++c) {
         const int cw = (c == 0) ? max_width : max_width / 2;
         const int ch = max_height;
-        if (cudaMalloc(&slot->source[c], ElemCount(cw, ch) * sizeof(int16_t)) == cudaSuccess) {
-            slot->vram_bytes += ElemCount(cw, ch) * sizeof(int16_t);
-        } else {
-            (void)cudaGetLastError();
+        if (cudaMalloc(&slot->source[c], ElemCount(cw, ch) * sizeof(int16_t)) != cudaSuccess) {
+            cudaGetLastError();
+            HyperCine_GpuSlotDestroy(slot);
+            return nullptr;
         }
+        slot->vram_bytes += ElemCount(cw, ch) * sizeof(int16_t);
         slot->host_plane_elems[c] = static_cast<int>(ElemCount(cw, ch));
-        cudaHostAlloc(reinterpret_cast<void**>(&slot->host_plane[c]),
-                      slot->host_plane_elems[c] * sizeof(int16_t), cudaHostAllocDefault);
+        if (cudaHostAlloc(reinterpret_cast<void**>(&slot->host_plane[c]),
+                          slot->host_plane_elems[c] * sizeof(int16_t), cudaHostAllocDefault) != cudaSuccess) {
+            cudaGetLastError();
+            HyperCine_GpuSlotDestroy(slot);
+            return nullptr;
+        }
         int w = cw;
         int h = ch;
         for (int level = 0; level < kLevels; ++level) {
@@ -502,16 +505,21 @@ extern "C" HyperCineGpuSlot* HyperCine_GpuSlotCreate(int max_width, int max_heig
                 buf.capacity_w = bw;
                 buf.capacity_h = bh;
                 buf.publish = (band != 0) || (level == kLevels - 1);
-                if (cudaMalloc(&buf.device, ElemCount(bw, bh) * sizeof(int16_t)) == cudaSuccess) {
-                    slot->vram_bytes += ElemCount(bw, bh) * sizeof(int16_t);
-                } else {
-                    (void)cudaGetLastError();
+                if (cudaMalloc(&buf.device, ElemCount(bw, bh) * sizeof(int16_t)) != cudaSuccess) {
+                    cudaGetLastError();
+                    HyperCine_GpuSlotDestroy(slot);
+                    return nullptr;
                 }
+                slot->vram_bytes += ElemCount(bw, bh) * sizeof(int16_t);
                 if (buf.publish) {
-                    if (cudaHostAlloc(reinterpret_cast<void**>(&buf.host), ElemCount(bw, bh) * sizeof(int16_t),
-                                      cudaHostAllocDefault) == cudaSuccess) {
-                        buf.host_registered = true;
+                    if (cudaHostAlloc(reinterpret_cast<void**>(&buf.host),
+                                      ElemCount(bw, bh) * sizeof(int16_t), cudaHostAllocDefault) != cudaSuccess) {
+                        cudaGetLastError();
+                        cudaFree(buf.device);
+                        HyperCine_GpuSlotDestroy(slot);
+                        return nullptr;
                     }
+                    buf.host_registered = true;
                 }
                 slot->bands.push_back(buf);
             }
@@ -525,19 +533,20 @@ extern "C" HyperCineGpuSlot* HyperCine_GpuSlotCreate(int max_width, int max_heig
         cudaEventCreate(&extra.device_ready);
         cudaEventCreate(&extra.d2h_begin);
         cudaEventCreate(&extra.d2h_end);
-        if (cudaMalloc(&extra.d_minmax, 3 * sizeof(int)) == cudaSuccess) {
-            slot->vram_bytes += 3 * sizeof(int);
-        } else {
-            (void)cudaGetLastError();
+        if (cudaMalloc(&extra.d_minmax, 3 * sizeof(int)) != cudaSuccess ||
+            cudaHostAlloc(reinterpret_cast<void**>(&extra.h_minmax), 3 * sizeof(int), cudaHostAllocDefault) != cudaSuccess) {
+            cudaGetLastError();
+            HyperCine_GpuSlotDestroy(slot);
+            return nullptr;
         }
-        cudaHostAlloc(reinterpret_cast<void**>(&extra.h_minmax), 3 * sizeof(int), cudaHostAllocDefault);
+        slot->vram_bytes += 3 * sizeof(int);
         if (slot->bands[i].publish) {
-            const size_t i8_bytes = ElemCount(slot->bands[i].capacity_w, slot->bands[i].capacity_h);
-            if (cudaMalloc(&extra.d_i8, i8_bytes) == cudaSuccess) {
-                slot->vram_bytes += i8_bytes;
-            } else {
-                (void)cudaGetLastError();
+            if (cudaMalloc(&extra.d_i8, ElemCount(slot->bands[i].capacity_w, slot->bands[i].capacity_h)) != cudaSuccess) {
+                cudaGetLastError();
+                HyperCine_GpuSlotDestroy(slot);
+                return nullptr;
             }
+            slot->vram_bytes += ElemCount(slot->bands[i].capacity_w, slot->bands[i].capacity_h);
         }
     }
     return slot;
@@ -835,6 +844,7 @@ extern "C" int HyperCine_BgraToYuv10_CUDA(const uint8_t* bgra, int width, int he
                                           int color_space, int16_t* y, int16_t* u, int16_t* v,
                                           HyperCineColorTiming* timing) {
     if (!bgra || !y || !u || !v || width < 2 || height < 2 || (width & 1)) return -1;
+    if (pitch < width * 4) return -1;
     const size_t bgra_bytes = static_cast<size_t>(pitch) * static_cast<size_t>(height);
     const size_t y_bytes = ElemCount(width, height) * sizeof(int16_t);
     const size_t c_bytes = ElemCount(width / 2, height) * sizeof(int16_t);
@@ -843,15 +853,37 @@ extern "C" int HyperCine_BgraToYuv10_CUDA(const uint8_t* bgra, int width, int he
     int16_t* d_u = nullptr;
     int16_t* d_v = nullptr;
     cudaStream_t stream = nullptr;
-    cudaStreamCreate(&stream);
-    cudaMalloc(&d_bgra, bgra_bytes);
-    cudaMalloc(&d_y, y_bytes);
-    cudaMalloc(&d_u, c_bytes);
-    cudaMalloc(&d_v, c_bytes);
+    if (cudaStreamCreate(&stream) != cudaSuccess) {
+        cudaGetLastError();
+        return -2;
+    }
+    if (cudaMalloc(&d_bgra, bgra_bytes) != cudaSuccess ||
+        cudaMalloc(&d_y, y_bytes) != cudaSuccess ||
+        cudaMalloc(&d_u, c_bytes) != cudaSuccess ||
+        cudaMalloc(&d_v, c_bytes) != cudaSuccess) {
+        cudaGetLastError();
+        if (d_bgra) cudaFree(d_bgra);
+        if (d_y) cudaFree(d_y);
+        if (d_u) cudaFree(d_u);
+        if (d_v) cudaFree(d_v);
+        cudaStreamDestroy(stream);
+        return -2;
+    }
 
-    cudaEvent_t e0, e1, e2, e3, e4;
-    cudaEventCreate(&e0); cudaEventCreate(&e1); cudaEventCreate(&e2);
-    cudaEventCreate(&e3); cudaEventCreate(&e4);
+    cudaEvent_t e0 = nullptr, e1 = nullptr, e2 = nullptr, e3 = nullptr, e4 = nullptr;
+    if (cudaEventCreate(&e0) != cudaSuccess || cudaEventCreate(&e1) != cudaSuccess ||
+        cudaEventCreate(&e2) != cudaSuccess || cudaEventCreate(&e3) != cudaSuccess ||
+        cudaEventCreate(&e4) != cudaSuccess) {
+        cudaGetLastError();
+        if (e0) cudaEventDestroy(e0);
+        if (e1) cudaEventDestroy(e1);
+        if (e2) cudaEventDestroy(e2);
+        if (e3) cudaEventDestroy(e3);
+        if (e4) cudaEventDestroy(e4);
+        cudaFree(d_bgra); cudaFree(d_y); cudaFree(d_u); cudaFree(d_v);
+        cudaStreamDestroy(stream);
+        return -2;
+    }
     cudaEventRecord(e0, stream);
     cudaMemcpyAsync(d_bgra, bgra, bgra_bytes, cudaMemcpyHostToDevice, stream);
     cudaEventRecord(e1, stream);
