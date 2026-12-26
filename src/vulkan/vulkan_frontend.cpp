@@ -363,23 +363,19 @@ uint32_t find_host_memory_type(const VkPhysicalDeviceMemoryProperties& mem) {
     return kInvalid;
 }
 
-// Host-visible and host-coherent for P1. The buffer's own memoryTypeBits decide
-// which of those types are legal for it: choosing one global type and hoping it
-// is allowed for every buffer is the defect this replaced. A legal HOST_CACHED
-// type is preferred (S24 cached-first selection); otherwise fall back to any
-// legal visible+coherent type.
+// Per-buffer host-visible and host-coherent selection for P1. The buffer's own
+// memoryTypeBits decide which types are legal for it: choosing one global type
+// and hoping it is allowed for every buffer is the defect this replaced.
+// Prefer HOST_CACHED when the device offers an allowed cached type, and fall
+// back to plain HOST_VISIBLE|HOST_COHERENT when it does not.
 uint32_t pick_buffer_memory_type(const VkPhysicalDeviceMemoryProperties& mem,
                                 uint32_t memory_type_bits) {
     uint32_t flags[32];
     const uint32_t n = mem.memoryTypeCount > 32u ? 32u : mem.memoryTypeCount;
     for (uint32_t i = 0; i < n; ++i) flags[i] = mem.memoryTypes[i].propertyFlags;
-    const uint32_t required =
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    int32_t idx = admission::select_memory_type(
-        n, flags, memory_type_bits,
-        required | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0u);
-    if (idx < 0)
-        idx = admission::select_memory_type(n, flags, memory_type_bits, required, 0u);
+    const uint32_t base = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const int32_t idx = admission::select_preferred_memory_type(
+        n, flags, memory_type_bits, base, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0u);
     return idx < 0 ? kInvalid : static_cast<uint32_t>(idx);
 }
 

@@ -11,12 +11,19 @@
 #   * exactly one fresh S25 child process, timeout 600 s, Exit 0 (not 77);
 #   * S28 selects nvidia_icd.json and clears the loader add/disable and
 #     device-selection variables; the standard library only;
-#   * child output must be exactly three lines in this order: three "S25 "
-#     lines, nothing extra and nothing missing;
-#   * the S25 cases line must be the exact pin, the S25 wall_ms line must
-#     carry ceilings=260.0/150.0/170.0, and every wall must be <= 200/115/125;
-#   * the S25 RESULT line must be the exact 3-parity-case PASS line and name
-#     the device exactly "NVIDIA A2"; no "llvmpipe" device is accepted;
+#   * child output must be exactly seventeen lines in this order: the twelve
+#     "S25 NEGATIVE: " rows from #660, then five "S25 " summary lines,
+#     nothing extra and nothing missing;
+#   * the twelve negative rows must be the exact held/rejected rows, in
+#     order; the S25 cases line must be the exact pin (checks=18), the S25
+#     wall_ms line must carry ceilings=260.0/150.0/170.0, and every wall
+#     must be <= 200/115/125;
+#   * the S25 measured_checks line must be the exact complete 8/8 pin and the
+#     S25 measured_samples line must be the exact #660 sample totals with
+#     poison=0x5A5A, so an unchecked or no-op repetition cannot pass;
+#   * the S25 RESULT line must be the exact 3-parity-case PASS line with
+#     12 negative controls and name the device exactly "NVIDIA A2"; no
+#     "llvmpipe" device is accepted;
 #   * no "MISMATCH", no "S25 RESULT: FAIL", no other device name.
 # Any error prints "S28 RESULT: FAIL (...)" and exits 1; there is no skip,
 # so a missing device, a missing binary or an Exit 77 is red, never green.
@@ -30,10 +37,35 @@ import sys
 NVIDIA_ICD = "/usr/share/vulkan/icd.d/nvidia_icd.json"
 TIMEOUT_S = 600
 EXPECTED_DEVICE = "NVIDIA A2"
-EXPECTED_CASES_LINE = "S25 cases=3 samples=33177600 wall_checks=3 checks=6"
+EXPECTED_NEGATIVE_LINES = (
+    "S25 NEGATIVE: held color poison+input change",
+    "S25 NEGATIVE: held wavelet_h poison+input change",
+    "S25 NEGATIVE: held wavelet_v poison+input change",
+    "S25 NEGATIVE: rejected color partial planes (only Y written)",
+    "S25 NEGATIVE: rejected color one sample changed",
+    "S25 NEGATIVE: rejected color post-warmup no-op",
+    "S25 NEGATIVE: rejected wavelet_h partial planes (only low written)",
+    "S25 NEGATIVE: rejected wavelet_h one sample changed",
+    "S25 NEGATIVE: rejected wavelet_h post-warmup no-op",
+    "S25 NEGATIVE: rejected wavelet_v partial planes (only low written)",
+    "S25 NEGATIVE: rejected wavelet_v one sample changed",
+    "S25 NEGATIVE: rejected wavelet_v post-warmup no-op",
+)
+EXPECTED_NEGATIVE_COUNT = len(EXPECTED_NEGATIVE_LINES)
+EXPECTED_CASES_LINE = "S25 cases=3 samples=33177600 wall_checks=3 checks=18"
+EXPECTED_SUMMARY_LINES = 5
+EXPECTED_LINE_COUNT = EXPECTED_NEGATIVE_COUNT + EXPECTED_SUMMARY_LINES
 EXPECTED_S25_CEILINGS = "ceilings=260.0/150.0/170.0"
+EXPECTED_MEASURED_CHECKS = "S25 measured_checks color=8/8 wavelet_h=8/8 wavelet_v=8/8"
+EXPECTED_MEASURED_SAMPLES = (
+    "S25 measured_samples color=132710400 wavelet_h=66355200 "
+    "wavelet_v=66355200 poison=0x5A5A"
+)
 TIGHT_CEILINGS = (("color", 200.0), ("wavelet_h", 115.0), ("wavelet_v", 125.0))
-EXPECTED_PREFIXES = ("S25 ", "S25 ", "S25 ")
+EXPECTED_PREFIXES = (
+    ("S25 NEGATIVE: ",) * EXPECTED_NEGATIVE_COUNT
+    + ("S25 ",) * EXPECTED_SUMMARY_LINES
+)
 REMOVED_ENV = (
     "VK_ADD_DRIVER_FILES",
     "VK_ADD_ICD_FILENAMES",
@@ -48,7 +80,8 @@ WALL_RE = re.compile(
 )
 S25_PASS_RE = re.compile(
     r"^S25 RESULT: PASS \(3 parity cases, 33177600 samples, "
-    r"3 host-cached 4K wall ceilings; host-specific ([^()]+)\)$"
+    r"3 host-cached 4K wall ceilings, 12 negative controls; "
+    r"host-specific ([^()]+)\)$"
 )
 
 
@@ -115,18 +148,22 @@ def main():
         return fail_with_output("S25 reported FAIL")
     if any("llvmpipe" in line for line in lines):
         return fail_with_output("device is not NVIDIA A2: llvmpipe present")
-    if len(lines) != 3:
+    if len(lines) != EXPECTED_LINE_COUNT:
         return fail_with_output(
-            "expected three S25 lines, got %d" % len(lines)
+            "expected seventeen S25 lines, got %d" % len(lines)
         )
     for line, prefix in zip(lines, EXPECTED_PREFIXES):
         if not line.startswith(prefix):
             return fail_with_output("unexpected line order")
+    for index, expected in enumerate(EXPECTED_NEGATIVE_LINES):
+        if lines[index] != expected:
+            return fail_with_output("unexpected S25 NEGATIVE line")
 
-    if lines[0] != EXPECTED_CASES_LINE:
+    base = EXPECTED_NEGATIVE_COUNT
+    if lines[base] != EXPECTED_CASES_LINE:
         return fail_with_output("unexpected S25 cases line")
 
-    wall = WALL_RE.match(lines[1])
+    wall = WALL_RE.match(lines[base + 1])
     if wall is None:
         return fail_with_output("unexpected S25 wall_ms line")
     color_raw, h_raw, v_raw, ceilings = wall.groups()
@@ -141,7 +178,12 @@ def main():
                 % (name, walls[name], ceiling)
             )
 
-    s25_pass = S25_PASS_RE.match(lines[2])
+    if lines[base + 2] != EXPECTED_MEASURED_CHECKS:
+        return fail_with_output("unexpected S25 measured_checks line")
+    if lines[base + 3] != EXPECTED_MEASURED_SAMPLES:
+        return fail_with_output("unexpected S25 measured_samples line")
+
+    s25_pass = S25_PASS_RE.match(lines[base + 4])
     if s25_pass is None:
         return fail_with_output("unexpected S25 RESULT line")
     device = s25_pass.group(1)
