@@ -261,17 +261,17 @@ class InventoryTest(unittest.TestCase):
         self.assertNotIn(S27, run.stdout)
 
     def test_icd_environment_compare_normalizes_windows_separators(self):
-        manifest = r"C:\Users\runner\Temp\lvp_icd.json"
+        manifest = r"C:\ci\Temp\lvp_icd.json"
         self.assertEqual(
-            _normalize_icd_path("C:/Users/runner/Temp/lvp_icd.json"),
+            _normalize_icd_path("C:/ci/Temp/lvp_icd.json"),
             _normalize_icd_path(manifest),
         )
         self.assertNotEqual(
-            _normalize_icd_path("C:/Users/runner/Temp/other_lvp_icd.json"),
+            _normalize_icd_path("C:/ci/Temp/other_lvp_icd.json"),
             _normalize_icd_path(manifest),
         )
         self.assertNotEqual(
-            _normalize_icd_path("C:/Users/runner/Other/lvp_icd.json"),
+            _normalize_icd_path("C:/ci/Other/lvp_icd.json"),
             _normalize_icd_path(manifest),
         )
 
@@ -313,7 +313,10 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout)
         self.assertIn("S26 RESULT: PASS", run.stdout)
         self.assertIn("S27 RESULT: PASS", run.stdout)
-        self.assertIn("0 tests failed out of 2", run.stdout)
+        self.assertRegex(
+            run.stdout,
+            r"100% tests passed(?:, 0 tests failed)? out of 2",
+        )
 
     def test_wrong_path_missing_icd_is_registered_and_fails_closed(self):
         missing = Path(tempfile.mkdtemp()) / "missing_lvp_icd.json"
