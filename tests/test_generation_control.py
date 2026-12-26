@@ -2280,13 +2280,13 @@ class HyperCineGenerationControls(unittest.TestCase):
                 with mock.patch.object(compat_process, "run_bounded", side_effect=process):
                     control.encoder_command("g01.raw", "g01-encode")
                 argv, kwargs = seen[0]
-                self.assertEqual(argv[0], str(encoder))
+                self.assertEqual(Path(argv[0]), encoder.resolve())
                 self.assertEqual(argv[argv.index("--quality") + 1], expected)
                 self.assertEqual(argv[argv.index("--geometry") + 1], "128x64")
                 self.assertEqual(argv[argv.index("--coefficient-hash") + 1], "off")
                 self.assertIn("--input-yuv422p10le", argv)
-                self.assertEqual(Path(argv[-2]), scratch / "g01-encode")
-                self.assertEqual(Path(argv[-1]), scratch / "inputs" / "g01.raw")
+                self.assertEqual(Path(argv[-2]), scratch.resolve() / "g01-encode")
+                self.assertEqual(Path(argv[-1]), scratch.resolve() / "inputs" / "g01.raw")
                 self.assertEqual(kwargs, {"timeout": 30, "stdout_limit": 4096,
                                           "discard_stdout": True,
                                           "reject_any_stderr": True})

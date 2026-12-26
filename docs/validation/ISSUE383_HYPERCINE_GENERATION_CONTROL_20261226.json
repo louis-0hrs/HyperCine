@@ -5,7 +5,7 @@
   "runner_file": "tools/measure_hypercine_generations.py",
   "runner_sha256": "4bf2f48a62aeb2e17f348147dbfa6da60ae66a04d93388c00c3b7fb778376a2f",
   "test_module": "tests/test_generation_control.py",
-  "test_module_sha256": "71bcaba5b89e285c45dd962958f87c71d8738794833fd723b87c32f81101a237",
+  "test_module_sha256": "f9107f0b404e43fe72106e0167e8120424f55c45101ad5c042a9f2730fdac5c9",
   "hypercine_encoder_sha256": "ebd945334c0161228c77251579f0ce1a3378423540055bd0e8ca1587fe0c4b4d",
   "ffmpeg_sha256": "3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec",
   "width": 128,

@@ -13,8 +13,8 @@ and rate state from the encoder trace for every generation.
 | Source base | `main` `b4eb747584365663a016fdb3cae7d5f6428a757e`, tree `3f8135f6d5aa3ae46bc1ade15cc467a3016b1b88` |
 | Branch | `feat/issue383-hypercine-generation-control-20261226` |
 | New runner | `tools/measure_hypercine_generations.py`, 20,513 bytes, content SHA-256 `4bf2f48a62aeb2e17f348147dbfa6da60ae66a04d93388c00c3b7fb778376a2f` |
-| Test module delta | `tests/test_generation_control.py`, content SHA-256 `71bcaba5b89e285c45dd962958f87c71d8738794833fd723b87c32f81101a237`, 143,605 bytes |
-| Committed summary | `docs/validation/ISSUE383_HYPERCINE_GENERATION_CONTROL_20261226.json`, 875,427 bytes, SHA-256 `f2ac7cb17ae89c1c48cd6e9c115325d075d430c0a670faa9452205d036bd1298` |
+| Test module delta | `tests/test_generation_control.py`, content SHA-256 `f9107f0b404e43fe72106e0167e8120424f55c45101ad5c042a9f2730fdac5c9`, 143,636 bytes |
+| Committed summary | `docs/validation/ISSUE383_HYPERCINE_GENERATION_CONTROL_20261226.json`, 875,427 bytes, SHA-256 `147f95af119f3c08f5f14132c6f2c063273c0fed51400f389bb275a64c8a1b96` |
 | HyperCine encoder | standalone CPU Release build of `base` `b4eb7475`; executable SHA-256 `ebd945334c0161228c77251579f0ce1a3378423540055bd0e8ca1587fe0c4b4d`, 150,016 bytes |
 | FFmpeg decoder | `9.0.2-essentials_build-www.gyan.dev`, executable SHA-256 `3256173f3f8bffd7df12227c68adf68025edb1832273a9530688a7bb1ed8edec` |
 | Host | Windows 11 Pro x86_64, 16 logical CPUs, CPython 3.12.10, MSVC 19.44.35229.0, CMake 3.31.12, Ninja 1.13.2; CUDA/Metal/Vulkan off |
