@@ -103,10 +103,23 @@ REQUIRED = {
     'encoder_capability_contract', 'filmscan3_geometry_budget',
     'wavelet_isa_session_policy', 'wavelet_isa_parallel_sessions',
     'neon_wavelet_bitexact', 'neon_inverse_wavelet_bitexact', 'neon_concurrency_contract',
+    'filmscan3_cg709_neon',
     # #34: the executable capability matrix and its selection/refusal bindings
     # must not disappear from standalone CI without the gate turning red.
     'backend_capability_matrix', 'backend_capability_selection',
     'backend_capability_refusals',
+    # #34 S4: the surface/ownership seam must stay in the standalone inventory.
+    'media_surface_contract', 'media_surface_include_boundary_contract',
+    'media_surface_include_boundary_contract_optimized',
+    # #34 S6: losing the ASIC boundary contract would let a fixed-function
+    # encoder reference enter the CFHD sample path unnoticed.
+    'media_asic_boundary_contract', 'media_asic_boundary_contract_optimized',
+
+    # #34 S7: the measured-performance selection seam and its schema verifier
+    # must stay in the strict standalone inventory.
+    'measured_backend_selection_contract',
+    'media_measurement_schema_contract',
+    'media_measurement_schema_contract_optimized',
     # SDK-free Python contracts shared with the regular test tree; they are
     # registered by hypercine_register_sdk_free_contracts(), so their absence
     # from this inventory would let a dropped registration stay green.
@@ -452,7 +465,7 @@ def validate_gate_guardrails(document, source, python, path_class=Path):
             or set(labels) != {'validation', 'gate-integrity'}):
         raise ValueError('invalid mandatory gate CTest labels: ' + name)
     value = properties.get('TIMEOUT')
-    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != 60:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value != 180:
         raise ValueError('invalid mandatory gate CTest timeout: ' + name)
 
 
@@ -481,6 +494,25 @@ REQUIRED_COMMAND_SPECS = {
         '-DTEST_NAME=backend_capability_refusals',
         '-P', '{source}/cmake/require_success_marker.cmake'),
         ('cpu', 'capability', 'refusals'), 120),
+    # #34 S4: the surface seam uses the same exit-zero marker wrapper.
+    'media_surface_contract': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:test_media_surface_contract}',
+        '-DTEST_MARKER=MEDIA-SURFACE PASS',
+        '-DTEST_NAME=media_surface_contract',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('cpu', 'capability', 'surface', 'ownership'), 120),
+    'media_surface_include_boundary_contract': (('{python}', '-B', '{source}/tests/test_media_surface_include_boundary.py',), ('cpu', 'api', 'header', 'surface'), 120),
+    'media_surface_include_boundary_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_media_surface_include_boundary.py',), ('cpu', 'api', 'header', 'surface'), 120),
+    # #34 S7: the measured-performance selection seam and per-device
+    # measurement schema verifier stay bound in the strict gate.
+    'measured_backend_selection_contract': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:test_measured_backend_selection}',
+        '-DTEST_MARKER=MEDIA-MEASUREMENT-SELECTION PASS',
+        '-DTEST_NAME=measured_backend_selection_contract',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('cpu', 'measurement', 'selection'), 120),
+    'media_measurement_schema_contract': (('{python}', '-B', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
+    'media_measurement_schema_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
     'cpu_isa_selection': (('{target:test_cpu_isa}',), ('cpu', 'isa',), 60),
     'cuda_output_dir_platform_contract': (('{python}', '-B', '{source}/tests/test_cuda_output_dir_platform.py',), ('cuda', 'no-gpu', 'output-dir', 'platform-required',), 120),
     'dialect_capability_proof': (('{target:test_dialect_capability_proof}',), ('api', 'cpu',), 60),
@@ -502,6 +534,7 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_api': (('{target:test_filmscan3}',), ('cpu', 'filmscan3',), 300),
     'filmscan3_autonomous_manifest': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}',), ('filmscan3', 'reference-oracle', 'validation',), 300),
     'filmscan3_backend_selection': (('{target:test_filmscan3_backend}',), ('cpu', 'encoder', 'filmscan3',), 120),
+    'filmscan3_cg709_neon': (('{target:test_neon_cg709}',), ('cpu', 'filmscan3', 'neon',), 120),
     'filmscan3_cli_4k_ffmpeg_gate': (('{python}', '{source}/tests/validate_filmscan3_4k_ffmpeg.py', '--encoder', '{target:hypercine_encode_filmscan3}', '--frames', '1', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}',), ('cli', 'cpu', 'external-decode', 'output-safety',), 180),
     'filmscan3_external_decode': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}', '--ffmpeg', '{ffmpeg}',), ('external-decode', 'filmscan3', 'validation',), 300),
     'filmscan3_fixture_integrity': (('{cmake}', '-DROOT={source}', '-P', '{source}/tests/verify_filmscan3_fixtures.cmake',), ('filmscan3', 'validation',), 60),
@@ -526,6 +559,8 @@ REQUIRED_COMMAND_SPECS = {
     'independent_ffmpeg_1080_optimized': (('{python}', '-B', '-O', '{source}/tests/test_observe_ffmpeg_1080.py',), ('external-decode', 'validation',), 120),
     'metal_packet_capture_contract': (('{python}', '-B', '{source}/tests/test_metal_packet_capture.py',), ('contract',), 120),
     'metal_packet_capture_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_metal_packet_capture.py',), ('contract',), 120),
+    'media_asic_boundary_contract': (('{python}', '-B', '{source}/tests/test_media_asic_boundary.py',), ('architecture', 'contract', 'validation',), 120),
+    'media_asic_boundary_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_media_asic_boundary.py',), ('architecture', 'contract', 'validation',), 120),
     'metal_packet_capture_evidence': (('{python}', '-B', '{source}/tools/metal_packet_capture.py', '--verify', '{source}/docs/validation/metal-packet-capture-381-20261118.json', '--packet', '{source}/tests/fixtures/macos-filmscan3/flat.cfhd', '--manifest', '{source}/tests/fixtures/macos-filmscan3/manifest.json',), ('contract',), 120),
     'neon_concurrency_contract': (('{target:test_neon_concurrency}',), ('concurrency', 'cpu', 'neon',), 900),
     'neon_wavelet_bitexact': (('{target:test_neon_wavelet}',), ('cpu', 'neon',), 600),

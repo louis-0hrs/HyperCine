@@ -64,9 +64,18 @@ struct MetalTiming {
 };
 std::shared_ptr<Frontend> CpuFrontend();
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry);
-// Session-bound ISA policy: the requested value is resolved exactly once here, so
-// the session keeps its kernel even if the process-global NEON default changes.
+// Explicit wavelet choices are session-bound; Auto follows the global preference.
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry, WaveletIsa);
+// Independent, internal color-conversion opt-in. The existing overloads keep
+// scalar CG709, including when their wavelet policy is explicitly Neon.
+enum class Cg709Isa { Scalar, Neon };
+std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry, WaveletIsa, Cg709Isa);
+#if defined(__ARM_NEON)
+Planes ConvertFilmScan3BgraNeon(const uint8_t*, std::size_t, int, int, std::size_t);
+// Internal row kernel; callers supply one complete BGRA row of even width
+// and destination space for width Y and width/2 samples per chroma plane.
+void ConvertCg709NeonRow(const uint8_t*, int width, int16_t* y, int16_t* cr, int16_t* cb);
+#endif
 // Internal test modes exercise the parity gate itself; neither is a production
 // selection API and both must make the complete-sample comparison fail.
 enum class CudaTestMode { Normal, SkipKernel, AlterOutput };
