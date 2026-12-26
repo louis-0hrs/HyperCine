@@ -48,6 +48,22 @@ if(HYPERCINE_BUILD_TESTS)
                     --probe $<TARGET_FILE:replay_original_s3_144> --golden-dir "${HYPERCINE_S3_ORIGINAL_ROOT}")
             set_tests_properties(s3_original_stage_144 PROPERTIES TIMEOUT 300 LABELS "scheduler;original-stage")
         endif()
+        # #144 slice 1: the documented descale rules are executable before any
+        # C++ unit exists, so a later implementation cannot be graded against
+        # itself. Losing this registration would silently restore that gap.
+        add_test(NAME spatial_descale_contract
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract.py")
+        add_test(NAME spatial_descale_contract_optimized
+            COMMAND "${Python3_EXECUTABLE}" -B -O "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract.py")
+        # Each rule also has to be load-bearing in the shipped oracle, not only
+        # distinguishable from a same-author alternative rule.
+        add_test(NAME spatial_descale_contract_mutations
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract_mutations.py")
+        add_test(NAME spatial_descale_contract_mutations_optimized
+            COMMAND "${Python3_EXECUTABLE}" -B -O "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract_mutations.py")
+        set_tests_properties(spatial_descale_contract spatial_descale_contract_optimized
+            spatial_descale_contract_mutations spatial_descale_contract_mutations_optimized
+            PROPERTIES TIMEOUT 60 LABELS "scheduler;validation")
     endif()
     if(Python3_Interpreter_FOUND)
         add_test(NAME rca160_public_evidence
@@ -169,5 +185,25 @@ if(HYPERCINE_BUILD_TESTS)
         set_tests_properties(scheduler_t5_publish_after_stop_144_workers_${workers} PROPERTIES
             TIMEOUT 120
             PASS_REGULAR_EXPRESSION "SCHEDULER-T5 PASS")
+    endforeach()
+
+    # #160 S3: synthetic premature band read. The existing publish seam holds a
+    # band-0 publish_plane() after its payload record and before the version
+    # release-store. A consumer without a band-0 completion requirement reads
+    # the stale pre-existing plane; declaring band 0 as an input and waiting
+    # removes the stale read. The broken-requirement arm restores it as the
+    # induced positive control. Test-only; no decoder, SDK, corpus or upstream.
+    add_executable(test_scheduler_premature_read_160
+        test_scheduler_premature_read_160.cpp)
+    target_compile_definitions(test_scheduler_premature_read_160 PRIVATE
+        HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK=1)
+    target_link_libraries(test_scheduler_premature_read_160
+        PRIVATE hypercine_decode_task_graph)
+    foreach(workers 2 4 16)
+        add_test(NAME scheduler_premature_read_160_workers_${workers}
+                 COMMAND test_scheduler_premature_read_160 ${workers})
+        set_tests_properties(scheduler_premature_read_160_workers_${workers} PROPERTIES
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "SCHEDULER-160-S3 PASS")
     endforeach()
 endif()
