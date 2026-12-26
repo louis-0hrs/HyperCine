@@ -27,6 +27,13 @@
 // Both lanes are fail-closed: a missing, wrong or non-exact session is
 // refused, never skipped (Exit 1, not 77).
 //
+// --measure-wall is the explicit timing gate without an identity check: it
+// runs the same measured wall checks (full poison/freshness/parity and the
+// 260/150/170 ms ceilings) and prints the legacy five-row summary format
+// (wall_checks=3) for wrappers that do not pin the device. --require-a2
+// verifies the exact NVIDIA A2 session; --require-llvmpipe pins a software
+// llvmpipe session for the S26 lane.
+//
 // Wall-time hardening (PR #660): the parity cases above are checked against
 // the CPU reference, and every measured repetition is preceded by a fully
 // poison-verified output buffer, driven by a deterministically mutated input,
@@ -868,21 +875,24 @@ bool a2_synthetic_selftest() {
 int main(int argc, char** argv) {
     bool require_a2 = false;
     bool require_llvmpipe = false;
+    bool measure_wall = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--require-a2") == 0) {
             require_a2 = true;
         } else if (std::strcmp(argv[i], "--require-llvmpipe") == 0) {
             require_llvmpipe = true;
+        } else if (std::strcmp(argv[i], "--measure-wall") == 0) {
+            measure_wall = true;
         } else {
-            std::printf("S25 USAGE: %s [--require-a2|--require-llvmpipe]\n", argv[0]);
+            std::printf("S25 USAGE: %s [--require-a2] [--require-llvmpipe] [--measure-wall]\n", argv[0]);
             return 2;
         }
     }
     if (require_a2 && require_llvmpipe) {
-        std::printf("S25 USAGE: %s [--require-a2|--require-llvmpipe]\n", argv[0]);
+        std::printf("S25 USAGE: %s [--require-a2] [--require-llvmpipe] [--measure-wall]\n", argv[0]);
         return 2;
     }
-    const bool timed = require_a2 || require_llvmpipe;
+    const bool measure = require_a2 || require_llvmpipe || measure_wall;
 
     if (require_a2 && !a2_synthetic_selftest()) {
         std::printf("S25 A2_QUALIFICATION: FAIL (synthetic identity/ceiling decisions)\n");
@@ -946,7 +956,7 @@ int main(int argc, char** argv) {
     uint64_t checked_color = 0, checked_h = 0, checked_v = 0;
     uint64_t compared_color = 0, compared_h = 0, compared_v = 0;
     bool measured_ok = true;
-    if (timed) {
+    if (measure) {
         {
             ColorWallCase c(W, H, 0x52435701u);
             measured_ok &= measure_wall_checked(c, vk, "measured_color", reps,
@@ -974,25 +984,25 @@ int main(int argc, char** argv) {
     const uint64_t expected_wavelet_v =
         static_cast<uint64_t>(W) * (H / 2) * 2u * expected_checks;
     const bool counts_ok =
-        !timed ||
+        !measure ||
         (checked_color == expected_checks && checked_h == expected_checks &&
          checked_v == expected_checks &&
          compared_color == expected_color && compared_h == expected_wavelet_h &&
          compared_v == expected_wavelet_v);
 
-    const bool wall_ok = !timed ||
+    const bool wall_ok = !measure ||
                          (color_ms <= kCeilingColorMs && h_ms <= kCeilingHMs &&
                           v_ms <= kCeilingVMs);
 
     const uint64_t cases = 3;
-    const uint64_t wall_checks = timed ? 3u : 0u;
+    const uint64_t wall_checks = measure ? 3u : 0u;
     const uint64_t checks = cases + wall_checks + negative_checks;
     std::printf("S25 cases=%llu samples=%llu wall_checks=%llu checks=%llu\n",
                 static_cast<unsigned long long>(cases),
                 static_cast<unsigned long long>(samples),
                 static_cast<unsigned long long>(wall_checks),
                 static_cast<unsigned long long>(checks));
-    if (timed) {
+    if (measure) {
         std::printf("S25 wall_ms color=%.1f wavelet_h=%.1f wavelet_v=%.1f ceilings=%.1f/%.1f/%.1f\n",
                     color_ms, h_ms, v_ms, kCeilingColorMs, kCeilingHMs, kCeilingVMs);
         std::printf("S25 measured_checks color=%llu/%llu wavelet_h=%llu/%llu wavelet_v=%llu/%llu\n",
@@ -1007,28 +1017,28 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(compared_h),
                     static_cast<unsigned long long>(compared_v),
                     static_cast<unsigned int>(static_cast<uint16_t>(kPoison)));
-    }
-    if (require_a2) {
-        if (!wall_ok) {
-            std::printf("S25 A2_QUALIFICATION: FAIL (ceiling check: measured %.1f/%.1f/%.1f > %.1f/%.1f/%.1f)\n",
-                        color_ms, h_ms, v_ms, kCeilingColorMs, kCeilingHMs, kCeilingVMs);
-        } else if (!counts_ok || !measured_ok) {
-            std::printf("S25 A2_QUALIFICATION: FAIL (timed calls=%llu wall_ok=%d)\n",
-                        static_cast<unsigned long long>(wall_checks), wall_ok ? 1 : 0);
-        } else {
-            std::printf("S25 A2_QUALIFICATION: PASS (3/3 timed calls within ceilings %.1f/%.1f/%.1f)\n",
-                        kCeilingColorMs, kCeilingHMs, kCeilingVMs);
-        }
-    } else if (require_llvmpipe) {
-        if (!wall_ok) {
-            std::printf("S25 LLVMPIPE_QUALIFICATION: FAIL (ceiling check: measured %.1f/%.1f/%.1f > %.1f/%.1f/%.1f)\n",
-                        color_ms, h_ms, v_ms, kCeilingColorMs, kCeilingHMs, kCeilingVMs);
-        } else if (!counts_ok || !measured_ok) {
-            std::printf("S25 LLVMPIPE_QUALIFICATION: FAIL (timed calls=%llu wall_ok=%d)\n",
-                        static_cast<unsigned long long>(wall_checks), wall_ok ? 1 : 0);
-        } else {
-            std::printf("S25 LLVMPIPE_QUALIFICATION: PASS (software llvmpipe identity; 3/3 timed calls within ceilings %.1f/%.1f/%.1f)\n",
-                        kCeilingColorMs, kCeilingHMs, kCeilingVMs);
+        if (require_a2) {
+            if (!wall_ok) {
+                std::printf("S25 A2_QUALIFICATION: FAIL (ceiling check: measured %.1f/%.1f/%.1f > %.1f/%.1f/%.1f)\n",
+                            color_ms, h_ms, v_ms, kCeilingColorMs, kCeilingHMs, kCeilingVMs);
+            } else if (!counts_ok || !measured_ok) {
+                std::printf("S25 A2_QUALIFICATION: FAIL (timed calls=%llu wall_ok=%d)\n",
+                            static_cast<unsigned long long>(wall_checks), wall_ok ? 1 : 0);
+            } else {
+                std::printf("S25 A2_QUALIFICATION: PASS (3/3 timed calls within ceilings %.1f/%.1f/%.1f)\n",
+                            kCeilingColorMs, kCeilingHMs, kCeilingVMs);
+            }
+        } else if (require_llvmpipe) {
+            if (!wall_ok) {
+                std::printf("S25 LLVMPIPE_QUALIFICATION: FAIL (ceiling check: measured %.1f/%.1f/%.1f > %.1f/%.1f/%.1f)\n",
+                            color_ms, h_ms, v_ms, kCeilingColorMs, kCeilingHMs, kCeilingVMs);
+            } else if (!counts_ok || !measured_ok) {
+                std::printf("S25 LLVMPIPE_QUALIFICATION: FAIL (timed calls=%llu wall_ok=%d)\n",
+                            static_cast<unsigned long long>(wall_checks), wall_ok ? 1 : 0);
+            } else {
+                std::printf("S25 LLVMPIPE_QUALIFICATION: PASS (software llvmpipe identity; 3/3 timed calls within ceilings %.1f/%.1f/%.1f)\n",
+                            kCeilingColorMs, kCeilingHMs, kCeilingVMs);
+            }
         }
     } else {
         std::printf("S25 A2_QUALIFICATION: NOT_RUN (device=%s; opt in with "
@@ -1045,7 +1055,7 @@ int main(int argc, char** argv) {
         return 1;
     }
 
-    if (timed) {
+    if (measure) {
         std::printf("S25 RESULT: PASS (3 parity cases, 33177600 samples, 3 host-cached 4K wall ceilings, %llu negative controls; host-specific %s)\n",
                     static_cast<unsigned long long>(negative_checks),
                     session.device_name.c_str());

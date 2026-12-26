@@ -6,8 +6,9 @@
 # S26: opt-in qualification of the S25 4K host-cached copy-out on llvmpipe.
 # test-only; no Vulkan headers, no new geometry. The S25 binary is invoked in
 # its explicit --require-llvmpipe timed qualification mode, which pins the
-# software llvmpipe identity and the 260/150/170 ms ceilings; the default S25
-# parity-only CTest entry stays device-independent:
+# software llvmpipe identity and the 260/150/170 ms ceilings (--measure-wall
+# remains the identity-agnostic timing mode for wrappers that do not pin the
+# device); the default S25 parity-only CTest entry stays device-independent:
 #   * explicit opt-in: HYPERCINE_LLVMPIPE_ICD must name the llvmpipe ICD
 #     manifest; there is no hard-coded default and no silent skip;
 #   * inherited VK_* driver/ICD overrides are removed and both ICD path
