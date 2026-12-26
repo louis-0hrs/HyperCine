@@ -41,6 +41,8 @@ from p6_output_paths import (Directory, absolute_path, bounded_chunks, component
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 import reference_sample as sample  # noqa: E402
 
+WINDOWS_CUDA_INDEX_SHA256 = "2343a5efae40590de81cc87b275fce382cc59565f3ae4689f21cc83f48218205"
+
 PROFILES = ["low", "medium", "high", "filmscan1", "filmscan2", "filmscan3"]
 
 # Tool resource budgets, not CineForm/SDK format maxima. The input ceiling
@@ -170,7 +172,7 @@ def _verified_bytes(directory, name, pin, label):
     return data
 
 
-def _plan(root, index, profiles, geometry, maximum, stack):
+def _plan(root, index, profiles, geometry, maximum, stack, require_windows_cuda=False):
     plans = []
     for profile in profiles:
         try:
@@ -218,6 +220,7 @@ def _plan(root, index, profiles, geometry, maximum, stack):
             raise SystemExit("ambiguous or missing corpus frame directory")
         frames_dir = stack.enter_context(frames_parent.child(sequence))
         pins = []
+        cuda_pins = []
         for frame in chosen:
             idx = frame["frame_index"]
             frame_name = "frame_%04d" % idx
@@ -227,9 +230,13 @@ def _plan(root, index, profiles, geometry, maximum, stack):
             with frames_dir.child(frame_name) as source:
                 _verified_file(source, "input.bgra", input_pin, "input frame %d" % idx)
                 _verified_file(source, "sdk.cfhd", sdk_pin, "sdk frame %d" % idx)
+                if require_windows_cuda:
+                    cuda_pin = _pin(frame, "cuda", relative + "/cuda.cfhd", index, "Windows CUDA frame %d" % idx)
+                    _verified_file(source, "cuda.cfhd", cuda_pin, "Windows CUDA frame %d" % idx)
+                    cuda_pins.append(cuda_pin)
             pins.append((input_pin, sdk_pin))
         plans.append(dict(profile=profile, frames=chosen, frames_dir=frames_dir,
-                          pins=pins, geometry=shape))
+                          pins=pins, cuda_pins=cuda_pins, geometry=shape))
     return plans
 
 
@@ -283,7 +290,18 @@ def _measure(plan, work, encoder_path, stack):
             sdk = _verified_bytes(source, "sdk.cfhd", sdk_pin, "sdk frame %d" % idx)
         sdk_norm = sample.normalized_sample(sdk, sample.parse_sample(sdk), frame["metadata_mask_ranges"])
         ours_norm = sample.normalized_sample(raw, sample.parse_sample(raw), frame["metadata_mask_ranges"])
+        windows_cuda = {}
+        if plan["cuda_pins"]:
+            with plan["frames_dir"].child("frame_%04d" % idx) as source:
+                cuda = _verified_bytes(source, "cuda.cfhd", plan["cuda_pins"][idx], "Windows CUDA frame %d" % idx)
+            cuda_norm = sample.normalized_sample(cuda, sample.parse_sample(cuda), frame["metadata_mask_ranges"])
+            cuda_sha = sha_bytes(cuda_norm)
+            if cuda_sha != frame["cuda_normalized_sha256"] or sha_bytes(sdk_norm) != frame["sdk_normalized_sha256"]:
+                raise SystemExit("normalized reference disagrees with the pinned manifest at frame %d" % idx)
+            windows_cuda = {"windows_cuda_normalized_equal": ours_norm == cuda_norm == sdk_norm,
+                            "windows_cuda_normalized_sha256": cuda_sha}
         rows.append({
+            **windows_cuda,
             "frame_index": idx, "pattern": frame["pattern"],
             "sdk_bytes": len(sdk), "writer_bytes": len(raw),
             "length_equal": len(raw) == len(sdk),
@@ -306,6 +324,7 @@ def _measure(plan, work, encoder_path, stack):
 
 
 def _run(args):
+    require_windows_cuda = getattr(args, "require_windows_cuda", False)
     profiles = args.profiles.split(",")
     if not profiles or any(p not in PROFILES for p in profiles) or len(set(profiles)) != len(profiles):
         raise SystemExit("profiles must be a nonempty, unique list of supported profile names")
@@ -351,7 +370,10 @@ def _run(args):
                 report_name = report.name
         index_bytes = root.read("TRANSFER_SHA256.tsv", MAX_TRANSFER_INDEX_BYTES)
         index = parse_transfer_index(index_bytes)
-        plans = _plan(root, index, profiles, args.geometry, args.max_frames, stack)
+        if require_windows_cuda and sha_bytes(index_bytes) != WINDOWS_CUDA_INDEX_SHA256:
+            raise SystemExit("Windows CUDA reference transfer index pin mismatch")
+        plans = _plan(root, index, profiles, args.geometry, args.max_frames, stack,
+                      require_windows_cuda)
         root.visible()
         parent.visible()
         work = stack.enter_context(parent.child(requested_work.name, create=True))
@@ -382,6 +404,12 @@ def _run(args):
                                   if f["first_normalized_diff"] is not None})
                 failures.append("%s: %d/%d frames differ from the SDK packet (frames %s, first-diff offsets %s)" %
                                 (profile, len(bad), len(entry["frames"]), bad[:8], offsets))
+            if require_windows_cuda:
+                count = sum(row["windows_cuda_normalized_equal"] for row in entry["frames"])
+                print("%s: normalized writer == Windows CUDA == Windows SDK: %d/%d" %
+                      (profile, count, entry["requested_frames"]), flush=True)
+                if count != entry["requested_frames"]:
+                    failures.append("%s: normalized three-way packet mismatch" % profile)
             if not entry["all_tables_match"]:
                 failures.append("%s: emitted tables differ from the pinned manifest" % profile)
             print("%-9s len_equal=%s normalized_equal=%s tables_match=%s deltas=%s" %
@@ -409,6 +437,8 @@ def main():
     p.add_argument("--geometry", default="1080p-16f")
     p.add_argument("--profiles", default=",".join(PROFILES))
     p.add_argument("--max-frames", type=int, default=16)
+    p.add_argument("--require-windows-cuda", action="store_true",
+                   help="also compare the pinned October 15 Windows CUDA packets")
     p.add_argument("--work", required=True, type=Path,
                    help="new run directory under an existing parent; never reused")
     p.add_argument("--report", type=Path,
