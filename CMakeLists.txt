@@ -1192,6 +1192,10 @@ if(HYPERCINE_BUILD_STANDALONE)
                 TIMEOUT 600)
         endif()
         if(HYPERCINE_ENABLE_CUDA)
+            # Test-only archived-input replay. Keep the default CLI CPU-only.
+            add_executable(hypercine_encode_filmscan3_cuda_audit tools/hypercine_encode_filmscan3.cpp)
+            target_compile_definitions(hypercine_encode_filmscan3_cuda_audit PRIVATE HYPERCINE_CUDA_AUDIT=1)
+            target_link_libraries(hypercine_encode_filmscan3_cuda_audit PRIVATE hypercine_standalone CUDA::cudart)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
             target_include_directories(hypercine_cuda_frontend_compare PRIVATE
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/core")

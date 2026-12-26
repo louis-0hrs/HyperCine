@@ -7,6 +7,11 @@
 #ifdef HYPERCINE_METAL_AUDIT
 #include "../tests/metal_audit.h"
 #endif
+#ifdef HYPERCINE_CUDA_AUDIT
+#include "../src/core/filmscan3_backend.h"
+#include "../src/cuda/filmscan3_cuda_stats.h"
+#include <cuda_runtime_api.h>
+#endif
 #include <filesystem>
 #include <fstream>
 #include <iomanip>
@@ -89,6 +94,11 @@ int main(int argc,char** argv) {
         if(input_yuv422p10le && reference_yuv)
             throw std::invalid_argument("--reference-yuv is only defined for BGRA input; with --input-yuv422p10le the input already is the canonical reference");
         if(argc-begin<2)throw std::invalid_argument("usage: hypercine_encode_filmscan3 [--geometry WIDTHxHEIGHT] [--quality PROFILE] [--metadata-binary values.raw] [--coefficient-hash full|off] [--input-yuv422p10le] OUTPUT_DIR INPUT.bgra|INPUT.yuv422p10le [INPUT ...]");
+#ifdef HYPERCINE_CUDA_AUDIT
+        if (quality != EncodingQuality::FilmScan3 || input_yuv422p10le || reference_yuv ||
+            geometry.width != 1920 || geometry.height != 1080 || !coefficient_hashing)
+            throw std::invalid_argument("CUDA audit requires 1920x1080 BGRA FilmScan3 with full coefficient hashes");
+#endif
         const fs::path directory=argv[begin++];
         FilmScan3Encoder encoder(geometry);
         encoder.SetCoefficientHashing(coefficient_hashing);
@@ -116,6 +126,17 @@ int main(int argc,char** argv) {
         detail::FrontendAccess::Use(encoder,audit);
         std::cout<<"Required Metal device: "<<audit->DeviceName()<<'\n';
 #endif
+#ifdef HYPERCINE_CUDA_AUDIT
+        int device = 0;
+        cudaDeviceProp properties{};
+        if (cudaGetDevice(&device) != cudaSuccess ||
+            cudaGetDeviceProperties(&properties, device) != cudaSuccess)
+            throw std::runtime_error("CUDA audit requires a visible CUDA device; no CPU fallback");
+        auto frontend = detail::CudaSessionFrontend(geometry);
+        detail::FrontendAccess::Use(encoder, frontend);
+        std::cout << "Required CUDA device: " << properties.name << " sm_"
+                  << properties.major << properties.minor << '\n';
+#endif
         hypercine_cli::OutputTransaction output_run(directory,retained_parents);
         std::ostringstream trace;
         trace.exceptions(std::ios::badbit | std::ios::failbit);
@@ -141,6 +162,9 @@ int main(int argc,char** argv) {
                 std::ostringstream filename;filename.exceptions(std::ios::badbit | std::ios::failbit);filename<<"frame_"<<std::setfill('0')<<std::setw(4)<<encoder.state().frame_index<<".reference.yuv";
                 output_run.WriteNew(filename.str(),bytes.data(),bytes.size());
             }
+#ifdef HYPERCINE_CUDA_AUDIT
+            const auto before = detail::CudaSpatialDispatchCount(*frontend);
+#endif
             FilmScan3Frame result;
             if(input_yuv422p10le) {
                 Planes planes{Plane(geometry.width,geometry.height),
@@ -163,6 +187,13 @@ int main(int argc,char** argv) {
             } else {
                 result=encoder.Encode(input.data(),input.size(),stride,values);
             }
+#ifdef HYPERCINE_CUDA_AUDIT
+            constexpr unsigned expected_launches = 3 * 2; // three planes, two CUDA levels each
+            if (detail::CudaSpatialDispatchCount(*frontend) - before != expected_launches)
+                throw std::runtime_error("CUDA audit did not execute six spatial launches for the frame");
+            if (result.coefficient_hash != FilmScan3CoefficientHash::Full)
+                throw std::runtime_error("CUDA audit did not produce full coefficient hashes");
+#endif
             std::ostringstream name;name.exceptions(std::ios::badbit | std::ios::failbit);name<<"frame_"<<std::setfill('0')<<std::setw(4)<<result.state.frame_index<<".cfhd";
             output_run.WriteNew(name.str(),result.sample.data(),result.sample.size());
             if(i!=begin)trace<<',';
