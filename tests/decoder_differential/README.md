@@ -72,8 +72,10 @@ non-empty before calling the comparison tool:
 
 The corpus may use either the current tiered layout
 (`<quality>/<tier>/manifest.json`, for example `low/1080p-16f/manifest.json`)
-or the legacy `<quality>/manifest.json`. Every packet is checked against both
-its frame record and artifact hash before decoding. Missing files, geometry or
+or the legacy `<quality>/manifest.json`. The requested tier's manifest takes
+precedence when both exist; the legacy layout is only a fallback when that
+manifest is absent. Every packet is checked against both its frame record and
+artifact hash before decoding. Missing files, geometry or
 hash mismatches, decoder failures, unexpected formats and invalid p10 values
 are errors. No substitution or inferred PASS.
 
@@ -157,7 +159,8 @@ variants (neighbor versus default). Each channel B/G/R/A is measured over the
 full frame and the alpha channel is included because it is a real output byte.
 This is a **conversion-path comparison**, not decoder parity: the SDK's cgRGB
 policy and FFmpeg's swscale policy are not assumed identical. Results are
-reported without choosing a "correct" converter.
+reported without choosing a "correct" converter. Orientation and channel
+statistics use the first repeat from each decoder/conversion arm.
 
 ## Stateful sequence arm
 
@@ -168,11 +171,23 @@ same frame indices. The report records stateful and independent SDK hashes,
 FFmpeg hashes, reproducibility, and per-frame p10 statistics. Rate-control state
 that the sequence manifest does not model is not claimed.
 
+Under the sequence work directory, `ffmpeg-selected-<repeat>.p10` retains the
+complete selected-frame stream from each repeat in decode order. Extracted
+frames from the first repeat are written separately as
+`ffmpeg-frame-<frame_index:04d>.p10` using their manifest indices. This exact
+filename format is reserved for generated frames under `--work/sequence`:
+reusing `--work` replaces those regular files so a successful run leaves only
+its current extracted frames. The cleanup does not follow links, recurse into
+subdirectories, or touch files with other names. Use a dedicated `--work`
+directory and copy any evidence you want to keep before reusing it.
+
 ## Output and failure behavior
 
 Binary buffers and AVI files stay in the ignored working directory. The public
-JSON contains hashes, settings and statistics, without corpus paths. A stability
-failure writes its measured hashes then exits nonzero; pixel differences alone
-are observations, not test failures or proof of a codec defect.
+JSON contains hashes, settings and statistics, without corpus paths. A completed
+comparison with unstable repeats writes its report then exits nonzero. This
+includes the SDK BGRA output and each FFmpeg BGRA conversion arm; the error
+identifies the case and unstable arm. Pixel differences alone are observations,
+not test failures or proof of a codec defect.
 
 See `docs/FFMPEG_VS_GOPRO_DECODER.md` for the measured scope and remaining controls.

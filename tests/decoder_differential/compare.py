@@ -11,7 +11,9 @@ import json
 import math
 import operator
 from pathlib import Path
+import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -178,13 +180,13 @@ def run(command, timeout=300):
 
 
 def manifest_root(corpus, quality, tier):
-    legacy = corpus/quality/'manifest.json'
-    if legacy.exists():
-        return corpus/quality
-    tiered = corpus/quality/tier/'manifest.json'
-    if not tiered.exists():
-        raise FileNotFoundError(f'No manifest for {quality}/{tier} in corpus')
-    return corpus/quality/tier
+    tiered = corpus/quality/tier
+    if (tiered/'manifest.json').exists():
+        return tiered
+    legacy = corpus/quality
+    if (legacy/'manifest.json').exists():
+        return legacy
+    raise FileNotFoundError(f'No manifest for {quality}/{tier} in corpus')
 
 
 def load_manifest(root):
@@ -266,14 +268,13 @@ def align_bgra_orientation(sdk_raw, reference_raw, width, height):
 def bgra_controls(sample, width, height, work, args, repeats=2):
     output = work/'gopro.bgra'
     hashes = []
-    for _ in range(repeats):
+    for repeat in range(repeats):
         run([args.sdk_dump, sample, output, width, height, 'bgra'])
         raw = output.read_bytes()
         unpack_bgra(raw, width, height)
         hashes.append(digest(raw))
-    if len(set(hashes)) != 1:
-        raise RuntimeError('GoPro BGRA output unstable across repeats')
-    sdk_raw = output.read_bytes()
+        if repeat == 0:
+            sdk_raw = raw
     arms, aligned, orientation = {}, None, None
     for name, filters in BGRA_ARMS:
         arm_hashes, planes = [], None
@@ -290,7 +291,7 @@ def bgra_controls(sample, width, height, work, args, repeats=2):
                           compare_bgra(aligned, raw, width, height).items()}
         arms[name] = dict(filters=filters, stable=len(set(arm_hashes)) == 1,
                           repeat_hashes=arm_hashes, planes=planes)
-    return dict(gopro_repeat_hashes=hashes, gopro_stable=True, orientation=orientation,
+    return dict(gopro_repeat_hashes=hashes, gopro_stable=len(set(hashes)) == 1, orientation=orientation,
                 interpretation='conversion-path comparison, not decoder parity', arms=arms)
 
 
@@ -363,6 +364,8 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
     if any((f['width'], f['height']) != (width, height) for f in frames):
         raise ValueError('Mixed geometry in sequence manifest')
     work = Path(args.work)/'sequence'
+    if work.resolve() != work.parent.resolve()/work.name:
+        raise ValueError('Sequence work directory must not redirect to another location')
     work.mkdir(parents=True, exist_ok=True)
     listing = work/'packets.txt'
     listing.write_text('\n'.join(str(root/f"frames/{manifest['profile']['quality']}-sequence-{width}x{height}/frame_{f['frame_index']:04d}/sdk.cfhd") for f in frames) + '\n', encoding='utf-8')
@@ -388,14 +391,20 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
         ffmpeg_hashes.append([digest(raw[n*frame_bytes:(n+1)*frame_bytes]) for n in range(len(indices))])
     records = []
     raw = (work/'ffmpeg-selected-0.p10').read_bytes()
+    # Only canonical index names are reserved; do not recurse or follow links.
+    for path in work.iterdir():
+        if re.fullmatch(r'ffmpeg-frame-(?:[0-9]{4}|[1-9][0-9]{4,})\.p10', path.name) and \
+                stat.S_ISREG(path.lstat().st_mode):
+            path.unlink()
     for position, index in enumerate(indices):
         independent = work/f'independent_{index:04d}.p10'
         # Independent per-packet control: same packet, fresh decoder instance.
         packet_path = root/f"frames/{manifest['profile']['quality']}-sequence-{width}x{height}/frame_{index:04d}/sdk.cfhd"
         run([args.sdk_dump, packet_path, independent, width, height])
-        ffmpeg_frame = work/f'ffmpeg-selected-{position}.p10'
+        ffmpeg_frame = work/f'ffmpeg-frame-{index:04d}.p10'
         frame_bytes = width*height*4
-        ffmpeg_frame.write_bytes(raw[position*frame_bytes:(position+1)*frame_bytes])
+        with ffmpeg_frame.open('xb') as extracted:
+            extracted.write(raw[position*frame_bytes:(position+1)*frame_bytes])
         stateful_frame = work/'stateful-0'/f'frame_{index:04d}.p10'
         planes = compare(stateful_frame.read_bytes(), ffmpeg_frame.read_bytes(), width, height)
         records.append(dict(frame_index=index, pattern=frames[index]['pattern'],
@@ -541,6 +550,15 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False)+'\n', encoding='utf-8')
     unstable = [r['label'] for r in records if not (r['stable_gopro'] and r['stable_ffmpeg'])]
+    for record in records:
+        if 'bgra' not in record:
+            continue
+        bgra = record['bgra']
+        label = record['label']
+        if not bgra['gopro_stable']:
+            unstable.append(f'{label}-bgra-gopro')
+        unstable.extend(f'{label}-bgra-ffmpeg-{name}' for name, arm in bgra['arms'].items()
+                        if not arm['stable'])
     if sequence:
         unstable += [f"sequence-{f['frame_index']}" for f in sequence['frames']
                      if not (f['stateful_stable'] and f['ffmpeg_stable'])]
