@@ -21,7 +21,9 @@
 // with the stored chroma. The exact map is injective, so a borrowed triple
 // that lands in the image is a different pixel, not a collision. The
 // existing search was run on that map. On the pinned stride it returns
-// the other pixel, or no pixel. A hit there is still the wrong pixel. Prescale 2 still does not return the source. The same
+// the other pixel, or no pixel. A hit there is still the wrong pixel. A reconstructed 1920x1080
+// code is counted against that image. None of these reconstructed
+// triples is in it. The count is not a picture. Prescale 2 still does not return the source. The same
 // walk runs for all six session qualities. The wavelet stays the 0,2,0
 // prescale chain; only the quant tables change. A second frame is
 // deterministic noise, so the 27 payloads are dense, and it uses the same
@@ -614,8 +616,41 @@ void MetalAgrees(const Plane& low, const std::vector<Plane>& high, const char* n
 }
 #endif
 
+const std::vector<uint64_t>& ExactOwners() {
+    static const std::vector<uint64_t> owners = [] {
+        std::vector<uint64_t> out;
+        out.reserve(16'777'216);
+        for (int n = 0; n < 16777216; ++n) {
+            const int r = n & 255;
+            const int g = (n >> 8) & 255;
+            const int b = (n >> 16) & 255;
+            const uint32_t key = (static_cast<uint32_t>(Luma(r, g, b)) << 20) |
+                                 (static_cast<uint32_t>(CrOf(r, g, b)) << 10) |
+                                 static_cast<uint32_t>(CbOf(r, g, b));
+            out.push_back((static_cast<uint64_t>(key) << 32) | static_cast<uint32_t>(n));
+        }
+        std::sort(out.begin(), out.end());
+        return out;
+    }();
+    return owners;
+}
+
+int OwnerOf(int y_code, int cr, int cb) {
+    if (y_code < 0 || cr < 0 || cb < 0 || y_code > 1023 || cr > 1023 || cb > 1023) return -1;
+    const uint32_t key = (static_cast<uint32_t>(y_code) << 20) |
+                         (static_cast<uint32_t>(cr) << 10) |
+                         static_cast<uint32_t>(cb);
+    const auto& owners = ExactOwners();
+    const auto it = std::lower_bound(owners.begin(), owners.end(), static_cast<uint64_t>(key) << 32);
+    if (it == owners.end() || (*it >> 32) != key) return -1;
+    return static_cast<int>(*it & 0xffffffffu);
+}
+
 struct Report {
     std::size_t source_gap = 0;
+    std::size_t code_source = 0;
+    std::size_t code_false = 0;
+    std::size_t code_absent = 0;
     int max_abs = 0;
     int unquant_max_abs = 0;
     std::size_t quant_gap = 0;
@@ -1010,6 +1045,44 @@ int main() {
             if (film_quant && (report.code.below || report.code.above))
                 Fail(std::string(name) + " reconstructed code left 0..1024");
             if (!report.source_gap) Fail(std::string(name) + " reconstruction matched the source planes");
+            if (film_quant) {
+                if (packet_planes.size() != 3) Fail(std::string(name) + " color planes");
+                const Plane& y_plane = packet_planes[0];
+                const Plane& cr_plane = packet_planes[1];
+                const Plane& cb_plane = packet_planes[2];
+                const Plane& src_y = color[0];
+                const Plane& src_cr = color[1];
+                const Plane& src_cb = color[2];
+                if (cr_plane.width * 2 != y_plane.width || cb_plane.width != cr_plane.width)
+                    Fail(std::string(name) + " class shape");
+                for (int row = 0; row < y_plane.height; ++row) {
+                    for (int x = 0; x < y_plane.width; ++x) {
+                        const int chroma_x = x / 2;
+                        const int y_code = y_plane.pixels[static_cast<std::size_t>(row) * y_plane.stride + x];
+                        const int cr = cr_plane.pixels[static_cast<std::size_t>(row) * cr_plane.stride + chroma_x];
+                        const int cb = cb_plane.pixels[static_cast<std::size_t>(row) * cb_plane.stride + chroma_x];
+                        const int source_y = src_y.pixels[static_cast<std::size_t>(row) * src_y.stride + x];
+                        const int source_cr = src_cr.pixels[static_cast<std::size_t>(row) * src_cr.stride + chroma_x];
+                        const int source_cb = src_cb.pixels[static_cast<std::size_t>(row) * src_cb.stride + chroma_x];
+                        const bool encoded = y_code == source_y && cr == source_cr && cb == source_cb;
+                        const int who = OwnerOf(y_code, cr, cb);
+                        if (encoded) {
+                            if (who < 0) Fail(std::string(name) + " encoded triple left the exact image");
+                            ++report.code_source;
+                        } else if (who >= 0) {
+                            ++report.code_false;
+                        } else {
+                            ++report.code_absent;
+                        }
+                    }
+                }
+                const std::size_t class_pixels =
+                    static_cast<std::size_t>(y_plane.width) * static_cast<std::size_t>(y_plane.height);
+                if (report.code_source + report.code_false + report.code_absent != class_pixels)
+                    Fail(std::string(name) + " code class count");
+                if (report.code_source || report.code_false)
+                    Fail(std::string(name) + " reconstructed triple landed in the exact image");
+            }
             if (!film_quant || !search_picture) return report;
             if (packet_planes.size() != 3 || !bgra ||
                 bgra_bytes != static_cast<std::size_t>(packet_planes[0].width) * packet_planes[0].height * 4u)
@@ -1377,6 +1450,9 @@ int main() {
                   << " filmscan_unquant_ambiguous=" << filmscan_gap.unquant_ambiguous
                   << " filmscan_code_min=" << filmscan_gap.code.min
                   << " filmscan_code_max=" << filmscan_gap.code.max
+                  << " filmscan_code_source=" << filmscan_gap.code_source
+                  << " filmscan_code_false=" << filmscan_gap.code_false
+                  << " filmscan_code_absent=" << filmscan_gap.code_absent
                   << " filmscan_below=" << filmscan_gap.code.below
                   << " filmscan_above=" << filmscan_gap.code.above
                   << " filmscan_unquant_code_min=" << filmscan_gap.unquant_code.min
@@ -1398,6 +1474,9 @@ int main() {
                       << " " << label << "_code_max=" << report.code.max
                       << " " << label << "_below=" << report.code.below
                       << " " << label << "_above=" << report.code.above
+                      << " " << label << "_code_source=" << report.code_source
+                      << " " << label << "_code_false=" << report.code_false
+                      << " " << label << "_code_absent=" << report.code_absent
                       << " " << label << "_absent=" << report.bgra_absent
                       << " " << label << "_ambiguous=" << report.bgra_ambiguous;
         };
@@ -1418,7 +1497,10 @@ int main() {
                       << " " << label << "_code_min=" << report.code.min
                       << " " << label << "_code_max=" << report.code.max
                       << " " << label << "_below=" << report.code.below
-                      << " " << label << "_above=" << report.code.above;
+                      << " " << label << "_above=" << report.code.above
+                      << " " << label << "_code_source=" << report.code_source
+                      << " " << label << "_code_false=" << report.code_false
+                      << " " << label << "_code_absent=" << report.code_absent;
         };
         for (const auto& extra : hd_batch.others) print_planes(extra.label, extra.report);
         print_planes("p1080_filmscan3", hd_batch.filmscan);
