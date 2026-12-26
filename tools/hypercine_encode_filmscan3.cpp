@@ -140,7 +140,11 @@ int main(int argc,char** argv) {
         hypercine_cli::OutputTransaction output_run(directory,retained_parents);
         std::ostringstream trace;
         trace.exceptions(std::ios::badbit | std::ios::failbit);
-        trace<<"{\"profile\":\""<<EncodingQualityName(quality)<<"\",\"frames\":[";
+        trace<<"{\"profile\":\""<<EncodingQualityName(quality)<<'"';
+#ifdef HYPERCINE_CUDA_AUDIT
+        trace<<",\"cuda_sm\":"<<(properties.major * 10 + properties.minor);
+#endif
+        trace<<",\"frames\":[";
         for(int i=begin;i<argc;++i) {
             AlignedVector<uint8_t> input(frame_bytes);
             sources[static_cast<std::size_t>(i-begin)].ReadExact(input.data(),input.size());
@@ -189,7 +193,8 @@ int main(int argc,char** argv) {
             }
 #ifdef HYPERCINE_CUDA_AUDIT
             constexpr unsigned expected_launches = 3 * 2; // three planes, two CUDA levels each
-            if (detail::CudaSpatialDispatchCount(*frontend) - before != expected_launches)
+            const auto launches = detail::CudaSpatialDispatchCount(*frontend) - before;
+            if (launches != expected_launches)
                 throw std::runtime_error("CUDA audit did not execute six spatial launches for the frame");
             if (result.coefficient_hash != FilmScan3CoefficientHash::Full)
                 throw std::runtime_error("CUDA audit did not produce full coefficient hashes");
@@ -200,7 +205,11 @@ int main(int argc,char** argv) {
             trace<<"{\"frame_index\":"<<result.state.frame_index<<",\"fs_rate_limiter\":"<<result.state.fs_rate_limiter
                  <<",\"previous_sample_bytes\":"<<result.state.previous_sample_bytes
                  <<",\"fs_overbitrate\":"<<result.state.fs_overbitrate
-                 <<",\"sample_bytes\":"<<result.sample.size()<<",\"quant\":[";
+                 <<",\"sample_bytes\":"<<result.sample.size();
+#ifdef HYPERCINE_CUDA_AUDIT
+            trace<<",\"cuda_spatial_launches\":"<<launches;
+#endif
+            trace<<",\"quant\":[";
             for(unsigned k=0;k<36;++k){if(k)trace<<',';trace<<result.tables.quant[k];}trace<<"],\"scale\":[";
             for(unsigned k=0;k<36;++k){if(k)trace<<',';trace<<result.tables.scale[k];}trace<<"],\"coefficient_hash\":\""<<FilmScan3CoefficientHashName(result.coefficient_hash)<<"\"";
             if(result.coefficient_hash!=FilmScan3CoefficientHash::Full) trace<<",\"coefficient_fnv64\":null}";

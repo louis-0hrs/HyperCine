@@ -76,6 +76,35 @@ class WriterTraceContract(unittest.TestCase):
                     self.assertEqual(parse.call_count,4)
                 encoder.assert_called_once()
 
+    def test_sequence_state_and_dispatch_checks_are_independent(self):
+        frame = {"fs_rate_limiter": 20, "previous_sample_bytes": 1024}
+        hashes = ["0123456789abcdef"] * 30
+        actual = dict(frame, fs_overbitrate=0, sample_bytes=2048,
+                      cuda_spatial_launches=6, coefficient_hash="full", coefficient_fnv64=hashes)
+        def checks(trace):
+            return gate._sequence_checks(frame, trace, 1024, 2048, hashes)
+
+        self.assertTrue(all(checks(actual).values()))
+        for field, value, key in [
+                ("fs_rate_limiter", 19, "limiter_equal"),
+                ("previous_sample_bytes", 0, "previous_bytes_equal"),
+                ("fs_overbitrate", False, "overbitrate_zero"),
+                ("sample_bytes", 2049, "sample_bytes_equal"),
+                ("cuda_spatial_launches", 5, "cuda_launches_equal"),
+                ("coefficient_fnv64", hashes[:-1], "band_hashes_equal")]:
+            with self.subTest(field=field):
+                self.assertEqual([name for name, ok in checks(dict(actual, **{field: value})).items()
+                                  if not ok], [key])
+        # Even a trace agreeing with the archive must link to the actual prior packet.
+        self.assertFalse(gate._sequence_checks(frame, actual, 1023, 2048, hashes)["previous_bytes_equal"])
+
+    def test_sequence_rejects_incomplete_selection(self):
+        with self.assertRaisesRegex(SystemExit, 'exactly 120 archived frames'):
+            gate._sequence_oracle([{}] * 119)
+        with self.assertRaisesRegex(SystemExit, '--max-frames 120'):
+            gate._run(mock.Mock(require_filmscan3_sequence=True, require_windows_cuda=True,
+                                profiles='filmscan3', geometry='sequence-120f', max_frames=119))
+
     def test_valid_integer_trace_reaches_comparison(self):
         self.invoke(self.trace())
 
