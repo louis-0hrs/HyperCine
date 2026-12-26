@@ -1,7 +1,13 @@
 #!/usr/bin/env python3
 # Copyright (c) 2026 HyperCine Contributors.
 # Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE.
-"""Bounded deterministic artifact walk; partial evidence, never a conformance oracle."""
+"""Bounded deterministic artifact walk; partial evidence, never a conformance oracle.
+
+The scanned root is a static, caller-owned directory: concurrent replacement of
+the directory or same-length writes to admitted files during the walk are
+outside this contract.
+"""
+import contextlib
 import hashlib
 import json
 import os
@@ -21,13 +27,44 @@ MAX_PATH_BYTES = 4096
 MAX_FILE_BYTES = 4 * 1024 * 1024
 MAX_TOTAL_BYTES = 64 * 1024 * 1024
 MAX_CONTEXT_BYTES = 16384
+MAX_REPORT = 32768
+SCHEMA = 'hypercine.vc5-artifact-scan/1'
+PRIORITY = ('FAIL', 'BLOCKED', 'UNQUALIFIED', 'NOT_APPLICABLE')
+EXIT_CODES = {'FAIL': 1, 'BLOCKED': 2, 'UNQUALIFIED': 3, 'NOT_APPLICABLE': 3}
 
 
 def require_regular(info):
     require(stat.S_ISREG(info.st_mode), 'NONREGULAR_ENTRY')
 
 
+def build_report(rows):
+    rows = list(rows)
+    counts = {'artifacts': len(rows), 'dialect': {}, 'verdict': {}, 'reason': {}}
+    for row in rows:
+        for field in ('dialect', 'verdict', 'reason'):
+            value = row[field]
+            counts[field][value] = counts[field].get(value, 0) + 1
+    if not rows:
+        verdict, reason = 'BLOCKED', 'EMPTY_SCAN'
+    else:
+        verdict = next((x for x in PRIORITY
+                        if any(row['verdict'] == x for row in rows)), None)
+        if verdict is None:
+            verdict, reason = 'BLOCKED', 'NO_QUALIFIED_EVIDENCE'
+        else:
+            reason = next(row['reason']
+                          for row in sorted(rows, key=lambda row: row['ordinal'])
+                          if row['verdict'] == verdict)
+    report = {'schema': SCHEMA, 'artifacts': rows, 'counts': counts,
+              'verdict': verdict, 'reason': reason}
+    require(len(json.dumps(report, sort_keys=True, separators=(',', ':'))) <= MAX_REPORT,
+            'OUTPUT_BUDGET')
+    return report
+
+
 def scan_artifacts(root, context):
+    """Walk a static, caller-owned directory; concurrent replacement or
+    same-length writes during the walk are outside this contract."""
     vc5_inspect.validate_context(context)
     try:
         root_info = os.lstat(root)
@@ -35,12 +72,15 @@ def scan_artifacts(root, context):
         raise Refusal('ROOT_UNAVAILABLE')
     require(stat.S_ISDIR(root_info.st_mode), 'ROOT_UNAVAILABLE')
     try:
-        names = os.listdir(root)
+        with contextlib.closing(os.scandir(root)) as iterator:
+            names = []
+            for entry in iterator:
+                names.append(entry.name)
+                require(len(names) <= MAX_ARTIFACTS, 'ARTIFACT_BUDGET')
     except OSError:
         raise Refusal('ROOT_UNAVAILABLE')
     names.sort(key=os.fsencode)
     require(names, 'EMPTY_TREE')
-    require(len(names) <= MAX_ARTIFACTS, 'ARTIFACT_BUDGET')
     rows = []
     total = 0
     for ordinal, name in enumerate(names, 1):
@@ -81,7 +121,7 @@ def scan_artifacts(root, context):
                      'syntax': {'status': evidence['syntax']['status'],
                                 'reason': evidence['syntax']['reason']},
                      'verdict': evidence['verdict'], 'reason': evidence['reason']})
-    return {'artifacts': rows}
+    return build_report(rows)
 
 
 def main(argv=None):
@@ -94,7 +134,7 @@ def main(argv=None):
                              object_pairs_hook=vc5_inspect.unique_object)
         report = scan_artifacts(args.root, context)
         print(json.dumps(report, sort_keys=True, separators=(',', ':')))
-        return 0
+        return EXIT_CODES[report['verdict']]
     except (OSError, ValueError, TypeError, RecursionError):
         print('{"error":"SCAN_REFUSED"}')
         return 2
