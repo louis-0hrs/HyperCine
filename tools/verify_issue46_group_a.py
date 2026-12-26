@@ -23,7 +23,10 @@ must come from the separate state capture, not from this corpus.
 
 Fail closed: missing file, wrong size, wrong SHA-256, wrong frame count, a probe
 that exits non-zero, or a probe output that does not parse all abort the run.
-There is no skip path and no partial pass.
+There is no skip path and no partial pass. The index and the manifest are each
+read once into one bounded snapshot, so the bytes that were digested are exactly
+the bytes that are parsed and published: a replacement after verification cannot
+be parsed, and a symlink component is refused.
 
 Each retained artifact is interpreted from the one bounded read whose SHA-256 is
 checked, so a file that was replaced, grew or exceeds its pinned length is
@@ -44,14 +47,6 @@ PROFILES = {"low": 1, "medium": 2, "high": 3, "filmscan1": 4}
 FRAMES_PER_SEQUENCE = 120
 TRANSFER_SHA256 = "62c6f4c9297d760f1f14bde73ad15f62ca254371fa8b05f55c7ddf68e1d2e0bc"
 EXPECTED_RECORDS = 606  # 4x120 packets + 120 inputs + manifest + 5 provenance files
-
-
-def digest(path):
-    h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(4 * 1024 * 1024), b""):
-            h.update(block)
-    return h.hexdigest()
 
 
 def fail(message):

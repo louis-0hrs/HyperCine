@@ -284,5 +284,70 @@ class QualityStateCorpusReplay(unittest.TestCase):
                     self.assertEqual(probe.call_count, 1)
 
 
+class ProbeIdentity(unittest.TestCase):
+    """The recorded probe digest must bind the bytes that produced the replay."""
+
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name).resolve()
+        self.probe = self.root / "quality_state_probe"
+
+    def replay(self, selected, probe=None):
+        with patch.object(corpus, "replay_manifest", side_effect=self.observed):
+            return corpus.replay_corpus(self.root, selected, {}, probe or self.probe)
+
+    def test_probe_identity_is_fixed_before_the_first_frame(self):
+        self.probe.write_bytes(b"synthetic-probe-bytes")
+        digest = hashlib.sha256(b"synthetic-probe-bytes").hexdigest()
+        self.seen = []
+
+        def observed(root, profile, enum_value, suite, records, probe):
+            self.seen.append(corpus.probe_identity(probe))
+            return 1, 0
+
+        self.observed = observed
+        selected = [("filmscan3", 6, "1080p-16f"), ("filmscan3", 6, "sequence-120f")]
+        self.assertEqual(self.replay(selected), (2, {"filmscan3": 0}, digest))
+        self.assertEqual(self.seen, [digest, digest])
+        self.assertEqual(corpus.probe_identity(self.probe), digest)
+
+    def test_missing_or_unreadable_probe_is_refused_before_any_frame(self):
+        with patch.object(corpus, "replay_manifest") as replay:
+            with self.assertRaisesRegex(ValueError, "probe"):
+                corpus.replay_corpus(self.root, [("filmscan3", 6, "1080p-16f")], {},
+                                     self.root / "missing-probe")
+        replay.assert_not_called()
+        self.probe.write_bytes(b"synthetic-probe-bytes")
+        with patch.object(corpus.verified, "_hash_artifact",
+                          side_effect=ValueError("unsafe")):
+            with self.assertRaisesRegex(ValueError, "probe"):
+                corpus.probe_identity(self.probe)
+
+    def test_probe_swapped_during_replay_is_refused(self):
+        self.probe.write_bytes(b"synthetic-probe-bytes")
+
+        def replaced(root, profile, enum_value, suite, records, probe):
+            self.probe.write_bytes(b"synthetic-probe-bytes!")
+            return 1, 0
+
+        self.observed = replaced
+        with self.assertRaisesRegex(ValueError, "probe"):
+            self.replay([("filmscan3", 6, "1080p-16f")])
+
+    def test_swap_control_depends_on_the_post_run_check(self):
+        self.probe.write_bytes(b"synthetic-probe-bytes")
+
+        def replaced(root, profile, enum_value, suite, records, probe):
+            self.probe.write_bytes(b"synthetic-probe-bytes!")
+            return 1, 0
+
+        self.observed = replaced
+        with patch.object(corpus, "require_unchanged_probe"):
+            self.assertEqual(
+                self.replay([("filmscan3", 6, "1080p-16f")])[2],
+                hashlib.sha256(b"synthetic-probe-bytes").hexdigest())
+
+
 if __name__ == "__main__":
     unittest.main()
