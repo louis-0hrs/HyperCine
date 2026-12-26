@@ -3,6 +3,8 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 
 #include "hypercine/wavelet.h"
+
+#include "hypercine/platform_compat.h"
 #include "CFHDEncoder.h"
 #include <iostream>
 #include <vector>
@@ -516,7 +518,7 @@ bool WriteMatrixJson(const std::string& filepath,
 
     out << "{\n";
     out << "  \"system\": {\n";
-    out << "    \"os\": \"Windows x64\",\n";
+    out << "    \"os\": \"" HYPERCINE_OS_STRING "\",\n";
     out << "    \"cpu_model\": \"" << cpu_model << "\",\n";
     out << "    \"thread_count\": " << thread_count << ",\n";
     out << "    \"gpu_model\": \"" << dev_info.device_name << "\",\n";

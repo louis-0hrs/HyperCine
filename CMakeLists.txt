@@ -1904,6 +1904,24 @@ include_directories(
     ${CMAKE_CURRENT_SOURCE_DIR}/upstream/WarpLib
 )
 
+# Linux portability shim: upstream/ itself is never modified.
+#
+# upstream/Common/CFHDAllocator.h declares size_t based typedefs without
+# including <stddef.h>. MSVC and older libstdc++ provided size_t
+# transitively, GCC 14 does not. Force the declaration into the C++ targets
+# defined below (src/, tests/, benchmarks/); targets already created above -
+# the pristine upstream SDK build - keep their original flags.
+# The joined form `-include<file>` is required because a generator expression
+# cannot expand to two command line arguments. nvcc rejects the joined form,
+# hence the COMPILE_LANGUAGE:CXX guard.
+#
+# libuuid for CFHDCodecStatic is bridged on main in the hypercine_core block
+# below; that INTERFACE link covers the same uuid_generate() symbol.
+if(UNIX AND NOT APPLE)
+    add_compile_options(
+        "$<$<COMPILE_LANGUAGE:CXX>:-include${CMAKE_CURRENT_SOURCE_DIR}/cmake/linux_size_t_prefix.h>")
+endif()
+
 # The root SDK include_directories() also mutates targets declared earlier in
 # this CMakeLists.txt. hypercine_cpu_isa is SDK-free and needs only src/, but
 # upstream/Codec/cpuid.h otherwise shadows GCC/Clang's <cpuid.h> and breaks
