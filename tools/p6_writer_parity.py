@@ -21,8 +21,7 @@ Fail-closed properties, each with a negative control:
 * report bytes are published without replacement only after every requested
   comparison completes; a completed mismatch is explicitly reported as FAIL;
 * the encoder trace must contain exactly the requested frames, in order, with
-  matching indices - a truncated or reordered trace fails instead of being
-  silently zipped short;
+  matching indices and valid field types before any comparison or publication;
 * divergence, missing coverage or an unverified artifact exits non-zero.
 """
 import argparse
@@ -232,6 +231,36 @@ def _sequence_checks(frame, actual, previous, packet_bytes, expected_hashes):
     }
 
 
+def _trace_object(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate trace field")
+    return fields
+
+
+def _validate_trace_frame(actual, idx, strict):
+    # Only validated integers may cross the trace-to-report boundary. A valid
+    # integer that differs from the oracle still belongs in a complete FAIL.
+    fields = ("fs_rate_limiter", "previous_sample_bytes")
+    if strict or "fs_overbitrate" in actual:
+        fields += ("fs_overbitrate",)
+    if strict:
+        fields += ("sample_bytes", "cuda_spatial_launches")
+    for field in fields:
+        if type(actual.get(field)) is not int:
+            raise SystemExit("invalid encoder trace field %s at frame %d: expected integer" % (field, idx))
+    for field in ("quant", "scale"):
+        table = actual.get(field)
+        if not isinstance(table, list) or len(table) != 36 or any(type(v) is not int for v in table):
+            raise SystemExit("invalid encoder trace field %s at frame %d: expected 36 integers" % (field, idx))
+    if strict:
+        hashes = actual.get("coefficient_fnv64")
+        if (actual.get("coefficient_hash") != "full" or not isinstance(hashes, list) or
+                len(hashes) != 30 or any(not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{16}", h)
+                                         for h in hashes)):
+            raise SystemExit("invalid encoder trace band hashes at frame %d" % idx)
+
+
 def _plan(root, index, profiles, geometry, maximum, stack, require_windows_cuda=False,
           require_filmscan3_sequence=False):
     plans = []
@@ -326,7 +355,7 @@ def _measure(plan, work, encoder_path, stack):
     if plan["geometry"] is not None:
         command += ["--geometry", "%dx%d" % plan["geometry"]]
     command += ["--quality", profile, str(directory.path / "samples")] + inputs
-    completed = subprocess.run(command, capture_output=True, text=True)
+    completed = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if completed.returncode != 0:
         # Child logs can contain private paths or tokens. They are not public
         # report data and cannot replace this gate's trusted status line.
@@ -334,7 +363,11 @@ def _measure(plan, work, encoder_path, stack):
     work.visible()
     directory.visible()
     samples = stack.enter_context(directory.child("samples"))
-    document = json.loads(samples.read("trace.json", MAX_TRACE_BYTES))
+    try:
+        document = json.loads(samples.read("trace.json", MAX_TRACE_BYTES), object_pairs_hook=_trace_object)
+    except (ValueError, RecursionError):
+        # Parser diagnostics are not a publication channel for encoder data.
+        raise SystemExit("invalid encoder trace JSON") from None
     trace = document.get("frames") if isinstance(document, dict) else None
     if not isinstance(trace, list) or any(
             not isinstance(frame, dict) or type(frame.get("frame_index")) is not int
@@ -343,11 +376,12 @@ def _measure(plan, work, encoder_path, stack):
     expected_indices = [f["frame_index"] for f in chosen]
     actual_indices = [t.get("frame_index") for t in trace]
     if actual_indices != expected_indices:
-        raise SystemExit("%s: trace frames %s do not match requested %s" %
-                         (profile, actual_indices[:8], expected_indices[:8]))
+        raise SystemExit("%s: trace frames (count/order) do not match requested" % profile)
     sequence = plan.get("sequence_oracle")
     if sequence and (document.get("profile") != "filmscan3" or not _int_is(document.get("cuda_sm"), 86)):
         raise SystemExit("FilmScan3 sequence requires an SM86 CUDA audit trace")
+    for idx, actual in zip(expected_indices, trace):
+        _validate_trace_frame(actual, idx, strict=sequence is not None)
     rows = []
     previous = 0
     for frame, actual, (_, sdk_pin) in zip(chosen, trace, plan["pins"]):
@@ -534,6 +568,8 @@ def main():
     args = p.parse_args()
     try:
         return _run(args)
+    except KeyboardInterrupt:
+        raise SystemExit("replay interrupted") from None
     except OSError:
         raise SystemExit("filesystem operation failed; existing outputs were not replaced") from None
     except (ValueError, KeyError, TypeError) as error:

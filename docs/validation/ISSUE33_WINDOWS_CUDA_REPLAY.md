@@ -108,6 +108,15 @@ which forwards its arguments to the real CUDA audit, then edits only the new
 output `trace.json`: change `frames[11].fs_rate_limiter` from 20 to 19. Run
 with fresh work/report paths. Expect exit 1, 119/120 limiter matches and a
 `FAIL` report even though all 120 packet and band comparisons still match.
+
+A malformed trace is not a completed comparison. The gate checks the entire
+trace before comparing packets: rate fields must be JSON integers (not booleans
+or floats) and quant/scale must each contain exactly 36 integers. Invalid or
+missing required fields produce a fixed diagnostic without trace values, and
+neither malformed traces nor encoder aborts publish a report. Raw encoder
+outputs in the local work directory are not sanitized reports; do not publish
+them. The synthetic CLI controls in `tests/test_p6_writer_trace.py` exercise
+these boundaries with both `python3 -B` and `python3 -B -O`.
 The wrapper must not edit the corpus. Repeat the unwrapped strict command
 with `CUDA_VISIBLE_DEVICES=''` and new paths for the missing-device control:
 expect exit 1 with no published samples or report. Unlike the 16-frame mode,
