@@ -10,6 +10,7 @@
 #include <stdexcept>
 #include <utility>
 #include <chrono>
+#include <cstring>
 #include <future>
 #include <mutex>
 #include <thread>
@@ -59,6 +60,14 @@ public:
         if(extra>capacity_ || bytes.size()>capacity_-extra) return;
         const auto need=bytes.size()+extra;
         if(bytes.capacity()<need) bytes.reserve(need);
+    }
+    // Prefix stays put. The adopted buffer must already be resident.
+    void AdoptWarm(std::vector<uint8_t> warm) {
+        const auto prefix=bytes.size();
+        if(warm.capacity()<prefix) return;
+        if(prefix) std::memcpy(warm.data(), bytes.data(), prefix);
+        warm.resize(prefix);
+        bytes.swap(warm);
     }
     void AppendRowU16(const int16_t* row,int width) {
         const auto bytes_n=static_cast<std::size_t>(width)*2u;
@@ -372,6 +381,32 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
     s.Tag(-80,static_cast<unsigned>(static_cast<int>(quality_)));s.Tag(-81,0x1a0);s.Tag(-83,0x2000);
     const auto sample=s.Begin(0x2200);Metadata(s,metadata,state_.frame_index);
     s.Tag(-63,0);s.Tag(-64,0);s.Tag(-65,16);s.Tag(-66,9);s.Tag(68,1);
+    // Each returned sample keeps its pages, so a fresh framing copy faults
+    // them. Touch the next buffer while this frame packs. A short buffer or
+    // an allocation failure falls back to Reserve.
+    struct PageWarm {
+        std::vector<uint8_t> pages;
+        std::thread worker;
+        bool failed=false;
+        explicit PageWarm(std::size_t bytes) {
+            if(!bytes) return;
+            worker=std::thread([this,bytes]{
+                try { pages.resize(bytes); }
+                catch(...) { failed=true; }
+            });
+        }
+        PageWarm(const PageWarm&)=delete;
+        ~PageWarm(){ if(worker.joinable()) worker.join(); }
+        std::vector<uint8_t> Take(){
+            if(worker.joinable()) worker.join();
+            if(failed) return {};
+            return std::move(pages);
+        }
+    };
+    const std::size_t sample_limit=g.sample_capacity_bytes ? g.sample_capacity_bytes : 8*pixels+16384;
+    const std::size_t warm_need=state_.previous_sample_bytes && state_.previous_sample_bytes<=sample_limit-65536
+        ? state_.previous_sample_bytes+65536 : 0;
+    PageWarm page_warm(warm_need);
     // Quantize and hash in the historical band order, then pack. Dense large
     // bands from every channel share one worker set so a luma band does not
     // wait for chroma to start. Sparse bands stay on the three-wide path:
@@ -479,6 +514,7 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
         if(error) std::rethrow_exception(error);
         timing.entropy_ms+=elapsed(start);
     }
+    s.AdoptWarm(page_warm.Take());
     {
         std::size_t extra=4096;
         for(int c=0;c<3;++c) {
