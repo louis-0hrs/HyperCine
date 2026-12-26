@@ -19,8 +19,9 @@
 // walk runs for all six session qualities. The wavelet stays the 0,2,0
 // prescale chain; only the quant tables change. A second frame is
 // deterministic noise, so the 27 payloads are dense, and it uses the same
-// checks. This standalone tree does not link the reference SDK, so
-// DecodeBandRuns is not the oracle.
+// checks. A 1920x1080 noise frame repeats the plane checks only. Its BGRA
+// search is not run, and a skipped search is not a picture. This standalone
+// tree does not link the reference SDK, so DecodeBandRuns is not the oracle.
 
 #include "hypercine/filmscan3.h"
 #include "hypercine/wavelet.h"
@@ -667,7 +668,8 @@ int main() {
                 pixel[3] = 255;
             }
         auto check = [](const SampleBands& bands, const hypercine::standalone::Planes& color, auto quant_of,
-                        bool film_quant, const uint8_t* bgra, std::size_t bgra_bytes, const char* name) -> Report {
+                        bool film_quant, const uint8_t* bgra, std::size_t bgra_bytes, const char* name,
+                        bool search_picture) -> Report {
             if (bands.lowpass.size() != 3 || bands.highpass.size() != 27) Fail(std::string(name) + " band count");
             Report report;
             std::size_t high = 0;
@@ -756,7 +758,7 @@ int main() {
                 }
             }
             if (!report.source_gap) Fail(std::string(name) + " reconstruction matched the source planes");
-            if (!film_quant) return report;
+            if (!film_quant || !search_picture) return report;
             if (packet_planes.size() != 3 || !bgra ||
                 bgra_bytes != static_cast<std::size_t>(packet_planes[0].width) * packet_planes[0].height * 4u)
                 Fail("filmscan picture bytes");
@@ -801,7 +803,7 @@ int main() {
         };
         const auto standalone = ReadSampleBands(EncodeBgra(image.data(), image.size(), 128, 24, 128 * 4));
         const auto standalone_gap = check(standalone, ConvertBgra(image.data(), image.size(), 128, 24, 128 * 4),
-              [](int, int, int) { return 2u; }, false, nullptr, 0, "standalone");
+              [](int, int, int) { return 2u; }, false, nullptr, 0, "standalone", false);
         for (const auto& band : standalone.highpass)
             if (band.quant != 2) Fail("standalone quant tag");
 
@@ -837,16 +839,17 @@ int main() {
             {hypercine::EncodingQuality::FilmScan2, "noise filmscan2", "noise_filmscan2"},
             {hypercine::EncodingQuality::FilmScan3, "noise", "noise_filmscan3"},
         };
-        auto run = [&](const uint8_t* pixels, const hypercine::standalone::Planes& planes,
-                       const QualityCase* begin, const QualityCase* end) {
+        auto run = [&](const uint8_t* pixels, std::size_t bytes, int width, int height,
+                       const hypercine::standalone::Planes& planes, const QualityCase* begin,
+                       const QualityCase* end, bool search_picture) {
             Batch batch;
             std::array<unsigned, 36> first_quant{};
             bool saw_quant = false;
             bool quant_differs = false;
             for (const QualityCase* item = begin; item != end; ++item) {
-                FilmScan3Encoder encoder(FilmScan3Geometry{128, 24});
+                FilmScan3Encoder encoder(FilmScan3Geometry{width, height});
                 encoder.SetSessionQuality(item->quality);
-                const auto frame = encoder.Encode(pixels, image.size(), 128 * 4);
+                const auto frame = encoder.Encode(pixels, bytes, static_cast<std::size_t>(width) * 4u);
                 if (encoder.session_quality() != item->quality) Fail("session quality did not stick");
                 ExpectQualityTag(frame.sample, static_cast<unsigned>(static_cast<int>(item->quality)));
                 if (!saw_quant) {
@@ -856,6 +859,10 @@ int main() {
                     quant_differs = true;
                 }
                 const auto bands = ReadSampleBands(frame.sample);
+                if (bands.highpass[6].width != width / 2 || bands.highpass[6].height != height / 2)
+                    Fail(std::string(item->name) + " fine band extent");
+                if (bands.lowpass[0].width != width / 8 || bands.lowpass[0].height != height / 8)
+                    Fail(std::string(item->name) + " lowpass extent");
                 const auto gap = check(bands, planes,
                       [&](int channel, int level, int band) {
                           const unsigned quant =
@@ -863,7 +870,8 @@ int main() {
                           if (quant < 1) Fail(std::string(item->name) + " quant table");
                           return quant;
                       },
-                      true, pixels, image.size(), item->name);
+                      true, search_picture ? pixels : nullptr, search_picture ? bytes : 0, item->name,
+                      search_picture);
                 if (item->quality == hypercine::EncodingQuality::FilmScan3) {
                     batch.filmscan = gap;
                     batch.filmscan_sample = frame.sample;
@@ -876,7 +884,7 @@ int main() {
             return batch;
         };
         const auto color = ConvertFilmScan3Bgra(image.data(), image.size(), 128, 24, 128 * 4);
-        const auto smooth = run(image.data(), color, cases, cases + 6);
+        const auto smooth = run(image.data(), image.size(), 128, 24, color, cases, cases + 6, true);
         const Report filmscan_gap = smooth.filmscan;
         const auto& others = smooth.others;
 
@@ -893,9 +901,38 @@ int main() {
             pixel[3] = 255;
         }
         const auto noise_color = ConvertFilmScan3Bgra(noise.data(), noise.size(), 128, 24, 128 * 4);
-        const auto noise_batch = run(noise.data(), noise_color, noise_cases, noise_cases + 6);
+        const auto noise_batch = run(noise.data(), noise.size(), 128, 24, noise_color, noise_cases,
+                                     noise_cases + 6, true);
         if (noise_batch.filmscan_sample == smooth.filmscan_sample)
             Fail("noise packet matched the smooth packet");
+
+        constexpr int hd_width = 1920;
+        constexpr int hd_height = 1080;
+        AlignedVector<uint8_t> hd(static_cast<std::size_t>(hd_width) * hd_height * 4u);
+        uint32_t hd_rng = 0x00c0ffeeu;
+        for (int i = 0; i < hd_width * hd_height; ++i) {
+            auto* pixel = hd.data() + static_cast<std::size_t>(i) * 4u;
+            for (int channel = 0; channel < 3; ++channel) {
+                hd_rng ^= hd_rng << 13;
+                hd_rng ^= hd_rng >> 17;
+                hd_rng ^= hd_rng << 5;
+                pixel[channel] = static_cast<uint8_t>(hd_rng >> 24);
+            }
+            pixel[3] = 255;
+        }
+        const QualityCase hd_cases[] = {
+            {hypercine::EncodingQuality::Low, "1080 noise low", "p1080_low"},
+            {hypercine::EncodingQuality::Medium, "1080 noise medium", "p1080_medium"},
+            {hypercine::EncodingQuality::High, "1080 noise high", "p1080_high"},
+            {hypercine::EncodingQuality::FilmScan1, "1080 noise filmscan1", "p1080_filmscan1"},
+            {hypercine::EncodingQuality::FilmScan2, "1080 noise filmscan2", "p1080_filmscan2"},
+            {hypercine::EncodingQuality::FilmScan3, "1080 noise", "p1080_filmscan3"},
+        };
+        const auto hd_color = ConvertFilmScan3Bgra(hd.data(), hd.size(), hd_width, hd_height, hd_width * 4);
+        const auto hd_batch = run(hd.data(), hd.size(), hd_width, hd_height, hd_color, hd_cases, hd_cases + 6,
+                                  false);
+        if (hd_batch.filmscan_sample.size() <= noise_batch.filmscan_sample.size())
+            Fail("1080 packet was not larger than the 128x24 packet");
         std::cout << "PASS experimental band reader highpass=27 lowpass=3 filmscan=1 gap=" << gap
                   << " knot=" << knot
                   << " standalone_source_gap=" << standalone_gap.source_gap
@@ -950,6 +987,23 @@ int main() {
                   << " noise_unquant_code_max=" << noise_batch.filmscan.unquant_code.max
                   << " noise_unquant_below=" << noise_batch.filmscan.unquant_code.below
                   << " noise_unquant_above=" << noise_batch.filmscan.unquant_code.above
+                  << " p1080_qualities=6 p1080_picture=skipped";
+        auto print_planes = [](const char* label, const Report& report) {
+            std::cout << " " << label << "_source_gap=" << report.source_gap
+                      << " " << label << "_maxabs=" << report.max_abs
+                      << " " << label << "_quant_gap=" << report.quant_gap
+                      << " " << label << "_quant_maxabs=" << report.quant_max_abs
+                      << " " << label << "_code_min=" << report.code.min
+                      << " " << label << "_code_max=" << report.code.max
+                      << " " << label << "_below=" << report.code.below
+                      << " " << label << "_above=" << report.code.above;
+        };
+        for (const auto& extra : hd_batch.others) print_planes(extra.label, extra.report);
+        print_planes("p1080_filmscan3", hd_batch.filmscan);
+        std::cout << " p1080_unquant_code_min=" << hd_batch.filmscan.unquant_code.min
+                  << " p1080_unquant_code_max=" << hd_batch.filmscan.unquant_code.max
+                  << " p1080_unquant_below=" << hd_batch.filmscan.unquant_code.below
+                  << " p1080_unquant_above=" << hd_batch.filmscan.unquant_code.above
                   << "\n";
         return 0;
     } catch (const std::exception& error) {
