@@ -451,7 +451,7 @@ def _derive_path_normalization(doc, builder, where):
                                    for value in sub_statuses.values())
                       else 'UNQUALIFIED')
     builder.add(
-        'local-working-tree-correction', 'temporal_scope',
+        'local_working_tree_correction', 'temporal_scope',
         'current_reproduction', 'local_working_tree_correction',
         unit_result, scope,
         {'provenance_unit_controls': controls,
@@ -820,6 +820,11 @@ ROW_KEYS = frozenset({
 })
 
 
+def _canonical_lf(data):
+    # The committed receipts are LF; a CRLF checkout must hash identically.
+    return data.replace(b'\r\n', b'\n')
+
+
 def _read_receipt(evidence, name):
     path = evidence / name
     try:
@@ -835,6 +840,7 @@ def _read_receipt(evidence, name):
         raise LedgerError('unreadable evidence receipt: ' + name) from None
     if len(data) > MAX_RECEIPT_BYTES:
         raise LedgerError('evidence receipt exceeds size budget: ' + name)
+    data = _canonical_lf(data)
     try:
         doc = json.loads(data.decode('utf-8'))
     except (UnicodeDecodeError, ValueError):
@@ -964,7 +970,7 @@ def _check_ledger(evidence, output):
             raise LedgerError('source SHA-256 mismatch: ' + name)
     expected = build_ledger(evidence)
     expected_bytes = render_ledger(expected)
-    if existing_bytes != expected_bytes:
+    if _canonical_lf(existing_bytes) != expected_bytes:
         raise LedgerError('ledger output is not byte-identical to derived rows')
 
 

@@ -1,0 +1,890 @@
+{
+  "evidence_files": 11,
+  "generator": "tools/issue321_ledger.py",
+  "hash_identity_invariant": "SHA-256 proves artifact identity only; it never proves correctness, codec conformance, bitstream correctness or historical execution.",
+  "rows": [
+    {
+      "claim_class": "historical_evidence",
+      "id": "independent-replay-20261031.archive-to-pristine-source-reproduction",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-independent-replay-20261031.json",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
+      "status": "NOT_ESTABLISHED",
+      "subject": "archive_to_pristine_source_reproduction"
+    },
+    {
+      "claim_class": "current_reproduction",
+      "id": "independent-replay-20261031.bounded-replay-execution",
+      "measurement": {
+        "executed_from_head": "9e263c2dbea86a8fee4c10e0372924a9346755f0",
+        "frames": 25
+      },
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-independent-replay-20261031.json",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
+      "status": "PASS",
+      "subject": "bounded_replay_execution"
+    },
+    {
+      "claim_class": "encoded_packet_integrity_repeatability",
+      "id": "independent-replay-20261031.bounded-replay-normalized-equality",
+      "measurement": {
+        "api_observations": 4,
+        "frames": 25,
+        "normalized_equal_observations": 25,
+        "raw_equal_observations": 0,
+        "state_observations": 21
+      },
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "packet_semantics",
+      "source": "docs/evidence/issue321-independent-replay-20261031.json",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
+      "status": "PASS",
+      "subject": "bounded_replay_normalized_equality"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "independent-replay-20261031.historical-build-execution-attestation",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-independent-replay-20261031.json",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
+      "status": "NOT_ESTABLISHED",
+      "subject": "historical_build_execution_attestation"
+    },
+    {
+      "claim_class": "inferred_or_unobservable_state",
+      "id": "independent-replay-20261031.historical-generator-seed-and-cadence",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "state_evidence",
+      "source": "docs/evidence/issue321-independent-replay-20261031.json",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
+      "status": "NOT_MEASURED",
+      "subject": "historical_generator_seed_and_playback_cadence"
+    },
+    {
+      "claim_class": "independently_validated_pixel_expectation",
+      "id": "independent-replay-20261031.independent-pixel-decoder-qualification",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "pixel_semantics",
+      "source": "docs/evidence/issue321-independent-replay-20261031.json",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
+      "status": "UNQUALIFIED",
+      "subject": "independent_pixel_decoder_gpu_product_qualification"
+    },
+    {
+      "claim_class": "retained_record_assertion",
+      "id": "independent-replay-20261031.retained-build-records",
+      "measurement": {
+        "captures": 2,
+        "evidence_class": "retained_local_records_not_attestation"
+      },
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-independent-replay-20261031.json",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
+      "status": "ASSERTION_ONLY",
+      "subject": "retained_build_records"
+    },
+    {
+      "claim_class": "retained_record_assertion",
+      "id": "independent-replay-20261031.retained-sdk-library-identity",
+      "measurement": {
+        "bytes": 2778866,
+        "sha256": "65ba13a8f7d26f5c94cc18520a6e7ce1e4ca5b35ae084d65b5b16b022b7fc84f"
+      },
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-independent-replay-20261031.json",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
+      "status": "ASSERTION_ONLY",
+      "subject": "retained_sdk_library_identity"
+    },
+    {
+      "claim_class": "inferred_or_unobservable_state",
+      "id": "independent-replay-20261031.thirty-fps-cadence",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "state_evidence",
+      "source": "docs/evidence/issue321-independent-replay-20261031.json",
+      "source_sha256": "23c10501dde9a5df79904b41d2667fdd2358c55f1b264fb2f3d5f5b3369d3d8d",
+      "status": "NOT_MEASURED",
+      "subject": "playback_framerate_cadence"
+    },
+    {
+      "claim_class": "current_reproduction",
+      "id": "independent-validation-20261031.ctest-execution-20261031",
+      "measurement": {
+        "base_head": "9e263c2dbea86a8fee4c10e0372924a9346755f0",
+        "failed": 0,
+        "passed": 41,
+        "skipped": 0,
+        "unit_controls": 21
+      },
+      "scope": "Existing quality-state-only Release; tests ON; upstream/benchmarks/CUDA OFF",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-independent-validation-20261031.json",
+      "source_sha256": "50b88348db59ca28b1f0fd432f9203028a3ef2973519cf8266af4b2ac7839a7b",
+      "status": "PASS",
+      "subject": "ctest_execution"
+    },
+    {
+      "claim_class": "retained_record_assertion",
+      "id": "independent-validation-20261031.recorded-working-tree-digests",
+      "measurement": {
+        "files": 6
+      },
+      "scope": "Existing quality-state-only Release; tests ON; upstream/benchmarks/CUDA OFF",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-independent-validation-20261031.json",
+      "source_sha256": "50b88348db59ca28b1f0fd432f9203028a3ef2973519cf8266af4b2ac7839a7b",
+      "status": "ASSERTION_ONLY",
+      "subject": "recorded_working_tree_file_digests"
+    },
+    {
+      "claim_class": "current_reproduction",
+      "id": "native-validation-20261030.ctest-execution-20261030",
+      "measurement": {
+        "failed": 0,
+        "passed": 41,
+        "provenance_unit_controls": 13,
+        "skipped": 0
+      },
+      "scope": "quality-state-only Release; tests ON; upstream/benchmarks/CUDA OFF",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-native-validation-20261030.json",
+      "source_sha256": "cab7e180a13256b57ecc6cb8b72c19dcaed667ea0c146ec351c557532e0d2428",
+      "status": "PASS",
+      "subject": "ctest_execution"
+    },
+    {
+      "claim_class": "retained_record_assertion",
+      "id": "native-validation-20261030.recorded-working-tree-digests",
+      "measurement": {
+        "files": 5
+      },
+      "scope": "quality-state-only Release; tests ON; upstream/benchmarks/CUDA OFF",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-native-validation-20261030.json",
+      "source_sha256": "cab7e180a13256b57ecc6cb8b72c19dcaed667ea0c146ec351c557532e0d2428",
+      "status": "ASSERTION_ONLY",
+      "subject": "recorded_working_tree_file_digests"
+    },
+    {
+      "claim_class": "independently_hashed_current_artifact",
+      "id": "origin-inspection-20261031.current-retained-member-observations",
+      "measurement": {
+        "lf_normalized_equal": 67,
+        "members": 67,
+        "raw_equal_sources": 67,
+        "retained_object_equal": 67,
+        "sources": 67
+      },
+      "scope": "Current retained source/object observations; not historical source-to-binary attestation.",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-origin-inspection-20261031.json",
+      "source_sha256": "947f74d92993d77d48803f2cb43db504733d89aee0b468257d2f8a00c59be6d6",
+      "status": "PASS",
+      "subject": "current_retained_member_observations"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "origin-inspection-20261031.historical-source-to-binary",
+      "measurement": {},
+      "scope": "Current retained source/object observations; not historical source-to-binary attestation.",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-origin-inspection-20261031.json",
+      "source_sha256": "947f74d92993d77d48803f2cb43db504733d89aee0b468257d2f8a00c59be6d6",
+      "status": "NOT_ESTABLISHED",
+      "subject": "historical_source_to_binary"
+    },
+    {
+      "claim_class": "current_reproduction",
+      "id": "path-normalization-20261031.ctest-execution-20261031",
+      "measurement": {
+        "failed": 0,
+        "passed": 41,
+        "platform": "native Windows x64 CPU",
+        "skipped": 0
+      },
+      "scope": "Local working-tree correction; hosted CI on a committed revised head remains required.",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-path-normalization-20261031.json",
+      "source_sha256": "fc3007ba210e6af1f0b753f705520ab0dc872956a82a59beb77d4d117ccf6151",
+      "status": "PASS",
+      "subject": "ctest_execution_local_correction"
+    },
+    {
+      "claim_class": "current_reproduction",
+      "id": "path-normalization-20261031.hosted-ci-not-rerun",
+      "measurement": {},
+      "scope": "Local working-tree correction; hosted CI on a committed revised head remains required.",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-path-normalization-20261031.json",
+      "source_sha256": "fc3007ba210e6af1f0b753f705520ab0dc872956a82a59beb77d4d117ccf6151",
+      "status": "NOT_RUN",
+      "subject": "hosted_ci_rerun"
+    },
+    {
+      "claim_class": "current_reproduction",
+      "id": "path-normalization-20261031.local_working_tree_correction",
+      "measurement": {
+        "archive_indexed_files_verified": 17,
+        "private_paths_published": false,
+        "provenance_unit_controls": 17,
+        "retained_link_records": 2
+      },
+      "scope": "Local working-tree correction; hosted CI on a committed revised head remains required.",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-path-normalization-20261031.json",
+      "source_sha256": "fc3007ba210e6af1f0b753f705520ab0dc872956a82a59beb77d4d117ccf6151",
+      "status": "PASS",
+      "subject": "local_working_tree_correction"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "path-normalization-20261031.no-new-packet-replay-or-attestation",
+      "measurement": {},
+      "scope": "Local working-tree correction; hosted CI on a committed revised head remains required.",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-path-normalization-20261031.json",
+      "source_sha256": "fc3007ba210e6af1f0b753f705520ab0dc872956a82a59beb77d4d117ccf6151",
+      "status": "NOT_ESTABLISHED",
+      "subject": "historical_execution_attestation"
+    },
+    {
+      "claim_class": "independently_hashed_current_artifact",
+      "id": "path-normalization-20261031.retained-record-path-recheck",
+      "measurement": {
+        "controls": 3
+      },
+      "scope": "Local working-tree correction; hosted CI on a committed revised head remains required.",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-path-normalization-20261031.json",
+      "source_sha256": "fc3007ba210e6af1f0b753f705520ab0dc872956a82a59beb77d4d117ccf6151",
+      "status": "PASS",
+      "subject": "retained_record_path_recheck"
+    },
+    {
+      "claim_class": "independently_hashed_current_artifact",
+      "id": "retained-archive-20261030.retained-archive-readback",
+      "measurement": {
+        "index_sha256": "dabb98270e8b8a11ebb02001bebd5f8077d8cc2d315732a4783862ff65e1c424",
+        "indexed_files": 17,
+        "manifest_sha256": "0ca042dae6cab669e2b47102665396de84b2fa97f5acfc78f48bb7101a7d1a62",
+        "readback_files_including_index": 18
+      },
+      "scope": "current retained archive SHA-256 and length readback; not historical attestation",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-retained-archive-20261030.json",
+      "source_sha256": "0be2affcf1f2a59cb33b0fea4882bbca6c087f36ba26e78dc028b79927baec45",
+      "status": "PASS_FULL_SHA256_AND_LENGTH_READBACK",
+      "subject": "retained_archive_readback"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "retained-provenance-20261030.archive-to-pristine-source-reproduction",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-retained-provenance-20261030.json",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
+      "status": "NOT_ESTABLISHED",
+      "subject": "archive_to_pristine_source_reproduction"
+    },
+    {
+      "claim_class": "current_reproduction",
+      "id": "retained-provenance-20261030.bounded-replay-execution",
+      "measurement": {
+        "frames": 25
+      },
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-retained-provenance-20261030.json",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
+      "status": "PASS",
+      "subject": "bounded_replay_execution"
+    },
+    {
+      "claim_class": "encoded_packet_integrity_repeatability",
+      "id": "retained-provenance-20261030.bounded-replay-normalized-equality",
+      "measurement": {
+        "api_observations": 4,
+        "frames": 25,
+        "normalized_equal_observations": 25,
+        "raw_equal_observations": 0,
+        "state_observations": 21
+      },
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "packet_semantics",
+      "source": "docs/evidence/issue321-retained-provenance-20261030.json",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
+      "status": "PASS",
+      "subject": "bounded_replay_normalized_equality"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "retained-provenance-20261030.historical-build-execution-attestation",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-retained-provenance-20261030.json",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
+      "status": "NOT_ESTABLISHED",
+      "subject": "historical_build_execution_attestation"
+    },
+    {
+      "claim_class": "inferred_or_unobservable_state",
+      "id": "retained-provenance-20261030.historical-generator-seed-and-cadence",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "state_evidence",
+      "source": "docs/evidence/issue321-retained-provenance-20261030.json",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
+      "status": "NOT_MEASURED",
+      "subject": "historical_generator_seed_and_playback_cadence"
+    },
+    {
+      "claim_class": "independently_validated_pixel_expectation",
+      "id": "retained-provenance-20261030.independent-pixel-decoder-qualification",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "pixel_semantics",
+      "source": "docs/evidence/issue321-retained-provenance-20261030.json",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
+      "status": "UNQUALIFIED",
+      "subject": "independent_pixel_decoder_gpu_product_qualification"
+    },
+    {
+      "claim_class": "retained_record_assertion",
+      "id": "retained-provenance-20261030.retained-build-records",
+      "measurement": {
+        "captures": 2,
+        "evidence_class": "retained_local_records_not_attestation"
+      },
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-retained-provenance-20261030.json",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
+      "status": "ASSERTION_ONLY",
+      "subject": "retained_build_records"
+    },
+    {
+      "claim_class": "retained_record_assertion",
+      "id": "retained-provenance-20261030.retained-sdk-library-identity",
+      "measurement": {
+        "bytes": 2778866,
+        "sha256": "65ba13a8f7d26f5c94cc18520a6e7ce1e4ca5b35ae084d65b5b16b022b7fc84f"
+      },
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-retained-provenance-20261030.json",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
+      "status": "ASSERTION_ONLY",
+      "subject": "retained_sdk_library_identity"
+    },
+    {
+      "claim_class": "inferred_or_unobservable_state",
+      "id": "retained-provenance-20261030.thirty-fps-cadence",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "state_evidence",
+      "source": "docs/evidence/issue321-retained-provenance-20261030.json",
+      "source_sha256": "f6d8fd567363ffb0843c263ffec1265a0700505d9748c8c22b4ca2386b5c8ef2",
+      "status": "NOT_MEASURED",
+      "subject": "playback_framerate_cadence"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "retained-replay-20261102.archive-to-pristine-source-reproduction",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-retained-replay-20261102.json",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
+      "status": "NOT_ESTABLISHED",
+      "subject": "archive_to_pristine_source_reproduction"
+    },
+    {
+      "claim_class": "current_reproduction",
+      "id": "retained-replay-20261102.bounded-replay-execution",
+      "measurement": {
+        "executed_from_head": "1554d403ff9b16dbbaa6bdace7853df5f9e5ab6a",
+        "frames": 25
+      },
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-retained-replay-20261102.json",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
+      "status": "PASS",
+      "subject": "bounded_replay_execution"
+    },
+    {
+      "claim_class": "encoded_packet_integrity_repeatability",
+      "id": "retained-replay-20261102.bounded-replay-normalized-equality",
+      "measurement": {
+        "api_observations": 4,
+        "frames": 25,
+        "normalized_equal_observations": 25,
+        "raw_equal_observations": 0,
+        "state_observations": 21
+      },
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "packet_semantics",
+      "source": "docs/evidence/issue321-retained-replay-20261102.json",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
+      "status": "PASS",
+      "subject": "bounded_replay_normalized_equality"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "retained-replay-20261102.historical-build-execution-attestation",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-retained-replay-20261102.json",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
+      "status": "NOT_ESTABLISHED",
+      "subject": "historical_build_execution_attestation"
+    },
+    {
+      "claim_class": "inferred_or_unobservable_state",
+      "id": "retained-replay-20261102.historical-generator-seed-and-cadence",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "state_evidence",
+      "source": "docs/evidence/issue321-retained-replay-20261102.json",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
+      "status": "NOT_MEASURED",
+      "subject": "historical_generator_seed_and_playback_cadence"
+    },
+    {
+      "claim_class": "independently_validated_pixel_expectation",
+      "id": "retained-replay-20261102.independent-pixel-decoder-qualification",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "pixel_semantics",
+      "source": "docs/evidence/issue321-retained-replay-20261102.json",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
+      "status": "UNQUALIFIED",
+      "subject": "independent_pixel_decoder_gpu_product_qualification"
+    },
+    {
+      "claim_class": "retained_record_assertion",
+      "id": "retained-replay-20261102.retained-build-records",
+      "measurement": {
+        "captures": 2,
+        "evidence_class": "retained_local_records_not_attestation"
+      },
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-retained-replay-20261102.json",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
+      "status": "ASSERTION_ONLY",
+      "subject": "retained_build_records"
+    },
+    {
+      "claim_class": "retained_record_assertion",
+      "id": "retained-replay-20261102.retained-sdk-library-identity",
+      "measurement": {
+        "bytes": 2778866,
+        "sha256": "65ba13a8f7d26f5c94cc18520a6e7ce1e4ca5b35ae084d65b5b16b022b7fc84f"
+      },
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-retained-replay-20261102.json",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
+      "status": "ASSERTION_ONLY",
+      "subject": "retained_sdk_library_identity"
+    },
+    {
+      "claim_class": "inferred_or_unobservable_state",
+      "id": "retained-replay-20261102.thirty-fps-cadence",
+      "measurement": {},
+      "scope": "retained Windows artifacts and bounded replay; no conformance claim",
+      "separation": "state_evidence",
+      "source": "docs/evidence/issue321-retained-replay-20261102.json",
+      "source_sha256": "691839c752790d8db8102e3f4b4a9b09f3163163566ca7ba08087cbde4eaf7d2",
+      "status": "NOT_MEASURED",
+      "subject": "playback_framerate_cadence"
+    },
+    {
+      "claim_class": "current_reproduction",
+      "id": "toolchain-drift-20261102.current-compiler-probe",
+      "measurement": {
+        "observed_version": "19.44.35229.0",
+        "recorded_version": "19.44.35228.0",
+        "version_equal": false
+      },
+      "scope": "Current local compiler probe versus retained CMake version; not historical attestation.",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-toolchain-drift-20261102.json",
+      "source_sha256": "ceb707d135eee1016fecc4d5cc8f43ebd02400f71ad183b04dbe113cf3467841",
+      "status": "TOOLCHAIN_VERSION_DRIFT",
+      "subject": "current_compiler_probe_vs_retained_version"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "toolchain-drift-20261102.historical-compiler-identity",
+      "measurement": {},
+      "scope": "Current local compiler probe versus retained CMake version; not historical attestation.",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-toolchain-drift-20261102.json",
+      "source_sha256": "ceb707d135eee1016fecc4d5cc8f43ebd02400f71ad183b04dbe113cf3467841",
+      "status": "NOT_ESTABLISHED",
+      "subject": "historical_compiler_identity"
+    },
+    {
+      "claim_class": "current_reproduction",
+      "id": "toolchain-validation-20261102.ctest-execution-20261102",
+      "measurement": {
+        "base_head": "1554d403ff9b16dbbaa6bdace7853df5f9e5ab6a",
+        "failed": 0,
+        "passed": 41,
+        "provenance_contract_controls": 31,
+        "registered": 41,
+        "skipped": 0
+      },
+      "scope": "Existing quality-state-only Release; tests ON; upstream/benchmarks/CUDA OFF",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-toolchain-validation-20261102.json",
+      "source_sha256": "43014993b8d9ea4be1868834563e55d0ccb790a4180a89ac7876fe6b6f8e4003",
+      "status": "PASS",
+      "subject": "ctest_execution"
+    },
+    {
+      "claim_class": "retained_record_assertion",
+      "id": "toolchain-validation-20261102.recorded-working-tree-digests",
+      "measurement": {
+        "files": 6
+      },
+      "scope": "Existing quality-state-only Release; tests ON; upstream/benchmarks/CUDA OFF",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-toolchain-validation-20261102.json",
+      "source_sha256": "43014993b8d9ea4be1868834563e55d0ccb790a4180a89ac7876fe6b6f8e4003",
+      "status": "ASSERTION_ONLY",
+      "subject": "recorded_working_tree_file_digests"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "windows-corpus.corpus-capture-source-semantics",
+      "measurement": {
+        "frozen_source_hashes": 5
+      },
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "UNPROVEN",
+      "subject": "capture_source_semantics"
+    },
+    {
+      "claim_class": "current_reproduction",
+      "id": "windows-corpus.corpus-ctest-execution",
+      "measurement": {
+        "failed": 0,
+        "passed": 55,
+        "platform": "Linux x86-64 CPU",
+        "registered": 56,
+        "skipped": 1,
+        "synthetic_controls": 16
+      },
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "UNQUALIFIED",
+      "subject": "ctest_execution_corpus_receipt"
+    },
+    {
+      "claim_class": "encoded_packet_integrity_repeatability",
+      "id": "windows-corpus.corpus-filmscan1-normalized-packet-equality",
+      "measurement": {
+        "frames": 120,
+        "input_equal": 120,
+        "normalized_packet_equal": 120,
+        "quant_scale_equal": 120,
+        "raw_packet_equal": 0,
+        "size_equal": 120
+      },
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "packet_semantics",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "PASS",
+      "subject": "normalized_packet_equality_filmscan1"
+    },
+    {
+      "claim_class": "encoded_packet_integrity_repeatability",
+      "id": "windows-corpus.corpus-high-normalized-packet-equality",
+      "measurement": {
+        "frames": 120,
+        "input_equal": 120,
+        "normalized_packet_equal": 120,
+        "quant_scale_equal": 120,
+        "raw_packet_equal": 0,
+        "size_equal": 120
+      },
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "packet_semantics",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "PASS",
+      "subject": "normalized_packet_equality_high"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "windows-corpus.corpus-historic-build-inputs",
+      "measurement": {},
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "UNPROVEN",
+      "subject": "historic_build_compiler_flags_inputs"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "windows-corpus.corpus-historic-process-execution",
+      "measurement": {},
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "NOT_ESTABLISHED",
+      "subject": "historic_process_execution"
+    },
+    {
+      "claim_class": "independent_bitstream_correctness",
+      "id": "windows-corpus.corpus-independent-bitstream-correctness",
+      "measurement": {
+        "differences": 0,
+        "packet_frmr_records": 0
+      },
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "packet_semantics",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "UNQUALIFIED",
+      "subject": "independent_bitstream_correctness"
+    },
+    {
+      "claim_class": "independently_validated_pixel_expectation",
+      "id": "windows-corpus.corpus-independent-pixel-expectation",
+      "measurement": {
+        "pixel_capture_fields": 0
+      },
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "pixel_semantics",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "UNQUALIFIED",
+      "subject": "independent_pixel_expectation"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "windows-corpus.corpus-input-to-packet-causality",
+      "measurement": {},
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "NOT_MEASURED",
+      "subject": "input_to_packet_causality"
+    },
+    {
+      "claim_class": "current_reproduction",
+      "id": "windows-corpus.corpus-linux-reproduction",
+      "measurement": {},
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "NOT_MEASURED",
+      "subject": "linux_executable_reproduction_and_generator_hash"
+    },
+    {
+      "claim_class": "encoded_packet_integrity_repeatability",
+      "id": "windows-corpus.corpus-low-normalized-packet-equality",
+      "measurement": {
+        "frames": 120,
+        "input_equal": 120,
+        "normalized_packet_equal": 120,
+        "quant_scale_equal": 120,
+        "raw_packet_equal": 0,
+        "size_equal": 120
+      },
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "packet_semantics",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "PASS",
+      "subject": "normalized_packet_equality_low"
+    },
+    {
+      "claim_class": "retained_record_assertion",
+      "id": "windows-corpus.corpus-manifest-indexes",
+      "measurement": {
+        "bytes_ok": 3995522304,
+        "files_ok": 1594,
+        "indexes": 4
+      },
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "ASSERTION_ONLY",
+      "subject": "corpus_manifest_indexes"
+    },
+    {
+      "claim_class": "retained_record_assertion",
+      "id": "windows-corpus.corpus-manifest-input-binding",
+      "measurement": {},
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "ASSERTION_ONLY",
+      "subject": "input_bytes_and_order_manifest_binding"
+    },
+    {
+      "claim_class": "encoded_packet_integrity_repeatability",
+      "id": "windows-corpus.corpus-medium-normalized-packet-equality",
+      "measurement": {
+        "frames": 120,
+        "input_equal": 120,
+        "normalized_packet_equal": 120,
+        "quant_scale_equal": 120,
+        "raw_packet_equal": 0,
+        "size_equal": 120
+      },
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "packet_semantics",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "PASS",
+      "subject": "normalized_packet_equality_medium"
+    },
+    {
+      "claim_class": "historical_evidence",
+      "id": "windows-corpus.corpus-original-generator-metadata",
+      "measurement": {},
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "temporal_scope",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "UNPROVEN",
+      "subject": "original_generator_seed_timestamps_host"
+    },
+    {
+      "claim_class": "inferred_or_unobservable_state",
+      "id": "windows-corpus.corpus-playback-framerate",
+      "measurement": {},
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "state_evidence",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "NOT_MEASURED",
+      "subject": "playback_framerate"
+    },
+    {
+      "claim_class": "inferred_or_unobservable_state",
+      "id": "windows-corpus.corpus-rate-limiter-state",
+      "measurement": {
+        "state_trace_records": 21
+      },
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "state_evidence",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "INFERRED_FROM_TRACE",
+      "subject": "rate_limiter_state_from_trace"
+    },
+    {
+      "claim_class": "independently_validated_pixel_expectation",
+      "id": "windows-corpus.corpus-skipped-ffmpeg_oracle_qualification",
+      "measurement": {
+        "skipped_tests": [
+          "ffmpeg_oracle_qualification"
+        ]
+      },
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "pixel_semantics",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "UNQUALIFIED",
+      "subject": "ffmpeg_oracle_qualification"
+    },
+    {
+      "claim_class": "inferred_or_unobservable_state",
+      "id": "windows-corpus.corpus-thirty-fps-cadence",
+      "measurement": {},
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "state_evidence",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "NOT_MEASURED",
+      "subject": "thirty_fps_cadence"
+    },
+    {
+      "claim_class": "inferred_or_unobservable_state",
+      "id": "windows-corpus.corpus-trace-derived-rate-state",
+      "measurement": {
+        "profiles": [
+          "high",
+          "low",
+          "medium"
+        ],
+        "records": 21
+      },
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "state_evidence",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "INFERRED_FROM_TRACE",
+      "subject": "trace_derived_rate_state"
+    },
+    {
+      "claim_class": "retained_record_assertion",
+      "id": "windows-corpus.corpus-windows-artifact-identity",
+      "measurement": {},
+      "scope": "integrity and independent bounded packet observations; not codec conformance",
+      "separation": "record_origin",
+      "source": "docs/evidence/issue321-windows-corpus.json",
+      "source_sha256": "951569cf21c00cf18bef4fb39292a30aa6786a0bd091c32e5ed7a0413970031f",
+      "status": "ASSERTION_ONLY",
+      "subject": "windows_static_library_and_capture_executables"
+    }
+  ],
+  "schema": "hypercine.issue321.qualification_ledger.v1",
+  "separations": {
+    "packet_semantics": [
+      "encoded_packet_integrity_repeatability",
+      "independent_bitstream_correctness"
+    ],
+    "pixel_semantics": [
+      "independently_validated_pixel_expectation",
+      "scheduler_unstable_unqualified",
+      "sdk_decoded_pixel_capture"
+    ],
+    "record_origin": [
+      "independently_hashed_current_artifact",
+      "retained_record_assertion"
+    ],
+    "state_evidence": [
+      "inferred_or_unobservable_state",
+      "measured_state"
+    ],
+    "temporal_scope": [
+      "current_reproduction",
+      "historical_evidence"
+    ]
+  },
+  "status_invariant": "NOT_MEASURED, NOT_ESTABLISHED, UNPROVEN, UNQUALIFIED, ASSERTION_ONLY and INFERRED_FROM_TRACE are preserved and never rewritten as PASS."
+}
