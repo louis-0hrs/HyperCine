@@ -655,6 +655,10 @@ struct Report {
     std::size_t loss_source = 0;
     std::size_t loss_false = 0;
     std::size_t loss_absent = 0;
+    std::size_t loss_recovered = 0;
+    std::size_t loss_even = 0;
+    std::size_t loss_odd = 0;
+    std::vector<int> loss_hits;
     int max_abs = 0;
     int unquant_max_abs = 0;
     std::size_t quant_gap = 0;
@@ -1108,6 +1112,15 @@ int main() {
                             ++report.loss_source;
                         } else if (who >= 0) {
                             ++report.loss_false;
+                            report.loss_hits.push_back(row * loss_y.width + x);
+                            if (x & 1) ++report.loss_odd;
+                            else ++report.loss_even;
+                            if (bgra) {
+                                const int image_row = loss_y.height - 1 - row;
+                                const auto* pixel = bgra + (static_cast<std::size_t>(image_row) * loss_y.width + x) * 4u;
+                                const int source_index = (int(pixel[0]) << 16) | (int(pixel[1]) << 8) | int(pixel[2]);
+                                if (who == source_index) ++report.loss_recovered;
+                            }
                         } else {
                             ++report.loss_absent;
                         }
@@ -1235,8 +1248,7 @@ int main() {
                           if (quant < 1) Fail(std::string(item->name) + " quant table");
                           return quant;
                       },
-                      true, search_picture ? pixels : nullptr, search_picture ? bytes : 0, item->name,
-                      search_picture);
+                      true, pixels, bytes, item->name, search_picture);
                 if (item->quality == hypercine::EncodingQuality::FilmScan3) {
                     batch.filmscan = gap;
                     batch.filmscan_sample = frame.sample;
@@ -1262,7 +1274,7 @@ int main() {
                           if (quant < 1) Fail(second_name + " quant table");
                           return quant;
                       },
-                      true, nullptr, 0, second_name.c_str(), false);
+                      true, pixels, bytes, second_name.c_str(), false);
                 const bool changed = second.tables.quant != frame.tables.quant;
                 if (!changed && (gap2.source_gap != gap.source_gap || gap2.max_abs != gap.max_abs ||
                                  gap2.quant_gap != gap.quant_gap || gap2.quant_max_abs != gap.quant_max_abs ||
@@ -1396,6 +1408,8 @@ int main() {
         auto expect_loss = [](const Report& report, std::size_t wrong, std::size_t absent, const char* label) {
             if (report.loss_source != 0 || report.loss_false != wrong || report.loss_absent != absent)
                 Fail(std::string(label) + " prescale-2 image class changed");
+            if (report.loss_recovered != 0 || report.loss_even != 0 || report.loss_odd != wrong)
+                Fail(std::string(label) + " prescale-2 hit was not an unrecovered odd pixel");
         };
         for (int i = 0; i < 6; ++i) expect_loss(*smooth_reports[i], 0, 3072, smooth_expected[i].label);
         for (int i = 0; i < 6; ++i) expect_loss(*noise_reports[i], 3, 3069, noise_expected[i].label);
@@ -1403,6 +1417,16 @@ int main() {
         for (int i = 0; i < 6; ++i)
             expect_loss(hd_batch.frame2[static_cast<std::size_t>(i)].report, 452, 2073148,
                         hd_frame2_expected[i].label);
+        for (int i = 1; i < 6; ++i) {
+            if (noise_reports[i]->loss_hits != noise_reports[0]->loss_hits)
+                Fail("noise prescale-2 hits moved between qualities");
+            if (hd_reports[i]->loss_hits != hd_reports[0]->loss_hits)
+                Fail("1080 prescale-2 hits moved between qualities");
+            if (hd_batch.frame2[static_cast<std::size_t>(i)].report.loss_hits != hd_reports[0]->loss_hits)
+                Fail("1080 frame2 prescale-2 hits moved");
+        }
+        if (hd_batch.frame2[0].report.loss_hits != hd_reports[0]->loss_hits)
+            Fail("1080 frame2 prescale-2 hits moved");
 
         // The unquantized prescale-2 path is outside 0..1024 for noise and
         // 1080p; it is asserted separately from the reconstructed path.
@@ -1500,6 +1524,9 @@ int main() {
                   << " filmscan_loss_source=" << filmscan_gap.loss_source
                   << " filmscan_loss_false=" << filmscan_gap.loss_false
                   << " filmscan_loss_absent=" << filmscan_gap.loss_absent
+                  << " filmscan_loss_recovered=" << filmscan_gap.loss_recovered
+                  << " filmscan_loss_even=" << filmscan_gap.loss_even
+                  << " filmscan_loss_odd=" << filmscan_gap.loss_odd
                   << " filmscan_below=" << filmscan_gap.code.below
                   << " filmscan_above=" << filmscan_gap.code.above
                   << " filmscan_unquant_code_min=" << filmscan_gap.unquant_code.min
@@ -1527,6 +1554,9 @@ int main() {
                       << " " << label << "_loss_source=" << report.loss_source
                       << " " << label << "_loss_false=" << report.loss_false
                       << " " << label << "_loss_absent=" << report.loss_absent
+                      << " " << label << "_loss_recovered=" << report.loss_recovered
+                      << " " << label << "_loss_even=" << report.loss_even
+                      << " " << label << "_loss_odd=" << report.loss_odd
                       << " " << label << "_absent=" << report.bgra_absent
                       << " " << label << "_ambiguous=" << report.bgra_ambiguous;
         };
@@ -1553,7 +1583,10 @@ int main() {
                       << " " << label << "_code_absent=" << report.code_absent
                       << " " << label << "_loss_source=" << report.loss_source
                       << " " << label << "_loss_false=" << report.loss_false
-                      << " " << label << "_loss_absent=" << report.loss_absent;
+                      << " " << label << "_loss_absent=" << report.loss_absent
+                      << " " << label << "_loss_recovered=" << report.loss_recovered
+                      << " " << label << "_loss_even=" << report.loss_even
+                      << " " << label << "_loss_odd=" << report.loss_odd;
         };
         for (const auto& extra : hd_batch.others) print_planes(extra.label, extra.report);
         print_planes("p1080_filmscan3", hd_batch.filmscan);
