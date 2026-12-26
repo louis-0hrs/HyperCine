@@ -106,9 +106,9 @@ Makefile
 # Issue #34 S7: real measurement artifact contract driver (not generated).
 !tests/verify_measurement_artifact_contract.cmake
 
-# Handwritten telemetry test configuration
-!cmake/TelemetryTests.cmake
-
 # Local test temp dir (never commit)
 .tmptest/
 .tmptest2/
+
+# Handwritten telemetry test configuration
+!cmake/TelemetryTests.cmake
