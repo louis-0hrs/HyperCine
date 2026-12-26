@@ -22,19 +22,54 @@ namespace hypercine {
 namespace vulkan {
 namespace admission {
 
-// Every P1 compute shader is declared with local_size_x = 8, local_size_y = 8.
-constexpr uint64_t kWorkgroupInvocations = 64;
+// Every P1 compute shader is declared with local_size_x = 8, local_size_y = 8
+// and local_size_z = 1.
+constexpr uint64_t kLocalSizeX = 8;
+constexpr uint64_t kLocalSizeY = 8;
+constexpr uint64_t kLocalSizeZ = 1;
+constexpr uint64_t kWorkgroupInvocations = kLocalSizeX * kLocalSizeY * kLocalSizeZ;
 
 // Narrowed device limits, supplied by the caller. A zero field means "unknown"
 // and is not checked, so the pure tests can run without a device.
 struct Limits {
     uint64_t max_storage_buffer_range = 0;
     uint64_t max_compute_workgroup_invocations = 0;
+    // VkPhysicalDeviceLimits::maxComputeWorkGroupCount[0..2].  A zero axis is
+    // also "unknown" and is not checked.
+    uint64_t max_compute_work_group_count[3] = {0, 0, 0};
 };
+
+// Restrict one device dispatch axis to a test-supplied ceiling. A positive
+// ceiling may only lower a known positive device limit (a larger value is
+// clamped to it); a zero ceiling adds no restriction and never disables a known
+// device limit. A zero device limit means "unknown" and takes the positive
+// ceiling as the conservative limit.
+uint64_t restrict_axis_limit(uint64_t device_limit, uint64_t ceiling);
 
 // Checked unsigned arithmetic. Return true when the operation overflowed.
 bool mul_overflows_u64(uint64_t a, uint64_t b, uint64_t* out);
 bool add_overflows_u64(uint64_t a, uint64_t b, uint64_t* out);
+
+// The exact group counts passed to vkCmdDispatch. Admission computes and checks
+// this once; recording passes this same value to the driver without recomputing
+// the ceiling division or the limit comparisons.
+struct DispatchGeometry {
+    uint64_t x = 0;
+    uint64_t y = 0;
+    uint64_t z = 0;
+};
+
+// Plan one dispatch over `work_items_x/y/z` total invocations with the fixed
+// shader local size (8, 8, 1). Writes zero to `geometry_out` on every refusal.
+//
+// Stable reason codes: "zero-work-items" (a dimension has no invocations),
+// "dispatch-overflow" (ceil addition overflowed),
+// "exceeds-max-compute-work-group-count-x/y/z" for each non-zero device axis,
+// and "dispatch-geometry-overflow" when a checked group count exceeds
+// UINT32_MAX and therefore cannot be recorded by vkCmdDispatch.
+const char* plan_dispatch(uint64_t work_items_x, uint64_t work_items_y,
+                          uint64_t work_items_z, const Limits& limits,
+                          DispatchGeometry* geometry_out);
 
 // A single BGRA8 -> CG709 Y/Cr/Cb request, exactly as ConvertBgra receives it.
 struct ConvertRequest {
@@ -54,7 +89,10 @@ struct ConvertRequest {
 // nullptr when the request may run; otherwise a stable reason code.
 // `peak_buffer_bytes`, when non-null, receives the largest device buffer this
 // request would allocate, so the caller can report what it rejected.
-const char* check_convert(const ConvertRequest& r, uint64_t* peak_buffer_bytes);
+// `geometry`, when non-null, receives the checked dispatch geometry on success
+// and zeros on any refusal.
+const char* check_convert(const ConvertRequest& r, uint64_t* peak_buffer_bytes,
+                          DispatchGeometry* geometry = nullptr);
 
 // One 1D 2-6 forward wavelet request, as ForwardHorizontal26/ForwardVertical26
 // receive it.
@@ -70,8 +108,10 @@ struct WaveletRequest {
     Limits limits{};
 };
 
-const char* check_wavelet_horizontal(const WaveletRequest& r, uint64_t* peak_buffer_bytes);
-const char* check_wavelet_vertical(const WaveletRequest& r, uint64_t* peak_buffer_bytes);
+const char* check_wavelet_horizontal(const WaveletRequest& r, uint64_t* peak_buffer_bytes,
+                                     DispatchGeometry* geometry = nullptr);
+const char* check_wavelet_vertical(const WaveletRequest& r, uint64_t* peak_buffer_bytes,
+                                   DispatchGeometry* geometry = nullptr);
 
 // Choose a memory type index for one specific buffer.
 //

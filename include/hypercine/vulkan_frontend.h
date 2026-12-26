@@ -46,6 +46,8 @@ struct DeviceInfo {
     uint32_t compute_queue_family = 0;
     uint64_t max_storage_buffer_range = 0;
     uint64_t max_compute_workgroup_invocations = 0;
+    // VkPhysicalDeviceLimits::maxComputeWorkGroupCount[0..2] (X, Y, Z).
+    uint64_t max_compute_work_group_count[3] = {0, 0, 0};
     std::string notes;            // e.g. why discovery failed
 };
 

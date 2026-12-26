@@ -491,6 +491,431 @@ void wavelet_vertical_cases() {
 }
 
 // ---------------------------------------------------------------------------
+// Dispatch geometry and per-axis device limits (final #423 review follow-up).
+//
+// The same pure calculation is used by admission and by the recording call, so
+// these cases prove the exact ceiling division, all three VkPhysicalDeviceLimits
+// maxComputeWorkGroupCount axes (including Z) and the one-beyond rejections that
+// the color/horizontal/vertical callers depend on.
+// ---------------------------------------------------------------------------
+using hypercine::vulkan::admission::Limits;
+using hypercine::vulkan::admission::DispatchGeometry;
+
+void expect_geometry(const char* name, const char* got, const DispatchGeometry& g,
+                     uint64_t x, uint64_t y, uint64_t z) {
+    ++g_cases;
+    if (got != nullptr) {
+        std::printf("FAIL %-52s expected accepted, got \"%s\"\n", name, got);
+        ++g_failures;
+        return;
+    }
+    if (g.x != x || g.y != y || g.z != z) {
+        std::printf("FAIL %-52s expected (%llu,%llu,%llu), got (%llu,%llu,%llu)\n", name,
+                    static_cast<unsigned long long>(x), static_cast<unsigned long long>(y),
+                    static_cast<unsigned long long>(z), static_cast<unsigned long long>(g.x),
+                    static_cast<unsigned long long>(g.y), static_cast<unsigned long long>(g.z));
+        ++g_failures;
+    }
+}
+
+void expect_geometry_zero(const char* name, const char* got, const char* want,
+                          const DispatchGeometry& g) {
+    ++g_cases;
+    if (got == nullptr) {
+        std::printf("FAIL %-52s expected \"%s\", got accepted\n", name, want);
+        ++g_failures;
+        return;
+    }
+    if (std::strcmp(got, want) != 0) {
+        std::printf("FAIL %-52s expected \"%s\", got \"%s\"\n", name, want, got);
+        ++g_failures;
+        return;
+    }
+    if (g.x != 0 || g.y != 0 || g.z != 0) {
+        std::printf("FAIL %-52s refusal left geometry (%llu,%llu,%llu)\n", name,
+                    static_cast<unsigned long long>(g.x),
+                    static_cast<unsigned long long>(g.y),
+                    static_cast<unsigned long long>(g.z));
+        ++g_failures;
+    }
+}
+
+void expect_u64(const char* name, uint64_t got, uint64_t want) {
+    ++g_cases;
+    if (got != want) {
+        std::printf("FAIL %-52s expected %llu, got %llu\n", name,
+                    static_cast<unsigned long long>(want),
+                    static_cast<unsigned long long>(got));
+        ++g_failures;
+    }
+}
+
+Limits axis_limits(uint64_t x, uint64_t y, uint64_t z,
+                   uint64_t storage = 1ull << 27, uint64_t invocations = 64) {
+    Limits lim;
+    lim.max_storage_buffer_range = storage;
+    lim.max_compute_workgroup_invocations = invocations;
+    lim.max_compute_work_group_count[0] = x;
+    lim.max_compute_work_group_count[1] = y;
+    lim.max_compute_work_group_count[2] = z;
+    return lim;
+}
+
+void dispatch_geometry_cases() {
+    using namespace hypercine::vulkan::admission;
+
+    DispatchGeometry g;
+    expect_geometry("plan 8x8x1 -> 1x1x1", plan_dispatch(8, 8, 1, Limits{}, &g), g, 1, 1, 1);
+    expect_geometry("plan 1x1x1 -> 1x1x1", plan_dispatch(1, 1, 1, Limits{}, &g), g, 1, 1, 1);
+    expect_geometry("plan 9x17x2 ceiling", plan_dispatch(9, 17, 2, Limits{}, &g), g, 2, 3, 2);
+    expect_geometry("plan 16x16x1 exact", plan_dispatch(16, 16, 1, Limits{}, &g), g, 2, 2, 1);
+    expect_geometry("plan unknown axes not enforced",
+                    plan_dispatch(24, 24, 2, Limits{}, &g), g, 3, 3, 2);
+
+    expect_code("plan zero X work items", plan_dispatch(0, 8, 1, Limits{}, &g),
+                "zero-work-items");
+    expect_code("plan zero Y work items", plan_dispatch(8, 0, 1, Limits{}, &g),
+                "zero-work-items");
+    expect_code("plan zero Z work items", plan_dispatch(8, 8, 0, Limits{}, &g),
+                "zero-work-items");
+    g = DispatchGeometry{7, 7, 7};
+    expect_geometry_zero("plan zero Z clears output", plan_dispatch(8, 8, 0, Limits{}, &g),
+                         "zero-work-items", g);
+    expect_code("plan ceil addition overflow", plan_dispatch(UINT64_MAX, 8, 1, Limits{}, &g),
+                "dispatch-overflow");
+
+    // Each axis is checked independently at exact limit and one beyond.
+    Limits lim = axis_limits(2, 3, 2);
+    expect_geometry("plan all axes exact limit", plan_dispatch(16, 24, 2, lim, &g), g, 2, 3, 2);
+    lim = axis_limits(1, 3, 2);
+    g = DispatchGeometry{9, 9, 9};
+    expect_geometry_zero("plan X one beyond", plan_dispatch(16, 24, 2, lim, &g),
+                         "exceeds-max-compute-work-group-count-x", g);
+    lim = axis_limits(2, 2, 2);
+    expect_geometry_zero("plan Y one beyond", plan_dispatch(16, 24, 2, lim, &g),
+                         "exceeds-max-compute-work-group-count-y", g);
+    lim = axis_limits(2, 3, 1);
+    expect_geometry_zero("plan Z one beyond", plan_dispatch(16, 24, 2, lim, &g),
+                         "exceeds-max-compute-work-group-count-z", g);
+    lim = axis_limits(2, 3, 2);
+    expect_geometry("plan Z at limit", plan_dispatch(16, 24, 2, lim, &g), g, 2, 3, 2);
+
+    // vkCmdDispatch records uint32 group counts. UINT32_MAX groups is the
+    // largest representable geometry; one more must be refused even when the
+    // device limits are unknown (or above UINT32_MAX).
+    constexpr uint64_t kMaxU32Groups = UINT32_MAX;
+    const uint64_t x_items_at_max = (uint64_t{1} << 35) - kLocalSizeX;
+    expect_geometry("plan X UINT32_MAX groups",
+                    plan_dispatch(x_items_at_max, 8, 1, Limits{}, &g), g,
+                    kMaxU32Groups, 1, 1);
+    g = DispatchGeometry{7, 7, 7};
+    expect_geometry_zero("plan X UINT32_MAX+1 groups",
+                         plan_dispatch(x_items_at_max + 1, 8, 1, Limits{}, &g),
+                         "dispatch-geometry-overflow", g);
+    expect_geometry("plan Y UINT32_MAX groups",
+                    plan_dispatch(8, x_items_at_max, 1, Limits{}, &g), g,
+                    1, kMaxU32Groups, 1);
+    g = DispatchGeometry{7, 7, 7};
+    expect_geometry_zero("plan Y UINT32_MAX+1 groups",
+                         plan_dispatch(8, x_items_at_max + 1, 1, Limits{}, &g),
+                         "dispatch-geometry-overflow", g);
+    expect_geometry("plan Z UINT32_MAX groups",
+                    plan_dispatch(8, 8, kMaxU32Groups, Limits{}, &g), g,
+                    1, 1, kMaxU32Groups);
+    g = DispatchGeometry{7, 7, 7};
+    expect_geometry_zero("plan Z UINT32_MAX+1 groups",
+                         plan_dispatch(8, 8, static_cast<uint64_t>(kMaxU32Groups) + 1u,
+                                       Limits{}, &g),
+                         "dispatch-geometry-overflow", g);
+    lim = axis_limits(1ull << 33, 1ull << 33, 1ull << 33);
+    g = DispatchGeometry{7, 7, 7};
+    expect_geometry_zero("plan X above UINT32_MAX under huge limit",
+                         plan_dispatch(x_items_at_max + 1, 8, 1, lim, &g),
+                         "dispatch-geometry-overflow", g);
+
+    ++g_cases;
+    if (plan_dispatch(8, 8, 1, Limits{}, nullptr) != nullptr) {
+        std::printf("FAIL %-52s null geometry pointer rejected\n", "plan null output pointer");
+        ++g_failures;
+    }
+}
+
+void restrict_axis_limit_cases() {
+    using namespace hypercine::vulkan::admission;
+    expect_u64("restrict zero ceiling keeps actual", restrict_axis_limit(65535, 0), 65535);
+    expect_u64("restrict ceiling below actual lowers", restrict_axis_limit(65535, 2), 2);
+    expect_u64("restrict ceiling equal actual", restrict_axis_limit(65535, 65535), 65535);
+    expect_u64("restrict ceiling above actual clamps", restrict_axis_limit(65535, 65536), 65535);
+    expect_u64("restrict unknown actual takes ceiling", restrict_axis_limit(0, 2), 2);
+    expect_u64("restrict unknown actual zero ceiling", restrict_axis_limit(0, 0), 0);
+    expect_u64("restrict one above actual clamps", restrict_axis_limit(1, 2), 1);
+}
+
+void color_axis_limit_cases() {
+    using namespace hypercine::vulkan::admission;
+    DispatchGeometry g;
+
+    {
+        ColorFixture f(128, 64);
+        f.req.limits = axis_limits(16, 8, 1);
+        uint64_t peak = 0;
+        expect_geometry("color axis exact 16x8x1",
+                        check_convert(f.req, &peak, &g), g, 16, 8, 1);
+        ++g_cases;
+        if (peak == 0) {
+            std::printf("FAIL %-52s peak not reported\n", "color axis exact peak");
+            ++g_failures;
+        }
+    }
+    {
+        // Padded positive control: padding changes bytes, not dispatch geometry.
+        ColorFixture f(128, 64);
+        const int pad = 16;
+        f.data.assign(static_cast<size_t>(128 + pad) * 4u * 64u, 0x80);
+        f.y.assign(static_cast<size_t>(128 + pad) * 64u, 0);
+        f.cr.assign(static_cast<size_t>(64 + pad) * 64u, 0);
+        f.cb.assign(static_cast<size_t>(64 + pad) * 64u, 0);
+        f.req.data = f.data.data();
+        f.req.bytes = f.data.size();
+        f.req.stride = static_cast<size_t>(128 + pad) * 4u;
+        f.req.y = f.y.data();
+        f.req.y_stride = 128 + pad;
+        f.req.cr = f.cr.data();
+        f.req.cb = f.cb.data();
+        f.req.c_stride = 64 + pad;
+        f.req.limits = axis_limits(16, 8, 1);
+        expect_geometry("color padded axis exact 16x8x1",
+                        check_convert(f.req, nullptr, &g), g, 16, 8, 1);
+    }
+    {
+        ColorFixture f(128, 64);
+        f.req.limits = axis_limits(15, 8, 1);
+        g = DispatchGeometry{3, 3, 3};
+        expect_geometry_zero("color X guard one below 16", check_convert(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-x", g);
+    }
+    {
+        ColorFixture f(128, 64);
+        f.req.limits = axis_limits(16, 7, 1);
+        g = DispatchGeometry{3, 3, 3};
+        expect_geometry_zero("color Y guard one below 8", check_convert(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-y", g);
+    }
+    {
+        ColorFixture f(128, 64);
+        f.req.limits = axis_limits(16, 8, 1);
+        expect_geometry("color Z limit one accepts z=1",
+                        check_convert(f.req, nullptr, &g), g, 16, 8, 1);
+    }
+
+    // The exact X boundary from the #423 review: 524280/8 = 65535 is legal,
+    // 524282 and 524288 reach group count 65536.
+    {
+        ColorFixture f(524280, 1);
+        f.req.limits = axis_limits(65535, 65535, 65535);
+        expect_geometry("color width 524280 X=65535",
+                        check_convert(f.req, nullptr, &g), g, 65535, 1, 1);
+    }
+    {
+        ColorFixture f(524282, 1);
+        f.req.limits = axis_limits(65535, 65535, 65535);
+        g = DispatchGeometry{9, 9, 9};
+        expect_geometry_zero("color width 524282 X=65536", check_convert(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-x", g);
+    }
+    {
+        ColorFixture f(524288, 1);
+        f.req.limits = axis_limits(65535, 65535, 65535);
+        expect_geometry_zero("color width 524288 X=65536", check_convert(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-x", g);
+    }
+    {
+        ColorFixture f(8, 524280);
+        f.req.limits = axis_limits(65535, 65535, 65535);
+        expect_geometry("color height 524280 Y=65535",
+                        check_convert(f.req, nullptr, &g), g, 1, 65535, 1);
+    }
+    {
+        ColorFixture f(8, 524281);
+        f.req.limits = axis_limits(65535, 65535, 65535);
+        g = DispatchGeometry{9, 9, 9};
+        expect_geometry_zero("color height 524281 Y=65536",
+                             check_convert(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-y", g);
+    }
+}
+
+void wavelet_horizontal_axis_limit_cases() {
+    using namespace hypercine::vulkan::admission;
+    DispatchGeometry g;
+
+    {
+        WaveletFixture f(128, 64);
+        f.req.limits = axis_limits(8, 8, 1);
+        expect_geometry("wavelet h axis exact 8x8x1",
+                        check_wavelet_horizontal(f.req, nullptr, &g), g, 8, 8, 1);
+    }
+    {
+        WaveletFixture f(128, 64);
+        f.req.src_stride = 136;
+        f.src.assign(static_cast<size_t>(136) * 64, 0);
+        f.req.src = f.src.data();
+        f.req.low_stride = 72;
+        f.low.assign(static_cast<size_t>(72) * 64, 0);
+        f.req.low = f.low.data();
+        f.req.high_stride = 72;
+        f.high.assign(static_cast<size_t>(72) * 64, 0);
+        f.req.high = f.high.data();
+        f.req.limits = axis_limits(8, 8, 1);
+        expect_geometry("wavelet h padded axis exact 8x8x1",
+                        check_wavelet_horizontal(f.req, nullptr, &g), g, 8, 8, 1);
+    }
+    {
+        WaveletFixture f(128, 64);
+        f.req.limits = axis_limits(7, 8, 1);
+        g = DispatchGeometry{3, 3, 3};
+        expect_geometry_zero("wavelet h X guard one below 8",
+                             check_wavelet_horizontal(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-x", g);
+    }
+    {
+        WaveletFixture f(128, 64);
+        f.req.limits = axis_limits(8, 7, 1);
+        g = DispatchGeometry{3, 3, 3};
+        expect_geometry_zero("wavelet h Y guard one below 8",
+                             check_wavelet_horizontal(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-y", g);
+    }
+
+    // Half dimension boundary: (width/2)/8 = 524280/8 = 65535.
+    {
+        WaveletFixture f(1048560, 1);
+        f.req.limits = axis_limits(65535, 65535, 65535);
+        expect_geometry("wavelet h width 1048560 X=65535",
+                        check_wavelet_horizontal(f.req, nullptr, &g), g, 65535, 1, 1);
+    }
+    {
+        WaveletFixture f(1048562, 1);
+        f.req.limits = axis_limits(65535, 65535, 65535);
+        g = DispatchGeometry{9, 9, 9};
+        expect_geometry_zero("wavelet h width 1048562 X=65536",
+                             check_wavelet_horizontal(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-x", g);
+    }
+    {
+        WaveletFixture f(1048576, 1);
+        f.req.limits = axis_limits(65535, 65535, 65535);
+        expect_geometry_zero("wavelet h width 1048576 X=65536",
+                             check_wavelet_horizontal(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-x", g);
+    }
+    {
+        WaveletFixture f(8, 524280);
+        f.req.limits = axis_limits(65535, 65535, 65535);
+        expect_geometry("wavelet h height 524280 Y=65535",
+                        check_wavelet_horizontal(f.req, nullptr, &g), g, 1, 65535, 1);
+    }
+    {
+        WaveletFixture f(8, 524281);
+        f.req.limits = axis_limits(65535, 65535, 65535);
+        g = DispatchGeometry{9, 9, 9};
+        expect_geometry_zero("wavelet h height 524281 Y=65536",
+                             check_wavelet_horizontal(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-y", g);
+    }
+}
+
+void wavelet_vertical_axis_limit_cases() {
+    using namespace hypercine::vulkan::admission;
+    DispatchGeometry g;
+
+    auto vertical_fixture = [](int w, int h, const Limits& lim) {
+        WaveletFixture f(w, h);
+        f.low.assign(static_cast<size_t>(w) * (h / 2 ? h / 2 : 1), 0);
+        f.high.assign(static_cast<size_t>(w) * (h / 2 ? h / 2 : 1), 0);
+        f.req.low = f.low.data();
+        f.req.high = f.high.data();
+        f.req.low_stride = w;
+        f.req.high_stride = w;
+        f.req.limits = lim;
+        return f;
+    };
+
+    {
+        auto f = vertical_fixture(128, 64, axis_limits(16, 4, 1));
+        expect_geometry("wavelet v axis exact 16x4x1",
+                        check_wavelet_vertical(f.req, nullptr, &g), g, 16, 4, 1);
+    }
+    {
+        // Padded vertical control: geometry depends on width, height/2 only.
+        auto f = vertical_fixture(128, 64, axis_limits(16, 4, 1));
+        f.req.src_stride = 136;
+        f.src.assign(static_cast<size_t>(136) * 64, 0);
+        f.req.src = f.src.data();
+        f.req.low_stride = 136;
+        f.low.assign(static_cast<size_t>(136) * 32, 0);
+        f.req.low = f.low.data();
+        f.req.high_stride = 136;
+        f.high.assign(static_cast<size_t>(136) * 32, 0);
+        f.req.high = f.high.data();
+        expect_geometry("wavelet v padded axis exact 16x4x1",
+                        check_wavelet_vertical(f.req, nullptr, &g), g, 16, 4, 1);
+    }
+    {
+        auto f = vertical_fixture(128, 64, axis_limits(15, 4, 1));
+        g = DispatchGeometry{3, 3, 3};
+        expect_geometry_zero("wavelet v X guard one below 16",
+                             check_wavelet_vertical(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-x", g);
+    }
+    {
+        auto f = vertical_fixture(128, 64, axis_limits(16, 3, 1));
+        g = DispatchGeometry{3, 3, 3};
+        expect_geometry_zero("wavelet v Y guard one below 4",
+                             check_wavelet_vertical(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-y", g);
+    }
+
+    // Half dimension boundary: (height/2)/8 = 524280/8 = 65535.
+    {
+        auto f = vertical_fixture(8, 1048560, axis_limits(65535, 65535, 65535));
+        expect_geometry("wavelet v height 1048560 Y=65535",
+                        check_wavelet_vertical(f.req, nullptr, &g), g, 1, 65535, 1);
+    }
+    {
+        auto f = vertical_fixture(8, 1048562, axis_limits(65535, 65535, 65535));
+        g = DispatchGeometry{9, 9, 9};
+        expect_geometry_zero("wavelet v height 1048562 Y=65536",
+                             check_wavelet_vertical(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-y", g);
+    }
+    {
+        auto f = vertical_fixture(8, 1048576, axis_limits(65535, 65535, 65535));
+        expect_geometry_zero("wavelet v height 1048576 Y=65536",
+                             check_wavelet_vertical(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-y", g);
+    }
+    {
+        auto f = vertical_fixture(524280, 8, axis_limits(65535, 65535, 65535));
+        expect_geometry("wavelet v width 524280 X=65535",
+                        check_wavelet_vertical(f.req, nullptr, &g), g, 65535, 1, 1);
+    }
+    {
+        auto f = vertical_fixture(524281, 8, axis_limits(65535, 65535, 65535));
+        g = DispatchGeometry{9, 9, 9};
+        expect_geometry_zero("wavelet v width 524281 X=65536",
+                             check_wavelet_vertical(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-x", g);
+    }
+    {
+        auto f = vertical_fixture(524288, 8, axis_limits(65535, 65535, 65535));
+        expect_geometry_zero("wavelet v width 524288 X=65536",
+                             check_wavelet_vertical(f.req, nullptr, &g),
+                             "exceeds-max-compute-work-group-count-x", g);
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Result pointer contract: the helpers keep no shared state. A missing pointer
 // must be harmless, an explicit one must always be written (0 on early
 // refusal, the peak buffer size on success) and never leak between calls.
@@ -659,6 +1084,11 @@ int main() {
     color_cases();
     wavelet_horizontal_cases();
     wavelet_vertical_cases();
+    dispatch_geometry_cases();
+    restrict_axis_limit_cases();
+    color_axis_limit_cases();
+    wavelet_horizontal_axis_limit_cases();
+    wavelet_vertical_axis_limit_cases();
     result_pointer_cases();
     result_pointer_parallel_cases();
 

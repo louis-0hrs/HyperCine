@@ -34,7 +34,21 @@ const char* plane_elements(uint64_t rows, uint64_t stride, uint64_t* out) {
     return mul_overflows_u64(rows, stride, out) ? "size-overflow" : nullptr;
 }
 
+// ceil(items / local) with the addition checked.
+const char* ceil_groups(uint64_t items, uint64_t local, uint64_t* out) {
+    uint64_t sum = 0;
+    if (add_overflows_u64(items, local - 1u, &sum)) return "dispatch-overflow";
+    *out = sum / local;
+    return nullptr;
+}
+
 } // namespace
+
+uint64_t restrict_axis_limit(uint64_t device_limit, uint64_t ceiling) {
+    if (ceiling == 0) return device_limit;
+    if (device_limit == 0) return ceiling;
+    return ceiling < device_limit ? ceiling : device_limit;
+}
 
 bool mul_overflows_u64(uint64_t a, uint64_t b, uint64_t* out) {
     if (a != 0 && b > UINT64_MAX / a) return true;
@@ -46,6 +60,46 @@ bool add_overflows_u64(uint64_t a, uint64_t b, uint64_t* out) {
     if (b > UINT64_MAX - a) return true;
     *out = a + b;
     return false;
+}
+
+const char* plan_dispatch(uint64_t work_items_x, uint64_t work_items_y,
+                          uint64_t work_items_z, const Limits& limits,
+                          DispatchGeometry* geometry_out) {
+    DispatchGeometry scratch; // per call: no state shared between threads
+    DispatchGeometry* out = geometry_out ? geometry_out : &scratch;
+    *out = DispatchGeometry{};
+
+    if (work_items_x == 0 || work_items_y == 0 || work_items_z == 0)
+        return "zero-work-items";
+
+    uint64_t x = 0, y = 0, z = 0;
+    const char* e = ceil_groups(work_items_x, kLocalSizeX, &x);
+    if (e) return e;
+    e = ceil_groups(work_items_y, kLocalSizeY, &y);
+    if (e) return e;
+    e = ceil_groups(work_items_z, kLocalSizeZ, &z);
+    if (e) return e;
+
+    if (limits.max_compute_work_group_count[0] != 0 &&
+        x > limits.max_compute_work_group_count[0])
+        return "exceeds-max-compute-work-group-count-x";
+    if (limits.max_compute_work_group_count[1] != 0 &&
+        y > limits.max_compute_work_group_count[1])
+        return "exceeds-max-compute-work-group-count-y";
+    if (limits.max_compute_work_group_count[2] != 0 &&
+        z > limits.max_compute_work_group_count[2])
+        return "exceeds-max-compute-work-group-count-z";
+
+    // vkCmdDispatch records uint32_t group counts. Refuse an unrepresentable
+    // count here, even when the device limits are unknown or above UINT32_MAX,
+    // so the recording path can never narrow silently.
+    if (x > UINT32_MAX || y > UINT32_MAX || z > UINT32_MAX)
+        return "dispatch-geometry-overflow";
+
+    out->x = x;
+    out->y = y;
+    out->z = z;
+    return nullptr;
 }
 
 int32_t select_memory_type(uint32_t type_count, const uint32_t* property_flags,
@@ -64,10 +118,12 @@ int32_t select_memory_type(uint32_t type_count, const uint32_t* property_flags,
     return -1;
 }
 
-const char* check_convert(const ConvertRequest& r, uint64_t* peak_buffer_bytes) {
+const char* check_convert(const ConvertRequest& r, uint64_t* peak_buffer_bytes,
+                          DispatchGeometry* geometry) {
     uint64_t scratch = 0; // per call: no state shared between threads
     uint64_t* peak = peak_buffer_bytes ? peak_buffer_bytes : &scratch;
     *peak = 0;
+    if (geometry) *geometry = DispatchGeometry{};
 
     if (!r.data) return "null-input";
     if (r.width < 2) return "color-width-too-small";
@@ -112,13 +168,16 @@ const char* check_convert(const ConvertRequest& r, uint64_t* peak_buffer_bytes) 
     if (e) return e;
     e = check_buffer_bytes(c_elems, r.limits, peak);
     if (e) return e;
-    return nullptr;
+    return plan_dispatch(static_cast<uint64_t>(r.width), static_cast<uint64_t>(r.height),
+                         1u, r.limits, geometry);
 }
 
-const char* check_wavelet_horizontal(const WaveletRequest& r, uint64_t* peak_buffer_bytes) {
+const char* check_wavelet_horizontal(const WaveletRequest& r, uint64_t* peak_buffer_bytes,
+                                     DispatchGeometry* geometry) {
     uint64_t scratch = 0; // per call: no state shared between threads
     uint64_t* peak = peak_buffer_bytes ? peak_buffer_bytes : &scratch;
     *peak = 0;
+    if (geometry) *geometry = DispatchGeometry{};
 
     if (!r.src) return "null-source-plane";
     if (!r.low) return "null-low-plane";
@@ -147,13 +206,16 @@ const char* check_wavelet_horizontal(const WaveletRequest& r, uint64_t* peak_buf
     if (e) return e;
     e = check_buffer_bytes(high_elems, r.limits, peak);
     if (e) return e;
-    return nullptr;
+    return plan_dispatch(static_cast<uint64_t>(r.width / 2), static_cast<uint64_t>(r.height),
+                         1u, r.limits, geometry);
 }
 
-const char* check_wavelet_vertical(const WaveletRequest& r, uint64_t* peak_buffer_bytes) {
+const char* check_wavelet_vertical(const WaveletRequest& r, uint64_t* peak_buffer_bytes,
+                                   DispatchGeometry* geometry) {
     uint64_t scratch = 0; // per call: no state shared between threads
     uint64_t* peak = peak_buffer_bytes ? peak_buffer_bytes : &scratch;
     *peak = 0;
+    if (geometry) *geometry = DispatchGeometry{};
 
     if (!r.src) return "null-source-plane";
     if (!r.low) return "null-low-plane";
@@ -181,7 +243,8 @@ const char* check_wavelet_vertical(const WaveletRequest& r, uint64_t* peak_buffe
     if (e) return e;
     e = check_buffer_bytes(high_elems, r.limits, peak);
     if (e) return e;
-    return nullptr;
+    return plan_dispatch(static_cast<uint64_t>(r.width), static_cast<uint64_t>(r.height / 2),
+                         1u, r.limits, geometry);
 }
 
 } // namespace admission

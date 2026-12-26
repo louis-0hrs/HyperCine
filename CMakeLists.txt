@@ -1125,7 +1125,7 @@ if(HYPERCINE_BUILD_STANDALONE)
             # it asserts on balanced create/destroy counts either side of a real
             # driver call, so it skips (77) where none exists.
             add_executable(test_vulkan_resource_faults tests/test_vulkan_resource_faults.cpp)
-            target_link_libraries(test_vulkan_resource_faults PRIVATE hypercine_standalone)
+            target_link_libraries(test_vulkan_resource_faults PRIVATE hypercine_standalone Threads::Threads)
             add_test(NAME vulkan_resource_faults COMMAND test_vulkan_resource_faults)
             set_tests_properties(vulkan_resource_faults PROPERTIES
                 LABELS "vulkan;negative-control"
