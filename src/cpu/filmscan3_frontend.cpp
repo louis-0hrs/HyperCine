@@ -27,7 +27,7 @@ void ValidateFilmScan3Geometry(FilmScan3Geometry g) {
             + " = " + std::to_string(static_cast<std::size_t>(g.width) * static_cast<std::size_t>(g.height))
             + " px > " + std::to_string(kMaxPlaneElements) + " px");
     const auto pixels=static_cast<std::size_t>(g.width)*g.height;
-    if (g.sample_capacity_bytes > 8*pixels+16384)
+    if (g.sample_capacity_bytes > FilmScan3SampleCapacity(pixels))
         throw std::length_error("FilmScan3 sample capacity exceeds geometric bound");
 }
 // Frozen CG709 conversion semantics from hybrid_kernels.cu, kept SDK-free.

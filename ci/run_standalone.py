@@ -41,6 +41,9 @@ REQUIRED = {
     'test_vc5_artifact_scan_encoder', 'test_vc5_artifact_scan_encoder_optimized',
     # Fail closed if the C0 geometry arithmetic or recorded-report gate disappears.
     'extreme_geometry_c0_arithmetic', 'extreme_geometry_c0_report',
+    # #48 S3: losing this registration would leave the real writer's sample
+    # chunk measured nowhere, while the C0 model above still looked green.
+    'filmscan3_writer_chunk_cap',
     # P0 RGB444 frame and RG48 importer must never disappear from standalone CI.
     'rgb444_frame_storage', 'rgb444_frame_rejection',
     'rgb444_rg48_import', 'rgb444_rg48_rejection',
@@ -541,6 +544,7 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_geometry_bounds': (('{python}', '-B', '{source}/tests/test_filmscan3_geometry_bounds.py',), ('bounded-read', 'cpu', 'validation',), 60),
     'filmscan3_geometry_bounds_optimized': (('{python}', '-B', '-O', '{source}/tests/test_filmscan3_geometry_bounds.py',), ('bounded-read', 'cpu', 'validation',), 60),
     'filmscan3_geometry_budget': (('{target:test_filmscan3_geometry_budget}',), ('cpu', 'filmscan3', 'geometry',), 120),
+    'filmscan3_writer_chunk_cap': (('{target:test_filmscan3_writer_chunk_cap}',), ('chunk-cap', 'geometry',), 300),
     'filmscan3_geometry_external_decode': (('{python}', '{source}/tests/validate_filmscan3_geometry.py', '--encoder', '{target:test_filmscan3_geometry}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--output-dir', '{build}/geometry-p4',), ('external-decode', 'filmscan3', 'geometry', 'validation',), 600),
     'filmscan3_geometry_reference_p10': (('{python}', '-O', '{source}/tests/test_geometry_reference_p10.py',), ('filmscan3', 'geometry', 'reference-oracle', 'validation',), 120),
     'filmscan3_geometry_validation': (('{python}', '{source}/tests/test_filmscan3_geometry_validation.py',), ('filmscan3', 'geometry', 'validation',), 120),
