@@ -11,7 +11,9 @@ import json
 import math
 import operator
 from pathlib import Path
+import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -178,13 +180,13 @@ def run(command, timeout=300):
 
 
 def manifest_root(corpus, quality, tier):
-    legacy = corpus/quality/'manifest.json'
-    if legacy.exists():
-        return corpus/quality
-    tiered = corpus/quality/tier/'manifest.json'
-    if not tiered.exists():
-        raise FileNotFoundError(f'No manifest for {quality}/{tier} in corpus')
-    return corpus/quality/tier
+    tiered = corpus/quality/tier
+    if (tiered/'manifest.json').exists():
+        return tiered
+    legacy = corpus/quality
+    if (legacy/'manifest.json').exists():
+        return legacy
+    raise FileNotFoundError(f'No manifest for {quality}/{tier} in corpus')
 
 
 def load_manifest(root):
@@ -356,13 +358,15 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
     frames = sorted(manifest['frames'], key=lambda f: f['frame_order'])
     if [f['frame_index'] for f in frames] != list(range(len(frames))):
         raise ValueError('Sequence manifest is not contiguous')
+    if any(i < 0 or i >= len(frames) for i in indices):
+        raise ValueError('Sequence sample index outside manifest')
     packets = [verified_packet(root, manifest, frame) for frame in frames]
     width, height = frames[0]['width'], frames[0]['height']
     if any((f['width'], f['height']) != (width, height) for f in frames):
         raise ValueError('Mixed geometry in sequence manifest')
-    if any(i < 0 or i >= len(frames) for i in indices):
-        raise ValueError('Sequence sample index outside manifest')
     work = Path(args.work)/'sequence'
+    if work.resolve() != work.parent.resolve()/work.name:
+        raise ValueError('Sequence work directory must not redirect to another location')
     work.mkdir(parents=True, exist_ok=True)
     listing = work/'packets.txt'
     listing.write_text('\n'.join(str(root/f"frames/{manifest['profile']['quality']}-sequence-{width}x{height}/frame_{f['frame_index']:04d}/sdk.cfhd") for f in frames) + '\n', encoding='utf-8')
@@ -388,14 +392,20 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
         ffmpeg_hashes.append([digest(raw[n*frame_bytes:(n+1)*frame_bytes]) for n in range(len(indices))])
     records = []
     raw = (work/'ffmpeg-selected-0.p10').read_bytes()
+    # Only canonical index names are reserved; do not recurse or follow links.
+    for path in work.iterdir():
+        if re.fullmatch(r'ffmpeg-frame-(?:[0-9]{4}|[1-9][0-9]{4,})\.p10', path.name) and \
+                stat.S_ISREG(path.lstat().st_mode):
+            path.unlink()
     for position, index in enumerate(indices):
         independent = work/f'independent_{index:04d}.p10'
         # Independent per-packet control: same packet, fresh decoder instance.
         packet_path = root/f"frames/{manifest['profile']['quality']}-sequence-{width}x{height}/frame_{index:04d}/sdk.cfhd"
         run([args.sdk_dump, packet_path, independent, width, height])
-        ffmpeg_frame = work/f'ffmpeg-selected-{position}.p10'
+        ffmpeg_frame = work/f'ffmpeg-frame-{index:04d}.p10'
         frame_bytes = width*height*4
-        ffmpeg_frame.write_bytes(raw[position*frame_bytes:(position+1)*frame_bytes])
+        with ffmpeg_frame.open('xb') as extracted:
+            extracted.write(raw[position*frame_bytes:(position+1)*frame_bytes])
         stateful_frame = work/'stateful-0'/f'frame_{index:04d}.p10'
         planes = compare(stateful_frame.read_bytes(), ffmpeg_frame.read_bytes(), width, height)
         records.append(dict(frame_index=index, pattern=frames[index]['pattern'],
@@ -422,37 +432,54 @@ def main():
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--work', required=True)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--only', default=None, help='comma-separated label substrings')
+    p.add_argument('--only', help='comma-separated nonempty case-label substrings (including sequence)')
     p.add_argument('--skip-sequence', action='store_true')
     p.add_argument('--sequence-indices', default=','.join(map(str, SEQUENCE_INDICES)),
-                   help='comma-separated unique frame indices (reported in decode order)')
+                   help='comma-separated nonempty unique non-negative frame indices (decode order)')
     args = p.parse_args()
+    wanted = ()
+    if args.only is not None:
+        wanted = tuple(term.strip() for term in args.only.split(','))
+        if not all(wanted):
+            p.error('--only requires nonempty case-label substrings')
+    sequence_indices = None
+    if args.sequence_indices is not None:
+        message = '--sequence-indices requires nonempty unique non-negative integer frame indices'
+        terms = [term.strip() for term in args.sequence_indices.split(',')]
+        try:
+            sequence_indices = [int(term) for term in terms]
+        except ValueError:
+            p.error(message)
+        if any(index < 0 for index in sequence_indices) or \
+                len(set(sequence_indices)) != len(sequence_indices):
+            p.error(message)
     # Windows CreateProcess does not resolve forward-slash relative executables.
     args.sdk_dump = str(Path(args.sdk_dump).resolve())
     for name in ('ffmpeg', 'ffprobe'):
         resolved = shutil.which(getattr(args, name)) or str(Path(getattr(args, name)).resolve())
         setattr(args, name, resolved)
-    wanted = [x for x in (args.only or '').split(',') if x]
     def selected(label):
         return not wanted or any(x in label for x in wanted)
 
     records = []
     def add(record, **extra):
-        if not selected(record['label']):
-            return
         record.update(extra)
         records.append(record)
         print(record['label'], [record['planes'][plane]['max_abs'] for plane in ('Y', 'Cb', 'Cr')], flush=True)
 
     for quality in ('low', 'filmscan2', 'filmscan3'):
+        cases = [(index, f'{quality}-{index}') for index in (0, 3, 6)]
+        cases = [(index, label) for index, label in cases if selected(label)]
+        if not cases:
+            continue
         root = manifest_root(args.corpus, quality, '1080p-16f')
         manifest = load_manifest(root)
-        for index in (0, 3, 6):
+        for index, label in cases:
             frame = next(f for f in manifest['frames'] if f['frame_index'] == index and f['width'] == 1920 and f['height'] == 1080)
             packet = verified_packet(root, manifest, frame)
             run_extra = dict(run_range=quality == 'low' and index == 0,
                              run_bgra=(quality, index) in {('low', 0), ('filmscan3', 3), ('filmscan3', 6)})
-            add(audit_case(packet, 1920, 1080, f'{quality}-{index}', args, **run_extra),
+            add(audit_case(packet, 1920, 1080, label, args, **run_extra),
                 quality=quality, frame_index=index, pattern=frame['pattern'],
                 corpus_manifest_sha256=digest((root/'manifest.json').read_bytes()))
 
@@ -480,18 +507,22 @@ def main():
 
     sequence = None
     if not args.skip_sequence and selected('sequence'):
-        indices = [int(x) for x in args.sequence_indices.split(',') if x]
-        sequence = sequence_arm(args.corpus, 'filmscan3', 'sequence-120f', indices, args)
+        sequence = sequence_arm(args.corpus, 'filmscan3', 'sequence-120f', sequence_indices, args)
         print('sequence', [f"{f['frame_index']}:{max(f['planes'][p]['max_abs'] for p in ('Y', 'Cb', 'Cr'))}"
                            for f in sequence['frames']], flush=True)
 
     fixtures = Path(__file__).resolve().parents[1]/'fixtures'
-    if selected('historical'):
-        for pattern in ('flat', 'gradient', 'canonical'):
-            add(audit_case((fixtures/'standalone'/f'{pattern}.cfhd').read_bytes(),
-                           128, 128, 'historical-'+pattern, args))
-        add(audit_case((fixtures/'windows-oracle'/'control.cfhd').read_bytes(),
-                       128, 128, 'historical-sdk-control', args))
+    for label, relative in (
+        ('historical-flat', 'standalone/flat.cfhd'),
+        ('historical-gradient', 'standalone/gradient.cfhd'),
+        ('historical-canonical', 'standalone/canonical.cfhd'),
+        ('historical-sdk-control', 'windows-oracle/control.cfhd'),
+    ):
+        if selected(label):
+            add(audit_case((fixtures/relative).read_bytes(), 128, 128, label, args))
+
+    if not records and sequence is None:
+        p.error('--only matched no enabled audit cases')
 
     report = dict(copyright='Copyright (c) 2026 HyperCine Contributors.', license='MIT OR Apache-2.0',
                   schema_version=2, ffmpeg_version=run([args.ffmpeg, '-version']),
