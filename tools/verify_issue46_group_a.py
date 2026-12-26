@@ -27,6 +27,11 @@ There is no skip path and no partial pass. The index and the manifest are each
 read once into one bounded snapshot, so the bytes that were digested are exactly
 the bytes that are parsed and published: a replacement after verification cannot
 be parsed, and a symlink component is refused.
+
+Each retained artifact is interpreted from the one bounded read whose SHA-256 is
+checked, so a file that was replaced, grew or exceeds its pinned length is
+refused instead of being read or hashed in full. The probe binary is produced by
+this run rather than pinned by the index, and it is named as a boundary.
 """
 import argparse
 import hashlib
@@ -48,33 +53,18 @@ def fail(message):
     raise SystemExit("FAIL: " + message)
 
 
-def snapshot(root, name, maximum, label):
-    """Return the one bounded read whose bytes this script then uses.
-
-    Reading and verifying are the same operation: a file replaced after its digest
-    was checked cannot be the file that is parsed here, and a file that grows,
-    shrinks or resolves through a symlink component is refused.
-    """
+def read_snapshot(root, name, maximum, label):
+    """Read one corpus artifact once, bounded to the extent of that open."""
     try:
         return verified._read_snapshot(root, name, maximum)
     except ValueError:
-        fail(f"{label} missing or unsafe: {name}")
+        fail(f"{label} is missing, changed or exceeds its read budget")
 
 
-def require_artifact(root, rel, size, expected):
-    """Hash exactly the declared byte length through one opened handle."""
-    try:
-        actual = verified._hash_artifact(root, rel, verified.MAX_ARTIFACT_BYTES, exact=size)
-    except ValueError:
-        fail(f"artifact missing, unsafe or not {size} bytes: {rel}")
-    if actual != expected:
-        fail(f"artifact SHA-256 mismatch: {rel}, expected={expected}, actual={actual}")
-
-
-def read_transfer(root):
-    """Parse the index from the snapshot whose digest was checked, not a re-open."""
-    data = snapshot(root, "TRANSFER_SHA256.tsv", verified.MAX_INDEX_BYTES, "transfer index")
-    if hashlib.sha256(data).hexdigest() != TRANSFER_SHA256:
+def load_transfer(root):
+    """Parse the transfer index from the bytes whose pinned SHA-256 is checked."""
+    data = read_snapshot(root, "TRANSFER_SHA256.tsv", verified.MAX_INDEX_BYTES, "transfer index")
+    if verified.sha(data) != TRANSFER_SHA256:
         fail("transfer index provenance SHA-256 mismatch")
     try:
         text = data.decode("ascii")
@@ -94,14 +84,28 @@ def read_transfer(root):
     return records
 
 
-def read_manifest(root):
-    """Parse the manifest from the snapshot whose digest the report publishes."""
-    data = snapshot(root, "manifest.json", verified.MAX_METADATA_BYTES, "manifest")
+def load_manifest(root, records):
+    """Parse and report the exact snapshot bound to the transfer-index pin."""
+    try:
+        data = verified.read_verified(root, "manifest.json", records,
+                                      verified.MAX_METADATA_BYTES)
+    except ValueError:
+        fail("manifest is missing, changed or disagrees with its transfer-index pin")
     try:
         manifest = json.loads(data.decode("utf-8"))
-    except (UnicodeDecodeError, ValueError):
+    except (UnicodeDecodeError, ValueError, RecursionError):
         fail("manifest is not valid UTF-8 JSON")
-    return manifest, hashlib.sha256(data).hexdigest()
+    return manifest, verified.sha(data)
+
+
+def verify_artifact(root, rel, size, expected):
+    """Hash one artifact through the single open that admits its pinned length."""
+    try:
+        actual = verified._hash_artifact(root, rel, verified.MAX_ARTIFACT_BYTES, exact=size)
+    except ValueError:
+        fail(f"artifact is missing, changed or exceeds its pinned length: {rel}")
+    if actual != expected:
+        fail(f"artifact SHA-256 mismatch: {rel}, expected={expected}, actual={actual}")
 
 
 def probe_table_index(level, band):
@@ -268,16 +272,15 @@ def main():
 
     root = args.corpus.resolve()
     if not args.probe.is_file():
-        fail("probe not found")
+        fail(f"probe not found: {args.probe}")
 
-    records = read_transfer(root)
-
+    records = load_transfer(root)
     for index, (rel, (size, expected)) in enumerate(records.items(), 1):
-        require_artifact(root, rel, size, expected)
+        verify_artifact(root, rel, size, expected)
         if index % 120 == 0:
             print(f"verified corpus hashes {index}/{len(records)}", flush=True)
 
-    manifest, manifest_sha256 = read_manifest(root)
+    manifest, manifest_sha256 = load_manifest(root, records)
     session_list = manifest["sessions"]
     sessions = {session["profile"]: session for session in session_list}
     if len(session_list) != len(PROFILES) or set(sessions) != set(PROFILES):

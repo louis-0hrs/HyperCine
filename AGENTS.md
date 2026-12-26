@@ -236,6 +236,14 @@ Every agent operating in this repository must strictly adhere to these rules.
   overwrite another worktree, change unrelated branches, silently replace
   upstream reference bits or start a consumer before its required shared
   interface has passed review.
+- Archive approved reusable test inputs, finished test builds/runtimes and
+  verification receipts on the private NAS rather than relying on another
+  agent’s workstation. Bind them in a private manifest to the exact source
+  commit/tree, platform/architecture/runtime, SHA-256 hashes and expected test.
+  Verify the files and hashes from the target before dispatch. If anything is
+  missing, assign one owner to stage it in the existing issue. Keep local
+  paths and private identifiers out of GitHub; preserve section 12 and the
+  existing `HYPERCINE_GOLDEN_DIR` reference-corpus workflow.
 - At **every handoff or blocker**, update the assigned issue with:
   status; PR URL; exact head SHA; tests actually run with platform and
   result; files/interfaces modified; dependency/blocker; and one specific

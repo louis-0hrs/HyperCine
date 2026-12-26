@@ -78,8 +78,12 @@ if(WIN32 AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND TARGET CFHDCodecStatic)
     target_link_libraries(windows_reference_process PRIVATE CFHDCodecStatic)
 endif()
 
-# 1. Transform-level test
-if(WIN32 AND TARGET CFHDCodecStatic)
+# 1. Transform-level test. The dump tool uses only the frozen SDK decoder
+# entry points and its self-test unpacks synthetic YU64/BGRA planes, so it is
+# platform-neutral. Issue #11 needs it on Linux for the decoder differential;
+# keeping it Windows-only left every non-Windows build without a dump
+# executable. The differential comparison still requires the private corpus.
+if((WIN32 OR UNIX) AND TARGET CFHDCodecStatic)
     add_executable(decoder_sdk_dump decoder_differential/sdk_dump.cpp)
     target_link_libraries(decoder_sdk_dump PRIVATE CFHDCodecStatic)
     add_test(NAME decoder_differential_yu64_unpack COMMAND decoder_sdk_dump --self-test)
