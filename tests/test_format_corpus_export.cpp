@@ -39,6 +39,12 @@ void TestSha256Vectors() {
     Check(hypercine_format::Sha256Hex(reinterpret_cast<const uint8_t*>(abc.data()), abc.size()) ==
               "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad",
           "SHA-256(\"abc\")");
+    const std::string two_block =
+        "abcdbcdecdefdefgefghfghighijhijkijkljklmklmnlmnomnopnopq";
+    Check(hypercine_format::Sha256Hex(reinterpret_cast<const uint8_t*>(two_block.data()),
+                                      two_block.size()) ==
+              "248d6a61d20638b8e5c026930c3e6039a33ce45964ff2167f6ecedd419db06c1",
+          "SHA-256(56-byte two-block padding)");
     Check(hypercine_format::Sha256Hex(nullptr, 0) ==
               "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
           "SHA-256(empty)");
@@ -55,6 +61,12 @@ void TestMaskVolatileMetadata() {
     const std::vector<hypercine_format::MaskRange> ranges =
         hypercine_format::MaskVolatileMetadata(&packet);
     Check(ranges.size() == 2, "two volatile tags found");
+    if (ranges.size() == 2) {
+        Check(ranges[0].tag == "GUID" && ranges[0].offset == 11 && ranges[0].length == 16,
+              "GUID range covers exactly the payload");
+        Check(ranges[1].tag == "DATE" && ranges[1].offset == 36 && ranges[1].length == 8,
+              "DATE range covers exactly the payload");
+    }
     Check(packet.size() == original.size(), "masking keeps the packet length");
     Check(packet[3] == 'G' && packet[4] == 'U' && packet[5] == 'I' && packet[6] == 'D',
           "GUID tag bytes stay untouched");
@@ -100,6 +112,11 @@ void TestJsonEscape() {
     Check(hypercine_format::EscapeJson("a\"b\\c") == "a\\\"b\\\\c", "quotes and backslashes escaped");
 }
 
+void TestStageLabels() {
+    Check(hypercine_format::StageLabel("f1") == "F1", "tier f1 labels stage F1");
+    Check(hypercine_format::StageLabel("f2") == "F2", "tier f2 labels stage F2");
+}
+
 }  // namespace
 
 int main() {
@@ -109,6 +126,7 @@ int main() {
     TestNullAndEmptyInput();
     TestFnv();
     TestJsonEscape();
+    TestStageLabels();
     if (failures != 0) {
         std::cerr << failures << " failure(s)\n";
         return 1;

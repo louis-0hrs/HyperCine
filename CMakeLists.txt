@@ -341,6 +341,22 @@ function(hypercine_register_sdk_free_contracts)
         PROPERTIES LABELS "cpu;measurement;schema" TIMEOUT 120)
 endfunction()
 
+# Issue #36 stage F1 format-corpus helpers are header-only and need no CineForm
+# SDK. Register their unit test from both the regular test tree and the
+# standalone branch, which returns before add_subdirectory(tests). Windows uses
+# CNG bcrypt; non-Windows uses the portable FIPS 180-4 path in the header.
+function(hypercine_register_format_corpus_helper_test)
+    if(TARGET test_format_corpus_export)
+        return()
+    endif()
+    add_executable(test_format_corpus_export
+        "${PROJECT_SOURCE_DIR}/tests/test_format_corpus_export.cpp")
+    if(WIN32)
+        target_link_libraries(test_format_corpus_export PRIVATE bcrypt)
+    endif()
+    add_test(NAME format_corpus_export_helpers COMMAND test_format_corpus_export)
+endfunction()
+
 # Private synthetic scheduler: no SDK, codec kernels or GPU linkage.
 option(HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY "Build only the synthetic decode task graph" OFF)
 if(HYPERCINE_BUILD_TESTS OR HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY)
@@ -670,6 +686,7 @@ if(HYPERCINE_BUILD_STANDALONE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/macos-filmscan3/flat.cfhd")
         # This branch returns before add_subdirectory(tests), so the SDK-free
         # contracts must be registered here as well.
+        hypercine_register_format_corpus_helper_test()
         hypercine_register_sdk_free_contracts()
         # Issue #303 S4: bind the real standalone encoder artifact to the
         # real scanner. These two CTests live only in the standalone test
@@ -1536,6 +1553,10 @@ if(HYPERCINE_BUILD_STANDALONE)
         # must be a tested rule rather than an assumption in the probe.
         add_test(NAME rgba4444_family_identity COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_identity.py")
+        # Issue #36: the manifest schema must admit both exporter tiers and the
+        # qualified-use ledger must stay relative and corpus-free.
+        add_test(NAME format_manifest_schema COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_manifest_schema.py")
         # Issue #37: the format-specific p12 band table pinned from the corpus.
         # Synthetic cases always run; the corpus comparison runs when the private
         # F1 root is configured through HYPERCINE_RGB444_F1_ROOT.
