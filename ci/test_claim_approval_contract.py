@@ -253,5 +253,118 @@ class CurrentText(unittest.TestCase):
         self.assertEqual(ALL_RULES, caught)
 
 
+# S4 of the 2026-12-13 #111 slice plan: this module is only a check if the
+# routing workflow starts on a change to it or to AGENTS.md and actually runs
+# it. Read the workflow as text so the contract stays standard-library only.
+ROUTING = os.path.join(ROOT, ".github", "workflows", "ci-workflow-routing.yml")
+ROUTING_TRIGGERS = ("push", "pull_request")
+ROUTING_PATHS = ("AGENTS.md", "ci/test_claim_approval_contract.py")
+ROUTING_MODULE = "ci.test_claim_approval_contract"
+ROUTING_COMMANDS = (
+    f"python -m unittest {ROUTING_MODULE}",
+    f"python -O -m unittest {ROUTING_MODULE}",
+)
+ROUTING_RULES = {
+    "claim-contract-routing-paths",
+    "claim-contract-routing-step",
+}
+
+
+def routing_paths(text: str) -> dict[str, list[str]]:
+    """Return the ``on.<trigger>.paths`` entries declared in the workflow."""
+    paths: dict[str, list[str]] = {}
+    trigger = None
+    active = False
+    for line in text.splitlines():
+        if line and not line[0].isspace():
+            trigger = None
+            active = False
+        elif line.startswith("  ") and not line.startswith("   "):
+            label = line.strip()
+            if label.endswith(":") and not label.startswith("-"):
+                trigger = label[:-1]
+                active = False
+        elif trigger is not None and line.strip() == "paths:":
+            paths[trigger] = []
+            active = True
+        elif trigger is not None and active:
+            item = line.strip()
+            if item.startswith("- "):
+                paths[trigger].append(item[2:].strip().strip("'\""))
+            else:
+                active = False
+    return paths
+
+
+def routing_findings(text: str) -> list[Finding]:
+    found = []
+    paths = routing_paths(text)
+    for trigger in ROUTING_TRIGGERS:
+        for path in ROUTING_PATHS:
+            if path not in paths.get(trigger, []):
+                found.append(
+                    Finding(
+                        "claim-contract-routing-paths",
+                        f"{trigger} path filter no longer includes {path!r}",
+                    )
+                )
+    lines = {line.strip() for line in text.splitlines()}
+    for command in ROUTING_COMMANDS:
+        if command not in lines:
+            found.append(
+                Finding(
+                    "claim-contract-routing-step",
+                    f"routing job no longer runs {command!r}",
+                )
+            )
+    return found
+
+
+def routing_mutations(text: str) -> list[str]:
+    """One mutation per trigger, path and command the routing rule depends on."""
+    cases = []
+    for path in ROUTING_PATHS:
+        for trigger_index in range(len(ROUTING_TRIGGERS)):
+            line = f"      - '{path}'"
+            if line not in text:
+                continue
+            first = text.index(line)
+            second = text.find(line, first + len(line))
+            at = first if trigger_index == 0 else second
+            if at >= 0:
+                end = at + len(line)
+                if text[end:end + 2] == "\r\n":
+                    end += 2
+                elif text[end:end + 1] == "\n":
+                    end += 1
+                cases.append(text[:at] + text[end:])
+    for command in ROUTING_COMMANDS:
+        line = f"          {command}"
+        match = re.search(r"^" + re.escape(line) + r"\r?\n", text, re.M)
+        if match:
+            cases.append(text[:match.start()] + text[match.end():])
+    return cases
+
+
+ROUTING_BASE = load(ROUTING)
+
+
+class RoutingWiring(unittest.TestCase):
+    def test_the_routing_job_starts_on_and_runs_this_contract(self) -> None:
+        found = [
+            f"{finding.rule}: {finding.detail}"
+            for finding in routing_findings(ROUTING_BASE)
+        ]
+        self.assertEqual([], found)
+
+    def test_every_routing_rule_is_proven_by_its_own_mutation(self) -> None:
+        caught: set[str] = set()
+        for mutated in routing_mutations(ROUTING_BASE):
+            found = {finding.rule for finding in routing_findings(mutated)}
+            self.assertTrue(found)
+            caught |= found
+        self.assertEqual(ROUTING_RULES, caught)
+
+
 if __name__ == "__main__":
     unittest.main()
