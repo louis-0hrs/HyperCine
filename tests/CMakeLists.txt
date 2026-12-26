@@ -28,6 +28,19 @@ find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     # Shared with the standalone build, which never reaches this file.
     hypercine_register_sdk_free_contracts()
+    # Issue #159 S2: fail-closed matched-input positive arm. It needs private
+    # pinned bytes (not on hosted runners); without them it exits 77 and CTest
+    # records SKIP with BLOCKED_MATCHED_INPUT, never PASS. Deliberately not in
+    # the standalone REQUIRED inventory: the synthetic contract carries the
+    # negative and classifier controls, and reference_decode_contract remains
+    # required.
+    add_test(NAME reference_decode_matched_input_positive
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/reference_decode/matched_input.py"
+            --evidence-kind original_sdk_matched_input)
+    set_tests_properties(reference_decode_matched_input_positive PROPERTIES
+        LABELS "reference-decoder-matched-input;validation"
+        SKIP_RETURN_CODE 77 TIMEOUT 120)
     # The runner must use the CTest that configured this build. CMAKE_CTEST_COMMAND
     # is only set by include(CTest); this project calls enable_testing() directly.
     if(CMAKE_CTEST_COMMAND)

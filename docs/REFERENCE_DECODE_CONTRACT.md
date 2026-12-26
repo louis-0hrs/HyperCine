@@ -66,6 +66,51 @@ errors, missing evidence, same-packet provenance, bounded calls, invalid/nonfini
 measurements and CLI nonzero behavior. A successful synthetic unit test does
 not count as a successful native decoder run.
 
+## Matched-input gate (#159 S2)
+
+`tests/reference_decode/matched_input.py` is the fail-closed gate for the
+pinned Linux matched-input lane. A lane may make a matched-input claim only
+after **both** artifacts match their full SHA-256 digest and byte length:
+
+| Artifact | Byte length | SHA-256 |
+| --- | --- | --- |
+| CFHD packet | 900396 | `2b9a28dec5b015bf76a1ba3bce5a458167bd07bd061dbb59a97c00eece4fec52` |
+| source BGRA | 8294400 | `45c166c3d6a3710d620ff5d738980224edf53cf9ce1bceb87267e474294afff1` |
+
+Files are read through one fixed-size buffer (`CHUNK_BYTES`, 1 MiB) and stop
+one byte past the pinned length; no helper reads the whole file into memory.
+The JSON report never includes paths or artifact bytes.
+
+| Gate result | Meaning | CLI exit |
+| --- | --- | --- |
+| `MATCHED_INPUT_VERIFIED` | both digests and lengths match | 0 |
+| `BLOCKED_MATCHED_INPUT` | at least one artifact is absent/unreadable | 77 |
+| `MATCHED_INPUT_MISMATCH` | a present artifact has different bytes or size | 1 |
+
+The claim classifier additionally keeps evidence classes apart: a
+`linux_synthetic_control` is always `SYNTHETIC_CONTROL`, never `PASS`, and an
+`original_sdk_matched_input` claim becomes `BLOCKED_MATCHED_INPUT` or
+`MATCHED_INPUT_MISMATCH` before any observation can pass. Input is resolved
+from `--packet`/`--source`, then `HYPERCINE_MATCHED_INPUT_PACKET` /
+`HYPERCINE_MATCHED_INPUT_SOURCE`, then `HYPERCINE_GOLDEN_DIR` with
+`reference.cfhd` and `source.bgra` (canonical basenames).
+
+CTest `reference_decode_contract` remains the required synthetic contract and
+also runs the absent-input (BLOCKED), bounded-read, tamper/mismatch and
+synthetic-never-PASS controls. The positive arm
+`reference_decode_matched_input_positive` is labelled
+`reference-decoder-matched-input;validation` and deliberately non-required:
+it exits 77 (CTest SKIP) with `BLOCKED_MATCHED_INPUT` on runners without the
+private bytes, never PASS.
+
+```sh
+python3 -B tests/reference_decode/test_contract.py
+# Positive arm; absent binding still exits 77 with BLOCKED_MATCHED_INPUT:
+python3 -B tests/reference_decode/matched_input.py --evidence-kind original_sdk_matched_input
+python3 -B tests/reference_decode/matched_input.py \
+    --packet "$PACKET" --source "$SOURCE" --evidence-kind original_sdk_matched_input
+```
+
 ```sh
 python3 -B tests/reference_decode/test_contract.py
 ctest --test-dir build -C Release --output-on-failure

@@ -10,6 +10,9 @@ import tempfile
 from pathlib import Path
 import unittest
 import contract
+# Issue #159 S2: the same required contract run also proves the fail-closed
+# matched-input gate (pins, bounded reads, BLOCKED vs MISMATCH, no synthetic PASS).
+from test_matched_input import MatchedInputContract
 
 
 def observations():
