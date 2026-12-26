@@ -19,7 +19,9 @@
 // 8-bit cube: luma is 64..939 and the even-pixel chroma that is actually
 // stored is Cr 64..957, Cb 64..959. Every odd pixel in that cube disagrees
 // with the stored chroma. The exact map is injective, so a borrowed triple
-// that lands in the image is a different pixel, not a collision. Prescale 2 still does not return the source. The same
+// that lands in the image is a different pixel, not a collision. The
+// existing search was run on that map. On the pinned stride it returns
+// the other pixel, or no pixel. A hit there is still the wrong pixel. Prescale 2 still does not return the source. The same
 // walk runs for all six session qualities. The wavelet stays the 0,2,0
 // prescale chain; only the quant tables change. A second frame is
 // deterministic noise, so the 27 payloads are dense, and it uses the same
@@ -688,9 +690,9 @@ void CheckForwardImage() {
     int y_min = 100000, y_max = -100000;
     int cr_min = 100000, cr_max = -100000, cb_min = 100000, cb_max = -100000;
     long long lost = 0;
-    std::vector<uint32_t> own;
-    std::vector<uint32_t> borrowed;
-    own.reserve(16'777'216);
+    std::vector<uint64_t> owners;
+    std::vector<uint64_t> borrowed;
+    owners.reserve(16'777'216);
     borrowed.reserve(8'388'608);
     const auto pack = [](int y_code, int cr, int cb) {
         return (static_cast<uint32_t>(y_code) << 20) |
@@ -730,11 +732,13 @@ void CheckForwardImage() {
                 const int eb = (even >> 16) & 255;
                 if (cr != CrOf(er, eg, eb) || cb != CbOf(er, eg, eb))
                     Fail("production chroma diverged from the even pixel");
-                own.push_back(pack(y_code, CrOf(r, g, b), CbOf(r, g, b)));
+                const uint32_t exact = pack(y_code, CrOf(r, g, b), CbOf(r, g, b));
+                owners.push_back((static_cast<uint64_t>(exact) << 32) | static_cast<uint32_t>(n));
                 if (x & 1) {
                     if (cr == CrOf(r, g, b) && cb == CbOf(r, g, b))
                         Fail("odd pixel chroma survived 4:2:2");
-                    borrowed.push_back(pack(y_code, cr, cb));
+                    const uint32_t stored = pack(y_code, cr, cb);
+                    borrowed.push_back((static_cast<uint64_t>(stored) << 32) | static_cast<uint32_t>(n));
                     ++lost;
                 } else {
                     cr_min = std::min(cr_min, cr);
@@ -748,16 +752,66 @@ void CheckForwardImage() {
     if (lost != 8388608) Fail("odd chroma loss changed");
     if (y_min != 64 || y_max != 939 || cr_min != 64 || cr_max != 957 || cb_min != 64 || cb_max != 959)
         Fail("8-bit CG709 image bounds changed");
-    std::sort(own.begin(), own.end());
-    if (std::adjacent_find(own.begin(), own.end()) != own.end())
-        Fail("CG709 codes are not injective");
-    long long absent = 0, false_hit = 0;
-    for (uint32_t key : borrowed) {
-        if (std::binary_search(own.begin(), own.end(), key)) ++false_hit;
-        else ++absent;
+    std::sort(owners.begin(), owners.end());
+    for (std::size_t i = 1; i < owners.size(); ++i)
+        if ((owners[i] >> 32) == (owners[i - 1] >> 32))
+            Fail("CG709 codes are not injective");
+    const auto owner_of = [&](uint32_t key) {
+        const uint64_t needle = static_cast<uint64_t>(key) << 32;
+        const auto it = std::lower_bound(owners.begin(), owners.end(), needle);
+        if (it == owners.end() || (*it >> 32) != key) return -1;
+        return static_cast<int>(*it & 0xffffffffu);
+    };
+    long long absent = 0, false_hit = 0, self = 0;
+    for (uint64_t item : borrowed) {
+        const int odd = static_cast<int>(item & 0xffffffffu);
+        const int who = owner_of(static_cast<uint32_t>(item >> 32));
+        if (who < 0) ++absent;
+        else {
+            ++false_hit;
+            if (who == odd) ++self;
+        }
     }
-    if (own.size() != 16777216 || false_hit != 2211839 || absent != 6176769)
+    if (owners.size() != 16777216 || false_hit != 2211839 || absent != 6176769 || self != 0)
         Fail("borrowed odd-pixel image changed");
+    const auto blues = BluesForLumaNeed();
+    int search_exact = 0;
+    for (int i = 0; i < 64; ++i) {
+        const int n = i * 262144;
+        const int r = n & 255;
+        const int g = (n >> 8) & 255;
+        const int b = (n >> 16) & 255;
+        const Rgb hit = InvertCode(Luma(r, g, b), CrOf(r, g, b), CbOf(r, g, b), blues);
+        const int found = (hit.b << 16) | (hit.g << 8) | hit.r;
+        if (hit.hits != 1 || found != n) Fail("exact CG709 search missed its pixel");
+        ++search_exact;
+    }
+    int search_false = 0, search_absent = 0;
+    for (int n = 1; n < 16777216; n += 8192) {
+        const int r = n & 255;
+        const int g = (n >> 8) & 255;
+        const int b = (n >> 16) & 255;
+        const int even = n - 1;
+        const int er = even & 255;
+        const int eg = (even >> 8) & 255;
+        const int eb = (even >> 16) & 255;
+        const int y_code = Luma(r, g, b);
+        const int cr = CrOf(er, eg, eb);
+        const int cb = CbOf(er, eg, eb);
+        const int who = owner_of(pack(y_code, cr, cb));
+        const Rgb hit = InvertCode(y_code, cr, cb, blues);
+        const int found = (hit.b << 16) | (hit.g << 8) | hit.r;
+        if (who < 0) {
+            if (hit.hits != 0) Fail("absent borrowed code searched as a pixel");
+            ++search_absent;
+        } else if (hit.hits != 1 || found != who || found == n) {
+            Fail("borrowed search did not return the other pixel");
+        } else {
+            ++search_false;
+        }
+    }
+    if (search_exact != 64 || search_false != 1025 || search_absent != 1023)
+        Fail("CG709 search sample changed");
 }
 
 }  // namespace
@@ -1374,7 +1428,8 @@ int main() {
                   << " p1080_unquant_above=" << hd_batch.filmscan.unquant_code.above
                   << " p1080_frame2=6 rejects=7 parent_size_ignored=1"
                   << " forward_y=64..939 forward_cr=64..957 forward_cb=64..959 odd_chroma_lost=8388608"
-                  << " forward_unique=16777216 odd_false=2211839 odd_absent=6176769";
+                  << " forward_unique=16777216 odd_false=2211839 odd_absent=6176769"
+                  << " odd_self=0 search_exact=64 search_false=1025 search_absent=1023";
         for (const auto& extra : hd_batch.frame2) {
             print_planes(extra.label, extra.report);
             std::cout << " " << extra.label << "_table_changed=" << extra.table_changed;
