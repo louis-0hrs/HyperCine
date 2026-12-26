@@ -941,6 +941,14 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_test(NAME metal_inverse26_scalar_parity COMMAND test_metal_inverse26)
             set_tests_properties(metal_inverse26_scalar_parity PROPERTIES
                 LABELS "metal;gpu-required" SKIP_RETURN_CODE 77 TIMEOUT 600)
+            # Experimental only. Chains the existing inverse kernel. Not a public decoder.
+            add_executable(test_experimental_reconstruct tests/test_experimental_reconstruct.cpp)
+            target_include_directories(test_experimental_reconstruct PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_experimental_reconstruct PRIVATE hypercine_standalone)
+            add_test(NAME experimental_reconstruct_cpu_parity COMMAND test_experimental_reconstruct)
+            set_tests_properties(experimental_reconstruct_cpu_parity PROPERTIES
+                LABELS "metal;gpu-required;experimental" SKIP_RETURN_CODE 77 TIMEOUT 600)
             add_executable(hypercine_encode_filmscan3_metal tools/hypercine_encode_filmscan3.cpp)
             target_compile_definitions(hypercine_encode_filmscan3_metal PRIVATE HYPERCINE_METAL_AUDIT=1)
             target_link_libraries(hypercine_encode_filmscan3_metal PRIVATE hypercine_standalone)
@@ -1210,6 +1218,16 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_entropy_bitexact tests/test_entropy_bitexact.cpp)
         target_link_libraries(test_entropy_bitexact PRIVATE hypercine_standalone)
         add_test(NAME entropy_bitexact COMMAND test_entropy_bitexact)
+        add_executable(test_experimental_band_reader tests/test_experimental_band_reader.cpp)
+        target_link_libraries(test_experimental_band_reader PRIVATE hypercine_standalone)
+        if(HYPERCINE_ENABLE_METAL)
+            target_include_directories(test_experimental_band_reader PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_compile_definitions(test_experimental_band_reader PRIVATE
+                HYPERCINE_EXPERIMENTAL_METAL_CHAIN=1)
+        endif()
+        add_test(NAME experimental_band_reader COMMAND test_experimental_band_reader)
+        set_tests_properties(experimental_band_reader PROPERTIES LABELS "experimental;cpu" TIMEOUT 300)
         add_executable(test_standalone tests/test_standalone.cpp)
         target_link_libraries(test_standalone PRIVATE hypercine_standalone)
         foreach(stage color wavelet quantization entropy sample geometry)
