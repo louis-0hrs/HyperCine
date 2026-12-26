@@ -231,6 +231,11 @@ def _labels(test):
     return str(value).split(";")
 
 
+def _normalize_icd_path(value):
+    """Compare paths after separator normalization; keep the path exact."""
+    return value.replace("\\", "/")
+
+
 class InventoryTest(unittest.TestCase):
     def setUp(self):
         self._projects = []
@@ -254,6 +259,21 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout)
         self.assertIn("100% tests passed", run.stdout)
         self.assertNotIn(S27, run.stdout)
+
+    def test_icd_environment_compare_normalizes_windows_separators(self):
+        manifest = r"C:\Users\runner\Temp\lvp_icd.json"
+        self.assertEqual(
+            _normalize_icd_path("C:/Users/runner/Temp/lvp_icd.json"),
+            _normalize_icd_path(manifest),
+        )
+        self.assertNotEqual(
+            _normalize_icd_path("C:/Users/runner/Temp/other_lvp_icd.json"),
+            _normalize_icd_path(manifest),
+        )
+        self.assertNotEqual(
+            _normalize_icd_path("C:/Users/runner/Other/lvp_icd.json"),
+            _normalize_icd_path(manifest),
+        )
 
     def test_opt_in_registers_and_runs_both_lanes(self):
         manifest = Path(tempfile.mkdtemp()) / "lvp_icd.json"
@@ -280,8 +300,8 @@ class InventoryTest(unittest.TestCase):
             self.assertEqual(len(icd_entries), 1, environment)
             icd_value = icd_entries[0].split("=", 1)[1]
             self.assertEqual(
-                os.path.normcase(os.path.normpath(icd_value)),
-                os.path.normcase(os.path.normpath(str(manifest))),
+                _normalize_icd_path(icd_value),
+                _normalize_icd_path(str(manifest)),
             )
         s27_command = inventory[S27]["command"]
         self.assertTrue(any("llvmpipe_ceilings.py" in part for part in s27_command))
