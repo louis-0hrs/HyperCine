@@ -129,6 +129,28 @@ For this particular 4K pattern, hashing and quantization together are far more e
 
 Peak RSS is a **process-wide maximum across sequential benchmark scenarios**, not a directly measured per-session allocation and not evidence that both geometry workspaces were simultaneously resident. The per-geometry Metal buffer counters are more useful for comparing session footprint. The reported warm-path allocation counter is zero at both geometries.
 
+### Workspace replacement and admission — recorded from an M2 Pro receipt, 2026-12-23
+
+The rows above stay as published. This subsection only adds the later workspace-admission receipt. It does not replace those benchmark figures, and it was not re-measured for this documentation change.
+
+Source: native receipt on [PR #719, comment 7988637393](https://github.com/louis-0hrs/HyperCine/pull/719#issuecomment-7988637393), transcribed below. That receipt names head `a0b260910caf956e8ed45798c8dadbe12766482b`, tree `e9d48b024ce3b1e5d70c794cf85e5575ed295270`, base S2 `715a63c128f1a9d270ddcb5e576eb2f5ab2e0baa`, host Apple M2 Pro, macOS 26.5.2, Apple clang 21.0.0, CMake 3.31.5. Test in the receipt: `filmscan3_metal_workspace` 1/1 PASS, 1.21 s, `checks=150 failures=0`. The same comment is the only source of the numbers; this checkout did not run Metal.
+
+Quoted from that comment:
+
+- Device facts: `maxBufferLength=9534832640 recommendedMaxWorkingSetSize=12713115648 physicalMemory=17179869184 currentAllocatedSize=393216 os_proc_available_memory=0`. `os_proc_available_memory` is not available on this OS (0); the `physicalMemory` fallback is the shared-memory guard.
+- COLD 1080p: 42 buffers, resident 31,622,400, largest 8,294,400; COLD 4K: 42 buffers, resident 126,489,600, largest 33,177,600.
+- WARM 1080p: 0 buffer allocations over 4 frames.
+- OVERLAP 1080p→4K = 158,112,000 (peak 158,112,000), device_allocated 158,973,952, delta 126,779,392, generation 2; 4K→1080p = 158,112,000.
+- REFUSED aggregated-budget: 1080p warm, budget 140,000,000, 4K refused before any allocation; REFUSED maxBufferLength: injected largest−1 = 33,177,599, 4K refused before the first allocation; REFUSED shared-memory: injected available−1 = 126,489,599, 4K refused before the first allocation.
+- REFUSED 8K/12K/17K before any Metal buffer: buffers 42, device_current_allocated 32,194,560 unchanged. SELECTION: Metal session budget 140,000,000 bound before `FrontendAccess::Use`; 1080p admitted, 4K switch refused.
+- REFUSED budget on the switch: 1080p pyramid and packet stay identical, generation 1, buffers 42. REFUSED mid-Prepare allocation failure after 5 buffers: old 1080p workspace kept, generation 1.
+- PASS 4K replacement after the cleared seam: 42 new buffers, overlap 158,112,000. PASS encode state after a refused replacement: `frame_index=1 limiter=9 previous_sample_bytes=4899768`, packet equal.
+- Process peak RSS at end: 364,150,784 bytes.
+
+`os_proc_available_memory=0` is the receipt's statement that the call is unavailable on that OS, so the shared-memory guard falls back to `physicalMemory`. `currentAllocatedSize=393216` is the device fact at the start of the run. `device_current_allocated 32,194,560` is a later reading, after 8K/12K/17K were refused, and is not the same counter. `device_allocated 158,973,952` and `delta 126,779,392` are the receipt's replacement counters for the 1080p→4K overlap (peak equal to that overlap, generation 2). They are recorded as reported; this note does not treat them as an exact session-sum proof. Process peak RSS `364,150,784` is the end of `filmscan3_metal_workspace` in that receipt, not the benchmark peak-RSS row above.
+
+8K, 12K and 17K were refused before any Metal buffer (existing buffer count 42 unchanged). That refusal is not support for 8K, 12K or 17K. No CUDA, Vulkan, x86 or Windows result is claimed from this receipt, and it is not a product qualification or original-SDK parity claim. Machine-readable copy: [`docs/validation/metal-4k-workspace-20261223.json`](validation/metal-4k-workspace-20261223.json).
+
 ## External decoder
 
 The **historical** `filmscan3_metal_4k_ffmpeg_gate` invoked the **CPU** `hypercine_encode_filmscan3` tool and verified a 3840×2160 `yuv422p10le` FFmpeg decode. Those historical results are *not* GPU-required Metal decode evidence. Independent native M2 Pro CPU/Metal full-packet equality and FFmpeg decodes were reported separately for merged #248. Preserve that distinction.
