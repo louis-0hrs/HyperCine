@@ -567,6 +567,52 @@ struct Report {
     Span unquant_code;
 };
 
+// Values reproduced by the independent Linux x86_64 verification. Counts and
+// code windows that come from integer arithmetic and a fixed table are pinned
+// exactly. MaxAbs and quant-shift maxima are bounded instead of pinned by
+// equality: they are maxima over a whole plane, and only one platform has
+// reproduced them so far. The limits sit above every reproduced value.
+struct ExpectedMetrics {
+    const char* label;
+    std::size_t source_gap;
+    std::size_t quant_gap;
+    int code_min;
+    int code_max;
+    bool picture;
+    int table_changed;
+};
+
+void ExpectMetrics(const Report& report, const ExpectedMetrics& want) {
+    const std::string label = want.label;
+    if (report.source_gap != want.source_gap)
+        Fail(label + " source_gap " + std::to_string(report.source_gap) + " != " +
+             std::to_string(want.source_gap));
+    if (report.quant_gap != want.quant_gap)
+        Fail(label + " quant_gap " + std::to_string(report.quant_gap) + " != " +
+             std::to_string(want.quant_gap));
+    if (report.code.min != want.code_min || report.code.max != want.code_max)
+        Fail(label + " code window " + std::to_string(report.code.min) + ".." +
+             std::to_string(report.code.max) + " != " + std::to_string(want.code_min) + ".." +
+             std::to_string(want.code_max));
+    if (report.code.below || report.code.above)
+        Fail(label + " reconstructed code left 0..1024: " + std::to_string(report.code.below) +
+             " below, " + std::to_string(report.code.above) + " above");
+    if (report.max_abs > 900)
+        Fail(label + " max_abs above bound 900: " + std::to_string(report.max_abs));
+    if (report.quant_max_abs > 650)
+        Fail(label + " quant_max_abs above bound 650: " + std::to_string(report.quant_max_abs));
+    if (want.picture) {
+        if (report.bgra_absent != 3072 || report.bgra_ambiguous != 0 ||
+            report.bgra_unresolved != 3072 || report.bgra_source_gap != 3072 ||
+            report.bgra_even_gap != 1536 || report.bgra_odd_gap != 1536)
+            Fail(label + " BGRA search counts changed");
+    } else {
+        if (report.bgra_source_gap || report.bgra_even_gap || report.bgra_odd_gap ||
+            report.bgra_unresolved || report.bgra_absent || report.bgra_ambiguous)
+            Fail(label + " skipped BGRA search reported a picture");
+    }
+}
+
 }  // namespace
 
 int main() {
@@ -610,6 +656,7 @@ int main() {
             }
         }
         if (gap == 0 || knot == gap) Fail("cubic table has no gap");
+        if (gap != 28 || knot != 27) Fail("cubic gap changed");
         Plane gapped(8, 1);
         gapped.pixels[2] = static_cast<int16_t>(gap);
         auto want = std::vector<int16_t>(8, 0);
@@ -758,6 +805,8 @@ int main() {
                     packet_planes.push_back(from_packet);
                 }
             }
+            if (film_quant && (report.code.below || report.code.above))
+                Fail(std::string(name) + " reconstructed code left 0..1024");
             if (!report.source_gap) Fail(std::string(name) + " reconstruction matched the source planes");
             if (!film_quant || !search_picture) return report;
             if (packet_planes.size() != 3 || !bgra ||
@@ -969,6 +1018,92 @@ int main() {
                                   false, true);
         if (hd_batch.filmscan_sample.size() <= noise_batch.filmscan_sample.size())
             Fail("1080 packet was not larger than the 128x24 packet");
+
+        // Pin the concrete metrics that the Linux verification reproduced.
+        // Integer counters, code windows and the table_changed pattern are
+        // exact; MaxAbs and quant-shift maxima are bounded above (900 / 650)
+        // rather than compared for equality.
+        if (standalone_gap.source_gap != 6144) Fail("standalone source_gap changed");
+        if (standalone_gap.max_abs > 600) Fail("standalone max_abs above bound 600");
+        if (standalone_gap.unquant_max_abs > 600) Fail("standalone unquant max_abs above bound 600");
+        if (standalone_gap.quant_gap != 1354) Fail("standalone quant_gap changed");
+        if (standalone_gap.quant_max_abs > 4) Fail("standalone quant shift above bound 4");
+
+        static const ExpectedMetrics smooth_expected[] = {
+            {"low", 6144, 1555, 16, 178, true, -1},
+            {"medium", 6144, 1555, 16, 178, true, -1},
+            {"high", 6144, 1555, 16, 178, true, -1},
+            {"filmscan1", 6144, 1555, 16, 178, true, -1},
+            {"filmscan2", 6144, 1556, 16, 178, true, -1},
+            {"filmscan3", 6144, 1556, 16, 178, true, -1},
+        };
+        const Report* smooth_reports[] = {&smooth.others[0].report, &smooth.others[1].report,
+                                          &smooth.others[2].report, &smooth.others[3].report,
+                                          &smooth.others[4].report, &filmscan_gap};
+        for (int i = 0; i < 6; ++i) ExpectMetrics(*smooth_reports[i], smooth_expected[i]);
+
+        static const ExpectedMetrics noise_expected[] = {
+            {"noise_low", 6144, 6131, 92, 174, true, -1},
+            {"noise_medium", 6143, 6128, 90, 175, true, -1},
+            {"noise_high", 6144, 6127, 88, 178, true, -1},
+            {"noise_filmscan1", 6144, 6131, 79, 186, true, -1},
+            {"noise_filmscan2", 6144, 6119, 64, 199, true, -1},
+            {"noise_filmscan3", 6144, 6127, 55, 205, true, -1},
+        };
+        const Report* noise_reports[] = {&noise_batch.others[0].report, &noise_batch.others[1].report,
+                                         &noise_batch.others[2].report, &noise_batch.others[3].report,
+                                         &noise_batch.others[4].report, &noise_batch.filmscan};
+        for (int i = 0; i < 6; ++i) ExpectMetrics(*noise_reports[i], noise_expected[i]);
+
+        static const ExpectedMetrics hd_expected[] = {
+            {"p1080_low", 4146319, 4137921, 80, 166, false, -1},
+            {"p1080_medium", 4146447, 4137850, 80, 169, false, -1},
+            {"p1080_high", 4146509, 4137658, 75, 170, false, -1},
+            {"p1080_filmscan1", 4146625, 4137570, 66, 180, false, -1},
+            {"p1080_filmscan2", 4147058, 4136824, 38, 205, false, -1},
+            {"p1080_filmscan3", 4147147, 4136295, 26, 218, false, -1},
+        };
+        const Report* hd_reports[] = {&hd_batch.others[0].report, &hd_batch.others[1].report,
+                                      &hd_batch.others[2].report, &hd_batch.others[3].report,
+                                      &hd_batch.others[4].report, &hd_batch.filmscan};
+        for (int i = 0; i < 6; ++i) ExpectMetrics(*hd_reports[i], hd_expected[i]);
+
+        static const ExpectedMetrics hd_frame2_expected[] = {
+            {"p1080_f2_low", 4146319, 4137921, 80, 166, false, 0},
+            {"p1080_f2_medium", 4146423, 4137990, 79, 167, false, 1},
+            {"p1080_f2_high", 4146439, 4137790, 78, 169, false, 1},
+            {"p1080_f2_filmscan1", 4146625, 4137570, 66, 180, false, 0},
+            {"p1080_f2_filmscan2", 4146935, 4137161, 48, 195, false, 1},
+            {"p1080_f2_filmscan3", 4147048, 4136764, 38, 205, false, 1},
+        };
+        for (int i = 0; i < 6; ++i) {
+            const auto& frame2 = hd_batch.frame2[static_cast<std::size_t>(i)];
+            ExpectMetrics(frame2.report, hd_frame2_expected[i]);
+            if (frame2.table_changed != hd_frame2_expected[i].table_changed)
+                Fail(std::string(hd_frame2_expected[i].label) + " table_changed " +
+                     std::to_string(frame2.table_changed) + " != " +
+                     std::to_string(hd_frame2_expected[i].table_changed));
+        }
+
+        // The unquantized prescale-2 path is outside 0..1024 for noise and
+        // 1080p; it is asserted separately from the reconstructed path.
+        if (filmscan_gap.unquant_code.min != 15 || filmscan_gap.unquant_code.max != 178 ||
+            filmscan_gap.unquant_code.below != 0 || filmscan_gap.unquant_code.above != 0)
+            Fail("filmscan unquantized code range changed");
+        if (filmscan_gap.unquant_max_abs > 600) Fail("filmscan unquant max_abs above bound 600");
+        if (filmscan_gap.unquant_absent != 3072 || filmscan_gap.unquant_ambiguous != 0)
+            Fail("filmscan unquantized BGRA search changed");
+        if (noise_batch.filmscan.unquant_code.min != -343 ||
+            noise_batch.filmscan.unquant_code.max != 609 ||
+            noise_batch.filmscan.unquant_code.below != 1435 ||
+            noise_batch.filmscan.unquant_code.above != 0)
+            Fail("noise unquantized code range changed");
+        if (hd_batch.filmscan.unquant_code.min != -449 ||
+            hd_batch.filmscan.unquant_code.max != 658 ||
+            hd_batch.filmscan.unquant_code.below != 967694 ||
+            hd_batch.filmscan.unquant_code.above != 0)
+            Fail("1080 unquantized code range changed");
+
         std::cout << "PASS experimental band reader highpass=27 lowpass=3 filmscan=1 gap=" << gap
                   << " knot=" << knot
                   << " standalone_source_gap=" << standalone_gap.source_gap
