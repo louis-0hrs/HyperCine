@@ -61,6 +61,7 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/SAFETY_CONTINUATION_20261112.md',
     'docs/SDK_GOLDENS_REFRESH_46.md',
     'docs/validation/DESCALE_CONTRACT_ORACLE_144_20261214.md',
+    'docs/validation/DESCALE_UNIT_144_20261215.md',
     'docs/validation/GOP2_ISSUE189.md',
     'docs/validation/GOP2_ISSUE189_PHASEB.md',
     'docs/validation/INVENTORY_CLASS_BLOB_IDENTITY_374_20261212.md',

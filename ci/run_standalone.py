@@ -150,6 +150,11 @@ REQUIRED |= {'standalone_external_' + size for size in
 
 REQUIRED |= {'scalar_inverse_arithmetic', 'scalar_inverse_rejection', 'scalar_inverse_vectors',
              'scalar_inverse_replay_contract', 'original_descale_review_contract'} | {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #144 slice 2: the Descale2 unit and its graph callbacks. Losing any of these
+# registrations would let a broken or dropped unit stay green in the inventory.
+REQUIRED |= {'spatial_descale_arithmetic', 'spatial_descale_rejection',
+             'spatial_descale_cancellation'} | {
+    'spatial_descale_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
 
 
 def ctest_parallel_jobs(value):
@@ -603,10 +608,17 @@ REQUIRED_COMMAND_SPECS = {
     'scalar_inverse_vectors': (('{python}', '{source}/tests/reference_scalar_inverse/generate_vectors.py', '--check',), ('scheduler', 'validation',), 120),
     'sdk_gap_corpus_snapshot_contract': (('{python}', '-B', '{source}/tests/test_sdk_gap_corpus_snapshot.py',), ('reference-oracle', 'validation',), 120),
     'sdk_gap_corpus_snapshot_optimized': (('{python}', '-B', '-O', '{source}/tests/test_sdk_gap_corpus_snapshot.py',), ('reference-oracle', 'validation',), 120),
+    'spatial_descale_arithmetic': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', 'arithmetic',), ('scheduler', 'validation',), 120),
+    'spatial_descale_cancellation': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', 'cancellation',), ('scheduler', 'validation',), 120),
     'spatial_descale_contract': (('{python}', '-B', '{source}/tests/test_spatial_descale_contract.py',), ('scheduler', 'validation',), 60),
     'spatial_descale_contract_mutations': (('{python}', '-B', '{source}/tests/test_spatial_descale_contract_mutations.py',), ('scheduler', 'validation',), 60),
     'spatial_descale_contract_mutations_optimized': (('{python}', '-B', '-O', '{source}/tests/test_spatial_descale_contract_mutations.py',), ('scheduler', 'validation',), 60),
     'spatial_descale_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_spatial_descale_contract.py',), ('scheduler', 'validation',), 60),
+    'spatial_descale_graph_workers_1': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', '1',), ('scheduler', 'validation',), 120),
+    'spatial_descale_graph_workers_16': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', '16',), ('scheduler', 'validation',), 120),
+    'spatial_descale_graph_workers_2': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', '2',), ('scheduler', 'validation',), 120),
+    'spatial_descale_graph_workers_4': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', '4',), ('scheduler', 'validation',), 120),
+    'spatial_descale_rejection': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', 'rejection',), ('scheduler', 'validation',), 120),
     'standalone_color': (('{target:test_standalone}', 'color',), ('cpu', 'standalone',), 60),
     'standalone_entropy': (('{target:test_standalone}', 'entropy',), ('cpu', 'standalone',), 60),
     'standalone_external_128x24': (('{python}', '{source}/tests/validate_standalone.py', '--encoder', '{target:hypercine_encode_smoke}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--width', '128', '--height', '24', '--patterns', 'flat', 'canonical', '--output-dir', '{build}/samples-128x24',), ('external-decode', 'validation',), 300),
