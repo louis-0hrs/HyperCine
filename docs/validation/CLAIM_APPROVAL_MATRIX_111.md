@@ -4,8 +4,10 @@
 
 Status: **docs only, synthetic text review.** This file and
 `docs/validation/CLAIM_APPROVAL_MATRIX_111.json` are the whole slice. No
-product source, CMake/CTest registration, workflow, corpus, `AGENTS.md` or
-frozen `upstream/` change, and no claim beyond reviewing the text.
+product source, workflow, corpus, `AGENTS.md` or frozen `upstream/` change;
+the only CMake/CTest change registers this matrix's own contract test
+(`ci/test_claim_approval_matrix.py`), and no claim goes beyond reviewing the
+text.
 
 ## What this answers
 
@@ -67,12 +69,15 @@ Total: 12 rows — 2 `claim`, 1 `continue`, 2 `coordinate`, 2 `blocked`,
 | `ci/test_claim_approval_contract.py` | SHA-256 `24891d78fa1c62e73fb60624aa88c863cd7d75734c3da5adbbebc15f7b747ba6`; `Ran 7 tests` / `OK`, exit 0 |
 
 Proof run for this slice: `python3 ci/test_claim_approval_contract.py`
-(exit 0, 7 tests) and a JSON parse plus label/count check on the matrix file
-(12 rows, each `text_review`/`NOT_RUN`, counts matching the table above).
+(exit 0, 7 tests) and `python3 ci/test_claim_approval_matrix.py`
+(exit 0, 6 tests; also under `python3 -O`). The matrix check is registered
+in CTest as `claim_approval_matrix_contract` and
+`claim_approval_matrix_contract_optimized`.
 
 ## Not part of this slice
 
-No `AGENTS.md`/template/workflow/required-check edit, no codec, CMake/CTest,
-corpus or `upstream/` change, no Windows/macOS/GPU/native or hosted-CI run,
-no merge, Ready transition, release or ledger. The S1–S5 branches and Drafts
-(#548, #662) are not edited.
+No `AGENTS.md`/template/workflow/required-check edit, no codec, no
+CMake/CTest change beyond the matrix contract registration, no corpus or
+`upstream/` change, no Windows/macOS/GPU/native or hosted-CI run, no merge,
+Ready transition, release or ledger. The S1–S5 branches and Drafts (#548,
+#662) are not edited.
