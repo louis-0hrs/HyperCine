@@ -941,6 +941,14 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_test(NAME metal_inverse26_scalar_parity COMMAND test_metal_inverse26)
             set_tests_properties(metal_inverse26_scalar_parity PROPERTIES
                 LABELS "metal;gpu-required" SKIP_RETURN_CODE 77 TIMEOUT 600)
+            # Experimental only. Chains the existing inverse kernel. Not a public decoder.
+            add_executable(test_experimental_reconstruct tests/test_experimental_reconstruct.cpp)
+            target_include_directories(test_experimental_reconstruct PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_experimental_reconstruct PRIVATE hypercine_standalone)
+            add_test(NAME experimental_reconstruct_cpu_parity COMMAND test_experimental_reconstruct)
+            set_tests_properties(experimental_reconstruct_cpu_parity PROPERTIES
+                LABELS "metal;gpu-required;experimental" SKIP_RETURN_CODE 77 TIMEOUT 600)
             add_executable(hypercine_encode_filmscan3_metal tools/hypercine_encode_filmscan3.cpp)
             target_compile_definitions(hypercine_encode_filmscan3_metal PRIVATE HYPERCINE_METAL_AUDIT=1)
             target_link_libraries(hypercine_encode_filmscan3_metal PRIVATE hypercine_standalone)
