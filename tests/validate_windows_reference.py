@@ -17,6 +17,7 @@ import platform
 import re
 import os
 import shutil
+import stat
 import struct
 import subprocess
 import tempfile
@@ -39,6 +40,60 @@ def sha(data):
 def verify_bytes(data, digest, length, label):
     if len(data) != length or sha(data) != digest:
         raise ValueError('SHA/length mismatch: ' + label)
+
+
+READ_CHUNK = 1024 * 1024
+# Only the 1920x1080 oracle is accepted, whose largest legitimate input is
+# 1920*1080*4 = 8,294,400 BGRA bytes. This ceiling leaves headroom while
+# refusing a manifest-declared extent that could exhaust memory before the
+# pinned digest is checked.
+MAX_ARTIFACT_BYTES = 64 * 1024 * 1024
+
+
+def read_admitted(stream, size, what, chunk=READ_CHUNK):
+    """Read exactly the admitted extent and refuse truncation or growth."""
+    data = bytearray()
+    remaining = size
+    while remaining:
+        block = stream.read(min(remaining, chunk))
+        if not block:
+            raise ValueError('truncated ' + what)
+        if len(block) > remaining:
+            raise ValueError(what + ' grew beyond its admitted extent')
+        data += block
+        remaining -= len(block)
+    if len(data) != size or stream.read(1):
+        raise ValueError(what + ' grew beyond its admitted extent')
+    return bytes(data)
+
+
+def read_pinned(path, length, what, maximum=MAX_ARTIFACT_BYTES):
+    """Read one pinned corpus artifact at its manifest-declared extent.
+
+    The caller verifies the manifest against the repository pin before any
+    declared length is admitted. ``what`` is a public manifest label; the
+    caller's pathname is deliberately absent from every refusal. O_NONBLOCK
+    keeps a FIFO in place of an artifact from blocking the open; the regular
+    descriptor check then refuses it.
+    """
+    if type(length) is not int or length < 0 or length > maximum:
+        raise ValueError('invalid extent for ' + what)
+    flags = (os.O_RDONLY | getattr(os, 'O_NOFOLLOW', 0) |
+             getattr(os, 'O_NONBLOCK', 0))
+    try:
+        descriptor = os.open(path, flags)
+    except OSError:
+        raise ValueError('missing ' + what) from None
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            raise ValueError('non-regular ' + what)
+        if info.st_size != length:
+            raise ValueError('size mismatch for ' + what)
+        with os.fdopen(descriptor, 'rb', closefd=False) as stream:
+            return read_admitted(stream, length, what)
+    finally:
+        os.close(descriptor)
 
 
 def load_manifest(path):
@@ -108,7 +163,8 @@ def verify_artifacts(manifest, frame, root):
         if not path.is_file():
             missing.append(artifact['path'])
             continue
-        verify_bytes(path.read_bytes(), artifact['sha256'], artifact['byte_length'], artifact['path'])
+        verify_bytes(read_pinned(path, artifact['byte_length'], artifact['path']),
+                     artifact['sha256'], artifact['byte_length'], artifact['path'])
     return {'status': 'BLOCKED' if missing else 'PASS', 'missing': missing,
             'meaning': 'file SHA verification only; no Mac encoder parity claim'}
 
@@ -183,7 +239,8 @@ def inspect_inventory(manifest, root):
         if not path.is_file():
             missing.append(artifact['path'])
             continue
-        verify_bytes(path.read_bytes(), artifact['sha256'], artifact['byte_length'], artifact['path'])
+        verify_bytes(read_pinned(path, artifact['byte_length'], artifact['path']),
+                     artifact['sha256'], artifact['byte_length'], artifact['path'])
         verified += 1
     result = {'status': 'BLOCKED' if missing else 'PASS', 'files_verified': verified,
               'files_expected': len(manifest['artifacts']), 'files_missing': len(missing),
@@ -193,10 +250,18 @@ def inspect_inventory(manifest, root):
     for frame in manifest['frames']:
         if (frame['width'], frame['height']) != (1920, 1080):
             continue  # File integrity for 128px is not an encoder oracle.
-        directory = 'tier-a-1080' if any('tier-a-1080/' in a['path'] for a in manifest['artifacts']) else 'sequence-1920x1080'
-        base = root / 'frames' / directory / ('frame_%04d' % frame['frame_index'])
-        sdk, sdk_normalized = sample.verify_sample((base/'sdk.cfhd').read_bytes(), frame, 'sdk')
-        cuda, cuda_normalized = sample.verify_sample((base/'cuda.cfhd').read_bytes(), frame, 'cuda')
+        suffix = '/frame_%04d/' % frame['frame_index']
+        pinned = {Path(a['path']).name: a for a in manifest['artifacts']
+                  if suffix in a['path'] and
+                  ('tier-a-1080/' in a['path'] or 'sequence-1920x1080/' in a['path'])}
+        if not {'sdk.cfhd', 'cuda.cfhd'}.issubset(pinned):
+            raise ValueError('manifest has no matching binary artifacts')
+        sdk, sdk_normalized = sample.verify_sample(
+            read_pinned(root / pinned['sdk.cfhd']['path'], pinned['sdk.cfhd']['byte_length'], 'sdk.cfhd'),
+            frame, 'sdk')
+        cuda, cuda_normalized = sample.verify_sample(
+            read_pinned(root / pinned['cuda.cfhd']['path'], pinned['cuda.cfhd']['byte_length'], 'cuda.cfhd'),
+            frame, 'cuda')
         if sdk_normalized != cuda_normalized:
             raise ValueError('actual SDK/CUDA normalized bytes differ')
         if any(a['framed'] != b['framed'] for a, b in zip(sdk['bands'], cuda['bands'])):
@@ -279,7 +344,11 @@ def main():
                     directory = (args.stage_dir / ('frame_%04d' % frame['frame_index'])) if args.stage_dir else work
                     reference = None
                     if args.corpus_root and row['windows_artifacts']['status'] == 'PASS':
-                        original = (args.corpus_root / ('frames/tier-a-1080/frame_%04d/sdk.cfhd' % frame['frame_index'])).read_bytes()
+                        suffix = '/frame_%04d/sdk.cfhd' % frame['frame_index']
+                        artifact = next(a for a in manifest['artifacts']
+                                        if a['path'].endswith(suffix))
+                        original = read_pinned(args.corpus_root / artifact['path'],
+                                               artifact['byte_length'], 'sdk.cfhd')
                         reference, _ = sample.verify_sample(original, frame, 'sdk')
                     row['diagnostic'] = diagnose(args.probe, frame, input_path, directory, reference, args.sdk_replay)
         run['input_gate'] = 'PASS'
