@@ -74,3 +74,54 @@ were verified read-only (5,970,674,259 bytes, 20 manifests).
   mutation controls / FFmpeg CTest subset passed **5/5**, no skips; CPU/A2
   packet size 3,833,564 bytes, 30/30 pre-quant bands and coefficient hashes.
   This is separate from the real archived-input result above.
+
+## Full archived 120-frame FilmScan3 sequence
+
+On top of the bounded replay, use this strict mode with the same build and
+pinned corpus. Check `nvidia-smi` before the run and use a fresh work path.
+
+```sh
+python3 -B tools/p6_writer_parity.py --corpus "$HYPERCINE_GOLDEN_DIR" \
+  --encoder build-33/hypercine_encode_filmscan3_cuda_audit \
+  --geometry sequence-120f --profiles filmscan3 --max-frames 120 \
+  --require-windows-cuda --require-filmscan3-sequence \
+  --work build-33/a2-seq120 --report build-33/a2-seq120/report.json
+```
+
+- All 120 ordered BGRA frames are fed to **one** encoder instance. Truncation,
+  reordering, partial selection, and a CPU trace are not accepted. The gate
+  requires the audit's SM86 marker and six successful spatial CUDA launches
+  on every frame. The prescale-2 middle level remains CPU, not a fallback.
+- The limiter must match the pinned Windows trace on **every** frame. That
+  trace must start at 4, reach both 0 and 20, and exercise both directions.
+  The prior completed packet size must start at zero and then equal both the
+  previous local output length and the pinned Windows CUDA state. The
+  FilmScan3 overbitrate field must be zero (a local profile invariant, not a
+  field captured in this Windows manifest).
+- The existing exact three-way normalized packet, packet length and table
+  checks still apply. The 30 coded coefficient hashes per frame (lowpass and
+  post-quantization highpass, in channel/subband order) must also match the
+  pinned Windows CUDA and SDK hashes. These are not pre-quant plane captures.
+
+For the rate-state negative control, use a local test wrapper as `--encoder`
+which forwards its arguments to the real CUDA audit, then edits only the new
+output `trace.json`: change `frames[11].fs_rate_limiter` from 20 to 19. Run
+with fresh work/report paths. Expect exit 1, 119/120 limiter matches and a
+`FAIL` report even though all 120 packet and band comparisons still match.
+
+A malformed trace is not a completed comparison. The gate checks the entire
+trace before comparing packets: rate fields must be JSON integers (not booleans
+or floats) and quant/scale must each contain exactly 36 integers. Invalid or
+missing required fields produce a fixed diagnostic without trace values, and
+neither malformed traces nor encoder aborts publish a report. Raw encoder
+outputs in the local work directory are not sanitized reports; do not publish
+them. The synthetic CLI controls in `tests/test_p6_writer_trace.py` exercise
+these boundaries with both `python3 -B` and `python3 -B -O`.
+The wrapper must not edit the corpus. Repeat the unwrapped strict command
+with `CUDA_VISIBLE_DEVICES=''` and new paths for the missing-device control:
+expect exit 1 with no published samples or report. Unlike the 16-frame mode,
+this strict mode does not allow a one-frame smoke selection.
+
+This qualifies only the archived 1080p FilmScan3 case. It does not qualify
+other profiles or geometries, pre-quant Windows stage parity, raw Windows
+metadata, decoded pixel interoperability, sanitizer coverage, or performance.

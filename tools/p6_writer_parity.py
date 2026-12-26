@@ -21,8 +21,7 @@ Fail-closed properties, each with a negative control:
 * report bytes are published without replacement only after every requested
   comparison completes; a completed mismatch is explicitly reported as FAIL;
 * the encoder trace must contain exactly the requested frames, in order, with
-  matching indices - a truncated or reordered trace fails instead of being
-  silently zipped short;
+  matching indices and valid field types before any comparison or publication;
 * divergence, missing coverage or an unverified artifact exits non-zero.
 """
 import argparse
@@ -172,7 +171,98 @@ def _verified_bytes(directory, name, pin, label):
     return data
 
 
-def _plan(root, index, profiles, geometry, maximum, stack, require_windows_cuda=False):
+def _int_is(value, expected):
+    return type(value) is int and value == expected
+
+
+def _sequence_oracle(frames):
+    """Validate the pinned 120f oracle and extract hashes in writer order."""
+    if len(frames) != 120:
+        raise SystemExit("FilmScan3 sequence requires exactly 120 archived frames")
+    previous = 0
+    limiters = []
+    hashes = []
+    for idx, frame in enumerate(frames):
+        limiter = frame.get("fs_rate_limiter")
+        if (not _int_is(frame.get("frame_order"), idx) or
+                not all(_int_is(frame.get(key), value) for key, value in
+                        (("width", 1920), ("height", 1080), ("pitch", 7680),
+                         ("input_byte_length", 8294400), ("previous_sample_bytes", previous))) or
+                type(limiter) is not int or not 0 <= limiter <= 20):
+            raise SystemExit("invalid archived FilmScan3 rate state or geometry at frame %d" % idx)
+        limiters.append(limiter)
+        previous = frame["cuda_byte_length"]
+        bands = frame.get("bands")
+        if not isinstance(bands, list) or len(bands) != 30:
+            raise SystemExit("invalid archived FilmScan3 band count at frame %d" % idx)
+        frame_hashes = []
+        for slot, band in enumerate(bands):
+            channel, subband = divmod(slot, 10)
+            digest = band.get("cuda_coeff_fnv64")
+            if (not _int_is(band.get("channel"), channel) or
+                    not _int_is(band.get("subband"), subband) or
+                    not isinstance(digest, str) or not re.fullmatch(r"[0-9a-f]{16}", digest) or
+                    band.get("sdk_coeff_fnv64") != digest):
+                raise SystemExit("invalid archived FilmScan3 band oracle at frame %d" % idx)
+            frame_hashes.append(digest)
+        hashes.append(frame_hashes)
+    steps = list(zip(limiters, limiters[1:]))
+    up = sum(b > a for a, b in steps)
+    down = sum(b < a for a, b in steps)
+    if limiters[0] != 4 or min(limiters) != 0 or max(limiters) != 20 or not up or not down:
+        raise SystemExit("archived FilmScan3 sequence does not exercise limiter boundaries")
+    return {"band_hashes": hashes,
+            "limiter_coverage": {"first": limiters[0], "last": limiters[-1],
+                                 "min": 0, "max": 20, "up": up, "down": down}}
+
+
+def _sequence_checks(frame, actual, previous, packet_bytes, expected_hashes):
+    return {
+        "limiter_equal": _int_is(actual.get("fs_rate_limiter"), frame["fs_rate_limiter"]),
+        "previous_bytes_equal": _int_is(actual.get("previous_sample_bytes"), previous)
+        and previous == frame["previous_sample_bytes"],
+        # The overbitrate ladder is disabled for FilmScan3. The Windows manifest
+        # does not record this field; zero is a local profile invariant.
+        "overbitrate_zero": _int_is(actual.get("fs_overbitrate"), 0),
+        "sample_bytes_equal": _int_is(actual.get("sample_bytes"), packet_bytes),
+        "cuda_launches_equal": _int_is(actual.get("cuda_spatial_launches"), 6),
+        "band_hashes_equal": actual.get("coefficient_hash") == "full"
+        and actual.get("coefficient_fnv64") == expected_hashes,
+    }
+
+
+def _trace_object(pairs):
+    fields = dict(pairs)
+    if len(fields) != len(pairs):
+        raise ValueError("duplicate trace field")
+    return fields
+
+
+def _validate_trace_frame(actual, idx, strict):
+    # Only validated integers may cross the trace-to-report boundary. A valid
+    # integer that differs from the oracle still belongs in a complete FAIL.
+    fields = ("fs_rate_limiter", "previous_sample_bytes")
+    if strict or "fs_overbitrate" in actual:
+        fields += ("fs_overbitrate",)
+    if strict:
+        fields += ("sample_bytes", "cuda_spatial_launches")
+    for field in fields:
+        if type(actual.get(field)) is not int:
+            raise SystemExit("invalid encoder trace field %s at frame %d: expected integer" % (field, idx))
+    for field in ("quant", "scale"):
+        table = actual.get(field)
+        if not isinstance(table, list) or len(table) != 36 or any(type(v) is not int for v in table):
+            raise SystemExit("invalid encoder trace field %s at frame %d: expected 36 integers" % (field, idx))
+    if strict:
+        hashes = actual.get("coefficient_fnv64")
+        if (actual.get("coefficient_hash") != "full" or not isinstance(hashes, list) or
+                len(hashes) != 30 or any(not isinstance(h, str) or not re.fullmatch(r"[0-9a-f]{16}", h)
+                                         for h in hashes)):
+            raise SystemExit("invalid encoder trace band hashes at frame %d" % idx)
+
+
+def _plan(root, index, profiles, geometry, maximum, stack, require_windows_cuda=False,
+          require_filmscan3_sequence=False):
     plans = []
     for profile in profiles:
         try:
@@ -209,6 +299,7 @@ def _plan(root, index, profiles, geometry, maximum, stack, require_windows_cuda=
                 raise SystemExit("invalid or inconsistent manifest geometry")
         else:
             shape = None
+        sequence_oracle = _sequence_oracle(frames) if require_filmscan3_sequence else None
         frames_parent = stack.enter_context(base.child("frames"))
         preferred = profile + "-sequence-1920x1080"
         names = frames_parent.names()
@@ -236,7 +327,8 @@ def _plan(root, index, profiles, geometry, maximum, stack, require_windows_cuda=
                     cuda_pins.append(cuda_pin)
             pins.append((input_pin, sdk_pin))
         plans.append(dict(profile=profile, frames=chosen, frames_dir=frames_dir,
-                          pins=pins, cuda_pins=cuda_pins, geometry=shape))
+                          pins=pins, cuda_pins=cuda_pins, geometry=shape,
+                          sequence_oracle=sequence_oracle))
     return plans
 
 
@@ -263,7 +355,7 @@ def _measure(plan, work, encoder_path, stack):
     if plan["geometry"] is not None:
         command += ["--geometry", "%dx%d" % plan["geometry"]]
     command += ["--quality", profile, str(directory.path / "samples")] + inputs
-    completed = subprocess.run(command, capture_output=True, text=True)
+    completed = subprocess.run(command, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
     if completed.returncode != 0:
         # Child logs can contain private paths or tokens. They are not public
         # report data and cannot replace this gate's trusted status line.
@@ -271,7 +363,11 @@ def _measure(plan, work, encoder_path, stack):
     work.visible()
     directory.visible()
     samples = stack.enter_context(directory.child("samples"))
-    document = json.loads(samples.read("trace.json", MAX_TRACE_BYTES))
+    try:
+        document = json.loads(samples.read("trace.json", MAX_TRACE_BYTES), object_pairs_hook=_trace_object)
+    except (ValueError, RecursionError):
+        # Parser diagnostics are not a publication channel for encoder data.
+        raise SystemExit("invalid encoder trace JSON") from None
     trace = document.get("frames") if isinstance(document, dict) else None
     if not isinstance(trace, list) or any(
             not isinstance(frame, dict) or type(frame.get("frame_index")) is not int
@@ -280,9 +376,14 @@ def _measure(plan, work, encoder_path, stack):
     expected_indices = [f["frame_index"] for f in chosen]
     actual_indices = [t.get("frame_index") for t in trace]
     if actual_indices != expected_indices:
-        raise SystemExit("%s: trace frames %s do not match requested %s" %
-                         (profile, actual_indices[:8], expected_indices[:8]))
+        raise SystemExit("%s: trace frames (count/order) do not match requested" % profile)
+    sequence = plan.get("sequence_oracle")
+    if sequence and (document.get("profile") != "filmscan3" or not _int_is(document.get("cuda_sm"), 86)):
+        raise SystemExit("FilmScan3 sequence requires an SM86 CUDA audit trace")
+    for idx, actual in zip(expected_indices, trace):
+        _validate_trace_frame(actual, idx, strict=sequence is not None)
     rows = []
+    previous = 0
     for frame, actual, (_, sdk_pin) in zip(chosen, trace, plan["pins"]):
         idx = frame["frame_index"]
         raw = samples.read("frame_%04d.cfhd" % idx, MAX_PACKET_BYTES)
@@ -300,8 +401,10 @@ def _measure(plan, work, encoder_path, stack):
                 raise SystemExit("normalized reference disagrees with the pinned manifest at frame %d" % idx)
             windows_cuda = {"windows_cuda_normalized_equal": ours_norm == cuda_norm == sdk_norm,
                             "windows_cuda_normalized_sha256": cuda_sha}
+        checks = _sequence_checks(frame, actual, previous, len(raw), sequence["band_hashes"][idx]) if sequence else {}
+        previous = len(raw)
         rows.append({
-            **windows_cuda,
+            **windows_cuda, **checks,
             "frame_index": idx, "pattern": frame["pattern"],
             "sdk_bytes": len(sdk), "writer_bytes": len(raw),
             "length_equal": len(raw) == len(sdk),
@@ -314,7 +417,13 @@ def _measure(plan, work, encoder_path, stack):
             "sdk_normalized_sha256": sha_bytes(sdk_norm),
             "writer_normalized_sha256": sha_bytes(ours_norm),
         })
+    sequence_summary = {}
+    if sequence:
+        keys = checks.keys()
+        sequence_summary = {"sequence_checks": {key: sum(row[key] for row in rows) for key in keys},
+                            "archive_limiter_coverage": sequence["limiter_coverage"], "cuda_sm": 86}
     return {
+        **sequence_summary,
         "frames": rows, "requested_frames": len(chosen), "traced_frames": len(trace),
         "all_length_equal": all(r["length_equal"] for r in rows),
         "all_normalized_equal": all(r["normalized_equal"] for r in rows),
@@ -325,7 +434,12 @@ def _measure(plan, work, encoder_path, stack):
 
 def _run(args):
     require_windows_cuda = getattr(args, "require_windows_cuda", False)
+    require_sequence = getattr(args, "require_filmscan3_sequence", False)
     profiles = args.profiles.split(",")
+    if require_sequence and (not require_windows_cuda or profiles != ["filmscan3"] or
+                             args.geometry != "sequence-120f" or args.max_frames != 120):
+        raise SystemExit("FilmScan3 sequence needs --require-windows-cuda, --profiles filmscan3, "
+                         "--geometry sequence-120f and --max-frames 120")
     if not profiles or any(p not in PROFILES for p in profiles) or len(set(profiles)) != len(profiles):
         raise SystemExit("profiles must be a nonempty, unique list of supported profile names")
     component(args.geometry)
@@ -373,7 +487,7 @@ def _run(args):
         if require_windows_cuda and sha_bytes(index_bytes) != WINDOWS_CUDA_INDEX_SHA256:
             raise SystemExit("Windows CUDA reference transfer index pin mismatch")
         plans = _plan(root, index, profiles, args.geometry, args.max_frames, stack,
-                      require_windows_cuda)
+                      require_windows_cuda, require_sequence)
         root.visible()
         parent.visible()
         work = stack.enter_context(parent.child(requested_work.name, create=True))
@@ -410,6 +524,12 @@ def _run(args):
                       (profile, count, entry["requested_frames"]), flush=True)
                 if count != entry["requested_frames"]:
                     failures.append("%s: normalized three-way packet mismatch" % profile)
+            if require_sequence:
+                for check, count in entry["sequence_checks"].items():
+                    print("filmscan3: %s %d/120" % (check, count), flush=True)
+                    if count != 120:
+                        bad = [row["frame_index"] for row in entry["frames"] if not row[check]]
+                        failures.append("filmscan3: %s failed at frames %s" % (check, bad[:8]))
             if not entry["all_tables_match"]:
                 failures.append("%s: emitted tables differ from the pinned manifest" % profile)
             print("%-9s len_equal=%s normalized_equal=%s tables_match=%s deltas=%s" %
@@ -439,6 +559,8 @@ def main():
     p.add_argument("--max-frames", type=int, default=16)
     p.add_argument("--require-windows-cuda", action="store_true",
                    help="also compare the pinned October 15 Windows CUDA packets")
+    p.add_argument("--require-filmscan3-sequence", action="store_true",
+                   help="require the full pinned SM86 FilmScan3 replay with rate-state and band parity")
     p.add_argument("--work", required=True, type=Path,
                    help="new run directory under an existing parent; never reused")
     p.add_argument("--report", type=Path,
@@ -446,6 +568,8 @@ def main():
     args = p.parse_args()
     try:
         return _run(args)
+    except KeyboardInterrupt:
+        raise SystemExit("replay interrupted") from None
     except OSError:
         raise SystemExit("filesystem operation failed; existing outputs were not replaced") from None
     except (ValueError, KeyError, TypeError) as error:
