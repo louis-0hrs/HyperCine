@@ -33,6 +33,10 @@ CUDA_TESTS = (
     "test_entropy_capacity", "test_entropy_parallel", "test_hybrid_roundtrip",
     "test_phase2a", "test_phase2b", "test_phase2c", "test_phase2d",
 )
+# Not CUDA-gated; required here because this is the Linux upstream-enabled
+# build where issue #11 needs the decoder dump executable and its test.
+UPSTREAM_TESTS = ("decoder_sdk_dump",)
+UPSTREAM_TEST_NAMES = ("decoder_differential_yu64_unpack",)
 # Registered-but-not-in-CUDA_TESTS; the gate counts the total, so these matter.
 OTHER_TESTS = (
     'benchmark_artifact_contract',
@@ -60,11 +64,16 @@ OTHER_TESTS = (
     'test_transform_wavelet',
     'test_yuy2_stability',
 )
+# The synthetic tree models the measured Linux CUDA-ON inventory: 108 registered
+# tests in hosted run 49175285760. Names beyond the real ones only pad the
+# count; the gate checks only the names it must see.
+OTHER_TESTS = OTHER_TESTS + tuple(
+    'synthetic_registered_{:03d}'.format(index) for index in range(76))
 
 
 def other_tests():
-    """The 24 registered tests that are not part of CUDA_TESTS (31 total)."""
-    return OTHER_TESTS
+    """The 101 registered tests outside CUDA_TESTS (108 total)."""
+    return OTHER_TESTS + UPSTREAM_TEST_NAMES
 
 
 def test_line(index, name):
@@ -78,7 +87,9 @@ def test_line(index, name):
     return "  Test {}#{}: {}".format(pad, index, name)
 
 
-class InventoryGateTests(unittest.TestCase):
+class SyntheticInventoryTree(unittest.TestCase):
+    """Synthetic build tree shared by the inventory and sm_52 gate controls."""
+
     def setUp(self):
         work = tempfile.TemporaryDirectory()
         self.addCleanup(work.cleanup)
@@ -88,7 +99,7 @@ class InventoryGateTests(unittest.TestCase):
 
         for name in BENCHMARKS:
             self._executable(self.root / "benchmarks" / name)
-        for name in CUDA_TESTS:
+        for name in CUDA_TESTS + UPSTREAM_TESTS:
             self._executable(self.root / "tests" / name)
 
         # 129 compile objects across 126 unique sources (three dual entries, as
@@ -155,11 +166,13 @@ class InventoryGateTests(unittest.TestCase):
             stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
         return result.returncode, result.stdout
 
+
+class InventoryGateTests(SyntheticInventoryTree):
     # -- positive baseline ---------------------------------------------------
     def test_complete_tree_passes(self):
         code, out = self.run_gate()
         self.assertEqual(code, 0, out)
-        self.assertIn("31 CTest tests registered", out)
+        self.assertIn("108 CTest tests registered", out)
 
     # -- one removed artefact at a time --------------------------------------
     def test_deregistered_test_fails_even_when_executable_exists(self):
@@ -171,13 +184,36 @@ class InventoryGateTests(unittest.TestCase):
         code, out = self.run_gate()
         self.assertEqual(code, 1, out)
         self.assertIn("has no CTest registration", out)
-        self.assertIn("expected at least 31", out)
+        self.assertIn("expected at least 108", out)
 
     def test_missing_test_executable_fails(self):
         (self.root / "tests" / "test_phase2d").unlink()
         code, out = self.run_gate()
         self.assertEqual(code, 1, out)
         self.assertIn("never built", out)
+
+    def test_missing_upstream_dump_fails(self):
+        """Issue #11: a re-narrowed registration must not stay green."""
+        (self.root / "tests" / "decoder_sdk_dump").unlink()
+        code, out = self.run_gate()
+        self.assertEqual(code, 1, out)
+        self.assertIn("tests/decoder_sdk_dump", out)
+        self.assertIn("never built", out)
+
+    def test_deregistered_upstream_dump_fails(self):
+        # Keep the total at the registered floor: only the missing upstream
+        # registration may explain this failure, not the count check.
+        names = [n for n in self.names
+                 if n != "decoder_differential_yu64_unpack"]
+        names.append("decoder_differential_other")
+        self._ctestfile(names)
+        self.assertTrue((self.root / "tests" / "decoder_sdk_dump").is_file(),
+                        "executable must still exist for this control to mean anything")
+        code, out = self.run_gate()
+        self.assertEqual(code, 1, out)
+        self.assertIn("upstream test decoder_differential_yu64_unpack "
+                      "has no CTest registration", out)
+        self.assertNotIn("expected at least", out)
 
     def test_fewer_compiled_objects_fails(self):
         self._log(100)
@@ -218,6 +254,112 @@ class InventoryGateTests(unittest.TestCase):
         code, out = self.run_gate()
         self.assertEqual(code, 1, out)
         self.assertIn("output format changed", out)
+
+
+class Sm52ElfGateTests(SyntheticInventoryTree):
+    """Issue #116 G0: sm_52 must be proven by real ELF cubins, not PTX or exit 0."""
+
+    SM52_BINARIES = ("tests/test_phase2c", "hypercine_m4_resolution_probe")
+
+    def setUp(self):
+        super().setUp()
+        self._executable(self.root / "hypercine_m4_resolution_probe")
+
+    def _cuobjdump(self, elf, ptx, exit_code=0):
+        (self.root / "cuobjdump-elf.txt").write_text(
+            "".join(line + "\n" for line in elf), encoding="utf-8")
+        (self.root / "cuobjdump-ptx.txt").write_text(
+            "".join(line + "\n" for line in ptx), encoding="utf-8")
+        script = self.root / "cuobjdump-shim.py"
+        script.write_text(
+            'import sys\n'
+            'from pathlib import Path\n'
+            'here = Path(__file__).resolve().parent\n'
+            'name = ("cuobjdump-ptx.txt" if "--list-ptx" in sys.argv\n'
+            '        else "cuobjdump-elf.txt")\n'
+            'print((here / name).read_text(encoding="utf-8"), end="")\n'
+            'raise SystemExit({})\n'.format(exit_code),
+            encoding="utf-8")
+        if os.name == 'nt':
+            shim = self.root / "cuobjdump-shim.cmd"
+            shim.write_text('@"{}" "{}" %*\n'.format(sys.executable, script),
+                            encoding="utf-8")
+        else:
+            shim = self.root / "cuobjdump-shim"
+            shim.write_text('#!/bin/sh\nexec "{}" "{}" "$@"\n'.format(
+                sys.executable, script), encoding="utf-8")
+            shim.chmod(0o755)
+        return str(shim)
+
+    def run_sm52(self, cuobjdump):
+        return self.run_gate("--cuobjdump", cuobjdump, "--require-sm52-elf",
+                             *self.SM52_BINARIES)
+
+    def test_sm52_elf_in_both_binaries_passes(self):
+        shim = self._cuobjdump(
+            ["ELF file    1: target.1.sm_52.cubin"],
+            ["PTX file    1: target.1.compute_52.ptx"])
+        code, out = self.run_sm52(shim)
+        self.assertEqual(code, 0, out)
+        self.assertIn("sm_52 ELF verified in 2 artifact(s)", out)
+        self.assertIn("tests/test_phase2c (1 ELF, 1 PTX)", out)
+        self.assertIn("hypercine_m4_resolution_probe (1 ELF, 1 PTX)", out)
+
+    def test_ptx_only_sm52_is_refused(self):
+        """compute_52 PTX alone does not prove an sm_52 cubin was compiled."""
+        shim = self._cuobjdump(
+            ["ELF file    1: target.1.sm_86.cubin"],
+            ["PTX file    1: target.1.compute_52.ptx"])
+        code, out = self.run_sm52(shim)
+        self.assertEqual(code, 1, out)
+        self.assertIn("has no sm_52 ELF cubin", out)
+
+    def test_empty_elf_listing_is_refused(self):
+        shim = self._cuobjdump([], ["PTX file    1: target.1.compute_52.ptx"])
+        code, out = self.run_sm52(shim)
+        self.assertEqual(code, 1, out)
+        self.assertIn("no ELF entries", out)
+
+    def test_similar_architecture_is_not_sm52(self):
+        shim = self._cuobjdump(
+            ["ELF file    1: target.1.sm_520.cubin"],
+            ["PTX file    1: target.1.compute_52.ptx"])
+        code, out = self.run_sm52(shim)
+        self.assertEqual(code, 1, out)
+        self.assertIn("has no sm_52 ELF cubin", out)
+
+    def test_missing_sm52_binary_is_refused(self):
+        (self.root / "hypercine_m4_resolution_probe").unlink()
+        shim = self._cuobjdump(
+            ["ELF file    1: target.1.sm_52.cubin"],
+            ["PTX file    1: target.1.compute_52.ptx"])
+        code, out = self.run_sm52(shim)
+        self.assertEqual(code, 1, out)
+        self.assertIn("sm_52 artifact hypercine_m4_resolution_probe was not built",
+                      out)
+
+    def test_cuobjdump_failure_is_refused(self):
+        shim = self._cuobjdump(
+            ["ELF file    1: target.1.sm_52.cubin"],
+            ["PTX file    1: target.1.compute_52.ptx"], exit_code=1)
+        code, out = self.run_sm52(shim)
+        self.assertEqual(code, 1, out)
+        self.assertIn("cuobjdump --list-elf exited 1", out)
+
+    def test_missing_cuobjdump_is_refused(self):
+        code, out = self.run_sm52(str(self.root / "no-such-cuobjdump"))
+        self.assertEqual(code, 1, out)
+        self.assertIn("cannot run cuobjdump --list-elf on tests/test_phase2c", out)
+
+    def test_sm52_regex_requires_the_cubin_suffix(self):
+        sys.path.insert(0, str(HERE))
+        import check_cuda_build_inventory as checker
+        self.assertTrue(checker.SM52_ELF_LINE.match(
+            "ELF file    1: test_phase2c.1.sm_52.cubin"))
+        self.assertFalse(checker.SM52_ELF_LINE.match(
+            "PTX file    1: test_phase2c.1.compute_52.ptx"))
+        self.assertFalse(checker.SM52_ELF_LINE.match(
+            "ELF file    1: test_phase2c.1.sm_520.cubin"))
 
 
 if __name__ == "__main__":

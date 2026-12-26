@@ -6,6 +6,7 @@ import contextlib
 import io
 import json
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -13,8 +14,10 @@ import unittest
 from unittest.mock import patch
 if __package__:
     from . import ci_performance as perf
+    from . import leak_scope
 else:
     import ci_performance as perf
+    import leak_scope
 
 
 class CIPerformanceTests(unittest.TestCase):
@@ -236,7 +239,8 @@ class CIPerformanceTests(unittest.TestCase):
         self.assertIn('python ci/run_standalone.py --system "$EXPECTED_SYSTEM" --machine "$EXPECTED_MACHINE"', workflow)
         self.assertIn("HYPERCINE_STANDALONE_CTEST_JOBS: '2'", workflow)
         self.assertIn('mac_candidate_sha == github.sha', workflow)
-        self.assertIn('ASAN_OPTIONS: detect_leaks=0:halt_on_error=1', workflow)
+        self.assertNotIn('ASAN_OPTIONS: detect_leaks=0:halt_on_error=1', workflow)
+        self.assertIn('ASAN_OPTIONS: ' + leak_scope.SANITIZED_OPTIONS, workflow)
         self.assertIn('UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1', workflow)
         self.assertIn("if: runner.os != 'macOS'", workflow)
         self.assertNotIn('continue-on-error', workflow)
@@ -244,6 +248,155 @@ class CIPerformanceTests(unittest.TestCase):
         self.assertIn('cmake --build build-cpu --config Release --parallel 3', cpu)
         self.assertIn('ctest --test-dir build-cpu -C Release --output-on-failure', cpu)
         self.assertNotIn('ctest --test-dir build-cpu -C Release --parallel', cpu)
+
+
+class LeakSanitizerScopeTests(unittest.TestCase):
+    """The Linux sanitizer entry must measure leaks, not inherit a macOS fix."""
+
+    def setUp(self):
+        root = Path(__file__).resolve().parents[1]
+        self.text = (root / '.github' / 'workflows' / leak_scope.WORKFLOW).read_text(encoding='utf-8')
+
+    def _refused(self, code, replacements):
+        text = self.text
+        for old, new in replacements:
+            self.assertIn(old, text)
+            text = text.replace(old, new)
+        with self.assertRaises(leak_scope.LeakScopeError) as caught:
+            leak_scope.verify(text)
+        self.assertEqual(code, caught.exception.code)
+
+    def test_real_workflow_measures_linux_leaks(self):
+        self.assertIsNone(leak_scope.verify(self.text))
+
+    def test_sanitized_linux_job_runs_the_real_leak_control(self):
+        self.assertIn(
+            '          if [[ "$EXPECTED_SYSTEM" == Linux && "$ASAN_OPTIONS" == '
+            'detect_leaks=1:halt_on_error=1 ]]; then\n'
+            '            python ci/check_leak_runtime.py\n'
+            '          fi\n'
+            '          python ci/test_standalone_gate.py', self.text)
+
+    def test_mac_workaround_on_a_non_mac_step_is_refused(self):
+        # The historical state: one unconditional value copied from the macOS
+        # measurement, on a step that only ever runs on Linux or Windows.
+        self._refused('L2', [(
+            '          ASAN_OPTIONS: ' + leak_scope.SANITIZED_OPTIONS,
+            '          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1')])
+
+    def test_leak_detection_without_failure_is_refused(self):
+        self._refused('L2', [(
+            "'detect_leaks=1:halt_on_error=1'", "'detect_leaks=1'")])
+
+    def test_missing_gate_step_is_refused(self):
+        self._refused('L1', [(
+            '      - name: ' + leak_scope.STEP_NAME,
+            '      - name: Renamed sanitizer gate')])
+
+    def test_gate_step_that_could_run_on_mac_is_refused(self):
+        self._refused('L3', [(
+            '      - name: ' + leak_scope.STEP_NAME + "\n"
+            "        if: runner.os != 'macOS'\n",
+            '      - name: ' + leak_scope.STEP_NAME + '\n        if: always()\n')])
+
+    def test_matrix_without_the_sanitized_entry_is_refused(self):
+        self._refused('L4', [
+            (leak_scope.SANITIZED_ENTRY, 'Linux x64 Release ASan UBSan')])
+
+    def test_inline_env_mapping_is_refused(self):
+        self._refused('L5', [(
+            '      - name: ' + leak_scope.STEP_NAME + '\n        if: '
+            "runner.os != 'macOS'\n        env:\n",
+            '      - name: ' + leak_scope.STEP_NAME + '\n        if: '
+            "runner.os != 'macOS'\n        env: {ASAN_OPTIONS: detect_leaks=0}\n")])
+
+    def _matrix_changed(self, mutate, branch=None):
+        seen = []
+
+        def change(match):
+            rows = json.loads(match[1])
+            index = len(seen)
+            seen.append(index)
+            if branch is None or index == branch:
+                mutate(rows)
+            return "'" + json.dumps(rows, separators=(',', ':')) + "'"
+
+        text = re.sub(r"'(\[\{\"name\":[^']*\])'", change, self.text)
+        self.assertEqual(len(seen), 2)
+        return text
+
+    def _matrix_refused(self, text):
+        with self.assertRaises(leak_scope.LeakScopeError) as caught:
+            leak_scope.verify(text)
+        self.assertEqual(caught.exception.code, 'L4')
+
+    def test_sanitizer_release_swap_is_refused(self):
+        def swap(rows):
+            for row in rows:
+                if row['system'] == 'Linux':
+                    row['sanitize'] = 'OFF' if row['sanitize'] == 'ON' else 'ON'
+        self._matrix_refused(self._matrix_changed(swap))
+
+    def test_normal_branch_cannot_borrow_optional_branch_sanitizer(self):
+        def disable(rows):
+            for row in rows:
+                if row['name'] == leak_scope.SANITIZED_ENTRY:
+                    row['sanitize'] = 'OFF'
+        self._matrix_refused(self._matrix_changed(disable, branch=1))
+
+    def test_each_linux_tuple_field_is_bound_in_both_branches(self):
+        for branch in (0, 1):
+            for key, value in (('runner', 'windows-2022'), ('system', 'Darwin'),
+                               ('machine', 'arm64'), ('config', 'Release'),
+                               ('capability', 'hc-other'), ('sanitize', 'OFF')):
+                def change(rows):
+                    for row in rows:
+                        if row['name'] == leak_scope.SANITIZED_ENTRY:
+                            row[key] = value
+                with self.subTest(branch=branch, key=key):
+                    self._matrix_refused(self._matrix_changed(change, branch=branch))
+
+    def test_missing_or_duplicate_linux_entry_is_refused(self):
+        for name in ('Linux x64 Release', leak_scope.SANITIZED_ENTRY):
+            for duplicate in (False, True):
+                def change(rows):
+                    row = next(row for row in rows if row['name'] == name)
+                    if duplicate:
+                        rows.append(dict(row))
+                    else:
+                        rows.remove(row)
+                with self.subTest(name=name, duplicate=duplicate):
+                    self._matrix_refused(self._matrix_changed(change))
+
+    def test_duplicate_matrix_row_key_is_refused(self):
+        self._matrix_refused(self.text.replace(
+            '"sanitize":"ON"', '"sanitize":"OFF","sanitize":"ON"'))
+
+    def test_duplicate_relevant_step_and_environment_keys_are_refused(self):
+        for original, duplicate in (
+            ('        if: ' + leak_scope.STEP_CONDITION,
+             '        if: always()\n        if: ' + leak_scope.STEP_CONDITION),
+            ('          ASAN_OPTIONS: ' + leak_scope.SANITIZED_OPTIONS,
+             '          ASAN_OPTIONS: detect_leaks=0\n          ASAN_OPTIONS: ' + leak_scope.SANITIZED_OPTIONS),
+            ('        env:\n          EXPECTED_SYSTEM:',
+             '        env:\n          ASAN_OPTIONS: detect_leaks=0\n        env:\n          EXPECTED_SYSTEM:'),
+        ):
+            with self.subTest(key=original):
+                self._refused('L5', [(original, duplicate)])
+
+    def test_duplicate_job_or_matrix_is_refused(self):
+        self._refused('L1', [('  standalone:\n', '  standalone:\n  standalone:\n')])
+        self._refused('L4', [('      matrix:\n', '      matrix:\n      matrix:\n')])
+
+    def test_quoted_aliases_of_relevant_keys_are_refused(self):
+        for key in ('ASAN_OPTIONS', "'ASAN_OPTIONS'", '"ASAN_OPTIONS"'):
+            with self.subTest(key=key):
+                original = '          ASAN_OPTIONS: ' + leak_scope.SANITIZED_OPTIONS
+                self._refused('L5', [(original, original + '\n          ' + key + ': detect_leaks=0')])
+        self._refused('L5', [('        if: ' + leak_scope.STEP_CONDITION,
+                             '        "if": ' + leak_scope.STEP_CONDITION)])
+        self._refused('L5', [('    steps:\n', '    "steps": []\n    steps:\n')])
+        self._refused('L4', [('      matrix:\n', '      "matrix": {}\n      matrix:\n')])
 
 
 if __name__ == '__main__':

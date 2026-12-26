@@ -7,6 +7,10 @@
 No HyperCine writer is imported or invoked. Inputs are deterministic replays of
 16 verified source archetypes, with a frame identity stamp, plus one predeclared
 noise-amplitude ramp for the hold-band experiment (never a synthetic packet).
+
+Each retained source artifact is interpreted from the one bounded read whose
+SHA-256 is checked against the transfer index, so a file that was replaced, grew
+or exceeds its pinned length is refused rather than read or consumed in full.
 """
 import argparse
 import hashlib
@@ -18,7 +22,8 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 import reference_sample as sample
 sys.path.insert(0, str(Path(__file__).resolve().parent))
-from p6_writer_parity import load_transfer_index, require_pinned, sha_file
+import verify_windows_sdk_corpus as verified
+from p6_writer_parity import load_transfer_index, sha_file
 
 PROFILES = ("low", "medium", "high", "filmscan1")
 FROZEN = "11574d0295771edccadd17af14af74a539f924c7"
@@ -55,6 +60,37 @@ def write_json(path, obj):
     path.write_bytes((json.dumps(obj, indent=1)+'\n').encode('utf-8'))
 
 
+def read_verified(root, rel, index, maximum, label):
+    """Consume one retained artifact from the only read its SHA-256 covers."""
+    try:
+        return verified.read_verified(root, rel, index, maximum)
+    except ValueError as error:
+        raise SystemExit('%s: %s' % (label, error)) from None
+
+
+def load_source_manifest(root, index):
+    """Parse the source manifest from the bytes whose pinned SHA-256 is checked."""
+    rel = 'low/1080p-16f/manifest.json'
+    if rel not in index:
+        raise SystemExit('source manifest absent from inventory')
+    data = read_verified(root, rel, index, verified.MAX_METADATA_BYTES, 'source manifest')
+    try:
+        return json.loads(data)
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        raise SystemExit('source manifest is not valid UTF-8 JSON') from None
+
+
+def load_archetype(root, base, index, frame):
+    """Read one archetype from the bytes whose manifest and index pins agree."""
+    matches = sorted(base.glob('frames/*/frame_%04d/input.bgra' % frame['frame_index']))
+    if len(matches) != 1:
+        raise SystemExit('archetype input is missing or ambiguous')
+    rel = matches[0].relative_to(root).as_posix()
+    if index.get(rel) != (frame['input_byte_length'], frame['input_sha256']):
+        raise SystemExit('archetype disagrees with the transfer index')
+    return read_verified(root, rel, index, verified.MAX_ARTIFACT_BYTES, 'archetype')
+
+
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('--source', type=Path, required=True)
@@ -68,18 +104,10 @@ def main():
     if args.out.exists(): raise SystemExit('output must not exist')
     root = args.source.resolve(); index = load_transfer_index(root)
     base = root/'low'/'1080p-16f'
-    rel='low/1080p-16f/manifest.json'
-    if rel not in index: raise ValueError('source manifest absent from inventory')
-    size,digest=index[rel]
-    require_pinned(base/'manifest.json',size,digest,index,root,'source manifest')
-    manifest = json.loads((base/'manifest.json').read_text())
+    manifest = load_source_manifest(root, index)
     if [f['frame_index'] for f in manifest['frames']]!=list(range(16)):
         raise ValueError('source archetype count/order mismatch')
-    archetypes = []
-    for f in manifest['frames'][:16]:
-        path = next(base.glob('frames/*/frame_%04d/input.bgra' % f['frame_index']))
-        require_pinned(path, f['input_byte_length'], f['input_sha256'], index, root, 'archetype')
-        archetypes.append(path.read_bytes())
+    archetypes = [load_archetype(root, base, index, f) for f in manifest['frames'][:16]]
     args.out.mkdir(parents=True)
     provenance=args.out/'provenance';provenance.mkdir()
     (provenance/'sdk_packet_capture.cpp').write_bytes(capture_source)
