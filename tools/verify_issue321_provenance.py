@@ -172,10 +172,11 @@ def manifest_snapshot(root, rows):
     return result
 
 
-def run(golden, historical, library, replay_dir=None):
+def run(golden, historical, library, replay_dir=None, sdk_source=None):
     # Also enforce this when run() is called directly, not just through CLI.
+    evidence = (golden, historical) if sdk_source is None else (golden, historical, sdk_source)
     if replay_dir is not None:
-        require(outside_evidence(replay_dir, (golden, historical)),
+        require(outside_evidence(replay_dir, evidence),
                 'replay inside protected evidence')
     roots = {g: golden / WINDOWS / g for g in INDEXES if g != 'linux-sdk-gaps'}
     indexes = {g: verify_index(root, *INDEXES[g]) for g, root in roots.items()}
@@ -231,6 +232,9 @@ def main():
     p.add_argument('--historical-root', required=True)
     p.add_argument('--sdk-library', required=True)
     p.add_argument('--replay-dir', help='new private scratch directory, outside corpus')
+    p.add_argument('--sdk-source-root', type=Path,
+                   default=Path(__file__).resolve().parents[1] / 'upstream',
+                   help='read-only SDK source tree; never write reports or replay frames inside')
     p.add_argument('--output', required=True)
     a = p.parse_args()
     try:
@@ -238,15 +242,19 @@ def main():
         golden = Path(a.golden_root).resolve()
         historical = Path(a.historical_root).resolve()
         library = Path(a.sdk_library).resolve()
+        sdk_source = a.sdk_source_root.resolve()
+        require(sdk_source.is_dir(), 'missing SDK source tree')
         output = Path(a.output).resolve()
         replay_dir = Path(a.replay_dir).resolve() if a.replay_dir else None
-        # A retained SDK checkout is evidence too: never deposit fresh JSON or
-        # replay frames under it, including symlink/relative-path aliases.
-        require(outside_evidence(output, (golden, historical)) and
-                (replay_dir is None or outside_evidence(replay_dir, (golden, historical))),
+        # A retained SDK checkout and its frozen source tree are evidence too:
+        # never deposit fresh JSON or replay frames under either, including
+        # symlink/relative-path aliases.
+        evidence = (golden, historical, sdk_source)
+        require(outside_evidence(output, evidence) and
+                (replay_dir is None or outside_evidence(replay_dir, evidence)),
                 'output or replay destination overlaps retained evidence')
         require(not output.exists(), 'unsafe or existing report destination')
-        report = run(golden, historical, library, replay_dir)
+        report = run(golden, historical, library, replay_dir, sdk_source)
         with output.open('x', encoding='utf-8') as stream:
             json.dump(report, stream, indent=2, sort_keys=True)
             stream.write('\n')
