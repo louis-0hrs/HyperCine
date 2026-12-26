@@ -4,9 +4,11 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 #
 # S26: opt-in qualification of the S25 4K host-cached copy-out on llvmpipe.
-# test-only; no Vulkan headers, no new geometry. The S25 binary is invoked
-# with its explicit --measure-wall mode, which runs the measured wall checks
-# and prints the legacy five-row summary without asserting A2 identity:
+# test-only; no Vulkan headers, no new geometry. The S25 binary is invoked in
+# its explicit --require-llvmpipe timed qualification mode, which pins the
+# software llvmpipe identity and the 260/150/170 ms ceilings (--measure-wall
+# remains the identity-agnostic timing mode for wrappers that do not pin the
+# device); the default S25 parity-only CTest entry stays device-independent:
 #   * explicit opt-in: HYPERCINE_LLVMPIPE_ICD must name the llvmpipe ICD
 #     manifest; there is no hard-coded default and no silent skip;
 #   * inherited VK_* driver/ICD overrides are removed and both ICD path
@@ -128,7 +130,7 @@ def main():
 
     try:
         child = subprocess.run(
-            [binary, "--measure-wall"],
+            [binary, "--require-llvmpipe"],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
@@ -141,7 +143,12 @@ def main():
         return fail("cannot start S25 binary: %s" % exc)
 
     output = child.stdout or ""
+    # The shared parser validates the S25 LLVMPIPE_QUALIFICATION row, but S26
+    # keeps its published twenty-line stdout contract (12 negative + 5 S25
+    # summary + 3 S26 rows) so downstream S27 wrappers stay unchanged.
     for line in output.splitlines():
+        if line.startswith("S25 LLVMPIPE_QUALIFICATION: "):
+            continue
         print(line)
 
     try:

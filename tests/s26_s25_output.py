@@ -14,7 +14,9 @@
 # unchecked or no-op measured repetition cannot pass as a complete row. The
 # #660 negative-control rows are required as well: each named mechanism/parity
 # control must report its exact held/rejected result exactly once, and the
-# cases checks count must include all twelve controls.
+# cases checks count must include all twelve controls. The timed S25 run must
+# also print the S26 llvmpipe qualification row exactly once; a missing,
+# duplicate or non-llvmpipe qualification row is rejected.
 # Any missing, duplicate, malformed or contradictory value raises
 # OutputError; there is no lenient or partial success path.
 
@@ -30,6 +32,10 @@ EXPECTED_CHECKS = EXPECTED_CASES + EXPECTED_WALL_CHECKS + EXPECTED_NEGATIVE_CONT
 WALL_PHASES = ("color", "wavelet_h", "wavelet_v")
 EXPECTED_CEILINGS = (260.0, 150.0, 170.0)
 EXPECTED_CEILINGS_TEXT = "260.0/150.0/170.0"
+EXPECTED_QUALIFICATION_LINE = (
+    "S25 LLVMPIPE_QUALIFICATION: PASS (software llvmpipe identity; "
+    "3/3 timed calls within ceilings 260.0/150.0/170.0)"
+)
 EXPECTED_DEVICE_PREFIX = "llvmpipe"
 EXPECTED_MEASURED_CHECKS = 8
 EXPECTED_POISON = 0x5A5A
@@ -97,6 +103,7 @@ class S25Output:
     wall_lines: tuple
     measured_checks_line: str
     measured_samples_line: str
+    qualification_line: str
     result_line: str
     negative_lines: tuple
     lines: tuple
@@ -301,6 +308,7 @@ def parse_s25_output(text, expected_device=None):
     wall_lines = []
     measured_checks_lines = []
     measured_samples_lines = []
+    qualification_lines = []
     negative_lines = []
     devices = set()
 
@@ -333,6 +341,8 @@ def parse_s25_output(text, expected_device=None):
             measured_checks_lines.append((index, line))
         elif line.startswith("S25 measured_samples "):
             measured_samples_lines.append((index, line))
+        elif line.startswith("S25 LLVMPIPE_QUALIFICATION: "):
+            qualification_lines.append((index, line))
         elif line.startswith("S25 NEGATIVE: "):
             pass
         elif line.startswith("S25 "):
@@ -361,7 +371,6 @@ def parse_s25_output(text, expected_device=None):
         raise OutputError("missing S25 measured_samples line")
     if len(measured_samples_lines) != 1:
         raise OutputError("duplicate S25 measured_samples line")
-
     seen_negative = set()
     for line in negative_lines:
         if line in seen_negative:
@@ -471,6 +480,15 @@ def parse_s25_output(text, expected_device=None):
             "mismatched device identity: expected %r, got %r"
             % (expected_device, device)
         )
+    if not qualification_lines:
+        raise OutputError("missing S25 LLVMPIPE_QUALIFICATION line")
+    if len(qualification_lines) != 1:
+        raise OutputError("duplicate S25 LLVMPIPE_QUALIFICATION line")
+    qualification_line = qualification_lines[0][1]
+    if qualification_line != EXPECTED_QUALIFICATION_LINE:
+        raise OutputError(
+            "unexpected S25 LLVMPIPE_QUALIFICATION line: %r" % qualification_line
+        )
 
     return S25Output(
         cases=cases,
@@ -486,6 +504,7 @@ def parse_s25_output(text, expected_device=None):
         wall_lines=tuple(line for _, line in wall_lines),
         measured_checks_line=measured_checks_lines[0][1],
         measured_samples_line=measured_samples_lines[0][1],
+        qualification_line=qualification_line,
         result_line=result_line,
         negative_lines=tuple(negative_lines),
         lines=tuple(lines),
