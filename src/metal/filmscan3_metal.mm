@@ -3,12 +3,17 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "../core/filmscan3_backend.h"
 #include "../core/encoder_session_config.h"
+#include "../core/filmscan3_memory.h"
 #include "filmscan3_msl.h"
 #import <Foundation/Foundation.h>
 #import <Metal/Metal.h>
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <dlfcn.h>
+#include <limits>
+#include <new>
+#include <string>
 
 namespace hypercine { namespace standalone { namespace detail {
 namespace {
@@ -26,6 +31,14 @@ class Metal final : public Frontend {
     id<MTLComputePipelineState> color_,horizontal_,vertical_;
     MetalTiming timing_;
     bool fail_next_completion_=false;
+    // S3: caller ceiling, effective device facts and per-frontend seams. None
+    // of these is process-global; the budget is bound by the owning session.
+    std::uint64_t workspace_budget_bytes_=~std::uint64_t{0};
+    MetalWorkspaceFacts facts_override_;
+    bool facts_overridden_=false;
+    unsigned workspace_generation_=0;
+    unsigned fail_prepare_after_=0;
+    bool fail_prepare_armed_=false;
     struct Surface {
         int width=0,height=0,stride=0;
         id<MTLBuffer> buffer=nil;
@@ -34,22 +47,107 @@ class Metal final : public Frontend {
     struct Workspace {
         int width=0,height=0;
         std::size_t input_stride=0,bytes=0;
+        // S1 model: old resident/largest stay available without a second
+        // arithmetic copy of the 42-buffer inventory in the Metal code.
+        FilmScan3WorkspaceModel model;
         id<MTLBuffer> input=nil;
         std::array<Surface,3> color;
         std::array<std::array<std::array<Surface,4>,3>,3> bands;
         Surface low,high;
     };
     std::shared_ptr<Workspace> workspace_;
+    static bool AddFits(std::uint64_t a,std::uint64_t b,std::uint64_t& out) noexcept {
+        if(a>std::numeric_limits<std::uint64_t>::max()-b)return false;
+        out=a+b;return true;
+    }
+    MetalWorkspaceFacts WorkspaceFacts() const {
+        if(facts_overridden_)return facts_override_;
+        MetalWorkspaceFacts facts;
+        facts.max_buffer_length_bytes=device_.maxBufferLength;
+        facts.recommended_working_set_bytes=device_.recommendedMaxWorkingSetSize;
+        facts.physical_memory_bytes=[[NSProcessInfo processInfo] physicalMemory];
+        facts.current_allocated_bytes=device_.currentAllocatedSize;
+        // os_proc_available_memory is unavailable on macOS; resolve it at
+        // runtime so the same source builds wherever the OS declares it. Zero
+        // means "no per-process limit reported", never "unlimited".
+        using AvailableFn=std::size_t(*)();
+        static const AvailableFn available=reinterpret_cast<AvailableFn>(
+            dlsym(RTLD_DEFAULT,"os_proc_available_memory"));
+        facts.process_available_bytes=available ? available() : 0;
+        return facts;
+    }
     Surface AllocateSurface(int w,int h) {
         Surface out;out.width=w;out.height=h;out.stride=(w+7)&~7;
-        out.buffer=Buffer(out.Bytes());return out;
+        out.buffer=PrepareBuffer(out.Bytes());return out;
     }
     void Prepare(int w,int h,std::size_t stride) {
         if(workspace_ && workspace_->width==w && workspace_->height==h && workspace_->input_stride==stride)return;
+        // Pre-allocation check. The warm path above keeps 0 new buffers.
+        if(w<=0 || h<=0)
+            throw std::invalid_argument("Metal workspace requires positive dimensions");
+        if(static_cast<std::size_t>(w)>std::numeric_limits<std::size_t>::max()/4u)
+            throw std::length_error("Metal workspace refused: workspace-model (row byte overflow)");
+        const std::size_t row_bytes=static_cast<std::size_t>(w)*4u;
+        if(stride<row_bytes)
+            throw std::invalid_argument("Metal input stride is shorter than one row");
+        const std::size_t padding=stride-row_bytes;
+        // S1 model and S2 admission are consumed, not reimplemented. A refusal
+        // here happens before the first Buffer() and leaves workspace_ untouched.
+        const FilmScan3WorkspaceModel next_model=ModelFilmScan3Workspace(
+            static_cast<std::size_t>(w),static_cast<std::size_t>(h),padding);
+        if(!next_model.ok)
+            throw std::length_error("Metal workspace refused: workspace-model (42-buffer model overflow or stride misalignment)");
+        const auto admission=CheckFilmScan3MemoryAdmission(
+            FilmScan3Geometry{w,h},workspace_budget_bytes_,padding);
+        if(!admission.admitted()) {
+            const char* reason=FilmScan3MemoryRefusalName(admission);
+            if(admission.form)throw std::invalid_argument(reason);
+            throw std::length_error(reason);
+        }
+        const MetalWorkspaceFacts facts=WorkspaceFacts();
+        const std::uint64_t old_resident=workspace_
+            ? static_cast<std::uint64_t>(workspace_->model.resident_bytes) : 0;
+        const std::uint64_t next_resident=static_cast<std::uint64_t>(next_model.resident_bytes);
+        // The caller ceiling and the device recommendation both bound the
+        // session; "no tighter caller ceiling" is not an unlimited budget.
+        const std::uint64_t ceiling=std::min(workspace_budget_bytes_,facts.recommended_working_set_bytes);
+        std::uint64_t combined=0;
+        if(!AddFits(old_resident,next_resident,combined) || combined>ceiling)
+            throw std::length_error("Metal workspace refused: aggregated-budget (old "
+                +std::to_string(old_resident)+" + next "+std::to_string(next_resident)
+                +" > ceiling "+std::to_string(ceiling)+")");
+        if(static_cast<std::uint64_t>(next_model.largest_buffer_bytes)>facts.max_buffer_length_bytes)
+            throw std::length_error("Metal workspace refused: maxBufferLength (largest "
+                +std::to_string(next_model.largest_buffer_bytes)+" > "
+                +std::to_string(facts.max_buffer_length_bytes)+")");
+        std::uint64_t device_peak=0;
+        if(!AddFits(facts.current_allocated_bytes,next_resident,device_peak) ||
+           device_peak>facts.recommended_working_set_bytes)
+            throw std::length_error("Metal workspace refused: device-working-set (current "
+                +std::to_string(facts.current_allocated_bytes)+" + next "
+                +std::to_string(next_resident)+" > "
+                +std::to_string(facts.recommended_working_set_bytes)+")");
+        if(facts.process_available_bytes>0) {
+            if(next_resident>facts.process_available_bytes)
+                throw std::length_error("Metal workspace refused: shared-memory (next "
+                    +std::to_string(next_resident)+" > "
+                    +std::to_string(facts.process_available_bytes)+")");
+        } else if(!AddFits(facts.current_allocated_bytes,next_resident,device_peak) ||
+                  device_peak>facts.physical_memory_bytes) {
+            // No reported per-process limit: physicalMemory is a coarse guard,
+            // not an allocation guarantee.
+            throw std::length_error("Metal workspace refused: shared-memory (physical memory fallback: current "
+                +std::to_string(facts.current_allocated_bytes)+" + next "
+                +std::to_string(next_resident)+" > "
+                +std::to_string(facts.physical_memory_bytes)+")");
+        }
+        const std::uint64_t device_before=workspace_
+            ? static_cast<std::uint64_t>(device_.currentAllocatedSize) : 0;
         auto next=std::make_shared<Workspace>();
         next->width=w;next->height=h;next->input_stride=stride;
+        next->model=next_model;
         const auto input_bytes=stride*(h-1)+static_cast<std::size_t>(w)*4;
-        next->input=Buffer(input_bytes);next->bytes=input_bytes;
+        next->input=PrepareBuffer(input_bytes);next->bytes=input_bytes;
         for(int c=0;c<3;++c) {
             int cw=c?w/2:w,ch=h;
             next->color[c]=AllocateSurface(cw,ch);next->bytes+=next->color[c].Bytes();
@@ -62,8 +160,24 @@ class Metal final : public Frontend {
         // pass writes active samples; initially zero padding remains untouched.
         next->low=AllocateSurface(w/2,h);next->high=AllocateSurface(w/2,h);
         next->bytes+=next->low.Bytes()+next->high.Bytes();
+        // Replacement observation: the old workspace is still resident here.
+        // A refused replacement never reaches this point, so the last successful
+        // values and the generation stay untouched.
+        if(workspace_) {
+            const auto overlap=FilmScan3WorkspaceReplacementOverlap(workspace_->model,next->model);
+            if(!overlap.ok)
+                throw std::length_error("Metal workspace refused: workspace-model (replacement overlap overflow)");
+            const std::uint64_t device_during=static_cast<std::uint64_t>(device_.currentAllocatedSize);
+            timing_.replacement_overlap_bytes=overlap.bytes;
+            timing_.peak_replacement_overlap_bytes=std::max(timing_.peak_replacement_overlap_bytes,overlap.bytes);
+            timing_.replacement_device_allocated_bytes=static_cast<std::size_t>(device_during);
+            timing_.replacement_device_delta_bytes=static_cast<std::size_t>(
+                device_during>device_before ? device_during-device_before : 0);
+        }
         timing_.peak_buffer_bytes=std::max(timing_.peak_buffer_bytes,next->bytes);
         workspace_=std::move(next);
+        timing_.post_switch_device_allocated_bytes=static_cast<std::size_t>(device_.currentAllocatedSize);
+        timing_.workspace_generation=++workspace_generation_;
     }
     Plane Download(const Surface& s,bool pixels=true) {
         Plane p(1,1);p.width=s.width;p.height=s.height;p.stride=s.stride;p.pixels.clear();
@@ -74,7 +188,19 @@ class Metal final : public Frontend {
         }
         return p;
     }
+    // Prepare-only allocation: the test seam counts only workspace buffers.
+    // The next n Prepare allocations succeed; allocation n+1 throws bad_alloc
+    // before it is made, leaving workspace_ unswapped.
+    id<MTLBuffer> PrepareBuffer(std::size_t bytes) {
+        if(fail_prepare_armed_) {
+            if(fail_prepare_after_==0) {fail_prepare_armed_=false;throw std::bad_alloc();}
+            --fail_prepare_after_;
+        }
+        return Buffer(bytes);
+    }
     id<MTLBuffer> Buffer(std::size_t bytes,const void* input=nullptr) {
+        // Second line of defence only; Prepare checks maxBufferLength before
+        // the first allocation of a new workspace.
         if(bytes>device_.maxBufferLength) throw std::length_error("Metal buffer capacity exceeded");
         const auto allocate=Clock::now();
         id<MTLBuffer> buffer=[device_ newBufferWithLength:bytes options:MTLResourceStorageModeShared];
@@ -133,6 +259,13 @@ public:
         timing_.host.entropy_ms+=t.entropy_ms;timing_.host.framing_ms+=t.framing_ms;
     }
     void FailNextCompletion() { fail_next_completion_=true; }
+    void SetWorkspaceBudget(std::uint64_t bytes) { workspace_budget_bytes_=bytes; }
+    MetalWorkspaceFacts Facts() const { return WorkspaceFacts(); }
+    void SetFactsForTests(const MetalWorkspaceFacts& facts) { facts_override_=facts;facts_overridden_=true; }
+    void ClearFactsForTests() { facts_overridden_=false;facts_override_=MetalWorkspaceFacts{}; }
+    void FailWorkspaceAllocationAfter(unsigned count) {
+        fail_prepare_armed_=count!=0;fail_prepare_after_=count;
+    }
     FrontendFrame Transform(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride,bool audit) override {
         ValidateFilmScan3Input(input,bytes,w,h,stride);
         if(stride>UINT32_MAX || stride*static_cast<std::size_t>(h)>UINT32_MAX)
@@ -276,5 +409,25 @@ void FailNextMetalCompletion(Frontend& frontend) {
 MetalTiming ReadMetalTiming(const Frontend& frontend) {
     const auto* metal=dynamic_cast<const Metal*>(&frontend);
     if(!metal)throw std::invalid_argument("frontend is not Metal");return metal->Timing();
+}
+void SetMetalWorkspaceBudget(Frontend& frontend,std::uint64_t bytes) {
+    auto* metal=dynamic_cast<Metal*>(&frontend);
+    if(!metal)throw std::invalid_argument("frontend is not Metal");metal->SetWorkspaceBudget(bytes);
+}
+MetalWorkspaceFacts ReadMetalWorkspaceFacts(const Frontend& frontend) {
+    const auto* metal=dynamic_cast<const Metal*>(&frontend);
+    if(!metal)throw std::invalid_argument("frontend is not Metal");return metal->Facts();
+}
+void SetMetalWorkspaceLimitsForTests(Frontend& frontend,const MetalWorkspaceFacts& facts) {
+    auto* metal=dynamic_cast<Metal*>(&frontend);
+    if(!metal)throw std::invalid_argument("frontend is not Metal");metal->SetFactsForTests(facts);
+}
+void ClearMetalWorkspaceLimitsForTests(Frontend& frontend) {
+    auto* metal=dynamic_cast<Metal*>(&frontend);
+    if(!metal)throw std::invalid_argument("frontend is not Metal");metal->ClearFactsForTests();
+}
+void FailMetalWorkspaceAllocationAfter(Frontend& frontend,unsigned count) {
+    auto* metal=dynamic_cast<Metal*>(&frontend);
+    if(!metal)throw std::invalid_argument("frontend is not Metal");metal->FailWorkspaceAllocationAfter(count);
 }
 }}}

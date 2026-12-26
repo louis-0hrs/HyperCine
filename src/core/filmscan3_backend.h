@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #pragma once
 #include "hypercine/filmscan3.h"
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <stdexcept>
@@ -56,6 +57,13 @@ struct MetalTiming {
     unsigned command_buffers=0, waits=0, buffer_allocations=0, upload_copies=0, readback_copies=0;
     std::size_t uploaded_bytes=0, readback_bytes=0;
     double allocation_ms=0, batch_gpu_ms=0;
+    // Internal workspace-replacement observation. Zero until the first
+    // successful geometry/stride change; a refused replacement leaves the last
+    // successful values untouched. Device sizes are device-wide, not a session sum.
+    std::size_t replacement_overlap_bytes=0, peak_replacement_overlap_bytes=0;
+    std::size_t replacement_device_allocated_bytes=0, replacement_device_delta_bytes=0;
+    std::size_t post_switch_device_allocated_bytes=0;
+    unsigned workspace_generation=0;
     HostTiming host;
 };
 std::shared_ptr<Frontend> CpuFrontend();
@@ -84,6 +92,29 @@ std::shared_ptr<Frontend> MetalFrontend(); // throws if disabled/device/pipeline
 // degrading, so an explicitly requested Metal backend cannot silently become CPU.
 std::shared_ptr<Frontend> MetalFrontend(FilmScan3Geometry);
 MetalTiming ReadMetalTiming(const Frontend&);
+// S3: per-frontend Metal workspace admission facts. Zero fails closed, except
+// process_available_bytes == 0, which means the OS reports no per-process limit
+// (os_proc_available_memory is unavailable on macOS); the precheck then falls
+// back to physical_memory_bytes. current_allocated_bytes is device-wide, so it
+// is only a conservative guard, not an exact session total. Internal only.
+struct MetalWorkspaceFacts {
+    std::uint64_t max_buffer_length_bytes = 0;
+    std::uint64_t recommended_working_set_bytes = 0;
+    std::uint64_t physical_memory_bytes = 0;
+    std::uint64_t current_allocated_bytes = 0;
+    std::uint64_t process_available_bytes = 0;
+};
+// Installs the already-admitted caller ceiling for the next workspace
+// replacement. ~0 means no tighter caller ceiling than the device recommendation.
+// Per-frontend only: no process-global switch, no public API/ABI change.
+void SetMetalWorkspaceBudget(Frontend&, std::uint64_t);
+MetalWorkspaceFacts ReadMetalWorkspaceFacts(const Frontend&);
+// Test seams: replace the effective facts (complete snapshot), return to live
+// device facts, or let the next n Prepare buffer allocations succeed before
+// allocation n+1 throws std::bad_alloc without allocating. Zero disables.
+void SetMetalWorkspaceLimitsForTests(Frontend&, const MetalWorkspaceFacts&);
+void ClearMetalWorkspaceLimitsForTests(Frontend&);
+void FailMetalWorkspaceAllocationAfter(Frontend&, unsigned);
 // Shared pyramid construction for the BGRA and native-planes entries. Keeps a
 // single wavelet chain: a second copy would let the two entries drift.
 FrontendFrame WaveletPyramid(Frontend&, Planes, bool audit=false);
@@ -96,6 +127,27 @@ std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend, MetalFactory = MetalF
 // Geometry-aware selection. MetalOrCpu keeps the requested geometry in its CPU
 // fallback instead of reverting to the 1080p default.
 std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend, FilmScan3Geometry);
+// S2: checked S1 workspace admission, evaluated before any allocation and
+// before any backend factory. It reports the separate refusal axes without a
+// new capability enum; `workspace_budget_bytes` is the declared resident
+// ceiling and SIZE_MAX means no tighter caller ceiling. Never allocates.
+struct FilmScan3MemoryAdmission {
+    bool form = false;
+    bool arithmetic = false;
+    bool workspace_budget = false;
+    bool sample_cap = false;
+    bool pixel_budget = false;
+    std::size_t resident_bytes = 0;
+    std::size_t sample_capacity_bytes = 0;
+    bool admitted() const noexcept {
+        return !form && !arithmetic && !workspace_budget && !sample_cap && !pixel_budget;
+    }
+};
+FilmScan3MemoryAdmission CheckFilmScan3MemoryAdmission(
+    FilmScan3Geometry geometry,
+    std::size_t workspace_budget_bytes = ~std::size_t{0},
+    std::size_t input_padding_bytes = 0) noexcept;
+const char* FilmScan3MemoryRefusalName(const FilmScan3MemoryAdmission&) noexcept;
 // Encoder-owned geometry snapshot. Factories and BackendSelection keep their
 // original frontend identity for native timing and fault-injection helpers.
 // Only the encoder's private shared_ptr holds this internal adapter; the adapter
