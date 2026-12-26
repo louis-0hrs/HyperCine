@@ -60,8 +60,10 @@ jobs:
       run:
         shell: bash
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-python@v5
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
         with:
           python-version: '3.12'
       - name: Test CI performance helpers
@@ -127,17 +129,22 @@ jobs:
           # Keep the proven sanitizer bound; also use two slots on Release.
           # Mac uses its separately qualified native lane, not this step.
           HYPERCINE_STANDALONE_CTEST_JOBS: '2'
-          # AppleClang ASan on arm64 does not support LeakSanitizer.
-          ASAN_OPTIONS: detect_leaks=0:halt_on_error=1
+          # AppleClang ASan on arm64 rejects LeakSanitizer. That limitation is
+          # macOS-only and this step never runs on macOS, so the workaround must
+          # not reach the Linux x64 sanitizer entry, which detects leaks instead.
+          ASAN_OPTIONS: ${{ matrix.sanitize == 'ON' && 'detect_leaks=1:halt_on_error=1' || 'detect_leaks=0:halt_on_error=1' }}
           UBSAN_OPTIONS: halt_on_error=1:print_stacktrace=1
         run: |
+          if [[ "$EXPECTED_SYSTEM" == Linux && "$ASAN_OPTIONS" == detect_leaks=1:halt_on_error=1 ]]; then
+            python ci/check_leak_runtime.py
+          fi
           python ci/test_standalone_gate.py
           python ci/ci_performance.py measure --output build/ci-test-timing.json --label standalone-tests \
             --junit build/standalone-results.xml -- \
             python ci/run_standalone.py --system "$EXPECTED_SYSTEM" --machine "$EXPECTED_MACHINE"
       - name: Preserve test diagnostics
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: standalone-${{ matrix.system }}-${{ matrix.config }}
           retention-days: 7
