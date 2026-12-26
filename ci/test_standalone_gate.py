@@ -7669,9 +7669,9 @@ class RequiredCommandSafetyContinuationContentTests(_Vc5ContentBase, unittest.Te
             'a3856338ad755842501d739fabeebcd1b1c47eff854aeebf523912799e0c299d',
             138, 'markdown'),
         'docs/SDK_EVIDENCE_SNAPSHOTS_374.md': (
-            9452,
-            'e2c565d71af1c630b5d0c5a7088945718ebc2b5ebda7775c6afb3c798f8bad51',
-            166, 'markdown'),
+            9708,
+            '14d766ef094d9a8fab403829774784f9f27cde6ec09c12682a873f55cde05e9d',
+            171, 'markdown'),
         'docs/validation/SAFETY_CONTINUATION_20261112.json': (
             13057,
             'f2683b145e87c4c1fc02fbed03c9985dfa7825781cbb8cb7b6231290ccc9b75e',
@@ -7975,6 +7975,7 @@ class RequiredCommandSafetyContinuationContentTests(_Vc5ContentBase, unittest.Te
             'https://github.com/louis-0hrs/HyperCine/issues/364',
             'https://github.com/louis-0hrs/HyperCine/pull/373',
             'validation/SDK_EVIDENCE_SNAPSHOTS_374_20261112.json',
+            'validation/P6_GATE_SNAPSHOT_HANDOFF_364_20261210.md',
         ),
     }
     PREFIX = 'Safety continuation content'

@@ -232,6 +232,15 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_windows_sdk_snapshots.py")
     set_tests_properties(windows_sdk_corpus_contract windows_sdk_snapshot_contract
         windows_sdk_snapshot_optimized PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
+    # The P6 replay gates consume a corpus artifact after verifying it and hand
+    # the encoder child its inputs. Both must use the verified snapshot, so
+    # these controls are mandatory rather than corpus-dependent.
+    add_test(NAME p6_sdk_snapshot_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_p6_sdk_snapshot.py")
+    add_test(NAME p6_sdk_snapshot_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_p6_sdk_snapshot.py")
+    set_tests_properties(p6_sdk_snapshot_contract p6_sdk_snapshot_optimized
+        PROPERTIES LABELS "validation;reference-oracle;negative-control" TIMEOUT 120)
     # #364: the SDK gap generator must consume from the snapshot it verified.
     add_test(NAME sdk_gap_corpus_snapshot_contract
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_sdk_gap_corpus_snapshot.py")

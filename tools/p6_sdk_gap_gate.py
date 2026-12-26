@@ -2,26 +2,194 @@
 # Copyright (c) 2026 HyperCine Contributors.
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
-"""Fail-closed original SDK sequence and hold-band packet gate (#46)."""
+"""Fail-closed original SDK sequence and hold-band packet gate (#46).
+
+Every corpus artifact is consumed from the one bounded snapshot whose pin was
+checked, and the encoder child receives staged copies of the verified input
+bytes. A replacement after verification therefore cannot reach the parser,
+the trace comparison or the child process.
+"""
 import argparse
+import hashlib
 import json
+import shutil
 import subprocess
 import tempfile
 import sys
 from pathlib import Path
-from p6_writer_parity import load_transfer_index, require_pinned, sha_file, first_diff
+from p6_output_paths import read_bounded
+from p6_writer_parity import parse_transfer_index, sha_file, first_diff
 from sdk_gap_corpus import PROFILES, FROZEN, packet_tables, sample
+from verify_windows_sdk_corpus import MAX_ARTIFACT_BYTES, _hash_artifact, _read_snapshot
+
+# Tool budgets, not CFHD format maxima.
+MAX_INDEX_BYTES = 8 * 1024 * 1024
+MAX_STAGING_BYTES = 1024 * 1024 * 1024
 
 
-def verified(root, rel, index):
+def _artifact(root, rel, index):
+    """Validate one caller-supplied selector before any path or index use."""
     if not isinstance(rel,str) or rel.startswith(('/',chr(92))) or '..' in Path(rel).parts or ':' in rel or chr(92) in rel:
         raise ValueError('unsafe corpus artifact path')
     path = root/rel
     if root.resolve() not in path.resolve().parents: raise ValueError('artifact escapes corpus')
     if rel not in index: raise ValueError('artifact absent from transfer index: '+rel)
-    size, digest = index[rel]
-    require_pinned(path,size,digest,index,root,rel)
     return path
+
+
+def _declared_pin(root, rel, index, label):
+    """Validate the selector and refuse a declaration the tool cannot afford.
+
+    An index record may claim up to twenty decimal digits, so its declared size
+    must never become the read budget. The tool's own artifact ceiling decides
+    what is admissible, and it is checked before the artifact is opened.
+    """
+    path = _artifact(root, rel, index)
+    size, digest = index[rel]
+    if size > MAX_ARTIFACT_BYTES:
+        raise SystemExit(label + ' exceeds the artifact byte budget')
+    return path, size, digest
+
+
+def _pinned_snapshot(root, rel, index, label):
+    """Return the one bounded read whose length and SHA-256 are pinned."""
+    path, size, digest = _declared_pin(root, rel, index, label)
+    try:
+        data = _read_snapshot(root, path.relative_to(root).as_posix(),
+                              MAX_ARTIFACT_BYTES, exact=size)
+    except ValueError:
+        raise SystemExit(label + ' byte length mismatch') from None
+    actual = hashlib.sha256(data).hexdigest()
+    if actual != digest:
+        raise SystemExit('%s hash mismatch (%s): expected %s actual %s'
+                         % (label, path.name, digest, actual))
+    return path, data
+
+
+def verified(root, rel, index):
+    """Verify one corpus artifact without retaining or returning its bytes.
+
+    An inventory pass visits every indexed file. Hashing it in one snapshot
+    would allocate each artifact in full, so the pinned bytes are streamed and
+    only their digest is kept.
+    """
+    path, size, digest = _declared_pin(root, rel, index, 'corpus artifact')
+    try:
+        actual = _hash_artifact(root, path.relative_to(root).as_posix(),
+                                MAX_ARTIFACT_BYTES, exact=size)
+    except ValueError:
+        raise SystemExit('corpus artifact byte length mismatch') from None
+    if actual != digest:
+        raise SystemExit('corpus artifact hash mismatch (%s): expected %s actual %s'
+                         % (path.name, digest, actual))
+    return path
+
+
+def verified_bytes(root, rel, index):
+    """Return the one bounded snapshot whose length and SHA-256 are pinned.
+
+    A later read of the same path is a different object: a producer that
+    replaces the artifact after verification would otherwise reach the packet
+    parser, the trace comparison or the report while it claimed the pinned
+    bytes. These bytes are what the caller consumes.
+    """
+    return _pinned_snapshot(root, rel, index, 'corpus artifact')[1]
+
+
+def pinned_index(root, pin):
+    """Parse the transfer index from the one snapshot whose SHA-256 is checked.
+
+    Checking the pin with a separate read and then loading the index again
+    leaves the same window: the parsed records need not be the hashed bytes.
+    """
+    if not isinstance(pin, str) or len(pin) != 64 or pin.strip('0123456789abcdef'):
+        raise ValueError('invalid transfer index pin')
+    try:
+        data = _read_snapshot(root, 'TRANSFER_SHA256.tsv', MAX_INDEX_BYTES)
+    except (OSError, ValueError):
+        raise ValueError('transfer index unreadable') from None
+    if hashlib.sha256(data).hexdigest() != pin:
+        raise ValueError('transfer index pin mismatch')
+    return parse_transfer_index(data)
+
+
+def staged_name(name):
+    """A staged entry is a filename inside the staging directory, not a path."""
+    if (not isinstance(name, str) or not name or name in ('.', '..') or
+            Path(name).name != name):
+        raise ValueError('invalid staged input name')
+    return name
+
+
+def staging_budget(sizes):
+    """Return the declared staging total, refusing a request beyond the budget."""
+    total = 0
+    for size in sizes:
+        if type(size) is not int or size < 0:
+            raise ValueError('invalid staged input size')
+        total += size
+        if total > MAX_STAGING_BYTES:
+            raise ValueError('input staging exceeds the scratch byte budget')
+    return total
+
+
+def available_bytes(path):
+    """Free bytes on the filesystem that would hold a new staging directory."""
+    path = Path(path)
+    while not path.exists() and path != path.parent:
+        path = path.parent
+    return shutil.disk_usage(path).free
+
+
+def staging_directory(destination, sizes=()):
+    """Create the staging directory this run owns, refusing an existing path.
+
+    Admission happens before anything is created, so a sequence that cannot fit
+    the scratch budget or the free space refuses before a child is launched.
+    """
+    if destination.exists():
+        raise ValueError('input staging directory already exists')
+    if staging_budget(sizes) > available_bytes(destination.parent):
+        raise ValueError('insufficient free space for input staging')
+    try: destination.mkdir(parents=True)
+    except FileExistsError: raise ValueError('input staging directory already exists') from None
+    return destination
+
+
+def release_staging(destination):
+    """Drop one session's staged inputs once the child has consumed them."""
+    try:
+        shutil.rmtree(destination)
+    except FileNotFoundError:
+        pass
+
+
+def stage_file(destination, number, name, data):
+    """Write one verified byte string so the child can open it by path."""
+    staged_name(name)
+    directory = destination/('%04d' % number); directory.mkdir()
+    path = directory/name
+    with path.open('xb') as stream: stream.write(data)
+    return str(path)
+
+
+def stage_bytes(destination, entries):
+    """Stage verified byte strings one at a time, releasing each snapshot."""
+    entries = list(entries)
+    for name, _ in entries:
+        staged_name(name)
+    staging_directory(destination, [len(data) for _, data in entries])
+    return [stage_file(destination, number, name, data)
+            for number, (name, data) in enumerate(entries)]
+
+
+def read_owned(path, size, digest):
+    """Read a staged copy this run owns and require the pinned length/digest."""
+    with path.open('rb') as stream:
+        data = read_bounded(stream, size, exact=size)
+    if hashlib.sha256(data).hexdigest() != digest:
+        raise ValueError('staged snapshot differs from its pin')
+    return data
 
 
 def trace_contract(trace, count):
@@ -54,34 +222,49 @@ def validate_manifest(manifest, profile, kind, count):
 
 
 def measure(root, index, encoder, work, profile, kind, count):
-    manifest = json.loads(verified(root,profile+'/'+kind+'/manifest.json',index).read_text())
+    manifest = json.loads(verified_bytes(root,profile+'/'+kind+'/manifest.json',index))
     validate_manifest(manifest,profile,kind,count)
-    frames = manifest['frames']; inputs=[]; packets=[]
-    sdk_trace=verified(root,profile+'/'+kind+'/packets/trace.tsv',index).read_text().splitlines()
+    frames = manifest['frames']
+    sdk_trace=verified_bytes(root,profile+'/'+kind+'/packets/trace.tsv',index).decode('utf-8').splitlines()
     expected_trace=['%d\t%d\tframe_%d.cfhd' % (f['frame_index'],f['sdk_byte_length'],f['frame_index']) for f in frames]
     if sdk_trace!=expected_trace: raise ValueError('original SDK trace count/order/size mismatch')
     for f in frames:
-        src=verified(root,f['input'],index); packet=verified(root,f['packet'],index)
-        if (sha_file(src)!=f['input_sha256'] or src.stat().st_size!=f['input_byte_length'] or
-            sha_file(packet)!=f['sdk_sha256'] or packet.stat().st_size!=f['sdk_byte_length']):
+        if (index.get(f['input'])!=(f['input_byte_length'],f['input_sha256']) or
+            index.get(f['packet'])!=(f['sdk_byte_length'],f['sdk_sha256'])):
             raise ValueError('frame/transfer provenance mismatch')
-        q,s,t,masks=packet_tables(packet.read_bytes())
-        if (q,s,t,masks)!=(f['packet_quant'],f['packet_scale'],f['packet_tags'],f['metadata_mask_ranges']):
-            raise ValueError('packet tables/tags differ from manifest')
-        inputs.append(str(src));packets.append(packet)
-    directory=work/profile/kind
-    # A fresh directory is mandatory; stale emitted packets cannot fill gaps.
-    if directory.exists(): raise ValueError('work output already exists')
-    # The CLI owns and publishes only its final fresh output directory; the
-    # validator owns the per-profile parent inside its unique run.
-    directory.parent.mkdir(parents=True, exist_ok=True)
-    prefix=[sys.executable,str(encoder)] if encoder.suffix=='.py' else [str(encoder)]
-    subprocess.run(prefix+['--coefficient-hash','off','--quality',profile,str(directory)]+inputs,
-                   check=True,capture_output=True,text=True)
+    # The child receives staged copies of the verified inputs, not corpus paths.
+    declared=[size for f in frames for size in (index[f['input']][0],index[f['packet']][0])]
+    staging=staging_directory(work/'staged'/profile/kind,declared)
+    try:
+        inputs=[];packets=[]
+        for number,f in enumerate(frames):
+            source=verified_bytes(root,f['input'],index)
+            packet=verified_bytes(root,f['packet'],index)
+            q,s,t,masks=packet_tables(packet)
+            if (q,s,t,masks)!=(f['packet_quant'],f['packet_scale'],f['packet_tags'],f['metadata_mask_ranges']):
+                raise ValueError('packet tables/tags differ from manifest')
+            inputs.append(stage_file(staging,2*number,Path(f['input']).name,source))
+            packets.append(stage_file(staging,2*number+1,Path(f['packet']).name,packet))
+        directory=work/profile/kind
+        # A fresh directory is mandatory; stale emitted packets cannot fill gaps.
+        if directory.exists(): raise ValueError('work output already exists')
+        # The CLI owns and publishes only its final fresh output directory; the
+        # validator owns the per-profile parent inside its unique run.
+        directory.parent.mkdir(parents=True, exist_ok=True)
+        prefix=[sys.executable,str(encoder)] if encoder.suffix=='.py' else [str(encoder)]
+        subprocess.run(prefix+['--coefficient-hash','off','--quality',profile,str(directory)]+inputs,
+                       check=True,capture_output=True,text=True)
+        return _compare_frames(directory,frames,packets,profile,count)
+    finally:
+        release_staging(staging)
+
+
+def _compare_frames(directory,frames,packets,profile,count):
     trace=json.loads((directory/'trace.json').read_text())['frames'];trace_contract(trace,count)
     rows=[]
-    for f,actual,path in zip(frames,trace,packets):
-        idx=f['frame_index']; sdk=path.read_bytes(); ours=(directory/('frame_%04d.cfhd'%idx)).read_bytes()
+    for f,actual,packet_path in zip(frames,trace,packets):
+        idx=f['frame_index']; ours=(directory/('frame_%04d.cfhd'%idx)).read_bytes()
+        sdk=read_owned(Path(packet_path),f['sdk_byte_length'],f['sdk_sha256'])
         norm_sdk=sample.normalized_sample(sdk,sample.parse_sample(sdk),f['metadata_mask_ranges'])
         norm_ours=sample.normalized_sample(ours,sample.parse_sample(ours),f['metadata_mask_ranges'])
         q,s,t,m=packet_tables(ours)
@@ -143,16 +326,16 @@ def main():
     a=p.parse_args();root=a.corpus.resolve()
     if a.expect_negative_ramp and (a.require_hold or a.sequences_only):
         p.error('negative ramp is separate from positive qualification')
-    if sha_file(root/'TRANSFER_SHA256.tsv')!=a.index_sha256: raise ValueError('transfer index pin mismatch')
-    index=load_transfer_index(root)
+    index=pinned_index(root,a.index_sha256)
     # Verify every indexed artifact, including manifests and original capture traces.
     for rel in index: verified(root,rel,index)
-    inventory=json.loads(verified(root,'manifest.json',index).read_text())
+    inventory=json.loads(verified_bytes(root,'manifest.json',index))
     if (not isinstance(inventory, dict) or
         type(inventory.get('schema_version')) is not int or
         inventory['schema_version'] != 1 or inventory.get('profiles') != list(PROFILES)):
         raise ValueError('stale root manifest')
-    if inventory.get('capture_source_sha256')!=sha_file(verified(root,'provenance/sdk_packet_capture.cpp',index)):
+    capture=verified_bytes(root,'provenance/sdk_packet_capture.cpp',index)
+    if inventory.get('capture_source_sha256')!=hashlib.sha256(capture).hexdigest():
         raise ValueError('capture source snapshot mismatch')
     expected_sources=['upstream/EncoderSDK/CFHDEncoder.cpp','upstream/EncoderSDK/SampleEncoder.cpp',
                       'upstream/Codec/encoder.c','upstream/Codec/quantize.c','upstream/Codec/config.h']
