@@ -427,6 +427,9 @@ option(HYPERCINE_ENABLE_VULKAN_INVERSE "Enable internal Vulkan inverse 2-6 exper
 if(HYPERCINE_ENABLE_VULKAN_INVERSE AND (NOT HYPERCINE_ENABLE_VULKAN OR NOT HYPERCINE_BUILD_STANDALONE))
     message(FATAL_ERROR "Vulkan inverse requires HYPERCINE_ENABLE_VULKAN=ON and HYPERCINE_BUILD_STANDALONE=ON")
 endif()
+# HYPERCINE_BUILD_STANDALONE is declared once, at the top, because the policy
+# guards above run before CUDA compiler detection. A second declaration here
+# would silently shadow it (and could reset a cache value mid-configure).
 option(HYPERCINE_REQUIRE_EXTERNAL_DECODE "Require standalone FFmpeg decode tests" OFF)
 # This path intentionally returns before any SDK include directory or target.
 set(HYPERCINE_QUALITY_ORACLE_ROOT "" CACHE PATH "Optional verified Windows quality-profile corpus root")
@@ -664,6 +667,11 @@ if(HYPERCINE_BUILD_STANDALONE)
     endif()
     if(HYPERCINE_BUILD_TESTS)
         enable_testing()
+        # #115: the telemetry sampler/writer tests compile source slices of the
+        # actual standalone encoder and benchmark writers. Registered here, not
+        # before the quality-state-only branch: that mode must keep its own
+        # contract and must not gain telemetry targets (review 6048815961, item 3).
+        include(cmake/TelemetryTests.cmake)
         add_executable(test_wavelet_simd_packets tests/test_wavelet_simd_packets.cpp)
         target_link_libraries(test_wavelet_simd_packets PRIVATE hypercine_wavelet_simd hypercine_standalone)
         add_test(NAME wavelet_simd_packets COMMAND test_wavelet_simd_packets

@@ -76,6 +76,12 @@ REQUIRED = {
     # a silent BGRA/CPU substitution for a GPU-native request stay green.
     'encoder_native_planes_normal', 'encoder_native_planes_optimized',
     'encoder_move_ownership',
+    # #115: the telemetry contract must never silently leave the standalone
+    # inventory. Both Python modes and the C++ sampler test are registered, so
+    # dropping any of the three registrations fails this inventory instead of
+    # leaving a green strict run with no telemetry coverage.
+    'phase3a_telemetry', 'phase3a_telemetry_json',
+    'phase3a_telemetry_json_optimized',
     'encoder_profile_session_matrix', 'overbitrate_hysteresis_sdk_sequence',
     'wavelet_simd_exact', 'wavelet_simd_packets',
     'wavelet_cpu_bounds',
@@ -574,6 +580,11 @@ REQUIRED_COMMAND_SPECS = {
     'p7_json_contract': (('{python}', '{source}/tests/macos_decode_portability/test_json_contract.py',), ('p7', 'validation',), 60),
     'p7_plane_contract': (('{python}', '{source}/tests/macos_decode_portability/test_baseline.py',), ('p7', 'validation',), 60),
     'p7_public_sdk_fixture': (('{python}', '{source}/tests/macos_decode_portability/baseline.py', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--verify', '{source}/tests/macos_decode_portability/../../docs/validation/macos-decode-p7/public-sdk-fixture.json',), ('external-decode', 'p7', 'validation',), 180),
+    # #115: bind the three telemetry registrations to their actual commands so
+    # the strict inventory cannot pass on a name without a matching CTest entry.
+    'phase3a_telemetry': (('{target:test_phase3a_telemetry}',), ('cpu', 'diagnostics', 'telemetry'), 120),
+    'phase3a_telemetry_json': (('{python}', '-B', '{source}/tests/test_phase3a_telemetry_json.py', '{target:test_phase3a_telemetry}'), ('cpu', 'diagnostics', 'telemetry'), 120),
+    'phase3a_telemetry_json_optimized': (('{python}', '-B', '-O', '{source}/tests/test_phase3a_telemetry_json.py', '{target:test_phase3a_telemetry}'), ('cpu', 'diagnostics', 'telemetry'), 120),
     'profile_enter_contract': (('{target:test_profile_enter_contract}',), ('cpu', 'encoder', 'profile',), 120),
     'qualification_report_contract': (('{python}', '-B', '{source}/ci/test_summarize_qualification.py',), ('reference-oracle', 'validation',), 120),
     'quality_state_corpus_contract': (('{python}', '-B', '{source}/tests/test_quality_state_corpus.py',), ('oracle-contract', 'quality',), 30),
