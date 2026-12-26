@@ -306,6 +306,143 @@ not skip the gap and still report success. `environment.logical_cpus` is
 records do not contain the measurement host's logical CPU count; a previous
 revision stamped the integer 48 anyway.
 
+## CPU-only Linux lane baseline receipt (S1, 2026-12-25)
+
+**Evidence:** [`docs/validation/rca159_cpu_baseline_2026-12-25.json`](validation/rca159_cpu_baseline_2026-12-25.json).
+
+This section and the JSON are the S1 receipt for the Linux x86-64 CPU-only lane:
+one documented command set and one committed sanitized JSON, so later slices cite a
+receipt instead of a plan comment. All values below were measured on 2026-12-25 at
+base commit `34cb6583bb83640f8bb61cc0fdb16f42393ee4e9`, tree
+`d0299bbaac82b552ba8771aafc3b0e8c6e23c744` (clean shallow clone of `origin/main`),
+not transcribed from the 2026-12-13 slice-plan numbers.
+
+- **Host class:** AMD EPYC 7601, 48 logical CPUs (4 sockets x 6 cores x 2 threads),
+  no GPU, no AVX-512 flags, Debian GNU/Linux 13, GCC 14.2.0, CMake 3.31.6,
+  Python 3.13.5.
+- **Configure:** exit 0, 5.76 s wall; options listed in the command below.
+  Vulkan, Vulkan-inverse and standalone stay at their default `OFF`, which is what
+  makes the lane GPU-free without any extra flag.
+- **Build:** exit 0, 30.8 s wall with `-j8`, 39 targets linked, 2 warnings — both
+  in frozen `upstream/` sources (`DemoasicFrames.cpp`, `convert.c`).
+- **Inventory:** `ctest -N` reports 118 tests.
+- **Suite:** 118/118 passed, 0 failed, 96.36 s wall with `-j8`.
+
+Reproduce from the repository root:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+      -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_METAL=OFF \
+      -DPython3_EXECUTABLE=/usr/bin/python3 -DHYPERCINE_BUILD_TESTS=ON
+cmake --build build -j8
+ctest --test-dir build -N
+TMPDIR=/tmp ctest --test-dir build -j8 --output-on-failure
+```
+
+A neutral `TMPDIR` matters for the negative subtest `test_nonrepository_fails` of
+`upstream_immutable_guardrails`: if the caller's `TMPDIR` is itself inside a git
+checkout, that subtest fails while the other 117 pass. With a neutral `TMPDIR` the
+suite is 118/118. This is a shell-environment effect, not a repository defect.
+
+**Scope:** build and CPU-only test suite only. No packet, no original-SDK
+matched-packet parity, no decode-output oracle and no GPU backend were exercised;
+the numbers bind to the commit/tree above and do not transfer to another SHA.
+The gate stays `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
+
+## Bounded synthetic control arm (S3, pre-registered 2026-12-25)
+
+This slice adds a bounded, test-only synthetic control probe
+(`tests/reference_decode/synthetic_control.py`) that records a divergent-frame
+rate and the frame-digest population on a Linux CPU-only host **without** the
+private pinned packet. It needs no private bytes and is not a substitute
+oracle: its evidence kind is `linux_synthetic_control`, its classification is
+`SYNTHETIC_CONTROL`, and it is **never** reported as `PASS` and never as
+`original_sdk_matched_input`.
+
+**Pre-registered before any measured run** (fixed in code as `PREREGISTRATION`
+and in this section):
+
+| Arm | Fresh processes | Calls per process | Decode calls |
+| --- | ---: | ---: | ---: |
+| `within_process` | 10 | 10 | **100** |
+| `fresh_process` | 60 | 1 | **60** |
+
+- Input: deterministic 1920x1080 BGRA gradient encoded **once per run** by the
+  test-only `tests/reference_decode/rca159_synthetic_probe.cpp`; every call
+  decodes a fresh copy of the same synthetic packet bytes (no private packet,
+  and an in-place bitstream mutation cannot leak between calls).
+- Arm configuration: `TAG_CPU_MAX` metadata cap 8, single-CPU affinity
+  (`affinity_cpus = 1`); both values are recorded on every call.
+- Child deadline: **20 s**; on expiry the child process group is killed.
+- Bounds: one fixed-size child stdout read buffer (64 KiB) and a bounded child
+  output size; the process file reader is bounded too. No private paths and no
+  raw packet bytes are written to the summary.
+- Statistic: divergent calls are calls whose `frame_sha256` differs from the
+  modal digest for the **same call ordinal within the arm**. Repeated decodes
+  in one process advance a deterministic per-call phase in the frozen SDK, so
+  ordinal grouping separates that phase from true non-determinism; the
+  fresh-process arm has only ordinal 0. Each arm reports its digest population
+  and a **Wilson 95% interval**, not a bare point estimate.
+- Output: one `*.jsonl` per fresh process under
+  `<out>/within_process/` and `<out>/fresh_process/`, in the existing probe
+  vocabulary consumed by `ci/build_rca159_evidence.py`, plus a sanitized
+  `synthetic_control_summary.json`.
+- Fail-closed: a missing arm, missing/truncated process file, missing
+  measurement field, non-zero decode code, skipped call ordinal, timeout, or a
+  run whose sample sizes differ from the pre-registered n reports
+  `BLOCKED_INCOMPLETE` and exits 1; it never silently passes.
+
+Reproduce (with the built `rca159_synthetic_probe` target):
+
+```sh
+python3 -B tests/reference_decode/synthetic_control.py \
+  --probe build/tests/rca159_synthetic_probe --out rca159-synthetic
+python3 ci/build_rca159_evidence.py rca159-synthetic-builder.json rca159-synthetic
+# Re-evaluate an existing sweep without running; exits 1 if any arm is missing:
+python3 -B tests/reference_decode/synthetic_control.py --evaluate rca159-synthetic
+```
+
+Measured receipt: [`docs/validation/rca159_synthetic_control_2026-12-25.json`](validation/rca159_synthetic_control_2026-12-25.json).
+See the result section immediately below.
+
+### Result — pre-registered synthetic control run (2026-12-25)
+
+Run on this host (AMD EPYC 7601, 48 logical CPUs, Linux x86-64 CPU-only) after
+the pre-registration above, with one synthetic packet of 364240 bytes
+(`packet_sha256` recorded in the receipt) decoded by every process. The
+receipt is the sanitized summary written by the probe; it carries **no private
+paths and no raw packet bytes**.
+
+| Arm | Processes | Calls | Divergent | Rate | Wilson 95% interval | Distinct digests |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `within_process` (10 x 10) | 10 | 100 | 23 | **23.0%** | 15.84% – 32.15% | 31 |
+| `fresh_process` (60 x 1) | 60 | 60 | 18 | **30.0%** | 19.90% – 42.51% | 13 |
+| combined (descriptive) | 70 | 160 | 41 | **25.6%** | 19.49% – 32.91% | 42 |
+
+- Arm configuration recorded on every call: `cpu_max = 8`,
+  `decoder_threads = 5`, `worker_threads = 4`, `affinity_cpus = 1`,
+  `oversubscribed = true`; all 160 calls returned `code = 0` at
+  1920x1080, pitch 7680.
+- Evidence kind: `linux_synthetic_control`; classification:
+  `SYNTHETIC_CONTROL`; `original_sdk_oracle = false`; never `PASS`.
+- The fresh-process arm's modal digest is the single-call digest
+  (`b9312ee5...`); the within-process arm reports a modal digest per call
+  ordinal because repeated decodes advance the frozen SDK's deterministic
+  per-call phase. Ordinal 9 was 10/10 modal; ordinals 0 and 1 showed the most
+  scatter, consistent with sampling noise under a shared host.
+- These rates agree in order with the earlier packet-based synthetic batches
+  (19.4% / 23.0% range), but they are **host-specific**: this is a synthetic
+  gradient control without the private packet, not an oracle, not matched-input
+  parity, and not a release gate. The gate stays
+  `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
+- Negative and mutation controls: the contract test (`17` methods) covers
+  missing/truncated arms, a packet digest that differs across processes, an
+  encode failure, failed children, a removed/non-positive timeout, a hanging
+  child killed at the deadline, and label/interval/count mutation checks; all
+  fail-closed paths report `BLOCKED_INCOMPLETE` and exit 1, never `PASS`.
+  `ci/build_rca159_evidence.py` consumes the same sweep directory and reports
+  the same 2 cells / 160 calls at 23.0% and 30.0% (ordinal-aware builder).
+
 ## Suggested next step
 
 The ratio walk requested by the previous pass is done, and it replaced the "sharp at

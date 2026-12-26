@@ -22,7 +22,9 @@ from math import comb
 
 def load_cell(path):
     rows = []
+    per_process = []
     for name in sorted(glob.glob(os.path.join(path, "*.jsonl"))):
+        count = 0
         for line in open(name, encoding="utf-8"):
             line = line.strip()
             if not line.startswith("{"):
@@ -31,7 +33,9 @@ def load_cell(path):
             if "call" not in record:
                 continue
             rows.append(record)
-    return rows
+            count += 1
+        per_process.append(count)
+    return rows, per_process
 
 
 def normalise(record):
@@ -51,25 +55,50 @@ def normalise(record):
         "width": record.get("w", record.get("width")),
         "height": record.get("h", record.get("height")),
         "pitch": record.get("pitch"),
+        "call": record.get("call"),
     }
 
 
 def summarise(path, experiment):
-    raw = load_cell(path)
+    raw, per_process = load_cell(path)
     if not raw:
         return None
     rows = [normalise(r) for r in raw]
     if any(r["digest"] is None for r in rows):
         return None
     counts = collections.Counter(r["digest"] for r in rows)
-    modal, modal_calls = counts.most_common(1)[0]
+    ordinals = sorted({r["call"] for r in rows if r["call"] is not None})
+    if len(ordinals) <= 1:
+        modal, modal_calls = counts.most_common(1)[0]
+        modal_by_ordinal = None
+    else:
+        # Repeated in-process decodes advance a deterministic per-call phase
+        # in the frozen SDK. Count divergence against the same ordinal's modal
+        # digest so a cumulative cell keeps a meaningful rate.
+        modal = None
+        modal_calls = 0
+        modal_by_ordinal = []
+        for ordinal in ordinals:
+            group = [r["digest"] for r in rows if r["call"] == ordinal]
+            digest, count = collections.Counter(group).most_common(1)[0]
+            modal_calls += count
+            modal_by_ordinal.append({
+                "call": ordinal,
+                "decode_calls": len(group),
+                "modal_frame_sha256": digest,
+                "modal_frame_calls": count,
+                "divergent_calls": len(group) - count,
+                "distinct_frame_digests": len(set(group)),
+            })
     first = rows[0]
+    calls_per_process = sorted(set(per_process))
     return {
         "experiment": experiment,
         "cell": os.path.basename(path),
-        "fresh_processes": len(glob.glob(os.path.join(path, "*.jsonl"))),
+        "fresh_processes": len(per_process),
         "decode_calls": len(rows),
-        "calls_per_process": 1,
+        "calls_per_process": (calls_per_process[0] if len(calls_per_process) == 1
+                              else calls_per_process),
         "affinity_cpus": first["cpus"],
         "decoder_threads": first["threads"],
         "worker_threads": first["workers"],
@@ -81,6 +110,7 @@ def summarise(path, experiment):
         "divergent_calls": len(rows) - modal_calls,
         "divergence_rate_pct": round(100.0 * (len(rows) - modal_calls) / len(rows), 2),
         "distinct_frame_digests": len(counts),
+        "modal_by_ordinal": modal_by_ordinal,
         "status_codes": sorted({r["code"] for r in rows}),
         "geometry": sorted({(r["width"], r["height"], r["pitch"]) for r in rows}),
         "modal_frame_sha256": modal,
@@ -126,7 +156,7 @@ def main():
     d_sat = sum(c["divergent_calls"] for c in sat)
     p = fisher_two_sided(d_over, n_over, n_sat, d_over + d_sat) if cells else None
 
-    modals = {c["modal_frame_sha256"] for c in cells}
+    modals = {c["modal_frame_sha256"] for c in cells if c["modal_frame_sha256"]}
     codes = sorted({code for c in cells for code in c["status_codes"]})
 
     doc = {
