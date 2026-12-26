@@ -427,7 +427,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 156)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 160)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
         self.assertEqual(len(paths), 68)
         self.assertEqual(len(set(paths)), 68)
@@ -748,7 +748,7 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         return bindings
 
     def test_six_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 156)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 160)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
         self.assertEqual(len(paths), 74)
@@ -822,7 +822,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         return paths
 
     def test_six_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 156)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 160)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -1942,7 +1942,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 156
+    specifications = 160
     fixture_files = 4
     fixture_directories = 2
     fixture_paths = 6
@@ -2150,7 +2150,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_107_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 156)
+        self.assertEqual(len(specs), 160)
         with_path, roots, other = self.source_token_bindings(specs)
         self.assertEqual((len(with_path), len(roots), other), (107, 2, 0))
         self.assertEqual(len(with_path) + len(roots) + other, 109)
@@ -2213,7 +2213,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (156, 109, 107, 2, 0, 74, 68, 63, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
+            (160, 109, 107, 2, 0, 74, 68, 63, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
             self.assertEqual((len(paths), len(files), len(directories)), (6, 4, 2))
