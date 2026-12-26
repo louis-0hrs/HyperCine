@@ -139,6 +139,13 @@ CPU frontend does not qualify native Metal, CUDA or Vulkan behavior.
 | A11/A13/A14 — CI policy and maintenance | Qualify stable aggregate checks, scoped leak checking, explicit permissions/timeouts and pinned action revisions before changing branch enforcement. | Review event routing and required checks against the existing hosted-compute budget and owner-controlled Mac routing. |
 | A15 — product acceptance | Complete long-session and timebase tests, original-SDK provenance, backend qualification and SMPTE VC-5 conformance work. | Actual named platform/corpus/hardware evidence; public synthetic samples and successful Linux CTest do not replace these gates. |
 
+The `reference_decode/contract.py` entry of the unbounded-readers row is now
+bounded: the caller-supplied evidence is read through one descriptor-bound
+extent of at most 1 MiB, short reads are accumulated, and one byte beyond the
+extent is refused, so the parser never sees bytes an earlier size check did not
+admit. The other five named readers in that row stay open and keep their own
+lanes; this note does not close them.
+
 ## Publication and native qualification boundary
 
 This candidate does not include the #361/#370 code or ancestry. The historical

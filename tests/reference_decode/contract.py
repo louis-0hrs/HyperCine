@@ -10,11 +10,15 @@ Missing evidence never becomes a successful encoder or release gate.
 import argparse
 import json
 import math
+import os
 from pathlib import Path
 import re
+import stat
 
 SHA256 = re.compile(r'[0-9a-f]{64}\Z')
 MAX_CALLS = 150  # At most 30 independent processes, five calls each.
+MAX_EVIDENCE_BYTES = 1024 * 1024  # Diagnostic bound for one evidence document.
+READ_CHUNK = 64 * 1024
 
 
 def finite_measurement(value):
@@ -144,14 +148,49 @@ def strict_document(text):
                       parse_float=finite_float)
 
 
+def read_extent(stream, maximum):
+    """Read at most `maximum` bytes and refuse one byte beyond that extent.
+
+    A size observed before the read is not a bound: the input can grow or be
+    replaced after that check. Every read therefore carries the remaining
+    budget, short reads are accumulated, and only an empty read denotes EOF.
+    """
+    if type(maximum) is not int or maximum <= 0:
+        raise ValueError('invalid evidence read limit')
+    chunks = []
+    remaining = maximum
+    while remaining:
+        block = stream.read(min(READ_CHUNK, remaining))
+        if not block:
+            break
+        chunks.append(block)
+        remaining -= len(block)
+    if not remaining and stream.read(1):
+        raise ValueError('evidence exceeds diagnostic bound')
+    return b''.join(chunks)
+
+
+def evidence_text(path):
+    """Read caller-supplied evidence through one descriptor-bound extent.
+
+    Caller-supplied evidence is not trusted to keep the size an earlier stat
+    observed, so the bytes that are parsed are exactly the bytes this read
+    admitted and bounded.
+    """
+    flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+    fd = os.open(path, flags)
+    with os.fdopen(fd, 'rb', buffering=0) as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError('evidence must be a regular file')
+        return read_extent(stream, MAX_EVIDENCE_BYTES).decode('utf-8')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('evidence', type=Path)
     args = parser.parse_args()
     try:
-        if args.evidence.stat().st_size > 1024 * 1024:
-            raise ValueError('evidence exceeds diagnostic bound')
-        result = report(strict_document(args.evidence.read_text(encoding='utf-8')))
+        result = report(strict_document(evidence_text(args.evidence)))
     except (OSError, KeyError, TypeError, ValueError, RecursionError):
         # Never echo untrusted evidence or paths in a publishable diagnostic.
         print(json.dumps({'schema_version': 1, 'classification': 'INVALID_EVIDENCE',
