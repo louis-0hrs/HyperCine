@@ -57,8 +57,15 @@ All kernel arithmetic is integer; no float approximation is involved.
   only the four existing explicit variable metadata values.
 
 The fixed-Q2 encoder, upstream SDK, CUDA sources and reference fixtures remain
-unchanged. The FilmScan3 encoder domain remains **1920×1080 BGRA8, progressive
-YUV422 p10, GOP1**, within the existing 2,097,152-pixel allocation budget.
+unchanged. The current FilmScan3 encoder is not limited to 1080p: the allocation
+bound is `kMaxPlaneElements = 3840u * 2160u` in `include/hypercine/standalone.h`,
+4K remains experimental pending original-SDK reference qualification
+(`include/hypercine/filmscan3.h`), and the explicit experimental Metal session
+geometries, including 3840×2160, are listed in
+`docs/ENCODER_METAL_SESSIONS.md`. The dated S2 Release run on exact `main` HEAD
+`78655aac22294a61b28abaf75c389a8b1d9bd0aa` is recorded in
+`docs/validation/metal-logs/2026-12-15-s2-metal-evidence.md` (194/194 CTest PASS,
+0 skipped).
 
 ## Hard gates and reference data
 
