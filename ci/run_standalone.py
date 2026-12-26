@@ -55,6 +55,8 @@ REQUIRED = {
     'rgb444_p12_transform_contract',
     # #17 S2: the synthetic p12 synthesis reference pins only hashes/lengths.
     'rgb444_p12_reference',
+    # #17 S3: the p12 entropy frontend consumes every frozen sample payload.
+    'rgb444_p12_entropy',
     # #144: the descale contract oracle and its rule-removal harness. The
     # second is what proves the first is not a same-author comparison: losing
     # either registration returns slice 2 to grading itself.
@@ -586,6 +588,7 @@ REQUIRED_COMMAND_SPECS = {
     'rgb444_p12_quality_pin': (('{python}', '{source}/tests/reference_formats/test_rgb444_p12_quality.py',), ('p12', 'rgb444', 'validation',), 120),
     'rgb444_p12_quality_table': (('{target:test_rgb444_p12_quality}',), ('cpu', 'p12', 'quality', 'rgb444',), 30),
     'rgb444_p12_reference': (('{target:tests/rgb444_reference/test_rgb444_p12_reference}', '{source}/benchmarks/results/issue17_rgb444_p12_reference_model.json',), ('cpu', 'rgb444', 'reference',), 300),
+    'rgb444_p12_entropy': (('{target:tests/rgb444_reference/test_rgb444_p12_entropy}', '{source}/upstream/Example/videos/CFHDsample444.AVI', '{source}/benchmarks/results/issue17_rgb444_p12_entropy_model.json',), ('cpu', 'entropy', 'rgb444', 'reference',), 300),
     'rgb444_p12_transform_contract': (('{target:test_rgb444_transform}',), ('cpu', 'rgb444', 'transform',), 300),
     'rgb444_packet_probe': (('{python}', '{source}/tests/reference_formats/test_rgb444_probe.py',), ('rgb444', 'validation',), 60),
     'rgb444_rg48_allocation_failure': (('{target:test_rgb444_rg48_allocation}',), ('cpu', 'negative-control', 'rgb444',), 20),

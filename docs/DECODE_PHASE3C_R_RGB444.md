@@ -121,6 +121,66 @@ the command above at probe blob
 framing tags, per-channel lowpass/highpass geometry and every opaque band
 payload digest.
 
+## Entropy frontend (S3, research reference only)
+
+`tests/rgb444_reference/rgb444_p12_entropy.{h,cpp}` is a second research-only
+model. It entropy-decodes the highpass payloads of the same frozen sample and
+reads the lowpass payloads, still without an inverse wavelet, packet writer,
+SDK link or pixel reconstruction.
+
+- **Framing:** the model re-parses the RIFF/AVI chunks and the CFHD sample,
+  level and subband tags, and requires the same RGB444 p12 contract: three
+  channels (stream order G, R, B), one lowpass and subbands 1..9 per channel,
+  identical `(level, orientation) -> subband` mapping and geometry across the
+  channels, and 30 bands per packet.
+- **Highpass codebook:** every highpass band declares encoding 3 (runlengths)
+  and `coding_flags = 1`: codebook set 1 (frozen `table17m`/`table17z`, 256
+  magnitude and 8 zero-run codes) with difference coding off. The band-end code
+  is the frozen 26-bit `0x03114BA3` (`table17s`). The model walks the frozen
+  prefix code itself (no upstream link, no generated FSM table).
+- **Decoded values:** each magnitude is expanded by the cubic companding
+  (`m + floor(768*m^3 / 256^3)` for `m < 264`), signed by the following sign
+  bit, multiplied by the band quantization and stored as signed 16-bit; this is
+  the value the frozen decoder places in the band. No decoder coefficient in
+  this sample reaches the int16 storage wrap.
+- **Complete consumption:** a highpass band must end on its band-end code with
+  exactly `width * height` coefficients; the byte holding the band-end code
+  must close the payload on its 4-byte trailer boundary (`band trailer` tag
+  56/0), so no payload byte is skipped or left over. Lowpass payloads are
+  `width * height` big-endian signed 16-bit samples.
+- **Round trip:** every decoded highpass plane divided by its band quantization
+  re-encodes byte-identically through the independent legacy writer oracle
+  (`tests/entropy_legacy.h::PackHighpass`); every lowpass payload reserializes
+  byte-identically. This is an encoder-oracle cross-check of the decoded
+  entropy symbols, not a pixel or SDK result.
+- **Refusals:** truncated or extended payloads, a zero quantization, difference
+  coding, another codebook set, a non-runlengths encoding, a wrong band
+  geometry, a wrong band header/trailer tag, duplicate subbands or channels,
+  inconsistent level geometry, a wrong frame width and a truncated or non-RIFF
+  container are all rejected with `std::invalid_argument`.
+
+Measured on the frozen sample with `test_rgb444_p12_entropy` (Windows x86_64,
+MSVC, Ninja Release, SDK-free standalone):
+
+| Measure | Value |
+| --- | --- |
+| Packets | 24 (first two: 890,036 and 238,268 bytes) |
+| Bands | 720 = 72 lowpass + 648 highpass (30 per packet) |
+| Payload bytes | 9,488,112 total (highpass 172..94,736 bytes) |
+| Coefficient count | 149,299,200 = 24 x 3 x 1920 x 1080 |
+| Nonzero coefficients | 6,299,780 (4,206,534 highpass, 2,093,246 lowpass) |
+| Band-end codes / fully consumed | 648 / 720 |
+| Round-trip byte matches | 720 (648 legacy writer, 72 raw reserialization) |
+| Highpass quantization values | 32, 48, 256, 384, 512, 768 |
+| Determinism | two passes produce the identical report |
+
+The committed output is
+`benchmarks/results/issue17_rgb444_p12_entropy_model.json`; it contains only
+geometry, tag values, lengths and SHA-256 digests, never payload bytes or
+machine paths. The first band digests match the structural probe:
+lowpass payload `c9a2c5b37499be763b8860eec5dc348fb9f557b9bba148fd0ee1cb7adf3a5cfb`,
+first highpass payload `4d317463dbcbada627800f866d782a821c81884b61f8af3e8d7e77cd0985d746`.
+
 ## Remaining work and limits
 
 - **F1/F2 differential:** not performed in this run. The private
@@ -128,9 +188,13 @@ payload digest.
   the automated worktree, so no private packet was read. This is reported as
   `BLOCKED_SHARED_CORPUS_STORAGE` for the differential step, not as a parser
   failure. No private location or filename is published here.
-- **No entropy decode:** the highpass payloads remain opaque; only lengths and
-  hashes are checked.
-- **No pixel parity:** the G/R/B order is source-derived, not decoded.
+- **Entropy decode is research-only and highpass/lowpass only:** the model
+  recovers band coefficients, not inverse-transformed planes. It covers one
+  codebook set (17), no difference coding, one progressive GOP-1 layout and
+  none of the other band encodings (16-bit, lossless) or formats.
+- **No pixel parity:** the G/R/B order is source-derived; the S2 synthesis
+  model and this frontend are not composed or compared with SDK pixels, and
+  the encoder-oracle round trip proves symbol identity only.
 - **No RGBA4444, Bayer, stereo, interlaced or GOP-2:** those formats have
   different framing and remain separate research paths.
 - **No production promotion:** the production path must stay fail-closed for

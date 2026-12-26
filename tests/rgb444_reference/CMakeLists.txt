@@ -21,3 +21,17 @@ add_test(NAME rgb444_p12_reference
         "${PROJECT_SOURCE_DIR}/benchmarks/results/issue17_rgb444_p12_reference_model.json")
 set_tests_properties(rgb444_p12_reference PROPERTIES
     LABELS "cpu;rgb444;reference" TIMEOUT 300)
+add_library(hypercine_rgb444_entropy STATIC rgb444_p12_entropy.cpp)
+target_include_directories(hypercine_rgb444_entropy PUBLIC
+    "${CMAKE_CURRENT_SOURCE_DIR}"
+    "${PROJECT_SOURCE_DIR}/include")
+target_compile_features(hypercine_rgb444_entropy PUBLIC cxx_std_17)
+add_executable(test_rgb444_p12_entropy test_rgb444_p12_entropy.cpp)
+target_link_libraries(test_rgb444_p12_entropy PRIVATE
+    hypercine_rgb444_entropy hypercine_standalone)
+add_test(NAME rgb444_p12_entropy
+    COMMAND test_rgb444_p12_entropy
+        "${PROJECT_SOURCE_DIR}/upstream/Example/videos/CFHDsample444.AVI"
+        "${PROJECT_SOURCE_DIR}/benchmarks/results/issue17_rgb444_p12_entropy_model.json")
+set_tests_properties(rgb444_p12_entropy PROPERTIES
+    LABELS "cpu;rgb444;entropy;reference" TIMEOUT 300)
