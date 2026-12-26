@@ -70,6 +70,9 @@ REQUIRED = {
     'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',
     'optimized_standalone_acceptance',
     'filmscan3_backend_selection', 'entropy_bitexact',
+    # #257 S2: the frozen byte oracle pins the entropy writer's exact bytes
+    # and capacity refusals; its loss must fail the gate inventory.
+    'entropy_pack_oracle',
     'encoder_backend_selection_contract', 'encoder_backend_session_packets',
     'encoder_wire_request_normal', 'encoder_wire_request_optimized',
     # #259: dropping the native YUV422p10 source-domain registrations would let
