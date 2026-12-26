@@ -88,6 +88,18 @@ int32_t select_memory_type(uint32_t type_count, const uint32_t* property_flags,
                            uint32_t memory_type_bits, uint32_t required,
                            uint32_t forbidden);
 
+// The P1 buffer allocator's two-pass policy: prefer base_required plus
+// preferred_extra (HOST_CACHED for the copy-out path), then fall back to
+// base_required alone. Both passes still honour the buffer's own
+// memory_type_bits, so a masked-off cached type can never be selected.
+// Returns -1 when neither pass has an allowed type.
+int32_t select_preferred_memory_type(uint32_t type_count,
+                                     const uint32_t* property_flags,
+                                     uint32_t memory_type_bits,
+                                     uint32_t base_required,
+                                     uint32_t preferred_extra,
+                                     uint32_t forbidden);
+
 } // namespace admission
 } // namespace vulkan
 } // namespace hypercine
