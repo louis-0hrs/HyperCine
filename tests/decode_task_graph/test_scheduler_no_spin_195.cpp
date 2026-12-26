@@ -22,15 +22,17 @@
 #include <sys/resource.h>
 
 #include <atomic>
+#include <cerrno>
 #include <chrono>
 #include <cstdio>
-#include <string>
+#include <optional>
 #include <thread>
 
 namespace {
 
 using hypercine::rca195::wait_for;
 using hypercine::rca195::wait_until;
+using Clock = std::chrono::steady_clock;
 
 // 250 ms of wall time may cost at most 50 ms of user+sys CPU. A yield spin
 // spends roughly the whole window on CPU; a condition-variable wait spends
@@ -40,13 +42,13 @@ constexpr long long kCpuLimitMicroseconds = 50LL * 1000LL;
 
 int failures = 0;
 
-void required(const char* rule, bool holds, const std::string& detail) {
+void required(const char* rule, bool holds, const char* detail) {
     if (holds) {
-        std::printf("WITNESS %s HOLDS %s\n", rule, detail.c_str());
+        std::printf("WITNESS %s HOLDS %s\n", rule, detail);
         return;
     }
     ++failures;
-    std::printf("WITNESS %s BROKEN %s\n", rule, detail.c_str());
+    std::printf("WITNESS %s BROKEN %s\n", rule, detail);
 }
 
 long long cpu_microseconds(const struct rusage& usage) {
@@ -57,8 +59,86 @@ long long cpu_microseconds(const struct rusage& usage) {
            static_cast<long long>(usage.ru_stime.tv_usec);
 }
 
-long long to_microseconds(std::chrono::steady_clock::duration duration) {
+long long to_microseconds(Clock::duration duration) {
     return std::chrono::duration_cast<std::chrono::microseconds>(duration).count();
+}
+
+int process_usage(struct rusage* usage) {
+    return getrusage(RUSAGE_SELF, usage);
+}
+
+template <typename Work, typename ReadUsage = decltype(&process_usage)>
+std::optional<long long> measure_cpu(const char* name, Work work,
+                                     ReadUsage read_usage = process_usage) {
+    struct rusage before{};
+    struct rusage after{};
+    if (read_usage(&before) != 0) {
+        const int error = errno;
+        std::printf("S3-NO-SPIN %s getrusage(before) failed: errno=%d\n", name, error);
+        return std::nullopt;
+    }
+    work();
+    if (read_usage(&after) != 0) {
+        const int error = errno;
+        std::printf("S3-NO-SPIN %s getrusage(after) failed: errno=%d\n", name, error);
+        return std::nullopt;
+    }
+    return cpu_microseconds(after) - cpu_microseconds(before);
+}
+
+bool within_cpu_limit(std::optional<long long> cpu) {
+    return cpu && *cpu >= 0 && *cpu < kCpuLimitMicroseconds;
+}
+
+void check_published_wait(bool delayed_observer) {
+    const char* name = delayed_observer ? "delayed-observer" : "published";
+    const auto publish_after = std::chrono::milliseconds(40);
+    bool observed = false;
+    Clock::duration elapsed{};
+    Clock::duration wait_elapsed{};
+    const auto cpu = measure_cpu(name, [&] {
+        std::atomic<bool> published_flag{false};
+        // Take the baseline CPU sample and a common wall-clock epoch before
+        // the publisher can run. A descheduled observer may see the flag on
+        // its first check; only latency from this epoch is a verdict input.
+        const auto epoch = Clock::now();
+        std::thread publisher([&] {
+            std::this_thread::sleep_until(epoch + publish_after);
+            published_flag = true;
+        });
+        // Force publication before the first predicate check, without using
+        // a second timer to guess when that publication has happened.
+        if (delayed_observer) publisher.join();
+        const auto entered = Clock::now();
+        observed = wait_for([&] { return published_flag.load(); }, 5);
+        const auto finished = Clock::now();
+        elapsed = finished - epoch;
+        wait_elapsed = finished - entered;
+        if (!delayed_observer) publisher.join();
+    });
+    if (cpu) {
+        std::printf("S3-NO-SPIN %s delay_us=%lld elapsed_us=%lld wait_us=%lld cpu_us=%lld\n",
+                    name, to_microseconds(publish_after), to_microseconds(elapsed),
+                    to_microseconds(wait_elapsed), *cpu);
+    }
+    required(delayed_observer ? "delayed-observer-uses-common-epoch"
+                              : "published-wait-returns-promptly",
+             observed && elapsed >= publish_after && elapsed < std::chrono::seconds(2) &&
+                 within_cpu_limit(cpu),
+             "publication at or after 40 ms is observed within 2 s of the common "
+             "epoch (5 s wait budget), using under 50 ms user+sys CPU time");
+}
+
+void check_sampling_failure(int fail_at, const char* name) {
+    int samples = 0;
+    int waits = 0;
+    const auto cpu = measure_cpu(name, [&] { ++waits; }, [&](struct rusage*) {
+        if (++samples != fail_at) return 0;
+        errno = EINVAL;
+        return -1;
+    });
+    required(name, samples == fail_at && waits == fail_at - 1 && !within_cpu_limit(cpu),
+             "a failed sample cannot satisfy the CPU ceiling");
 }
 
 }  // namespace
@@ -68,54 +148,32 @@ int main() {
     //    covers the whole 250 ms window. Only blocking (or a cheap timed
     //    wait) fits under the CPU ceiling; a yield spin cannot.
     {
-        struct rusage before{};
-        struct rusage after{};
-        getrusage(RUSAGE_SELF, &before);
-        const auto started = std::chrono::steady_clock::now();
-        const bool published = wait_until([] { return false; }, kUnpublishedWindow);
-        const auto elapsed = std::chrono::steady_clock::now() - started;
-        getrusage(RUSAGE_SELF, &after);
-        const long long cpu = cpu_microseconds(after) - cpu_microseconds(before);
-        std::printf("S3-NO-SPIN unpublished window_us=%lld elapsed_us=%lld cpu_us=%lld "
-                    "limit_us=%lld\n",
-                    static_cast<long long>(to_microseconds(kUnpublishedWindow)),
-                    to_microseconds(elapsed), cpu, kCpuLimitMicroseconds);
+        bool published = false;
+        Clock::duration elapsed{};
+        const auto cpu = measure_cpu("unpublished", [&] {
+            const auto started = Clock::now();
+            published = wait_until([] { return false; }, kUnpublishedWindow);
+            elapsed = Clock::now() - started;
+        });
+        if (cpu) {
+            std::printf("S3-NO-SPIN unpublished window_us=%lld elapsed_us=%lld cpu_us=%lld "
+                        "limit_us=%lld\n",
+                        to_microseconds(kUnpublishedWindow), to_microseconds(elapsed),
+                        *cpu, kCpuLimitMicroseconds);
+        }
         required("unpublished-wait-is-bounded-and-parks",
-                 !published && elapsed >= kUnpublishedWindow &&
-                     cpu < kCpuLimitMicroseconds,
+                 !published && elapsed >= kUnpublishedWindow && within_cpu_limit(cpu),
                  "a 250 ms wait with no publication returns false after the full "
                  "window and stays under 50 ms user+sys CPU time");
     }
 
-    // 2. Positive control: the wait is a predicate wait, not a plain sleep.
-    //    Another thread publishes after 40 ms; the wait must return true
-    //    promptly, not after the 5 s budget.
-    {
-        std::atomic<bool> published_flag{false};
-        const auto publish_after = std::chrono::milliseconds(40);
-        std::thread publisher([&] {
-            std::this_thread::sleep_for(publish_after);
-            published_flag = true;
-        });
-        struct rusage before{};
-        struct rusage after{};
-        getrusage(RUSAGE_SELF, &before);
-        const auto started = std::chrono::steady_clock::now();
-        const bool observed = wait_for([&] { return published_flag.load(); }, 5);
-        const auto elapsed = std::chrono::steady_clock::now() - started;
-        getrusage(RUSAGE_SELF, &after);
-        publisher.join();
-        const long long cpu = cpu_microseconds(after) - cpu_microseconds(before);
-        std::printf("S3-NO-SPIN published delay_us=%lld elapsed_us=%lld cpu_us=%lld\n",
-                    static_cast<long long>(to_microseconds(publish_after)),
-                    to_microseconds(elapsed), cpu);
-        required("published-wait-returns-promptly",
-                 observed && elapsed >= publish_after &&
-                     elapsed < std::chrono::seconds(2) &&
-                     cpu < kCpuLimitMicroseconds,
-                 "a predicate published after 40 ms wakes the wait well before its "
-                 "5 s budget and stays under 50 ms user+sys CPU time");
-    }
+    // The positive control must observe the predicate rather than sleep for
+    // the entire budget, even if publication precedes the observer's entry.
+    check_published_wait(false);
+    check_published_wait(true);
+
+    check_sampling_failure(1, "injected-before-sample-failure");
+    check_sampling_failure(2, "injected-after-sample-failure");
 
     if (failures) {
         std::printf("S3-NO-SPIN FAIL\n");
