@@ -152,7 +152,7 @@ class FilmScan3ReportProvenance(unittest.TestCase):
         for output in (SENTINEL, '', 'g' * 40, 'a' * 39, 'a' * 41, 'a' * 40 + ' ' + SENTINEL):
             with self.subTest(output=output):
                 def check_output(command, **kwargs):
-                    if command[3:] == ('rev-parse', '--show-toplevel'):
+                    if tuple(command[3:]) == ('rev-parse', '--show-toplevel'):
                         return str(filmscan3.gate.ROOT) + '\n'
                     return output if command[3] == 'rev-parse' else ''
                 with patch.object(filmscan3.subprocess, 'check_output', side_effect=check_output):
