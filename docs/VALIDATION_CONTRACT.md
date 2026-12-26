@@ -179,9 +179,12 @@ absent from every GBR(A) report. `gbrp`, `gbrap` and other 8-bit aliases still
 admit neither pattern.
 
 The `gbrp12le` `checker` and `edges` patterns are measured across all six
-quality options as a 12-report matrix (2 patterns x 6 levels). Those reports
-are measurements, not a quality threshold or pass/fail bound; `gbrap12le` and
-its separate alpha plane are not part of that matrix.
+quality options as a 12-report matrix (2 patterns x 6 levels). The
+`gbrap12le` `checker` and `edges` patterns are measured across all six
+quality options as a separate 12-report matrix (2 patterns x 6 levels), with
+the fourth `A` plane reported as its own component in every row. Those
+reports are measurements, not a quality threshold, pass/fail bound or claim
+that alpha is lossless.
 
 This remains an FFmpeg-only control; the measured host and pinned FFmpeg build
 are recorded in each receipt. No Bayer format is listed by the
@@ -270,6 +273,13 @@ packet hash and source identifiers across the ledger and the report, and require
 command succeeds precisely because it observes that blocked verdict. This checks
 synthetic structure and evidence consistency, not normative VC-5 conformance,
 CFHD interoperability or decoded-pixel equality. It does not replace full CTest.
+
+The [partial artifact-scan guide](validation/VC5_INSPECTOR_303.md#artifact-scan)
+describes a bounded deterministic directory scan that reuses the inspector's
+evidence. It is partial and non-oracle: it does not decode, does not validate
+legacy CFHD payload structure, does not compare pixels and does not run a
+qualified reference decoder. A scan result is not a conformance PASS and does
+not replace the synthetic check, a decoder or full CTest.
 
 ### Save the inspector report for review
 
