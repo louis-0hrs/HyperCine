@@ -149,7 +149,8 @@ REQUIRED |= {'standalone_external_' + size for size in
              ('256x256', '1920x1080', '128x24', '384x40', '4096x24', '128x4096', '2048x1024')}
 
 REQUIRED |= {'scalar_inverse_arithmetic', 'scalar_inverse_rejection', 'scalar_inverse_vectors',
-             'scalar_inverse_replay_contract', 'original_descale_review_contract'} | {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
+             'scalar_inverse_replay_contract', 'scalar_inverse_oracle_derivation_contract',
+             'original_descale_review_contract'} | {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
 
 
 def ctest_parallel_jobs(value):
@@ -468,7 +469,7 @@ def validate_gate_guardrails(document, source, python, path_class=Path):
         raise ValueError('invalid mandatory gate CTest timeout: ' + name)
 
 
-# #303 S10: the 136 mandatory names not bound by the VC-5, compatibility or
+# #303 S10: the 150 mandatory names not bound by the VC-5, compatibility or
 # gate validators. Each entry is (command template, label set, timeout seconds).
 # The map is explicit, not derived from REQUIRED: a new mandatory name must fail
 # validation until its command and properties are bound here.
@@ -598,6 +599,7 @@ REQUIRED_COMMAND_SPECS = {
     'scalar_inverse_graph_workers_16': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '16',), ('scheduler', 'validation',), 30),
     'scalar_inverse_graph_workers_2': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '2',), ('scheduler', 'validation',), 30),
     'scalar_inverse_graph_workers_4': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '4',), ('scheduler', 'validation',), 30),
+    'scalar_inverse_oracle_derivation_contract': (('{python}', '-B', '{source}/tests/test_issue542_scalar_oracle_derivation.py',), ('scheduler', 'validation',), 120),
     'scalar_inverse_rejection': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', 'rejection',), ('scheduler', 'validation',), 60),
     'scalar_inverse_replay_contract': (('{python}', '{source}/tests/test_scalar_inverse_replay.py', '--probe', '{target:tests/scalar_inverse_research/test_decode_spatial_scalar}',), ('scheduler', 'validation',), 120),
     'scalar_inverse_vectors': (('{python}', '{source}/tests/reference_scalar_inverse/generate_vectors.py', '--check',), ('scheduler', 'validation',), 120),
