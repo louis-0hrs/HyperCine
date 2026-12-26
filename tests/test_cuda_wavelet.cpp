@@ -450,6 +450,106 @@ int main() {
         }
     }
 
+    // -----------------------------------------------------------------
+    // 5. API Safety & Multi-GPU Device Selection Regression Checks
+    // -----------------------------------------------------------------
+    {
+        std::cout << "\n-------------------------------------------------------------------------\n";
+        std::cout << " Testing CUDA Wavelet API Validation & Multi-GPU Device Info\n";
+        std::cout << "-------------------------------------------------------------------------\n";
+
+        auto check_api = [&](bool cond, const char* label) {
+            total_tests_run++;
+            if (cond) {
+                total_tests_passed++;
+            } else {
+                all_passed = false;
+                std::cerr << "[-] FAIL: API check: " << label << "\n";
+            }
+        };
+
+        check_api(HyperCine_GetCUDADeviceInfo(nullptr) == HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "GetCUDADeviceInfo(nullptr) returns INVALID_ARGUMENT");
+
+        int dev_count = 0;
+        if (cudaGetDeviceCount(&dev_count) == cudaSuccess && dev_count > 0) {
+            int saved_dev = 0;
+            cudaGetDevice(&saved_dev);
+            for (int dev = 0; dev < dev_count; ++dev) {
+                if (cudaSetDevice(dev) != cudaSuccess) continue;
+                cudaDeviceProp prop{};
+                cudaGetDeviceProperties(&prop, dev);
+                HyperCineCUDADeviceInfo info{};
+                const HyperCineStatus st = HyperCine_GetCUDADeviceInfo(&info);
+                const bool name_match = std::string(info.device_name) == std::string(prop.name);
+                const bool cc_match = (info.major == prop.major && info.minor == prop.minor);
+                check_api(st == HYPERCINE_STATUS_SUCCESS && name_match && cc_match,
+                          "GetCUDADeviceInfo matches active cudaSetDevice");
+                std::cout << "  [+] Device " << dev << ": " << info.device_name
+                          << " (Compute " << info.major << "." << info.minor << ") verified\n";
+            }
+            cudaSetDevice(saved_dev);
+        }
+
+        int16_t* d_dummy = nullptr;
+        cudaMalloc(&d_dummy, 16 * 16 * sizeof(int16_t));
+        check_api(HyperCine_ForwardSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 15,
+                      d_dummy, 8, d_dummy, 8, d_dummy, 8, d_dummy, 8, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatial2D rejects src_stride < width");
+        check_api(HyperCine_ForwardSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      d_dummy, 7, d_dummy, 8, d_dummy, 8, d_dummy, 8, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatial2D rejects ll_stride < half_w");
+        check_api(HyperCine_ForwardSpatialQuant2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      d_dummy, 8, d_dummy, 8, d_dummy, 7, d_dummy, 8,
+                      1, 1, 1, 1, 0, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatialQuant2D rejects hl_stride < half_w");
+        check_api(HyperCine_ForwardSpatialQuant2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      d_dummy, 8, d_dummy, 8, d_dummy, 8, d_dummy, 7,
+                      1, 1, 1, 1, 0, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatialQuant2D rejects hh_stride < half_w");
+        check_api(HyperCine_InverseSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE,
+                      d_dummy, 7, d_dummy, 8, d_dummy, 8, d_dummy, 8,
+                      8, 8, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseSpatial2D rejects ll_stride < subband_width");
+        check_api(HyperCine_InverseSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE,
+                      d_dummy, 8, d_dummy, 8, d_dummy, 8, d_dummy, 8,
+                      8, 8, d_dummy, 15, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseSpatial2D rejects dst_stride < recon_w");
+
+        HyperCinePyramidLevel levels[2]{};
+        levels[0] = { d_dummy, d_dummy, d_dummy, d_dummy, 16, 16, 8, 8, 8, 8, 1, 1, 1, 1 };
+        levels[1] = { d_dummy, d_dummy, d_dummy, d_dummy, 8, 8, 3, 4, 4, 4, 1, 1, 1, 1 }; // invalid stride_ll < 4
+        check_api(HyperCine_ForwardPyramid_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, nullptr, 16, 16, 16,
+                      1, levels, 0, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardPyramid rejects null d_src");
+        const int16_t sentinel = 0x5A5A;
+        cudaMemcpy(d_dummy, &sentinel, sizeof(sentinel), cudaMemcpyHostToDevice);
+        check_api(HyperCine_ForwardPyramid_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      2, levels, 0, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardPyramid rejects invalid level 1 before launching level 0");
+        int16_t after_sentinel = 0;
+        cudaMemcpy(&after_sentinel, d_dummy, sizeof(after_sentinel), cudaMemcpyDeviceToHost);
+        check_api(after_sentinel == sentinel,
+                  "ForwardPyramid leaves level 0 output untouched on level 1 validation failure");
+        cudaFree(d_dummy);
+    }
+
     std::cout << "=========================================================================\n";
     std::cout << " Test Summary: " << total_tests_passed << " / " << total_tests_run
               << " transform checks passed (100% BIT-EXACT EQUALITY).\n";
