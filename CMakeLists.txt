@@ -1147,7 +1147,8 @@ if(HYPERCINE_BUILD_STANDALONE)
             if(HYPERCINE_ENABLE_VULKAN_INVERSE)
                 add_executable(test_vulkan_inverse_spatial tests/test_vulkan_inverse_spatial.cpp)
                 target_include_directories(test_vulkan_inverse_spatial PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
-                target_link_libraries(test_vulkan_inverse_spatial PRIVATE hypercine_standalone)
+                target_link_libraries(test_vulkan_inverse_spatial PRIVATE
+                    hypercine_standalone hypercine_decode_spatial_attachment)
                 add_test(NAME vulkan_inverse_spatial26 COMMAND test_vulkan_inverse_spatial)
                 set_tests_properties(vulkan_inverse_spatial26 PROPERTIES
                     LABELS "vulkan;gpu-required" SKIP_RETURN_CODE 77 TIMEOUT 120)
