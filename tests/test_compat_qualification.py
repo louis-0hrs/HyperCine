@@ -368,6 +368,9 @@ class DescendantWitness:
     also sends an explicit failure byte. Finally cleanup uses this separate
     socket, never a reaped process or recycled process-group ID.
 
+    Both windows start at the launch recorded by command(), so a runner the
+    host scheduled late is never reported as a containment failure.
+
     ``inherit_capture`` instead lets the descendant keep the parent's captured
     stdout/stderr open. The readiness challenge still proves the descendant
     ran; the bounded deadline then proves the runner timed out rather than
@@ -381,6 +384,9 @@ class DescendantWitness:
     RUN_TIMEOUT = 5
     PARENT_GUARD = 2
     OBSERVATION_WINDOW = 10
+    # The accept poll only re-checks the run-anchored window; the window
+    # itself, not this interval, bounds how long the fixture waits.
+    ACCEPT_POLL = 0.1
     CLEANUP_POLL = .05
 
     def __init__(self, *, inherit_capture=False, answer_delay=0,
@@ -411,6 +417,15 @@ class DescendantWitness:
         self.closing = False
         self.accepted = threading.Event()
         self.started = time.monotonic()
+        # A loaded host may schedule the runner long after this fixture was
+        # built. Readiness and containment windows therefore start at the
+        # launch recorded by command(), never here; a control that connects
+        # without command() falls back to construction.
+        self.launched = None
+        # Once a test asserts containment there is no further scheduling
+        # delay to wait out: a fixture that was never launched falls back to
+        # the construction anchor instead of waiting for command() forever.
+        self.requiring_launch = False
         self.thread = threading.Thread(target=self._handshake, daemon=True)
         # A separate private channel for the synthetic parent's own lifetime.
         # The omission mutant signals only the runner's anchor, so this parent
@@ -467,6 +482,12 @@ class DescendantWitness:
                 break
             value.extend(chunk)
         return bytes(value)
+
+    def _deadline(self, window):
+        anchor = self.launched
+        if anchor is None:
+            anchor = self.started
+        return anchor + window
 
     def report_source(self):
         """The prelude a synthetic process uses to report who it is.
@@ -784,16 +805,29 @@ def _report(suffix):
                 break
         return False
 
-    def _accept_until_closing(self, listener):
+    def _accept_until_closing(self, listener, *, launch_anchored=False):
         # Closing a listening socket from another thread need not interrupt
-        # accept() on every platform. Keep the original admission deadline,
-        # but observe cleanup's closing flag within its shorter join budget.
-        deadline = time.monotonic() + self.run_timeout
+        # accept() on every platform. Keep the admission deadline, but
+        # observe cleanup's closing flag within its shorter join budget.
+        # For the witness listener the admission window starts at the launch
+        # recorded by command(); until a launch is recorded there is no child
+        # to bound, so the fixture waits for the test instead of turning a
+        # scheduler delay into a readiness failure.
+        deadline = None if launch_anchored else time.monotonic() + self.run_timeout
         while not self.closing:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                raise socket.timeout('witness accept deadline expired')
-            listener.settimeout(min(0.1, remaining))
+            timeout = self.ACCEPT_POLL
+            if launch_anchored:
+                if self.launched is not None or self.requiring_launch:
+                    remaining = self._deadline(self.run_timeout) - time.monotonic()
+                    if remaining <= 0:
+                        raise socket.timeout('witness accept deadline expired')
+                    timeout = min(self.ACCEPT_POLL, remaining)
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    raise socket.timeout('witness accept deadline expired')
+                timeout = min(self.ACCEPT_POLL, remaining)
+            listener.settimeout(timeout)
             try:
                 return listener.accept()
             except socket.timeout:
@@ -802,14 +836,15 @@ def _report(suffix):
 
     def _handshake(self):
         try:
-            connection, _ = self._accept_until_closing(self.listener)
+            connection, _ = self._accept_until_closing(
+                self.listener, launch_anchored=True)
             with self.lock:
                 if self.closing:
                     connection.close()
                     return
                 self.connection = connection
                 self.accepted.set()
-            deadline = self.started + self.run_timeout
+            deadline = self._deadline(self.run_timeout)
             ready = self._receive_handshake(5, deadline)
             if ready is None:
                 return
@@ -859,7 +894,8 @@ def _report(suffix):
         an unrelated poll deadline passed first; an expired channel still
         fails and names the handshake, never a silent pass.
         """
-        self.thread.join(self.run_timeout + 1)
+        deadline = self._deadline(self.run_timeout)
+        self.thread.join(max(0.0, deadline - time.monotonic()) + 1)
         if self.readiness_error is not None:
             test.fail('descendant readiness handshake failed')
         if self.thread.is_alive():
@@ -867,6 +903,9 @@ def _report(suffix):
         test.assertTrue(self.ready, 'descendant never became ready')
 
     def command(self, *, hold_on_stop=False):
+        # Everything the child does is bounded from this launch, so a runner
+        # the host scheduled late is not reported as a containment failure.
+        self.launched = time.monotonic()
         # Child stdout/stderr are closed capture pipes. The socket is its only
         # liveness witness and remains open until the child process exits.
         # The child also reports its own PID: the socket only ever shows the
@@ -1028,11 +1067,13 @@ sys.stdout.write('ready')
     def assert_contained(self, test):
         # The run may itself consume the whole deadline, so readiness gets
         # the same bound rather than a shorter second one.
+        with self.lock:
+            self.requiring_launch = True
         self.thread.join(timeout=self.RUN_TIMEOUT)
         test.assertFalse(self.thread.is_alive(), 'descendant handshake incomplete')
         test.assertIsNone(self.readiness_error, 'descendant readiness missing')
         test.assertTrue(self.ready, 'descendant readiness missing')
-        deadline = self.started + self.OBSERVATION_WINDOW
+        deadline = self._deadline(self.OBSERVATION_WINDOW)
         test.assertLess(time.monotonic(), deadline, 'descendant observation expired')
         try:
             self.connection.sendall(b'P')
@@ -2084,6 +2125,30 @@ pathlib.Path(%r).write_text(
         with DescendantWitness(inherit_capture=True) as witness:
             with self.assertRaisesRegex(ValueError, '^tool timeout$'):
                 run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT)
+            witness.assert_contained(self)
+
+    @requires_process_identity
+    def test_witness_readiness_window_starts_at_the_launch(self):
+        # A loaded host may schedule this test long after its fixture was
+        # built. That delay is not the child's failure: it still gets its
+        # own readiness window from the launch, so a correctly contained
+        # descendant is never reported as unready.
+        with DescendantWitness() as witness:
+            time.sleep(witness.RUN_TIMEOUT + 0.25)
+            self.assertEqual(run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT), b'ready')
+            witness.assert_contained(self)
+
+    @requires_process_identity
+    def test_witness_observation_window_starts_at_the_launch(self):
+        # The same for containment. The window is shortened here only so
+        # this control pays the scheduling delay instead of ten seconds;
+        # it still covers the parent's own marker wait after the launch.
+        class LaunchDelayedWitness(DescendantWitness):
+            OBSERVATION_WINDOW = 3.0
+
+        with LaunchDelayedWitness() as witness:
+            time.sleep(LaunchDelayedWitness.OBSERVATION_WINDOW + 0.25)
+            self.assertEqual(run_bounded(witness.command(), timeout=witness.RUN_TIMEOUT), b'ready')
             witness.assert_contained(self)
 
     @requires_process_identity
