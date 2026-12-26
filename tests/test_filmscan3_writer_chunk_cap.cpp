@@ -185,17 +185,26 @@ int main() {
     {
         Measurement probe = Encode(128, 24, Pattern::Noise);
         Check(probe.located, "control sample located");
-        std::vector<std::uint8_t> truncated = probe.sample;
-        truncated.resize(truncated.size() - 4);
-        std::size_t at = 0;
-        std::uint64_t content = 0;
-        Check(!LocateSampleChunk(truncated, at, content),
-              "truncated sample cannot pass as an enclosing chunk");
-        const std::size_t offset = probe.sample.size() - 4 - static_cast<std::size_t>(probe.content);
-        std::vector<std::uint8_t> retagged = probe.sample;
-        retagged[offset] ^= 0x01; // the 16-bit tag now names a different key
-        Check(!LocateSampleChunk(retagged, at, content),
-              "tampered tag cannot pass as the sample chunk");
+        // Fail cleanly instead of indexing below zero or past the sample when
+        // the probe is too short or its enclosing chunk was not located.
+        const bool probe_usable =
+            probe.located && probe.sample.size() >= 8 &&
+            probe.content <= probe.sample.size() - 4;
+        Check(probe_usable, "control probe is safe to index");
+        if (probe_usable) {
+            std::vector<std::uint8_t> truncated = probe.sample;
+            truncated.resize(truncated.size() - 4);
+            std::size_t at = 0;
+            std::uint64_t content = 0;
+            Check(!LocateSampleChunk(truncated, at, content),
+                  "truncated sample cannot pass as an enclosing chunk");
+            const std::size_t offset =
+                probe.sample.size() - 4 - static_cast<std::size_t>(probe.content);
+            std::vector<std::uint8_t> retagged = probe.sample;
+            retagged[offset] ^= 0x01; // the 16-bit tag now names a different key
+            Check(!LocateSampleChunk(retagged, at, content),
+                  "tampered tag cannot pass as the sample chunk");
+        }
     }
 
     struct Geometry { int width; int height; };
@@ -212,13 +221,9 @@ int main() {
         const std::uint64_t capacity = FilmScan3SampleCapacity(pixels);
         Check(capacity <= kWireContentLimit,
               "geometric capacity is below the wire cap at admitted geometry");
-        // The 4K frame is the expensive one; the two patterns that bound it
-        // are enough, because noise is the worst case and flat the cheapest.
-        const bool largest = pixels == kMaxPlaneElements;
         const Pattern patterns[] = {Pattern::Flat, Pattern::Ramp, Pattern::Noise};
         std::uint64_t flat_content = 0, noise_content = 0;
         for (Pattern pattern : patterns) {
-            if (largest && pattern == Pattern::Ramp) continue;
             const Measurement m = Encode(g.width, g.height, pattern);
             Check(m.located, "exactly one enclosing sample chunk describes the tail");
             if (!m.located) continue;
@@ -245,11 +250,11 @@ int main() {
               "noise content is at least four times the flat content");
     }
 
-    // The measured worst case must leave real room, not just a rounding
+    // The largest observed payload must leave real room, not just a rounding
     // remainder: it stays below half the wire cap on this build.
     Check(max_content < kWireContentLimit / 2,
-          "measured worst case stays below half the wire cap");
-    std::printf("MEASURE worst %dx%d %s content=%llu of cap=%llu (%.2f%%)\n",
+          "largest observed payload stays below half the wire cap");
+    std::printf("MEASURE max %dx%d %s content=%llu of cap=%llu (%.2f%%)\n",
                 max_width, max_height, max_pattern,
                 static_cast<unsigned long long>(max_content),
                 static_cast<unsigned long long>(kWireContentLimit),
