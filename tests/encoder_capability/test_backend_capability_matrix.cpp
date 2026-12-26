@@ -39,8 +39,109 @@
 using namespace hypercine::standalone;
 using namespace hypercine::standalone::capability_matrix_test;
 
+namespace {
+
+void RequireParseRejected(const std::string& text, const std::string& expected,
+                          const char* what) {
+    try {
+        (void)Parse(text);
+    } catch (const std::exception& error) {
+        Require(std::string(error.what()).find(expected) != std::string::npos,
+                std::string(what) + ": rejected for the wrong reason: " + error.what());
+        std::cout << "MATRIX-PARSER-NEGATIVE " << what << " rejected: " << error.what()
+                  << '\n';
+        return;
+    }
+    Require(false, std::string(what) + ": the parser accepted an invalid document");
+}
+
+// #653: real negative controls for the document parser. Each mutation below is
+// the complete valid document plus exactly one defect, so removing the matching
+// parser rule makes the corresponding control fail instead of being caught by an
+// unrelated rule.
+void ParserNegativeControls() {
+    const std::string base =
+        "```capability-matrix\n"
+        "# device backend geometry format quality verdict primary\n"
+        "cpu cpu 128x24 bgra8 filmscan3 ADMITTED ExperimentallySupported\n"
+        "```\n"
+        "```source-domains\n"
+        "# format presence\n"
+        "bgra8 present\n"
+        "yuv422p10 present\n"
+        "yuy2 absent\n"
+        "rgb48 absent\n"
+        "rgba4444 absent\n"
+        "```\n";
+    (void)Parse(base);
+
+    const std::string matrix_row =
+        "cpu cpu 128x24 bgra8 filmscan3 ADMITTED ExperimentallySupported\n";
+    const auto matrix_at = base.find(matrix_row);
+    Require(matrix_at != std::string::npos, "negative-control matrix row is absent");
+    std::string duplicate_matrix = base;
+    duplicate_matrix.insert(matrix_at + matrix_row.size(), matrix_row);
+    RequireParseRejected(duplicate_matrix, "duplicate capability row",
+                         "duplicate matrix row");
+
+    const std::string missing_domain = "rgb48 absent\n";
+    const auto domain_at = base.find(missing_domain);
+    Require(domain_at != std::string::npos, "negative-control domain row is absent");
+    std::string missing_domain_document = base;
+    missing_domain_document.erase(domain_at, missing_domain.size());
+    RequireParseRejected(missing_domain_document, "no source-domain row for 'rgb48'",
+                         "missing source-domain row");
+
+    std::string duplicate_domain = base;
+    duplicate_domain.insert(domain_at + missing_domain.size(), missing_domain);
+    RequireParseRejected(duplicate_domain, "duplicate source-domain row",
+                         "duplicate source-domain row");
+
+    std::string partial_extent = base;
+    const auto geometry_at = partial_extent.find("128x24");
+    Require(geometry_at != std::string::npos, "negative-control geometry is absent");
+    partial_extent.replace(geometry_at, std::string("128x24").size(), "1920x1080junk");
+    RequireParseRejected(partial_extent, "is not WxH", "partial extent 1920x1080junk");
+
+    // #653: same-count replacement from the review. The canonical filmscan2
+    // row is already present, so "01920x1080" spells the same numeric request
+    // as "1920x1080". While the row identity was the raw geometry token this
+    // replacement stayed a distinct row; the noncanonical extent must be
+    // refused instead of hiding a numeric duplicate behind its spelling.
+    {
+        const std::string numeric_pair =
+            "```capability-matrix\n"
+            "# device backend geometry format quality verdict primary\n"
+            "cpu cpu 1920x1080 bgra8 low ADMITTED ExperimentallySupported\n"
+            "cpu cpu 1920x1080 bgra8 filmscan2 ADMITTED ExperimentallySupported\n"
+            "```\n"
+            "```source-domains\n"
+            "# format presence\n"
+            "bgra8 present\n"
+            "yuv422p10 present\n"
+            "yuy2 absent\n"
+            "rgb48 absent\n"
+            "rgba4444 absent\n"
+            "```\n";
+        (void)Parse(numeric_pair);
+        const std::string low_row =
+            "cpu cpu 1920x1080 bgra8 low ADMITTED ExperimentallySupported\n";
+        const auto low_at = numeric_pair.find(low_row);
+        Require(low_at != std::string::npos, "numeric-duplicate control row is absent");
+        std::string noncanonical = numeric_pair;
+        noncanonical.replace(low_at, low_row.size(),
+                             "cpu cpu 01920x1080 bgra8 filmscan2 ADMITTED "
+                             "ExperimentallySupported\n");
+        RequireParseRejected(noncanonical, "is not canonical WxH",
+                             "noncanonical 01920x1080 replacing a row");
+    }
+}
+
+}  // namespace
+
 int main() {
     try {
+        ParserNegativeControls();
         const auto document = Parse(Read(HYPERCINE_CAPABILITY_MATRIX_DOC));
 
         // The source-domain block may not invent a format this revision cannot
