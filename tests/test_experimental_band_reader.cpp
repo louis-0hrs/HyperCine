@@ -15,9 +15,10 @@
 // already uses. That search is not a decoder entry. Samples outside the
 // 0..1024 code range are counted. Where the experimental Metal chain is
 // compiled, its snapshots must match these CPU planes. Odd-pixel chroma stays
-// unresolved, and prescale 2 still does not return the source. This
-// standalone tree does not link the reference SDK, so DecodeBandRuns is not
-// the oracle.
+// unresolved, and prescale 2 still does not return the source. The same
+// walk runs for all six session qualities. The wavelet stays the 0,2,0
+// prescale chain; only the quant tables change. This standalone tree does
+// not link the reference SDK, so DecodeBandRuns is not the oracle.
 
 #include "hypercine/filmscan3.h"
 #include "hypercine/wavelet.h"
@@ -218,6 +219,23 @@ struct Payload {
     unsigned quant = 0;
     std::vector<uint8_t> bytes;
 };
+
+
+// Tag -80 is the session quality, written before the first sized chunk.
+// The value is the enum 1..6. A missing or repeated tag is not that profile.
+void ExpectQualityTag(const std::vector<uint8_t>& sample, unsigned quality) {
+    int seen = 0;
+    for (std::size_t at = 0; at + 4 <= sample.size(); at += 4) {
+        const auto raw = static_cast<int16_t>(U16(sample, at));
+        const unsigned tag = raw < 0 ? static_cast<unsigned>(-raw) : static_cast<unsigned>(raw);
+        const unsigned value = U16(sample, at + 2);
+        if ((tag & 0xff00u) == 0x2000u) break;
+        if (tag != 80u) continue;
+        if (value != quality) Fail("quality tag value");
+        ++seen;
+    }
+    if (seen != 1) Fail("quality tag missing");
+}
 
 struct SampleBands {
     std::vector<Payload> lowpass;
@@ -785,16 +803,57 @@ int main() {
         for (const auto& band : standalone.highpass)
             if (band.quant != 2) Fail("standalone quant tag");
 
-        FilmScan3Encoder encoder(FilmScan3Geometry{128, 24});
-        const auto frame = encoder.Encode(image.data(), image.size(), 128 * 4);
-        const auto filmscan = ReadSampleBands(frame.sample);
-        const auto filmscan_gap = check(filmscan, ConvertFilmScan3Bgra(image.data(), image.size(), 128, 24, 128 * 4),
-              [&](int channel, int level, int band) {
-                  const unsigned quant = frame.tables.quant[static_cast<std::size_t>(channel * 12 + level * 4 + band)];
-                  if (quant < 1) Fail("filmscan quant table");
-                  return quant;
-              },
-              true, image.data(), image.size(), "filmscan");
+        struct QualityCase {
+            hypercine::EncodingQuality quality;
+            const char* name;
+            const char* label;
+        };
+        // FilmScan3 keeps the historical check name. The other five are the
+        // same reader and the same prescale chain, with that profile's table.
+        const QualityCase cases[] = {
+            {hypercine::EncodingQuality::Low, "low", "low"},
+            {hypercine::EncodingQuality::Medium, "medium", "medium"},
+            {hypercine::EncodingQuality::High, "high", "high"},
+            {hypercine::EncodingQuality::FilmScan1, "filmscan1", "filmscan1"},
+            {hypercine::EncodingQuality::FilmScan2, "filmscan2", "filmscan2"},
+            {hypercine::EncodingQuality::FilmScan3, "filmscan", "filmscan3"},
+        };
+        const auto color = ConvertFilmScan3Bgra(image.data(), image.size(), 128, 24, 128 * 4);
+        Report filmscan_gap;
+        std::array<unsigned, 36> first_quant{};
+        bool saw_quant = false;
+        bool quant_differs = false;
+        struct Other {
+            const char* label;
+            Report report;
+        };
+        std::vector<Other> others;
+        for (const auto& item : cases) {
+            FilmScan3Encoder encoder(FilmScan3Geometry{128, 24});
+            encoder.SetSessionQuality(item.quality);
+            const auto frame = encoder.Encode(image.data(), image.size(), 128 * 4);
+            if (encoder.session_quality() != item.quality) Fail("session quality did not stick");
+            ExpectQualityTag(frame.sample, static_cast<unsigned>(static_cast<int>(item.quality)));
+            if (!saw_quant) {
+                first_quant = frame.tables.quant;
+                saw_quant = true;
+            } else if (frame.tables.quant != first_quant) {
+                quant_differs = true;
+            }
+            const auto bands = ReadSampleBands(frame.sample);
+            const auto gap = check(bands, color,
+                  [&](int channel, int level, int band) {
+                      const unsigned quant =
+                          frame.tables.quant[static_cast<std::size_t>(channel * 12 + level * 4 + band)];
+                      if (quant < 1) Fail(std::string(item.name) + " quant table");
+                      return quant;
+                  },
+                  true, image.data(), image.size(), item.name);
+            if (item.quality == hypercine::EncodingQuality::FilmScan3) filmscan_gap = gap;
+            else others.push_back(Other{item.label, gap});
+        }
+        if (!quant_differs) Fail("session quality did not change the quant table");
+        if (others.size() != 5) Fail("quality count");
         std::cout << "PASS experimental band reader highpass=27 lowpass=3 filmscan=1 gap=" << gap
                   << " knot=" << knot
                   << " standalone_source_gap=" << standalone_gap.source_gap
@@ -828,7 +887,20 @@ int main() {
 #else
                   << " metal=0"
 #endif
-                  << "\n";
+                  << " qualities=6";
+        for (const auto& extra : others) {
+            std::cout << " " << extra.label << "_source_gap=" << extra.report.source_gap
+                      << " " << extra.label << "_maxabs=" << extra.report.max_abs
+                      << " " << extra.label << "_quant_gap=" << extra.report.quant_gap
+                      << " " << extra.label << "_quant_maxabs=" << extra.report.quant_max_abs
+                      << " " << extra.label << "_code_min=" << extra.report.code.min
+                      << " " << extra.label << "_code_max=" << extra.report.code.max
+                      << " " << extra.label << "_below=" << extra.report.code.below
+                      << " " << extra.label << "_above=" << extra.report.code.above
+                      << " " << extra.label << "_absent=" << extra.report.bgra_absent
+                      << " " << extra.label << "_ambiguous=" << extra.report.bgra_ambiguous;
+        }
+        std::cout << "\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
