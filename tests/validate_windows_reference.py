@@ -84,10 +84,12 @@ def validate_frame(frame):
         raise ValueError('SDK/CUDA normalized oracle disagrees')
 
 
-def checked_input(probe, frame, path):
+def checked_input(probe, frame, path, quiet=False):
     validate_frame(frame)
     subprocess.run([str(probe), 'generate', str(frame['width']), str(frame['height']),
-                    str(frame['frame_index']), str(PATTERNS.index(frame['pattern'])), str(path)], check=True)
+                    str(frame['frame_index']), str(PATTERNS.index(frame['pattern'])), str(path)], check=True,
+                   stdout=subprocess.DEVNULL if quiet else None,
+                   stderr=subprocess.DEVNULL if quiet else None)
     verify_bytes(path.read_bytes(), frame['input_sha256'], frame['input_byte_length'], 'generated BGRA')
 
 
