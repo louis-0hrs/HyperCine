@@ -8,11 +8,14 @@
 // value that was packed when that value sat in a gap. Zero runs stay zero.
 // The lowpass plane is the raw int16 samples, not a VLC payload. A FilmScan
 // sample carries the same bands plus a sized metadata blob, which the walk
-// skips. This is still not a picture: prescale 2 and quantization are not
-// inverted here. This standalone tree does not link the reference SDK, so
-// DecodeBandRuns is not the oracle.
+// skips. The existing CPU inverse then consumes the cubic knots and that
+// lowpass. Those planes match the same inverse of the forward coefficients
+// after the same quantizer and knot. They are not the source samples, and
+// this is not a BGRA picture. This standalone tree does not link the
+// reference SDK, so DecodeBandRuns is not the oracle.
 
 #include "hypercine/filmscan3.h"
+#include "hypercine/wavelet.h"
 #include "hypercine/standalone.h"
 #include "../src/core/standalone_codebook.h"
 
@@ -23,6 +26,7 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <tuple>
 #include <utility>
 #include <vector>
 
@@ -285,7 +289,71 @@ std::vector<int16_t> Raw(const Plane& band) {
     return out;
 }
 
+Plane FromSamples(int width, int height, const std::vector<int16_t>& samples) {
+    if (width < 1 || height < 1 || static_cast<int>(samples.size()) != width * height)
+        Fail("plane sample count");
+    Plane plane(width, height);
+    for (int y = 0; y < height; ++y)
+        for (int x = 0; x < width; ++x)
+            plane.pixels[static_cast<std::size_t>(y) * plane.stride + x] =
+                samples[static_cast<std::size_t>(y) * static_cast<std::size_t>(width) + x];
+    return plane;
 }
+
+Plane InverseOnce(const Plane& ll, const Plane& lh, const Plane& hl, const Plane& hh) {
+    if (ll.width != lh.width || ll.width != hl.width || ll.width != hh.width ||
+        ll.height != lh.height || ll.height != hl.height || ll.height != hh.height)
+        Fail("inverse band shape");
+    Plane dst(ll.width * 2, ll.height * 2);
+    if (HyperCine_InverseSpatial2D_CPU(
+            ll.pixels.data(), ll.stride, lh.pixels.data(), lh.stride,
+            hl.pixels.data(), hl.stride, hh.pixels.data(), hh.stride,
+            ll.width, ll.height, dst.pixels.data(), dst.stride) != HYPERCINE_STATUS_SUCCESS)
+        Fail("CPU inverse failed");
+    return dst;
+}
+
+// Highpass order is the packet order: coarse, then middle, then fine, and
+// LH, HL, HH inside each level. Level 0 is the only one with a host lowpass.
+Plane InverseThree(Plane current, const std::vector<Plane>& high) {
+    if (high.size() != 9) Fail("inverse needs nine highpass bands");
+    for (int level = 0; level < 3; ++level) {
+        const Plane& lh = high[static_cast<std::size_t>(level * 3)];
+        const Plane& hl = high[static_cast<std::size_t>(level * 3 + 1)];
+        const Plane& hh = high[static_cast<std::size_t>(level * 3 + 2)];
+        if (lh.width != current.width || hl.width != current.width || hh.width != current.width ||
+            lh.height != current.height || hl.height != current.height || hh.height != current.height)
+            Fail("inverse level shape");
+        current = InverseOnce(current, lh, hl, hh);
+    }
+    return current;
+}
+
+std::size_t ActiveDiffer(const Plane& a, const Plane& b) {
+    if (a.width != b.width || a.height != b.height) Fail("reconstructed shape diverged");
+    std::size_t n = 0;
+    for (int y = 0; y < a.height; ++y)
+        for (int x = 0; x < a.width; ++x)
+            if (a.pixels[static_cast<std::size_t>(y) * a.stride + x] !=
+                b.pixels[static_cast<std::size_t>(y) * b.stride + x])
+                ++n;
+    return n;
+}
+
+int MaxAbs(const Plane& a, const Plane& b) {
+    if (a.width != b.width || a.height != b.height) Fail("reconstructed shape diverged");
+    int max_abs = 0;
+    for (int y = 0; y < a.height; ++y)
+        for (int x = 0; x < a.width; ++x) {
+            const int delta = a.pixels[static_cast<std::size_t>(y) * a.stride + x] -
+                              b.pixels[static_cast<std::size_t>(y) * b.stride + x];
+            const int abs_delta = delta < 0 ? -delta : delta;
+            if (abs_delta > max_abs) max_abs = abs_delta;
+        }
+    return max_abs;
+}
+
+}  // namespace
 
 int main() {
     try {
@@ -390,10 +458,33 @@ int main() {
                         bool film_quant, const char* name) {
             if (bands.lowpass.size() != 3 || bands.highpass.size() != 27) Fail(std::string(name) + " band count");
             std::size_t high = 0;
+            std::size_t gap = 0;
+            int max_abs = 0;
+            int unquant_max = 0;
             for (int channel = 0; channel < 3; ++channel) {
-                const WaveletLevel fine = ForwardLevel(color[static_cast<std::size_t>(channel)], 0, WaveletIsa::Scalar);
+                std::vector<Plane> packet_high;
+                std::vector<Plane> knot_high;
+                const Plane& source_plane = color[static_cast<std::size_t>(channel)];
+                // Same LH/HL/HH order as the packet. Two prescale-0 levels
+                // return when the sum fits in int16. A third level can
+                // saturate, so it is not the guard. A swapped band fails here.
+                const WaveletLevel exact_fine = ForwardLevel(source_plane, 0, WaveletIsa::Scalar);
+                const WaveletLevel exact_middle = ForwardLevel(exact_fine.bands[0], 0, WaveletIsa::Scalar);
+                const Plane exact = InverseOnce(
+                    InverseOnce(exact_middle.bands[0], exact_middle.bands[1], exact_middle.bands[2],
+                                exact_middle.bands[3]),
+                    exact_fine.bands[1], exact_fine.bands[2], exact_fine.bands[3]);
+                if (ActiveDiffer(exact, source_plane))
+                    Fail(std::string(name) + " prescale-0 chain did not return");
+                const WaveletLevel fine = ForwardLevel(source_plane, 0, WaveletIsa::Scalar);
                 const WaveletLevel middle = ForwardLevel(fine.bands[0], 2, WaveletIsa::Scalar);
                 const WaveletLevel coarse = ForwardLevel(middle.bands[0], 0, WaveletIsa::Scalar);
+                Plane loss = InverseOnce(coarse.bands[0], coarse.bands[1], coarse.bands[2], coarse.bands[3]);
+                loss = InverseOnce(loss, middle.bands[1], middle.bands[2], middle.bands[3]);
+                loss = InverseOnce(loss, fine.bands[1], fine.bands[2], fine.bands[3]);
+                if (!ActiveDiffer(loss, source_plane))
+                    Fail(std::string(name) + " prescale-2 stage matched its source");
+                unquant_max = std::max(unquant_max, MaxAbs(loss, source_plane));
                 const auto& low = bands.lowpass[static_cast<std::size_t>(channel)];
                 if (low.width != coarse.bands[0].width || low.height != coarse.bands[0].height || low.quant != 1)
                     Fail(std::string(name) + " lowpass tags");
@@ -419,12 +510,29 @@ int main() {
                         const auto got = ReadPackedBand(payload.bytes.data(), payload.bytes.size(),
                                                          payload.width * payload.height);
                         if (got != want) Fail(std::string(name) + " highpass " + std::to_string(high) + " diverged");
+                        packet_high.push_back(FromSamples(payload.width, payload.height, got));
+                        knot_high.push_back(FromSamples(plane.width, plane.height, want));
                         ++high;
                     }
+                const Plane from_packet = InverseThree(
+                    FromSamples(low.width, low.height,
+                                ReadLowpass(low.bytes.data(), low.bytes.size(), low.width * low.height)),
+                    packet_high);
+                const Plane from_forward = InverseThree(
+                    FromSamples(coarse.bands[0].width, coarse.bands[0].height, Raw(coarse.bands[0])),
+                    knot_high);
+                if (ActiveDiffer(from_packet, from_forward))
+                    Fail(std::string(name) + " packet inverse diverged from the quantized forward");
+                if (from_packet.width != source_plane.width || from_packet.height != source_plane.height)
+                    Fail(std::string(name) + " inverse size");
+                gap += ActiveDiffer(from_packet, source_plane);
+                max_abs = std::max(max_abs, MaxAbs(from_packet, source_plane));
             }
+            if (!gap) Fail(std::string(name) + " reconstruction matched the source planes");
+            return std::tuple<std::size_t, int, int>{gap, max_abs, unquant_max};
         };
         const auto standalone = ReadSampleBands(EncodeBgra(image.data(), image.size(), 128, 24, 128 * 4));
-        check(standalone, ConvertBgra(image.data(), image.size(), 128, 24, 128 * 4),
+        const auto standalone_gap = check(standalone, ConvertBgra(image.data(), image.size(), 128, 24, 128 * 4),
               [](int, int, int) { return 2u; }, false, "standalone");
         for (const auto& band : standalone.highpass)
             if (band.quant != 2) Fail("standalone quant tag");
@@ -432,7 +540,7 @@ int main() {
         FilmScan3Encoder encoder(FilmScan3Geometry{128, 24});
         const auto frame = encoder.Encode(image.data(), image.size(), 128 * 4);
         const auto filmscan = ReadSampleBands(frame.sample);
-        check(filmscan, ConvertFilmScan3Bgra(image.data(), image.size(), 128, 24, 128 * 4),
+        const auto filmscan_gap = check(filmscan, ConvertFilmScan3Bgra(image.data(), image.size(), 128, 24, 128 * 4),
               [&](int channel, int level, int band) {
                   const unsigned quant = frame.tables.quant[static_cast<std::size_t>(channel * 12 + level * 4 + band)];
                   if (quant < 1) Fail("filmscan quant table");
@@ -440,7 +548,13 @@ int main() {
               },
               true, "filmscan");
         std::cout << "PASS experimental band reader highpass=27 lowpass=3 filmscan=1 gap=" << gap
-                  << " knot=" << knot << "\n";
+                  << " knot=" << knot
+                  << " standalone_source_gap=" << std::get<0>(standalone_gap)
+                  << " standalone_maxabs=" << std::get<1>(standalone_gap)
+                  << " standalone_unquant_maxabs=" << std::get<2>(standalone_gap)
+                  << " filmscan_source_gap=" << std::get<0>(filmscan_gap)
+                  << " filmscan_maxabs=" << std::get<1>(filmscan_gap)
+                  << " filmscan_unquant_maxabs=" << std::get<2>(filmscan_gap) << "\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
