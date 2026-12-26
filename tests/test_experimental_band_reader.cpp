@@ -6,9 +6,13 @@
 // public API, and not a new code. The codes are the existing table17 book.
 // A coefficient comes back as the cubic knot ScaleFSM would store, not as the
 // value that was packed when that value sat in a gap. Zero runs stay zero.
-// This standalone tree does not link the reference SDK, so DecodeBandRuns is
-// not the oracle here.
+// The lowpass plane is the raw int16 samples, not a VLC payload. A FilmScan
+// sample carries the same bands plus a sized metadata blob, which the walk
+// skips. This is still not a picture: prescale 2 and quantization are not
+// inverted here. This standalone tree does not link the reference SDK, so
+// DecodeBandRuns is not the oracle.
 
+#include "hypercine/filmscan3.h"
 #include "hypercine/standalone.h"
 #include "../src/core/standalone_codebook.h"
 
@@ -23,8 +27,13 @@
 #include <vector>
 
 namespace {
+using hypercine::standalone::AlignedVector;
 using hypercine::standalone::ConvertBgra;
+using hypercine::standalone::ConvertFilmScan3Bgra;
 using hypercine::standalone::EncodeBgra;
+using hypercine::standalone::FilmScan3Encoder;
+using hypercine::standalone::FilmScan3Geometry;
+using hypercine::standalone::QuantizeFilmScan3;
 using hypercine::standalone::ForwardLevel;
 using hypercine::standalone::PackHighpass;
 using hypercine::standalone::Plane;
@@ -199,50 +208,83 @@ struct Payload {
     std::vector<uint8_t> bytes;
 };
 
-std::vector<Payload> HighpassPayloads(const std::vector<uint8_t>& sample) {
+struct SampleBands {
+    std::vector<Payload> lowpass;
+    std::vector<Payload> highpass;
+};
+
+SampleBands ReadSampleBands(const std::vector<uint8_t>& sample) {
     if (U32(sample, 0) != 0x00010009u || U32(sample, 4) != 0x00020003u) Fail("sample header");
-    std::vector<Payload> out;
-    int width = 0;
-    int height = 0;
-    unsigned quant = 0;
+    SampleBands out;
+    int high_w = 0, high_h = 0, low_w = 0, low_h = 0;
+    unsigned high_q = 0, low_q = 0;
     for (std::size_t at = 20; at < sample.size();) {
         const auto raw = static_cast<int16_t>(U16(sample, at));
         const unsigned tag = raw < 0 ? static_cast<unsigned>(-raw) : static_cast<unsigned>(raw);
         const unsigned value = U16(sample, at + 2);
         at += 4;
-        if (tag == 49) width = static_cast<int>(value);
-        if (tag == 50) height = static_cast<int>(value);
-        if (tag == 53) quant = value;
+        if (tag == 27) low_w = static_cast<int>(value);
+        if (tag == 28) low_h = static_cast<int>(value);
+        if (tag == 34) low_q = value;
+        if (tag == 49) high_w = static_cast<int>(value);
+        if (tag == 50) high_h = static_cast<int>(value);
+        if (tag == 53) high_q = value;
+        // FilmScan writes a sized metadata blob under tag 0x4002. The following
+        // words are records, not tags. Skipping them keeps the coefficient walk aligned.
+        if (tag == 0x4002u) {
+            const std::size_t blob = static_cast<std::size_t>(value) * 4u;
+            if (at + blob > sample.size()) Fail("metadata extent");
+            at += blob;
+            continue;
+        }
         if ((tag & 0xff00u) != 0x2000u) continue;
         const unsigned words = ((tag & 255u) << 16) | value;
         const std::size_t end = at + 4u * words;
         if (end > sample.size() || end < at + 8) Fail("band chunk extent");
-        if (U32(sample, at) != 0x00370000u) {
-            at = end;
-            continue;
-        }
-        if (U32(sample, end - 4) != 0x00380000u) Fail("band trailer");
-        if (width < 1 || height < 1 || quant < 1) Fail("band tags");
+        const uint32_t marker = U32(sample, at);
         Payload payload;
-        payload.width = width;
-        payload.height = height;
-        payload.quant = quant;
+        if (marker == 0x00370000u) {
+            if (U32(sample, end - 4) != 0x00380000u) Fail("highpass trailer");
+            if (high_w < 1 || high_h < 1 || high_q < 1) Fail("highpass tags");
+            payload.width = high_w;
+            payload.height = high_h;
+            payload.quant = high_q;
+        } else if (marker == 0x00040F0Fu) {
+            if (U32(sample, end - 4) != 0x00041B4Bu) Fail("lowpass trailer");
+            if (low_w < 1 || low_h < 1 || low_q != 1) Fail("lowpass tags");
+            payload.width = low_w;
+            payload.height = low_h;
+            payload.quant = low_q;
+        } else {
+            Fail("unknown coefficient chunk");
+        }
         payload.bytes.assign(sample.begin() + static_cast<std::ptrdiff_t>(at + 4),
                               sample.begin() + static_cast<std::ptrdiff_t>(end - 4));
-        out.push_back(std::move(payload));
+        (marker == 0x00040F0Fu ? out.lowpass : out.highpass).push_back(std::move(payload));
         at = end;
     }
     return out;
 }
 
-std::vector<int16_t> Active(const Plane& band, unsigned quant) {
+std::vector<int16_t> ReadLowpass(const uint8_t* bytes, std::size_t size, int count) {
+    if (count < 1 || size != static_cast<std::size_t>(count) * 2) Fail("lowpass byte count");
+    std::vector<int16_t> out(static_cast<std::size_t>(count));
+    for (int i = 0; i < count; ++i) {
+        const unsigned word = (unsigned{bytes[2 * i]} << 8) | bytes[2 * i + 1];
+        out[static_cast<std::size_t>(i)] = static_cast<int16_t>(word);
+    }
+    return out;
+}
+
+std::vector<int16_t> Raw(const Plane& band) {
     std::vector<int16_t> out;
     out.reserve(static_cast<std::size_t>(band.width) * band.height);
     for (int y = 0; y < band.height; ++y)
         for (int x = 0; x < band.width; ++x)
-            out.push_back(Knot(Quantize(band.pixels[static_cast<std::size_t>(y) * band.stride + x], quant)));
+            out.push_back(band.pixels[static_cast<std::size_t>(y) * band.stride + x]);
     return out;
 }
+
 }
 
 int main() {
@@ -335,7 +377,7 @@ int main() {
         }
         if (!rejected) Fail("trailing word was accepted");
 
-        std::vector<uint8_t> image(static_cast<std::size_t>(128 * 24 * 4));
+        AlignedVector<uint8_t> image(static_cast<std::size_t>(128 * 24 * 4));
         for (int y = 0; y < 24; ++y)
             for (int x = 0; x < 128; ++x) {
                 auto* pixel = image.data() + (static_cast<std::size_t>(y) * 128 + x) * 4u;
@@ -344,29 +386,61 @@ int main() {
                 pixel[2] = static_cast<uint8_t>(x + y);
                 pixel[3] = 255;
             }
-        const auto sample = EncodeBgra(image.data(), image.size(), 128, 24, 128 * 4);
-        const auto payloads = HighpassPayloads(sample);
-        if (payloads.size() != 27) Fail("standalone sample did not contain 27 highpass bands");
-        const auto color = ConvertBgra(image.data(), image.size(), 128, 24, 128 * 4);
-        std::vector<std::vector<int16_t>> expected;
-        for (int channel = 0; channel < 3; ++channel) {
-            const WaveletLevel fine = ForwardLevel(color[static_cast<std::size_t>(channel)], 0, WaveletIsa::Scalar);
-            const WaveletLevel middle = ForwardLevel(fine.bands[0], 2, WaveletIsa::Scalar);
-            const WaveletLevel coarse = ForwardLevel(middle.bands[0], 0, WaveletIsa::Scalar);
-            const WaveletLevel* levels[] = {&fine, &middle, &coarse};
-            for (int level = 2; level >= 0; --level)
-                for (int band = 1; band < 4; ++band)
-                    expected.push_back(Active(levels[level]->bands[static_cast<std::size_t>(band)], 2));
-        }
-        if (expected.size() != payloads.size()) Fail("recomputed band count");
-        for (std::size_t i = 0; i < payloads.size(); ++i) {
-            if (payloads[i].quant != 2) Fail("standalone quant tag");
-            const auto got = ReadPackedBand(payloads[i].bytes.data(), payloads[i].bytes.size(),
-                                             payloads[i].width * payloads[i].height);
-            if (static_cast<int>(got.size()) != payloads[i].width * payloads[i].height) Fail("payload length");
-            if (got != expected[i]) Fail("packet band " + std::to_string(i) + " diverged from the forward coefficients");
-        }
-        std::cout << "PASS experimental band reader bands=27 gap=" << gap << " knot=" << knot << "\n";
+        auto check = [](const SampleBands& bands, const hypercine::standalone::Planes& color, auto quant_of,
+                        bool film_quant, const char* name) {
+            if (bands.lowpass.size() != 3 || bands.highpass.size() != 27) Fail(std::string(name) + " band count");
+            std::size_t high = 0;
+            for (int channel = 0; channel < 3; ++channel) {
+                const WaveletLevel fine = ForwardLevel(color[static_cast<std::size_t>(channel)], 0, WaveletIsa::Scalar);
+                const WaveletLevel middle = ForwardLevel(fine.bands[0], 2, WaveletIsa::Scalar);
+                const WaveletLevel coarse = ForwardLevel(middle.bands[0], 0, WaveletIsa::Scalar);
+                const auto& low = bands.lowpass[static_cast<std::size_t>(channel)];
+                if (low.width != coarse.bands[0].width || low.height != coarse.bands[0].height || low.quant != 1)
+                    Fail(std::string(name) + " lowpass tags");
+                if (ReadLowpass(low.bytes.data(), low.bytes.size(), low.width * low.height) != Raw(coarse.bands[0]))
+                    Fail(std::string(name) + " lowpass diverged");
+                const WaveletLevel* levels[] = {&fine, &middle, &coarse};
+                for (int level = 2; level >= 0; --level)
+                    for (int band = 1; band < 4; ++band) {
+                        const auto& payload = bands.highpass[high];
+                        const auto& plane = levels[level]->bands[static_cast<std::size_t>(band)];
+                        const unsigned quant = quant_of(channel, level, band);
+                        if (payload.quant != quant || payload.width != plane.width || payload.height != plane.height)
+                            Fail(std::string(name) + " highpass tags");
+                        std::vector<int16_t> want;
+                        want.reserve(static_cast<std::size_t>(plane.width) * plane.height);
+                        for (int row = 0; row < plane.height; ++row)
+                            for (int column = 0; column < plane.width; ++column) {
+                                const auto sample = plane.pixels[static_cast<std::size_t>(row) * plane.stride + column];
+                                const int16_t quantized = film_quant ? QuantizeFilmScan3(sample, quant)
+                                                                        : Quantize(sample, quant);
+                                want.push_back(Knot(quantized));
+                            }
+                        const auto got = ReadPackedBand(payload.bytes.data(), payload.bytes.size(),
+                                                         payload.width * payload.height);
+                        if (got != want) Fail(std::string(name) + " highpass " + std::to_string(high) + " diverged");
+                        ++high;
+                    }
+            }
+        };
+        const auto standalone = ReadSampleBands(EncodeBgra(image.data(), image.size(), 128, 24, 128 * 4));
+        check(standalone, ConvertBgra(image.data(), image.size(), 128, 24, 128 * 4),
+              [](int, int, int) { return 2u; }, false, "standalone");
+        for (const auto& band : standalone.highpass)
+            if (band.quant != 2) Fail("standalone quant tag");
+
+        FilmScan3Encoder encoder(FilmScan3Geometry{128, 24});
+        const auto frame = encoder.Encode(image.data(), image.size(), 128 * 4);
+        const auto filmscan = ReadSampleBands(frame.sample);
+        check(filmscan, ConvertFilmScan3Bgra(image.data(), image.size(), 128, 24, 128 * 4),
+              [&](int channel, int level, int band) {
+                  const unsigned quant = frame.tables.quant[static_cast<std::size_t>(channel * 12 + level * 4 + band)];
+                  if (quant < 1) Fail("filmscan quant table");
+                  return quant;
+              },
+              true, "filmscan");
+        std::cout << "PASS experimental band reader highpass=27 lowpass=3 filmscan=1 gap=" << gap
+                  << " knot=" << knot << "\n";
         return 0;
     } catch (const std::exception& error) {
         std::cerr << error.what() << '\n';
