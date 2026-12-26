@@ -244,8 +244,9 @@ public:
     // release-store, like publish(). The caller may free `data` when this
     // returns. Not a publication, and does not wake a waiter or charge the
     // budget, when the signed-plane extent is illegal, the node key is not a
-    // Y/V/U wavelet5 band or the wavelet4 lowpass, or the copy would exceed the
-    // generation budget. Channel and band are the node key, not a caller tag.
+    // Y/V/U wavelet5 or wavelet4 band or the wavelet2 lowpass (level 2, band 0),
+    // or the copy would exceed the generation budget. Channel and band are the
+    // node key, not a caller tag.
     // A later legal publish of the same task is still admitted.
     bool publish_plane(const void* data, std::size_t bytes, std::uint32_t width,
                        std::uint32_t height, std::size_t pitch) const noexcept;

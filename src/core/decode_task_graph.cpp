@@ -238,10 +238,12 @@ bool DecodeTaskGraph::publish_plane(std::size_t node, const void* data, std::siz
     if (target.version.load(std::memory_order_relaxed) != 0) return false;
     if (data == nullptr || bytes == 0 || width == 0 || height == 0 || pitch == 0) return false;
     const TaskKey& key = target.task.key;
-    // Guard (T4-KEY): only Y/V/U, wavelet5 bands 0..3, or the wavelet4 lowpass
-    // (level 4, band 0). A control record or a foreign channel is not a plane.
+    // Guard (T4-KEY): only Y/V/U, wavelet5 and wavelet4 bands 0..3, or the
+    // wavelet2 lowpass (level 2, band 0). A control record or a foreign
+    // channel is not a plane.
     if (key.channel > 2 || key.band > 3 || key.transform != 0 ||
-        (key.level != 4 && key.level != 5) || (key.level == 4 && key.band != 0))
+        (key.level != 2 && key.level != 4 && key.level != 5) ||
+        (key.level == 2 && key.band != 0))
         return false;
     SignedPlaneDesc claimed;
     claimed.data = static_cast<const std::int16_t*>(data);
@@ -251,7 +253,8 @@ bool DecodeTaskGraph::publish_plane(std::size_t node, const void* data, std::siz
     claimed.bytes = bytes;
     // Guard (T4-EXTENT): alignment, geometry, stride and the pitched byte count
     // are one decision. A short span does not become a version.
-    if (check_signed_plane(claimed, true, key.level == 4) != PlaneStatus::Ok) return false;
+    if (check_signed_plane(claimed, true, key.level == 4 || key.level == 2) != PlaneStatus::Ok)
+        return false;
     // The budget is decided and charged inside commit_copy_locked(), which every
     // publication path goes through. Checked here only as a fast refusal so the
     // geometry fields are not written for a copy that cannot be paid for.

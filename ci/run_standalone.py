@@ -155,6 +155,9 @@ REQUIRED |= {'scalar_inverse_arithmetic', 'scalar_inverse_rejection', 'scalar_in
 REQUIRED |= {'spatial_descale_arithmetic', 'spatial_descale_rejection',
              'spatial_descale_cancellation'} | {
     'spatial_descale_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #144 slice 3: the temporal attachment over graph-owned plane publication.
+# Losing any worker width would let an untested fourth edge stay green.
+REQUIRED |= {'temporal_attachment_144_workers_' + str(w) for w in (1, 2, 4, 16)}
 
 
 def ctest_parallel_jobs(value):
@@ -636,6 +639,10 @@ REQUIRED_COMMAND_SPECS = {
     'standalone_sample': (('{target:test_standalone}', 'sample',), ('cpu', 'standalone',), 60),
     'standalone_wavelet': (('{target:test_standalone}', 'wavelet',), ('cpu', 'standalone',), 60),
     'standalone_windows_oracle_replay': (('{python}', '{source}/tests/run_isolated_oracle_replay.py', '--windows-fixtures', '{source}/tests/fixtures/windows-oracle', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--scratch-parent', '{build}/windows-oracle-replay',), ('external-decode', 'reference-oracle', 'validation',), 300),
+    'temporal_attachment_144_workers_1': (('{target:tests/decode_task_graph/test_temporal_attachment_144}', '1',), ('scheduler', 's3',), 120),
+    'temporal_attachment_144_workers_16': (('{target:tests/decode_task_graph/test_temporal_attachment_144}', '16',), ('scheduler', 's3',), 120),
+    'temporal_attachment_144_workers_2': (('{target:tests/decode_task_graph/test_temporal_attachment_144}', '2',), ('scheduler', 's3',), 120),
+    'temporal_attachment_144_workers_4': (('{target:tests/decode_task_graph/test_temporal_attachment_144}', '4',), ('scheduler', 's3',), 120),
     'test_compare_sdk_oracle': (('{python}', '{source}/tests/test_compare_sdk_oracle.py',), ('reference-oracle',), 120),
     'test_compare_sdk_oracle_optimized': (('{python}', '-B', '-O', '{source}/tests/test_compare_sdk_oracle.py',), ('reference-oracle',), 120),
     'test_cuda_host_compiler_contract': (('{python}', '-B', '{source}/tests/../ci/test_cuda_host_compiler.py',), ('toolchain', 'validation',), 900),
