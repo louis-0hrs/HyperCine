@@ -119,7 +119,93 @@ void PageBounds(CpuIsa isa) {
         ++cases;
     }
 }
+void InverseCase(CpuIsa isa, bool vertical, int w, int h, int pattern, int pad) {
+    const int ow = vertical ? w : 2*w, oh = vertical ? 2*h : h;
+    const int ls = w+pad, hs = w+2*pad, ds = ow+pad;
+    const int start = pad ? 33 : 32;
+    Buffer low(start+ls*h+32, canary), high(start+hs*h+32, canary);
+    Buffer dst(start+ds*oh+32, canary);
+    auto expected = dst;
+    uint32_t seed = 0x1337beefu;
+    for (int y=0; y<h; ++y) for (int x=0; x<w; ++x) {
+        low[start+y*ls+x] = Pattern(x,y,w,h,pattern,seed);
+        high[start+y*hs+x] = Pattern(x,y,w,h,pattern == 6 ? 6 : (pattern+2)%8,seed);
+    }
+    const auto scalar = vertical ? HyperCine_InverseVertical26_CPU : HyperCine_InverseHorizontal26_CPU;
+    const auto inverse = vertical ? InverseVertical26 : InverseHorizontal26;
+    Check(scalar(low.data()+start,ls,high.data()+start,hs,w,h,expected.data()+start,ds)==0,
+          "inverse reference failed");
+    for (int repeat=0; repeat<2; ++repeat) {
+        const auto saved_low = low, saved_high = high;
+        const auto count2 = InverseAvxDispatchCount(CpuIsa::Avx2);
+        const auto count512 = InverseAvxDispatchCount(CpuIsa::Avx512);
+        Check(inverse(isa,low.data()+start,ls,high.data()+start,hs,w,h,dst.data()+start,ds)==0,
+              "inverse status");
+        Check(InverseAvxDispatchCount(CpuIsa::Avx2)-count2 == (isa==CpuIsa::Avx2) &&
+              InverseAvxDispatchCount(CpuIsa::Avx512)-count512 == (isa==CpuIsa::Avx512),
+              "wrong inverse kernel entered");
+        Check(dst==expected && low==saved_low && high==saved_high, "inverse mismatch or guard write");
+        for (int y=0; y<h; ++y) {
+            std::fill_n(low.data()+start+y*ls+w,pad,int16_t(-32768));
+            std::fill_n(high.data()+start+y*hs+w,2*pad,int16_t(32767));
+        }
+    }
+    ++cases;
+}
+
+void InverseBounds(CpuIsa isa) {
+    alignas(32) int16_t low[32]{}, high[32]{}, dst[64]{};
+    constexpr int limit = (std::numeric_limits<int>::max)();
+    for (bool vertical : {false,true}) {
+        const auto inverse = vertical ? InverseVertical26 : InverseHorizontal26;
+        std::fill_n(dst,64,canary);
+        Check(inverse(isa,nullptr,4,high,4,4,4,dst,8)==HYPERCINE_STATUS_INVALID_ARGUMENT,"null low");
+        Check(inverse(isa,low,4,nullptr,4,4,4,dst,8)==HYPERCINE_STATUS_INVALID_ARGUMENT,"null high");
+        Check(inverse(isa,low,4,high,4,4,4,nullptr,8)==HYPERCINE_STATUS_INVALID_ARGUMENT,"null output");
+        Check(inverse(isa,low,3,high,4,4,4,dst,8)==HYPERCINE_STATUS_INVALID_ARGUMENT,"short low stride");
+        Check(inverse(isa,low,4,high,3,4,4,dst,8)==HYPERCINE_STATUS_INVALID_ARGUMENT,"short high stride");
+        Check(inverse(isa,low,4,high,4,4,4,dst,vertical?3:7)==HYPERCINE_STATUS_INVALID_ARGUMENT,"short dst");
+        Check(inverse(isa,low,4,high,4,2,2,dst,8)==HYPERCINE_STATUS_INVALID_ARGUMENT,"missing taps");
+        Check(inverse(isa,low,4,high,4,4,4,dst,limit)==HYPERCINE_STATUS_INVALID_ARGUMENT,"dst overflow");
+        Check(inverse(isa,low,limit,high,limit,vertical?1:limit,vertical?limit:1,dst,limit)
+              ==HYPERCINE_STATUS_INVALID_ARGUMENT,"inverse double overflow");
+        if (!WaveletSimdAvailable(isa))
+            Check(inverse(isa,low,4,high,4,4,4,dst,8)==HYPERCINE_STATUS_NOT_SUPPORTED,"unsupported inverse");
+        Check(std::all_of(dst,dst+64,[](int16_t v){return v==canary;}),"rejected inverse wrote output");
+    }
+}
+void InversePages(CpuIsa isa) {
+    for (bool vertical : {false,true}) {
+        const auto inverse = vertical ? InverseVertical26 : InverseHorizontal26;
+        for (int w=3; w<=67; ++w) {
+            Guarded left(3*w), right(3*w), out(6*w);
+            std::fill_n(left.data,3*w,int16_t(-32768));
+            std::fill_n(right.data,3*w,int16_t(32767));
+            Check(inverse(isa,left.data,w,right.data,w,w,3,out.data,vertical?w:2*w)==0,"inverse guard");
+            ++cases;
+        }
+    }
+}
+
+void InversePyramid(CpuIsa isa, int w, int h) {
+    Buffer bands[4];
+    uint32_t seed = 0x1337beefu;
+    for (auto& band : bands) {
+        band.resize(w*h);
+        for (auto& v : band) v = Pattern(0,0,w,h,6,seed);
+    }
+    Buffer a(2*w*h), b(2*w*h), dst(4*w*h), reference(4*w*h);
+    Check(HyperCine_InverseSpatial2D_CPU(bands[0].data(),w,bands[1].data(),w,
+        bands[2].data(),w,bands[3].data(),w,w,h,reference.data(),2*w)==0,"inverse 2D reference");
+    Check(InverseVertical26(isa,bands[0].data(),w,bands[2].data(),w,w,h,a.data(),w)==0 &&
+          InverseVertical26(isa,bands[1].data(),w,bands[3].data(),w,w,h,b.data(),w)==0 &&
+          InverseHorizontal26(isa,a.data(),w,b.data(),w,w,2*h,dst.data(),2*w)==0 &&
+          dst==reference,"inverse 2D reconstruction mismatch");
+    ++cases;
+}
+
 void Invalid(CpuIsa isa) {
+    InverseBounds(isa);
     int16_t src[64]={},low[64]={},high[64]={};
     for (auto kernel:{ForwardHorizontal26,ForwardVertical26}) {
         Check(kernel(isa,nullptr,6,6,6,low,6,high,6)==HYPERCINE_STATUS_INVALID_ARGUMENT,"null source accepted");
@@ -151,6 +237,19 @@ int main() { try {
             for (int pattern=0;pattern<8;++pattern) for (bool vertical:{false,true})
                 Compare(isa,vertical,size.first,size.second,8,1,pattern);
         PageBounds(isa);
+        const auto forward = cases-before;
+        for (int n=3; n<=67; ++n) for (int pattern=0; pattern<8; ++pattern) {
+            InverseCase(isa,false,n,1,pattern,0);
+            InverseCase(isa,false,n,5,pattern,7);
+            InverseCase(isa,true,n-2,n,pattern,0);
+            InverseCase(isa,true,n-2,n,pattern,5);
+        }
+        InversePages(isa);
+        InversePyramid(isa,64,64);
+        InversePyramid(isa,960,540);
+        InversePyramid(isa,1920,1080);
+        std::cout << "Forward cases=" << forward << " inverse cases=" << cases-before-forward
+                  << " including page guards\n";
         std::cout<<"PASS ISA="<<int(isa)<<" cases="<<cases-before<<'\n';
     }
     std::cout<<"PASS: "<<cases<<" deterministic cases; all coefficients, guards and repeated calls\n";
