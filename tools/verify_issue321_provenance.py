@@ -7,38 +7,73 @@ Private paths and process diagnostics are never included in the report.
 Matching artifacts/retained records do not authenticate historical execution.
 """
 import argparse
+import hashlib
 import json
 import ntpath
 import os
 from pathlib import Path
 import re
+import stat
 import struct
 import subprocess
 import sys
 
+from p6_output_paths import read_bounded
 from verify_windows_sdk_corpus import (
-    INDEXES, WINDOWS, file_sha, parse_packet, require, safe_file, verify_index,
+    INDEXES, MAX_ARTIFACT_BYTES, MAX_METADATA_BYTES, MAX_PACKET_BYTES, WINDOWS,
+    file_sha, parse_packet, read_verified, require, safe_file, verify_index,
 )
 
+# The seven-row session trace of a retained capture is small; this bounds the
+# child-process output read, not a CFHD or SDK format maximum.
+MAX_TRACE_BYTES = 4 * 1024 * 1024
 
-def bound_file(path, expected):
-    require(path.is_file() and not path.is_symlink(), 'missing or linked artifact')
-    digest = file_sha(path)
-    require(digest == expected, 'artifact SHA-256 mismatch')
-    return {'sha256': digest, 'bytes': path.stat().st_size}
+
+def read_artifact(path, maximum, encoding=None):
+    """One bounded read of a regular, non-linked artifact.
+
+    The bytes returned here are the bytes that a caller must bind; a path that
+    is hashed and then re-read can report an identity it never used.
+    """
+    path = Path(path)
+    try:
+        require(stat.S_ISREG(os.lstat(path).st_mode), 'missing or linked artifact')
+        with path.open('rb') as stream:
+            data = read_bounded(stream, maximum)
+    except (OSError, RuntimeError):
+        # Public helpers historically use ValueError; never leak private paths
+        # or symlink-resolution diagnostics from OS errors.
+        raise ValueError('missing or unsafe artifact') from None
+    return data.decode(encoding) if encoding else data
+
+
+def read_bound(path, expected, maximum):
+    """Return exactly the bytes whose single snapshot is checked here."""
+    require(isinstance(expected, str) and re.fullmatch('[0-9a-f]{64}', expected),
+            'invalid artifact SHA-256')
+    data = read_artifact(path, maximum)
+    require(hashlib.sha256(data).hexdigest() == expected, 'artifact SHA-256 mismatch')
+    return data
+
+
+def bound_file(path, expected, maximum=None):
+    """Report the identity of the bytes read, never a later path stat."""
+    data = read_bound(path, expected,
+                      MAX_ARTIFACT_BYTES if maximum is None else maximum)
+    return {'sha256': hashlib.sha256(data).hexdigest(), 'bytes': len(data)}
 
 
 def build_record(build, target, source=None, library=None):
     compilers = list((build / 'CMakeFiles').glob('*/CMakeCXXCompiler.cmake'))
     require(len(compilers) == 1, 'ambiguous compiler record')
-    compiler = compilers[0].read_text(encoding='utf-8')
+    compiler = read_artifact(compilers[0], MAX_METADATA_BYTES, 'utf-8')
     version = re.search(r'set\(CMAKE_CXX_COMPILER_VERSION "([0-9.]+)"\)', compiler)
     require(version is not None and 'set(CMAKE_CXX_COMPILER_ID "MSVC")' in compiler,
             'unsupported compiler record')
     prefix = 'upstream/' if target == 'CFHDCodecStatic' else ''
     records = list(build.glob(prefix + target + '.dir/Release/*.tlog/CL.command.1.tlog'))
     require(len(records) == 1, 'ambiguous compile record')
-    commands = records[0].read_text(encoding='utf-16')
+    commands = read_artifact(records[0], MAX_METADATA_BYTES, 'utf-16')
     # Fixed tokens only: never emit command lines or paths from retained logs.
     candidates = ('/O2', '/Ob2', '/MD', '/MT', '/GL', '/Zi', '/std:c++17',
                   '/arch:AVX2', '/arch:AVX512')
@@ -51,7 +86,8 @@ def build_record(build, target, source=None, library=None):
         require(str(source.resolve()).replace('/', '\\').casefold() in
                 commands.replace('/', '\\').casefold(), 'compile source record differs')
     if library is not None:
-        linked = re.findall(r'"([^"]+)"', link.read_text(encoding='utf-16'))
+        linked = re.findall(r'"([^"]+)"',
+                            read_artifact(link, MAX_METADATA_BYTES, 'utf-16'))
         # Compare Windows record spellings lexically on every host: fold case,
         # separators and parent components on both sides. Resolving only the
         # expected path can rewrite aliases/junctions absent from retained logs.
@@ -81,18 +117,26 @@ def replay(binary, root, sessions, destination, state):
         frames = session['frames'] if state else session['frames'][:1]
         inputs = [safe_file(root, f['input']) for f in frames]
         for frame, path in zip(frames, inputs):
-            bound_file(path, frame['input_sha256'])
+            bound = bound_file(path, frame['input_sha256'])
+            if 'input_byte_length' in frame:
+                require(bound['bytes'] == frame['input_byte_length'],
+                        'manifest input length mismatch')
         out = destination / profile
         result = subprocess.run([str(binary), str({'low': 1, 'medium': 2, 'high': 3,
                                  'filmscan1': 4}[profile]), str(out), *map(str, inputs)],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE, timeout=180)
         require(result.returncode == 0, 'capture replay failed')
-        trace = (out / 'trace.tsv').read_text().splitlines()
+        trace = read_artifact(out / 'trace.tsv', MAX_TRACE_BYTES, 'utf-8').splitlines()
         require(len(trace) == len(frames), 'replay trace count mismatch')
         for index, frame in enumerate(frames):
-            packet = (out / ('frame_%d.cfhd' % index)).read_bytes()
-            original = safe_file(root, frame['sdk_packet']).read_bytes()
-            bound_file(safe_file(root, frame['sdk_packet']), frame['sdk_sha256'])
+            packet = read_artifact(out / ('frame_%d.cfhd' % index), MAX_PACKET_BYTES)
+            # Compare the same bytes whose snapshot is checked here; reading
+            # the path again would accept a replacement after the check.
+            original = read_bound(safe_file(root, frame['sdk_packet']),
+                                  frame['sdk_sha256'], MAX_PACKET_BYTES)
+            if 'sdk_byte_length' in frame:
+                require(len(original) == frame['sdk_byte_length'],
+                        'manifest packet length mismatch')
             row = dict(profile=profile, frame=index, **compare_packet(packet, original))
             fields = trace[index].split('\t')
             require(len(fields) == (6 if state else 3), 'invalid replay trace')
@@ -117,6 +161,17 @@ def outside_evidence(target, roots):
                for root in (Path(root).resolve() for root in roots))
 
 
+def manifest_snapshot(root, rows):
+    """Parse only the index-pinned manifest snapshot."""
+    data = read_verified(root, 'manifest.json', rows, MAX_METADATA_BYTES)
+    try:
+        result = json.loads(data.decode('utf-8'))
+    except RecursionError:
+        raise ValueError('unsupported metadata nesting') from None
+    require(isinstance(result, dict), 'expected metadata object')
+    return result
+
+
 def run(golden, historical, library, replay_dir=None):
     # Also enforce this when run() is called directly, not just through CLI.
     if replay_dir is not None:
@@ -124,7 +179,9 @@ def run(golden, historical, library, replay_dir=None):
                 'replay inside protected evidence')
     roots = {g: golden / WINDOWS / g for g in INDEXES if g != 'linux-sdk-gaps'}
     indexes = {g: verify_index(root, *INDEXES[g]) for g, root in roots.items()}
-    manifests = {g: json.loads((root / 'manifest.json').read_text()) for g, root in roots.items()}
+    # Interpret the manifest bytes the verified index pins. Re-opening the path
+    # would parse a manifest written after inventory verification.
+    manifests = {g: manifest_snapshot(root, indexes[g]) for g, root in roots.items()}
     lib_hashes = {m['sdk_static_library_sha256'] for m in manifests.values()}
     require(len(lib_hashes) == 1, 'conflicting library bindings')
     result = {'scope': 'retained Windows artifacts and bounded replay; no conformance claim',

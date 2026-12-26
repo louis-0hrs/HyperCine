@@ -12,6 +12,13 @@ It deliberately does not model the transform. Reading `B_QUANT` tells you what
 the encoder chose; it does not tell you how the coefficients were produced.
 That distinction is what keeps this from being mistaken for encoder math.
 
+It also states the family-identity rule for the RGBA_4444 delivery (issue #18):
+the tag alone does not decide the family, and the three-channel downgrade is a
+named rule rather than an assumption. It assumes canonical encoder header
+ordering: the index precedes the encoded-format tag. The rule is stated for
+the channel count the index and NUM_CHANNELS declarations share; the RGB-only
+measurement refuses a sample whose two counts differ.
+
 Source anchors are the frozen upstream tree (read-only):
   * upstream/Codec/codec.h            codec tag numbering
   * upstream/Codec/codec.h:465-489   internal ENCODED_FORMAT values
@@ -27,8 +34,13 @@ import sys
 
 SAMPLE_TYPE_INTRA = 9
 ENCODED_FORMAT_RGB_444 = 3
-ENCODED_FORMAT_NAMES = {1: 'YUV_422', 2: 'BAYER', 3: 'RGB_444', 4: 'RGBA_4444'}
+ENCODED_FORMAT_RGBA_4444 = 4
+ENCODED_FORMAT_NAMES = {1: 'YUV_422', 2: 'BAYER', 3: 'RGB_444', 4: 'RGBA_4444',
+                        5: 'YUVA_4444'}
 PRECISION_P12 = 12
+
+FAMILY_RGB_444 = 'RGB_444'
+FAMILY_RGBA_4444 = 'RGBA_4444'
 
 CHANNEL_ORDER = ('G', 'R', 'B')
 BAND_LH, BAND_HL, BAND_HH = 1, 2, 3
@@ -63,6 +75,46 @@ class ContractError(ValueError):
 
 def _pair(data, offset):
     return struct.unpack_from('>hH', data, offset)
+
+
+def identify_family(encoded_format, channel_count):
+    """Return the frozen decoder's family for canonical encoder header order.
+
+    `encoded_format` is the CODEC_TAG_ENCODED_FORMAT value, and
+    `channel_count` is the sample's channel count as both declarations carry
+    it: the CODEC_TAG_INDEX entry count and the CODEC_TAG_NUM_CHANNELS value.
+    The index must precede the encoded-format tag; the decoder applies the
+    downgrade using the count already read when it encounters that tag.
+    Arbitrary crafted tag order is outside this pure rule's domain.
+    The decoder counts the index entries
+    (`upstream/Codec/decoder.c:2385-2389`) and rewrites an RGBA_4444 tag to
+    RGB_444 when that count is three (`decoder.c:2471`); the encoder sets the
+    channel count to four for an RGBA_4444 tag
+    (`upstream/Codec/encoder.c:1453-1470`), so every sample it writes agrees.
+    A crafted sample whose index entry count differs from its NUM_CHANNELS
+    declaration is outside this rule's domain: the decoder follows the index
+    entry count, and the RGB-only `measure_packet()` refuses that mismatch by
+    name within its own measurement domain. A
+    declaration that matches neither pairing is refused by name instead of
+    being mapped onto a neighbouring family.
+
+    This is the identity rule, not a measurement: it says nothing about Alpha
+    geometry, precision, prescale bands or pixel values.
+    """
+    for value in (encoded_format, channel_count):
+        if not isinstance(value, int) or isinstance(value, bool):
+            raise ContractError('encoded format and channel count must be integers')
+    if encoded_format == ENCODED_FORMAT_RGBA_4444:
+        if channel_count == 4:
+            return FAMILY_RGBA_4444
+        if channel_count == 3:
+            return FAMILY_RGB_444
+    elif encoded_format == ENCODED_FORMAT_RGB_444 and channel_count == 3:
+        return FAMILY_RGB_444
+    name = ENCODED_FORMAT_NAMES.get(encoded_format, 'unknown family')
+    raise ContractError(
+        'declaration encoded_format=%d (%s) with %d channel(s) is not RGB_444 '
+        'or RGBA_4444' % (encoded_format, name, channel_count))
 
 
 def measure_packet(data):
@@ -211,6 +263,13 @@ def measure_packet(data):
                                                         'unknown family')))
     if header['num_frames'] != 1:
         raise ContractError('not a GOP1 sample')
+    if len(index_sizes) != header['num_channels']:
+        # This is the RGB-only measurement domain; its index and NUM_CHANNELS
+        # declarations must agree before the three-channel geometry is checked.
+        raise ContractError(
+            'sample declares %d channel(s) but its index carries %d; '
+            'RGB_444 measurement requires matching declarations'
+            % (header['num_channels'], len(index_sizes)))
     if header['num_channels'] != 3:
         raise ContractError('RGB_444 requires exactly three channels, sample declares %d'
                             % header['num_channels'])
@@ -271,6 +330,7 @@ def measure_packet(data):
         'width': header['width'],
         'height': header['height'],
         'num_channels': header['num_channels'],
+        'index_channels': len(index_sizes),
         'num_wavelets': header['num_wavelets'],
         'num_subbands': header['num_subbands'],
         'num_spatial': header.get('num_spatial'),
