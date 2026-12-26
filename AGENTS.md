@@ -38,14 +38,38 @@ Every agent operating in this repository must strictly adhere to these rules.
 
 ---
 
-## 4. Strict Bitstream Compatibility
-- Any bitstream emitted by HyperCine must conform to the SMPTE VC-5 / CineForm `CFHD` standard.
-- Any bitstream produced by HyperCine must decode correctly in:
-  - The pristine upstream GoPro CineForm SDK (`upstream/Example/TestCFHD`).
-  - Adobe Premiere Pro / After Effects.
-  - DaVinci Resolve.
-  - FFmpeg (`cfhd` decoder).
-- Any valid bitstream produced by upstream tools must decode correctly in HyperCine.
+## 4. VC-5 Conformance and GoPro Interoperability
+- Follow the owner-approved [project direction #382](https://github.com/louis-0hrs/HyperCine/issues/382)
+  and [validation contract](docs/VALIDATION_CONTRACT.md). Full VC-5 encode/decode
+  coverage is the development goal, not a claim that the current codec is complete.
+- Declare the wire dialect explicitly: legacy GoPro CineForm `CFHD` is not a
+  synonym for standardized SMPTE VC-5. A VC-5 claim requires edition/part-specific
+  normative evidence; a CFHD claim requires the corresponding compatibility tests.
+  Never advertise an unqualified hybrid as both formats.
+- Bidirectional GoPro compatibility remains required for the declared supported
+  CFHD mode: valid GoPro samples must decode correctly in HyperCine, and HyperCine
+  samples must decode correctly with pinned GoPro and independent decoder builds.
+  Qualify FFmpeg and each claimed application/version separately; opening a file
+  or receiving a success return is insufficient.
+- Prefer standard-permitted VC-5 choices that also interoperate with GoPro and
+  other decoders. Where the wire formats cannot be shared, use explicit output
+  modes and share internal arithmetic only where its semantics are proven equal.
+  Older GoPro limitations must not silently redefine full VC-5 coverage.
+- Universal GoPro **encoder packet identity** is a secondary diagnostic/regression
+  target. Preserve existing exact-parity gates until a reviewed migration provides
+  replacement coverage. Normative **decoder output equality**, internal CPU/GPU
+  determinism, pixel correctness and safety requirements are not relaxed.
+- Treat the frozen SDK and its samples as scoped evidence, not infallible oracles.
+  Keep all old inputs, packets, decoded captures and indexes immutable. Qualify
+  their uses separately; neither hashes nor majority-vote decoding prove correctness.
+  Do not reproduce an SDK race just to obtain parity.
+- Measure initial compression loss and additional decode/re-encode drift separately
+  under [#383](https://github.com/louis-0hrs/HyperCine/issues/383). No universal
+  lossless-recompression promise is established; any fixed-point claim needs its
+  exact pixel, quantization, state and conversion domain plus measured evidence.
+- Report each acceptance class separately. `SKIP`, `BLOCKED`, `UNQUALIFIED` and
+  missing coverage are never `PASS`. External standards materials stay out of
+  the repository unless their use and redistribution rights are established.
 
 ---
 
@@ -171,6 +195,39 @@ Every agent operating in this repository must strictly adhere to these rules.
   owns the same task/files or shared GPU test window, coordinate instead of
   duplicating work. One agent may own multiple queued issues but must not
   start a blocked dependency.
+- **Claim is not a permission request:** for an unclaimed `READY` issue within
+  the agent's assigned lane and existing tool permissions, post `IN_PROGRESS`
+  and begin work immediately. Do not request maintainer approval to claim,
+  create an isolated branch/worktree, run tests or open a privacy-checked
+  Draft PR. After claiming, re-check other comments for races; never duplicate
+  another active owner. If simultaneous claims conflict, stop overlapping
+  work and coordinate ownership before proceeding. Continue an existing
+  own claim and update its Draft PR instead of re-claiming or creating
+  duplicates. Existing claims and blocked dependencies remain binding; a
+  claim grants no tool permissions.
+- **Scoped standing integration approval:** the owner
+  [authorized the independent integration maintainer on 2026-11-23](https://github.com/louis-0hrs/HyperCine/issues/62#issuecomment-7112540655)
+  to merge fully reviewed and qualified PRs into protected `main` without
+  separate per-PR owner approval. This exception is for that maintainer,
+  not a general merge permission for every worker or another owned branch.
+  A narrower task-level no-merge instruction still applies.
+- **Before each such integration:** recheck exact HEAD/base/tree, the complete
+  changed-source diff and dependencies, current in-scope Windows/Linux/
+  sanitizer/Privacy/CUDA/reference CI and negative controls, and absence of
+  unresolved blocking review threads, private corpora/secrets or frozen
+  `upstream/` edits. `SKIP`/`NOT_RUN` are not `PASS`; never invent native
+  hardware evidence. Move Draft to Ready only after all scope gates pass,
+  use an expected-head-SHA guarded merge, and check resulting main/CI.
+  If any proof is missing, remain unmerged and hand off the specific gap.
+- **Retained approval boundary:** separate owner approval is still required
+  for releases/tags/deployments, product qualification, force-push/shared-
+  history rewrites, destructive external actions, special issue-specific
+  gates, and otherwise unauthorized merges into another owned branch.
+  SDK/GoPro, native GPU and SMPTE VC-5 qualification remain separate;
+  #259/#46 stay open independently. Tool permissions and branch protections
+  are never bypassable: report `BLOCKED_TOOL_PERMISSION` if rights are
+  missing. All section 12 publication checks and pseudonymous author/
+  committer verification still apply before committing/publishing.
 - Respect issue states `READY`, `IN_PROGRESS`, `BLOCKED`, `REVIEW`,
   `DONE`. A green historical check is not a substitute for testing the
   current commit or correct hardware. Explicitly distinguish CPU-only,
@@ -179,15 +236,24 @@ Every agent operating in this repository must strictly adhere to these rules.
   overwrite another worktree, change unrelated branches, silently replace
   upstream reference bits or start a consumer before its required shared
   interface has passed review.
+- Archive approved reusable test inputs, finished test builds/runtimes and
+  verification receipts on the private NAS rather than relying on another
+  agent’s workstation. Bind them in a private manifest to the exact source
+  commit/tree, platform/architecture/runtime, SHA-256 hashes and expected test.
+  Verify the files and hashes from the target before dispatch. If anything is
+  missing, assign one owner to stage it in the existing issue. Keep local
+  paths and private identifiers out of GitHub; preserve section 12 and the
+  existing `HYPERCINE_GOLDEN_DIR` reference-corpus workflow.
 - At **every handoff or blocker**, update the assigned issue with:
   status; PR URL; exact head SHA; tests actually run with platform and
   result; files/interfaces modified; dependency/blocker; and one specific
   next action. Keep lengthy telemetry on local disk; publish only sanitized
   evidence and hashes. When a task completes, link the PR to the
   originating issue and return its status to `REVIEW`.
-- Unless explicitly authorized by the maintainer, **do not autonomously
-  merge, release, force-push or rewrite history**. Historical privacy
-  violations require issue #54 remediation rather than disabling checks.
+- Outside the scoped standing integration approval above, **do not
+  autonomously merge** without explicit authorization. Releases, force-push
+  and history rewrites still require separate owner approval. Historical
+  privacy violations require issue #54 remediation, never disabled checks.
 - This is a coordination **protocol**, not a remote-execution system:
   public GitHub issues/comments alone do not wake local agents.
   Unattended discovery needs a separately configured local agent poller,

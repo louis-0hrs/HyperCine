@@ -5,13 +5,205 @@ target_compile_features(hypercine_decode_task_graph PUBLIC cxx_std_17)
 set_target_properties(hypercine_decode_task_graph PROPERTIES CXX_EXTENSIONS OFF)
 target_include_directories(hypercine_decode_task_graph PUBLIC ../../src/core)
 target_link_libraries(hypercine_decode_task_graph PUBLIC Threads::Threads)
+add_library(hypercine_decode_spatial_attachment STATIC
+    ../../src/core/decode_s3_attachment.cpp
+    ../../src/core/decode_s3_consumer.cpp
+    ../../src/cpu/decode_spatial_scalar.cpp)
+target_include_directories(hypercine_decode_spatial_attachment PRIVATE ../../src/cpu)
+target_link_libraries(hypercine_decode_spatial_attachment PUBLIC hypercine_decode_task_graph)
+target_compile_features(hypercine_decode_spatial_attachment PUBLIC cxx_std_17)
+# Fault-injection seam used only by the T1/T2 gate below (see decode_task_graph.h).
+# It is a compile-time switch: a build without this definition has no seam.
+if(HYPERCINE_BUILD_TESTS)
+    target_compile_definitions(hypercine_decode_task_graph PRIVATE
+        HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK=1)
+endif()
 if(HYPERCINE_BUILD_TESTS)
     enable_testing()
+    add_executable(test_decoder_attachment_292 test_decoder_attachment_292.cpp)
+    target_include_directories(test_decoder_attachment_292 PRIVATE ../../src/cpu)
+    target_link_libraries(test_decoder_attachment_292 PRIVATE hypercine_decode_spatial_attachment)
+    foreach(workers 1 2 4 16)
+        add_test(NAME decoder_attachment_292_workers_${workers}
+            COMMAND test_decoder_attachment_292 ${workers})
+        set_tests_properties(decoder_attachment_292_workers_${workers}
+            PROPERTIES TIMEOUT 30 LABELS "scheduler;s3")
+    endforeach()
+    find_package(Python3 QUIET COMPONENTS Interpreter)
+    add_executable(replay_original_s3_144 replay_original_s3_144.cpp)
+    target_include_directories(replay_original_s3_144 PRIVATE ../../src/cpu)
+    target_link_libraries(replay_original_s3_144 PRIVATE hypercine_decode_spatial_attachment)
+    set(HYPERCINE_S3_ORIGINAL_ROOT "" CACHE PATH "Optional immutable original six-pair S3 replay corpus")
+    if(HYPERCINE_S3_ORIGINAL_ROOT AND NOT Python3_Interpreter_FOUND)
+        message(FATAL_ERROR "Requested original S3 replay requires Python validation tooling")
+    endif()
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME s3_original_replay_protocol
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_spatial_attachment_replay_144.py"
+                --probe $<TARGET_FILE:replay_original_s3_144>)
+        set_tests_properties(s3_original_replay_protocol PROPERTIES TIMEOUT 120 LABELS "scheduler;validation")
+        if(HYPERCINE_S3_ORIGINAL_ROOT)
+            add_test(NAME s3_original_stage_144
+                COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/validate_spatial_attachment_144.py"
+                    --probe $<TARGET_FILE:replay_original_s3_144> --golden-dir "${HYPERCINE_S3_ORIGINAL_ROOT}")
+            set_tests_properties(s3_original_stage_144 PROPERTIES TIMEOUT 300 LABELS "scheduler;original-stage")
+        endif()
+        # #144 slice 1: the documented descale rules are executable before any
+        # C++ unit exists, so a later implementation cannot be graded against
+        # itself. Losing this registration would silently restore that gap.
+        add_test(NAME spatial_descale_contract
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract.py")
+        add_test(NAME spatial_descale_contract_optimized
+            COMMAND "${Python3_EXECUTABLE}" -B -O "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract.py")
+        # Each rule also has to be load-bearing in the shipped oracle, not only
+        # distinguishable from a same-author alternative rule.
+        add_test(NAME spatial_descale_contract_mutations
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract_mutations.py")
+        add_test(NAME spatial_descale_contract_mutations_optimized
+            COMMAND "${Python3_EXECUTABLE}" -B -O "${PROJECT_SOURCE_DIR}/tests/test_spatial_descale_contract_mutations.py")
+        set_tests_properties(spatial_descale_contract spatial_descale_contract_optimized
+            spatial_descale_contract_mutations spatial_descale_contract_mutations_optimized
+            PROPERTIES TIMEOUT 60 LABELS "scheduler;validation")
+    endif()
+    if(Python3_Interpreter_FOUND)
+        add_test(NAME rca160_public_evidence
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/rca160/test_evidence.py")
+        set_tests_properties(rca160_public_evidence PROPERTIES TIMEOUT 30 LABELS "validation;rca160")
+    endif()
     add_executable(test_decode_task_graph ../test_decode_task_graph.cpp)
     target_link_libraries(test_decode_task_graph PRIVATE hypercine_decode_task_graph)
     foreach(workers 1 2 4 16)
         add_test(NAME decode_task_graph_workers_${workers} COMMAND test_decode_task_graph ${workers})
         # A test-process watchdog, NOT a promise to kill in-process C++ workers.
         set_tests_properties(decode_task_graph_workers_${workers} PROPERTIES TIMEOUT 30)
+    endforeach()
+
+    # Scheduler contract derived from RCA-195 (PR #197). Every rule is REQUIRED:
+    # the executable prints HOLDS / BROKEN per rule and exits non-zero on any
+    # unmet rule, so there is no path that prints PASS over a known shortfall.
+    # Reporting a gap as a pass is the defect RCA-195 itself is about.
+    #
+    # The worker count is a real parameter, not decoration: 1 worker exercises
+    # the inline serial order, 16 exercises contention over the single ready
+    # queue. All four counts are required -- a concurrency rule proven only at
+    # one width is an untested rule at the others.
+    add_executable(test_scheduler_contract_195 ../test_scheduler_contract_195.cpp)
+    target_link_libraries(test_scheduler_contract_195 PRIVATE hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_contract_195_workers_${workers}
+                 COMMAND test_scheduler_contract_195 ${workers})
+        set_tests_properties(scheduler_contract_195_workers_${workers} PROPERTIES
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "SCHEDULER-CONTRACT PASS")
+    endforeach()
+
+    # T1/T2 gate for issues #144 and #195: topology rejected before the first
+    # worker, versioned publication with release/acquire, bounded consumer wait
+    # and a write-once error slot. A rule that does not hold exits non-zero.
+    add_executable(test_scheduler_t1_t2_144 test_scheduler_t1_t2_144.cpp)
+    target_link_libraries(test_scheduler_t1_t2_144 PRIVATE hypercine_decode_task_graph)
+    # Same macro as the library, so the test sees set_publish_seam().
+    target_compile_definitions(test_scheduler_t1_t2_144 PRIVATE
+        HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK=1)
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_t1_t2_144_workers_${workers}
+                 COMMAND test_scheduler_t1_t2_144 ${workers})
+        set_tests_properties(scheduler_t1_t2_144_workers_${workers} PROPERTIES
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "SCHEDULER-T1T2 PASS")
+    endforeach()
+
+    # S2 output completion: a callback return is not a result. Completion is a
+    # BufferVersion of this generation retained by the graph. Same worker matrix
+    # as the T1/T2 gate. Synthetic only; no decoder integration.
+    add_executable(test_scheduler_s2_output_144 test_scheduler_s2_output_144.cpp)
+    target_link_libraries(test_scheduler_s2_output_144 PRIVATE hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_s2_output_144_workers_${workers}
+                 COMMAND test_scheduler_s2_output_144 ${workers})
+        set_tests_properties(scheduler_s2_output_144_workers_${workers} PROPERTIES
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "SCHEDULER-S2-OUTPUT PASS")
+    endforeach()
+
+    # S3 signed-plane attachment (issues #144 / #195). Synthetic only:
+    # typed extent, channel/band match, bounded wavelet5 consumer, and the
+    # existing S2 publication rule. Not a GoPro/CFHD integration.
+    # Removing the short-extent comparison must fail S3-extent-negative.
+    add_executable(test_decode_s3_plane
+        test_decode_s3_plane.cpp
+        ../../src/core/decode_s3_consumer.cpp
+        ../../src/cpu/decode_spatial_scalar.cpp)
+    target_include_directories(test_decode_s3_plane PRIVATE ../../src/cpu)
+    target_link_libraries(test_decode_s3_plane PRIVATE hypercine_decode_task_graph)
+    add_test(NAME decode_s3_plane COMMAND test_decode_s3_plane)
+    set_tests_properties(decode_s3_plane PROPERTIES
+        TIMEOUT 30
+        PASS_REGULAR_EXPRESSION "DECODE-S3 PASS")
+
+    # S1 producer relation (issue #195). Synthetic only: the reported case is
+    # a consumer that declares {band 1, band 0} and reads band 1 under the
+    # name band 0. The typed overloads admit the declared producer key
+    # instead of the ordinal. Removing that key admission (falling back to the
+    # ordinal path) must turn S1-typed-band0 red.
+    add_executable(test_scheduler_band0_relation_195 test_scheduler_band0_relation_195.cpp)
+    target_link_libraries(test_scheduler_band0_relation_195
+        PRIVATE hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_band0_relation_195_workers_${workers}
+                 COMMAND test_scheduler_band0_relation_195 ${workers})
+        set_tests_properties(scheduler_band0_relation_195_workers_${workers} PROPERTIES
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "SCHEDULER-BAND0 PASS")
+    endforeach()
+
+    # T4 plane dependency (issue #144). Synthetic four-band edge plus the
+    # generation budget. Not a decoder and not a fix for the #195 SDK races.
+    # Guards: T4-EXTENT, T4-BUDGET, T4-KEY, T4-STALE, T4-IDENTITY, T4-GEOMETRY.
+    add_executable(test_scheduler_t4_plane_144 test_scheduler_t4_plane_144.cpp)
+    target_link_libraries(test_scheduler_t4_plane_144 PRIVATE hypercine_decode_task_graph)
+    foreach(workers 1 2 4 8)
+        add_test(NAME scheduler_t4_plane_144_workers_${workers}
+                 COMMAND test_scheduler_t4_plane_144 ${workers})
+        set_tests_properties(scheduler_t4_plane_144_workers_${workers} PROPERTIES
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "SCHEDULER-T4 PASS")
+    endforeach()
+
+    # T5 publication-after-decision (issue #144, after #275). The existing gates
+    # prove a published buffer is unreadable after stop/error; none measures
+    # whether the producer may still install a publication after that decision.
+    # Guards: T5-A cancel, T5-B recorded error, T5-C plane form, T5-D empty record.
+    # Removing the stop_/error_ admission from publish() must fail T5-A..C.
+    add_executable(test_scheduler_t5_publish_after_stop_144
+        test_scheduler_t5_publish_after_stop_144.cpp)
+    target_link_libraries(test_scheduler_t5_publish_after_stop_144
+        PRIVATE hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_t5_publish_after_stop_144_workers_${workers}
+                 COMMAND test_scheduler_t5_publish_after_stop_144 ${workers})
+        set_tests_properties(scheduler_t5_publish_after_stop_144_workers_${workers} PROPERTIES
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "SCHEDULER-T5 PASS")
+    endforeach()
+
+    # #160 S3: synthetic premature band read. The existing publish seam holds a
+    # band-0 publish_plane() after its payload record and before the version
+    # release-store. A consumer without a band-0 completion requirement reads
+    # the stale pre-existing plane; declaring band 0 as an input and waiting
+    # removes the stale read. The broken-requirement arm restores it as the
+    # induced positive control. Test-only; no decoder, SDK, corpus or upstream.
+    add_executable(test_scheduler_premature_read_160
+        test_scheduler_premature_read_160.cpp)
+    target_compile_definitions(test_scheduler_premature_read_160 PRIVATE
+        HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK=1)
+    target_link_libraries(test_scheduler_premature_read_160
+        PRIVATE hypercine_decode_task_graph)
+    foreach(workers 2 4 16)
+        add_test(NAME scheduler_premature_read_160_workers_${workers}
+                 COMMAND test_scheduler_premature_read_160 ${workers})
+        set_tests_properties(scheduler_premature_read_160_workers_${workers} PROPERTIES
+            TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "SCHEDULER-160-S3 PASS")
     endforeach()
 endif()
