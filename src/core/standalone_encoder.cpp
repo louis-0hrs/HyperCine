@@ -290,11 +290,22 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
             ReadyCode cur=PrepFast(row[x]);
             ++x;
             if(run) { FlushRun(cache, pending, out, end, run); run=0; }
-            while(x<width && row[x]!=0) {
+            // The table load is used a few instructions later in the one-ahead
+            // loop, so it does not hide. Hold one more code. The puts stay in
+            // order. This is not the four-wide unroll: that loaded a group and
+            // then shifted with no load in flight.
+            if(x<width && row[x]!=0) {
                 ReadyCode nxt=PrepFast(row[x]);
+                ++x;
+                while(x<width && row[x]!=0) {
+                    ReadyCode ahead=PrepFast(row[x]);
+                    PutLocal(cache, pending, out, end, cur.bits, cur.size);
+                    cur=nxt;
+                    nxt=ahead;
+                    ++x;
+                }
                 PutLocal(cache, pending, out, end, cur.bits, cur.size);
                 cur=nxt;
-                ++x;
             }
             PutLocal(cache, pending, out, end, cur.bits, cur.size);
         }
