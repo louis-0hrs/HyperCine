@@ -22,7 +22,8 @@
 // checks. A 1920x1080 noise frame repeats the plane checks only. Its BGRA
 // search is not run, and a skipped search is not a picture. That session then encodes a second
 // frame, so the rate limiter can change the table. This standalone
-// tree does not link the reference SDK, so DecodeBandRuns is not the oracle.
+// tree does not link the reference SDK, so DecodeBandRuns is not the oracle. A broken packet must be rejected,
+// not parsed.
 
 #include "hypercine/filmscan3.h"
 #include "hypercine/wavelet.h"
@@ -297,6 +298,64 @@ SampleBands ReadSampleBands(const std::vector<uint8_t>& sample) {
         at = end;
     }
     return out;
+}
+
+void RequireReject(const std::vector<uint8_t>& sample, const char* reason) {
+    try {
+        ReadSampleBands(sample);
+    } catch (const std::exception& error) {
+        if (std::string(error.what()).find(reason) == std::string::npos)
+            Fail(std::string("rejected for the wrong reason: ") + error.what());
+        return;
+    }
+    Fail(std::string("accepted a broken packet: ") + reason);
+}
+
+struct ChunkAt {
+    std::size_t header = 0;
+    std::size_t begin = 0;
+    std::size_t end = 0;
+};
+
+// Same tag walk as the reader. 0x2100 and 0x2200 stay ordinary tags. Only a
+// high byte of 0x20 is a band chunk, and 0x4002 is the metadata blob.
+ChunkAt FindChunk(const std::vector<uint8_t>& sample, uint32_t marker) {
+    for (std::size_t at = 20; at + 4 <= sample.size();) {
+        const auto raw = static_cast<int16_t>(U16(sample, at));
+        const unsigned tag = raw < 0 ? static_cast<unsigned>(-raw) : static_cast<unsigned>(raw);
+        const unsigned value = U16(sample, at + 2);
+        at += 4;
+        if (tag == 0x4002u) {
+            const std::size_t blob = static_cast<std::size_t>(value) * 4u;
+            if (at + blob > sample.size()) Fail("metadata extent");
+            at += blob;
+            continue;
+        }
+        if ((tag & 0xff00u) != 0x2000u) continue;
+        const unsigned words = ((tag & 255u) << 16) | value;
+        const std::size_t end = at + 4u * words;
+        if (end > sample.size() || end < at + 8) Fail("band chunk extent");
+        if (U32(sample, at) == marker) return ChunkAt{at - 4, at, end};
+        at = end;
+    }
+    Fail("coefficient chunk not found");
+    return {};
+}
+
+std::size_t FindMetadata(const std::vector<uint8_t>& sample) {
+    for (std::size_t at = 20; at + 4 <= sample.size();) {
+        const auto raw = static_cast<int16_t>(U16(sample, at));
+        const unsigned tag = raw < 0 ? static_cast<unsigned>(-raw) : static_cast<unsigned>(raw);
+        const unsigned value = U16(sample, at + 2);
+        const std::size_t header = at;
+        at += 4;
+        if (tag == 0x4002u) return header;
+        if ((tag & 0xff00u) != 0x2000u) continue;
+        const unsigned words = ((tag & 255u) << 16) | value;
+        at += 4u * words;
+    }
+    Fail("metadata tag not found");
+    return 0;
 }
 
 std::vector<int16_t> ReadLowpass(const uint8_t* bytes, std::size_t size, int count) {
@@ -1104,6 +1163,55 @@ int main() {
             hd_batch.filmscan.unquant_code.above != 0)
             Fail("1080 unquantized code range changed");
 
+        {
+            auto broken = smooth.filmscan_sample;
+            broken[0] ^= 0xff;
+            RequireReject(broken, "sample header");
+            broken = smooth.filmscan_sample;
+            broken.resize(2);
+            RequireReject(broken, "truncated tag");
+            broken = smooth.filmscan_sample;
+            const auto meta = FindMetadata(broken);
+            broken[meta + 2] = 0xff;
+            broken[meta + 3] = 0xff;
+            RequireReject(broken, "metadata extent");
+            broken = smooth.filmscan_sample;
+            const auto high = FindChunk(broken, 0x00370000u);
+            broken[high.header + 2] = 0;
+            broken[high.header + 3] = 0;
+            RequireReject(broken, "band chunk extent");
+            broken = smooth.filmscan_sample;
+            const auto high_trailer = FindChunk(broken, 0x00370000u);
+            broken[high_trailer.end - 1] ^= 0xff;
+            RequireReject(broken, "highpass trailer");
+            broken = smooth.filmscan_sample;
+            const auto low_trailer = FindChunk(broken, 0x00040F0Fu);
+            broken[low_trailer.end - 1] ^= 0xff;
+            RequireReject(broken, "lowpass trailer");
+            broken = smooth.filmscan_sample;
+            const auto marker = FindChunk(broken, 0x00370000u);
+            broken[marker.begin + 3] ^= 0xff;
+            RequireReject(broken, "unknown coefficient chunk");
+            // 0x2100 and 0x2200 are ordinary tags. Their size word is not a
+            // band extent, so corrupting it must not hide the bands.
+            broken = smooth.filmscan_sample;
+            bool parent = false;
+            for (std::size_t at = 20; at + 4 <= broken.size(); at += 4) {
+                const auto raw = static_cast<int16_t>(U16(broken, at));
+                const unsigned tag = raw < 0 ? static_cast<unsigned>(-raw) : static_cast<unsigned>(raw);
+                if ((tag & 0xff00u) == 0x2200u) {
+                    broken[at + 3] ^= 0xff;
+                    parent = true;
+                    break;
+                }
+                if (tag == 0x4002u || (tag & 0xff00u) == 0x2000u) Fail("parent chunk was not ahead of the bands");
+            }
+            if (!parent) Fail("sample chunk not found");
+            const auto ignored = ReadSampleBands(broken);
+            if (ignored.lowpass.size() != 3 || ignored.highpass.size() != 27)
+                Fail("corrupted sample-chunk size hid the bands");
+        }
+
         std::cout << "PASS experimental band reader highpass=27 lowpass=3 filmscan=1 gap=" << gap
                   << " knot=" << knot
                   << " standalone_source_gap=" << standalone_gap.source_gap
@@ -1175,7 +1283,7 @@ int main() {
                   << " p1080_unquant_code_max=" << hd_batch.filmscan.unquant_code.max
                   << " p1080_unquant_below=" << hd_batch.filmscan.unquant_code.below
                   << " p1080_unquant_above=" << hd_batch.filmscan.unquant_code.above
-                  << " p1080_frame2=6";
+                  << " p1080_frame2=6 rejects=7 parent_size_ignored=1";
         for (const auto& extra : hd_batch.frame2) {
             print_planes(extra.label, extra.report);
             std::cout << " " << extra.label << "_table_changed=" << extra.table_changed;
