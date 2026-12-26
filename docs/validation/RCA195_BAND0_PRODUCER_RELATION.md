@@ -16,8 +16,8 @@ overload of Drafts #538/#578 is not part of this slice and is not claimed.
   `--self-test` proves each mutation is refused for its stated reason.
 - `tests/test_rca195_band0_relation.py` holds the committed-record, refusal,
   drift and subprocess controls.
-- CTest `test_rca195_band0_relation_contract` runs that file from
-  `hypercine_register_sdk_free_contracts()`; the standalone gate inventory
+- CTest `test_rca195_band0_relation_contract` runs that file; it is registered
+  in `tests/decode_task_graph/CMakeLists.txt`, and the standalone gate inventory
   lists it as mandatory.
 
 ## Source anchors
@@ -95,30 +95,44 @@ dropped) and 1 machine-record mutation (frozen reference-tree path).
 
 ## Evidence on this head
 
-Windows 11 Pro x86_64 CPU, CPython 3.12.10, CMake 3.31.12, Ninja 1.13.2,
-MSVC 19.44; CUDA, Vulkan and Metal off; base `main`
-`0f355eeb38d6fc674c9846d4287db37e8a73dc91`.
+Merged head `7ae3b3bce089b6b177d1fe293e10b2b960abc23e` (tree
+`d15bfd191cda8f9ebd2d5c94017b6039f2270985`), base `main`
+`488fa42d66a8974ea0efe49e3f53976c356e77b5`. Windows 11 Pro x86_64 CPU,
+CPython 3.12.10, CMake 3.31.12, Ninja 1.13.2, MSVC 19.44; CUDA, Vulkan and
+Metal off.
 
 | Command | Result |
 | --- | --- |
 | `python -B tools/rca195_band0_relation_contract.py --check` | `CONTRACT_VALID` (560 examined / 30 admitted / 530 refused; 9 producer cases; 10 refused joint-admission variants), exit 0 |
 | `python -B tools/rca195_band0_relation_contract.py --self-test` | `RCA195-SELFTEST: PASS (19 cases refused for their stated reason)`, exit 0 |
-| `python -B -m unittest tests.test_rca195_band0_relation` | 14 tests, OK, 4.185 s, exit 0 |
-| `python -B -O -m unittest tests.test_rca195_band0_relation` | 14 tests, OK, 4.114 s, exit 0 |
-| `python -B ci/test_standalone_gate.py` normal and `-O` | 65 tests OK each, exit 0 |
-| `ci/check_upstream_immutable.py`; `ci.test_upstream_immutable` | PASS, exit 0; 40 tests OK (skipped=2), 110.132 s |
-| graph-only configure and build (`HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON`, tests ON, upstream OFF) | 28/28 build steps, exit 0; `ctest -N` 39 tests |
-| `ctest -R rca195_band0_relation_contract --output-on-failure` | 1/1 Passed, 4.68 s, exit 0 |
-| graph-only `ctest --output-on-failure` | 39/39 passed, 0 failed, 28.25 s, exit 0 |
+| `python -B -m unittest tests.test_rca195_band0_relation` | 14 tests, OK, 3.923 s, exit 0 |
+| `python -B -O -m unittest tests.test_rca195_band0_relation` | 14 tests, OK, 3.775 s, exit 0 |
+| `python -B ci/test_standalone_gate.py` normal and `-O` | 141 tests OK each (52.664 s / 47.509 s), exit 0 |
+| `python -B ci/check_upstream_immutable.py --repo .`; `python -B -m unittest ci.test_upstream_immutable` | PASS, exit 0; 40 tests OK (skipped=2), 102.874 s |
+| graph-only configure and build (`HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON`, tests ON, `HYPERCINE_BUILD_UPSTREAM=OFF`) | 30 build steps, exit 0; `ctest -N` 43 tests |
+| graph-only `ctest -R rca195_band0_relation_contract\|scheduler_band0_relation_195` | 5/5 passed, 3.98 s, exit 0 |
+| graph-only `ctest --output-on-failure` | 43/43 passed, 0 failed, 21.80 s, exit 0 |
+| standalone configure (standalone ON, tests ON, CUDA/Vulkan/Metal OFF, external decode required) and build | 171 targets, exit 0; `ctest -N` 224 tests; `test_rca195_band0_relation_contract` registered as test 177 |
+| standalone `ctest -R '^(test_rca195_band0_relation_contract\|scheduler_band0_relation_195_workers_(1\|2\|4\|16)\|standalone_gate_guardrails)$'` | 6/6 passed, 53.46 s, exit 0 |
+
+Hosted runs on this head (`head_sha`
+`7ae3b3bce089b6b177d1fe293e10b2b960abc23e`; pull-request test merge
+`520d9791d43340a9ba91c92da8f9fc1b11bbf118` has the same tree
+`d15bfd191cda8f9ebd2d5c94017b6039f2270985`): all 11 check runs succeeded and the
+one Windows hooks run skipped as expected on the push event. Standalone full
+decode passed 224/224 with 0 failed and 0 skipped on Windows MSVC Release
+(426.26 s), Linux x64 Release and Linux ASan/UBSan; Windows MSVC CPU-only
+passed 135/135 including `test_rca195_band0_relation_contract`.
 
 The registration lives in `tests/decode_task_graph/CMakeLists.txt`, which the
 graph-only, regular and standalone configurations all process, so the test is
-registered exactly once in each. The regular standalone gate and the hosted
-workflows were not run here; they stay `NOT_RUN`.
+registered exactly once in each. A later docs-only commit on top of this head
+is not covered by those runs until its own checks finish.
 
 ## Non-claims and NOT_RUN
 
 No decoder, pixel, conformance, GoPro, GPU, Metal, CUDA, private corpus or
 product/release result is claimed. The frozen reference tree is not modified.
-`NOT_RUN`: the full standalone gate, hosted CI at handoff, Linux and macOS
-native runs, and S1's typed overload (still in Drafts #538/#578).
+`NOT_RUN` on this Windows host: the full serial standalone gate (only the
+focused standalone-config tests ran locally; hosted standalone covered the full
+224), macOS native runs, and S1's typed overload (still in Drafts #538/#578).
