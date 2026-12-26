@@ -3,12 +3,17 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "hypercine/filmscan3.h"
 #include "filmscan3_backend.h"
+#include "scoped_launch.h"
 #include "quality_profile_bridge.h"
 #include <algorithm>
 #include <atomic>
 #include <stdexcept>
 #include <utility>
 #include <chrono>
+#include <cstring>
+#include <future>
+#include <mutex>
+#include <thread>
 namespace hypercine { namespace standalone {
 FilmScan3Tables ComputeFilmScan3Tables(int limiter) {
     if(limiter<0 || limiter>20) throw std::invalid_argument("invalid FilmScan3 limiter");
@@ -50,6 +55,32 @@ public:
         Check(v.size());
         bytes.insert(bytes.end(),v.begin(),v.end());
     }
+    // Grow once. reserve does not change a single output byte.
+    void Reserve(std::size_t extra) {
+        if(extra>capacity_ || bytes.size()>capacity_-extra) return;
+        const auto need=bytes.size()+extra;
+        if(bytes.capacity()<need) bytes.reserve(need);
+    }
+    // Prefix stays put. The adopted buffer must already be resident.
+    void AdoptWarm(std::vector<uint8_t> warm) {
+        const auto prefix=bytes.size();
+        if(warm.capacity()<prefix) return;
+        if(prefix) std::memcpy(warm.data(), bytes.data(), prefix);
+        warm.resize(prefix);
+        bytes.swap(warm);
+    }
+    void AppendRowU16(const int16_t* row,int width) {
+        const auto bytes_n=static_cast<std::size_t>(width)*2u;
+        Check(bytes_n);
+        const auto at=bytes.size();
+        bytes.resize(at+bytes_n);
+        auto* dst=bytes.data()+at;
+        for(int x=0;x<width;++x) {
+            const auto v=static_cast<uint16_t>(row[x]);
+            dst[2*x]=static_cast<uint8_t>(v>>8);
+            dst[2*x+1]=static_cast<uint8_t>(v);
+        }
+    }
     std::size_t Begin(unsigned key) {auto n=bytes.size();Tag(key,0);return n;}
     void End(std::size_t at,unsigned key) {
         if(bytes.size()%4 || at>bytes.size() || bytes.size()-at<4)throw std::logic_error("unaligned CFHD chunk");
@@ -80,7 +111,7 @@ void Metadata(Writer& s,const FilmScan3Metadata& m,unsigned frame) {
 uint64_t Hash(const Plane& p) {
     uint64_t h=14695981039346656037ull;
     for(int y=0;y<p.height;++y)for(int x=0;x<p.width;++x) {
-        const auto v=static_cast<uint16_t>(p.pixels[y*p.stride+x]);
+        const auto v=static_cast<uint16_t>(p.samples()[y*p.stride+x]);
         h^=static_cast<uint8_t>(v);h*=1099511628211ull;h^=static_cast<uint8_t>(v>>8);h*=1099511628211ull;
     }
     return h;
@@ -99,7 +130,7 @@ void Lowpass(Writer& s,const Plane& p) {
     s.Tag(4,0x1a4a);s.Tag(25,0);s.Tag(26,3);s.Tag(27,p.width);s.Tag(28,p.height);
     for(int tag:{31,29,32,30,33})s.Tag(tag,0);
     s.Tag(34,1);s.Tag(35,16);auto start=s.Begin(0x2000);s.Tag(4,0x0f0f);
-    for(int y=0;y<p.height;++y)for(int x=0;x<p.width;++x)s.U16(static_cast<uint16_t>(p.pixels[y*p.stride+x]));
+    for(int y=0;y<p.height;++y) s.AppendRowU16(p.samples()+static_cast<std::size_t>(y)*p.stride,p.width);
     s.Tag(4,0x1b4b);s.End(start,0x2000);
 }
 }
@@ -199,6 +230,7 @@ FilmScan3Frame FilmScan3Encoder::Encode(const uint8_t* data,std::size_t bytes,st
     auto& frontend=*selected;
     const auto g=selected->Geometry();
     ValidateFilmScan3Geometry(g);
+    frontend.ReleaseBorrowedFrame();
     auto pyramid=frontend.Transform(data,bytes,g.width,g.height,stride);
     return EncodePrepared(std::move(selected),std::move(pyramid),metadata);
 }
@@ -215,8 +247,92 @@ FilmScan3Frame FilmScan3Encoder::Encode(const Planes& planes,const FilmScan3Meta
     // Validate before dispatch: a malformed plane set must not reach a backend
     // that could reinterpret it, and it must not consume session state.
     ValidateFilmScan3Planes(planes,g);
+    frontend.ReleaseBorrowedFrame();
     auto pyramid=frontend.TransformPlanes(planes);
     return EncodePrepared(std::move(selected),std::move(pyramid),metadata);
+}
+std::vector<FilmScan3Frame> FilmScan3Encoder::EncodeSequence(
+    bool (*pull)(void*, const uint8_t*&, std::size_t&, std::size_t&),
+    void* context,
+    void (*on_slot)(void*, int, double),
+    void* slot_context) {
+    if(!pull) throw std::invalid_argument("null FilmScan3 frame pull");
+    if(!active_) throw std::logic_error("moved-from FilmScan3 encoder is inactive");
+    auto selected=frontend_ ? frontend_ : detail::BindFrontend(detail::CpuFrontend());
+    using Clock=std::chrono::steady_clock;
+    auto elapsed=[](Clock::time_point start){
+        return std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    };
+    const uint8_t* data=nullptr; std::size_t bytes=0, stride=0;
+    if(!pull(context,data,bytes,stride)) return {};
+    if(!selected->OverlapsNextFrame()) {
+        std::vector<FilmScan3Frame> out;
+        for(;;) {
+            const auto start=Clock::now();
+            out.push_back(Encode(data,bytes,stride));
+            if(on_slot) on_slot(slot_context, static_cast<int>(out.back().state.frame_index), elapsed(start));
+            if(!pull(context,data,bytes,stride)) return out;
+        }
+    }
+    const auto geometry=selected->Geometry();
+    auto submit=[&](const uint8_t* frame,std::size_t frame_bytes,std::size_t frame_stride) {
+        selected->SubmitTransform(frame,frame_bytes,geometry.width,geometry.height,frame_stride,false);
+    };
+    // A failed pull can leave a staged input even when no command is in flight.
+    struct Drain {
+        detail::Frontend* frontend=nullptr;
+        bool armed=true;
+        ~Drain() { if(armed && frontend) frontend->AbandonTransform(); }
+    } drain{selected.get()};
+    const auto fill=Clock::now();
+    submit(data,bytes,stride);
+    auto prepared=selected->CompleteTransform();
+    if(on_slot) on_slot(slot_context, -1, elapsed(fill));
+    // The frame after the one about to be packed is copied before the steady
+    // slots. Its replacement is then copied while that pack runs, into the
+    // input buffer the GPU is not reading. The caller's bytes may be one
+    // buffer, so the copy finishes before the next pull.
+    const uint8_t* upcoming=nullptr; std::size_t upcoming_bytes=0, upcoming_stride=0;
+    bool have_upcoming=pull(context,upcoming,upcoming_bytes,upcoming_stride);
+    if(have_upcoming) {
+        selected->BeginInputStage(upcoming,upcoming_bytes,geometry.width,geometry.height,upcoming_stride);
+        selected->FinishInputStage();
+    }
+    struct StageGuard {
+        detail::Frontend* frontend=nullptr;
+        bool armed=false;
+        ~StageGuard() { if(armed && frontend) frontend->FinishInputStage(); }
+    } stage{selected.get()};
+    std::vector<FilmScan3Frame> out;
+    for(;;) {
+        const uint8_t* after=nullptr; std::size_t after_bytes=0, after_stride=0;
+        const bool have_after=have_upcoming && pull(context,after,after_bytes,after_stride);
+        const auto slot=Clock::now();
+        if(have_upcoming) {
+            submit(upcoming,upcoming_bytes,upcoming_stride);
+        }
+        if(have_after) {
+            selected->BeginInputStage(after,after_bytes,geometry.width,geometry.height,after_stride);
+            stage.armed=true;
+        }
+        // Copy the frontend pointer. EncodePrepared stores its by-value argument
+        // and must not empty the pointer this loop still submits through.
+        out.push_back(EncodePrepared(selected, std::move(prepared), DefaultMetadata(state_.frame_index)));
+        if(stage.armed) {
+            selected->FinishInputStage();
+            stage.armed=false;
+        }
+        if(have_upcoming) {
+            prepared=selected->CompleteTransform();
+        }
+        if(on_slot) on_slot(slot_context, static_cast<int>(out.back().state.frame_index), elapsed(slot));
+        if(!have_upcoming) {
+            drain.armed=false;
+            return out;
+        }
+        upcoming=after; upcoming_bytes=after_bytes; upcoming_stride=after_stride;
+        have_upcoming=have_after;
+    }
 }
 FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend> selected,
                                                 detail::FrontendFrame&& prepared,
@@ -265,15 +381,155 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
     s.Tag(-80,static_cast<unsigned>(static_cast<int>(quality_)));s.Tag(-81,0x1a0);s.Tag(-83,0x2000);
     const auto sample=s.Begin(0x2200);Metadata(s,metadata,state_.frame_index);
     s.Tag(-63,0);s.Tag(-64,0);s.Tag(-65,16);s.Tag(-66,9);s.Tag(68,1);
+    // Each returned sample keeps its pages, so a fresh framing copy faults
+    // them. Touch the next buffer while this frame packs. A short buffer or
+    // an allocation failure falls back to Reserve.
+    struct PageWarm {
+        std::vector<uint8_t> pages;
+        std::thread worker;
+        bool failed=false;
+        explicit PageWarm(std::size_t bytes) {
+            if(!bytes) return;
+            worker=std::thread([this,bytes]{
+                try { pages.resize(bytes); }
+                catch(...) { failed=true; }
+            });
+        }
+        PageWarm(const PageWarm&)=delete;
+        ~PageWarm(){ if(worker.joinable()) worker.join(); }
+        std::vector<uint8_t> Take(){
+            if(worker.joinable()) worker.join();
+            if(failed) return {};
+            return std::move(pages);
+        }
+    };
+    const std::size_t sample_limit=g.sample_capacity_bytes ? g.sample_capacity_bytes : 8*pixels+16384;
+    // Small packets already frame in well under a tenth of a millisecond.
+    // Warming those pages only adds a thread. 2 MB is the noise packet, not flat.
+    const std::size_t warm_need=state_.previous_sample_bytes>=2u*1024u*1024u && state_.previous_sample_bytes<=sample_limit-65536
+        ? state_.previous_sample_bytes+65536 : 0;
+    PageWarm page_warm(warm_need);
+    // Quantize and hash in the historical band order, then pack. Dense large
+    // bands from every channel share one worker set so a luma band does not
+    // wait for chroma to start. Sparse bands stay on the three-wide path:
+    // creating workers for a run-length band costs more than it saves.
+    // entropy_ms is wall time, never the sum of the workers.
+    std::vector<uint8_t> payloads[3][3][3];
+    struct PackJob { Plane* plane; std::size_t cap; std::vector<uint8_t>* dest; unsigned quant; uint64_t* hash_slot; };
+    std::vector<PackJob> dense;
     for(int c=0;c<3;++c) {
-        if(c){s.Tag(1,3);s.Tag(62,c);}const auto begin=s.bytes.size();
         auto& channel=pyramid.levels[c];
-        WaveletLevel* levels[]={&channel[0],&channel[1],&channel[2]};int sub=0;
+        WaveletLevel* levels[]={&channel[0],&channel[1],&channel[2]};
+        int sub=0;
         auto start=stamp();
         if(coefficient_hashing_){
             result.coefficient_fnv64[c*10+sub]=Hash(channel[2].bands[0]);
             timing.coefficient_hash_ms+=elapsed(start);
         }
+        ++sub;
+        for(int lv=2;lv>=0;--lv) {
+            auto& bands=levels[lv]->bands;
+            const int sub_level=sub;
+            const std::size_t coefficients=static_cast<std::size_t>(bands[1].width)*static_cast<std::size_t>(bands[1].height);
+            int nonzero=0;
+            const int sample=std::min(bands[1].width,32);
+            for(int x=0;x<sample;++x) if(bands[1].samples()[x]) ++nonzero;
+            // Bands under the old 131072 cutoff are still dense on noise. They used
+            // to pack on the calling thread before this pool, so their time sat on
+            // top of the wall. Sparse bands do not join: a run-length band is
+            // cheaper on its current path than as another job.
+            const bool wide=coefficients>=32768u && nonzero>=8;
+            if(wide) {
+                // The quant of a wide band depends only on that band. Doing it
+                // on the pack worker takes it off the serial path in front of
+                // the entropy wall. The nonzero probe above already ran.
+                for(int b=1;b<4;++b) {
+                    auto& p=bands[b];
+                    const auto q=result.tables.quant[c*12+lv*4+b];
+                    uint64_t* slot=coefficient_hashing_ ? &result.coefficient_fnv64[c*10+sub_level+(b-1)] : nullptr;
+                    dense.push_back(PackJob{&p,4*(static_cast<std::size_t>(p.width)*p.height+1),&payloads[c][lv][b-1],q,slot});
+                }
+            } else if(coefficients>=131072u) {
+                // The wide probe missed. These bands are still large, which is
+                // the flat and gradient case. Quantize each band on the job
+                // that already packs it. The three bands do not alias, and the
+                // hash slot is per band. The serial divisor and pixel order are
+                // unchanged.
+                start=stamp();
+                std::future<std::vector<uint8_t>> jobs[3];
+                for(int b=1;b<4;++b) {
+                    Plane* plane=&bands[b];
+                    const unsigned q=result.tables.quant[c*12+lv*4+b];
+                    const std::size_t cap=4*(static_cast<std::size_t>(plane->width)*plane->height+1);
+                    uint64_t* slot=coefficient_hashing_ ? &result.coefficient_fnv64[c*10+sub_level+(b-1)] : nullptr;
+                    jobs[b-1]=std::async(std::launch::async,[plane,q,cap,slot]{
+                        QuantizeFilmScan3Block(plane->samples(),plane->sample_count(),q);
+                        if(slot) *slot=Hash(*plane);
+                        return PackHighpass(*plane,cap);
+                    });
+                }
+                for(int i=0;i<3;++i) payloads[c][lv][i]=jobs[i].get();
+                timing.entropy_ms+=elapsed(start);
+            } else {
+                for(int b=1;b<4;++b) {
+                    auto& p=bands[b];const auto q=result.tables.quant[c*12+lv*4+b];
+                    start=stamp();QuantizeFilmScan3Block(p.samples(),p.sample_count(),q);
+                    timing.quant_ms+=elapsed(start);
+                    if(coefficient_hashing_){
+                        start=stamp();
+                        result.coefficient_fnv64[c*10+sub_level+(b-1)]=Hash(p);
+                        timing.coefficient_hash_ms+=elapsed(start);
+                    }
+                    start=stamp();
+                    payloads[c][lv][b-1]=PackHighpass(p,4*(static_cast<std::size_t>(p.width)*p.height+1));
+                    timing.entropy_ms+=elapsed(start);
+                }
+            }
+            sub+=3;
+        }
+    }
+    if(!dense.empty()) {
+        auto start=stamp();
+        std::atomic<std::size_t> cursor{0};
+        std::mutex error_mu;
+        std::exception_ptr error;
+        std::sort(dense.begin(),dense.end(),[](const PackJob& a,const PackJob& b){return a.cap>b.cap;});
+        const unsigned workers=std::min<unsigned>(8u,static_cast<unsigned>(dense.size()));
+        // Constructors are join-guarded. A failure after one live worker joins
+        // that worker before the exception leaves, and the worker has not
+        // quantized or packed. The sample and the session stay untouched.
+        detail::LaunchJoin(detail::LaunchSite::DensePack, workers, [&](unsigned) {
+            try {
+                for(;;) {
+                    const std::size_t i=cursor.fetch_add(1,std::memory_order_relaxed);
+                    if(i>=dense.size()) return;
+                    auto& job=dense[i];
+                    QuantizeFilmScan3Block(job.plane->samples(),job.plane->sample_count(),job.quant);
+                    if(job.hash_slot) *job.hash_slot=Hash(*job.plane);
+                    *job.dest=PackHighpass(*job.plane,job.cap);
+                }
+            } catch(...) {
+                std::lock_guard<std::mutex> lock(error_mu);
+                if(!error) error=std::current_exception();
+            }
+        });
+        if(error) std::rethrow_exception(error);
+        timing.entropy_ms+=elapsed(start);
+    }
+    s.AdoptWarm(page_warm.Take());
+    {
+        std::size_t extra=4096;
+        for(int c=0;c<3;++c) {
+            const auto& ll=pyramid.levels[c][2].bands[0];
+            extra+=static_cast<std::size_t>(ll.width)*static_cast<std::size_t>(ll.height)*2u;
+            for(int lv=0;lv<3;++lv) for(int b=0;b<3;++b) extra+=payloads[c][lv][b].size();
+        }
+        s.Reserve(extra);
+    }
+    for(int c=0;c<3;++c) {
+        if(c){s.Tag(1,3);s.Tag(62,c);}const auto begin=s.bytes.size();
+        auto& channel=pyramid.levels[c];
+        WaveletLevel* levels[]={&channel[0],&channel[1],&channel[2]};int sub=0;
         ++sub;Lowpass(s,channel[2].bands[0]);
         for(int lv=2;lv>=0;--lv) {
             auto& bands=levels[lv]->bands;const auto& p=bands[0];
@@ -282,19 +538,9 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
             const auto level=s.Begin(0x2100);
             for(int b=1;b<4;++b) {
                 auto& p=bands[b];const auto at=c*12+lv*4+b;const auto q=result.tables.quant[at];
-                start=stamp();QuantizeFilmScan3Block(p.pixels.data(),p.pixels.size(),q);
-                timing.quant_ms+=elapsed(start);
-                if(coefficient_hashing_){
-                    start=stamp();
-                    result.coefficient_fnv64[c*10+sub]=Hash(p);
-                    timing.coefficient_hash_ms+=elapsed(start);
-                }
-                start=stamp();
-                const auto entropy=PackHighpass(p,4*(static_cast<std::size_t>(p.width)*p.height+1));
-                timing.entropy_ms+=elapsed(start);
                 s.Tag(4,0x0e0e);s.Tag(48,b);s.Tag(72,1);s.Tag(49,p.width);s.Tag(50,p.height);s.Tag(51,sub++);
                 s.Tag(52,3);s.Tag(53,q);s.Tag(54,result.tables.scale[at]);
-                const auto band=s.Begin(0x2000);s.Tag(55,0);s.Append(entropy);s.Tag(56,0);s.End(band,0x2000);
+                const auto band=s.Begin(0x2000);s.Tag(55,0);s.Append(payloads[c][lv][b-1]);s.Tag(56,0);s.End(band,0x2000);
             }
             s.Tag(4,0x0c0c);s.End(level,0x2100);
         }

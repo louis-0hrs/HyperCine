@@ -3,8 +3,11 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 
 #include "hypercine/wavelet.h"
+#include "../core/scoped_launch.h"
+#include <system_error>
 #include <atomic>
 #include <cstddef>
+#include <thread>
 #include <vector>
 #include <cstring>
 #include <cstdlib>
@@ -85,7 +88,7 @@ bool HyperCine_IsNEONWaveletEnabled(void) {
     return g_neon_enabled.load(std::memory_order_acquire);
 }
 
-HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
+static HyperCineStatus ForwardHorizontalNeonSerial(
     const int16_t* src, int width, int height, int src_stride,
     int16_t* lowpass, int low_stride,
     int16_t* highpass, int high_stride
@@ -179,6 +182,53 @@ HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
     return HYPERCINE_STATUS_SUCCESS;
 }
 
+HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
+    const int16_t* src, int width, int height, int src_stride,
+    int16_t* lowpass, int low_stride,
+    int16_t* highpass, int high_stride
+) {
+    // Public pointers, geometry and strides are checked before any strip
+    // pointer is formed. A null base plus a wide y offset is not a status
+    // return if the arithmetic happens first.
+    if (!src || !lowpass || !highpass) return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    if (width < 6 || (width % 2) != 0 || height <= 0) return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    if (!CpuPlaneExtentFits(width, height, src_stride) ||
+        !CpuPlaneExtentFits(width / 2, height, low_stride) ||
+        !CpuPlaneExtentFits(width / 2, height, high_stride)) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+    // Each row carries its own borders, so horizontal strips do not share
+    // coefficients. 1920-wide levels pay for the join; narrower ones stay
+    // on the single core that already fits in L2.
+    if (width >= 1920 && height >= 512) {
+        constexpr unsigned threads = 8;
+        std::vector<HyperCineStatus> status(threads, HYPERCINE_STATUS_SUCCESS);
+        const int base = height / static_cast<int>(threads);
+        try {
+            hypercine::standalone::detail::LaunchJoin(
+                hypercine::standalone::detail::LaunchSite::HorizontalNeon, threads,
+                [&](unsigned t) {
+                    const int y0 = static_cast<int>(t) * base;
+                    const int y1 = (t + 1 == threads) ? height : y0 + base;
+                    status[t] = ForwardHorizontalNeonSerial(
+                        src + static_cast<std::ptrdiff_t>(y0) * src_stride, width, y1 - y0, src_stride,
+                        lowpass + static_cast<std::ptrdiff_t>(y0) * low_stride, low_stride,
+                        highpass + static_cast<std::ptrdiff_t>(y0) * high_stride, high_stride);
+                });
+        } catch (const hypercine::standalone::detail::LaunchFailure&) {
+            return HYPERCINE_STATUS_OUT_OF_MEMORY;
+        } catch (const std::system_error&) {
+            return HYPERCINE_STATUS_OUT_OF_MEMORY;
+        }
+        for (const auto part : status) {
+            if (part != HYPERCINE_STATUS_SUCCESS) return part;
+        }
+        return HYPERCINE_STATUS_SUCCESS;
+    }
+    return ForwardHorizontalNeonSerial(src, width, height, src_stride,
+                                       lowpass, low_stride, highpass, high_stride);
+}
+
 HyperCineStatus HyperCine_ForwardVertical26_NEON(
     const int16_t* src, int width, int height, int src_stride,
     int16_t* lowpass, int low_stride,
@@ -192,7 +242,8 @@ HyperCineStatus HyperCine_ForwardVertical26_NEON(
 
     const int half_h = height / 2;
 
-    for (int r = 0; r < half_h; ++r) {
+    auto vertical_rows = [&](int r_begin, int r_end) {
+    for (int r = r_begin; r < r_end; ++r) {
         const int y = r * 2;
         const int16_t* row0 = src + y * src_stride;
         const int16_t* row1 = src + (y + 1) * src_stride;
@@ -270,6 +321,28 @@ HyperCineStatus HyperCine_ForwardVertical26_NEON(
             sum = FloorDivide8(sum + 4) + static_cast<int32_t>(row0[x]) - row1[x];
             high_row[x] = Saturate16S(sum);
         }
+    }
+    };
+    // Output rows do not depend on each other. r == 0 and r == half_h - 1
+    // stay the real borders, so a strip edge does not grow a new one.
+    if (width >= 960 && half_h >= 768) {
+        constexpr unsigned threads = 8;
+        const int base = half_h / static_cast<int>(threads);
+        try {
+            hypercine::standalone::detail::LaunchJoin(
+                hypercine::standalone::detail::LaunchSite::VerticalNeon, threads,
+                [&](unsigned t) {
+                    const int r0 = static_cast<int>(t) * base;
+                    const int r1 = (t + 1 == threads) ? half_h : r0 + base;
+                    vertical_rows(r0, r1);
+                });
+        } catch (const hypercine::standalone::detail::LaunchFailure&) {
+            return HYPERCINE_STATUS_OUT_OF_MEMORY;
+        } catch (const std::system_error&) {
+            return HYPERCINE_STATUS_OUT_OF_MEMORY;
+        }
+    } else {
+        vertical_rows(0, half_h);
     }
     return HYPERCINE_STATUS_SUCCESS;
 }

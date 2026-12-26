@@ -77,6 +77,28 @@ public:
         RequirePlaneGeometry(planes);
         return inner_->TransformPlanes(planes,audit);
     }
+    bool OverlapsNextFrame() const noexcept override { return inner_->OverlapsNextFrame(); }
+    void SubmitTransform(const uint8_t* data,std::size_t bytes,int width,int height,
+                         std::size_t stride,bool audit) override {
+        RequireBoundGeometry();
+        if(width!=geometry_.width || height!=geometry_.height)
+            throw std::invalid_argument("transform dimensions differ from the bound session");
+        inner_->SubmitTransform(data,bytes,width,height,stride,audit);
+    }
+    FrontendFrame CompleteTransform() override {
+        RequireBoundGeometry();
+        return inner_->CompleteTransform();
+    }
+    void AbandonTransform() noexcept override { inner_->AbandonTransform(); }
+    void ReleaseBorrowedFrame() noexcept override { inner_->ReleaseBorrowedFrame(); }
+    void BeginInputStage(const uint8_t* data, std::size_t bytes, int width, int height,
+                         std::size_t stride) override {
+        RequireBoundGeometry();
+        if(width!=geometry_.width || height!=geometry_.height)
+            throw std::invalid_argument("staged frame differs from the bound session");
+        inner_->BeginInputStage(data, bytes, width, height, stride);
+    }
+    void FinishInputStage() override { inner_->FinishInputStage(); }
 };
 class Cpu final : public Frontend {
     FilmScan3Geometry geometry_;
@@ -104,7 +126,7 @@ class Cpu final : public Frontend {
     }
 public:
     explicit Cpu(FilmScan3Geometry geometry = {}, WaveletIsa isa = WaveletIsa::Auto,
-                 Cg709Isa color_isa = Cg709Isa::Scalar)
+                 Cg709Isa color_isa = DefaultCpuCg709())
         : geometry_(geometry), requested_(isa),
           resolved_(isa == WaveletIsa::Auto ? WaveletIsa::Auto : ResolveWaveletIsa(isa)),
           convert_(SelectConverter(color_isa)) {}
