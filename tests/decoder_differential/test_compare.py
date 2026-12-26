@@ -50,6 +50,62 @@ class SelectionTest(unittest.TestCase):
             extra += ['--only', selector]
         self.invoke_argv(extra)
 
+    def test_bgra_repeat_failure_keeps_report(self):
+        label = 'historical-flat'
+        arms = dict(differential.BGRA_ARMS)
+        changed_arm = 'bt709_full_neighbor'
+        for unstable in (None, 'gopro', changed_arm):
+            with self.subTest(unstable=unstable):
+                if self.output.exists():
+                    self.output.unlink()
+                calls = Counter()
+                sdk_frames = [bytes([16])*16, bytes([17 if unstable == 'gopro' else 16])*16]
+                ffmpeg_frames = {name: [bytes([24])*16, bytes([25 if unstable == name else 24])*16]
+                                 for name in arms}
+
+                def write_repeat(name, frames, output):
+                    output.write_bytes(frames[calls[name]])
+                    calls[name] += 1
+
+                def run(command):
+                    if command[-1] == 'bgra':
+                        write_repeat('gopro', sdk_frames, command[2])
+                    else:
+                        self.assertEqual(command[1:], ['-version'])
+                    return 'test version\n'
+
+                def ffmpeg_raw(args, wrapped, output, *, filters, frames, pix_fmt):
+                    self.assertEqual((frames, pix_fmt), (1, 'bgra'))
+                    name = next(name for name, value in arms.items() if value == filters)
+                    write_repeat(name, ffmpeg_frames[name], output)
+
+                def audit(packet, width, height, audit_label, args):
+                    record = self.record(packet, width, height, audit_label, args)
+                    record['bgra'] = differential.bgra_controls(self.root/'sample.cfhd', 2, 2,
+                                                               self.root, args)
+                    return record
+
+                self.run_tool.side_effect = run
+                self.audit.side_effect = audit
+                with patch.object(differential, 'ffmpeg_raw', side_effect=ffmpeg_raw):
+                    if unstable is None:
+                        self.invoke(label)
+                    else:
+                        failure = ('gopro' if unstable == 'gopro' else f'ffmpeg-{unstable}')
+                        with self.assertRaisesRegex(RuntimeError, f'^Repeated decoder output unstable: {label}-bgra-{failure}$'):
+                            self.invoke(label)
+                case, = json.loads(self.output.read_text(encoding='utf-8'))['cases']
+                self.assertTrue(case['stable_gopro'])
+                self.assertTrue(case['stable_ffmpeg'])
+                bgra = case['bgra']
+                self.assertEqual(bgra['gopro_stable'], unstable != 'gopro')
+                self.assertEqual(bgra['gopro_repeat_hashes'], list(map(digest, sdk_frames)))
+                self.assertEqual(set(bgra['arms']), set(arms))
+                for name, arm in bgra['arms'].items():
+                    self.assertEqual(arm['stable'], unstable != name)
+                    self.assertEqual(arm['repeat_hashes'], list(map(digest, ffmpeg_frames[name])))
+                    self.assertEqual(arm['planes']['B']['max_abs'], 8)
+
     def test_only_1080p_uses_only_selected_inputs(self):
         root = self.corpus/'low'/'1080p-16f'
         relative = 'frames/low-sequence-1920x1080/frame_0003/sdk.cfhd'
@@ -60,12 +116,26 @@ class SelectionTest(unittest.TestCase):
         sha = digest(packet)
         frame = dict(frame_index=3, width=1920, height=1080, pattern='Gradient', sdk_sha256=sha)
         artifact = dict(path=relative, byte_length=len(packet), sha256=sha)
-        (root/'manifest.json').write_text(json.dumps(dict(profile=dict(quality='low'),
-                                                           frames=[frame], artifacts=[artifact])), encoding='utf-8')
+        manifest = dict(profile=dict(quality='low'), frames=[frame], artifacts=[artifact])
+        tier_manifest = json.dumps(manifest)
+        (root/'manifest.json').write_text(tier_manifest, encoding='utf-8')
+        # Both manifests describe valid packets for this case. Only the exact
+        # tier is requested; matching geometry alone cannot distinguish them.
+        legacy_packet = b'synthetic legacy packet'
+        legacy_path = root.parent/relative
+        legacy_path.parent.mkdir(parents=True)
+        legacy_path.write_bytes(legacy_packet)
+        legacy_sha = digest(legacy_packet)
+        legacy_manifest = json.dumps(dict(
+            profile=manifest['profile'], frames=[dict(frame, sdk_sha256=legacy_sha)],
+            artifacts=[dict(artifact, byte_length=len(legacy_packet), sha256=legacy_sha)]))
+        (root.parent/'manifest.json').write_text(legacy_manifest, encoding='utf-8')
         self.invoke('low-3')
         self.audit.assert_called_once()
         self.assertEqual(self.audit.call_args.args[:4], (packet, 1920, 1080, 'low-3'))
-        self.assertEqual(json.loads(self.output.read_text(encoding='utf-8'))['corpus']['inventory'], ['low-3'])
+        report = json.loads(self.output.read_text(encoding='utf-8'))
+        self.assertEqual(report['corpus']['inventory'], ['low-3'])
+        self.assertEqual(report['cases'][0]['corpus_manifest_sha256'], digest(tier_manifest.encode('utf-8')))
 
     def test_only_exact_historical_label_needs_no_corpus(self):
         self.invoke('historical-gradient')
