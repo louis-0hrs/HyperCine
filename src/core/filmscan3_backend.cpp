@@ -83,7 +83,7 @@ class Cpu final : public Frontend {
     // `Auto` is stored as-is and stays live: it means "follow the process-global
     // default", which is exactly what the default-constructed encoder and the C API
     // always did. Freezing it here would make the shared CPU frontend cache whatever
-    // the switch happened to be at first use, forever. Only an explicit Scalar/Neon
+    // the switch happened to be at first use, forever. Only an explicit ISA
     // request becomes session-owned, and that is resolved once at construction.
     WaveletIsa requested_;
     WaveletIsa resolved_;
@@ -124,7 +124,12 @@ private:
         return WaveletPyramid(*this,planes,audit);
     }
     std::string DeviceName() const override {
-        return Isa() == WaveletIsa::Neon ? "CPU neon" : "CPU scalar";
+        switch (Isa()) {
+        case WaveletIsa::Avx2: return "CPU AVX2";
+        case WaveletIsa::Avx512: return "CPU AVX-512";
+        case WaveletIsa::Neon: return "CPU neon";
+        default: return "CPU scalar";
+        }
     }
 };
 }

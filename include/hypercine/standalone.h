@@ -71,7 +71,7 @@ Planes ConvertBgra(const uint8_t* data, std::size_t bytes, int width, int height
 Planes ConvertBgra128(const uint8_t* data, std::size_t bytes, std::size_t stride);
 // Per-session wavelet ISA policy (issue #70).
 //
-// Explicit `Scalar` or `Neon` requests are fixed for the lifetime of a CPU
+// Explicit CPU requests are fixed for the lifetime of a CPU
 // encoder session, even when another thread changes the process-global default.
 // `Auto` is intentionally different: for compatibility, it follows that global
 // switch again on later dispatches, including within an existing session.
@@ -79,17 +79,19 @@ Planes ConvertBgra128(const uint8_t* data, std::size_t bytes, std::size_t stride
 //
 // `Neon` on a target where NEON is not built in throws instead of silently
 // degrading, matching how an explicitly requested Metal backend behaves.
-enum class WaveletIsa { Auto, Scalar, Neon };
+// Avx2 and Avx512 require an experimental session build and CPU/OS support.
+// Neither is selected by Auto. Keep the existing enum values stable.
+enum class WaveletIsa { Auto, Scalar, Neon, Avx2, Avx512 };
 // Prescale 0 or 2. The two-argument form keeps the historical behaviour: `Auto`
 // resolved per call against the process-global switch.
 //
 // Both forms agree: `Auto` follows the process-global default once per call and may
-// degrade to scalar on a host without the vector path. Only an explicit `Scalar` or
-// `Neon` is a demand, and a demand that cannot be met fails instead of degrading.
+// degrade to scalar on a host without the vector path. An unavailable explicit
+// ISA fails instead of degrading.
 WaveletLevel ForwardLevel(const Plane& input, int prescale);
 WaveletLevel ForwardLevel(const Plane& input, int prescale, WaveletIsa isa);
 namespace detail {
-// Resolve the requested ISA at the time of this call. For explicit Scalar/Neon,
+// Resolve the requested ISA at the time of this call. For an explicit ISA,
 // an encoder calls this at construction and retains the resulting choice.
 // `Auto` returns a snapshot of the process-global default, not a lifetime
 // guarantee: the legacy/Auto frontend re-reads that default on future dispatches.
@@ -133,6 +135,8 @@ struct WaveletDispatchCounts {
     std::uint64_t neon = 0;
 };
 WaveletDispatchCounts WaveletDispatchSnapshot() noexcept;
+// Separate witness to keep the size and ABI of WaveletDispatchCounts stable.
+std::uint64_t WaveletAvxDispatchCount(WaveletIsa isa) noexcept;
 }
 int16_t Quantize(int16_t value, unsigned divisor);
 // Table17, cubic companding, MSB first, end code and zero pad to 32 bits.
