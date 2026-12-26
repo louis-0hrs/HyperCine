@@ -24,6 +24,11 @@ must come from the separate state capture, not from this corpus.
 Fail closed: missing file, wrong size, wrong SHA-256, wrong frame count, a probe
 that exits non-zero, or a probe output that does not parse all abort the run.
 There is no skip path and no partial pass.
+
+Each retained artifact is interpreted from the one bounded read whose SHA-256 is
+checked, so a file that was replaced, grew or exceeds its pinned length is
+refused instead of being read or hashed in full. The probe binary is produced by
+this run rather than pinned by the index, and it is named as a boundary.
 """
 import argparse
 import hashlib
@@ -31,6 +36,9 @@ import json
 import subprocess
 import sys
 from pathlib import Path
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+import verify_windows_sdk_corpus as verified  # noqa: E402
 
 PROFILES = {"low": 1, "medium": 2, "high": 3, "filmscan1": 4}
 FRAMES_PER_SEQUENCE = 120
@@ -48,6 +56,61 @@ def digest(path):
 
 def fail(message):
     raise SystemExit("FAIL: " + message)
+
+
+def read_snapshot(root, name, maximum, label):
+    """Read one corpus artifact once, bounded to the extent of that open."""
+    try:
+        return verified._read_snapshot(root, name, maximum)
+    except ValueError:
+        fail(f"{label} is missing, changed or exceeds its read budget")
+
+
+def load_transfer(root):
+    """Parse the transfer index from the bytes whose pinned SHA-256 is checked."""
+    data = read_snapshot(root, "TRANSFER_SHA256.tsv", verified.MAX_INDEX_BYTES, "transfer index")
+    if verified.sha(data) != TRANSFER_SHA256:
+        fail("transfer index provenance SHA-256 mismatch")
+    try:
+        text = data.decode("ascii")
+    except UnicodeDecodeError:
+        fail("transfer index is not ASCII")
+    records = {}
+    for line_no, line in enumerate(text.splitlines(), 1):
+        parts = line.split("\t")
+        if len(parts) != 3:
+            fail(f"invalid transfer record at line {line_no}")
+        rel, size_text, expected = parts
+        if rel in records or rel.startswith(("/", "\\")) or ".." in Path(rel).parts:
+            fail(f"unsafe or duplicate path at line {line_no}: {rel}")
+        records[rel] = (int(size_text), expected)
+    if len(records) != EXPECTED_RECORDS:
+        fail(f"transfer inventory count mismatch: expected={EXPECTED_RECORDS} actual={len(records)}")
+    return records
+
+
+def load_manifest(root, records):
+    """Parse and report the exact snapshot bound to the transfer-index pin."""
+    try:
+        data = verified.read_verified(root, "manifest.json", records,
+                                      verified.MAX_METADATA_BYTES)
+    except ValueError:
+        fail("manifest is missing, changed or disagrees with its transfer-index pin")
+    try:
+        manifest = json.loads(data.decode("utf-8"))
+    except (UnicodeDecodeError, ValueError, RecursionError):
+        fail("manifest is not valid UTF-8 JSON")
+    return manifest, verified.sha(data)
+
+
+def verify_artifact(root, rel, size, expected):
+    """Hash one artifact through the single open that admits its pinned length."""
+    try:
+        actual = verified._hash_artifact(root, rel, verified.MAX_ARTIFACT_BYTES, exact=size)
+    except ValueError:
+        fail(f"artifact is missing, changed or exceeds its pinned length: {rel}")
+    if actual != expected:
+        fail(f"artifact SHA-256 mismatch: {rel}, expected={expected}, actual={actual}")
 
 
 def probe_table_index(level, band):
@@ -213,40 +276,16 @@ def main():
     args = parser.parse_args()
 
     root = args.corpus.resolve()
-    transfer = root / "TRANSFER_SHA256.tsv"
-    manifest_path = root / "manifest.json"
-    for path, label in ((transfer, "transfer index"), (manifest_path, "manifest"),
-                        (args.probe, "probe")):
-        if not path.is_file():
-            fail(f"{label} not found: {path}")
+    if not args.probe.is_file():
+        fail(f"probe not found: {args.probe}")
 
-    if digest(transfer) != TRANSFER_SHA256:
-        fail("transfer index provenance SHA-256 mismatch")
-    records = {}
-    for line_no, line in enumerate(transfer.read_text(encoding="ascii").splitlines(), 1):
-        parts = line.split("\t")
-        if len(parts) != 3:
-            fail(f"invalid transfer record at line {line_no}")
-        rel, size_text, expected = parts
-        if rel in records or rel.startswith(("/", "\\")) or ".." in Path(rel).parts:
-            fail(f"unsafe or duplicate path at line {line_no}: {rel}")
-        records[rel] = (int(size_text), expected)
-    if len(records) != EXPECTED_RECORDS:
-        fail(f"transfer inventory count mismatch: expected={EXPECTED_RECORDS} actual={len(records)}")
-
+    records = load_transfer(root)
     for index, (rel, (size, expected)) in enumerate(records.items(), 1):
-        path = root / Path(rel)
-        if not path.is_file():
-            fail(f"artifact missing: {rel}")
-        if path.stat().st_size != size:
-            fail(f"artifact size mismatch: {rel}, expected={size}, actual={path.stat().st_size}")
-        actual = digest(path)
-        if actual != expected:
-            fail(f"artifact SHA-256 mismatch: {rel}, expected={expected}, actual={actual}")
+        verify_artifact(root, rel, size, expected)
         if index % 120 == 0:
             print(f"verified corpus hashes {index}/{len(records)}", flush=True)
 
-    manifest = json.loads(manifest_path.read_text(encoding="utf-8"))
+    manifest, manifest_sha256 = load_manifest(root, records)
     session_list = manifest["sessions"]
     sessions = {session["profile"]: session for session in session_list}
     if len(session_list) != len(PROFILES) or set(sessions) != set(PROFILES):
@@ -257,7 +296,7 @@ def main():
     if type(width) is not int or type(height) is not int or (width, height) != (1920, 1080):
         fail("unexpected Group A geometry")
 
-    report = {"schema": 1, "corpus_files": len(records), "manifest_sha256": digest(manifest_path),
+    report = {"schema": 1, "corpus_files": len(records), "manifest_sha256": manifest_sha256,
               "geometry": f"{width}x{height}", "profiles": {}, "totals": {}}
     total_frames = 0
     total_bad = 0
