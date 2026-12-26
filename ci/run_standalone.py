@@ -91,6 +91,9 @@ REQUIRED = {
     'filmscan3_geometry_validation', 'filmscan3_geometry_reference_p10',
     'filmscan3_geometry_bounds', 'filmscan3_geometry_bounds_optimized',
     'filmscan3_report_provenance', 'filmscan3_report_provenance_optimized',
+    # #364: lose either bounded corpus read and the growth control would
+    # disappear from the standalone gate without the inventory noticing.
+    'filmscan3_bounded_corpus_read', 'filmscan3_bounded_corpus_read_optimized',
     # #364: lose either bounded archive scan and the growth probe would
     # disappear from the standalone gate without the inventory noticing.
     'upstream_off_archive_scan', 'upstream_off_archive_scan_optimized',
@@ -533,6 +536,9 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_api': (('{target:test_filmscan3}',), ('cpu', 'filmscan3',), 300),
     'filmscan3_autonomous_manifest': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}',), ('filmscan3', 'reference-oracle', 'validation',), 300),
     'filmscan3_backend_selection': (('{target:test_filmscan3_backend}',), ('cpu', 'encoder', 'filmscan3',), 120),
+    # #364: the pinned FilmScan3 corpus read stays bounded in both Python modes.
+    'filmscan3_bounded_corpus_read': (('{python}', '-B', '{source}/tests/test_validate_filmscan3_bounded.py',), ('bounded-read', 'validation',), 30),
+    'filmscan3_bounded_corpus_read_optimized': (('{python}', '-B', '-O', '{source}/tests/test_validate_filmscan3_bounded.py',), ('bounded-read', 'validation',), 30),
     'filmscan3_cg709_neon': (('{target:test_neon_cg709}',), ('cpu', 'filmscan3', 'neon',), 120),
     'filmscan3_cli_4k_ffmpeg_gate': (('{python}', '{source}/tests/validate_filmscan3_4k_ffmpeg.py', '--encoder', '{target:hypercine_encode_filmscan3}', '--frames', '1', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}',), ('cli', 'cpu', 'external-decode', 'output-safety',), 180),
     'filmscan3_external_decode': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}', '--ffmpeg', '{ffmpeg}',), ('external-decode', 'filmscan3', 'validation',), 300),

@@ -5,6 +5,7 @@
 """Test actual autonomous CPU FilmScan3 samples; no manifest tables enter encoder."""
 import argparse
 import math
+import os
 import struct
 import hashlib
 import json
@@ -18,6 +19,34 @@ import reference_sample as sample
 import validate_windows_reference as gate
 from validate_standalone import avi
 from validation_support import parse_geometry, portable_command, p10_samples, require, integer, hex_digest
+
+
+MAX_READ_CHUNK = 1 << 20
+
+
+def read_extent(path, length, digest, label):
+    """Read one pinned corpus sample within the extent its manifest declared.
+
+    The path is opened once, so the length that is checked describes the bytes
+    that are returned. Legitimate short reads are accumulated, and the only read
+    beyond the admitted extent is a single probe byte that is never returned. A
+    file shorter than its pin, a longer one and one that grew after the length
+    check are refused before the bytes reach a parser or a hash comparison.
+    """
+    integer(length, 1)
+    with path.open('rb') as stream:
+        require(os.fstat(stream.fileno()).st_size == length, 'sample length mismatch: ' + label)
+        data = bytearray()
+        while len(data) < length:
+            part = stream.read(min(MAX_READ_CHUNK, length - len(data)))
+            if not part:
+                break
+            data += part
+        require(len(data) == length, 'short sample read: ' + label)
+        require(not stream.read(1), 'sample grew after its length was checked: ' + label)
+    accepted = bytes(data)
+    gate.verify_bytes(accepted, digest, length, label)
+    return accepted
 
 
 class GeometryNotValidated(ValueError):
@@ -103,8 +132,8 @@ def compare_run(probe, encoder, manifest, corpus, directory, ffmpeg=None, inject
         expected.append(frame); inputs.append(str(path))
         if inject:
             source = corpus/'frames'/run_name/('frame_%04d' % frame['frame_index'])/'sdk.cfhd'
-            raw = source.read_bytes()
-            gate.verify_bytes(raw, frame['sdk_sha256'], frame['sdk_byte_length'], 'SDK original before metadata injection')
+            raw = read_extent(source, frame['sdk_byte_length'], frame['sdk_sha256'],
+                              'SDK original before metadata injection')
             parsed = sample.parse_sample(raw)
             records = {v['tag']: raw[v['offset']:v['offset']+v['length']] for v in parsed['metadata_mask_ranges']}
             for key, size in [('TAG_CLIP_GUID', 16), ('TAG_ENCODE_DATE', 10), ('TAG_ENCODE_TIME', 8), ('TAG_TIMECODE', 11)]:
@@ -159,8 +188,8 @@ def compare_run(probe, encoder, manifest, corpus, directory, ffmpeg=None, inject
             row['same_input_cpu_packet_sha256'] = gate.sha(cpu_raw)
             row['same_input_full_raw_packet_equal'] = True
         if corpus:
-            original = (corpus/'frames'/run_name/('frame_%04d' % index)/'sdk.cfhd').read_bytes()
-            gate.verify_bytes(original, frame['sdk_sha256'], frame['sdk_byte_length'], 'original SDK sample')
+            original = read_extent(corpus/'frames'/run_name/('frame_%04d' % index)/'sdk.cfhd',
+                                   frame['sdk_byte_length'], frame['sdk_sha256'], 'original SDK sample')
             reference, reference_normalized = sample.verify_sample(original, frame, 'sdk')
             if normalized != reference_normalized:
                 first = next((i for i, (a, b) in enumerate(zip(normalized, reference_normalized)) if a != b), min(len(normalized), len(reference_normalized)))
