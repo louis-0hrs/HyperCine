@@ -20,14 +20,31 @@ struct HostTiming {
     double quant_ms=0, coefficient_hash_ms=0, entropy_ms=0, framing_ms=0;
 };
 // Internal stage boundary. Implementations throw before returning incomplete data.
+enum class FrontendBackend { Unknown, Cpu, Metal, Cuda };
 struct Frontend {
     virtual ~Frontend() = default;
+    // Internal identity is checked by session selection, independently of ISA.
+    virtual FrontendBackend Backend() const noexcept { return FrontendBackend::Unknown; }
+    // The geometry a session actually encodes. Deliberately without a default: a
+    // bare `FilmScan3Geometry{}` would report a plausible 1920x1080 that was never
+    // validated for this frontend, so a caller passing 3840x2160 storage through an
+    // injected frontend would get a silently cropped 1080p packet instead of a
+    // refusal. Every implementation must therefore declare the geometry it binds.
+    virtual FilmScan3Geometry Geometry() const noexcept = 0;
     virtual Planes Convert(const uint8_t*, std::size_t, int, int, std::size_t) = 0;
     virtual WaveletLevel Forward(const Plane&, int) = 0;
     virtual std::string DeviceName() const = 0;
+    // Wavelet ISA this session actually dispatches to, resolved once at
+    // construction. A caller can read it instead of inferring the kernel from a
+    // timing measurement, which cannot work because both kernels are bit-exact.
+    virtual WaveletIsa Isa() const noexcept { return WaveletIsa::Auto; }
     // Full audit retains color and intermediate LL storage. Production consumers
     // require only L3 LL + nine highpass bands per channel; other LL layouts remain.
     virtual FrontendFrame Transform(const uint8_t*, std::size_t, int, int, std::size_t, bool audit=false);
+    // Planes-domain input: skips Convert and builds the same wavelet pyramid.
+    // The base implementation refuses, so a backend without a native planes
+    // path cannot silently treat BGRA storage as 10-bit planes.
+    virtual FrontendFrame TransformPlanes(const Planes&, bool audit=false);
     virtual bool ProfileHost() const { return false; }
     virtual void RecordHostTiming(const HostTiming&) {}
 };
@@ -42,18 +59,78 @@ struct MetalTiming {
     HostTiming host;
 };
 std::shared_ptr<Frontend> CpuFrontend();
+std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry);
+// Explicit wavelet choices are session-bound; Auto follows the global preference.
+std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry, WaveletIsa);
+// Independent, internal color-conversion opt-in. The existing overloads keep
+// scalar CG709, including when their wavelet policy is explicitly Neon.
+enum class Cg709Isa { Scalar, Neon };
+std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry, WaveletIsa, Cg709Isa);
+#if defined(__ARM_NEON)
+Planes ConvertFilmScan3BgraNeon(const uint8_t*, std::size_t, int, int, std::size_t);
+// Internal row kernel; callers supply one complete BGRA row of even width
+// and destination space for width Y and width/2 samples per chroma plane.
+void ConvertCg709NeonRow(const uint8_t*, int width, int16_t* y, int16_t* cr, int16_t* cb);
+#endif
+// Internal test modes exercise the parity gate itself; neither is a production
+// selection API and both must make the complete-sample comparison fail.
+enum class CudaTestMode { Normal, SkipKernel, AlterOutput };
+std::shared_ptr<Frontend> CudaFrontend(FilmScan3Geometry, CudaTestMode = CudaTestMode::Normal);
+// Geometry-only production entry to the same CUDA frontend. Keeps fault-injection
+// modes out of the session factory table; throws when CUDA is not built.
+std::shared_ptr<Frontend> CudaSessionFrontend(FilmScan3Geometry);
 std::shared_ptr<Frontend> MetalFrontend(); // throws if disabled/device/pipeline unavailable
+// Geometry-carrying Metal frontend. Same failure contract: it throws rather than
+// degrading, so an explicitly requested Metal backend cannot silently become CPU.
+std::shared_ptr<Frontend> MetalFrontend(FilmScan3Geometry);
 MetalTiming ReadMetalTiming(const Frontend&);
+// Shared pyramid construction for the BGRA and native-planes entries. Keeps a
+// single wavelet chain: a second copy would let the two entries drift.
+FrontendFrame WaveletPyramid(Frontend&, Planes, bool audit=false);
 // One-shot deterministic failure *after real GPU completion*, before readback.
 // This tests state rollback/reuse without submitting unsafe commands to the GPU.
 void FailNextMetalCompletion(Frontend&);
 // Failure injection for deterministic fallback tests; no process-global switch.
 using MetalFactory = std::shared_ptr<Frontend>(*)();
 std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend, MetalFactory = MetalFrontend);
+// Geometry-aware selection. MetalOrCpu keeps the requested geometry in its CPU
+// fallback instead of reverting to the 1080p default.
+std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend, FilmScan3Geometry);
+// Encoder-owned geometry snapshot. Factories and BackendSelection keep their
+// original frontend identity for native timing and fault-injection helpers.
+// Only the encoder's private shared_ptr holds this internal adapter; the adapter
+// needs no additional public fields. A later declaration change fails before Transform.
+std::shared_ptr<Frontend> BindFrontend(std::shared_ptr<Frontend>);
 struct FrontendAccess {
     static void Use(FilmScan3Encoder& encoder, std::shared_ptr<Frontend> frontend) {
-        if (!frontend) throw std::invalid_argument("null FilmScan3 frontend");
-        encoder.frontend_=std::move(frontend);
+        if (!encoder.active_) throw std::logic_error("moved-from FilmScan3 encoder is inactive");
+        // Injecting is a session-binding operation, not a way to change the
+        // session geometry. The declaration is validated on its own first, so a
+        // frontend that answers with an impossible shape cannot be installed even
+        // into a fresh encoder; then a width/height change against an already
+        // bound session is refused while the original frontend stays in place.
+        auto candidate=BindFrontend(std::move(frontend));
+        const FilmScan3Geometry declared=candidate->Geometry();
+        if (encoder.frontend_) {
+            const FilmScan3Geometry bound=encoder.frontend_->Geometry();
+            if (bound.width!=declared.width || bound.height!=declared.height)
+                throw std::invalid_argument("injected frontend changes the session geometry");
+        }
+        encoder.frontend_=std::move(candidate);
+    }
+    // Test seam for tombstone identity. Not a production control: the public
+    // gate still rejects anything that is not Full on both sides. The setters
+    // refuse a moved-from owner like every other session operation, so an
+    // inactive encoder cannot be handed a fresh diagnostic identity.
+    static uint32_t DiagnosticSerial(const FilmScan3Encoder& encoder) noexcept { return encoder.diagnostic_serial_; }
+    static uint32_t HashSession(const FilmScan3Encoder& encoder) noexcept { return encoder.hash_session_; }
+    static void SetDiagnosticSerial(FilmScan3Encoder& encoder, uint32_t serial) {
+        if (!encoder.active_) throw std::logic_error("moved-from FilmScan3 encoder is inactive");
+        encoder.diagnostic_serial_ = serial;
+    }
+    static void SetHashSession(FilmScan3Encoder& encoder, uint32_t session) {
+        if (!encoder.active_) throw std::logic_error("moved-from FilmScan3 encoder is inactive");
+        encoder.hash_session_ = session;
     }
 };
 void ValidateFilmScan3Input(const uint8_t*, std::size_t, int, int, std::size_t);
