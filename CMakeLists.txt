@@ -1109,6 +1109,22 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_filmscan3_cpu_parity PROPERTIES
                 LABELS "vulkan;gpu-required"
                 SKIP_RETURN_CODE 77)
+            # Issue #420: that skip is honest on a device-less host, but a
+            # required run that refuses and one that was never asked both end up
+            # as a skip. This control runs the same binary with and without
+            # --gpu-required and binds the two results, so a required run that
+            # degrades to a skip fails instead of disappearing.
+            add_test(NAME vulkan_filmscan3_device_refusal_control
+                COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/tests/test_vulkan_device_refusal.py"
+                $<TARGET_FILE:test_vulkan_filmscan3>)
+            add_test(NAME vulkan_filmscan3_device_refusal_control_optimized
+                COMMAND "${Python3_EXECUTABLE}" -B -O
+                "${PROJECT_SOURCE_DIR}/tests/test_vulkan_device_refusal.py"
+                $<TARGET_FILE:test_vulkan_filmscan3>)
+            set_tests_properties(vulkan_filmscan3_device_refusal_control
+                vulkan_filmscan3_device_refusal_control_optimized PROPERTIES
+                LABELS "vulkan;negative-control" TIMEOUT 1800)
 
             # #419: the admission rules and the per-buffer memory-type selector
             # are plain functions, so this gate runs on every host -- including
