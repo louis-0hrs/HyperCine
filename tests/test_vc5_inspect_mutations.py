@@ -53,6 +53,11 @@ MUTATIONS = [
  ('output_budget', "require(len(json.dumps(report)) <= MAX_OUTPUT, 'OUTPUT_BUDGET')", 'pass', 'test_budgets'),
  ('boolean', 'type(value) is int', 'isinstance(value, int)', 'test_strict_context_types'),
  ('coverage_false_pass', "row('coverage', 'UNQUALIFIED'", "row('coverage', 'PASS'", 'test_coverage_and_claims'),
+ ('report_rederivation', "require(document == evidence(data, context), 'REPORT_REDERIVATION_MISMATCH')", 'pass', 'test_report_rederivation_refuses_doctored_claims'),
+ ('report_object', "require(type(document) is dict, 'REPORT_OBJECT')", 'pass', 'test_report_rederivation_refuses_doctored_claims'),
+ ('report_budget', "require(len(encoded) <= MAX_OUTPUT, 'REPORT_BUDGET')", 'pass', 'test_report_rederivation_refuses_doctored_claims'),
+ ('report_serialization', "raise Refusal('REPORT_BUDGET') from None", 'pass', 'test_report_serialization_failure_is_a_budget_refusal'),
+ ('cli_arguments', "require(args.input is not None and args.context is not None, 'CLI_ARGUMENTS')", 'pass', 'test_cli_arguments_refused_before_file_access'),
 
  # The removals below complete the set: every require(...) site in the inspector
  # has a mutation that deletes it, including both MISSING_HEADER and both
@@ -96,6 +101,7 @@ MUTATIONS = [
  ('exit_blocked', "else 2 if report['verdict'] == 'BLOCKED' else 3", "else 2 if report['verdict'] == 'FAIL' else 3", 'test_exit_code_matches_verdict'),
  ('refusal_verdict', '"error":"INSPECTION_REFUSED","verdict":"BLOCKED"', '"error":"INSPECTION_REFUSED","verdict":"PASS"', 'test_refusal_report_verdict_is_blocked'),
  ('recursion', "except (OSError, ValueError, TypeError, RecursionError):", "except (OSError, ValueError, TypeError):", 'test_deeply_nested_context_is_refused'),
+
 ]
 
 
