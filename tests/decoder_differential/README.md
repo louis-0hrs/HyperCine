@@ -72,12 +72,30 @@ non-empty before calling the comparison tool:
 
 The corpus may use either the current tiered layout
 (`<quality>/<tier>/manifest.json`, for example `low/1080p-16f/manifest.json`)
-or the legacy `<quality>/manifest.json`. Every packet is checked against both
-its frame record and artifact hash before decoding. Missing files, geometry or
+or the legacy `<quality>/manifest.json`. The requested tier's manifest takes
+precedence when both exist; the legacy layout is only a fallback when that
+manifest is absent. Every packet is checked against both its frame record and
+artifact hash before decoding. Missing files, geometry or
 hash mismatches, decoder failures, unexpected formats and invalid p10 values
 are errors. No substitution or inferred PASS.
 
 ## Fixed inventory
+
+Omit `--only` to run the default inventory (`--skip-sequence` disables the
+stateful arm). To select cases, pass comma-separated, case-sensitive label
+substrings, for example `--only 'low-3, historical-gradient'`. Surrounding
+whitespace is ignored. A supplied blank value or any empty list entry is a
+usage error before the audit starts; a valid selector that matches no enabled
+case is also a usage error. Selection does not change inventory order.
+
+The stateful arm compares the frames selected by `--sequence-indices`, a
+comma-separated list of unique non-negative frame indices (default
+`0,17,34,51,68,85,102,119`). Surrounding whitespace is ignored. A supplied
+blank value, empty list entry, non-integer, negative index or duplicate is a
+usage error before the audit starts, even when `--skip-sequence` or `--only`
+skips the sequence arm. Selected frames are decoded in manifest order and
+reported in decode order. The arm refuses an index outside the manifest
+(including an empty manifest) before reading or hashing any sequence packet.
 
 - **1080p, full detail:** Low/FilmScan2/FilmScan3, frame indices 0/3/6
   (FlatBlack/HorizontalGradient/DeterministicNoise).
@@ -151,6 +169,16 @@ frames. FFmpeg decodes the same multi-frame AVI and a `select` filter emits the
 same frame indices. The report records stateful and independent SDK hashes,
 FFmpeg hashes, reproducibility, and per-frame p10 statistics. Rate-control state
 that the sequence manifest does not model is not claimed.
+
+Under the sequence work directory, `ffmpeg-selected-<repeat>.p10` retains the
+complete selected-frame stream from each repeat in decode order. Extracted
+frames from the first repeat are written separately as
+`ffmpeg-frame-<frame_index:04d>.p10` using their manifest indices. This exact
+filename format is reserved for generated frames under `--work/sequence`:
+reusing `--work` replaces those regular files so a successful run leaves only
+its current extracted frames. The cleanup does not follow links, recurse into
+subdirectories, or touch files with other names. Use a dedicated `--work`
+directory and copy any evidence you want to keep before reusing it.
 
 ## Output and failure behavior
 
