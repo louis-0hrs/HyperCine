@@ -113,7 +113,7 @@ def test_committed_record_reverifies_against_the_fixtures():
           [row['status'] for row in record['rows']])
     check([row['replay_status'] for row in rows] ==
           ['PARTIAL', 'PARTIAL', 'PARTIAL', 'PARTIAL',
-           'NOT_REPLAY_QUALIFIED'])
+           'NOT_REPLAY_QUALIFIED', 'NOT_REPLAY_QUALIFIED'])
     check(rows[0]['replay_qualification'] == 'QUALIFIED_IDENTITY')
 
 
@@ -129,7 +129,7 @@ def test_record_names_its_own_file_and_host():
 
 def test_every_local_comparison_binds_the_executable():
     pairs = local_comparisons(load())
-    check(len(pairs) == 10, len(pairs))
+    check(len(pairs) == 11, len(pairs))
     for row_id, item in pairs:
         decoder = item['decoder']
         check(decoder['id'] == 'ffmpeg-cfhd', row_id)
@@ -146,6 +146,7 @@ def test_only_the_flat_row_claims_identity():
         'hypercine-packet-canonical': 'MEASURED_DIFFERENCE',
         'hypercine-packet-gradient': 'MEASURED_DIFFERENCE',
         'legacy-gopro-packet-control': 'MEASURED_DIFFERENCE',
+        'legacy-gopro-packet-ffmpeg-control': 'MEASURED_DIFFERENCE',
         'hypercine-metal-filmscan3-packets': 'NOT_OBSERVABLE'})
     for row in record['rows']:
         for item in row['comparisons']:
