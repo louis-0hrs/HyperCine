@@ -656,6 +656,8 @@ struct Report {
     std::size_t loss_false = 0;
     std::size_t loss_absent = 0;
     std::size_t loss_recovered = 0;
+    std::size_t loss_neighbor = 0;
+    std::size_t loss_stranger = 0;
     std::size_t loss_even = 0;
     std::size_t loss_odd = 0;
     std::vector<int> loss_hits;
@@ -1119,7 +1121,16 @@ int main() {
                                 const int image_row = loss_y.height - 1 - row;
                                 const auto* pixel = bgra + (static_cast<std::size_t>(image_row) * loss_y.width + x) * 4u;
                                 const int source_index = (int(pixel[0]) << 16) | (int(pixel[1]) << 8) | int(pixel[2]);
-                                if (who == source_index) ++report.loss_recovered;
+                                if (who == source_index) {
+                                    ++report.loss_recovered;
+                                } else if (x & 1) {
+                                    const auto* even = pixel - 4;
+                                    const int even_index = (int(even[0]) << 16) | (int(even[1]) << 8) | int(even[2]);
+                                    if (who == even_index) ++report.loss_neighbor;
+                                    else ++report.loss_stranger;
+                                } else {
+                                    ++report.loss_stranger;
+                                }
                             }
                         } else {
                             ++report.loss_absent;
@@ -1410,6 +1421,8 @@ int main() {
                 Fail(std::string(label) + " prescale-2 image class changed");
             if (report.loss_recovered != 0 || report.loss_even != 0 || report.loss_odd != wrong)
                 Fail(std::string(label) + " prescale-2 hit was not an unrecovered odd pixel");
+            if (report.loss_neighbor != 0 || report.loss_stranger != wrong)
+                Fail(std::string(label) + " prescale-2 hit was the even neighbor");
         };
         for (int i = 0; i < 6; ++i) expect_loss(*smooth_reports[i], 0, 3072, smooth_expected[i].label);
         for (int i = 0; i < 6; ++i) expect_loss(*noise_reports[i], 3, 3069, noise_expected[i].label);
@@ -1525,6 +1538,8 @@ int main() {
                   << " filmscan_loss_false=" << filmscan_gap.loss_false
                   << " filmscan_loss_absent=" << filmscan_gap.loss_absent
                   << " filmscan_loss_recovered=" << filmscan_gap.loss_recovered
+                  << " filmscan_loss_neighbor=" << filmscan_gap.loss_neighbor
+                  << " filmscan_loss_stranger=" << filmscan_gap.loss_stranger
                   << " filmscan_loss_even=" << filmscan_gap.loss_even
                   << " filmscan_loss_odd=" << filmscan_gap.loss_odd
                   << " filmscan_below=" << filmscan_gap.code.below
@@ -1555,6 +1570,8 @@ int main() {
                       << " " << label << "_loss_false=" << report.loss_false
                       << " " << label << "_loss_absent=" << report.loss_absent
                       << " " << label << "_loss_recovered=" << report.loss_recovered
+                      << " " << label << "_loss_neighbor=" << report.loss_neighbor
+                      << " " << label << "_loss_stranger=" << report.loss_stranger
                       << " " << label << "_loss_even=" << report.loss_even
                       << " " << label << "_loss_odd=" << report.loss_odd
                       << " " << label << "_absent=" << report.bgra_absent
@@ -1585,6 +1602,8 @@ int main() {
                       << " " << label << "_loss_false=" << report.loss_false
                       << " " << label << "_loss_absent=" << report.loss_absent
                       << " " << label << "_loss_recovered=" << report.loss_recovered
+                      << " " << label << "_loss_neighbor=" << report.loss_neighbor
+                      << " " << label << "_loss_stranger=" << report.loss_stranger
                       << " " << label << "_loss_even=" << report.loss_even
                       << " " << label << "_loss_odd=" << report.loss_odd;
         };
