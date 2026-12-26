@@ -15,6 +15,10 @@ It also scans commit messages, author/committer identities and repository paths.
 Staged scans check effective Git identities, including environment overrides.
 Sensitive path names are redacted in diagnostics. It does not validate binary
 blobs, issue text, GitHub artifacts or old history.
+
+The fixed account name of GitHub-hosted runners ("runner") under /home,
+/Users and drive:/Users is a public standard path, not a personal disclosure.
+Other account names remain personal.
 """
 import argparse
 import ipaddress
@@ -28,10 +32,14 @@ IP_CANDIDATE = re.compile(r"(?<![\d.])(?:\d{1,3}\.){3}\d{1,3}(?![\d.])")
 def is_private_network_address(address):
     a, b, _, _ = address.packed
     return a == 10 or (a == 172 and 16 <= b <= 31) or (a == 192 and b == 168)
-UNIX_HOME = re.compile(r"(?<![\w/])/(?:Users|home|root)/[^/\s\"'<>]+", re.IGNORECASE)
-WINDOWS_HOME = re.compile(r"\b[A-Za-z]:[\\/]+Users[\\/]+[^\\/\s\"'<>]+", re.IGNORECASE)
+# The public GitHub-hosted runner account is fixed and carries no private
+# identity. Only the exact account name is exempt; /root stays personal
+# because the component after /root is a path, not an account name.
+PUBLIC_RUNNER_ACCOUNTS = frozenset(("runner",))
+UNIX_HOME = re.compile(r"(?<![\w/])/(Users|home|root)/([^/\s\"'<>]+)", re.IGNORECASE)
+WINDOWS_HOME = re.compile(r"\b[A-Za-z]:[\\/]+Users[\\/]+([^\\/\s\"'<>]+)", re.IGNORECASE)
 # Git Bash/MSYS mounts Windows drives with POSIX-like home paths.
-MSYS_HOME = re.compile(r"(?<![\w/])/[a-z]/" r"Users/[^/\s\"'<>]+", re.IGNORECASE)
+MSYS_HOME = re.compile(r"(?<![\w/])/[a-z]/" r"Users/([^/\s\"'<>]+)", re.IGNORECASE)
 TILDE_HOME = re.compile(r"(?<![\w/])~/(?=[A-Za-z._])[^\s\"'<>]+")
 WINDOWS_UNC = re.compile(r"(?<![A-Za-z0-9])\\{2,}[A-Za-z0-9._-]+\\+[A-Za-z0-9.$_-]+")
 POSIX_SHARE = re.compile(r"(?<![A-Za-z0-9:/])//[A-Za-z0-9._-]+/[A-Za-z0-9.$_-]+")
@@ -50,6 +58,19 @@ PLACEHOLDER = re.compile(
     r"[\w.-]*)$", re.IGNORECASE)
 
 
+def personal_home_path(line):
+    """Report whether line contains a non-public absolute home path."""
+    for match in UNIX_HOME.finditer(line):
+        root, account = match.group(1).lower(), match.group(2).lower()
+        if root == "root" or account not in PUBLIC_RUNNER_ACCOUNTS:
+            return True
+    for pattern in (WINDOWS_HOME, MSYS_HOME):
+        for match in pattern.finditer(line):
+            if match.group(1).lower() not in PUBLIC_RUNNER_ACCOUNTS:
+                return True
+    return bool(TILDE_HOME.search(line))
+
+
 def rules_for(line):
     """Return rule names without returning the private values."""
     result = set()
@@ -60,8 +81,7 @@ def rules_for(line):
             continue
         if is_private_network_address(address):
             result.add("PRIVATE_IPV4")
-    if (UNIX_HOME.search(line) or WINDOWS_HOME.search(line) or
-            MSYS_HOME.search(line) or TILDE_HOME.search(line)):
+    if personal_home_path(line):
         result.add("PERSONAL_ABSOLUTE_PATH")
     if WINDOWS_UNC.search(line) or POSIX_SHARE.search(line) or NETWORK_URI.search(line):
         result.add("NETWORK_SHARE")
