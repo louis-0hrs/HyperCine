@@ -235,8 +235,8 @@ or SDK conformance result.
 `benchmarks/results/issue17_rgb444_p12_readiness.json` records the production
 boundary of the S2-S4 research stack: `git diff --name-only origin/main..HEAD -- src include`
 is empty, the `upstream/` tree is unchanged (`ci/check_upstream_immutable.py`:
-PASS, exit 0, and `git status --porcelain upstream/` is empty), the ten
-`option(...)` names and the 24 `HYPERCINE_ENABLE_*` references are unchanged,
+PASS, exit 0, and `git status --porcelain upstream/` is empty), the eleven
+`option(...)` names and the 28 `HYPERCINE_ENABLE_*` references are unchanged,
 and no capability or feature flag is added.
 `encoder_capability_contract` (1/1 Passed) still classifies RGB444 as
 `ValidButNotImplemented` ("codec family is outside the FilmScan3 session

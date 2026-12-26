@@ -12,12 +12,12 @@
     "sha256": "ce018f56f9b1aa29d8844722be506315837d948eaa5da3d5c7e4cbd53818c5ea"
   },
   "stack": {
-    "origin_main": "4023f8f9661a0de52e9e09132ab7fe00a6038229",
-    "origin_main_tree": "44b64953c9229c6b7235fbca3bd1ae6c89caccef",
-    "s3_head": "95d7578cbde042c69af33cba21b0de126aba96cd",
-    "s3_tree": "6c5729c6bffba2a796261700b9f2aacc29e08255",
-    "s4_head": "9d73bebd3f0641ff180a0ddd71d510bc0872415a",
-    "s4_tree": "0580ae1d7fc093aea1b9cc377d0e1a354c36475c",
+    "origin_main": "b4eb747584365663a016fdb3cae7d5f6428a757e",
+    "origin_main_tree": "3f8135f6d5aa3ae46bc1ade15cc467a3016b1b88",
+    "s3_head": "6a919f793b7c6157293cfaecae40a4a6238b6f38",
+    "s3_tree": "88ea44fdfa4f96b410a5d56323b5f460527e2341",
+    "s4_head": "52a660ce77cad2d937cf9b37742ff317fa9be94b",
+    "s4_tree": "a56de4efa8ef75c7ab280a57ff67e73616d036bf",
     "s1_baseline": "no_file_change",
     "slices": [
       {
@@ -42,8 +42,8 @@
         "slice": "S3",
         "pr": 691,
         "state": "draft_open",
-        "head": "95d7578cbde042c69af33cba21b0de126aba96cd",
-        "head_tree": "6c5729c6bffba2a796261700b9f2aacc29e08255",
+        "head": "6a919f793b7c6157293cfaecae40a4a6238b6f38",
+        "head_tree": "88ea44fdfa4f96b410a5d56323b5f460527e2341",
         "receipt": "benchmarks/results/issue17_rgb444_p12_entropy_model.json",
         "receipt_git_blob": "b77acd206bd1202ed773b65add8a676dc07af807",
         "kind": "research_entropy_frontend_only"
@@ -52,8 +52,8 @@
         "slice": "S4",
         "pr": 692,
         "state": "draft_open",
-        "head": "9d73bebd3f0641ff180a0ddd71d510bc0872415a",
-        "head_tree": "0580ae1d7fc093aea1b9cc377d0e1a354c36475c",
+        "head": "52a660ce77cad2d937cf9b37742ff317fa9be94b",
+        "head_tree": "a56de4efa8ef75c7ab280a57ff67e73616d036bf",
         "receipt": "benchmarks/results/issue17_rgb444_p12_mutation.json",
         "receipt_git_blob": "fd0713b0239869e92556bbea0577ec3e377ec23d",
         "kind": "research_negative_mutation_control_only"
@@ -73,13 +73,13 @@
     "upstream_status_porcelain_lines": 0,
     "option_flags": {
       "names_unchanged": true,
-      "count_origin_main": 10,
-      "count_head": 10,
+      "count_origin_main": 11,
+      "count_head": 11,
       "added_option_lines": 0
     },
     "hypercine_enable_references": {
-      "origin_main": 24,
-      "head": 24
+      "origin_main": 28,
+      "head": 28
     },
     "hypercine_rgb444_f1_root_present_on_origin_main": true,
     "new_capability_or_feature_flags": 0,
@@ -90,7 +90,7 @@
     "ctest_passed": 1,
     "ctest_total": 1,
     "exit": 0,
-    "seconds": 9.89,
+    "seconds": 8.45,
     "direct_exit": 0,
     "summary_line": "PASS capability contract and encoded matrix",
     "rgb444_line": "CAPABILITY rgb444 primary=ValidButNotImplemented allocation=0 validator=0 validator_invoked=0 pixel_budget=1 envelope=0 evidence=1 unqualified=0 memory=0 unimplemented=1 missing_backend=0 format=0 reference_missing=1 reference_qualified=0 fallback=0 experimental=0 detail=codec family is outside the FilmScan3 session writer",
@@ -102,7 +102,7 @@
     }
   },
   "registered_tests": {
-    "ctest_total": 202,
+    "ctest_total": 226,
     "rgb444_named": 19
   },
   "private_f1_gate": {
@@ -113,13 +113,13 @@
         "name": "rgb444_band_contract",
         "result": "Passed",
         "skipped": 1,
-        "seconds": 0.61
+        "seconds": 0.58
       },
       {
         "name": "rgb444_p12_quality_pin",
         "result": "Passed",
         "skipped": 1,
-        "seconds": 0.58
+        "seconds": 0.56
       }
     ],
     "status": "NOT_RUN_PRIVATE_CORPUS_MISSING"
@@ -147,7 +147,7 @@
     "tests/rgb444_reference/test_rgb444_p12_negative.cpp": "694ab92d4dc933dd5ee1853655942886220bdc5a410213bbd913e79d2798fd77",
     "tests/reference_formats/run_rgb444_p12_mutants.py": "fbab236b33835c3c15fd06e49a58aa052000c787af32491c6c289e1957a82987",
     "tests/test_encoder_capability.cpp": "4e9a769d9bf5a71bf2e5c1c65428368958d426eba187bf5ad5772b65b112f0d9",
-    "CMakeLists.txt": "4d2d153d62a7dd921836ec1aa36659c93a05e1afda167ae9586b969c25355745"
+    "CMakeLists.txt": "85160d0e274435a80a815ef9cfd2e44affd90c3c65f1936f925d3fd72ec06914"
   },
   "limits": [
     "Readiness summary only: no decoder, pixel parity, SDK comparison or VC-5 conformance is claimed.",
