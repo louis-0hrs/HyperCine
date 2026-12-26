@@ -256,7 +256,11 @@ void BenchResident(int width, int height) {
     Plane low(coarse.bands[0].width * 2, coarse.bands[0].height * 2);
     Plane mid(middle.bands[0].width * 2, middle.bands[0].height * 2);
     Plane color(width, height);
+    const auto cold_began = std::chrono::steady_clock::now();
     resident_once(low, mid, color);
+    const double cold_ms = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - cold_began).count();
+    if (Differ(host_low, low) || Differ(host_mid, mid) || Differ(host_color, color))
+        Fail("cold resident stages diverged");
     constexpr int kIters = 7;
     double host_ms[kIters] = {};
     double resident_ms[kIters] = {};
@@ -264,13 +268,14 @@ void BenchResident(int width, int height) {
         const auto t0 = std::chrono::steady_clock::now();
         host_once();
         host_ms[i] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t0).count();
-        if (i == 0 && (Differ(host_low, low) || Differ(host_mid, mid) || Differ(host_color, color)))
-            Fail("bench host and resident stages diverged");
         const auto t1 = std::chrono::steady_clock::now();
         resident_once(low, mid, color);
         resident_ms[i] = std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - t1).count();
+        if (i == 0 && (Differ(host_low, low) || Differ(host_mid, mid) || Differ(host_color, color)))
+            Fail("reused resident stages diverged");
     }
     std::cout << "resident bench " << width << "x" << height
+              << " cold_ms=" << cold_ms
               << " host_median_ms=" << Median(host_ms, kIters)
               << " resident_median_ms=" << Median(resident_ms, kIters)
               << " iters=" << kIters << '\n';

@@ -213,6 +213,33 @@ HyperCineStatus Dispatch1D(Kind kind, const int16_t* low, int low_stride, const 
     return HYPERCINE_STATUS_SUCCESS;
 }
 
+id<MTLBuffer> ChainBuffer(bool recycle, NSArray* used, id<MTLDevice> device, std::size_t bytes, const void* src) {
+    // One chain at a time. The idle list is process-global and unsynchronized.
+    static NSMutableArray* idle = nil;
+    static NSMutableArray* live = nil;
+    if (!idle) {
+        idle = [NSMutableArray new];
+        live = [NSMutableArray new];
+    }
+    if (recycle) {
+        for (id<MTLBuffer> buffer in used) [idle addObject:buffer];
+        return nil;
+    }
+    for (NSUInteger i = 0; i < idle.count; ++i) {
+        id<MTLBuffer> existing = idle[i];
+        if (existing.length == bytes) {
+            [idle removeObjectAtIndex:i];
+            if (src) std::memcpy(existing.contents, src, bytes);
+            return existing;
+        }
+    }
+    if (!device || bytes > device.maxBufferLength) return nil;
+    id<MTLBuffer> created = src ? [device newBufferWithBytes:src length:bytes options:MTLResourceStorageModeShared]
+                                : [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    if (created) [live addObject:created];
+    return created;
+}
+
 }  // namespace
 
 bool MetalInverseDevicePresent() {
@@ -436,6 +463,10 @@ HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* leve
     }
     @autoreleasepool {
         NSMutableArray* kept = [NSMutableArray array];
+        struct RecycleOnExit {
+            NSMutableArray* buffers;
+            ~RecycleOnExit() { if (buffers) ChainBuffer(true, buffers, nil, 0, nullptr); }
+        } recycle_on_exit{kept};
         id<MTLBuffer> carried = nil;
         carried_stride = 0;
         id<MTLBuffer> dsts[6] = {};
@@ -459,21 +490,18 @@ HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* leve
             id<MTLBuffer> ll_buf = nil;
             int ll_stride = 0;
             if (i == 0) {
-                ll_buf = keep(Upload(gpu.device, level.ll, Bytes(level.height, level.ll_stride)));
+                ll_buf = keep(ChainBuffer(false, nil, gpu.device, Bytes(level.height, level.ll_stride), level.ll));
                 ll_stride = level.ll_stride;
             } else {
                 ll_buf = carried;
                 ll_stride = carried_stride;
             }
-            id<MTLBuffer> hl_buf = keep(Upload(gpu.device, level.hl, Bytes(level.height, level.hl_stride)));
-            id<MTLBuffer> lh_buf = keep(Upload(gpu.device, level.lh, Bytes(level.height, level.lh_stride)));
-            id<MTLBuffer> hh_buf = keep(Upload(gpu.device, level.hh, Bytes(level.height, level.hh_stride)));
-            id<MTLBuffer> mid_low = keep([gpu.device newBufferWithLength:Bytes(recon_h, mid_stride)
-                                                                options:MTLResourceStorageModeShared]);
-            id<MTLBuffer> mid_high = keep([gpu.device newBufferWithLength:Bytes(recon_h, mid_stride)
-                                                                 options:MTLResourceStorageModeShared]);
-            id<MTLBuffer> dst_buf = keep([gpu.device newBufferWithLength:Bytes(recon_h, dst_stride)
-                                                                options:MTLResourceStorageModeShared]);
+            id<MTLBuffer> hl_buf = keep(ChainBuffer(false, nil, gpu.device, Bytes(level.height, level.hl_stride), level.hl));
+            id<MTLBuffer> lh_buf = keep(ChainBuffer(false, nil, gpu.device, Bytes(level.height, level.lh_stride), level.lh));
+            id<MTLBuffer> hh_buf = keep(ChainBuffer(false, nil, gpu.device, Bytes(level.height, level.hh_stride), level.hh));
+            id<MTLBuffer> mid_low = keep(ChainBuffer(false, nil, gpu.device, Bytes(recon_h, mid_stride), nullptr));
+            id<MTLBuffer> mid_high = keep(ChainBuffer(false, nil, gpu.device, Bytes(recon_h, mid_stride), nullptr));
+            id<MTLBuffer> dst_buf = keep(ChainBuffer(false, nil, gpu.device, Bytes(recon_h, dst_stride), nullptr));
             if (!ll_buf || !hl_buf || !lh_buf || !hh_buf || !mid_low || !mid_high || !dst_buf) {
                 SetError("Metal buffer allocation failed");
                 return HYPERCINE_STATUS_OUT_OF_MEMORY;

@@ -14,6 +14,8 @@ namespace hypercine::detail {
 // lowpass. Highpasses upload from the host. One command buffer covers the
 // chain. Snapshots are written only after SUCCESS. A null snapshot keeps
 // that plane resident and does not copy it to the host.
+// Buffers are reused by exact size. One chain at a time; the idle list is
+// process-global and unsynchronized. The first call of a new size allocates.
 
 struct MetalInverseChainLevel {
     const int16_t* ll;
