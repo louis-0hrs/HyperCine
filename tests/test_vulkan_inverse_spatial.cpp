@@ -2,36 +2,64 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 
-#include "../src/vulkan/vulkan_inverse.h"
-#include "../src/cpu/decode_spatial_scalar.h"
-#include "hypercine/wavelet.h"
-#include "reference_scalar_inverse/synthetic_vectors.h"
-
+#include "vulkan_inverse.h"
+#include "vulkan_test_seam.h"
 #include "vulkan_test_device.h"
+#include "hypercine/wavelet.h"
+#include "../src/cpu/decode_spatial_scalar.h"
+#include "reference_scalar_inverse/synthetic_vectors.h"
 
 #include <algorithm>
 #include <array>
-#include <cstdint>
 #include <iostream>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
+#include <vector>
 
 namespace {
 using hypercine::standalone::Plane;
 using hypercine::standalone::WaveletLevel;
 using hypercine::vulkan::InverseMode;
 using hypercine::vulkan::InverseSpatial26;
+using hypercine::vulkan::InverseSpatial26Unavailable;
 using hypercine::vulkan::VulkanFrontend;
 
-void Require(bool ok, const char* message) {
-    if (!ok) throw std::runtime_error(message);
+WaveletLevel fixture(int w, int h, uint32_t seed, int16_t padding = -23456) {
+    WaveletLevel level{{Plane(w, h), Plane(w, h), Plane(w, h), Plane(w, h)}};
+    for (std::size_t b = 0; b < level.bands.size(); ++b) {
+        auto& band = level.bands[b];
+        band.stride += 8 * static_cast<int>(b + 1);
+        band.pixels.assign(static_cast<std::size_t>(band.stride) * h, padding);
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                seed = seed * 1664525u + 1013904223u;
+                band.pixels[static_cast<std::size_t>(y) * band.stride + x] =
+                    static_cast<int16_t>(static_cast<int32_t>(seed >> 16) - 32768);
+            }
+        }
+    }
+    return level;
 }
 
-// Different 32-byte pitches for the four bands, with nonzero padding.
-// The scalar CFHD research stage also requires 32-byte aligned input.
+Plane scalar(const WaveletLevel& level) {
+    const auto& b = level.bands;
+    Plane out(2 * b[0].width, 2 * b[0].height);
+    if (HyperCine_InverseSpatial2D_CPU(b[0].pixels.data(), b[0].stride,
+                                    b[1].pixels.data(), b[1].stride,
+                                    b[2].pixels.data(), b[2].stride,
+                                    b[3].pixels.data(), b[3].stride,
+                                    b[0].width, b[0].height, out.pixels.data(), out.stride)
+        != HYPERCINE_STATUS_SUCCESS)
+        throw std::runtime_error("scalar inverse rejected the fixture");
+    return out;
+}
+
+// Edge-heavy, 32-byte aligned bands for the CFHD research stage and its
+// synthetic vectors (the scalar stage requires 32-byte aligned rows).
 WaveletLevel Bands(int w, int h) {
-    WaveletLevel in{{Plane(w,h), Plane(w,h), Plane(w,h), Plane(w,h)}};
+    WaveletLevel in{{Plane(w, h), Plane(w, h), Plane(w, h), Plane(w, h)}};
     constexpr std::int16_t edges[] = {-32768, 32767, -16385, 16384, -9, -4, -1, 0, 3, 8};
     std::uint32_t seed = 0x1337beef;
     for (int b = 0; b < 4; ++b) {
@@ -42,23 +70,12 @@ WaveletLevel Bands(int w, int h) {
             for (int x = 0; x < w; ++x) {
                 seed = 1664525u * seed + 1013904223u;
                 const bool edge = !x || !y || x == w - 1 || y == h - 1;
-                p.pixels[y*p.stride+x] = edge ? edges[(x + 3*y + b) % 10]
+                p.pixels[y * p.stride + x] = edge ? edges[(x + 3 * y + b) % 10]
                     : static_cast<std::int16_t>(static_cast<int>(seed >> 16) - 32768);
             }
         }
     }
     return in;
-}
-
-Plane Scalar26(const WaveletLevel& in) {
-    const auto& b = in.bands;
-    Plane out(2*b[0].width, 2*b[0].height);
-    const auto status = HyperCine_InverseSpatial2D_CPU(
-        b[0].pixels.data(), b[0].stride, b[1].pixels.data(), b[1].stride,
-        b[2].pixels.data(), b[2].stride, b[3].pixels.data(), b[3].stride,
-        b[0].width, b[0].height, out.pixels.data(), out.stride);
-    Require(status == HYPERCINE_STATUS_SUCCESS, "scalar inverse failed");
-    return out;
 }
 
 Plane ScalarCfhd(const WaveletLevel& in) {
@@ -69,25 +86,25 @@ Plane ScalarCfhd(const WaveletLevel& in) {
     std::array<SpatialBandInput, 4> inputs{};
     for (unsigned b = 0; b < inputs.size(); ++b) {
         const auto& p = in.bands[b];
-        inputs[b] = {{p.pixels.data(), p.pixels.size()*2, std::size_t(p.stride)*2, w, h},
+        inputs[b] = {{p.pixels.data(), p.pixels.size() * 2, std::size_t(p.stride) * 2, w, h},
                      generation, 0, 5, b};
     }
-    Plane out(2*w, 2*h);
-    SpatialLowpassOutput output{{out.pixels.data(), out.pixels.size()*2, std::size_t(out.stride)*2,
-                                 2*w, 2*h}, generation, 0, 4, 0};
-    Require(InverseWavelet5To4(inputs, output) == SpatialStageResult::Complete,
-            "scalar CFHD 5-to-4 stage failed");
+    Plane out(2 * w, 2 * h);
+    SpatialLowpassOutput output{{out.pixels.data(), out.pixels.size() * 2, std::size_t(out.stride) * 2,
+                                 2 * w, 2 * h}, generation, 0, 4, 0};
+    if (InverseWavelet5To4(inputs, output) != SpatialStageResult::Complete)
+        throw std::runtime_error("scalar CFHD 5-to-4 stage failed");
     return out;
 }
 
-Plane Check(VulkanFrontend& gpu, const WaveletLevel& in, InverseMode mode, const Plane& expected) {
+Plane CheckCfhd(VulkanFrontend& gpu, const WaveletLevel& in, InverseMode mode, const Plane& expected) {
     const auto before = gpu.completed_dispatches();
     auto actual = InverseSpatial26(gpu, in, mode);
-    Require(gpu.completed_dispatches() == before + 1, "expected one Vulkan inverse dispatch");
-    Require(actual.width == expected.width && actual.height == expected.height &&
-            actual.stride == expected.stride && actual.pixels.size() == expected.pixels.size(),
-            "inverse plane layout mismatch");
-    // Include all zero-initialized padding in the comparison.
+    if (gpu.completed_dispatches() != before + 1)
+        throw std::runtime_error("expected one Vulkan inverse dispatch");
+    if (actual.width != expected.width || actual.height != expected.height ||
+        actual.stride != expected.stride || actual.pixels.size() != expected.pixels.size())
+        throw std::runtime_error("inverse plane layout mismatch");
     const auto mismatch = std::mismatch(actual.pixels.begin(), actual.pixels.end(), expected.pixels.begin());
     if (mismatch.first != actual.pixels.end()) {
         const auto index = mismatch.first - actual.pixels.begin();
@@ -100,57 +117,255 @@ Plane Check(VulkanFrontend& gpu, const WaveletLevel& in, InverseMode mode, const
     return actual;
 }
 
-void Generic(VulkanFrontend& gpu) {
-    auto minimum = Bands(3, 3);
-    Check(gpu, minimum, InverseMode::Spatial26, Scalar26(minimum));
-    // Reconstruct from signed coefficients and use each verified GPU output
-    // as the LL input at the next level. Final output is 1920 x 1080.
-    auto in = Bands(240, 135);
-    for (int level = 3; level >= 1; --level) {
-        auto out = Check(gpu, in, InverseMode::Spatial26, Scalar26(in));
-        if (level > 1) {
-            in = Bands(out.width, out.height);
-            in.bands[0] = std::move(out);
+struct Coverage {
+    // The outer two samples per axis are produced by the border taps.
+    std::array<std::size_t, 9> regions{};
+    std::size_t negative = 0, positive = 0, padding = 0, dispatches = 0;
+
+    void compare(const std::string& name, const Plane& expected, const Plane& actual) {
+        if (expected.width != actual.width || expected.height != actual.height ||
+            actual.stride < actual.width || actual.stride % 8 ||
+            actual.pixels.size() != static_cast<std::size_t>(actual.stride) * actual.height)
+            throw std::runtime_error(name + ": invalid output shape or storage");
+        for (int y = 0; y < actual.height; ++y) {
+            for (int x = 0; x < actual.width; ++x) {
+                const int rx = x < 2 ? 0 : (x >= actual.width - 2 ? 2 : 1);
+                const int ry = y < 2 ? 0 : (y >= actual.height - 2 ? 2 : 1);
+                const auto want = expected.pixels[static_cast<std::size_t>(y) * expected.stride + x];
+                const auto got = actual.pixels[static_cast<std::size_t>(y) * actual.stride + x];
+                if (got != want)
+                    throw std::runtime_error(name + ": exact S16 mismatch at (" +
+                        std::to_string(x) + "," + std::to_string(y) + "), expected " +
+                        std::to_string(want) + ", got " + std::to_string(got));
+                ++regions[3 * ry + rx];
+                negative += got < 0;
+                positive += got > 0;
+            }
+            for (int x = actual.width; x < actual.stride; ++x) {
+                if (actual.pixels[static_cast<std::size_t>(y) * actual.stride + x] != 0)
+                    throw std::runtime_error(name + ": nonzero output padding");
+                ++padding;
+            }
         }
+        ++dispatches;
     }
+};
+
+void compare_case(VulkanFrontend& gpu, Coverage& coverage, const std::string& name,
+                  const WaveletLevel& level) {
+    coverage.compare(name, scalar(level), InverseSpatial26(gpu, level));
+}
+
+void invalid_inputs(VulkanFrontend& gpu) {
+    std::size_t count = 0;
+    auto check = [&](const char* name, const char* expected, auto edit) {
+        auto level = fixture(9, 5, 0x1337beefu);
+        edit(level);
+        try {
+            (void)InverseSpatial26(gpu, level);
+        } catch (const std::invalid_argument& e) {
+            if (std::string(e.what()).find(expected) == std::string::npos)
+                throw std::runtime_error(std::string(name) + ": wrong refusal: " + e.what());
+            ++count;
+            return;
+        }
+        throw std::runtime_error(std::string(name) + ": invalid input accepted");
+    };
+    check("minimum width", "geometry", [](auto& l) { l.bands[0].width = 2; });
+    check("minimum height", "geometry", [](auto& l) { l.bands[0].height = 2; });
+    check("maximum width", "geometry", [](auto& l) { l.bands[0].width = 961; });
+    check("maximum height", "geometry", [](auto& l) { l.bands[0].height = 541; });
+    check("width overflow", "geometry", [](auto& l) { l.bands[0].width = (std::numeric_limits<int>::max)(); });
+    check("negative height", "geometry", [](auto& l) { l.bands[0].height = -1; });
+    check("inconsistent width", "shapes", [](auto& l) { --l.bands[1].width; });
+    check("inconsistent height", "shapes", [](auto& l) { --l.bands[2].height; });
+    check("negative stride", "stride", [](auto& l) { l.bands[3].stride = -8; });
+    check("short stride", "stride", [](auto& l) { l.bands[3].stride = 8; });
+    check("unaligned stride", "stride", [](auto& l) { ++l.bands[2].stride; });
+    check("stride exceeds budget", "stride", [](auto& l) { l.bands[2].stride = (std::numeric_limits<int>::max)() & ~7; });
+    check("empty storage", "storage", [](auto& l) { l.bands[2].pixels.clear(); });
+    for (std::size_t b = 0; b < 4; ++b)
+        check("truncated storage", "storage", [b](auto& l) { l.bands[b].pixels.pop_back(); });
+    std::cout << "PASS invalid input refusals=" << count << '\n';
+}
+
+Plane pyramid(VulkanFrontend& gpu, Coverage& coverage, bool perturb) {
+    auto coefficients = fixture(240, 135, 0xcafe1234u);
+    if (perturb) coefficients.bands[0].pixels[0] = -32768;
+    for (int depth = 0; depth < 3; ++depth) {
+        const Plane cpu = scalar(coefficients);
+        Plane result = InverseSpatial26(gpu, coefficients);
+        coverage.compare("pyramid level " + std::to_string(depth + 1), cpu, result);
+        if (depth == 2) return result;
+        coefficients = fixture(cpu.width, cpu.height, 0x9e3779b9u + static_cast<uint32_t>(depth));
+        coefficients.bands[0] = std::move(result); // exact parity at the previous level already checked
+    }
+    throw std::logic_error("unreachable pyramid level");
+}
+
+void gpu_parity(VulkanFrontend& gpu, Coverage& coverage) {
+    compare_case(gpu, coverage, "minimum 3x3", fixture(3, 3, 0x1337beefu));
+    compare_case(gpu, coverage, "minimum width", fixture(3, 11, 0x505da5u));
+    compare_case(gpu, coverage, "minimum height", fixture(17, 3, 0x1c3f55u));
+    compare_case(gpu, coverage, "padded 17x10 A", fixture(17, 10, 0x1337beefu, -23456));
+    compare_case(gpu, coverage, "padded 17x10 B", fixture(17, 10, 0x1337beefu, 23456));
+
+    // Force both signs through the vertical S16 clamp at the top and bottom.
+    auto extreme = fixture(5, 4, 0x678aa77u);
+    for (auto& band : extreme.bands) {
+        for (int y = 0; y < band.height; ++y)
+            for (int x = 0; x < band.width; ++x)
+                band.pixels[static_cast<std::size_t>(y) * band.stride + x] =
+                    (x + y) % 2 ? -32768 : 32767;
+    }
+    compare_case(gpu, coverage, "vertical saturation", extreme);
+    const auto base = pyramid(gpu, coverage, false);
+    const auto perturbed = pyramid(gpu, coverage, true);
+    if (base.width != 1920 || base.height != 1080 || base.pixels == perturbed.pixels)
+        throw std::runtime_error("coarsest LL perturbation must propagate to 1920x1080");
+}
+
+// A forward call creates the full session bundle and dispatches once. Its wait
+// is where the existing fault seam makes the session lost or quarantines it.
+void forward_convert(VulkanFrontend& gpu) {
+    constexpr int width = 64, height = 16, c_stride = 32;
+    std::vector<uint8_t> bgra(static_cast<std::size_t>(width) * 4u * height, 0x40);
+    std::vector<int16_t> y(static_cast<std::size_t>(width) * height, 0);
+    std::vector<int16_t> cr(static_cast<std::size_t>(c_stride) * height, 0);
+    std::vector<int16_t> cb(static_cast<std::size_t>(c_stride) * height, 0);
+    gpu.ConvertBgra(bgra.data(), bgra.size(), width, height,
+                    static_cast<std::size_t>(width) * 4u,
+                    y.data(), width, cr.data(), cb.data(), c_stride);
+}
+
+void quarantine_arm(bool lost) {
+    using hypercine::vulkan::detail::Stage;
+    using hypercine::vulkan::detail::counters;
+    const std::string name = lost ? "lost-wait" : "unknown-wait";
+    const auto base = counters();
+    {
+        VulkanFrontend session;
+        if (!session.info().available)
+            throw std::runtime_error(name + ": a second frontend session is unavailable: " +
+                                     session.info().notes);
+
+        if (lost) {
+            hypercine::vulkan::detail::fail_next_result(Stage::QueueWaitIdle, -4);
+        } else {
+            hypercine::vulkan::detail::fail_next_result(Stage::QueueWaitIdle, -1);
+            hypercine::vulkan::detail::fail_retry_result(Stage::QueueWaitIdle, -1);
+        }
+        bool forward_threw = false;
+        std::string forward_why;
+        try {
+            forward_convert(session);
+        } catch (const std::exception& e) {
+            forward_threw = true;
+            forward_why = e.what();
+        }
+        if (!forward_threw)
+            throw std::runtime_error(name + ": forward wait fault did not throw");
+        const auto after_forward = counters();
+        const uint64_t faults = after_forward.faults - base.faults;
+        if (faults != (lost ? 1u : 2u))
+            throw std::runtime_error(name + ": wait faults fired=" + std::to_string(faults));
+        const std::string forward_marker = lost ? "VK_ERROR_DEVICE_LOST" : "completion is unknown";
+        if (forward_why.find(forward_marker) == std::string::npos)
+            throw std::runtime_error(name + ": forward refusal did not name '" + forward_marker +
+                                     "': " + forward_why);
+
+        // The entry guard must refuse before any driver object is created and
+        // before a submit or wait can reach the queue.
+        const auto before = counters();
+        bool threw = false;
+        std::string why;
+        try {
+            (void)InverseSpatial26(session, fixture(9, 5, 0x1337beefu));
+        } catch (const std::exception& e) {
+            threw = true;
+            why = e.what();
+        }
+        const auto after = counters();
+        if (!threw)
+            throw std::runtime_error(name + ": inverse accepted a quarantined session");
+        const std::string marker = lost ? "VK_ERROR_DEVICE_LOST" : "unresolved wait";
+        if (why.find(marker) == std::string::npos)
+            throw std::runtime_error(name + ": inverse refusal did not name '" + marker + "': " + why);
+        if (after.created != before.created || after.destroyed != before.destroyed ||
+            after.abandoned != before.abandoned)
+            throw std::runtime_error(name + ": inverse refusal touched a driver object: created " +
+                                     std::to_string(after.created - before.created) + " destroyed " +
+                                     std::to_string(after.destroyed - before.destroyed) + " abandoned " +
+                                     std::to_string(after.abandoned - before.abandoned));
+        if (after.idle_waits != before.idle_waits || after.faults != before.faults)
+            throw std::runtime_error(name + ": inverse refusal reached the queue: idle_waits " +
+                                     std::to_string(after.idle_waits - before.idle_waits) + " faults " +
+                                     std::to_string(after.faults - before.faults));
+    }
+
+    const auto after = counters();
+    const uint64_t created = after.created - base.created;
+    const uint64_t destroyed = after.destroyed - base.destroyed;
+    const uint64_t lost_objects = after.lost - base.lost;
+    const uint64_t abandoned = after.abandoned - base.abandoned;
+    if (created != destroyed + lost_objects + abandoned || created != 20 ||
+        lost_objects != 0 || abandoned != 0)
+        throw std::runtime_error(name + ": teardown accounting does not close: created=" +
+                                 std::to_string(created) + " destroyed=" + std::to_string(destroyed) +
+                                 " lost=" + std::to_string(lost_objects) + " abandoned=" +
+                                 std::to_string(abandoned));
+    std::cout << "PASS " << name << " quarantine control created=" << created << '\n';
+}
+
+void quarantine_controls() {
+    quarantine_arm(true);
+    quarantine_arm(false);
 }
 
 void Cfhd(VulkanFrontend& gpu) {
     constexpr auto mode = InverseMode::CfhdWavelet5To4;
-    for (const auto& fixture : ScalarSynthetic::cases) {
-        auto in = Bands(fixture.width, fixture.height);
+    const auto before = gpu.completed_dispatches();
+    for (const auto& fixture_case : ScalarSynthetic::cases) {
+        auto in = Bands(static_cast<int>(fixture_case.width), static_cast<int>(fixture_case.height));
         for (unsigned b = 0; b < 4; ++b) {
             auto& p = in.bands[b];
             for (int y = 0; y < p.height; ++y)
-                std::copy_n(fixture.input[b].data() + y*p.width, p.width, p.pixels.data() + y*p.stride);
+                std::copy_n(fixture_case.input[b].data() + y * p.width, p.width,
+                            p.pixels.data() + y * p.stride);
         }
         const auto expected = ScalarCfhd(in);
-        Require(expected.stride == expected.width && fixture.expected.size() == expected.pixels.size() &&
-                std::equal(fixture.expected.begin(), fixture.expected.end(), expected.pixels.begin()),
-                "scalar CFHD result differs from the synthetic vector");
-        Check(gpu, in, mode, expected);
+        if (expected.stride != expected.width || fixture_case.expected.size() != expected.pixels.size() ||
+            !std::equal(fixture_case.expected.begin(), fixture_case.expected.end(),
+                        expected.pixels.begin()))
+            throw std::runtime_error("scalar CFHD result differs from the synthetic vector");
+        CheckCfhd(gpu, in, mode, expected);
     }
     for (const auto& in : {Bands(120, 135), Bands(480, 270)})
-        Check(gpu, in, mode, ScalarCfhd(in));
+        CheckCfhd(gpu, in, mode, ScalarCfhd(in));
 
     // The asymmetric last LL row selects a different endpoint in these modes.
     auto ramp = Bands(16, 4);
     for (auto& p : ramp.bands) std::fill(p.pixels.begin(), p.pixels.end(), 0);
     auto& ll = ramp.bands[0];
-    for (int y = 0; y < ll.height; ++y) std::fill_n(ll.pixels.data() + y*ll.stride, ll.width, 8*y);
-    const auto cfhd = Check(gpu, ramp, mode, ScalarCfhd(ramp));
-    const auto generic = Check(gpu, ramp, InverseMode::Spatial26, Scalar26(ramp));
-    Require(cfhd.pixels[6*cfhd.stride] == 3 && cfhd.pixels[7*cfhd.stride] == 4 &&
-            generic.pixels[6*generic.stride] == 5 && generic.pixels[7*generic.stride] == 6,
-            "inverse modes lost their distinct LL endpoint");
+    for (int y = 0; y < ll.height; ++y)
+        std::fill_n(ll.pixels.data() + y * ll.stride, ll.width, 8 * y);
+    const auto cfhd = CheckCfhd(gpu, ramp, mode, ScalarCfhd(ramp));
+    const auto generic = CheckCfhd(gpu, ramp, InverseMode::Spatial26, scalar(ramp));
+    if (cfhd.pixels[6 * cfhd.stride] != 3 || cfhd.pixels[7 * cfhd.stride] != 4 ||
+        generic.pixels[6 * generic.stride] != 5 || generic.pixels[7 * generic.stride] != 6)
+        throw std::runtime_error("inverse modes lost their distinct LL endpoint");
+    std::cout << "PASS CFHD 5-to-4 dispatches=" << gpu.completed_dispatches() - before << '\n';
 }
 
-void RejectInvalid(VulkanFrontend& gpu) {
+void cfhd_invalid_inputs(VulkanFrontend& gpu) {
     constexpr auto cfhd = InverseMode::CfhdWavelet5To4;
     const auto before = gpu.completed_dispatches();
     auto reject = [&](const WaveletLevel& in, InverseMode mode = InverseMode::Spatial26) {
-        try { (void)InverseSpatial26(gpu, in, mode); }
-        catch (const std::invalid_argument&) { return; }
+        try {
+            (void)InverseSpatial26(gpu, in, mode);
+        } catch (const std::invalid_argument&) {
+            return;
+        }
         throw std::runtime_error("invalid inverse request accepted");
     };
     reject(Bands(2, 4));
@@ -166,39 +381,106 @@ void RejectInvalid(VulkanFrontend& gpu) {
     for (unsigned b = 0; b < 4; ++b) {
         auto in = Bands(16, 4);
         auto& p = in.bands[b];
-        --p.width; reject(in); ++p.width;
-        --p.height; reject(in); ++p.height;
+        --p.width;
+        reject(in);
+        ++p.width;
+        --p.height;
+        reject(in);
+        ++p.height;
         const int stride = p.stride;
-        p.stride = 8; reject(in);
-        p.stride = 17; reject(in);
-        p.stride = -8; reject(in);
+        p.stride = 8;
+        reject(in);
+        p.stride = 17;
+        reject(in);
+        p.stride = -8;
+        reject(in);
         p.stride = stride;
-        p.pixels.pop_back(); reject(in);
+        p.pixels.pop_back();
+        reject(in);
     }
-    Require(gpu.completed_dispatches() == before, "invalid inverse request reached the GPU");
+    if (gpu.completed_dispatches() != before)
+        throw std::runtime_error("invalid inverse request reached the GPU");
+    std::cout << "PASS invalid mode and CFHD refusals\n";
 }
 } // namespace
 
-int main(int argc, char** argv) try {
-    const auto options = hypercine_test::ParseVulkanOptions(argc, argv);
-    const bool required = options.required;
-    const auto info = hypercine::vulkan::DiscoverDevice();
-    if (!info.available) {
-        std::cerr << "Vulkan unavailable: " << info.notes << '\n';
-        return required ? 1 : 77;
+int main(int argc, char** argv) {
+    bool required = false;
+    uint32_t device_index = UINT32_MAX;
+    std::string mode;
+    try {
+        if (argc >= 2 && std::string(argv[1]) == "--gpu-required") {
+            const auto options = hypercine_test::ParseVulkanOptions(argc, argv);
+            required = options.required;
+            device_index = options.index;
+            mode = "--gpu-required";
+        } else {
+            mode = argc == 2 ? argv[1] : "";
+            if (argc > 2 || (argc == 2 && mode != "--invalid-only" && mode != "--expect-no-device" &&
+                             mode != "--quarantine-only")) {
+                std::cerr << "invalid test argument\n";
+                return 1;
+            }
+        }
+    } catch (const std::exception& e) {
+        std::cerr << "invalid test argument: " << e.what() << '\n';
+        return 1;
     }
-    VulkanFrontend gpu(options.index);
-    if (!gpu.info().available) throw std::runtime_error("Vulkan init failed: " + gpu.info().notes);
-    std::cout << "Vulkan device: " << gpu.info().device_name
-              << " hardware=" << gpu.is_hardware_gpu() << '\n' << gpu.ShaderFingerprint();
-    Require(!required || gpu.is_hardware_gpu(), "GPU required but device is not a hardware GPU");
-    RejectInvalid(gpu);
-    Generic(gpu);
-    Cfhd(gpu);
-    std::cout << "RESULT: PASS (spatial 2-6 and CFHD 5-to-4, dispatches="
-              << gpu.completed_dispatches() << ")\n";
-    return 0;
-} catch (const std::exception& e) {
-    std::cerr << "RESULT: FAIL " << e.what() << '\n';
-    return 1;
+    try {
+        VulkanFrontend gpu(device_index);
+        if (mode == "--invalid-only") {
+            invalid_inputs(gpu);
+            cfhd_invalid_inputs(gpu);
+            return 0;
+        }
+        if (mode == "--expect-no-device") {
+            if (gpu.info().available) throw std::runtime_error("expected no Vulkan device from the loader");
+            try {
+                (void)InverseSpatial26(gpu, fixture(3, 3, 0x1337beefu));
+            } catch (const InverseSpatial26Unavailable& e) {
+                std::cout << "PASS no-device refusal: " << e.what() << '\n';
+                return 0;
+            }
+            throw std::runtime_error("valid inverse succeeded without a device");
+        }
+        if (mode == "--quarantine-only") {
+            if (!gpu.info().available)
+                throw InverseSpatial26Unavailable("Vulkan quarantine controls have no usable device: " +
+                                                  gpu.info().notes);
+            quarantine_controls();
+            return 0;
+        }
+        if (gpu.info().available) {
+            if (required && !gpu.is_hardware_gpu())
+                throw std::runtime_error("GPU required but selected device is not a hardware GPU: " +
+                                         gpu.info().device_name);
+            quarantine_controls();
+        }
+        Coverage coverage;
+        gpu_parity(gpu, coverage);
+        Cfhd(gpu);
+        if (!coverage.positive || !coverage.negative || !coverage.padding ||
+            std::find(coverage.regions.begin(), coverage.regions.end(), 0) != coverage.regions.end())
+            throw std::runtime_error("missing signed, padding or edge/corner coverage");
+        const auto& device = gpu.info();
+        std::cout << "Vulkan device: " << device.device_name << " vendor=" << std::hex << device.vendor_id
+                  << " device=" << device.device_id << " driver(raw)=" << device.driver_version
+                  << " api(raw)=" << device.api_version << std::dec
+                  << " hardware=" << gpu.is_hardware_gpu() << '\n' << gpu.ShaderFingerprint();
+        std::cout << "PASS generic 2-6 dispatches=" << coverage.dispatches
+                  << " positive=" << coverage.positive << " negative=" << coverage.negative
+                  << " output-padding=" << coverage.padding
+                  << " total-dispatches=" << gpu.completed_dispatches() << '\n';
+        std::cout << "Active samples by region (top-left to bottom-right):";
+        for (auto count : coverage.regions) std::cout << ' ' << count;
+        std::cout << '\n';
+        return 0;
+    } catch (const InverseSpatial26Unavailable& e) {
+        const bool optional = !required && (argc == 1 || mode == "--quarantine-only");
+        std::cerr << (optional ? "SKIP: " : "FAIL: ") << e.what() << '\n';
+        return optional ? 77 : 1;
+    } catch (const std::exception& e) {
+        std::cerr << "FAIL: " << e.what() << '\n';
+        return 1;
+    }
 }

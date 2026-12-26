@@ -114,6 +114,7 @@ public:
     double last_dispatch_gpu_ns() const;
 
 private:
+    friend standalone::Plane InverseSpatial26(VulkanFrontend&, const standalone::WaveletLevel&);
     struct Impl;
     Impl* impl_;
     DeviceInfo info_;
