@@ -15,6 +15,8 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <limits>
+#include <set>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -59,6 +61,12 @@ struct Document {
     std::vector<SourceDomainRow> sources;
 };
 
+struct Geometry {
+    std::int64_t width = 0, height = 0;
+};
+
+inline Geometry Extent(const std::string& text, std::size_t line);
+
 inline Document Parse(const std::string& text) {
     enum class Block { None, Matrix, Sources };
     Document doc;
@@ -87,6 +95,9 @@ inline Document Parse(const std::string& text) {
         const auto at = "matrix document line " + std::to_string(line_number) + ": ";
         if (block == Block::Matrix) {
             Require(tokens.size() == 7, at + "a capability row has seven columns");
+            // The parser rejects a partial extent here as well as in Session:
+            // a document may not declare 1920x1080junk as a smaller valid row.
+            (void)Extent(tokens[2], line_number);
             doc.matrix.push_back({line_number, tokens[0], tokens[1], tokens[2],
                                   tokens[3], tokens[4], tokens[5], tokens[6]});
         } else {
@@ -97,6 +108,30 @@ inline Document Parse(const std::string& text) {
     Require(block == Block::None, "matrix document has an unterminated code block");
     Require(!doc.matrix.empty(), "matrix document declares no capability rows");
     Require(!doc.sources.empty(), "matrix document declares no source domains");
+
+    // #653: a row is identified by its request columns. A duplicate would let
+    // one declaration contradict the other and let a test pick either by
+    // iteration order, so the document is rejected instead. Source domains are
+    // likewise unique, and every known domain must still have its row: deleting
+    // a DOMAIN row must shrink the document's claim only by failing.
+    std::set<std::string> matrix_identities;
+    for (const auto& row : doc.matrix) {
+        Require(matrix_identities.insert(row.Identity()).second,
+                "matrix document line " + std::to_string(row.line) +
+                    ": duplicate capability row '" + row.Identity() + "'");
+    }
+    std::set<std::string> source_formats;
+    for (const auto& row : doc.sources) {
+        Require(source_formats.insert(row.format).second,
+                "matrix document line " + std::to_string(row.line) +
+                    ": duplicate source-domain row '" + row.format + "'");
+    }
+    const char* const kRequiredSourceDomains[] = {"bgra8", "yuy2", "rgb48",
+                                                   "yuv422p10", "rgba4444"};
+    for (const auto* required : kRequiredSourceDomains) {
+        Require(source_formats.count(required) != 0,
+                std::string("matrix document has no source-domain row for '") + required + "'");
+    }
     return doc;
 }
 
@@ -171,19 +206,39 @@ inline EncoderDevice Device(const std::string& name, std::size_t line) {
     return device;
 }
 
-struct Geometry {
-    std::int64_t width = 0, height = 0;
-};
+inline std::int64_t ExtentCoordinate(const std::string& text, const std::string& original,
+                                     std::size_t line) {
+    const auto at = "matrix document line " + std::to_string(line) + ": ";
+    Require(!text.empty(), at + "geometry '" + original + "' is not WxH");
+    // #653: a decimal extent is canonical: no leading zeroes, the literal "0"
+    // stays valid. "01920x1080" parsed to the same session request as
+    // "1920x1080" while the raw token kept a distinct row identity, so a
+    // document could repeat a numeric request without the duplicate-row check
+    // seeing it.
+    Require(text.size() == 1 || text[0] != '0',
+            at + "geometry '" + original + "' is not canonical WxH");
+    std::int64_t value = 0;
+    for (const char c : text) {
+        // stoll() would accept '1080junk' as 1080; every character of both
+        // extents must be a decimal digit. The task names 1920x1080junk as the
+        // concrete partial extent that must not become a smaller valid row.
+        Require(c >= '0' && c <= '9', at + "geometry '" + original + "' is not WxH");
+        const int digit = c - '0';
+        Require(value <= (std::numeric_limits<std::int64_t>::max() - digit) / 10,
+                at + "geometry '" + original + "' overflows");
+        value = value * 10 + digit;
+    }
+    return value;
+}
 
 inline Geometry Extent(const std::string& text, std::size_t line) {
     const auto at = "matrix document line " + std::to_string(line) + ": ";
     const auto separator = text.find('x');
     Require(separator != std::string::npos, at + "geometry '" + text + "' has no 'x'");
-    try {
-        return {std::stoll(text.substr(0, separator)), std::stoll(text.substr(separator + 1))};
-    } catch (const std::exception&) {
-        throw std::runtime_error(at + "geometry '" + text + "' is not WxH");
-    }
+    Require(text.find('x', separator + 1) == std::string::npos,
+            at + "geometry '" + text + "' has more than one 'x'");
+    return {ExtentCoordinate(text.substr(0, separator), text, line),
+            ExtentCoordinate(text.substr(separator + 1), text, line)};
 }
 
 // Both source domains are bound exactly the way the session expects them, so a
