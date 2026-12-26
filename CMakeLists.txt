@@ -632,9 +632,15 @@ if(HYPERCINE_BUILD_STANDALONE)
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/filmscan3.metal" HYPERCINE_FILMSCAN3_MSL)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "src/metal/filmscan3.metal")
         configure_file(src/metal/filmscan3_msl.h.in generated/filmscan3_msl.h @ONLY)
-        target_sources(hypercine_standalone PRIVATE src/metal/filmscan3_metal.mm)
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/inverse26.metal" HYPERCINE_INVERSE26_MSL)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "src/metal/inverse26.metal")
+        configure_file(src/metal/inverse26_msl.h.in generated/inverse26_msl.h @ONLY)
+        target_sources(hypercine_standalone PRIVATE
+            src/metal/filmscan3_metal.mm
+            src/metal/inverse26_metal.mm)
         target_include_directories(hypercine_standalone PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-        set_source_files_properties(src/metal/filmscan3_metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_source_files_properties(src/metal/filmscan3_metal.mm src/metal/inverse26_metal.mm
+            PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_METAL_AVAILABLE=1)
         target_link_libraries(hypercine_standalone PRIVATE "-framework Metal" "-framework Foundation")
     endif()
@@ -1096,6 +1102,13 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_test(NAME filmscan3_metal_4k_encoder COMMAND test_metal_filmscan3_4k)
             set_tests_properties(filmscan3_metal_4k_encoder PROPERTIES LABELS "metal;gpu-required" TIMEOUT 1800)
             # Same host tool/writer, with mandatory Metal and per-stage scalar audit.
+            add_executable(test_metal_inverse26 tests/test_metal_inverse26.cpp)
+            target_include_directories(test_metal_inverse26 PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_metal_inverse26 PRIVATE hypercine_standalone)
+            add_test(NAME metal_inverse26_scalar_parity COMMAND test_metal_inverse26)
+            set_tests_properties(metal_inverse26_scalar_parity PROPERTIES
+                LABELS "metal;gpu-required" SKIP_RETURN_CODE 77 TIMEOUT 600)
             add_executable(hypercine_encode_filmscan3_metal tools/hypercine_encode_filmscan3.cpp)
             target_compile_definitions(hypercine_encode_filmscan3_metal PRIVATE HYPERCINE_METAL_AUDIT=1)
             target_link_libraries(hypercine_encode_filmscan3_metal PRIVATE hypercine_standalone)
