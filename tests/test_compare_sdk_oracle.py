@@ -623,6 +623,21 @@ class SharedOracleSupervisor(unittest.TestCase):
         if not self.wait_for_file(done):
             self.fail('surviving grandchild never acknowledged stop')
 
+    def cleanup_descendant_case(self, process, stop, done):
+        """Stop the owned grandchild before killing and waiting for the parent.
+
+        Waiting for the spawned parent first can time out on an early failure
+        before `ready` exists and skip the child's exit acknowledgement. The
+        nested finally still kills and waits for the parent if the stop
+        acknowledgement fails.
+        """
+        try:
+            self.stop_descendant(stop, done)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=10)
+
     def legacy_stop_descendant(self, stop, beats):
         """The reviewed-head helper, kept only as the causal control.
 
@@ -778,6 +793,48 @@ class SharedOracleSupervisor(unittest.TestCase):
             finally:
                 process.wait(timeout=10)
 
+    def test_cleanup_before_ready_stops_owned_grandchild(self):
+        """Early-failure cleanup stops the child before killing the parent.
+
+        The Windows-only reader test can fail before its readiness marker
+        exists, with the spawned parent still waiting for it. Waiting for the
+        parent first would time out and skip the child's exit acknowledgement;
+        cleanup stops the owned child first and then kills and waits for the
+        parent.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stop = root / 'descendant-stop'
+            done = root / 'descendant-done'
+            child = self.child(root,
+                'from pathlib import Path\nimport time\n'
+                + 'stop = Path(' + repr(str(stop)) + ')\n'
+                + 'done = Path(' + repr(str(done)) + ')\n'
+                + 'deadline = time.monotonic() + 20\n'
+                + 'while time.monotonic() < deadline and not stop.exists():\n'
+                + '    time.sleep(0.01)\n'
+                + 'done.write_text("exited")\n',
+                'waiting-descendant.py')
+            parent = self.child(root,
+                'import subprocess,sys,time,pathlib\n'
+                + 'subprocess.Popen(' + repr(child)
+                + ',stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n'
+                + 'while not pathlib.Path(' + repr(str(root / 'never-ready'))
+                + ').is_file(): time.sleep(0.01)\n',
+                'waiting-parent.py')
+            process = subprocess.Popen(parent, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            try:
+                self.assertIsNone(process.poll(), 'parent exited before cleanup')
+                self.cleanup_descendant_case(process, stop, done)
+                self.assertTrue(done.is_file(), 'child was not acknowledged')
+                self.assertIsNotNone(process.poll(), 'spawned parent survived cleanup')
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=10)
+
     @unittest.skipUnless(os.name == 'nt', 'delete sharing is a Windows file semantic')
     def test_heartbeat_witness_tolerates_a_reader_holding_the_file(self):
         """A reader holding the counter open must not stall the witness.
@@ -800,8 +857,7 @@ class SharedOracleSupervisor(unittest.TestCase):
                 self.assertGreaterEqual(self.heartbeat(beats) - started, 5,
                                         'heartbeat stalled while a reader held the file')
             finally:
-                process.wait(timeout=10)
-                self.stop_descendant(stop, done)
+                self.cleanup_descendant_case(process, stop, done)
 
     def test_stdout_and_ffprobe_parsers_reject_malformed_data(self):
         self.assertEqual(compare.bounded_stdout_text(b'ffmpeg version 7.1\n'),
