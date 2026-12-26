@@ -3,14 +3,17 @@
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
 #
-# S28: run the S25 4K host-cached copy-out binary once on NVIDIA A2 and
-# additionally enforce A2-calibrated 4K wall ceilings. test-only; no Vulkan
-# headers, no new geometry, no C++ harness, no new target. S25's binary stays
-# the measurement; S28 is the tighter follow-up check on the same three wall
-# measurements:
+# S28: run the S25 4K host-cached copy-out binary once on NVIDIA A2 with its
+# explicit --measure-wall timing mode and additionally enforce A2-calibrated
+# 4K wall ceilings. test-only; no Vulkan headers, no new geometry, no C++
+# harness, no new target. S25's binary stays the measurement; S28 is the
+# tighter follow-up check on the same three wall measurements:
+#   * explicit opt-in: HYPERCINE_A2_ICD must name the NVIDIA A2 ICD manifest;
+#     there is no hard-coded default ICD path and no silent skip;
 #   * exactly one fresh S25 child process, timeout 600 s, Exit 0 (not 77);
-#   * S28 selects nvidia_icd.json and clears the loader add/disable and
-#     device-selection variables; the standard library only;
+#   * the explicit manifest is verified as a readable Vulkan ICD JSON manifest
+#     and both ICD path variables are pinned to it; inherited loader add/disable
+#     and device-selection variables are cleared; the standard library only;
 #   * child output must be exactly seventeen lines in this order: the twelve
 #     "S25 NEGATIVE: " rows from #660, then five "S25 " summary lines,
 #     nothing extra and nothing missing;
@@ -28,13 +31,14 @@
 # Any error prints "S28 RESULT: FAIL (...)" and exits 1; there is no skip,
 # so a missing device, a missing binary or an Exit 77 is red, never green.
 
+import json
 import os
 import re
 import signal
 import subprocess
 import sys
 
-NVIDIA_ICD = "/usr/share/vulkan/icd.d/nvidia_icd.json"
+ICD_ENV = "HYPERCINE_A2_ICD"
 TIMEOUT_S = 600
 EXPECTED_DEVICE = "NVIDIA A2"
 EXPECTED_NEGATIVE_LINES = (
@@ -74,6 +78,7 @@ REMOVED_ENV = (
     "MESA_VK_DEVICE_SELECT",
     "DRI_PRIME",
 )
+VK_PINNED = ("VK_DRIVER_FILES", "VK_ICD_FILENAMES")
 WALL_RE = re.compile(
     r"^S25 wall_ms color=([0-9.]+) wavelet_h=([0-9.]+) wavelet_v=([0-9.]+) "
     r"ceilings=([0-9./]+)$"
@@ -90,12 +95,58 @@ def fail(reason):
     return 1
 
 
-def run_s25(binary):
-    env = {k: v for k, v in os.environ.items() if k not in REMOVED_ENV}
-    env["VK_DRIVER_FILES"] = NVIDIA_ICD
-    env["VK_ICD_FILENAMES"] = NVIDIA_ICD
+class LaneError(Exception):
+    """The explicit NVIDIA A2 qualification lane is missing or invalid."""
+
+
+def resolve_icd(environ):
+    """Return the explicit A2 ICD manifest path; fail closed when absent."""
+    icd = environ.get(ICD_ENV, "")
+    if not icd:
+        raise LaneError(
+            "%s is not set; set it to the NVIDIA A2 ICD manifest to opt in"
+            % ICD_ENV
+        )
+    if not os.path.isfile(icd):
+        raise LaneError("%s is not a file: %r" % (ICD_ENV, icd))
+    if not os.access(icd, os.R_OK):
+        raise LaneError("%s is not readable: %r" % (ICD_ENV, icd))
+    try:
+        with open(icd, "r", encoding="utf-8") as handle:
+            manifest = json.load(handle)
+    except (OSError, ValueError) as exc:
+        raise LaneError("%s is not a readable JSON manifest: %s" % (ICD_ENV, exc))
+    if not isinstance(manifest, dict) or not isinstance(manifest.get("ICD"), dict):
+        raise LaneError("%s is not a Vulkan ICD manifest" % ICD_ENV)
+    if not isinstance(manifest["ICD"].get("library_path"), str):
+        raise LaneError("%s has no ICD library_path" % ICD_ENV)
+    return icd
+
+
+def build_child_env(base_environ, icd):
+    """Remove inherited Vulkan driver selectors and pin the explicit ICD."""
+    env = {k: v for k, v in base_environ.items() if k not in REMOVED_ENV}
+    for name in VK_PINNED:
+        env[name] = icd
+    return env
+
+
+def verify_child_env(env, icd):
+    """Assert that the child env has only the pinned ICD path variables."""
+    leftovers = [name for name in REMOVED_ENV if name in env]
+    if leftovers:
+        raise LaneError(
+            "inherited Vulkan selectors remain: %s" % ", ".join(leftovers)
+        )
+    for name in VK_PINNED:
+        if env.get(name) != icd:
+            raise LaneError("%s is not pinned to %s" % (name, ICD_ENV))
+    return "S28 env=clean"
+
+
+def run_s25(binary, env):
     proc = subprocess.Popen(
-        [binary],
+        [binary, "--measure-wall"],
         env=env,
         stdout=subprocess.PIPE,
         stderr=subprocess.STDOUT,
@@ -123,11 +174,16 @@ def main():
     binary = sys.argv[1]
     if not os.path.isfile(binary) or not os.access(binary, os.X_OK):
         return fail("S25 binary missing")
-    if not os.path.isfile(NVIDIA_ICD):
-        return fail("NVIDIA ICD missing")
 
     try:
-        output, returncode = run_s25(binary)
+        icd = resolve_icd(os.environ)
+        env = build_child_env(os.environ, icd)
+        verify_child_env(env, icd)
+    except LaneError as exc:
+        return fail(str(exc))
+
+    try:
+        output, returncode = run_s25(binary, env)
     except OSError as exc:
         return fail("cannot start S25 binary: %s" % exc)
     if returncode is None:
