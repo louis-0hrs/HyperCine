@@ -104,6 +104,149 @@ class GapGateControls(unittest.TestCase):
             for rel in ['../packet','/packet','drive:packet','folder'+chr(92)+'packet']:
                 with self.assertRaisesRegex(ValueError,'unsafe'):gate.verified(Path(tmp),rel,{})
 
+class PinnedSnapshots(unittest.TestCase):
+    """The read that is interpreted is the read that was pinned."""
+
+    def fixture(self, root, name, data):
+        path = root/name; path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return {name: (len(data), hashlib.sha256(data).hexdigest())}
+
+    def test_snapshot_rejects_same_length_replacement(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); data = b'pinned packet payload'
+            index = self.fixture(root, 'sdk.cfhd', data)
+            self.assertEqual(gate.snapshot(root, 'sdk.cfhd', index, 1 << 20, 'packet'), data)
+            mutated = bytearray(data); mutated[0] ^= 1
+            (root/'sdk.cfhd').write_bytes(bytes(mutated))
+            with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+                gate.snapshot(root, 'sdk.cfhd', index, 1 << 20, 'packet')
+
+    def test_snapshot_rejects_manifest_disagreement_and_budget(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); data = b'pinned trace'
+            index = self.fixture(root, 'trace.tsv', data)
+            with self.assertRaisesRegex(ValueError, 'disagrees with the transfer index'):
+                gate.snapshot(root, 'trace.tsv', index, 1 << 20, 'trace', (len(data), '0'*64))
+            with self.assertRaisesRegex(ValueError, 'invalid pinned byte length'):
+                gate.snapshot(root, 'trace.tsv', index, len(data)-1, 'trace')
+
+    def test_swap_between_path_and_read_is_rejected(self):
+        # The historical defect verified a path and then read it again. This
+        # replaces the artifact in that window: a path-based consumer would
+        # interpret the replacement, a hash-bound snapshot must fail closed.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); data = b'original artifact bytes'
+            index = self.fixture(root, 'packet.cfhd', data)
+            real = gate.artifact_path
+
+            def swapped(root, rel, index):
+                path = real(root, rel, index)
+                replacement = bytearray(path.read_bytes()); replacement[3] ^= 1
+                path.write_bytes(bytes(replacement))
+                return path
+
+            with mock.patch.object(gate, 'artifact_path', swapped):
+                with self.assertRaisesRegex(ValueError, 'hash mismatch'):
+                    gate.snapshot(root, 'packet.cfhd', index, 1 << 20, 'packet')
+
+    def test_later_replacement_cannot_change_the_snapshot(self):
+        # Replace the artifact right after the pinned read returns: a consumer
+        # that interprets a second read would hand back the replacement.
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp); data = b'original artifact bytes'
+            index = self.fixture(root, 'packet.cfhd', data)
+            real = gate.Directory.read
+
+            def read_and_swap(directory, name, maximum, exact=None):
+                result = real(directory, name, maximum, exact)
+                directory.path.joinpath(name).write_bytes(bytes(b'X' + data[1:]))
+                return result
+
+            with mock.patch.object(gate.Directory, 'read', read_and_swap):
+                self.assertEqual(
+                    gate.snapshot(root, 'packet.cfhd', index, 1 << 20, 'packet'), data)
+
+    def test_staged_copy_is_detached_from_the_corpus(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)/'corpus'; root.mkdir()
+            work = Path(tmp)/'work'; work.mkdir()
+            data = b'original input bytes'
+            index = self.fixture(root, 'input.bgra', data)
+            with gate.Directory.open(work) as staging:
+                staged = gate.stage(staging, 'input_0000.bgra', root, 'input.bgra', index,
+                                    1 << 20, 'input', (len(data), index['input.bgra'][1]))
+                self.assertNotEqual(staged.read_bytes(), b'')
+            (root/'input.bgra').write_bytes(bytes(b'R' + data[1:]))
+            self.assertEqual(staged.read_bytes(), data)
+            with self.assertRaises(ValueError): staged.relative_to(root)
+
+
+class StagedMeasureInputs(unittest.TestCase):
+    """measure must hand the encoder copies, never the verified corpus paths."""
+
+    ENCODER = """
+import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+output = Path(args[4]); inputs = args[5:]
+output.mkdir()
+seen = output.parent/'seen'; seen.mkdir()
+for i, path in enumerate(inputs):
+    (seen/('input_%04d.bgra' % i)).write_bytes(Path(path).read_bytes())
+    (output/('frame_%04d.cfhd' % i)).write_bytes(bytes([i]))
+(output/'trace.json').write_text(json.dumps({'frames': [{'frame_index': 0}]}))
+"""
+
+    def fixture(self):
+        tmp = tempfile.TemporaryDirectory(); self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)/'corpus'; root.mkdir()
+        base = 'low/sequence-120f'
+        packet = b'pinned packet body'; source = b'pinned input bytes'
+        (root/base/'packets').mkdir(parents=True); (root/'inputs').mkdir()
+        (root/base/'packets'/'frame_0000.cfhd').write_bytes(packet)
+        (root/'inputs'/'frame_0000.bgra').write_bytes(source)
+        trace = ('0\t%d\tframe_0.cfhd\n' % len(packet)).encode()
+        (root/base/'packets'/'trace.tsv').write_bytes(trace)
+        frame = dict(frame_index=0, input='inputs/frame_0000.bgra',
+                     input_byte_length=len(source),
+                     input_sha256=hashlib.sha256(source).hexdigest(),
+                     packet=base+'/packets/frame_0000.cfhd',
+                     sdk_byte_length=len(packet),
+                     sdk_sha256=hashlib.sha256(packet).hexdigest(),
+                     packet_quant=0, packet_scale=0, packet_tags=0,
+                     metadata_mask_ranges=[])
+        manifest = dict(schema_version=1, profile='low', kind='sequence-120f',
+                        geometry=[1920, 1080], timebase='SDK default 30 fps',
+                        sdk={'implementation': 'original CFHD_EncodeSample',
+                             'frozen_ref': gate.FROZEN}, frames=[frame])
+        rel = base+'/manifest.json'
+        (root/rel).write_bytes(json.dumps(manifest).encode())
+        index = {name: (len((root/name).read_bytes()),
+                        hashlib.sha256((root/name).read_bytes()).hexdigest())
+                 for name in (rel, base+'/packets/trace.tsv', frame['packet'], frame['input'])}
+        encoder = Path(tmp.name)/'encoder.py'
+        encoder.write_text(self.ENCODER)
+        return root, index, encoder, source
+
+    def test_encoder_receives_copies_inside_the_run(self):
+        root, index, encoder, source = self.fixture()
+        work = root.parent/'work'
+        parsers = [mock.patch.object(gate, 'packet_tables', return_value=(0, 0, 0, [])),
+                   mock.patch.object(gate.sample, 'parse_sample', return_value={}),
+                   mock.patch.object(gate.sample, 'normalized_sample', return_value=b'')]
+        with parsers[0], parsers[1], parsers[2]:
+            result = gate.measure(root, index, encoder, work, 'low', 'sequence-120f', 1)
+        self.assertEqual(result['status'], 'PASS')
+        seen = work/'low'/'seen'/'input_0000.bgra'
+        self.assertEqual(seen.read_bytes(), source)
+        staged = work/'low'/'sequence-120f-inputs'/'input_0000.bgra'
+        self.assertTrue(staged.is_file())
+        with self.assertRaises(ValueError): staged.relative_to(root)
+        (root/'inputs'/'frame_0000.bgra').write_bytes(bytes(b'X' + source[1:]))
+        self.assertEqual(staged.read_bytes(), source)
+
+
 class TraceTypes(unittest.TestCase):
     def test_accept_integer_indices(self):
         gate.trace_contract([{'frame_index':i} for i in range(7)],7)
