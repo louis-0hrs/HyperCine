@@ -15,7 +15,10 @@
 // already uses. That search is not a decoder entry. Samples outside the
 // 0..1024 code range are counted. Where the experimental Metal chain is
 // compiled, its snapshots must match these CPU planes. Odd-pixel chroma stays
-// unresolved, and prescale 2 still does not return the source. The same
+// unresolved. The derived code matches ConvertFilmScan3Bgra on the whole
+// 8-bit cube: luma is 64..939 and the even-pixel chroma that is actually
+// stored is Cr 64..957, Cb 64..959. Every odd pixel in that cube disagrees
+// with the stored chroma. Prescale 2 still does not return the source. The same
 // walk runs for all six session qualities. The wavelet stays the 0,2,0
 // prescale chain; only the quant tables change. A second frame is
 // deterministic noise, so the 27 payloads are dense, and it uses the same
@@ -672,10 +675,74 @@ void ExpectMetrics(const Report& report, const ExpectedMetrics& want) {
     }
 }
 
+// The production convert is the reference. Four 2048x2048 frames cover
+// every 8-bit triple once. Chroma is written from the even pixel only.
+void CheckForwardImage() {
+    constexpr int kWidth = 2048;
+    constexpr int kHeight = 2048;
+    constexpr int kFrames = 4;
+    const std::size_t pixels = static_cast<std::size_t>(kWidth) * static_cast<std::size_t>(kHeight);
+    const std::size_t stride = static_cast<std::size_t>(kWidth) * 4u;
+    AlignedVector<uint8_t> image(stride * static_cast<std::size_t>(kHeight));
+    int y_min = 100000, y_max = -100000;
+    int cr_min = 100000, cr_max = -100000, cb_min = 100000, cb_max = -100000;
+    long long lost = 0;
+    for (int frame = 0; frame < kFrames; ++frame) {
+        const int base = frame * static_cast<int>(pixels);
+        for (int y = 0; y < kHeight; ++y) {
+            auto* row = image.data() + static_cast<std::size_t>(kHeight - 1 - y) * stride;
+            for (int x = 0; x < kWidth; ++x) {
+                const int n = base + y * kWidth + x;
+                auto* pixel = row + static_cast<std::size_t>(x) * 4u;
+                pixel[0] = static_cast<uint8_t>((n >> 16) & 255);
+                pixel[1] = static_cast<uint8_t>((n >> 8) & 255);
+                pixel[2] = static_cast<uint8_t>(n & 255);
+                pixel[3] = 255;
+            }
+        }
+        const auto planes = ConvertFilmScan3Bgra(image.data(), image.size(), kWidth, kHeight, stride);
+        for (int y = 0; y < kHeight; ++y) {
+            for (int x = 0; x < kWidth; ++x) {
+                const int n = base + y * kWidth + x;
+                const int r = n & 255;
+                const int g = (n >> 8) & 255;
+                const int b = (n >> 16) & 255;
+                const int y_code = planes[0].pixels[static_cast<std::size_t>(y) * planes[0].stride + x];
+                if (y_code != Luma(r, g, b)) Fail("production luma diverged from the derived code");
+                y_min = std::min(y_min, y_code);
+                y_max = std::max(y_max, y_code);
+                const int chroma_x = x / 2;
+                const int cr = planes[1].pixels[static_cast<std::size_t>(y) * planes[1].stride + chroma_x];
+                const int cb = planes[2].pixels[static_cast<std::size_t>(y) * planes[2].stride + chroma_x];
+                const int even = (x & 1) ? n - 1 : n;
+                const int er = even & 255;
+                const int eg = (even >> 8) & 255;
+                const int eb = (even >> 16) & 255;
+                if (cr != CrOf(er, eg, eb) || cb != CbOf(er, eg, eb))
+                    Fail("production chroma diverged from the even pixel");
+                if (x & 1) {
+                    if (cr == CrOf(r, g, b) && cb == CbOf(r, g, b))
+                        Fail("odd pixel chroma survived 4:2:2");
+                    ++lost;
+                } else {
+                    cr_min = std::min(cr_min, cr);
+                    cr_max = std::max(cr_max, cr);
+                    cb_min = std::min(cb_min, cb);
+                    cb_max = std::max(cb_max, cb);
+                }
+            }
+        }
+    }
+    if (lost != 8388608) Fail("odd chroma loss changed");
+    if (y_min != 64 || y_max != 939 || cr_min != 64 || cr_max != 957 || cb_min != 64 || cb_max != 959)
+        Fail("8-bit CG709 image bounds changed");
+}
+
 }  // namespace
 
 int main() {
     try {
+        CheckForwardImage();
         for (int index = 1; index < 256; ++index) {
             const unsigned integer = std::min(
                 1023u, static_cast<unsigned>(index) +
@@ -1283,7 +1350,8 @@ int main() {
                   << " p1080_unquant_code_max=" << hd_batch.filmscan.unquant_code.max
                   << " p1080_unquant_below=" << hd_batch.filmscan.unquant_code.below
                   << " p1080_unquant_above=" << hd_batch.filmscan.unquant_code.above
-                  << " p1080_frame2=6 rejects=7 parent_size_ignored=1";
+                  << " p1080_frame2=6 rejects=7 parent_size_ignored=1"
+                  << " forward_y=64..939 forward_cr=64..957 forward_cb=64..959 odd_chroma_lost=8388608";
         for (const auto& extra : hd_batch.frame2) {
             print_planes(extra.label, extra.report);
             std::cout << " " << extra.label << "_table_changed=" << extra.table_changed;
