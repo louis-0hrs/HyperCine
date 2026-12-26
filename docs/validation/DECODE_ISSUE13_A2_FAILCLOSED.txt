@@ -1,0 +1,99 @@
+Selected Compute Sanitizer log lines (absolute paths and stack traces omitted).
+Identical fail-closed application output is included once.
+
+[control-clean]
+exit=0; wall_seconds=1
+========= System OS:              Linux
+========= CUDA version:           12.4
+========= Display Driver version: 550.163.01
+========= LEAK SUMMARY: 0 bytes leaked in 0 allocations
+========= ERROR SUMMARY: 0 errors
+clean kernel launches=1 values_ordered=yes
+control complete
+
+[control-violate]
+exit=99; wall_seconds=1
+========= System OS:              Linux
+========= CUDA version:           12.4
+========= Display Driver version: 550.163.01
+========= LEAK SUMMARY: 128 bytes leaked in 1 allocations
+========= ERROR SUMMARY: 34 errors
+========= Invalid __global__ write of size 4 bytes
+Invalid __global__ write lines: 32
+clean kernel launches=1 values_ordered=yes
+
+[failclosed-memcheck]
+exit=0; wall_seconds=3
+========= System OS:              Linux
+========= CUDA version:           12.4
+========= Display Driver version: 550.163.01
+========= LEAK SUMMARY: 0 bytes leaked in 0 allocations
+========= ERROR SUMMARY: 0 errors
+PASS all_failclosed_cases (19 negative cases exercised)
+
+[failclosed-initcheck]
+exit=0; wall_seconds=2
+========= System OS:              Linux
+========= CUDA version:           12.4
+========= Display Driver version: 550.163.01
+========= ERROR SUMMARY: 0 errors
+PASS all_failclosed_cases (19 negative cases exercised)
+
+[failclosed-racecheck]
+exit=0; wall_seconds=7
+========= System OS:              Linux
+========= CUDA version:           12.4
+========= Display Driver version: 550.163.01
+========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)
+PASS all_failclosed_cases (19 negative cases exercised)
+
+[failclosed-synccheck]
+exit=0; wall_seconds=2
+========= System OS:              Linux
+========= CUDA version:           12.4
+========= Display Driver version: 550.163.01
+========= ERROR SUMMARY: 0 errors
+PASS all_failclosed_cases (19 negative cases exercised)
+
+[failclosed application output, common to all four tools]
+PASS inert_failpoint_parity (BGRA hash identical)
+Phase 2E Indexing Failure:
+PASS dag_stream_wait_failure (ticket 0, error preserved, slot recovered)
+PASS dag_stream_wait_failure_guarded (ticket 0, error preserved, slot recovered)
+Phase 2E Indexing Failure:
+PASS dag_event_record_failure (ticket 0, error preserved, slot recovered)
+Phase 2E Indexing Failure:
+PASS dag_launch_result_failure (ticket 0, error preserved, slot recovered)
+Phase 2E Indexing Failure:
+PASS dag_color_launch_failure (ticket 0, error preserved, slot recovered)
+Phase 2E Indexing Failure:
+PASS dag_ready_event_failure (ticket 0, error preserved, slot recovered)
+PASS dag_frame_error_copy_failure (Phase2FA, copy hits=1, ready hits=0, ticket 0, error preserved, same-slot hash unchanged)
+PASS blocking_color_start_event_failure (ticket 0, error preserved, slot recovered)
+PASS blocking_color_launch_failure (ticket 0, error preserved, slot recovered)
+PASS blocking_color_stop_event_failure (ticket 0, error preserved, slot recovered)
+PASS blocking_frame_error_copy_failure (ticket 0, error preserved, slot recovered)
+PASS blocking_ready_event_failure (ticket 0, error preserved, slot recovered)
+PASS fieldplus_color_start_event_failure (ticket 0, error preserved, slot recovered)
+PASS fieldplus_color_launch_failure (ticket 0, error preserved, slot recovered)
+PASS fieldplus_color_stop_event_failure (ticket 0, error preserved, slot recovered)
+PASS fieldplus_frame_error_copy_failure (ticket 0, error preserved, slot recovered)
+PASS fieldplus_ready_event_failure (ticket 0, error preserved, slot recovered)
+PASS poll_stale_ev_ready (Failed, no stale Complete)
+PASS wait_stale_ev_ready (false, no stale success)
+PASS slot_recovery_after_stale_ready (BGRA hash unchanged)
+PASS all_failclosed_cases (19 negative cases exercised)
+
+[unmodified CUDA CTest]
+exit=0
+ 4/44 Test  #4: test_decode_phase3b2a_failclosed ..........   Passed    1.48 sec
+100% tests passed, 0 tests failed out of 44
+Total Test time (real) = 974.48 sec
+Passed lines: 44
+Skipped tests: 0
+
+[regression control: separate mutation build, exit=0]
+mutation: exit=1
+unchanged: exit=0
+FAIL DAG submission failure must not publish a ticket
+PASS all_failclosed_cases (19 negative cases exercised)
