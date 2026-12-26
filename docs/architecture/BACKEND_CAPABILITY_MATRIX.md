@@ -106,6 +106,18 @@ budget case.
   admission only. They say nothing about PSNR, generation drift, encoder bytes or
   decoder compatibility — those live in #383, #381 and #11 respectively.
 
+## Slice S2: query → selection, CPU-only
+
+Slices S2.1–S2.5 bind these rows to the selection path: every row runs
+through `CheckSessionSourceCapability` and `SelectBackend` with counted test
+factories (the CPU scalar factory is real, the Metal/CUDA factories are
+identity-bearing fakes that never execute a kernel), the three executable tests
+are held in the standalone `REQUIRED` inventory, and the S2.5 check confirms
+that two independent `SelectBackend` calls leave earlier result snapshots and
+factory counts unchanged while a moved-from `EncoderSession` stays inactive.
+This is a CPU-only admission contract check; the GPU rows remain contract
+rows, not execution evidence.
+
 ## Deliberately not in this slice
 
 No GPU execution, no Vulkan/Metal dispatch, no native pixel or conformance

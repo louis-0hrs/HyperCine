@@ -2,14 +2,20 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 //
-// Issue #34, slice S2.2. Runs every row of the backend capability matrix
-// through the internal SelectBackend entry point with counted test factories:
-// the CPU factory is real and the Metal/CUDA factories return identity-bearing
-// fakes that never execute a kernel. An ADMITTED row must be Selected, must
-// reach exactly its own matching factory once and no other factory, and must
-// keep the declared backend. A REFUSED row must return CapabilityRefused with
-// the declared primary reason, must reach no factory at all, and must make the
-// EncoderSession constructor throw the same typed BackendSelectionError.
+// Issue #34, slices S2.2 and S2.5. Runs every row of the backend capability
+// matrix through the internal SelectBackend entry point with counted test
+// factories: the CPU factory is real and the Metal/CUDA factories return
+// identity-bearing fakes that never execute a kernel. An ADMITTED row must be
+// Selected, must reach exactly its own matching factory once and no other
+// factory, and must keep the declared backend. A REFUSED row must return
+// CapabilityRefused with the declared primary reason, must reach no factory at
+// all, and must make the EncoderSession constructor throw the same typed
+// BackendSelectionError.
+//
+// S2.5 adds two checks after the row loop: independent SelectBackend calls
+// with different configurations and device profiles must not alter an earlier
+// result snapshot or global factory counts, and a moved-from EncoderSession
+// must stay inactive while both Encode overloads keep throwing logic_error.
 //
 // This is not a second admission or selection implementation: the matrix is
 // parsed by the S2.1 fixture, and the rules remain in
@@ -103,6 +109,186 @@ const char* FactoryName(SessionBackend backend) {
     return backend == SessionBackend::CpuScalar ? "scalar"
         : (backend == SessionBackend::Metal ? "metal" : "cuda");
 }
+
+const MatrixRow* FindRow(const Document& document, const std::string& identity) {
+    for (const auto& row : document.matrix) {
+        if (row.Identity() == identity) return &row;
+    }
+    return nullptr;
+}
+
+struct SelectionSnapshot {
+    BackendSelectionStatus status = BackendSelectionStatus::CapabilityRefused;
+    ScalarFallbackReason fallback = ScalarFallbackReason::None;
+    CapabilityReason primary = CapabilityReason::FormatMathematicallyInvalid;
+    SessionBackend effective_backend = SessionBackend::CpuScalar;
+    bool allocation_permitted = false;
+    bool selected = false;
+    const Frontend* frontend = nullptr;
+    FrontendBackend frontend_backend = FrontendBackend::Unknown;
+    int width = 0, height = 0;
+    WaveletIsa isa = WaveletIsa::Auto;
+};
+
+SelectionSnapshot Snapshot(const BackendSelection& result) {
+    SelectionSnapshot snapshot;
+    snapshot.status = result.status;
+    snapshot.fallback = result.fallback;
+    snapshot.primary = result.effective.primary;
+    snapshot.effective_backend = result.effective.effective_backend;
+    snapshot.allocation_permitted = result.effective.allocation_permitted;
+    snapshot.selected = static_cast<bool>(result);
+    snapshot.frontend = result.frontend.get();
+    if (result.frontend) {
+        snapshot.frontend_backend = result.frontend->Backend();
+        snapshot.width = result.frontend->Geometry().width;
+        snapshot.height = result.frontend->Geometry().height;
+        snapshot.isa = result.frontend->Isa();
+    }
+    return snapshot;
+}
+
+bool SameSnapshot(const SelectionSnapshot& a, const SelectionSnapshot& b) {
+    return a.status == b.status && a.fallback == b.fallback && a.primary == b.primary &&
+           a.effective_backend == b.effective_backend &&
+           a.allocation_permitted == b.allocation_permitted && a.selected == b.selected &&
+           a.frontend == b.frontend && a.frontend_backend == b.frontend_backend &&
+           a.width == b.width && a.height == b.height && a.isa == b.isa;
+}
+
+// S2.5: two independent SelectBackend calls with different configurations and
+// device profiles, interleaved with a typed refusal, must leave the earlier
+// result objects and their observable snapshots unchanged. The factories are
+// per-call and counted, so a hidden global dispatch or shared result state
+// would change a snapshot, a count or the repeated CPU answer.
+void Independence(const Document& document) {
+    const auto* cpu = FindRow(document, "cpu cpu 1920x1080 yuv422p10 filmscan3");
+    const auto* metal = FindRow(document, "all metal 1920x1080 bgra8 filmscan3");
+    const auto* refused = FindRow(document, "metal metal 1920x1080 yuv422p10 filmscan3");
+    Require(cpu && metal && refused,
+            "S2.5 independence rows are missing from the matrix document");
+    Require(cpu->verdict == "ADMITTED" && metal->verdict == "ADMITTED" &&
+                refused->verdict == "REFUSED",
+            "S2.5 independence rows changed their declared verdict");
+    const BackendFactories factories{CountScalar, CountMetal, CountCuda};
+
+    ResetCalls();
+    const auto cpu_result =
+        SelectBackend(Session(*cpu), Device(cpu->device, cpu->line), factories);
+    Require(static_cast<bool>(cpu_result) && scalar_calls == 1 && metal_calls == 0 &&
+                cuda_calls == 0,
+            "independence CPU row did not select its scalar factory once");
+    const auto first = Snapshot(cpu_result);
+
+    ResetCalls();
+    const auto metal_result =
+        SelectBackend(Session(*metal), Device(metal->device, metal->line), factories);
+    Require(static_cast<bool>(metal_result) && metal_calls == 1 && scalar_calls == 0 &&
+                cuda_calls == 0,
+            "independence Metal row did not select its Metal factory once");
+    const auto second = Snapshot(metal_result);
+    Require(first.frontend_backend == FrontendBackend::Cpu &&
+                second.frontend_backend == FrontendBackend::Metal &&
+                first.effective_backend == SessionBackend::CpuScalar &&
+                second.effective_backend == SessionBackend::Metal,
+            "independent selections did not keep their distinct backends");
+    Require(SameSnapshot(Snapshot(cpu_result), first),
+            "a second SelectBackend call changed the earlier CPU snapshot");
+
+    ResetCalls();
+    const auto refused_result =
+        SelectBackend(Session(*refused), Device(refused->device, refused->line), factories);
+    Require(!refused_result &&
+                refused_result.status == BackendSelectionStatus::CapabilityRefused &&
+                refused_result.effective.primary == CapabilityReason::ValidButNotImplemented &&
+                scalar_calls + metal_calls + cuda_calls == 0,
+            "independence refusal row did not stay typed and factory-free");
+    Require(SameSnapshot(Snapshot(cpu_result), first) &&
+                SameSnapshot(Snapshot(metal_result), second),
+            "a refused SelectBackend call changed an earlier result snapshot");
+
+    ResetCalls();
+    const auto repeated =
+        SelectBackend(Session(*cpu), Device(cpu->device, cpu->line), factories);
+    auto repeated_snapshot = Snapshot(repeated);
+    Require(static_cast<bool>(repeated) && scalar_calls == 1 && metal_calls == 0 &&
+                cuda_calls == 0,
+            "repeated CPU selection did not select its scalar factory once");
+    repeated_snapshot.frontend = first.frontend;
+    Require(SameSnapshot(repeated_snapshot, first),
+            "a repeated SelectBackend call returned a different observable answer");
+    Require(SameSnapshot(Snapshot(cpu_result), first) &&
+                SameSnapshot(Snapshot(metal_result), second),
+            "a repeated SelectBackend call changed an earlier result snapshot");
+    std::cout << "INDEPENDENCE cpu=Selected metal=Selected refused=CapabilityRefused"
+                 " snapshots=stable\n";
+}
+
+// S2.5: moving an admitted EncoderSession must leave the source inactive, with
+// a cleared selection/config snapshot, and both Encode overloads must throw
+// logic_error before validation or allocation; Reset must not reactivate it.
+void MovedSessionStaysInactive(const Document& document) {
+    const auto* row = FindRow(document, "cpu cpu 1920x1080 yuv422p10 filmscan3");
+    Require(row && row->verdict == "ADMITTED", "S2.5 moved-session row is missing");
+    const auto config = Session(*row);
+    const auto device = Device(row->device, row->line);
+    EncoderSession source(config, device);
+    Require(source.active() && source.selection().frontend &&
+                source.geometry().width == 1920 && source.geometry().height == 1080,
+            "fresh admitted EncoderSession did not bind its geometry");
+
+    EncoderSession moved(std::move(source));
+    Require(!source.active(), "moved-from EncoderSession remained active");
+    Require(!source.selection() && !source.selection().frontend &&
+                source.selection().status == BackendSelectionStatus::CapabilityRefused &&
+                !source.selection().effective.allocation_permitted,
+            "moved-from EncoderSession still claims a selected backend");
+    Require(source.geometry().width == 0 && source.geometry().height == 0 &&
+                source.wavelet_isa() == WaveletIsa::Auto &&
+                source.config().input_stride_bytes == 0 &&
+                source.config().pixel_format == SourcePixelFormat::Bgra8 &&
+                source.config().native_planes.luma_stride_samples == 0 &&
+                source.config().width == EncoderSessionConfig{}.width &&
+                source.config().height == EncoderSessionConfig{}.height,
+            "moved-from EncoderSession queries are inconsistent");
+
+    const auto refuses = [&](const char* message) {
+        bool threw = false;
+        try { (void)source.Encode(nullptr, 0, 0); }
+        catch (const std::logic_error&) { threw = true; }
+        Require(threw, message);
+    };
+    const auto refuses_planes = [&](const char* message) {
+        bool threw = false;
+        const Planes planes{Plane(64, 16), Plane(32, 16), Plane(32, 16)};
+        try { (void)source.Encode(planes); }
+        catch (const std::logic_error&) { threw = true; }
+        Require(threw, message);
+    };
+    refuses("moved-from EncoderSession BGRA Encode did not throw logic_error");
+    refuses_planes("moved-from EncoderSession native-plane Encode did not throw logic_error");
+    source.Reset();
+    Require(!source.active(), "Reset reactivated a moved-from EncoderSession");
+    refuses("moved-from EncoderSession Encode after Reset did not throw logic_error");
+    refuses_planes("moved-from EncoderSession native-plane Encode after Reset did not throw logic_error");
+    Require(moved.active() && moved.selection().frontend != nullptr &&
+                moved.geometry().width == 1920 && moved.geometry().height == 1080,
+            "move destination lost the admitted session");
+
+    EncoderSession replacement(config, device);
+    replacement = std::move(moved);
+    Require(!moved.active() && !moved.selection() && !moved.selection().frontend,
+            "move-assigned-from EncoderSession remained active");
+    bool threw = false;
+    try { (void)moved.Encode(nullptr, 0, 0); }
+    catch (const std::logic_error&) { threw = true; }
+    Require(threw, "move-assigned-from EncoderSession Encode did not throw logic_error");
+    Require(replacement.active() && replacement.geometry().width == 1920 &&
+                replacement.geometry().height == 1080,
+            "move-assigned-to EncoderSession lost the admitted session");
+    std::cout << "MOVED-SESSION inactive=true encode=logic_error reset=inactive"
+                 " assignments=2\n";
+}
 }
 
 int main() {
@@ -191,6 +377,8 @@ int main() {
 
         Require(admitted == 7 && refused == 8,
                 "the capability matrix must keep 7 admitted and 8 refused rows");
+        Independence(document);
+        MovedSessionStaysInactive(document);
         std::cout << "CAPABILITY-SELECTION rows=" << document.matrix.size()
                   << " admitted=" << admitted << " refused=" << refused << '\n';
         std::cout << "CAPABILITY-SELECTION PASS\n";
