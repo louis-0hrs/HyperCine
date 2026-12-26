@@ -103,6 +103,8 @@ Makefile
 !tests/verify_oracle_fixtures.cmake
 !tests/verify_benchmark_artifact_contract.cmake
 !tests/verify_benchmark_fail_closed.cmake
+# Issue #34 S7: real measurement artifact contract driver (not generated).
+!tests/verify_measurement_artifact_contract.cmake
 
 # Handwritten telemetry test configuration
 !cmake/TelemetryTests.cmake

@@ -1,6 +1,7 @@
 # Copyright (c) 2026 HyperCine Contributors.
 # Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE.
 """Independent ledger checks against CLI-emitted packets and real inspector output."""
+import atexit
 import hashlib
 import importlib.util
 import json
@@ -10,6 +11,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 GENERATOR = ROOT / "tools" / "vc5_synthetic_packet.py"
@@ -28,6 +30,90 @@ PINNED_SOURCE_FILES = (
     "tools/vc5_inspect.py",
     "tools/vc5_synthetic_packet.py",
 )
+_CLI_ARTIFACTS = None
+_CLI_ARTIFACT_EMISSIONS = 0
+_CLONE_TEMPLATE = None
+_TEMPLATE_CLONES = 0
+
+
+def emit_cli_artifacts():
+    ledger = run_json([sys.executable, "-B", str(GENERATOR)])
+    packet = subprocess.run([sys.executable, "-B", str(GENERATOR), "--packet"],
+                            check=True, capture_output=True, timeout=8).stdout
+    return ledger, packet
+
+
+def cli_artifacts():
+    """Emit the read-only CLI ledger and packet once per test process.
+
+    The four read-only tests inspect the same immutable tree and otherwise
+    re-run both CLI emissions. The first result is reused within this process
+    only: isolated clones are read from their own working sources, and a fresh
+    process must derive from its own tree instead of reusing another cache.
+    """
+    global _CLI_ARTIFACTS, _CLI_ARTIFACT_EMISSIONS
+    if _CLI_ARTIFACTS is None:
+        _CLI_ARTIFACTS = emit_cli_artifacts()
+        _CLI_ARTIFACT_EMISSIONS += 1
+    return _CLI_ARTIFACTS
+
+
+def clone_template():
+    """Build the pristine shared clone once per test process.
+
+    Every isolated root receives its own metadata and working files from a copy
+    of this template; the template itself is never handed out or mutated.
+    """
+    global _CLONE_TEMPLATE, _TEMPLATE_CLONES
+    if _CLONE_TEMPLATE is None:
+        holder = tempfile.TemporaryDirectory(prefix="vc5-ledger-template-")
+        template = Path(holder.name) / "repo"
+        subprocess.run(["git", "clone", "--shared", "--no-checkout", "--quiet",
+                        str(ROOT), str(template)],
+                       check=True, capture_output=True, timeout=30)
+        atexit.register(holder.cleanup)
+        _CLONE_TEMPLATE = template
+        _TEMPLATE_CLONES += 1
+    return _CLONE_TEMPLATE
+
+
+def template_copy(temp):
+    root = Path(temp) / "repo"
+    shutil.copytree(clone_template(), root)
+    return root
+
+
+def isolated_root(temp):
+    """Private copy carrying the current working source, no extra commits."""
+    root = template_copy(temp)
+    for name in PINNED_SOURCE_FILES:
+        target = root / name
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copyfile(ROOT / name, target)
+    return root
+
+
+def clean_root(temp):
+    """Complete private checkout for repository provenance controls.
+
+    The no-checkout clone template is still reused by the other isolated
+    fixtures. This test must materialise all tracked paths, including ignore
+    rules and unrelated tracked files whose changes affect Git dirty status.
+    """
+    root = template_copy(temp)
+    subprocess.run(["git", "-C", str(root), "read-tree", "HEAD"],
+                   check=True, capture_output=True, timeout=8)
+    subprocess.run(["git", "-C", str(root), "checkout-index", "--all", "--force", "--index"],
+                   check=True, capture_output=True, timeout=60)
+    return root
+
+
+def run_selected(root, name, optimized):
+    command = [sys.executable, "-B"] + (["-O"] if optimized else []) + [
+        "tests/test_vc5_synthetic_ledger.py", name]
+    return subprocess.run(command, cwd=str(root), capture_output=True,
+                          text=True, timeout=60)
+
 
 def parse_packet(data):
     if data[:4] != b"VC-5":
@@ -77,32 +163,8 @@ def context_for(ledger, interpreter=sys.executable):
                          "inventory_complete": False, "pixels_equal": False}}
 
 class SyntheticLedgerTests(unittest.TestCase):
-    def cli_artifacts(self):
-        ledger = run_json([sys.executable, "-B", str(GENERATOR)])
-        packet = subprocess.run([sys.executable, "-B", str(GENERATOR), "--packet"],
-                                check=True, capture_output=True, timeout=8).stdout
-        return ledger, packet
-
-    def isolated_root(self, temp):
-        """Private copy carrying the current working source, no extra commits."""
-        root = Path(temp) / "repo"
-        subprocess.run(["git", "clone", "--shared", "--no-checkout", "--quiet",
-                        str(ROOT), str(root)],
-                       check=True, capture_output=True, timeout=30)
-        for name in PINNED_SOURCE_FILES:
-            target = root / name
-            target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copyfile(ROOT / name, target)
-        return root
-
-    def run_selected(self, root, name, optimized):
-        command = [sys.executable, "-B"] + (["-O"] if optimized else []) + [
-            "tests/test_vc5_synthetic_ledger.py", name]
-        return subprocess.run(command, cwd=str(root), capture_output=True,
-                              text=True, timeout=60)
-
     def test_cli_ledger_packet_and_field_expectations(self):
-        ledger, data = self.cli_artifacts()
+        ledger, data = cli_artifacts()
         self.assertEqual(ledger["schema"], "hypercine.vc5-synthetic-ledger/1")
         self.assertEqual(ledger["standard"], {"edition": "ST 2073-1:2017", "part": 1,
                          "feature_set": "elementary header/chunk framing subset"})
@@ -133,9 +195,71 @@ class SyntheticLedgerTests(unittest.TestCase):
                          ledger["build"]["manifest_sha256"])
         self.assertEqual(ledger["source"]["files"], generator.working_manifest()[0])
         self.assertEqual(ledger["source"]["dirty"], bool(subprocess.check_output(
-            ["git", "-C", str(ROOT), "status", "--porcelain"], text=True, timeout=3).strip()))
+            ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=normal"],
+            text=True, timeout=3).strip()))
         self.assertEqual(ledger["build"]["python_executable_sha256"],
                          hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest())
+
+    def test_untracked_files_mark_checkout_dirty_despite_status_config(self):
+        with tempfile.TemporaryDirectory() as temp:
+            root = clean_root(temp)
+
+            def git(*args):
+                return subprocess.check_output(["git", "-C", str(root), *args],
+                                               text=True, timeout=8).strip()
+
+            git("config", "--local", "status.showUntrackedFiles", "no")
+            self.assertTrue((root / ".gitignore").is_file(),
+                            "clean checkout lacks tracked ignore rules")
+            self.assertEqual(git("ls-files", "--", ".gitignore"), ".gitignore")
+            self.assertFalse(any(line[:2].upper() == "S "
+                                 for line in git("ls-files", "-v").splitlines()),
+                             "clean checkout masks tracked paths with skip-worktree")
+            self.assertEqual(git("ls-files", "--deleted"), "")
+            self.assertEqual(git("status", "--porcelain", "--untracked-files=normal"), "")
+            clean = generator.ledger(root)
+            self.assertFalse(clean["source"]["dirty"])
+            self.assertEqual(clean["source"]["commit"], git("rev-parse", "HEAD"))
+            self.assertEqual(clean["source"]["committed_tree"], git("rev-parse", "HEAD^{tree}"))
+
+            # Exercise the repository's own ignore rules, independently of
+            # the explicit clone-local exclude rule below.
+            ignored_name = "vc5-test-repository-ignored.log"
+            (root / ignored_name).write_bytes(b"repository-ignored fixture\n")
+            self.assertTrue(git("check-ignore", "--", ignored_name))
+            self.assertFalse(generator.ledger(root)["source"]["dirty"])
+
+            # A tracked file outside the six pinned inputs must still affect
+            # provenance. Neither editing nor deleting it changes the packet
+            # or the pinned-source manifest.
+            tracked = root / "README.md"
+            self.assertEqual(git("ls-files", "--", tracked.name), tracked.name)
+            original = tracked.read_bytes()
+            for remove in (False, True):
+                with self.subTest(deleted=remove):
+                    if remove:
+                        tracked.unlink()
+                    else:
+                        tracked.write_bytes(original + b"\nsynthetic provenance mutation\n")
+                    try:
+                        dirty = generator.ledger(root)
+                        self.assertEqual(dirty["source"], dict(clean["source"], dirty=True))
+                        self.assertEqual(dirty["packet"], clean["packet"])
+                    finally:
+                        tracked.write_bytes(original)
+                    self.assertFalse(generator.ledger(root)["source"]["dirty"])
+
+            with (root / ".git" / "info" / "exclude").open("a", encoding="utf-8") as ignore:
+                ignore.write("\n/vc5-test-ignored.tmp\n")
+            (root / "vc5-test-ignored.tmp").write_bytes(b"ignored fixture\n")
+            self.assertFalse(generator.ledger(root)["source"]["dirty"])
+
+            (root / "vc5-test-untracked.tmp").write_bytes(b"untracked fixture\n")
+            self.assertEqual(git("status", "--porcelain"), "")
+            dirty = generator.ledger(root)
+            self.assertTrue(dirty["source"]["dirty"], "non-ignored untracked file was hidden")
+            self.assertEqual(dirty["packet"], clean["packet"])
+            self.assertEqual(dirty["source"], dict(clean["source"], dirty=True))
 
     def test_manifest_changes_with_working_source_bytes(self):
         self.assertEqual(len(generator.SOURCE_FILES), len(PINNED_SOURCE_FILES))
@@ -155,7 +279,7 @@ class SyntheticLedgerTests(unittest.TestCase):
                 target.write_bytes(before)
 
     def test_source_inventory_is_pinned_independently(self):
-        ledger, _ = self.cli_artifacts()
+        ledger, _ = cli_artifacts()
         files = ledger["source"]["files"]
         pinned = set(PINNED_SOURCE_FILES)
         advertised = set(generator.SOURCE_FILES)
@@ -169,7 +293,7 @@ class SyntheticLedgerTests(unittest.TestCase):
                              hashlib.sha256((ROOT / name).read_bytes()).hexdigest(), name)
 
     def test_real_inspector_source_and_packet_identity(self):
-        ledger, data = self.cli_artifacts()
+        ledger, data = cli_artifacts()
         context = context_for(ledger)
         with tempfile.TemporaryDirectory() as temp:
             packet_path = Path(temp) / "packet"
@@ -217,10 +341,9 @@ class SyntheticLedgerTests(unittest.TestCase):
         guard = ROOT / "cmake" / "vc5_contract_inventory.cmake"
         with tempfile.TemporaryDirectory() as temp:
             source_root = Path(temp) / "source"
-            guarded_files = ("tests/test_vc5_inspect.py", "tests/test_vc5_inspect_mutations.py",
-                             "tests/test_vc5_synthetic_ledger.py", "tools/vc5_inspect.py",
-                             "tools/vc5_synthetic_packet.py")
-            for name in guarded_files:
+            required_files = runner.vc5_inventory_entries(ROOT, "cmake")
+            for entry in required_files:
+                name = entry.relative_to(ROOT)
                 target = source_root / name
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text("fixture\n", encoding="utf-8")
@@ -230,13 +353,15 @@ class SyntheticLedgerTests(unittest.TestCase):
                               encoding="utf-8")
             good = subprocess.run(["cmake", "-P", str(driver)], capture_output=True, text=True, timeout=10)
             self.assertEqual(good.returncode, 0, good.stderr)
-            for missing in ("tests/test_vc5_synthetic_ledger.py", "tools/vc5_synthetic_packet.py"):
-                target = source_root / missing
+            for entry in required_files:
+                name = entry.relative_to(ROOT)
+                target = source_root / name
                 target.unlink()
-                with self.subTest(missing=missing):
+                with self.subTest(missing=name.as_posix()):
                     refusal = subprocess.run(["cmake", "-P", str(driver)], capture_output=True, text=True, timeout=10)
                     self.assertNotEqual(refusal.returncode, 0)
-                    self.assertIn("Required VC-5 contract source missing: " + missing, refusal.stderr)
+                    self.assertIn("Required VC-5 contract source missing: " + name.as_posix(),
+                                  " ".join(refusal.stderr.split()))
                 target.write_text("fixture\n", encoding="utf-8")
 
     def test_named_source_mutants_are_caught(self):
@@ -257,15 +382,13 @@ class SyntheticLedgerTests(unittest.TestCase):
         }
         for mutant, (relative, before, after, assertion_name) in mutations.items():
             with self.subTest(mutant=mutant), tempfile.TemporaryDirectory() as temp:
-                root = Path(temp) / "repo"
-                # Reuse immutable committed objects, but give every arm its own
-                # metadata and working files. No temporary add/commit or hooks
-                # are needed to measure the mutated working-source manifest.
-                # Capture pipes so the bounded command waits for its output
-                # handles before TemporaryDirectory can remove the fixture.
-                subprocess.run(["git", "clone", "--shared", "--no-checkout",
-                                "--quiet", str(ROOT), str(root)],
-                               check=True, capture_output=True, timeout=30)
+                # Reuse immutable committed objects through a private copy of
+                # the shared template, but give every arm its own metadata and
+                # working files. No temporary add/commit or hooks are needed
+                # to measure the mutated working-source manifest. Capture pipes
+                # so the bounded command waits for its output handles before
+                # TemporaryDirectory can remove the fixture.
+                root = template_copy(temp)
                 for name in generator.SOURCE_FILES:
                     target = root / name
                     target.parent.mkdir(parents=True, exist_ok=True)
@@ -308,18 +431,21 @@ class SyntheticLedgerTests(unittest.TestCase):
                     assert_artifact()
 
     def test_negative_framing_tag_truncation_and_ambiguity(self):
-        _, packet = self.cli_artifacts()
+        # All three cases mutate one CLI emission and inspect the same tree, so a
+        # per-case re-emission only re-hashes identical bytes; the real inspector
+        # still runs as its own subprocess for every case.
+        ledger, packet = cli_artifacts()
+        context = context_for(ledger)
         cases = [("wrong framing", b"NOPE" + packet[4:], "UNKNOWN_FRAMING", "FAIL", 1),
                  ("invalid header tag", packet[:8] + b"\x03\xe7\x00\x01" + packet[12:],
                   "HEADER_TAG", "UNQUALIFIED", 3),
                  ("truncated chunk", packet[:-1], "TRUNCATED_SEGMENT", "FAIL", 1)]
         for label, data, reason, verdict, expected_exit in cases:
             with self.subTest(case=label), tempfile.TemporaryDirectory() as temp:
-                ledger, _ = self.cli_artifacts()
                 packet_path = Path(temp) / "packet"
                 context_path = Path(temp) / "context.json"
                 packet_path.write_bytes(data)
-                context_path.write_text(json.dumps(context_for(ledger)), encoding="utf-8")
+                context_path.write_text(json.dumps(context), encoding="utf-8")
                 result = subprocess.run([sys.executable, "-B", str(INSPECTOR),
                                          "--input", str(packet_path), "--context", str(context_path)],
                                         capture_output=True, timeout=8)
@@ -341,22 +467,22 @@ class SyntheticLedgerTests(unittest.TestCase):
         name = ("SyntheticLedgerTests."
                 "test_negative_framing_tag_truncation_and_ambiguity")
         with tempfile.TemporaryDirectory() as temp:
-            root = self.isolated_root(temp)
+            root = isolated_root(temp)
             target = root / "tools" / "vc5_inspect.py"
             original = target.read_bytes()
             for optimized in (False, True):
                 mode = "-O" if optimized else "normal"
-                baseline = self.run_selected(root, name, optimized)
+                baseline = run_selected(root, name, optimized)
                 self.assertEqual(baseline.returncode, 0,
                                  mode + baseline.stdout + baseline.stderr)
                 text = original.decode("utf-8")
                 self.assertIn(before, text)
                 target.write_text(text.replace(before, after, 1), encoding="utf-8")
-                mutant = self.run_selected(root, name, optimized)
+                mutant = run_selected(root, name, optimized)
                 self.assertNotEqual(mutant.returncode, 0, mode + mutant.stdout)
                 self.assertIn("0 != 1", mutant.stderr, mode + mutant.stderr)
                 target.write_bytes(original)
-                restored = self.run_selected(root, name, optimized)
+                restored = run_selected(root, name, optimized)
                 self.assertEqual(restored.returncode, 0,
                                  mode + restored.stdout + restored.stderr)
 
@@ -365,13 +491,13 @@ class SyntheticLedgerTests(unittest.TestCase):
         before = '    "ci/run_standalone.py",'
         name = "SyntheticLedgerTests.test_source_inventory_is_pinned_independently"
         with tempfile.TemporaryDirectory() as temp:
-            root = self.isolated_root(temp)
+            root = isolated_root(temp)
             target = root / "tools" / "vc5_synthetic_packet.py"
             original = target.read_bytes()
             newline = "\r\n" if b"\r\n" in original else "\n"
             for optimized in (False, True):
                 mode = "-O" if optimized else "normal"
-                baseline = self.run_selected(root, name, optimized)
+                baseline = run_selected(root, name, optimized)
                 self.assertEqual(baseline.returncode, 0,
                                  mode + baseline.stdout + baseline.stderr)
                 lines = source_text(target).split("\n")
@@ -381,14 +507,93 @@ class SyntheticLedgerTests(unittest.TestCase):
                 self.assertEqual(lines.count(before), 1, mode)
                 target.write_bytes(newline.join(line for line in lines
                                                 if line != before).encode("utf-8"))
-                mutant = self.run_selected(root, name, optimized)
+                mutant = run_selected(root, name, optimized)
                 self.assertNotEqual(mutant.returncode, 0, mode + mutant.stdout)
                 self.assertIn("missing=['ci/run_standalone.py']", mutant.stderr,
                               mode + mutant.stderr)
                 target.write_bytes(original)
-                restored = self.run_selected(root, name, optimized)
+                restored = run_selected(root, name, optimized)
                 self.assertEqual(restored.returncode, 0,
                                  mode + restored.stdout + restored.stderr)
+
+class ArtifactReuseControls(unittest.TestCase):
+    """Per-process reuse must not mask a fresh mutated tree or a shared object."""
+
+    def test_repeated_reads_emit_cli_artifacts_once(self):
+        calls = []
+
+        def counting_emit():
+            calls.append(1)
+            return {"packet": {"sha256": "0" * 64}, "source": {"files": {}}}, b"VC-5"
+
+        module = sys.modules[__name__]
+        with patch.object(module, "_CLI_ARTIFACTS", None), \
+                patch.object(module, "_CLI_ARTIFACT_EMISSIONS", 0), \
+                patch.object(module, "emit_cli_artifacts", counting_emit):
+            first = cli_artifacts()
+            second = cli_artifacts()
+            third = cli_artifacts()
+        self.assertEqual(len(calls), 1)
+        self.assertIs(first, second)
+        self.assertIs(first, third)
+
+    def test_fresh_process_rejects_a_mutated_source_tree(self):
+        """A fresh process must derive from its own tree, not a cached ledger."""
+        before, after = ('"field": "Width", "tag": 20, "expected": 48',
+                         '"field": "Width", "tag": 20, "expected": 49')
+        cli_artifacts()
+        name = "SyntheticLedgerTests.test_cli_ledger_packet_and_field_expectations"
+        with tempfile.TemporaryDirectory() as temp:
+            root = isolated_root(temp)
+            target = root / "tools" / "vc5_synthetic_packet.py"
+            text = target.read_text(encoding="utf-8")
+            self.assertIn(before, text)
+            target.write_text(text.replace(before, after, 1), encoding="utf-8")
+            result = run_selected(root, name, False)
+        self.assertNotEqual(result.returncode, 0, result.stdout)
+        self.assertIn("Width", result.stderr, result.stderr)
+
+    def test_isolated_copies_do_not_reach_the_shared_template(self):
+        template = clone_template()
+        marker = "vc5-test-template-isolation.tmp"
+        source = "tools/vc5_synthetic_packet.py"
+        self.assertFalse((template / marker).exists())
+        with tempfile.TemporaryDirectory() as temp:
+            root = isolated_root(temp)
+            (root / marker).write_bytes(b"per-arm mutation\n")
+            (root / source).write_bytes(b"mutated\n")
+            with tempfile.TemporaryDirectory() as nested:
+                other = isolated_root(nested)
+                self.assertNotEqual(root.resolve(), template.resolve())
+                self.assertFalse((template / marker).exists(),
+                                 "per-arm mutation reached the shared template")
+                self.assertNotEqual((root / source).read_bytes(),
+                                    (other / source).read_bytes())
+                self.assertEqual((other / source).read_bytes(), (ROOT / source).read_bytes())
+
+    def test_isolated_roots_copy_one_pristine_template(self):
+        clones = []
+        real_run = subprocess.run
+
+        def counting_run(command, *args, **kwargs):
+            if command[:4] == ["git", "clone", "--shared", "--no-checkout"]:
+                clones.append(1)
+            return real_run(command, *args, **kwargs)
+
+        module = sys.modules[__name__]
+        with patch.object(module, "_CLONE_TEMPLATE", None), \
+                patch.object(module, "_TEMPLATE_CLONES", 0), \
+                patch.object(subprocess, "run", counting_run):
+            with tempfile.TemporaryDirectory() as temp:
+                first = isolated_root(temp)
+                with tempfile.TemporaryDirectory() as nested:
+                    second = isolated_root(nested)
+                    self.assertNotEqual(first.resolve(), second.resolve())
+                    for root in (first, second):
+                        self.assertEqual((root / "tools/vc5_synthetic_packet.py").read_bytes(),
+                                         (ROOT / "tools/vc5_synthetic_packet.py").read_bytes())
+        self.assertEqual(len(clones), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

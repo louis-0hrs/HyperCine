@@ -63,7 +63,7 @@ class Baseline(unittest.TestCase):
         findings = wem.check_contract(BASE) + wem.check_local_evidence(BASE)
         self.assertEqual([], [f"{f.rule}: {f.detail}" for f in findings])
 
-    def test_cmake_only_edits_schedule_both_cuda_jobs(self) -> None:
+    def test_cmake_only_edits_schedule_all_cuda_jobs(self) -> None:
         for event in wem.scenarios():
             if event.name != 'pull_request' and event.label != 'main push':
                 continue
@@ -71,7 +71,8 @@ class Baseline(unittest.TestCase):
                          'cmake/threaded_encoder_prefix.h'):
                 with self.subTest(event=event.label, path=path):
                     rows = wem.plan(BASE, wem.replace(event, changed=[path]))
-                    self.assertEqual({'cuda-build', 'inventory-gate-selftest'},
+                    self.assertEqual({'cuda-build', 'inventory-gate-selftest',
+                                      'cuda-build-sm52'},
                                      {row.job_id for row in rows
                                       if row.workflow == 'ci-cuda-build.yml'})
 
@@ -82,6 +83,36 @@ class Baseline(unittest.TestCase):
                 mutant['ci-cuda-build.yml']['on'][trigger]['paths'].remove('cmake/**')
                 self.assertIn('R15', rules(wem.check_contract(mutant)))
 
+    def test_upstream_only_edits_schedule_all_cuda_jobs(self) -> None:
+        for event in wem.scenarios():
+            if event.name != 'pull_request' and event.label != 'main push':
+                continue
+            for path in ('upstream/CMakeLists.txt', 'upstream/Codec/allocator.c'):
+                with self.subTest(event=event.label, path=path):
+                    rows = wem.plan(BASE, wem.replace(event, changed=[path]))
+                    self.assertEqual({'cuda-build', 'inventory-gate-selftest',
+                                      'cuda-build-sm52'},
+                                     {row.job_id for row in rows
+                                      if row.workflow == 'ci-cuda-build.yml'})
+
+    def test_losing_either_upstream_trigger_is_detected(self) -> None:
+        event_labels = {
+            'push': ('main push',),
+            'pull_request': ('pr with source changes', 'pr with docs only', 'fork pull request'),
+        }
+        for trigger, labels in event_labels.items():
+            with self.subTest(trigger=trigger):
+                mutant = docs()
+                mutant['ci-cuda-build.yml']['on'][trigger]['paths'].remove('upstream/**')
+                self.assertEqual(
+                    {f'{label}: {path} omits CUDA job {job}'
+                     for label in labels
+                     for path in ('upstream/CMakeLists.txt', 'upstream/Codec/allocator.c')
+                     for job in ('cuda-build', 'inventory-gate-selftest',
+                                 'cuda-build-sm52')},
+                    {f.detail for f in wem.check_contract(mutant) if f.rule == 'R17'},
+                )
+
     def test_unrelated_paths_do_not_schedule_cuda(self) -> None:
         for event in wem.scenarios():
             if event.name != 'pull_request' and event.label != 'main push':
@@ -89,10 +120,22 @@ class Baseline(unittest.TestCase):
             rows = wem.plan(BASE, wem.replace(event, changed=['docs/notes.md']))
             self.assertFalse(any(row.workflow == 'ci-cuda-build.yml' for row in rows))
 
+    def test_database_gate_is_scoped_to_its_inputs(self):
+        for event in (wem.scenarios()[0], wem.Event("push", "refs/heads/main", "main", "branch")):
+            for path in ("benchmarks/public/validate.py", "benchmarks/public/submissions/example.json",
+                         "benchmarks/phase3a2c_release_candidate.json",
+                         ".github/workflows/benchmark-database.yml", "docs/notes.md"):
+                with self.subTest(event=event.name, path=path):
+                    jobs = wem.plan(BASE, wem.replace(event, changed=[path]))
+                    self.assertEqual(path != "docs/notes.md",
+                                     any(j.workflow == "benchmark-database.yml" for j in jobs))
+                    self.assertFalse(any(j.workflow == "ci-standalone.yml" for j in jobs))
+
     def test_every_workflow_is_parsed(self) -> None:
         self.assertIn("privacy-guard.yml", BASE)
         self.assertEqual(
             {
+                "benchmark-database.yml",
                 "ci-cpu.yml",
                 "ci-cuda-build.yml",
                 "ci-standalone.yml",
@@ -113,6 +156,7 @@ class NonMacDefaultRoutingPreserved(unittest.TestCase):
             "ci-cpu.yml:cpu-only-windows-msvc": ["windows-latest"],
             "ci-cuda-build.yml:cuda-build": ["ubuntu-24.04"],
             "ci-cuda-build.yml:inventory-gate-selftest": ["ubuntu-24.04"],
+            "ci-cuda-build.yml:cuda-build-sm52": ["ubuntu-24.04"],
             "ci-standalone.yml:standalone [Windows MSVC x64 Release]": ["windows-2022"],
             "ci-standalone.yml:standalone [Linux x64 Release]": ["ubuntu-24.04"],
             "ci-standalone.yml:standalone [Linux x64 ASan UBSan]": ["ubuntu-24.04"],
@@ -158,6 +202,106 @@ class NonMacDefaultRoutingPreserved(unittest.TestCase):
         for event in wem.scenarios():
             for item in wem.plan(BASE, event):
                 self.assertFalse(wem._is_self_hosted(item.labels), item.describe())
+
+
+# The frozen workflow-step gate lives in ci/compute_policy/tests/ and was, until
+# this control existed, invisible to hosted CI: the routing workflow neither
+# triggered on those paths nor ran that module. A green routing job therefore
+# proved the event matrix and nothing about the step gate. These tests make the
+# trigger and the invocation part of the checked contract, so removing either
+# one turns the routing job red instead of silently shrinking what it covers.
+
+ROUTING_WORKFLOW = "ci-workflow-routing.yml"
+ROUTING_JOB = "routing-contract"
+SCOPE_MODULE = "ci.compute_policy.tests.test_routing_scope"
+SCOPE_PATHS = (
+    "ci/compute_policy/tests/test_routing_scope.py",
+    "ci/compute_policy/tests/reviewed_step_changes.json",
+    "ci/compute_policy/tests/hosted_non_mac_baseline.json",
+)
+
+
+def _routing_job(d: dict) -> dict:
+    return d[ROUTING_WORKFLOW]["jobs"][ROUTING_JOB]
+
+
+def _run_lines(d: dict) -> set[str]:
+    return {
+        line.strip()
+        for step in _routing_job(d)["steps"]
+        for line in str(step.get("run", "")).splitlines()
+        if line.strip()
+    }
+
+
+def _gate_events(path: str) -> list[wem.Event]:
+    return [
+        wem.Event(
+            name="pull_request",
+            ref="refs/pull/45/merge",
+            ref_name="infra/gate",
+            ref_type="branch",
+            changed=[path],
+            pr_number=45,
+        ),
+        wem.Event(
+            name="push",
+            ref="refs/heads/main",
+            ref_name="main",
+            ref_type="branch",
+            changed=[path],
+        ),
+    ]
+
+
+class FrozenStepGateIsExecuted(unittest.TestCase):
+    """A green routing job must actually run the frozen workflow-step gate."""
+
+    def test_scope_paths_schedule_the_routing_gate(self) -> None:
+        for path in SCOPE_PATHS:
+            for event in _gate_events(path):
+                with self.subTest(event=event.name, path=path):
+                    items = wem._by(wem.plan(BASE, event), ROUTING_WORKFLOW, ROUTING_JOB)
+                    self.assertEqual(1, len(items))
+                    self.assertEqual(["ubuntu-24.04"], items[0].labels)
+
+    def test_unrelated_source_still_does_not_schedule_the_gate(self) -> None:
+        for path in ("src/core/pipeline.cpp", "docs/CI_EFFICIENCY.md"):
+            for event in _gate_events(path):
+                with self.subTest(event=event.name, path=path):
+                    self.assertEqual(
+                        [], wem._by(wem.plan(BASE, event), ROUTING_WORKFLOW, ROUTING_JOB)
+                    )
+
+    def test_gate_invokes_the_frozen_scope_module_in_both_python_modes(self) -> None:
+        lines = _run_lines(BASE)
+        self.assertIn(f"python -m unittest {SCOPE_MODULE}", lines)
+        self.assertIn(f"python -O -m unittest {SCOPE_MODULE}", lines)
+
+    def test_losing_either_scope_filter_is_detected(self) -> None:
+        for trigger in ("push", "pull_request"):
+            mutant = docs()
+            paths = mutant[ROUTING_WORKFLOW]["on"][trigger]["paths"]
+            self.assertIn("ci/compute_policy/tests/**", paths)
+            paths.remove("ci/compute_policy/tests/**")
+            event = next(
+                e for e in _gate_events(SCOPE_PATHS[0]) if e.name == trigger
+            )
+            with self.subTest(trigger=trigger):
+                self.assertEqual(
+                    [], wem._by(wem.plan(mutant, event), ROUTING_WORKFLOW, ROUTING_JOB)
+                )
+
+    def test_losing_the_scope_invocation_is_detected(self) -> None:
+        mutant = docs()
+        _routing_job(mutant)["steps"] = [
+            step
+            for step in _routing_job(mutant)["steps"]
+            if "test_routing_scope" not in str(step.get("run", ""))
+        ]
+        lines = _run_lines(mutant)
+        self.assertNotIn(f"python -m unittest {SCOPE_MODULE}", lines)
+        self.assertNotIn(f"python -O -m unittest {SCOPE_MODULE}", lines)
 
 
 class RequiredPrivacyScope(unittest.TestCase):
@@ -394,6 +538,108 @@ class HostedDedupIntegration(unittest.TestCase):
                 self.assertEqual(1, len(wem._by(wem.plan(changed, event),
                                                 "privacy-guard.yml",
                                                 "publication-privacy")))
+
+    def test_r16_workflow_level_concurrency_on_the_required_check(self) -> None:
+        """Cancelling a superseded push run would skip the commit it audits."""
+        mutant = docs()
+        mutant["privacy-guard.yml"]["concurrency"] = {
+            "group": "privacy-${{ github.ref }}",
+            "cancel-in-progress": True,
+        }
+        self.assertNotIn("R16", rules(wem.check_contract(docs())))
+        self.assertIn("R16", rules(wem.check_contract(mutant)))
+
+    def test_r16_allows_exact_windows_only_hook_concurrency(self) -> None:
+        """The Windows unit-hook job may cancel superseded runs; its exact
+        configuration is the only job-level concurrency."""
+        d = docs()
+        hooks = privacy(d)["windows-installed-hooks"]
+        publication = privacy(d)["publication-privacy"]
+        self.assertEqual(
+            {
+                "group": "${{ github.workflow }}-windows-hooks-"
+                "${{ github.event.pull_request.number || github.ref }}",
+                "cancel-in-progress": True,
+            },
+            hooks["concurrency"],
+        )
+        self.assertNotIn("concurrency", publication)
+        findings = wem.check_contract(d)
+        self.assertEqual(
+            [], [f"{f.rule}: {f.detail}" for f in findings if f.rule == "R16"]
+        )
+
+    def test_r16_job_level_concurrency_copied_to_publication(self) -> None:
+        """Copying the Windows hook block onto the required job fails R16."""
+        base = docs()
+        self.assertNotIn("R16", rules(wem.check_contract(base)))
+        mutant = docs()
+        privacy(mutant)["publication-privacy"]["concurrency"] = copy.deepcopy(
+            privacy(mutant)["windows-installed-hooks"]["concurrency"]
+        )
+        self.assertNotIn("concurrency", mutant["privacy-guard.yml"])
+        self.assertEqual(
+            mutant["privacy-guard.yml"]["on"], base["privacy-guard.yml"]["on"]
+        )
+        self.assertEqual(list(privacy(mutant)), list(privacy(base)))
+        findings = wem.check_contract(mutant)
+        self.assertEqual(["R16"], sorted(rules(findings)))
+        self.assertEqual(
+            [
+                "privacy-guard.yml:publication-privacy declares job-level"
+                " concurrency; a superseded push run would skip its commit range"
+            ],
+            [f.detail for f in findings],
+        )
+
+    def test_r16_job_level_concurrency_moved_to_publication(self) -> None:
+        """Moving the Windows hook block onto the required job fails R16."""
+        base = docs()
+        self.assertNotIn("R16", rules(wem.check_contract(base)))
+        mutant = docs()
+        moved = privacy(mutant)["windows-installed-hooks"].pop("concurrency")
+        privacy(mutant)["publication-privacy"]["concurrency"] = moved
+        self.assertNotIn("concurrency", privacy(mutant)["windows-installed-hooks"])
+        self.assertNotIn("concurrency", mutant["privacy-guard.yml"])
+        self.assertEqual(
+            mutant["privacy-guard.yml"]["on"], base["privacy-guard.yml"]["on"]
+        )
+        self.assertEqual(list(privacy(mutant)), list(privacy(base)))
+        findings = wem.check_contract(mutant)
+        self.assertEqual(["R16"], sorted(rules(findings)))
+        self.assertEqual(
+            [
+                "privacy-guard.yml:publication-privacy declares job-level"
+                " concurrency; a superseded push run would skip its commit range"
+            ],
+            [f.detail for f in findings],
+        )
+
+    def test_r16_required_check_scope_stays_r1s_control(self) -> None:
+        """Dropping the required job's push scope is R1's finding, not R16's."""
+        mutant = docs()
+        mutant["privacy-guard.yml"]["on"]["push"]["branches"] = ["main"]
+        found = rules(wem.check_contract(mutant))
+        self.assertIn("R1", found)
+        self.assertNotIn("R16", found)
+
+    def test_r16_duplicate_compute_job_on_one_head(self) -> None:
+        """A branch push and its PR must not execute the same build twice."""
+        mutant = docs()
+        mutant["ci-cpu.yml"]["on"]["push"]["branches"] = ["**"]
+        findings = wem.check_contract(mutant)
+        self.assertEqual(["R16"], sorted(rules(findings)))
+        self.assertEqual(
+            [
+                "ci-cpu.yml:cpu-only-windows-msvc runs twice for one head"
+                " (feature branch push with open pr and pr with source"
+                " changes on feature/x)",
+                "ci-cpu.yml:cpu-only-windows-msvc runs twice for one head"
+                " (feature branch push with open pr and pr with docs only"
+                " on feature/x)",
+            ],
+            [f.detail for f in findings],
+        )
 
     def test_main_and_tag_keep_existing_compute_coverage(self) -> None:
         """Dedup feature pushes without silently dropping main or tag gates."""

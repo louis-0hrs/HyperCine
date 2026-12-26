@@ -24,6 +24,7 @@ numbers are printed for the reader. A contract failure exits 1; it never
 reports a pass for a tree it could not parse.
 """
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -804,14 +805,40 @@ def validate():
     return report
 
 
-def upstream_status():
-    import subprocess
+def upstream_status(repo=REPO):
+    """Whether upstream/ is still the pinned SDK, asked of its own verifier.
+
+    ``git status --porcelain upstream/`` stays empty for drift that was
+    committed, so it reports a rewritten SDK as clean. The committed tree, the
+    index and the worktree bytes are one question with one verifier in this
+    repository; a second copy of the pin here would be a second answer.
+    """
     try:
-        result = subprocess.run(["git", "-C", str(REPO), "status", "--porcelain", "upstream/"],
-                                capture_output=True, text=True, timeout=30)
-        return "clean" if not result.stdout.strip() else "dirty"
-    except (OSError, subprocess.SubprocessError):
+        _frozen_tree_verifier().verify_upstream(repo)
+    except ValueError:
+        # The verifier hides Git output because it can carry local paths, so the
+        # report keeps its coarse non-clean status instead of that message. A
+        # host where Git cannot run is also non-clean, never clean.
+        return "dirty"
+    except OSError:
         return "unknown"
+    return "clean"
+
+
+def _frozen_tree_verifier():
+    spec = importlib.util.spec_from_file_location(
+        "rca160_frozen_upstream", REPO / "ci" / "check_upstream_immutable.py")
+    module = importlib.util.module_from_spec(spec)
+    # Importing the verifier must not add bytecode next to it: a report about
+    # the frozen tree should not write into the checkout it reports on.
+    previous = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
+    try:
+        spec.loader.exec_module(module)
+    finally:
+        sys.dont_write_bytecode = previous
+    return module
+
 
 def print_report(report):
     macro = report["macro"]
