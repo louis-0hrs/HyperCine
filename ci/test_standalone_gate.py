@@ -2148,7 +2148,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
             'fixture_occurrences': sum(occurrences.values()),
         }
 
-    def test_source_tokens_are_107_paths_and_two_root_tokens(self):
+    def test_source_tokens_are_108_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
         self.assertEqual(len(specs), 150)
         with_path, roots, other = self.source_token_bindings(specs)

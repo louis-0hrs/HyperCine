@@ -22,9 +22,10 @@ overload of Drafts #538/#578 is not part of this slice and is not claimed.
 
 ## Source anchors
 
-Source tree after forward-merging `main` `488fa42d66a8974ea0efe49e3f53976c356e77b5`
-(tree `c7b8615e3caad6a53afa4257e546df71bc831660`). Only these two wrapper files
-are read; no path in the frozen reference tree is cited.
+Source anchors revalidated against `main` `0212cedea51dd98b0049a1d8c3d1ebee6469cc15`
+(tree `79e970f987358cc216aec4a69868011aaf4ec69b`). The two wrapper files below
+match that base and are unchanged from the prior reviewed S4 head. No path
+in the frozen reference tree is cited.
 
 | File | LF SHA-256 | Lines |
 | --- | --- | ---: |
@@ -93,7 +94,7 @@ contract to refuse it for its stated reason. 19 cases: 15 source mutations
 mutations (frozen reference-tree path, unsanitized host path, required marker
 dropped) and 1 machine-record mutation (frozen reference-tree path).
 
-## Evidence on this head
+## Prior evidence (2026-12-26)
 
 Merged head `7ae3b3bce089b6b177d1fe293e10b2b960abc23e` (tree
 `d15bfd191cda8f9ebd2d5c94017b6039f2270985`), base `main`
@@ -115,7 +116,7 @@ Metal off.
 | standalone configure (standalone ON, tests ON, CUDA/Vulkan/Metal OFF, external decode required) and build | 171 targets, exit 0; `ctest -N` 224 tests; `test_rca195_band0_relation_contract` registered as test 177 |
 | standalone `ctest -R '^(test_rca195_band0_relation_contract\|scheduler_band0_relation_195_workers_(1\|2\|4\|16)\|standalone_gate_guardrails)$'` | 6/6 passed, 53.46 s, exit 0 |
 
-Hosted runs on this head (`head_sha`
+Hosted runs on that head (`head_sha`
 `7ae3b3bce089b6b177d1fe293e10b2b960abc23e`; pull-request test merge
 `520d9791d43340a9ba91c92da8f9fc1b11bbf118` has the same tree
 `d15bfd191cda8f9ebd2d5c94017b6039f2270985`): all 11 check runs succeeded and the
@@ -126,8 +127,8 @@ passed 135/135 including `test_rca195_band0_relation_contract`.
 
 The registration lives in `tests/decode_task_graph/CMakeLists.txt`, which the
 graph-only, regular and standalone configurations all process, so the test is
-registered exactly once in each. A later docs-only commit on top of this head
-is not covered by those runs until its own checks finish.
+registered exactly once in each. For current-base results, see the exact-head
+requalification receipt on Draft #695.
 
 ## Non-claims and NOT_RUN
 
@@ -135,4 +136,5 @@ No decoder, pixel, conformance, GoPro, GPU, Metal, CUDA, private corpus or
 product/release result is claimed. The frozen reference tree is not modified.
 `NOT_RUN` on this Windows host: the full serial standalone gate (only the
 focused standalone-config tests ran locally; hosted standalone covered the full
-224), macOS native runs, and S1's typed overload (still in Drafts #538/#578).
+224) and macOS native runs. S1’s typed overload landed separately via #578
+and is not an S4 change.
