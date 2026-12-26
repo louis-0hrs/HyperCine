@@ -50,6 +50,10 @@ MEASURED_SAMPLES_LINE = (
     "S25 measured_samples color=132710400 wavelet_h=66355200 "
     "wavelet_v=66355200 poison=0x5A5A"
 )
+QUALIFICATION_LINE = (
+    "S25 LLVMPIPE_QUALIFICATION: PASS (software llvmpipe identity; "
+    "3/3 timed calls within ceilings 260.0/150.0/170.0)"
+)
 NEGATIVE_LINES = [
     "S25 NEGATIVE: held color poison+input change",
     "S25 NEGATIVE: held wavelet_h poison+input change",
@@ -70,6 +74,7 @@ VALID = [
     WALL_LINE,
     MEASURED_CHECKS_LINE,
     MEASURED_SAMPLES_LINE,
+    QUALIFICATION_LINE,
     RESULT_LINE,
 ]
 
@@ -354,6 +359,28 @@ class StrictParserTest(unittest.TestCase):
         self.assertRejected(
             [*NEGATIVE_LINES, CASES_LINE, WALL_LINE, RESULT_LINE, RESULT_LINE],
             "duplicate S25 RESULT: PASS line",
+        )
+
+    def test_rejects_missing_qualification_line(self):
+        self.assertRejected(
+            [*VALID[:-2], RESULT_LINE],
+            "missing S25 LLVMPIPE_QUALIFICATION line",
+        )
+
+    def test_rejects_duplicate_qualification_line(self):
+        self.assertRejected(
+            [*VALID[:-1], QUALIFICATION_LINE, RESULT_LINE],
+            "duplicate S25 LLVMPIPE_QUALIFICATION line",
+        )
+
+    def test_rejects_failed_qualification_line(self):
+        bad = QUALIFICATION_LINE.replace(
+            "PASS (software llvmpipe identity; 3/3 timed calls within ceilings",
+            "FAIL (ceiling check: measured 300.0/100.0/100.0 >",
+        )
+        self.assertRejected(
+            [line if line != QUALIFICATION_LINE else bad for line in VALID],
+            "unexpected S25 LLVMPIPE_QUALIFICATION line",
         )
 
     def test_rejects_missing_measured_checks_line(self):

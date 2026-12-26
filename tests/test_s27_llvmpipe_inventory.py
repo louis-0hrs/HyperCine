@@ -49,6 +49,8 @@ FAKE_ROWS = [
     "S25 measured_checks color=8/8 wavelet_h=8/8 wavelet_v=8/8",
     "S25 measured_samples color=132710400 wavelet_h=66355200 "
     "wavelet_v=66355200 poison=0x5A5A",
+    "S25 LLVMPIPE_QUALIFICATION: PASS (software llvmpipe identity; "
+    "3/3 timed calls within ceilings 260.0/150.0/170.0)",
     "S25 RESULT: PASS (3 parity cases, 33177600 samples, "
     "3 host-cached 4K wall ceilings, 12 negative controls; "
     "host-specific llvmpipe (LLVM 19.1.7, 256 bits))",
@@ -229,6 +231,11 @@ def _labels(test):
     return str(value).split(";")
 
 
+def _normalize_icd_path(value):
+    """Compare paths after separator normalization; keep the path exact."""
+    return value.replace("\\", "/")
+
+
 class InventoryTest(unittest.TestCase):
     def setUp(self):
         self._projects = []
@@ -253,6 +260,21 @@ class InventoryTest(unittest.TestCase):
         self.assertIn("100% tests passed", run.stdout)
         self.assertNotIn(S27, run.stdout)
 
+    def test_icd_environment_compare_normalizes_windows_separators(self):
+        manifest = r"C:\ci\Temp\lvp_icd.json"
+        self.assertEqual(
+            _normalize_icd_path("C:/ci/Temp/lvp_icd.json"),
+            _normalize_icd_path(manifest),
+        )
+        self.assertNotEqual(
+            _normalize_icd_path("C:/ci/Temp/other_lvp_icd.json"),
+            _normalize_icd_path(manifest),
+        )
+        self.assertNotEqual(
+            _normalize_icd_path("C:/ci/Other/lvp_icd.json"),
+            _normalize_icd_path(manifest),
+        )
+
     def test_opt_in_registers_and_runs_both_lanes(self):
         manifest = Path(tempfile.mkdtemp()) / "lvp_icd.json"
         self.addCleanup(shutil.rmtree, str(manifest.parent), True)
@@ -271,7 +293,16 @@ class InventoryTest(unittest.TestCase):
             environment = properties.get("ENVIRONMENT", [])
             if not isinstance(environment, list):
                 environment = [environment]
-            self.assertIn("HYPERCINE_LLVMPIPE_ICD=%s" % manifest, environment)
+            icd_entries = [
+                entry for entry in environment
+                if entry.startswith("HYPERCINE_LLVMPIPE_ICD=")
+            ]
+            self.assertEqual(len(icd_entries), 1, environment)
+            icd_value = icd_entries[0].split("=", 1)[1]
+            self.assertEqual(
+                _normalize_icd_path(icd_value),
+                _normalize_icd_path(str(manifest)),
+            )
         s27_command = inventory[S27]["command"]
         self.assertTrue(any("llvmpipe_ceilings.py" in part for part in s27_command))
         self.assertTrue(any(part.endswith("test_vulkan_host_cached_memory_4k_llvmpipe.py")
@@ -282,7 +313,10 @@ class InventoryTest(unittest.TestCase):
         self.assertEqual(run.returncode, 0, run.stdout)
         self.assertIn("S26 RESULT: PASS", run.stdout)
         self.assertIn("S27 RESULT: PASS", run.stdout)
-        self.assertIn("0 tests failed out of 2", run.stdout)
+        self.assertRegex(
+            run.stdout,
+            r"100% tests passed(?:, 0 tests failed)? out of 2",
+        )
 
     def test_wrong_path_missing_icd_is_registered_and_fails_closed(self):
         missing = Path(tempfile.mkdtemp()) / "missing_lvp_icd.json"

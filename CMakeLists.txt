@@ -447,6 +447,8 @@ if(HYPERCINE_BUILD_TESTS)
 endif()
 
 option(HYPERCINE_ENABLE_VULKAN "Enable experimental Vulkan compute FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION "Register the NVIDIA A2 S24 host-cached-memory qualification test" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION "Register the NVIDIA A2 S25 4K host-cached-memory qualification test" OFF)
 # S26 is an opt-in llvmpipe qualification lane, not a generic Linux test. The
 # manifest path comes only from an explicit cache value or environment variable;
 # when neither is set, the live test is not registered at all. The wrapper
@@ -471,8 +473,6 @@ if(NOT HYPERCINE_A2_ICD AND DEFINED ENV{HYPERCINE_A2_ICD})
             "Explicit NVIDIA A2 Vulkan ICD manifest for the opt-in S28 A2 ceiling gate" FORCE)
     endif()
 endif()
-option(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION "Register the NVIDIA A2 S24 host-cached-memory qualification test" OFF)
-option(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION "Register the NVIDIA A2 S25 4K host-cached-memory qualification test" OFF)
 option(HYPERCINE_ENABLE_VULKAN_INVERSE "Enable internal Vulkan inverse 2-6 experiment" OFF)
 if(HYPERCINE_ENABLE_VULKAN_INVERSE AND (NOT HYPERCINE_ENABLE_VULKAN OR NOT HYPERCINE_BUILD_STANDALONE))
     message(FATAL_ERROR "Vulkan inverse requires HYPERCINE_ENABLE_VULKAN=ON and HYPERCINE_BUILD_STANDALONE=ON")

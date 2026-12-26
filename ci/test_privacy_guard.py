@@ -92,6 +92,27 @@ class RuleTests(unittest.TestCase):
                      "/Users", "relative/" + "c/Users/build"):
             self.assertNotIn("PERSONAL_ABSOLUTE_PATH", self.codes(safe))
 
+    def test_public_runner_home_account_is_not_personal(self):
+        # GitHub-hosted runners use a fixed, public account name.
+        for value in ("C:" + "\\Users\\" + "runner\\Temp\\x.json",
+                      "C:" + "/Users/" + "runner/x",
+                      "/c/Users/" + "runner/x",
+                      "/home/" + "runner/x",
+                      "/Users/" + "runner/x"):
+            with self.subTest(value=value):
+                self.assertNotIn("PERSONAL_ABSOLUTE_PATH", self.codes(value))
+
+    def test_other_home_accounts_remain_personal(self):
+        for value in ("/home/" + "worker/x", "/Users/" + "worker/x",
+                      "C:" + "\\Users\\" + "worker\\x",
+                      "/c/Users/" + "worker/x",
+                      # Only the exact account is public, never its neighbours.
+                      "/home/" + "runner2/x", "/Users/" + "runner-old/x",
+                      "C:" + "\\Users\\" + "runneradmin\\x",
+                      "/root/" + "runner/x", "~/" + "runner/x"):
+            with self.subTest(value=value):
+                self.assertIn("PERSONAL_ABSOLUTE_PATH", self.codes(value))
+
     def test_msys_path_in_added_diff_is_redacted(self):
         sample = "/" + "c/" + "Users/" + "synthetic-agent/build/run.sh"
         patch = "\n".join((
@@ -552,6 +573,9 @@ class IdentityIntegrationTests(unittest.TestCase):
         for key in tuple(self.env):
             if key.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_")):
                 del self.env[key]
+        # Host global Git settings (for example user.useConfigOnly) must not
+        # change these identity assertions.
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
         self.git("init", "-q")
         self.git("config", "user.name", "Privacy Test")
         self.git("config", "user.email", "privacy-test@example.invalid")
