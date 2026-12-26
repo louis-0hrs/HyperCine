@@ -57,7 +57,7 @@ The upstream C codebase was authored for older compilers (C99 / MSVC 2015). Unde
 - **`C4101` (Unreferenced Local Variables):** Several legacy scratch variables. Suppressed (`/wd4101`).
 
 ### 2. Multi-Core Processor Detection (`GetProcessorCount`)
-In `upstream/Common/thread.c`, processor core counts are queried using `GetSystemInfo` or `GetActiveProcessorCount`. On modern systems with >64 logical processors or asymmetric P/E cores, legacy logic limits thread counts to 32 or 64. HyperCine's host wrappers handle thread pool allocation externally rather than modifying this upstream routine.
+Processor detection is implemented in [`upstream/Codec/cpuid.c`](../upstream/Codec/cpuid.c), with platform-specific Windows, Linux and macOS branches. An older `CThreadLimiter::GetProcessorCount` helper is retained under `#if 0` in [`upstream/Common/ThreadPool.cpp`](../upstream/Common/ThreadPool.cpp). Worker counts and affinity are separate contracts; restricting process affinity does not itself prove a smaller decoder worker pool. See the decoder investigation below for measured limitations.
 
 ### 3. `ConvertRGBAtoRGB48` Inversion Hazard
 In `upstream/Codec/encoder.c` (lines 2398–2402), handling of inverted RGB buffers (`COLOR_FORMAT_RGB32_INVERTED` / `CFHD_PIXEL_FORMAT_BGRa`) offsets the input pointer to the bottom row (`data += (display_height - 1) * pitch; pitch = -pitch;`). In `upstream/Codec/frame.c` (`ConvertRGBAtoRGB48`, line 6364), a secondary inversion calculation (`rgb_ptr += (display_height - 1 - row) * rgb_row_pitch;`) results in reading before the beginning of the buffer.
@@ -102,16 +102,18 @@ The optional `CFHDCodecThreaded` target is `EXCLUDE_FROM_ALL`. It reproduces thi
 
 Decoding the same sample twice does not reconstruct the same pixels. The stock library is built with `_THREADED_DECODER=1`, and `InvertHorizontalStrip16sToYUYV` adds `rand()` into the inverse rounding. Those calls share the process CRT state across decoder worker threads, so the dither assignment depends on scheduling. `srand` does not make two opens match. Pixel PSNR is therefore not a pass/fail gate for this test. Both tests still require `CFHD_DecodeSample` to return success and the output geometry to be 128×128 YUY2 with pitch 256. Upstream sources were not modified.
 
-### 9. Multi-Threaded Decoder Bugs on >8-Core CPUs (`AllocDecoderBuffer` Scratch Overflow & `BANDS_ALL_STARTED` Race)
+### 9. Multithreaded decoder: reproduced nondeterminism, root cause under investigation
 
-In `upstream/Codec/decoder.c` (`_THREADED_DECODER=1`), two latent concurrency bugs occur on modern CPUs with more than 8 logical processors (e.g., 16-core / 32-thread CPUs) when decoding high-entropy or multi-frame sequences:
+> [!WARNING]
+> An earlier version of this section treated a presumed eight-thread scratch-buffer overflow and a simple `BANDS_ALL_STARTED` → `BANDS_ALL_VALID` substitution as established explanations. **Neither is accepted here as a proven general root cause or a production fix.** The decoder investigation has since produced controlled, sometimes contradictory evidence. The upstream source remains frozen.
 
-1. **Worker Thread Scratch Buffer Heap Overflow (`AllocDecoderBuffer`, lines 5192–5215 vs `InitDecoder`, line 2131):**
-   `AllocDecoderBuffer` allocates `decoder->buffer.scratch.size = 8 * Align16(subband_size)` (hardcoded for at most 8 concurrent worker threads), while `InitDecoder` sets `threads = GetProcessorCount()` (clamped to `ENTROPY_THREADS_MAX = 32` in `upstream/Codec/entropy_threading.c`). In `EntropyDecodeBand` (line 11523), worker threads with `thread_index >= 8` index `decoder->buffer.scratch.base_ptr + thread_index * scratch_size`, reading and writing up to `24 * scratch_size` past the end of the heap allocation when decoding high-complexity frames whose subbands queue more than 8 entropy jobs concurrently.
-2. **Wavelet Reconstruction Race Condition (`DecodeSampleTransform`, line 11703):**
-   In `DecodeSampleTransform`, when level-1 highpass bands (`HL_BAND`, `LH_BAND`, `HH_BAND`) are queued to the entropy worker pool, the main thread checks `decoder->thread_cntrl.state[transform_index][wavelet_index] == BANDS_ALL_STARTED` (`0x0F`, set as soon as worker threads *start* entropy decoding) instead of `BANDS_ALL_VALID` (`0xF0`, set when worker threads *finish* entropy decoding). Only if that check fails does it wait on `WaitForTransformLevel(decoder, transform_index, wavelet_index)` for `BANDS_ALL_VALID`. If worker threads have started all 3 bands (`state == 0x0F`) but have not yet finished writing decoded coefficients (`state != 0xF0`), the main decoder thread immediately proceeds to `ReconstructWaveletBand` and reconstructs from partially decoded highpass band memory.
+**Observed failure.** The original GoPro `CFHD_DecodeSample` can return `CFHD_ERROR_OKAY` with correct dimensions yet yield different decoded pixels from an *identical* CFHD packet. Reproductions exist without CUDA/GPU involvement, including fresh-process tests. Consequently, decoder pixel or PSNR regressions must be distinguished from encoder packet mismatches. See [Windows test-gating issue #120](https://github.com/louis-0hrs/HyperCine/issues/120) and the [cross-host decision board #161](https://github.com/louis-0hrs/HyperCine/issues/161).
 
-- *Mitigation:* In accordance with Rule 1 (`upstream/` immutability), `upstream/Codec/decoder.c` is untouched. In HyperCine's decode verification harnesses (`DecodeCfhdSample3A` in `src/core/phase3a_encoder.cpp`), the upstream decoder worker count is clamped to 1 thread (`TAG_CPU_MAX = 1` via `CFHD_SetActiveMetadata` and `m_decoder->thread_cntrl.capabilities = (capabilities & 0xffff) | (1 << 16)` after `CFHD_PrepareToDecode`), forcing `EntropyDecodeBand` onto the synchronous `thread_count == 1` path (`scratch_memory = decoder->buffer.scratch.base_ptr`, no worker race).
+**Worker topology matters in one measured Linux protocol.** The [#159 thread/affinity correction (PR #169)](https://github.com/louis-0hrs/HyperCine/pull/169) found that restricting a process's CPU affinity does not necessarily reduce the decoder's worker pool: `GetProcessorCount()` can still size the pool using online processors. Under that test's recorded Linux matrix, divergent calls occurred in oversubscribed cells (`decoder_threads > affinity_cpus`) and not in the non-oversubscribed cells. This is **evidence about a trigger in those test conditions**, not a verified cross-platform memory-race mechanism.
+
+**Source hypotheses are still being tested.** Possible explanations include worker completion/publication order, lowpass producer-consumer lifetime, buffer indexing and dither/rounding state. In a bounded low-logical-processor [#160 A/B (PR #163)](https://github.com/louis-0hrs/HyperCine/pull/163), specific queue-discard and strict-validity-predicate interventions did **not** explain the observed divergence. Do not generalize an earlier 128/256 synthetic result into a proven 1080p root cause. Compare the actual checked-out SDK line/function names; old hardcoded line-number explanations may be wrong.
+
+**Diagnostic containment is not a repair.** Some HyperCine verification code configures the reference decoder with `TAG_CPU_MAX = 1` and a matching one-worker limit after `CFHD_PrepareToDecode`. This changes the execution path and can avoid a reproduced concurrency-sensitive trigger in particular tests, but it is **not** evidence that all decoder race, memory-safety, format, or release gates have passed. Do not modify `upstream/` as part of a workaround.
 
 ### 10. Small-width horizontal highpass prefix reads (#21)
 
@@ -129,3 +131,114 @@ remain unchanged. The test-only negative regression preserves this oracle
 limitation and checks prefix independence at larger tested widths, without
 granting new full-frame parity claims. See [diagnosis and reproduction](SMALL_CHROMA_ORACLE.md).
 
+### 11. Position-dependent signed narrowing in inverse horizontal synthesis
+
+Source review for [issue #144](https://github.com/louis-0hrs/HyperCine/issues/144)
+found that `InvertHorizontalStrip16s.c`, with the default Pentium-4/SSE2 path,
+uses different signed16 storage rules along a row. Interior SIMD operations
+saturate after each add/subtract; the scalar tail uses wrapping `short`
+assignments on the pinned x86/MSVC model. The first border's SSE insertion
+retains low bits, while the last border stores a saturated result. These paths
+can differ from a uniform wide-accumulator formula on signed extrema.
+
+The [scalar-stage proposal](SCALAR_INVERSE_STAGE_144.md) pins the source,
+operation order, border/tail positions and integer counterexamples. This is a
+source-derived portability constraint, not an observed defect on the selected
+real references or a claim about decoder nondeterminism. A future owned CPU
+adapter must explicitly model the reviewed narrowing rules, or obtain separate
+approval and oracle qualification for a changed arithmetic contract. No SDK or
+production implementation is patched here; the proposed stage remains gated.
+
+
+### 12. Asymmetric lower vertical endpoint in overflow-protected inverse
+
+`InvertSpatialQuantOverflowProtected16s` in `Codec/spatial.c` leaves the LL
+pointer at row n-2 after its scalar middle loop, while the three-row LH ring
+contains rows n-3,n-2,n-1. Its final vertical lowpass filter therefore reads
+LL rows n-2,n-3,n-4 and highpass row n-1; the horizontal-highpass pair reads
+LH rows n-1,n-2,n-3 and HH row n-1. This is pointer progression, not a change
+to the +4 rounding rule or a horizontal arithmetic difference.
+
+The owned research stage preserves that asymmetry explicitly and requires at
+least four input rows. Three rows would make the original LL endpoint read
+before row zero. An independent synthetic ramp and pinned original replay
+cover this behavior; frozen upstream remains unchanged. See
+[the numerical diagnosis](validation/SCALAR_INVERSE_RESEARCH_144.md).
+
+### 13. Sized-chunk overflow has no implemented huge-chunk path
+
+Source audit for Issue #48 at main `2a5e94f` (no large-frame encode attempted):
+`Codec/bitstream.c::SizeTagPop` encodes chunk content in four-byte units with
+24 size bits for tags containing `0x2000`. Above `0xffffff` words, its branch
+contains only commented-out huge-chunk code. The subsequent patch writes the
+low 16 size bits without supplying the high size byte in that branch. It does
+not report overflow. The huge flag and 256-byte-unit tags in `Codec/codec.h`
+are also commented out. An SDK success return must not be treated as proof of
+valid chunk extents for a large output.
+
+HyperCine's standalone writer rejects this overflow and retains its smaller
+allocation budget. Future test-only SDK probes must validate every actual
+nested chunk extent. Do not enable a private huge-chunk extension or infer a
+universal packet-size ceiling: other packet layouts require separate oracle
+qualification. This is a source-model limit, not a claim that 12K or 17K
+CineForm samples encode, decode, or fit on Metal/GPU. See
+[C0 feasibility audit](EXTREME_RESOLUTION_17K_FEASIBILITY.md)
+for exact limits, the build-dependent SDK geometry gate and pending tests.
+
+## Windows fresh-process reference repeatability
+
+The bounded Windows protocol and its limits are documented in
+[WINDOWS_REFERENCE_PROCESS_PROTOCOL.md](validation/WINDOWS_REFERENCE_PROCESS_PROTOCOL.md).
+Original-SDK API success and repeated pixel hashes are separate evidence.
+Do not treat `TAG_CPU_MAX` as measured decoder worker telemetry or promote an
+unstable reference into an encoder correctness gate. The frozen SDK remains
+unchanged; the observation harness lives in `tests/`.
+
+### 14. `CFHD_GetImagePitch` / `CFHD_GetImageSize` throw out of `extern "C"`
+
+`upstream/DecoderSDK/SampleDecoder.cpp` reaches `default: throw CFHD_ERROR_BADFORMAT;` in `GetPixelSize` for any pixel format its switch does not list. That path is reachable from the public helpers `CFHD_GetImagePitch` and `CFHD_GetImageSize`, which `upstream/Common/CFHDDecoder.h` declares `extern "C"`.
+
+MSVC's `/EHsc` — the CMake default, and the model the upstream library is built with — tells the compiler that `extern "C"` functions never throw. A caller compiled with `/EHsc` leaves out the unwind information for that call, so the throw is undefined behaviour rather than a catchable exception. Measured with MSVC 19.44 on Windows x64 Release: a caller that merely wraps the call in `try { ... } catch (CFHD_Error) { ... }` reproducibly terminates the process without entering the handler. The outcome is codegen-sensitive — in `tools/format_corpus_probe.cpp` an unrelated extra logging statement near the call was enough to change whether the same source survived.
+
+- *Mitigation:* `tools/format_corpus_probe.cpp` is compiled with `/EHs`, which drops the `extern "C"`-never-throws assumption; the identical catch then works and the probe completes its full case matrix. MSVC reports D9025 because `/EHs` overrides the inherited `/EHsc`. Callers that never pass an unlisted pixel format are unaffected. `upstream/` is untouched.
+
+### 15. Encoder `rand()` state is seeded from volatile metadata; Bayer payloads are run-dependent
+
+`upstream/Codec/encoder.c` derives an uncompressed-frame decision seed from the first frame bytes
+plus the CRCs of the global and local metadata blocks, then calls `srand(seed)` before testing
+`rand()`. Because every encoded packet carries a fresh `GUID` and wall-clock `DATE`/`TIME`/`TIMC`
+metadata (quirk 8), that seed changes between runs. The Bayer conversion path uses `rand()` for
+7-bit dithering in `upstream/Codec/bayer.c` (`ConvertBayerToRGBA` and related helpers), so those
+dither values — and therefore the compressed Bayer payload bytes — differ between runs.
+
+Measured with `tools/format_corpus_export.cpp` on MSVC 19.44 Windows x64 at 128×128, FilmScan 1:
+
+- `RGB_444` and `RGBA_4444`: the raw packet hash differs between runs (metadata), but the
+  GUID/DATE/TIME/TIMC-normalized hash and the decoded-output hash reproduce.
+- `BAYER` (`BYR4`): the normalized hash and the decoded-output hash also differ between runs.
+  Both a flat frame and a high-detail frame differed in the final measurement.
+  `OMP_NUM_THREADS=1` did not remove the difference.
+
+- *Mitigation:* F1 Bayer hashes are recorded as per-run evidence, not as a cross-run byte gate.
+  The export tool keeps the raw and normalized packets exactly as measured. Upstream remains
+  untouched; a future deterministic corpus must either seed the CRT explicitly inside a wrapper
+  harness or record the seed-to-payload relationship instead of assuming byte equality.
+
+### 16. 8-bit `RG24` and `BGRA` sources are read bottom-up; `RG24` bytes are B,G,R
+
+The public pixel-format comments call both formats "inverted", and the encoder path confirms it in
+memory rather than in the four-character name. Measured with `tools/format_corpus_export.cpp` at
+128×128 FilmScan 1 by encoding a known asymmetric scene and comparing the decoded `RG48`/`b64a`
+output:
+
+- `CFHD_PIXEL_FORMAT_RG24` (`COLOR_FORMAT_RGB24`): the SDK reads the row buffer bottom-up and
+  interprets the three bytes as **B,G,R**. A top-down R,G,B buffer decodes with G at ~0 dB PSNR and
+  the red/blue channels swapped; flipping the rows and writing B,G,R raises the same case to
+  ~42–51 dB.
+- `CFHD_PIXEL_FORMAT_BGRA` (`COLOR_FORMAT_BGRA`): the SDK reads the buffer bottom-up, with the
+  expected B,G,R,A byte order. A top-down buffer decodes vertically flipped; flipping the rows
+  raises the measured PSNR from ~5–11 dB to ~53 dB.
+
+- *Mitigation:* the F1 exporter stores `RG24` and `BGRA` sources in the orientation and byte order
+  the SDK expects, records that orientation in the manifest, and flips only those source rows in
+  the same-layout comparison. `RG48`, `RG64` and `BYR4` are top-down. Upstream remains untouched.
