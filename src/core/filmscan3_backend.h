@@ -96,6 +96,27 @@ std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend, MetalFactory = MetalF
 // Geometry-aware selection. MetalOrCpu keeps the requested geometry in its CPU
 // fallback instead of reverting to the 1080p default.
 std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend, FilmScan3Geometry);
+// S2: checked S1 workspace admission, evaluated before any allocation and
+// before any backend factory. It reports the separate refusal axes without a
+// new capability enum; `workspace_budget_bytes` is the declared resident
+// ceiling and SIZE_MAX means no tighter caller ceiling. Never allocates.
+struct FilmScan3MemoryAdmission {
+    bool form = false;
+    bool arithmetic = false;
+    bool workspace_budget = false;
+    bool sample_cap = false;
+    bool pixel_budget = false;
+    std::size_t resident_bytes = 0;
+    std::size_t sample_capacity_bytes = 0;
+    bool admitted() const noexcept {
+        return !form && !arithmetic && !workspace_budget && !sample_cap && !pixel_budget;
+    }
+};
+FilmScan3MemoryAdmission CheckFilmScan3MemoryAdmission(
+    FilmScan3Geometry geometry,
+    std::size_t workspace_budget_bytes = ~std::size_t{0},
+    std::size_t input_padding_bytes = 0) noexcept;
+const char* FilmScan3MemoryRefusalName(const FilmScan3MemoryAdmission&) noexcept;
 // Encoder-owned geometry snapshot. Factories and BackendSelection keep their
 // original frontend identity for native timing and fault-injection helpers.
 // Only the encoder's private shared_ptr holds this internal adapter; the adapter

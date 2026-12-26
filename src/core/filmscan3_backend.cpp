@@ -3,7 +3,57 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "filmscan3_backend.h"
 #include "encoder_session_config.h"
+#include "filmscan3_memory.h"
 namespace hypercine { namespace standalone { namespace detail {
+namespace {
+bool FilmScan3AdmissionFormOk(std::size_t width, std::size_t height) noexcept {
+    return width >= 128 && height >= 24 && width % 128 == 0 && height % 8 == 0 &&
+           width <= static_cast<std::size_t>(kMaxWireDimension) &&
+           height <= static_cast<std::size_t>(kMaxWireDimension);
+}
+}  // namespace
+FilmScan3MemoryAdmission CheckFilmScan3MemoryAdmission(
+    FilmScan3Geometry geometry, std::size_t workspace_budget_bytes,
+    std::size_t input_padding_bytes) noexcept {
+    FilmScan3MemoryAdmission admission;
+    if (geometry.width <= 0 || geometry.height <= 0) {
+        admission.form = true;
+        return admission;
+    }
+    const auto width = static_cast<std::size_t>(geometry.width);
+    const auto height = static_cast<std::size_t>(geometry.height);
+    if (!FilmScan3AdmissionFormOk(width, height)) {
+        admission.form = true;
+        return admission;
+    }
+    const auto model = ModelFilmScan3Workspace(width, height, input_padding_bytes);
+    if (!model.ok) {
+        // A size_t overflow is a resource refusal, never a shape claim.
+        admission.arithmetic = true;
+        return admission;
+    }
+    admission.resident_bytes = model.resident_bytes;
+    admission.sample_capacity_bytes = model.sample_capacity_bytes;
+    // Independent axes. Callers choose precedence for the summary string.
+    admission.workspace_budget = model.resident_bytes > workspace_budget_bytes;
+    admission.sample_cap = !model.sample_capacity_fits_writer;
+    admission.pixel_budget = width > kMaxPlaneElements / height;
+    return admission;
+}
+const char* FilmScan3MemoryRefusalName(
+    const FilmScan3MemoryAdmission& admission) noexcept {
+    if (admission.form)
+        return "FilmScan3 refusal reason: form (width%128, height%8, wire bound)";
+    if (admission.arithmetic)
+        return "FilmScan3 refusal reason: workspace-budget (size_t arithmetic overflow)";
+    if (admission.workspace_budget)
+        return "FilmScan3 refusal reason: workspace-budget (42-buffer resident total exceeds declared memory budget)";
+    if (admission.sample_cap)
+        return "FilmScan3 refusal reason: sample-cap (geometric sample capacity exceeds writer chunk limit)";
+    if (admission.pixel_budget)
+        return "FilmScan3 refusal reason: pixel-budget (width*height exceeds kMaxPlaneElements)";
+    return "";
+}
 FrontendFrame WaveletPyramid(Frontend& frontend, Planes color, bool audit) {
     FrontendFrame out;
     out.color=std::move(color);
@@ -148,6 +198,15 @@ std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry, WaveletIsa isa
     return std::make_shared<Cpu>(geometry, isa, color_isa);
 }
 std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend backend, FilmScan3Geometry geometry) {
+    // S2: consult the S1 workspace model before any backend factory. This is
+    // the same admission the capability/session path uses, so 8K/12K/17K (and
+    // any future sample-cap/workspace refusal) cannot reach a factory here.
+    const auto admission = CheckFilmScan3MemoryAdmission(geometry);
+    if (!admission.admitted()) {
+        const char* reason = FilmScan3MemoryRefusalName(admission);
+        if (admission.form) throw std::invalid_argument(reason);
+        throw std::length_error(reason);
+    }
     ValidateFilmScan3Geometry(geometry);
     switch(backend) {
         case FilmScan3Backend::Cpu: return CpuFrontend(geometry);
