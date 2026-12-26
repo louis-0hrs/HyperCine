@@ -422,6 +422,10 @@ if(HYPERCINE_BUILD_TESTS)
     endif()
 endif()
 
+if(HYPERCINE_BUILD_TESTS)
+    include(cmake/TelemetryTests.cmake)
+endif()
+
 option(HYPERCINE_ENABLE_VULKAN "Enable experimental Vulkan compute FilmScan3 frontend" OFF)
 option(HYPERCINE_ENABLE_VULKAN_INVERSE "Enable internal Vulkan inverse 2-6 experiment" OFF)
 if(HYPERCINE_ENABLE_VULKAN_INVERSE AND (NOT HYPERCINE_ENABLE_VULKAN OR NOT HYPERCINE_BUILD_STANDALONE))

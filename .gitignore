@@ -109,3 +109,6 @@ Makefile
 # Local test temp dir (never commit)
 .tmptest/
 .tmptest2/
+
+# Handwritten telemetry test configuration
+!cmake/TelemetryTests.cmake
