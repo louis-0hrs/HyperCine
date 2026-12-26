@@ -127,6 +127,9 @@ REQUIRED = {
     'test_generation_control', 'test_generation_control_optimized',
     'test_rca159_witness_contract', 'test_rca160_all_channel_contract',
     'test_rca160_ledger_audit',
+    # #195 S4: lose the band-0 producer relation contract and a loosened
+    # task-graph guard would stay green in the standalone gate.
+    'test_rca195_band0_relation_contract',
     'qualification_report_contract', 'cuda_output_dir_platform_contract',
     'windows_reference_process_contract',
     'windows_sdk_corpus_contract', 'windows_sdk_snapshot_contract',
@@ -468,7 +471,7 @@ def validate_gate_guardrails(document, source, python, path_class=Path):
         raise ValueError('invalid mandatory gate CTest timeout: ' + name)
 
 
-# #303 S10: the 136 mandatory names not bound by the VC-5, compatibility or
+# #303 S10: mandatory names not bound by the VC-5, compatibility or
 # gate validators. Each entry is (command template, label set, timeout seconds).
 # The map is explicit, not derived from REQUIRED: a new mandatory name must fail
 # validation until its command and properties are bound here.
@@ -634,6 +637,7 @@ REQUIRED_COMMAND_SPECS = {
     'test_rca159_witness_contract': (('{python}', '{source}/tests/test_rca159_witness.py',), ('validation',), 60),
     'test_rca160_all_channel_contract': (('{python}', '-B', '{source}/tests/test_rca160_all_channel_contract.py',), ('validation',), 900),
     'test_rca160_ledger_audit': (('{python}', '-B', '{source}/tests/test_rca160_ledger_audit.py',), ('recorded-ledger', 'validation',), 60),
+    'test_rca195_band0_relation_contract': (('{python}', '-B', '{source}/tests/test_rca195_band0_relation.py',), ('validation',), 60),
     'test_reference_release_inventory': (('{python}', '{source}/tests/test_reference_release.py',), ('reference-oracle',), 60),
     'upstream_immutable': (('{python}', '-B', '{source}/ci/check_upstream_immutable.py', '--repo', '{source}',), ('reference-oracle', 'validation',), 120),
     'upstream_immutable_guardrails': (('{python}', '-B', '{source}/ci/test_upstream_immutable.py',), ('reference-oracle', 'validation',), 120),
