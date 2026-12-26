@@ -164,6 +164,10 @@ made here.
 
 ## 9. S7 evidence receipt and handoff
 
+> Historical receipt (2026-12-19). The measured identities and results below
+> are unchanged; the recommendation in §9.5 is the one recorded at the time.
+> For the current handoff and its authority limits, see §10.
+
 This section is slice **S7** of the 2026-12-13 slice plan on #111: one evidence
 receipt for slices S1–S6. It appends to this document only; sections 1–8 and
 every file in the S1–S6 branches stay unchanged. Nothing here turns a matrix
@@ -273,3 +277,21 @@ build log
 Ordinary maintainer approval for the protected-main merge of the S1–S6 stack
 (or its rebased/retargeted successor after #662/#665 move) — not an approval to
 claim. No merge is performed here.
+
+## 10. Current S7 handoff under `AGENTS.md` §13
+
+Workers without standing integration approval still need owner approval to
+merge into protected `main`; that requirement is not approval to claim work.
+Under [current §13](../../AGENTS.md#13-issue-first-agent-coordination--handoff-mandatory),
+only the owner-designated independent integration maintainer has standing
+approval to merge fully reviewed and qualified PRs into protected `main`
+without separate per-PR owner approval. All §13 integration and publication
+gates apply, and a narrower task-level no-merge instruction still controls.
+This receipt grants no authority.
+
+See the [refreshed stack handoff on #111](https://github.com/louis-0hrs/HyperCine/issues/111#issuecomment-8089919134)
+and the [corrected R8 qualification on #665](https://github.com/louis-0hrs/HyperCine/pull/665#issuecomment-8106454015).
+Before taking up S7 for integration, the maintainer should verify the
+prerequisites in order (#548, #662, #665), then recheck #673 at its exact head,
+base and tree with the applicable checks and review gates. The Windows run
+in §9 is historical evidence only; it does not qualify the refreshed tree.
