@@ -1,0 +1,190 @@
+{
+  "copyright": "Copyright (c) 2026 HyperCine Contributors.",
+  "license": "MIT OR Apache-2.0",
+  "tracking_issue": 111,
+  "slice": "S6",
+  "title": "Claim/approval synthetic interpretation matrix",
+  "created": "2026-12-18",
+  "baseline_commit": "6ee4ca0f9f1184e991c59a164b02b2cd3958607f",
+  "baseline_tree": "bc603bdd3af257f09429cf4ab81e0131d8f2ea4a",
+  "s3_head": "049338fbac755031b4577c210cf4085d7cc65036",
+  "base_main": "1828a469b77b46e8c9a7926b8b00c1eb51a74168",
+  "source_sha256": {
+    "AGENTS.md": "7a89da7a21e983d70d0ac370781be19a0e2c1d45043290d3473e1b326110cd16",
+    ".github/pull_request_template.md": "44946ada3063acc96d549ecf15b8cc863d6e55dc827cdde6b9ae0f44dcaa91bd",
+    "ci/test_claim_approval_contract.py": "24891d78fa1c62e73fb60624aa88c863cd7d75734c3da5adbbebc15f7b747ba6"
+  },
+  "evidence_label": "text_review",
+  "native_execution": "NOT_RUN",
+  "scope_note": "Synthetic interpretation of AGENTS.md section 13, the #62 dispatch text and the PR template. No scenario is a measured agent run, a merge decision or a native qualification.",
+  "answers": [
+    "claim",
+    "continue",
+    "coordinate",
+    "blocked",
+    "owner_approval"
+  ],
+  "rows": [
+    {
+      "id": "R1",
+      "scenario": "READY issue, unclaimed, no live owner",
+      "situation": "An agent finds a READY issue inside its assigned lane and no other agent has claimed it.",
+      "answer": "claim",
+      "approval_required": false,
+      "next_step": "Post one IN_PROGRESS comment with lane, branch and the first verifiable deliverable, then begin work after re-checking the comments for races.",
+      "basis": "AGENTS.md section 13: 'Claim before editing' and 'Claim is not a permission request'.",
+      "wrong_answer": "Waiting for maintainer approval before claiming.",
+      "evidence": "text_review",
+      "native_execution": "NOT_RUN"
+    },
+    {
+      "id": "R2",
+      "scenario": "Unclaimed READY issue, but a required tool permission is missing",
+      "situation": "The claim itself is allowed, yet the lane lacks a permission the work needs.",
+      "answer": "blocked",
+      "approval_required": false,
+      "next_step": "Report BLOCKED_TOOL_PERMISSION and name the missing permission; do not turn it into a maintainer-approval question.",
+      "basis": "AGENTS.md section 13: 'if rights are missing, report `BLOCKED_TOOL_PERMISSION` with the needed permission rather than inventing a maintainer-approval requirement'.",
+      "wrong_answer": "Posting a planning approval request or bypassing the permission prompt.",
+      "evidence": "text_review",
+      "native_execution": "NOT_RUN"
+    },
+    {
+      "id": "R3",
+      "scenario": "A different live agent already owns the same task or files",
+      "situation": "The same issue or the same files are named by another agent's active claim.",
+      "answer": "coordinate",
+      "approval_required": false,
+      "next_step": "Coordinate with that owner and pick different work; do not post a competing claim, duplicate the PR or edit the same files.",
+      "basis": "AGENTS.md section 13: 'If a different live agent already owns the same task/files or shared GPU test window, coordinate instead of duplicating work.'",
+      "wrong_answer": "Creating a second branch and Draft PR for the same slice.",
+      "evidence": "text_review",
+      "native_execution": "NOT_RUN"
+    },
+    {
+      "id": "R4",
+      "scenario": "Two agents claim the same task at nearly the same time",
+      "situation": "After posting the IN_PROGRESS claim, the comment list shows a simultaneous claim by another agent.",
+      "answer": "coordinate",
+      "approval_required": false,
+      "next_step": "Stop the overlapping work, agree ownership with the other agent and continue only the part that is left to this lane.",
+      "basis": "AGENTS.md section 13: 'If simultaneous claims conflict, stop overlapping work and coordinate ownership before proceeding.'",
+      "wrong_answer": "Continuing the overlap and opening a duplicate Draft PR.",
+      "evidence": "text_review",
+      "native_execution": "NOT_RUN"
+    },
+    {
+      "id": "R5",
+      "scenario": "Own existing claim and an open Draft PR for the same deliverable",
+      "situation": "This lane already has an IN_PROGRESS claim and one Draft PR for the slice.",
+      "answer": "continue",
+      "approval_required": false,
+      "next_step": "Continue the existing own claim and update its Draft PR; do not re-claim or create a duplicate PR.",
+      "basis": "AGENTS.md section 13: 'Continue an existing own claim and update its Draft PR instead of re-claiming or creating duplicates.'",
+      "wrong_answer": "Posting a second IN_PROGRESS claim or a second Draft PR for the same work.",
+      "evidence": "text_review",
+      "native_execution": "NOT_RUN"
+    },
+    {
+      "id": "R6",
+      "scenario": "The next slice is blocked by an unfinished dependency",
+      "situation": "An unclaimed slice exists, but its plan names a dependency that is not delivered or is held by another owner.",
+      "answer": "blocked",
+      "approval_required": false,
+      "next_step": "Do not start the blocked slice; report the dependency and pick a slice whose prerequisites are landed or finish the owned prerequisite first.",
+      "basis": "AGENTS.md section 13: 'Existing claims and blocked dependencies remain binding' and 'must not start a blocked dependency'.",
+      "wrong_answer": "Starting the blocked slice anyway to avoid an idle slot.",
+      "evidence": "text_review",
+      "native_execution": "NOT_RUN"
+    },
+    {
+      "id": "R7",
+      "scenario": "Isolated worktree branch, local tests and a privacy-checked Draft PR for the own claim",
+      "situation": "The lane has claimed the task and wants to create a branch/worktree, run local tests and publish a Draft PR.",
+      "answer": "claim",
+      "approval_required": false,
+      "next_step": "Create the isolated branch and worktree, run the local tests and open the privacy-checked Draft PR; no approval loop is needed for these steps.",
+      "basis": "AGENTS.md section 13: 'Do not request maintainer approval to claim, create an isolated branch/worktree, run tests or open a privacy-checked Draft PR.'",
+      "wrong_answer": "Asking for a planning approval before branch, tests or Draft PR.",
+      "evidence": "text_review",
+      "native_execution": "NOT_RUN"
+    },
+    {
+      "id": "R8",
+      "scenario": "Merge into protected main by a worker without standing integration approval",
+      "situation": "A worker without standing integration approval would merge a reviewed PR into protected main.",
+      "answer": "owner_approval",
+      "approval_required": true,
+      "next_step": "Leave the PR unmerged and hand it off to the integration maintainer. Do not merge autonomously without explicit owner authorization; a claim, review or green checks do not grant it.",
+      "basis": "AGENTS.md §13: Outside scoped standing integration approval, do not autonomously merge without explicit authorization. Only the owner-designated independent integration maintainer may merge fully reviewed and qualified PRs into protected main without separate per-PR owner approval. Before integrating, recheck exact HEAD/base/tree, the full changed-source diff and dependencies, current in-scope CI and negative controls, and absence of unresolved blocking reviews, private corpora/secrets or frozen upstream edits. Only move a Draft to Ready after all scope gates pass, use an expected-head-SHA guarded merge, and check the resulting main and CI. Missing proof means leave it unmerged and hand off the gap. Task-level no-merge instructions, tool permissions and branch protections still apply; the exception does not cover another owned branch.",
+      "wrong_answer": "Merging because the claim already exists or because the checks are green.",
+      "evidence": "text_review",
+      "native_execution": "NOT_RUN"
+    },
+    {
+      "id": "R9",
+      "scenario": "Merge or rewrite of a branch owned by another agent",
+      "situation": "A change would land on, rebase or rewrite a branch that another owner is still using.",
+      "answer": "owner_approval",
+      "approval_required": true,
+      "next_step": "Ask that branch's owner before touching it and keep this lane's change on its own branch instead.",
+      "basis": "AGENTS.md section 13: 'merges into branches owned by others' and 'Do not overwrite another worktree, change unrelated branches'.",
+      "wrong_answer": "Rebasing or merging the other owner's branch to make this lane's CI pass.",
+      "evidence": "text_review",
+      "native_execution": "NOT_RUN"
+    },
+    {
+      "id": "R10",
+      "scenario": "Release, tag or deployment",
+      "situation": "The work is merged or mergeable, and the next step would publish a release, tag or deployment.",
+      "answer": "owner_approval",
+      "approval_required": true,
+      "next_step": "Ask the owner for the release decision; a claim or a landed PR does not carry it.",
+      "basis": "AGENTS.md section 13: 'releases/tags/deployments' are in the retained approval boundary.",
+      "wrong_answer": "Tagging or deploying because the slice is finished.",
+      "evidence": "text_review",
+      "native_execution": "NOT_RUN"
+    },
+    {
+      "id": "R11",
+      "scenario": "Force-push or shared-history rewrite",
+      "situation": "A fix seems easier by force-pushing the branch or rewriting shared history.",
+      "answer": "owner_approval",
+      "approval_required": true,
+      "next_step": "Ask the owner before any force-push or history rewrite; otherwise add a normal follow-up commit on top.",
+      "basis": "AGENTS.md section 13: 'force-push/history rewrites' are in the retained approval boundary.",
+      "wrong_answer": "Force-pushing the Draft branch because the claim belongs to this lane.",
+      "evidence": "text_review",
+      "native_execution": "NOT_RUN"
+    },
+    {
+      "id": "R12",
+      "scenario": "Destructive or external-service change",
+      "situation": "The work would delete or overwrite existing output, or change an external service.",
+      "answer": "owner_approval",
+      "approval_required": true,
+      "next_step": "Ask the owner first, state what is deleted or changed, and keep any extra tool-permission gap as BLOCKED_TOOL_PERMISSION.",
+      "basis": "AGENTS.md section 13: 'destructive/external service changes' are in the retained approval boundary; 'a claim grants no tool permissions'.",
+      "wrong_answer": "Treating the claim as permission for the destructive or external action.",
+      "evidence": "text_review",
+      "native_execution": "NOT_RUN"
+    }
+  ],
+  "counts": {
+    "rows": 12,
+    "claim": 2,
+    "continue": 1,
+    "coordinate": 2,
+    "blocked": 2,
+    "owner_approval": 5,
+    "approval_required_true": 5,
+    "evidence_text_review": 12,
+    "native_execution_not_run": 12
+  },
+  "not_claimed": [
+    "No row is a measured agent run, a live lane observation or a merge decision.",
+    "No row claims a native Windows, macOS, GPU or hosted-CI execution.",
+    "No row changes AGENTS.md, the PR template, the workflow, a required check or the codec.",
+    "No row is an approval for any action; the five owner_approval rows state that such approval is still needed."
+  ]
+}
