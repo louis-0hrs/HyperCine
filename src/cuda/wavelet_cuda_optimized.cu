@@ -92,13 +92,21 @@ __global__ void ForwardHorizontal26_OptKernel(
         int32_t sum = hp_sum + static_cast<int32_t>(s_row[ty][sx]) - static_cast<int32_t>(s_row[ty][sx + 1]);
         highpass[y * high_stride + c] = CUDASaturate16S(sum);
     } else {
-        // Global right border filter
+        // Global right border filter. When c == half_w - 1 lands at tx == 0 of
+        // a non-zero tile (width = 256*k + 2), the 2-pixel shared-memory halo
+        // does not cover sx - 3 / sx - 4, so read those two taps from src.
+        const int32_t p_m3 = (sx >= 3)
+            ? static_cast<int32_t>(s_row[ty][sx - 3])
+            : static_cast<int32_t>(src[y * src_stride + (2 * c - 3)]);
+        const int32_t p_m4 = (sx >= 4)
+            ? static_cast<int32_t>(s_row[ty][sx - 4])
+            : static_cast<int32_t>(src[y * src_stride + (2 * c - 4)]);
         int32_t sum = 11 * static_cast<int32_t>(s_row[ty][sx + 0])
                     - 5 * static_cast<int32_t>(s_row[ty][sx + 1])
                     - 4 * static_cast<int32_t>(s_row[ty][sx - 1])
                     - 4 * static_cast<int32_t>(s_row[ty][sx - 2])
-                    + 1 * static_cast<int32_t>(s_row[ty][sx - 3])
-                    + 1 * static_cast<int32_t>(s_row[ty][sx - 4]);
+                    + 1 * p_m3
+                    + 1 * p_m4;
         sum = (sum + 4) >> 3;
         highpass[y * high_stride + c] = CUDASaturate16S(sum);
     }
@@ -183,13 +191,21 @@ __global__ void ForwardVertical26_OptKernel(
         int32_t sum = hp_sum + static_cast<int32_t>(s_col[sy][tx]) - static_cast<int32_t>(s_col[sy + 1][tx]);
         highpass[r * high_stride + x] = CUDASaturate16S(sum);
     } else {
-        // Global bottom border filter
+        // Global bottom border filter. When r == half_h - 1 lands at ty == 0 of
+        // a non-zero tile (height = 32*k + 2), the 2-row shared-memory halo
+        // does not cover sy - 3 / sy - 4, so read those two taps from src.
+        const int32_t p_m3 = (sy >= 3)
+            ? static_cast<int32_t>(s_col[sy - 3][tx])
+            : static_cast<int32_t>(src[(2 * r - 3) * src_stride + x]);
+        const int32_t p_m4 = (sy >= 4)
+            ? static_cast<int32_t>(s_col[sy - 4][tx])
+            : static_cast<int32_t>(src[(2 * r - 4) * src_stride + x]);
         int32_t sum = 11 * static_cast<int32_t>(s_col[sy + 0][tx])
                     - 5 * static_cast<int32_t>(s_col[sy + 1][tx])
                     - 4 * static_cast<int32_t>(s_col[sy - 1][tx])
                     - 4 * static_cast<int32_t>(s_col[sy - 2][tx])
-                    + 1 * static_cast<int32_t>(s_col[sy - 3][tx])
-                    + 1 * static_cast<int32_t>(s_col[sy - 4][tx]);
+                    + 1 * p_m3
+                    + 1 * p_m4;
         sum = (sum + 4) >> 3;
         highpass[r * high_stride + x] = CUDASaturate16S(sum);
     }
