@@ -9,6 +9,9 @@
 # tighter follow-up check on the same three S25 measurements:
 #   * exactly one fresh S26 wrapper process (S25 binary as its argument),
 #     timeout 600 s, Exit 0 (not 77, not 1);
+#   * explicit opt-in before starting S26: HYPERCINE_LLVMPIPE_ICD must be set
+#     to a readable JSON ICD manifest, checked with the same S26 resolver; an
+#     unset/empty/invalid value fails closed here as well;
 #   * S27 sets no VK_* variable; S26 selects lvp and clears the add/disable
 #     variables itself;
 #   * child output must be exactly twenty lines in this order: the twelve
@@ -29,6 +32,7 @@
 # Any error prints "S27 RESULT: FAIL (...)" and exits 1; there is no skip,
 # so a missing device, a missing binary or an Exit 77 is red, never green.
 
+import importlib.util
 import os
 import re
 import signal
@@ -94,6 +98,22 @@ def fail(reason):
     return 1
 
 
+def _load_s26_wrapper(path):
+    spec = importlib.util.spec_from_file_location("hypercine_s26_llvmpipe_wrapper", path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load the S26 wrapper %r" % path)
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+def require_explicit_icd(s26_wrapper):
+    """Validate the same explicit opt-in the S26 wrapper requires."""
+    module = _load_s26_wrapper(s26_wrapper)
+    return module.resolve_icd(dict(os.environ))
+
+
 def run_s26(s26_wrapper, s25_binary):
     proc = subprocess.Popen(
         [sys.executable, "-B", s26_wrapper, s25_binary],
@@ -125,6 +145,11 @@ def main():
         return fail("S26 wrapper missing")
     if not os.path.isfile(s25_binary) or not os.access(s25_binary, os.X_OK):
         return fail("S25 binary missing")
+
+    try:
+        require_explicit_icd(s26_wrapper)
+    except Exception as exc:
+        return fail(str(exc))
 
     try:
         output, returncode = run_s26(s26_wrapper, s25_binary)
