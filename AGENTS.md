@@ -2,7 +2,7 @@
 
 This document specifies mandatory rules, design constraints, and operational protocols for any AI agent or software engineer contributing to the **HyperCine** repository.
 
-Every agent operating in this repository must strictly adhere to these 11 rules.
+Every agent operating in this repository must strictly adhere to these rules.
 
 ---
 
@@ -38,14 +38,38 @@ Every agent operating in this repository must strictly adhere to these 11 rules.
 
 ---
 
-## 4. Strict Bitstream Compatibility
-- Any bitstream emitted by HyperCine must conform to the SMPTE VC-5 / CineForm `CFHD` standard.
-- Any bitstream produced by HyperCine must decode correctly in:
-  - The pristine upstream GoPro CineForm SDK (`upstream/Example/TestCFHD`).
-  - Adobe Premiere Pro / After Effects.
-  - DaVinci Resolve.
-  - FFmpeg (`cfhd` decoder).
-- Any valid bitstream produced by upstream tools must decode correctly in HyperCine.
+## 4. VC-5 Conformance and GoPro Interoperability
+- Follow the owner-approved [project direction #382](https://github.com/louis-0hrs/HyperCine/issues/382)
+  and [validation contract](docs/VALIDATION_CONTRACT.md). Full VC-5 encode/decode
+  coverage is the development goal, not a claim that the current codec is complete.
+- Declare the wire dialect explicitly: legacy GoPro CineForm `CFHD` is not a
+  synonym for standardized SMPTE VC-5. A VC-5 claim requires edition/part-specific
+  normative evidence; a CFHD claim requires the corresponding compatibility tests.
+  Never advertise an unqualified hybrid as both formats.
+- Bidirectional GoPro compatibility remains required for the declared supported
+  CFHD mode: valid GoPro samples must decode correctly in HyperCine, and HyperCine
+  samples must decode correctly with pinned GoPro and independent decoder builds.
+  Qualify FFmpeg and each claimed application/version separately; opening a file
+  or receiving a success return is insufficient.
+- Prefer standard-permitted VC-5 choices that also interoperate with GoPro and
+  other decoders. Where the wire formats cannot be shared, use explicit output
+  modes and share internal arithmetic only where its semantics are proven equal.
+  Older GoPro limitations must not silently redefine full VC-5 coverage.
+- Universal GoPro **encoder packet identity** is a secondary diagnostic/regression
+  target. Preserve existing exact-parity gates until a reviewed migration provides
+  replacement coverage. Normative **decoder output equality**, internal CPU/GPU
+  determinism, pixel correctness and safety requirements are not relaxed.
+- Treat the frozen SDK and its samples as scoped evidence, not infallible oracles.
+  Keep all old inputs, packets, decoded captures and indexes immutable. Qualify
+  their uses separately; neither hashes nor majority-vote decoding prove correctness.
+  Do not reproduce an SDK race just to obtain parity.
+- Measure initial compression loss and additional decode/re-encode drift separately
+  under [#383](https://github.com/louis-0hrs/HyperCine/issues/383). No universal
+  lossless-recompression promise is established; any fixed-point claim needs its
+  exact pixel, quantization, state and conversion domain plus measured evidence.
+- Report each acceptance class separately. `SKIP`, `BLOCKED`, `UNQUALIFIED` and
+  missing coverage are never `PASS`. External standards materials stay out of
+  the repository unless their use and redistribution rights are established.
 
 ---
 
@@ -115,3 +139,122 @@ Every agent operating in this repository must strictly adhere to these 11 rules.
   - `docs(...)`: Documentation updates.
   - `build(...)`: Build system or CMake adjustments.
 - Ensure `git status --porcelain upstream/` is always 100% empty before committing.
+
+
+---
+
+## 12. Public Repository: Privacy and Pre-Publication Gates (Mandatory)
+- Treat **everything** in GitHub (branch commits, draft PRs, issues, comments, logs,
+  CI artifacts and validation reports) as public immediately, even before merge.
+- **Never publish** actual private IPs, internal DNS/hostnames, SMB/NFS/NAS
+  locations, machine-specific absolute home directories, personal usernames,
+  credentials, tokens, API keys, SSH configuration, or environment dumps.
+- Use repository-relative paths in public commands and reports. Access external
+  reference corpora through a locally configured variable such as
+  `HYPERCINE_GOLDEN_DIR`; publish the *variable name*, not its value.
+- Keep local host/mount paths and raw verbose tool logs outside the Git tree.
+  For public validation evidence, provide portable reproduction instructions,
+  test counts, test results, GPU/OS/compiler versions, checksums and timings.
+  Sanitize generated JSON, XML, CMake diagnostics and logs before staging.
+- Before **each commit**, run `python ci/privacy_guard.py --staged` and review
+  `git diff --cached`. Before **each push**, run the privacy guard over
+  **every outgoing commit**; do not rely on a final tree diff.
+- Install and verify hooks explicitly in every participating worktree.
+  With `extensions.worktreeConfig=true`, use
+  `git config --worktree core.hooksPath .githooks` rather than changing the
+  shared `--local` configuration. Hooks and the scanner must be present in
+  the given worktree and an actual Python interpreter must work. See
+  `docs/PRIVACY.md` for platform-specific details.
+- A scanner pass does not replace human review. If the guard fails or Git/Python
+  is unavailable, **stop** and report the blocker; never use `--no-verify`,
+  disable a hook, or quietly suppress a hit just to publish.
+- If potentially sensitive information was *already pushed*, STOP further
+  publication of that content, notify the maintainer without reproducing the
+  value, and propose a targeted remediation. Do not rewrite shared history,
+  force-push active branches or rotate secrets without the maintainer's approval.
+- Issue/PR instructions must contain no workstation-specific values. Existing
+  public examples or old issues are **not** authorization to repeat such data.
+- GitHub CI runs **after** data is pushed. Required status checks can block a
+  merge, but only local pre-push controls can block a first public disclosure.
+  See `docs/PRIVACY.md` for the limits and response process.
+
+---
+
+## 13. Issue-First Agent Coordination & Handoff (Mandatory)
+- The shared **dispatch index** is public GitHub Issue
+  [#62](https://github.com/louis-0hrs/HyperCine/issues/62); each linked
+  platform-specific issue is the authoritative scope and test contract.
+- At the beginning of a new task or resumed session, **read the latest**
+  issue #62, the selected issue, and open PR discussion, before selecting
+  code files to modify. If the GitHub CLI or connector is unavailable,
+  report `BLOCKED_GITHUB_ACCESS`; do not claim an invented issue status.
+  CLI example: `gh issue view 62 -R louis-0hrs/HyperCine`.
+- **Claim before editing:** post a short comment to the specific issue with
+  agent platform, existing worktree/branch, status `IN_PROGRESS`, and
+  expected first verifiable deliverable. If a different live agent already
+  owns the same task/files or shared GPU test window, coordinate instead of
+  duplicating work. One agent may own multiple queued issues but must not
+  start a blocked dependency.
+- **Claim is not a permission request:** for an unclaimed `READY` issue within
+  the agent's assigned lane and existing tool permissions, post `IN_PROGRESS`
+  and begin work immediately. Do not request maintainer approval to claim,
+  create an isolated branch/worktree, run tests or open a privacy-checked
+  Draft PR. After claiming, re-check other comments for races; never duplicate
+  another active owner. If simultaneous claims conflict, stop overlapping
+  work and coordinate ownership before proceeding. Continue an existing
+  own claim and update its Draft PR instead of re-claiming or creating
+  duplicates. Existing claims and blocked dependencies remain binding; a
+  claim grants no tool permissions.
+- **Scoped standing integration approval:** the owner
+  [authorized the independent integration maintainer on 2026-11-23](https://github.com/louis-0hrs/HyperCine/issues/62#issuecomment-7112540655)
+  to merge fully reviewed and qualified PRs into protected `main` without
+  separate per-PR owner approval. This exception is for that maintainer,
+  not a general merge permission for every worker or another owned branch.
+  A narrower task-level no-merge instruction still applies.
+- **Before each such integration:** recheck exact HEAD/base/tree, the complete
+  changed-source diff and dependencies, current in-scope Windows/Linux/
+  sanitizer/Privacy/CUDA/reference CI and negative controls, and absence of
+  unresolved blocking review threads, private corpora/secrets or frozen
+  `upstream/` edits. `SKIP`/`NOT_RUN` are not `PASS`; never invent native
+  hardware evidence. Move Draft to Ready only after all scope gates pass,
+  use an expected-head-SHA guarded merge, and check resulting main/CI.
+  If any proof is missing, remain unmerged and hand off the specific gap.
+- **Retained approval boundary:** separate owner approval is still required
+  for releases/tags/deployments, product qualification, force-push/shared-
+  history rewrites, destructive external actions, special issue-specific
+  gates, and otherwise unauthorized merges into another owned branch.
+  SDK/GoPro, native GPU and SMPTE VC-5 qualification remain separate;
+  #259/#46 stay open independently. Tool permissions and branch protections
+  are never bypassable: report `BLOCKED_TOOL_PERMISSION` if rights are
+  missing. All section 12 publication checks and pseudonymous author/
+  committer verification still apply before committing/publishing.
+- Respect issue states `READY`, `IN_PROGRESS`, `BLOCKED`, `REVIEW`,
+  `DONE`. A green historical check is not a substitute for testing the
+  current commit or correct hardware. Explicitly distinguish CPU-only,
+  Windows CUDA, Linux CUDA, Vulkan and macOS Metal evidence.
+- Use one focused branch and Draft PR per independent deliverable. Do not
+  overwrite another worktree, change unrelated branches, silently replace
+  upstream reference bits or start a consumer before its required shared
+  interface has passed review.
+- Archive approved reusable test inputs, finished test builds/runtimes and
+  verification receipts on the private NAS rather than relying on another
+  agent’s workstation. Bind them in a private manifest to the exact source
+  commit/tree, platform/architecture/runtime, SHA-256 hashes and expected test.
+  Verify the files and hashes from the target before dispatch. If anything is
+  missing, assign one owner to stage it in the existing issue. Keep local
+  paths and private identifiers out of GitHub; preserve section 12 and the
+  existing `HYPERCINE_GOLDEN_DIR` reference-corpus workflow.
+- At **every handoff or blocker**, update the assigned issue with:
+  status; PR URL; exact head SHA; tests actually run with platform and
+  result; files/interfaces modified; dependency/blocker; and one specific
+  next action. Keep lengthy telemetry on local disk; publish only sanitized
+  evidence and hashes. When a task completes, link the PR to the
+  originating issue and return its status to `REVIEW`.
+- Outside the scoped standing integration approval above, **do not
+  autonomously merge** without explicit authorization. Releases, force-push
+  and history rewrites still require separate owner approval. Historical
+  privacy violations require issue #54 remediation, never disabled checks.
+- This is a coordination **protocol**, not a remote-execution system:
+  public GitHub issues/comments alone do not wake local agents.
+  Unattended discovery needs a separately configured local agent poller,
+  with user-controlled schedules, permissions and approval boundaries.

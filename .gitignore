@@ -57,6 +57,10 @@ tmpxft_*
 *.hdmp
 core.*
 
+# Python test cache artifacts (must not enter public PRs)
+__pycache__/
+*.py[cod]
+
 # Temporary and local test outputs
 *.ppm
 OUT-*.ppm
@@ -87,7 +91,21 @@ Makefile
 !CMakeLists.txt
 !ucm.cmake
 !libcineformsdk.pc.cmake
+# Hand-written CMake modules live here. Without this exception the generated-
+# artifact rule above silently drops a new module from every commit, and a
+# target that includes it fails on a clean checkout while passing locally.
+!cmake/*.cmake
 
 
 # Source fixture verifier (not a generated CMake artifact)
 !tests/verify_filmscan3_fixtures.cmake
+!cmake/wavelet_simd.cmake
+!tests/verify_oracle_fixtures.cmake
+!tests/verify_benchmark_artifact_contract.cmake
+!tests/verify_benchmark_fail_closed.cmake
+# Issue #34 S7: real measurement artifact contract driver (not generated).
+!tests/verify_measurement_artifact_contract.cmake
+
+# Local test temp dir (never commit)
+.tmptest/
+.tmptest2/

@@ -1,11 +1,21 @@
 # HyperCine Source Library CMakeLists.txt
 
+# Host-side SDK entropy wrappers have no CUDA dependency. Build the actual
+# implementation once so bounds regression tests can run on CPU-only hosts.
+if(TARGET CFHDCodecStatic)
+    find_package(Threads REQUIRED)
+    add_library(hypercine_entropy_cpu STATIC
+        cpu/entropy_parallel.cpp
+        cpu/entropy_stages.cpp)
+    target_include_directories(hypercine_entropy_cpu PUBLIC ${CMAKE_SOURCE_DIR}/include)
+    target_compile_definitions(hypercine_entropy_cpu PRIVATE _ALLOCATOR=1)
+    target_link_libraries(hypercine_entropy_cpu PUBLIC CFHDCodecStatic Threads::Threads)
+endif()
+
 if(HYPERCINE_ENABLE_CUDA)
     add_library(hypercine_wavelet STATIC
         cpu/wavelet_cpu.cpp
         cpu/upstream_wrapper.cpp
-        cpu/entropy_parallel.cpp
-        cpu/entropy_stages.cpp
         core/hybrid_encoder.cpp
         core/phase2a_encoder.cpp
         core/phase2b_encoder.cpp
@@ -24,9 +34,11 @@ if(HYPERCINE_ENABLE_CUDA)
         CUDA_STANDARD_REQUIRED ON
         CUDA_SEPARABLE_COMPILATION OFF
     )
+    # C++ TUs in this target include <cuda_runtime.h>; CMake only injects toolkit includes for CUDA compiles.
     target_include_directories(hypercine_wavelet PUBLIC
         ${CMAKE_SOURCE_DIR}/include
         ${CMAKE_CURRENT_SOURCE_DIR}/cuda
+        ${CMAKE_CUDA_TOOLKIT_INCLUDE_DIRECTORIES}
     )
     target_compile_definitions(hypercine_wavelet PUBLIC HYPERCINE_CUDA_AVAILABLE=1)
 else()
@@ -40,10 +52,10 @@ else()
     )
 endif()
 
-# hypercine_wavelet calls the upstream CFHD encode/decode entry points. Declaring
-# that dependency keeps the link line ordered (hypercine_wavelet before
-# CFHDCodecStatic) on toolchains whose static archive resolution is a single
-# left-to-right pass, e.g. GNU ld.
+target_link_libraries(hypercine_wavelet PUBLIC hypercine_quality_state)
+if(TARGET hypercine_entropy_cpu)
+    target_link_libraries(hypercine_wavelet PUBLIC hypercine_entropy_cpu)
+endif()
 if(TARGET CFHDCodecStatic)
     target_link_libraries(hypercine_wavelet PUBLIC CFHDCodecStatic)
 endif()

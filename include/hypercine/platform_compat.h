@@ -50,35 +50,9 @@
 #  define HYPERCINE_COMPILER_STRING "unknown"
 #endif
 
-/* Logical processor count without pthread/Windows API at the call site. */
-#if defined(_WIN32)
-#  ifndef WIN32_LEAN_AND_MEAN
-#    define WIN32_LEAN_AND_MEAN
-#  endif
-#  include <windows.h>
-static inline int hypercine_cpu_thread_count(void) {
-    SYSTEM_INFO info;
-    GetSystemInfo(&info);
-    return (int)info.dwNumberOfProcessors;
-}
-#elif defined(__APPLE__)
-#  include <sys/sysctl.h>
-static inline int hypercine_cpu_thread_count(void) {
-    int count = 0;
-    size_t len = sizeof(count);
-    if (sysctlbyname("hw.logicalcpu", &count, &len, 0, 0) != 0 || count <= 0) {
-        return 1;
-    }
-    return count;
-}
-#else
-#  include <unistd.h>
-static inline int hypercine_cpu_thread_count(void) {
-    long count = sysconf(_SC_NPROCESSORS_ONLN);
-    return count > 0 ? (int)count : 1;
-}
-#endif
-
-#define HYPERCINE_CPU_THREAD_COUNT() hypercine_cpu_thread_count()
+/* Logical processor count lives in the benchmark helpers on main
+ * (benchmarks/bench_host.h and benchmark_codec.cpp), so this public header
+ * stays free of platform SDK includes; the media-surface boundary contract
+ * forbids <windows.h> in include/hypercine/. */
 
 #endif /* HYPERCINE_PLATFORM_COMPAT_H */

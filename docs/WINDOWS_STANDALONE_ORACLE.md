@@ -8,6 +8,15 @@ changing SDK, CUDA or standalone codec math. Actual Windows SDK acceptance of
 the three packets is now verified with `TAG_CPU_MAX=1`; native Mac FFmpeg
 acceptance is independently verified. Unrestricted SDK worker safety is not claimed.
 
+**Follow-up 2026-10-24 (#120 callsite #3):** the CTest no longer turns the
+reference-decoder pixel comparison into a red gate. `standalone_sdk_decode_3_packets`
+keeps every strict storage/decode/geometry/pitch/non-zero/encoder-API check fatal,
+but its `PSNR`/flat-exactness comparison against the pinned `.p10` decode is
+recorded only. The CTest exits `77` (`BLOCKED_ORACLE_NOT_QUALIFIED`, or
+`ORIGINAL_SDK_REFERENCE_NONDETERMINISTIC_QUARANTINED` when repeats disagree), so it
+reports a skip instead of a pass or a failure. See
+`docs/validation/REFERENCE_SDK_PIXEL_CALLSITES_20261024.md` for the contract.
+
 ## Inputs and reproduction
 
 `tests/fixtures/standalone/manifest.json` attributes all fixtures, byte lengths
@@ -100,6 +109,28 @@ SHA-256 values and independently FFmpeg-decodes the **actual Windows
 GoPro-encoded** control. Thus both decoders consume standalone and GoPro packets,
 with explicitly different runtimes. It writes full p10 comparison evidence
 before any failed quality assertion. It never pretends FFmpeg is GoPro.
+
+**External-tool and CLI privacy:** The FFmpeg version receipt contains a
+validated version token only, not arbitrary binary banners or local build
+paths. FFmpeg/ffprobe subprocess stderr is suppressed; decoder stdout is also
+suppressed, so private fixture paths and other diagnostic output are not copied
+to public CI logs. Unknown or malformed CLI arguments fail with a generic
+message rather than echoing the supplied values. Local troubleshooting logs
+must be captured separately, reviewed and redacted; this candidate cannot
+qualify the origin or trustworthiness of caller-supplied tool binaries.
+
+**Publication privacy (validation hardening candidate):** `--log` may contain
+untrusted SDK diagnostics, local paths or sensitive text. The comparison report
+therefore stores each matched Windows observation as a fixed marker and SHA-256
+of the original line, **not its raw message or local step/path**. The number
+of observations is bounded; excess fails rather than truncating evidence.
+On CLI errors the script emits a fixed failure message instead of a traceback
+with subprocess arguments or fixture paths. Source logs remain private and
+must be independently redacted before any separate publication. The replay
+requires a canonical public HyperCine GitHub Actions run URL (no user-info,
+query, fragment or other host) and a 64-character lowercase hex log digest;
+invalid metadata fails before evidence is written. This is an integrity/privacy
+guard, not an SDK parity claim.
 
 ## Verified result — SDK decode PASS with single-worker oracle setting
 

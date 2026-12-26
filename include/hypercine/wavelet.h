@@ -60,6 +60,15 @@ HyperCineStatus HyperCine_GetCUDADeviceInfo(HyperCineCUDADeviceInfo* info);
 /* CPU Reference Wavelet Transform Functions                                 */
 /* ========================================================================= */
 
+/* The six CPU reference entry points below reject dimensions/strides whose
+ * active plane extent exceeds signed-int indexing, before touching buffers.
+ * Buffers remain caller-owned and must cover the declared active extent.
+ * Invalid arguments return HYPERCINE_STATUS_INVALID_ARGUMENT. The 2D CPU
+ * wrappers contain scratch allocation failures and return
+ * HYPERCINE_STATUS_OUT_OF_MEMORY without modifying caller output buffers.
+ * These guarantees do not describe the separate upstream or GPU entry points.
+ */
+
 /**
  * @brief Production 1D Horizontal 2-6 Forward Wavelet Transform (CPU Reference).
  *
@@ -280,6 +289,93 @@ HyperCineStatus HyperCine_InverseHorizontal26_CUDA(
     int width, int height,
     int16_t* d_dst, int dst_stride,
     void* cuda_stream
+);
+
+/**
+ * @brief Whether an ARM64 NEON wavelet path is compiled into this build.
+ *
+ * NEON is baseline on arm64, so this is true there and false elsewhere. A false
+ * result means the NEON entry points return HYPERCINE_STATUS_NOT_SUPPORTED; it
+ * never means "silently use the scalar path instead".
+ */
+bool HyperCine_IsNEONWaveletAvailable(void);
+
+/**
+ * @brief Enable or disable the NEON dispatch. Defaults to enabled.
+ *
+ * Exists so a test can prove both paths produce identical output, and so a
+ * caller can force the scalar path on a machine where NEON misbehaves.
+ */
+void HyperCine_SetNEONWaveletEnabled(bool enabled);
+
+/** @brief Current NEON dispatch state. */
+bool HyperCine_IsNEONWaveletEnabled(void);
+
+/**
+ * @brief ARM64 NEON 1-level 2-6 forward horizontal wavelet.
+ *
+ * Contract is identical to HyperCine_ForwardHorizontal26_CPU, including every
+ * border tap and the rounding rule. Verified bit-exact against the scalar
+ * kernel; returns HYPERCINE_STATUS_NOT_SUPPORTED when NEON is not compiled in.
+ */
+HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
+    const int16_t* src, int width, int height, int src_stride,
+    int16_t* lowpass, int low_stride,
+    int16_t* highpass, int high_stride
+);
+
+/**
+ * @brief ARM64 NEON 1-level 2-6 forward vertical wavelet.
+ *
+ * Same contract as HyperCine_ForwardVertical26_CPU, verified bit-exact.
+ */
+HyperCineStatus HyperCine_ForwardVertical26_NEON(
+    const int16_t* src, int width, int height, int src_stride,
+    int16_t* lowpass, int low_stride,
+    int16_t* highpass, int high_stride
+);
+
+/**
+ * @brief ARM64 NEON 1-level 2-6 inverse vertical wavelet.
+ *
+ * Explicit opt-in. Not selected by WaveletIsa::Auto, by the process-global
+ * forward switch, or by HyperCine_InverseVertical26_CPU, which stays scalar.
+ * Argument checks match the scalar inverse, including on builds without NEON.
+ * A valid request returns HYPERCINE_STATUS_NOT_SUPPORTED when NEON is not
+ * compiled in, and does not write the destination.
+ */
+HyperCineStatus HyperCine_InverseVertical26_NEON(
+    const int16_t* lowpass, int low_stride,
+    const int16_t* highpass, int high_stride,
+    int width, int height,
+    int16_t* dst, int dst_stride
+);
+
+/**
+ * @brief ARM64 NEON 1-level 2-6 inverse horizontal wavelet.
+ *
+ * Same opt-in contract as HyperCine_InverseVertical26_NEON.
+ */
+HyperCineStatus HyperCine_InverseHorizontal26_NEON(
+    const int16_t* lowpass, int low_stride,
+    const int16_t* highpass, int high_stride,
+    int width, int height,
+    int16_t* dst, int dst_stride
+);
+
+/**
+ * @brief ARM64 NEON 1-level 2-6 inverse spatial wavelet.
+ *
+ * Vertical then horizontal, same order as HyperCine_InverseSpatial2D_CPU.
+ * Same opt-in contract: the scalar spatial entry stays scalar.
+ */
+HyperCineStatus HyperCine_InverseSpatial2D_NEON(
+    const int16_t* ll, int ll_stride,
+    const int16_t* lh, int lh_stride,
+    const int16_t* hl, int hl_stride,
+    const int16_t* hh, int hh_stride,
+    int subband_width, int subband_height,
+    int16_t* dst, int dst_stride
 );
 
 /**
