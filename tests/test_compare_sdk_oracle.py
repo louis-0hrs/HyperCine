@@ -9,6 +9,7 @@ import hashlib
 import importlib.util
 import inspect
 import json
+import os
 import subprocess
 import struct
 import sys
@@ -516,33 +517,347 @@ class SharedOracleSupervisor(unittest.TestCase):
             with self.assertRaisesRegex(ValueError, 'external tool rejected'):
                 compare.run_bounded(hanging, 1.0, 1024)
 
+    @staticmethod
+    def heartbeat(path):
+        """Count beats from file size; the live counter is never opened."""
+        try:
+            return path.stat().st_size
+        except FileNotFoundError:
+            return 0
+
+    def wait_for_file(self, path, timeout=10.0):
+        """Bounded wait for a fixture-owned marker; no process is probed."""
+        deadline = time.monotonic() + timeout
+        while not path.is_file() and time.monotonic() < deadline:
+            time.sleep(0.01)
+        return path.is_file()
+
+    def settled_heartbeat(self, path, timeout=10.0):
+        """Wait out a beat already in flight before recording the counter.
+
+        A grandchild being killed can publish one last beat after the run was
+        refused. A survivor keeps advancing every heartbeat interval, so an
+        unchanged counter across two samples is settled.
+        """
+        deadline = time.monotonic() + timeout
+        value = self.heartbeat(path)
+        while time.monotonic() < deadline:
+            time.sleep(0.3)
+            current = self.heartbeat(path)
+            if current == value:
+                return current
+            value = current
+        return value
+
+    def descendant_pipe_case(self, root, delay=0.0, stop_grace=0.0):
+        """An ended parent whose grandchild inherits its captured stdout pipe.
+
+        The readiness marker proves the grandchild started and held the pipe
+        before the parent printed valid-prefix JSON. The heartbeat is the
+        liveness witness: a killed grandchild stops advancing it, while a
+        single delayed marker is equally absent for a grandchild the host
+        merely did not schedule inside the observation window. The child also
+        polls the stop file during its initial delay and writes an explicit
+        completion acknowledgement in its finally block, so fixture cleanup
+        can await an owned exit instead of reading a quiet heartbeat while
+        the child has not started beating.
+        """
+        ready = Path(root) / 'descendant-started'
+        beats = Path(root) / 'descendant-heartbeat'
+        stop = Path(root) / 'descendant-stop'
+        escaped = Path(root) / 'descendant-escaped'
+        done = Path(root) / 'descendant-done'
+        descendant = self.child(root,
+            'from pathlib import Path\nimport time\n'
+            + 'beats = Path(' + repr(str(beats)) + ')\n'
+            + 'stop = Path(' + repr(str(stop)) + ')\n'
+            + 'escaped = Path(' + repr(str(escaped)) + ')\n'
+            + 'done = Path(' + repr(str(done)) + ')\n'
+            + 'handle = None\n'
+            + 'try:\n'
+            + '    beats.write_bytes(b".")\n'
+            + '    Path(' + repr(str(ready)) + ').write_text("started")\n'
+            + '    wake = time.monotonic() + ' + repr(delay) + '\n'
+            + '    while time.monotonic() < wake and not stop.exists():\n'
+            + '        time.sleep(0.01)\n'
+            + '    if not stop.exists():\n'
+            + '        escaped.write_text("escaped")\n'
+            + '        handle = open(beats, "ab", buffering=0)\n'
+            + '        deadline = time.monotonic() + 20\n'
+            + '        while time.monotonic() < deadline and not stop.exists():\n'
+            + '            handle.write(b".")\n'
+            + '            time.sleep(0.05)\n'
+            + '    if stop.exists():\n'
+            + '        time.sleep(' + repr(stop_grace) + ')\n'
+            + 'finally:\n'
+            + '    if handle is not None:\n'
+            + '        handle.close()\n'
+            + '    done.write_text("exited")\n',
+            'descendant.py')
+        parent = self.child(root,
+            'import subprocess,sys,time,pathlib\n'
+            + 'subprocess.Popen(' + repr(descendant)
+            + ',stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n'
+            + 'while not pathlib.Path(' + repr(str(ready))
+            + ').is_file(): time.sleep(0.01)\n'
+            + 'print(\'{"streams":[{"codec_name":"cfhd"}]}\',flush=True)\n',
+            'parent.py')
+        return parent, ready, beats, stop, escaped, done
+
+    def assert_stopped(self, beats, stopped):
+        """The witness that the repaired arm actually decides containment."""
+        self.assertEqual(self.heartbeat(beats), stopped,
+                         'owned grandchild survived cleanup')
+
+    def stop_descendant(self, stop, done):
+        """Stop a deliberately surviving grandchild and await its exit ack.
+
+        The heartbeat only shows whether a beating writer kept advancing. A
+        child still inside its pre-heartbeat delay never advances it, and a
+        quiet interval cannot distinguish a stopped child from one that never
+        started beating. Fixture cleanup publishes STOP and waits for the
+        child's own completion acknowledgement, written in its finally block,
+        before the temporary directory may be removed.
+        """
+        stop.write_text('stop', encoding='utf-8')
+        if not self.wait_for_file(done):
+            self.fail('surviving grandchild never acknowledged stop')
+
+    def cleanup_descendant_case(self, process, stop, done):
+        """Stop the owned grandchild before killing and waiting for the parent.
+
+        Waiting for the spawned parent first can time out on an early failure
+        before `ready` exists and skip the child's exit acknowledgement. The
+        nested finally still kills and waits for the parent if the stop
+        acknowledgement fails.
+        """
+        try:
+            self.stop_descendant(stop, done)
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.wait(timeout=10)
+
+    def legacy_stop_descendant(self, stop, beats):
+        """The reviewed-head helper, kept only as the causal control.
+
+        It publishes STOP and returns after one 300 ms interval in which the
+        heartbeat did not advance, so it also returns while a child is still
+        inside its initial delay and has not started beating yet.
+        """
+        stop.write_text('stop', encoding='utf-8')
+        deadline = time.monotonic() + 10
+        while time.monotonic() < deadline:
+            before = self.heartbeat(beats)
+            time.sleep(0.3)
+            if self.heartbeat(beats) == before:
+                return
+        self.fail('surviving grandchild did not stop')
+
     def test_ended_parent_with_descendant_pipe_never_yields_partial_json(self):
         """Native runners must reject a valid JSON prefix with missing pipe EOF."""
         with tempfile.TemporaryDirectory() as directory:
-            # A marker proves that the actual grandchild started and held the
-            # inherited stdout pipe before the parent printed valid-prefix JSON.
-            # The delayed marker must never be written after job/group cleanup.
-            ready = Path(directory) / 'descendant-started'
-            escaped = Path(directory) / 'descendant-escaped'
-            descendant = self.child(directory,
-                'from pathlib import Path\nimport time\n'
-                + 'Path(' + repr(str(ready)) + ').write_text("started")\n'
-                + 'time.sleep(1.8)\n'
-                + 'Path(' + repr(str(escaped)) + ').write_text("escaped")\n',
-                'descendant.py')
-            parent_code = (
-                'import subprocess,sys,time,pathlib\n'
-                + 'subprocess.Popen(' + repr(descendant)
-                + ',stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n'
-                + 'while not pathlib.Path(' + repr(str(ready))
-                + ').is_file(): time.sleep(0.01)\n'
-                + 'print(\'{"streams":[{"codec_name":"cfhd"}]}\',flush=True)\n')
-            parent = self.child(directory, parent_code, 'parent.py')
+            parent, ready, beats, _, _, done = self.descendant_pipe_case(directory)
             with self.assertRaisesRegex(ValueError, 'external tool rejected'):
                 compare.run_bounded(parent, 1.0, 65536)
             self.assertTrue(ready.is_file(), 'grandchild never entered the held-pipe case')
+            stopped = self.settled_heartbeat(beats)
+            self.assertGreaterEqual(stopped, 1, 'grandchild heartbeat never started')
             time.sleep(2.0)
-            self.assertFalse(escaped.exists(), 'owned grandchild survived cleanup')
+            self.assert_stopped(beats, stopped)
+            self.assertFalse(done.is_file(),
+                             'terminated grandchild acknowledged a graceful stop')
+
+    def test_fixture_cleanup_awaits_exit_ack_during_initial_delay(self):
+        """STOP published before the heartbeat starts must not outlive cleanup.
+
+        The reviewed helper returned after one quiet 300 ms heartbeat
+        interval. A child still inside its initial delay has not started
+        beating, so that helper returned while the child was alive and the
+        temporary directory could be removed under it. The child now polls
+        STOP during the delay and acknowledges its exit in its finally block;
+        corrected cleanup waits for that acknowledgement.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            parent, ready, beats, stop, escaped, done = self.descendant_pipe_case(
+                directory, delay=10.0, stop_grace=3.0)
+            process = subprocess.Popen(parent, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            try:
+                self.assertTrue(self.wait_for_file(ready), 'child never started')
+                self.assertEqual(self.heartbeat(beats), 1,
+                                 'heartbeat advanced before the initial delay ended')
+                started = time.monotonic()
+                self.legacy_stop_descendant(stop, beats)
+                self.assertLess(time.monotonic() - started, 1.0)
+                # The old helper returned while the child was still alive: it
+                # had not acknowledged its exit and never wrote its escape.
+                self.assertFalse(done.is_file(),
+                                 'legacy helper waited for the child to exit')
+                self.assertFalse(escaped.is_file(), 'child escaped instead of stopping')
+                corrected = time.monotonic()
+                self.stop_descendant(stop, done)
+                self.assertGreaterEqual(time.monotonic() - corrected, 1.0,
+                                        'corrected cleanup did not await the child exit')
+                self.assertTrue(done.is_file(), 'cleanup returned without an acknowledgement')
+                self.assertFalse(escaped.is_file(), 'child escaped instead of stopping')
+            finally:
+                try:
+                    self.stop_descendant(stop, done)
+                finally:
+                    if process.poll() is None:
+                        process.kill()
+                    process.wait(timeout=10)
+
+    def test_unscheduled_grandchild_is_still_witnessed_after_cleanup(self):
+        """Absence of one delayed marker is not evidence that a child died.
+
+        Descendant containment is omitted in a disposable copy of the actual
+        runner, exactly as in the merged positive control, so the grandchild
+        survives. This child is not scheduled inside the old observation
+        window, so the legacy one-shot marker is absent for it as well and
+        that shape reports PASS. Once the delayed writer is active, the same
+        settled-sampling and observation path as the positive arm must reject
+        the survivor.
+        """
+        source = Path(compare.compat_process.__file__).read_text(encoding='utf-8')
+        old, new = (('limits.Basic.Flags = 0x2000', 'limits.Basic.Flags = 0')
+                    if os.name == 'nt' else
+                    ('os.killpg(anchor.pid, signal.SIGKILL)',
+                     'os.kill(anchor.pid, signal.SIGKILL)'))
+        self.assertEqual(source.count(old), 1, 'cleanup mutation target changed')
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / 'compat_process_omission.py'
+            path.write_text(source.replace(old, new), encoding='utf-8')
+            spec = importlib.util.spec_from_file_location('compat_process_omission', path)
+            mutant = importlib.util.module_from_spec(spec)
+            spec.loader.exec_module(mutant)
+            parent, ready, beats, stop, escaped, done = self.descendant_pipe_case(
+                directory, delay=4.0)
+            try:
+                with self.assertRaisesRegex(ValueError, 'tool timeout'):
+                    mutant.run_bounded(parent, 1.0, 65536)
+                self.assertTrue(ready.is_file(), 'grandchild never entered the held-pipe case')
+                time.sleep(2.0)
+                self.assertFalse(escaped.exists(),
+                                 'the legacy shape would pass this survivor')
+                deadline = time.monotonic() + 10
+                while self.heartbeat(beats) < 2 and time.monotonic() < deadline:
+                    time.sleep(0.05)
+                self.assertGreaterEqual(self.heartbeat(beats), 2,
+                                        'delayed survivor writer never became active')
+                self.assertTrue(escaped.is_file(), 'survivor writer never escaped')
+                observed = self.settled_heartbeat(beats)
+                time.sleep(2.0)
+                # The repaired check itself must reject this survivor.
+                with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
+                    self.assert_stopped(beats, observed)
+            finally:
+                self.stop_descendant(stop, done)
+
+    def test_one_heartbeat_in_flight_is_not_a_survivor(self):
+        """A last beat published during the refusal is not a live grandchild.
+
+        The first sample can land just before the child publishes its final
+        beat while it is being killed. Comparing that sample with the
+        observation after two seconds reports a survivor for a child that is
+        already gone; the settled sample does not.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            beats = Path(directory) / 'beats'
+            ready = Path(directory) / 'ready'
+            writer = self.child(directory,
+                'from pathlib import Path\nimport time\n'
+                + 'beats = Path(' + repr(str(beats)) + ')\n'
+                + 'beats.write_bytes(b".")\n'
+                + 'Path(' + repr(str(ready)) + ').write_text("started")\n'
+                + 'time.sleep(0.5)\n'
+                + 'beats.write_bytes(b"..")\n',
+                'in-flight.py')
+            process = subprocess.Popen(writer, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            try:
+                deadline = time.monotonic() + 10
+                while not ready.is_file() and time.monotonic() < deadline:
+                    time.sleep(0.01)
+                self.assertTrue(ready.is_file(), 'in-flight writer never started')
+                sampled = self.heartbeat(beats)
+                time.sleep(2.0)
+                with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
+                    self.assert_stopped(beats, sampled)
+                settled = self.settled_heartbeat(beats)
+                time.sleep(0.3)
+                self.assert_stopped(beats, settled)
+            finally:
+                process.wait(timeout=10)
+
+    def test_cleanup_before_ready_stops_owned_grandchild(self):
+        """Early-failure cleanup stops the child before killing the parent.
+
+        The Windows-only reader test can fail before its readiness marker
+        exists, with the spawned parent still waiting for it. Waiting for the
+        parent first would time out and skip the child's exit acknowledgement;
+        cleanup stops the owned child first and then kills and waits for the
+        parent.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            stop = root / 'descendant-stop'
+            done = root / 'descendant-done'
+            child = self.child(root,
+                'from pathlib import Path\nimport time\n'
+                + 'stop = Path(' + repr(str(stop)) + ')\n'
+                + 'done = Path(' + repr(str(done)) + ')\n'
+                + 'deadline = time.monotonic() + 20\n'
+                + 'while time.monotonic() < deadline and not stop.exists():\n'
+                + '    time.sleep(0.01)\n'
+                + 'done.write_text("exited")\n',
+                'waiting-descendant.py')
+            parent = self.child(root,
+                'import subprocess,sys,time,pathlib\n'
+                + 'subprocess.Popen(' + repr(child)
+                + ',stdin=subprocess.DEVNULL,stderr=subprocess.DEVNULL)\n'
+                + 'while not pathlib.Path(' + repr(str(root / 'never-ready'))
+                + ').is_file(): time.sleep(0.01)\n',
+                'waiting-parent.py')
+            process = subprocess.Popen(parent, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            try:
+                self.assertIsNone(process.poll(), 'parent exited before cleanup')
+                self.cleanup_descendant_case(process, stop, done)
+                self.assertTrue(done.is_file(), 'child was not acknowledged')
+                self.assertIsNotNone(process.poll(), 'spawned parent survived cleanup')
+            finally:
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=10)
+
+    @unittest.skipUnless(os.name == 'nt', 'delete sharing is a Windows file semantic')
+    def test_heartbeat_witness_tolerates_a_reader_holding_the_file(self):
+        """A reader holding the counter open must not stall the witness.
+
+        The arm's reads and the grandchild's beats share this counter. A
+        replace-based counter fails with WinError 5 while any reader holds
+        the file open, which stops the witness; the append-based counter
+        keeps advancing under the same reader.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            parent, ready, beats, stop, _, done = self.descendant_pipe_case(directory)
+            process = subprocess.Popen(parent, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            try:
+                self.assertTrue(self.wait_for_file(ready), 'witness never started')
+                started = self.heartbeat(beats)
+                with open(beats, 'rb'):
+                    time.sleep(1.0)
+                self.assertGreaterEqual(self.heartbeat(beats) - started, 5,
+                                        'heartbeat stalled while a reader held the file')
+            finally:
+                self.cleanup_descendant_case(process, stop, done)
 
     def test_stdout_and_ffprobe_parsers_reject_malformed_data(self):
         self.assertEqual(compare.bounded_stdout_text(b'ffmpeg version 7.1\n'),
