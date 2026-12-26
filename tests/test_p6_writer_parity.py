@@ -366,25 +366,33 @@ class OutputOwnership(unittest.TestCase):
         self.assertFalse((self.corpus / "new-run").exists())
 
     def test_resolved_corpus_root_is_rejected_through_aliased_spellings(self):
-        # Only the destination's parent or the retained root spelling reaches
-        # the corpus here, so the disjoint guard must bind the resolved corpus
-        # rather than compare work spellings that never mention it.
+        # S2 shapes not already exercised by #516's alias/new-run case: the
+        # destination's parent aliases a corpus subdirectory, or the retained
+        # corpus is spelled through an alias while the destination names the
+        # physical root. Each shape uses its own physical work leaf and its own
+        # pre-mutation inventory, so one case cannot mask another.
         corpus_alias = self.root / "corpus-alias"
         self.symlink(self.corpus, corpus_alias, directory=True)
         subdirectory_alias = self.root / "subdirectory-alias"
         self.symlink(self.base, subdirectory_alias, directory=True)
         cases = (
-            ("parent-alias-root", self.corpus, corpus_alias / "new-run", self.corpus),
-            ("parent-alias-subdirectory", self.corpus, subdirectory_alias / "new-run", self.base),
-            ("corpus-alias-root", corpus_alias, self.corpus / "new-run", self.corpus),
+            ("parent-alias-subdirectory", self.corpus,
+             subdirectory_alias / "parent-alias-subdirectory-run", self.base),
+            ("corpus-alias-root", corpus_alias,
+             self.corpus / "corpus-alias-root-run", self.corpus),
         )
         for label, corpus, work, target in cases:
             with self.subTest(label=label):
                 self.args.corpus = corpus
                 self.args.work = work
                 self.args.report = self.root / ("report-%s.json" % label)
-                self.refused().assert_not_called()
-                self.assertFalse((target / "new-run").exists())
+                before = self.snapshot()
+                with self.harness() as child:
+                    with self.assertRaisesRegex(SystemExit, "^work and corpus must be disjoint$"):
+                        gate._run(self.args)
+                child.assert_not_called()
+                self.preserved(before)
+                self.assertFalse((target / work.name).exists())
 
     def test_physical_corpus_ancestor_guard_does_not_depend_on_spelling(self):
         # Simulate a path-spelling comparison that misses a physical alias
