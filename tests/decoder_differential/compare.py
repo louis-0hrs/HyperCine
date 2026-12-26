@@ -180,13 +180,13 @@ def run(command, timeout=300):
 
 
 def manifest_root(corpus, quality, tier):
-    legacy = corpus/quality/'manifest.json'
-    if legacy.exists():
-        return corpus/quality
-    tiered = corpus/quality/tier/'manifest.json'
-    if not tiered.exists():
-        raise FileNotFoundError(f'No manifest for {quality}/{tier} in corpus')
-    return corpus/quality/tier
+    tiered = corpus/quality/tier
+    if (tiered/'manifest.json').exists():
+        return tiered
+    legacy = corpus/quality
+    if (legacy/'manifest.json').exists():
+        return legacy
+    raise FileNotFoundError(f'No manifest for {quality}/{tier} in corpus')
 
 
 def load_manifest(root):

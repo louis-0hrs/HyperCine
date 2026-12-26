@@ -60,12 +60,26 @@ class SelectionTest(unittest.TestCase):
         sha = digest(packet)
         frame = dict(frame_index=3, width=1920, height=1080, pattern='Gradient', sdk_sha256=sha)
         artifact = dict(path=relative, byte_length=len(packet), sha256=sha)
-        (root/'manifest.json').write_text(json.dumps(dict(profile=dict(quality='low'),
-                                                           frames=[frame], artifacts=[artifact])), encoding='utf-8')
+        manifest = dict(profile=dict(quality='low'), frames=[frame], artifacts=[artifact])
+        tier_manifest = json.dumps(manifest)
+        (root/'manifest.json').write_text(tier_manifest, encoding='utf-8')
+        # Both manifests describe valid packets for this case. Only the exact
+        # tier is requested; matching geometry alone cannot distinguish them.
+        legacy_packet = b'synthetic legacy packet'
+        legacy_path = root.parent/relative
+        legacy_path.parent.mkdir(parents=True)
+        legacy_path.write_bytes(legacy_packet)
+        legacy_sha = digest(legacy_packet)
+        legacy_manifest = json.dumps(dict(
+            profile=manifest['profile'], frames=[dict(frame, sdk_sha256=legacy_sha)],
+            artifacts=[dict(artifact, byte_length=len(legacy_packet), sha256=legacy_sha)]))
+        (root.parent/'manifest.json').write_text(legacy_manifest, encoding='utf-8')
         self.invoke('low-3')
         self.audit.assert_called_once()
         self.assertEqual(self.audit.call_args.args[:4], (packet, 1920, 1080, 'low-3'))
-        self.assertEqual(json.loads(self.output.read_text(encoding='utf-8'))['corpus']['inventory'], ['low-3'])
+        report = json.loads(self.output.read_text(encoding='utf-8'))
+        self.assertEqual(report['corpus']['inventory'], ['low-3'])
+        self.assertEqual(report['cases'][0]['corpus_manifest_sha256'], digest(tier_manifest.encode('utf-8')))
 
     def test_only_exact_historical_label_needs_no_corpus(self):
         self.invoke('historical-gradient')
