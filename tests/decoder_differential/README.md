@@ -159,8 +159,7 @@ variants (neighbor versus default). Each channel B/G/R/A is measured over the
 full frame and the alpha channel is included because it is a real output byte.
 This is a **conversion-path comparison**, not decoder parity: the SDK's cgRGB
 policy and FFmpeg's swscale policy are not assumed identical. Results are
-reported without choosing a "correct" converter. Orientation and channel
-statistics use the first repeat from each decoder/conversion arm.
+reported without choosing a "correct" converter.
 
 ## Stateful sequence arm
 
@@ -184,10 +183,8 @@ directory and copy any evidence you want to keep before reusing it.
 ## Output and failure behavior
 
 Binary buffers and AVI files stay in the ignored working directory. The public
-JSON contains hashes, settings and statistics, without corpus paths. A completed
-comparison with unstable repeats writes its report then exits nonzero. This
-includes the SDK BGRA output and each FFmpeg BGRA conversion arm; the error
-identifies the case and unstable arm. Pixel differences alone are observations,
-not test failures or proof of a codec defect.
+JSON contains hashes, settings and statistics, without corpus paths. A stability
+failure writes its measured hashes then exits nonzero; pixel differences alone
+are observations, not test failures or proof of a codec defect.
 
 See `docs/FFMPEG_VS_GOPRO_DECODER.md` for the measured scope and remaining controls.
