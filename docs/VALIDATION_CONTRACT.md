@@ -139,6 +139,77 @@ samples nor prove that clipping occurred. PSNR uses a peak of 1023 and cannot
 indicate which side of a range limit the samples landed on. If an older report
 lacks these fields, treat them as unmeasured, not zero.
 
+### Read 12-bit GBR(A) separately from the YUV path
+
+The bounded FFmpeg control accepts `--pixel-format` with the unchanged default
+`yuv422p10le` and the native 12-bit `gbrp12le` / `gbrap12le` layouts. Those two
+are admitted only by their exact names; `gbrp`, `gbrap`, 8-bit or other
+spellings are refused before any encoder or decoder process starts.
+
+For `gbrp12le` the report names its three components in stored order as
+`G`, `B`, `R`; `gbrap12le` adds `A` as a fourth component. They are never
+reported as `Y`, `U`, `V`. Alpha is measured as its own component at every
+generation and quality level; no claim is made that alpha is lossless. The
+12-bit sample domain is `0..4095`, enforced on the source and on every decoded
+frame, and PSNR uses a peak of 4095. `component_extrema` for a GBR(A) report
+contains `min`, `max`, `at_zero` and `at_4095`; TV-range counters such as
+`below_tv_min` and `above_tv_max` are YUV-only and are absent from an RGB
+report.
+
+No color flags are passed for a GBR(A) frame. The control records the actual
+metadata state reported by `ffprobe` for the measured AVIs (`color_range`,
+`color_space`, `color_primaries`, `color_transfer` as `unknown`;
+`chroma_location` as `unspecified`) rather than claiming requested flags.
+Scratch plans, scratch budgets, frame byte sizes and `-fs` bounds use the
+format-specific plane counts: 49,152 bytes per `gbrp12le` frame and 65,536
+bytes per `gbrap12le` frame.
+
+### Read 12-bit GBR(A) checker and edges separately from the other patterns
+
+For `gbrp12le` and `gbrap12le`, the `checker` and `edges` patterns are
+admitted with the same full 12-bit `0..4095` domain. `checker` sets every
+sample of every plane — `G`, `B`, `R` and, for `gbrap12le`, the separate `A` —
+to `0` or `4095` on an even `(x + y)` grid. `edges` is a half-width step at
+`x == width / 2`: the low half holds `0` except one isolated `4095` sample at
+`(width / 2 - 3, 5)`, and the high half holds `4095` except one isolated `0`
+sample at `(width / 2 + 3, 11)`. For `gbrap12le` the fourth plane carries
+the same pattern; it is not a flat `2048` component. A `4095` sample is the
+storage rail, not a TV-range limit: `below_tv_min` and `above_tv_max` remain
+absent from every GBR(A) report. `gbrp`, `gbrap` and other 8-bit aliases still
+admit neither pattern.
+
+The `gbrp12le` `checker` and `edges` patterns are measured across all six
+quality options as a 12-report matrix (2 patterns x 6 levels). The
+`gbrap12le` `checker` and `edges` patterns are measured across all six
+quality options as a separate 12-report matrix (2 patterns x 6 levels), with
+the fourth `A` plane reported as its own component in every row. Those
+reports are measurements, not a quality threshold, pass/fail bound or claim
+that alpha is lossless.
+
+This remains an FFmpeg-only control; the measured host and pinned FFmpeg build
+are recorded in each receipt. No Bayer format is listed by the
+pinned `cfhd` encoder and none is admitted; GPU/CUDA/Metal/Vulkan, 1080p/4K,
+private corpus, HyperCine/GoPro results and normative VC-5
+qualification stay out of scope and unmeasured.
+
+### Read decoder repeatability separately from PSNR
+
+The bounded FFmpeg control records
+`cases.<pattern>.fresh_process_decoder_repeat_sha256` (the primary decode plus
+four fresh-process decodes of the same immutable encoded packet) and
+`cases.<pattern>.same_process_decoder_repeat_sha256` (two decoder
+instances in one FFmpeg process). Both checks use generation 1 only.
+The root `worker_configuration` gives totals for the run. Each row reports
+the extra work in that generation, with both counts zero after generation 1.
+Thread counts record requested settings. The runner compares decoded bytes
+before recording hashes. A mismatch disqualifies the control.
+
+The earlier draft called the second list
+`persistent_session_decoder_repeat_sha256`. That name also referred to two
+separate instances. Reusing an SDK decoder handle remains untested
+(`sdk_session_reuse` is `NOT_RUN`). Treat absent evidence as unmeasured.
+Repeat agreement alone cannot establish pixel correctness.
+
 From the checkout root, bind `HYPERCINE_FFMPEG` to a trusted local executable
 and `HYPERCINE_FFMPEG_SHA256` to its independently verified digest. Run this
 POSIX shell example with scratch space outside the checkout:
@@ -177,6 +248,38 @@ luma rail hits, but `film1` had 4,096 luma samples below 64 and 4,096 above
 940, while `film2` had none. Treat those counts as build- and case-specific,
 not universal presets or acceptance thresholds. This measures a synthetic
 FFmpeg chain, not HyperCine quality, GoPro interoperability or VC-5 conformance.
+
+### Read the HyperCine-encoder / FFmpeg-decoder control separately
+
+`tools/measure_hypercine_generations.py` drives the standalone HyperCine CPU
+encoder (`--input-yuv422p10le`) and a pinned FFmpeg decoder for one 128x64
+native yuv422p10le chain. It is **not** a HyperCine-to-HyperCine, GoPro or
+VC-5 qualification: the decoder remains FFmpeg. Each generation is a fresh
+single-frame encoder and decoder process. The report records the actual
+`quant` and `scale` arrays and rate `state` read from the encoder trace for
+every generation, plus packet and AVI hashes. Multi-frame adaptive sequence
+state, a HyperCine production decoder and coefficient-domain instrumentation
+remain `NOT_RUN` or `NOT_MEASURED` unless a report explicitly records them.
+
+Both executables are bound by SHA-256; a wrong digest, missing or oversized
+encoder output, malformed trace, missing or extra output file, unstable
+decoder repeat or scratch escape refuses before a result is published. The
+bounded control's receipt is
+[ISSUE383_HYPERCINE_GENERATION_CONTROL_20261226.md](validation/ISSUE383_HYPERCINE_GENERATION_CONTROL_20261226.md).
+Run it from the checkout root with a trusted local FFmpeg and the built
+standalone encoder; keep scratch space outside the checkout:
+
+```sh
+python3 -B tools/measure_hypercine_generations.py \
+  --hypercine-encoder "$HYPERCINE_ENCODER" \
+  --hypercine-encoder-sha256 "$HYPERCINE_ENCODER_SHA256" \
+  --ffmpeg "$HYPERCINE_FFMPEG" --ffmpeg-sha256 "$HYPERCINE_FFMPEG_SHA256" \
+  --case ramp --quality film3 --output "$HYPERCINE_REPORT_OUTPUT"
+```
+
+Repeat with another admitted case and a new output path. Treat a report as a
+control measurement in the declared pixel domain, not as a quality threshold,
+GoPro interoperability result or normative VC-5 conformance verdict.
 
 ## Run the synthetic VC-5 evidence check
 

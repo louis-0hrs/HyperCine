@@ -11,7 +11,9 @@ import json
 import math
 import operator
 from pathlib import Path
+import re
 import shutil
+import stat
 import struct
 import subprocess
 import sys
@@ -178,13 +180,13 @@ def run(command, timeout=300):
 
 
 def manifest_root(corpus, quality, tier):
-    legacy = corpus/quality/'manifest.json'
-    if legacy.exists():
-        return corpus/quality
-    tiered = corpus/quality/tier/'manifest.json'
-    if not tiered.exists():
-        raise FileNotFoundError(f'No manifest for {quality}/{tier} in corpus')
-    return corpus/quality/tier
+    tiered = corpus/quality/tier
+    if (tiered/'manifest.json').exists():
+        return tiered
+    legacy = corpus/quality
+    if (legacy/'manifest.json').exists():
+        return legacy
+    raise FileNotFoundError(f'No manifest for {quality}/{tier} in corpus')
 
 
 def load_manifest(root):
@@ -266,14 +268,13 @@ def align_bgra_orientation(sdk_raw, reference_raw, width, height):
 def bgra_controls(sample, width, height, work, args, repeats=2):
     output = work/'gopro.bgra'
     hashes = []
-    for _ in range(repeats):
+    for repeat in range(repeats):
         run([args.sdk_dump, sample, output, width, height, 'bgra'])
         raw = output.read_bytes()
         unpack_bgra(raw, width, height)
         hashes.append(digest(raw))
-    if len(set(hashes)) != 1:
-        raise RuntimeError('GoPro BGRA output unstable across repeats')
-    sdk_raw = output.read_bytes()
+        if repeat == 0:
+            sdk_raw = raw
     arms, aligned, orientation = {}, None, None
     for name, filters in BGRA_ARMS:
         arm_hashes, planes = [], None
@@ -290,7 +291,7 @@ def bgra_controls(sample, width, height, work, args, repeats=2):
                           compare_bgra(aligned, raw, width, height).items()}
         arms[name] = dict(filters=filters, stable=len(set(arm_hashes)) == 1,
                           repeat_hashes=arm_hashes, planes=planes)
-    return dict(gopro_repeat_hashes=hashes, gopro_stable=True, orientation=orientation,
+    return dict(gopro_repeat_hashes=hashes, gopro_stable=len(set(hashes)) == 1, orientation=orientation,
                 interpretation='conversion-path comparison, not decoder parity', arms=arms)
 
 
@@ -356,13 +357,15 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
     frames = sorted(manifest['frames'], key=lambda f: f['frame_order'])
     if [f['frame_index'] for f in frames] != list(range(len(frames))):
         raise ValueError('Sequence manifest is not contiguous')
+    if any(i < 0 or i >= len(frames) for i in indices):
+        raise ValueError('Sequence sample index outside manifest')
     packets = [verified_packet(root, manifest, frame) for frame in frames]
     width, height = frames[0]['width'], frames[0]['height']
     if any((f['width'], f['height']) != (width, height) for f in frames):
         raise ValueError('Mixed geometry in sequence manifest')
-    if any(i < 0 or i >= len(frames) for i in indices):
-        raise ValueError('Sequence sample index outside manifest')
     work = Path(args.work)/'sequence'
+    if work.resolve() != work.parent.resolve()/work.name:
+        raise ValueError('Sequence work directory must not redirect to another location')
     work.mkdir(parents=True, exist_ok=True)
     listing = work/'packets.txt'
     listing.write_text('\n'.join(str(root/f"frames/{manifest['profile']['quality']}-sequence-{width}x{height}/frame_{f['frame_index']:04d}/sdk.cfhd") for f in frames) + '\n', encoding='utf-8')
@@ -388,14 +391,20 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
         ffmpeg_hashes.append([digest(raw[n*frame_bytes:(n+1)*frame_bytes]) for n in range(len(indices))])
     records = []
     raw = (work/'ffmpeg-selected-0.p10').read_bytes()
+    # Only canonical index names are reserved; do not recurse or follow links.
+    for path in work.iterdir():
+        if re.fullmatch(r'ffmpeg-frame-(?:[0-9]{4}|[1-9][0-9]{4,})\.p10', path.name) and \
+                stat.S_ISREG(path.lstat().st_mode):
+            path.unlink()
     for position, index in enumerate(indices):
         independent = work/f'independent_{index:04d}.p10'
         # Independent per-packet control: same packet, fresh decoder instance.
         packet_path = root/f"frames/{manifest['profile']['quality']}-sequence-{width}x{height}/frame_{index:04d}/sdk.cfhd"
         run([args.sdk_dump, packet_path, independent, width, height])
-        ffmpeg_frame = work/f'ffmpeg-selected-{position}.p10'
+        ffmpeg_frame = work/f'ffmpeg-frame-{index:04d}.p10'
         frame_bytes = width*height*4
-        ffmpeg_frame.write_bytes(raw[position*frame_bytes:(position+1)*frame_bytes])
+        with ffmpeg_frame.open('xb') as extracted:
+            extracted.write(raw[position*frame_bytes:(position+1)*frame_bytes])
         stateful_frame = work/'stateful-0'/f'frame_{index:04d}.p10'
         planes = compare(stateful_frame.read_bytes(), ffmpeg_frame.read_bytes(), width, height)
         records.append(dict(frame_index=index, pattern=frames[index]['pattern'],
@@ -422,17 +431,32 @@ def main():
     p.add_argument('--ffprobe', required=True)
     p.add_argument('--work', required=True)
     p.add_argument('--output', type=Path, required=True)
-    p.add_argument('--only', default=None, help='comma-separated case-label substrings (including sequence)')
+    p.add_argument('--only', help='comma-separated nonempty case-label substrings (including sequence)')
     p.add_argument('--skip-sequence', action='store_true')
     p.add_argument('--sequence-indices', default=','.join(map(str, SEQUENCE_INDICES)),
-                   help='comma-separated unique frame indices (reported in decode order)')
+                   help='comma-separated nonempty unique non-negative frame indices (decode order)')
     args = p.parse_args()
+    wanted = ()
+    if args.only is not None:
+        wanted = tuple(term.strip() for term in args.only.split(','))
+        if not all(wanted):
+            p.error('--only requires nonempty case-label substrings')
+    sequence_indices = None
+    if args.sequence_indices is not None:
+        message = '--sequence-indices requires nonempty unique non-negative integer frame indices'
+        terms = [term.strip() for term in args.sequence_indices.split(',')]
+        try:
+            sequence_indices = [int(term) for term in terms]
+        except ValueError:
+            p.error(message)
+        if any(index < 0 for index in sequence_indices) or \
+                len(set(sequence_indices)) != len(sequence_indices):
+            p.error(message)
     # Windows CreateProcess does not resolve forward-slash relative executables.
     args.sdk_dump = str(Path(args.sdk_dump).resolve())
     for name in ('ffmpeg', 'ffprobe'):
         resolved = shutil.which(getattr(args, name)) or str(Path(getattr(args, name)).resolve())
         setattr(args, name, resolved)
-    wanted = [x for x in (args.only or '').split(',') if x]
     def selected(label):
         return not wanted or any(x in label for x in wanted)
 
@@ -482,8 +506,7 @@ def main():
 
     sequence = None
     if not args.skip_sequence and selected('sequence'):
-        indices = [int(x) for x in args.sequence_indices.split(',') if x]
-        sequence = sequence_arm(args.corpus, 'filmscan3', 'sequence-120f', indices, args)
+        sequence = sequence_arm(args.corpus, 'filmscan3', 'sequence-120f', sequence_indices, args)
         print('sequence', [f"{f['frame_index']}:{max(f['planes'][p]['max_abs'] for p in ('Y', 'Cb', 'Cr'))}"
                            for f in sequence['frames']], flush=True)
 
@@ -527,6 +550,15 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False)+'\n', encoding='utf-8')
     unstable = [r['label'] for r in records if not (r['stable_gopro'] and r['stable_ffmpeg'])]
+    for record in records:
+        if 'bgra' not in record:
+            continue
+        bgra = record['bgra']
+        label = record['label']
+        if not bgra['gopro_stable']:
+            unstable.append(f'{label}-bgra-gopro')
+        unstable.extend(f'{label}-bgra-ffmpeg-{name}' for name, arm in bgra['arms'].items()
+                        if not arm['stable'])
     if sequence:
         unstable += [f"sequence-{f['frame_index']}" for f in sequence['frames']
                      if not (f['stateful_stable'] and f['ffmpeg_stable'])]
