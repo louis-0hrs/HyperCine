@@ -9,6 +9,7 @@ and a recorded length is the number of bytes that were hashed.
 """
 import hashlib
 import importlib.util
+import os
 from pathlib import Path
 import sys
 import tempfile
@@ -75,6 +76,23 @@ class PinnedSourceReads(unittest.TestCase):
             with self.assertRaises(SystemExit):
                 corpus.pinned_bytes(target, pin[0], pin[1], {target.name: pin},
                                     self.root, "source manifest")
+
+    def test_artifact_resolving_through_a_symlink_is_refused(self):
+        """The pinned bytes come from the snapshot read, not from the path.
+
+        `pinned_bytes` documents that path components are opened without
+        following a symlink. Reading the path directly would accept this
+        artifact, because its bytes and length do match the index entries.
+        """
+        data = b'{"frames": []}'
+        (self.root / "real").mkdir()
+        (self.root / "real" / "manifest.json").write_bytes(data)
+        os.symlink(self.root / "real" / "manifest.json", self.root / "manifest.json")
+        pin = (len(data), hashlib.sha256(data).hexdigest())
+        with self.assertRaises(SystemExit) as caught:
+            corpus.pinned_bytes(self.root / "manifest.json", pin[0], pin[1],
+                                {"manifest.json": pin}, self.root, "source manifest")
+        self.assertNotIn(str(self.root), str(caught.exception))
 
     def test_index_is_parsed_from_the_bytes_that_were_digested(self):
         rows = ["safe/frame_0000.cfhd\t16\t" + "a" * 64]
