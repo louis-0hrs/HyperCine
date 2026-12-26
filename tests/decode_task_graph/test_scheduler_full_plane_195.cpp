@@ -36,6 +36,7 @@
 #include <new>
 #include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -196,9 +197,9 @@ std::vector<std::unique_ptr<HeapPlane>> band_planes() {
 // the non-arithmetic order {band 3, band 1, band 0, band 2}, and every band
 // carries its full pitched span. The untyped read of ordinal 0 is band 3; every
 // typed read names the band it means at every declared ordinal; an undeclared
-// full-extent band key stays fail-closed and its wait returns at once.
+// full-extent band key stays fail-closed without entering a publication wait.
 // ---------------------------------------------------------------------------
-void rule_full_plane_band_selection(std::size_t workers) {
+void rule_full_plane_band_selection(std::size_t workers, bool delay_observer) {
     const auto planes = band_planes();
     const std::uint32_t declared[4] = {3, 1, 0, 2};
     std::atomic<int> typed_hits{0};
@@ -210,7 +211,8 @@ void rule_full_plane_band_selection(std::size_t workers) {
     std::atomic<int> wrong_published{0};
     std::atomic<int> empties{0};
     std::atomic<int> timeouts{0};
-    std::atomic<long long> waited_ms{-1};
+    std::size_t wait_attempts = 0; // Single consumer writes; run() joins before read.
+    long long observed_ms = -1;
 
     std::vector<TaskSpec> tasks;
     const std::uint32_t producer_order[4] = {2, 0, 3, 1};
@@ -253,38 +255,46 @@ void rule_full_plane_band_selection(std::size_t workers) {
             if (context.input_published(0, band_key(4))) ++wrong_published;
             if (empty_view(context.input(0, band_key(4)))) ++empties;
             if (empty_view(context.input(3, band_key(7)))) ++empties;
+            const auto attempts_before = input_wait_attempts_for_test();
             const auto began = std::chrono::steady_clock::now();
             try {
                 context.wait_for_input(0, band_key(4), std::chrono::milliseconds(2000));
             } catch (const PublicationTimeout&) {
                 ++timeouts;
-                waited_ms.store(std::chrono::duration_cast<std::chrono::milliseconds>(
-                                    std::chrono::steady_clock::now() - began)
-                                    .count());
+                // Delay observation beyond the former cutoff after refusal.
+                if (delay_observer) std::this_thread::sleep_for(std::chrono::milliseconds(300));
             }
+            wait_attempts = input_wait_attempts_for_test() - attempts_before;
+            observed_ms = std::chrono::duration_cast<std::chrono::milliseconds>(
+                              std::chrono::steady_clock::now() - began).count();
         }});
+    const auto node_count = tasks.size();
     DecodeTaskGraph graph(kGeneration, GraphProfile::Synthetic, std::move(tasks),
                           consumer_limits());
     const bool ran = graph.run(workers);
-    char detail[448];
+    std::size_t completed = 0;
+    for (std::size_t i = 0; i < node_count; ++i)
+        if (graph.state(i) == TaskState::Completed) ++completed;
+    char detail[512];
     std::snprintf(detail, sizeof(detail),
                   "run=%d error=%d typed_hits=%d (expected 16) typed_wrong=%d "
                   "ordinal0_band3=%d ordinal0_band0=%d ordinal1_band1=%d "
                   "published_hits=%d (expected 4) wrong_published=%d empties=%d "
-                  "(expected 2) timeouts=%d waited_ms=%lld",
+                  "(expected 2) timeouts=%d wait_attempts=%zu (expected 0) "
+                  "completed=%zu/%zu observer_delayed=%d observed_ms=%lld (diagnostic)",
                   static_cast<int>(ran), static_cast<int>(graph.error()),
                   typed_hits.load(), typed_wrong.load(), ordinal0_band3.load(),
                   ordinal0_band0.load(), ordinal1_band1.load(), published_hits.load(),
                   wrong_published.load(), empties.load(), timeouts.load(),
-                  static_cast<long long>(waited_ms.load()));
-    const bool prompt = waited_ms.load() >= 0 && waited_ms.load() < 250;
+                  wait_attempts, completed, node_count, static_cast<int>(delay_observer),
+                  observed_ms);
     required("S5-full-plane-band-selection",
              ran && graph.error() == GraphError::None && typed_hits.load() == 16 &&
                  typed_wrong.load() == 0 && ordinal0_band3.load() == 1 &&
                  ordinal0_band0.load() == 0 && ordinal1_band1.load() == 1 &&
                  published_hits.load() == 4 && wrong_published.load() == 0 &&
-                 empties.load() == 2 && timeouts.load() == 1 && prompt &&
-                 graph.quiescent(),
+                 empties.load() == 2 && timeouts.load() == 1 && wait_attempts == 0 &&
+                 completed == node_count && graph.quiescent(),
              detail);
 }
 
@@ -603,14 +613,15 @@ void rule_full_plane_budget_refusal(std::size_t workers) {
 int main(int argc, char** argv) {
     std::size_t workers = 1;
     if (argc > 1) workers = static_cast<std::size_t>(std::strtoul(argv[1], nullptr, 10));
-    if (workers == 0 || workers > 16) {
-        std::printf("usage: %s [workers 1..16]\n", argv[0]);
+    const bool delay_observer = argc == 3 && std::strcmp(argv[2], "--delay-observer") == 0;
+    if (workers == 0 || workers > 16 || (argc > 2 && !delay_observer)) {
+        std::printf("usage: %s [workers 1..16 [--delay-observer]]\n", argv[0]);
         return 2;
     }
     std::printf("INFO workers=%zu full supported research-unit extents only: "
                 "480x270 bands and 960x540 lowpass; not 1080p/4K and not a decoder\n",
                 workers);
-    rule_full_plane_band_selection(workers);
+    rule_full_plane_band_selection(workers, delay_observer);
     rule_full_plane_plane_view(workers);
     rule_full_plane_limit_refusal(workers);
     rule_full_plane_budget_refusal(workers);

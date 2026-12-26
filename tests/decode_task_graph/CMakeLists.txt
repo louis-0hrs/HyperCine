@@ -12,7 +12,7 @@ add_library(hypercine_decode_spatial_attachment STATIC
 target_include_directories(hypercine_decode_spatial_attachment PRIVATE ../../src/cpu)
 target_link_libraries(hypercine_decode_spatial_attachment PUBLIC hypercine_decode_task_graph)
 target_compile_features(hypercine_decode_spatial_attachment PUBLIC cxx_std_17)
-# Fault-injection seam used only by the T1/T2 gate below (see decode_task_graph.h).
+# Test-only publication seam and wait observation (see decode_task_graph.h).
 # It is a compile-time switch: a build without this definition has no seam.
 if(HYPERCINE_BUILD_TESTS)
     target_compile_definitions(hypercine_decode_task_graph PRIVATE
@@ -178,6 +178,8 @@ if(HYPERCINE_BUILD_TESTS)
     # relation. Not a 1080p/4K frame path and not a decoder integration.
     # Exit status alone decides: a PASS marker cannot mask a non-zero exit.
     add_executable(test_scheduler_full_plane_195 test_scheduler_full_plane_195.cpp)
+    target_compile_definitions(test_scheduler_full_plane_195 PRIVATE
+        HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK=1)
     target_link_libraries(test_scheduler_full_plane_195
         PRIVATE hypercine_decode_task_graph)
     foreach(workers 1 2 4 16)

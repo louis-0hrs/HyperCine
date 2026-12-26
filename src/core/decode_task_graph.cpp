@@ -16,8 +16,22 @@ static_assert(kOwnedBufferAlign == kS3PlaneAlign,
               "graph-owned copies must satisfy the signed-plane alignment");
 #ifdef HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK
 std::atomic<void (*)()> publish_seam{nullptr};
+thread_local std::size_t input_wait_attempts = 0;
 #endif
+
+void wait_for_publication(std::condition_variable& changed,
+                          std::unique_lock<std::mutex>& lock,
+                          std::chrono::steady_clock::time_point deadline) {
+#ifdef HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK
+    ++input_wait_attempts;
+#endif
+    changed.wait_until(lock, deadline);
 }
+}
+
+#ifdef HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK
+std::size_t input_wait_attempts_for_test() noexcept { return input_wait_attempts; }
+#endif
 
 // Admission control (T1). Runs to completion before any node state exists and
 // therefore before any worker thread can be created. Every violation is
@@ -422,7 +436,7 @@ void DecodeTaskGraph::wait_for_input(std::size_t node, std::size_t input,
         if (admitted_input(source).valid()) return;
         if (std::chrono::steady_clock::now() >= deadline) throw PublicationTimeout();
         // Releases the mutex; publish()/fail_locked() can then take it.
-        changed_.wait_until(lock, deadline);
+        wait_for_publication(changed_, lock, deadline);
     }
 }
 bool DecodeTaskGraph::input_published(std::size_t node, std::size_t input,
@@ -454,7 +468,7 @@ void DecodeTaskGraph::wait_for_input(std::size_t node, std::size_t input,
         if (source.version.load(std::memory_order_acquire) != 0) return;
         if (std::chrono::steady_clock::now() >= deadline) throw PublicationTimeout();
         // Releases the mutex; publish()/fail_locked() can then take it.
-        changed_.wait_until(lock, deadline);
+        wait_for_publication(changed_, lock, deadline);
     }
 }
 void DecodeTaskGraph::fail_locked(GraphError error, std::size_t cause) {
