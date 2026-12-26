@@ -8,26 +8,30 @@ concurrency:
 
 on:
   push:
-    branches: [ "**" ]
+    branches: [ "main" ]
     tags: [ "*" ]
   pull_request:
+
+permissions:
+  contents: read
 
 jobs:
   cpu-only-windows-msvc:
     name: Windows MSVC (CPU-Only Build & Tests)
     runs-on: windows-latest
+    timeout-minutes: 30
     steps:
       - name: Checkout repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+
+      - name: Set up Python
+        uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
 
       - name: Verify upstream immutability
         shell: pwsh
-        run: |
-          $status = git status --porcelain upstream/
-          if ($status) {
-            Write-Error "upstream/ directory has been modified: $status"
-            exit 1
-          }
+        run: python ci/check_upstream_immutable.py
 
       - name: Configure CMake (CPU-Only)
         shell: pwsh
@@ -35,8 +39,18 @@ jobs:
 
       - name: Build Release
         shell: pwsh
-        run: cmake --build build-cpu --config Release
+        run: python ci/ci_performance.py measure --output build-cpu/ci-build-timing.json --label reference-build -- cmake --build build-cpu --config Release --parallel 3
 
       - name: Run CPU CTest Suite
         shell: pwsh
-        run: ctest --test-dir build-cpu -C Release --output-on-failure
+        run: python ci/ci_performance.py measure --output build-cpu/ci-test-timing.json --label reference-tests --junit build-cpu/reference-results.xml -- ctest --test-dir build-cpu -C Release --output-on-failure --no-tests=error --output-junit "$PWD/build-cpu/reference-results.xml"
+
+      - name: Preserve CPU timing diagnostics
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: reference-cpu-timing
+          retention-days: 7
+          path: |
+            build-cpu/ci-*-timing.json
+            build-cpu/reference-results.xml
