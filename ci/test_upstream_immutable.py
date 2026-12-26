@@ -60,6 +60,7 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/ISSUE321_WINDOWS_CORPUS_VERIFICATION.md',
     'docs/SAFETY_CONTINUATION_20261112.md',
     'docs/SDK_GOLDENS_REFRESH_46.md',
+    'docs/validation/CLAIM_APPROVAL_BOUNDARY_111.md',
     'docs/validation/DESCALE_CONTRACT_ORACLE_144_20261214.md',
     'docs/validation/GOP2_ISSUE189.md',
     'docs/validation/GOP2_ISSUE189_PHASEB.md',
