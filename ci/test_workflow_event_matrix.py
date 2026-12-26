@@ -120,10 +120,22 @@ class Baseline(unittest.TestCase):
             rows = wem.plan(BASE, wem.replace(event, changed=['docs/notes.md']))
             self.assertFalse(any(row.workflow == 'ci-cuda-build.yml' for row in rows))
 
+    def test_database_gate_is_scoped_to_its_inputs(self):
+        for event in (wem.scenarios()[0], wem.Event("push", "refs/heads/main", "main", "branch")):
+            for path in ("benchmarks/public/validate.py", "benchmarks/public/submissions/example.json",
+                         "benchmarks/phase3a2c_release_candidate.json",
+                         ".github/workflows/benchmark-database.yml", "docs/notes.md"):
+                with self.subTest(event=event.name, path=path):
+                    jobs = wem.plan(BASE, wem.replace(event, changed=[path]))
+                    self.assertEqual(path != "docs/notes.md",
+                                     any(j.workflow == "benchmark-database.yml" for j in jobs))
+                    self.assertFalse(any(j.workflow == "ci-standalone.yml" for j in jobs))
+
     def test_every_workflow_is_parsed(self) -> None:
         self.assertIn("privacy-guard.yml", BASE)
         self.assertEqual(
             {
+                "benchmark-database.yml",
                 "ci-cpu.yml",
                 "ci-cuda-build.yml",
                 "ci-standalone.yml",

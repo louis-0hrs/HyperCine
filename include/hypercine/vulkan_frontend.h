@@ -24,6 +24,7 @@
 #include <vector>
 
 namespace hypercine {
+namespace standalone { struct Plane; struct WaveletLevel; }
 namespace vulkan {
 
 // Human-readable report of the selected physical device and the runtime ICD.
@@ -34,6 +35,13 @@ struct DeviceInfo {
     std::string driver_info;
     uint32_t vendor_id = 0;
     uint32_t device_id = 0;
+    // VkPhysicalDeviceType as a plain integer, so this header stays free of
+    // <vulkan/vulkan.h>: 1 integrated, 2 discrete, 3 virtual, 4 cpu, 0 other.
+    uint32_t device_type = 0;
+    // True when the selected device is a CPU implementation (Mesa llvmpipe and
+    // friends) rather than real GPU hardware. A GPU-required run must fail on
+    // this, instead of reporting software execution as GPU parity.
+    bool software_device = false;
     uint32_t api_version = 0;
     uint32_t driver_version = 0;
     uint32_t compute_queue_family = 0;
@@ -94,6 +102,9 @@ struct ResidentStats {
 
 // Query without creating a device. Never throws.
 DeviceInfo DiscoverDevice();
+
+// Human-readable name for DeviceInfo::device_type ("discrete-gpu" etc.).
+const char* DeviceTypeName(uint32_t device_type);
 
 // Returns true when a Vulkan compute device can actually be created.
 bool IsAvailable();
@@ -160,6 +171,7 @@ public:
     std::unique_ptr<ResidentSession> CreateResidentSession(const ResidentConfig& cfg);
 
 private:
+    friend standalone::Plane InverseSpatial26(VulkanFrontend&, const standalone::WaveletLevel&);
     struct Impl;
     Impl* impl_;
     DeviceInfo info_;
