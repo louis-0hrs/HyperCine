@@ -542,6 +542,25 @@ if(HYPERCINE_BUILD_STANDALONE)
         src/core/measured_backend_selection.cpp
         src/core/encoder_wire_request.cpp)
     target_include_directories(hypercine_standalone PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    # Explicit cg709 requests only. Keep ISA flags local to the two target files.
+    option(HYPERCINE_BUILD_X86_CG709 "Build experimental x86 cg709 kernels" ON)
+    target_sources(hypercine_standalone PRIVATE src/cpu/cg709_simd.cpp)
+    target_link_libraries(hypercine_standalone PRIVATE hypercine_cpu_isa)
+    if(HYPERCINE_BUILD_X86_CG709
+       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|i.86)$"
+       AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "[Aa][Rr][Mm]"
+       AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+        target_sources(hypercine_standalone PRIVATE src/cpu/cg709_avx2.cpp src/cpu/cg709_avx512.cpp)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_CG709_X86=1)
+        if(MSVC)
+            set_source_files_properties(src/cpu/cg709_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+            set_source_files_properties(src/cpu/cg709_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+        else()
+            set_source_files_properties(src/cpu/cg709_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
+            set_source_files_properties(src/cpu/cg709_avx512.cpp PROPERTIES
+                COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl")
+        endif()
+    endif()
     # The six-profile quality mathematics lives in one shared SDK-free library
     # (#29). The encoder consumes it instead of keeping a second table set.
     target_link_libraries(hypercine_standalone PRIVATE hypercine_quality_state)
@@ -557,6 +576,25 @@ if(HYPERCINE_BUILD_STANDALONE)
     target_link_libraries(hypercine_rgb444_transform
         PUBLIC hypercine_rgb444_frame
         PRIVATE hypercine_standalone)
+    # Explicit quantize requests only. Keep ISA flags local to the two target files.
+    option(HYPERCINE_BUILD_X86_QUANTIZE "Build experimental x86 quantize kernels" ON)
+    target_sources(hypercine_standalone PRIVATE src/cpu/quantize_simd.cpp)
+    target_link_libraries(hypercine_standalone PRIVATE hypercine_cpu_isa)
+    if(HYPERCINE_BUILD_X86_QUANTIZE
+       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|i.86)$"
+       AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "[Aa][Rr][Mm]"
+       AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+        target_sources(hypercine_standalone PRIVATE src/cpu/quantize_avx2.cpp src/cpu/quantize_avx512.cpp)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_QUANTIZE_X86=1)
+        if(MSVC)
+            set_source_files_properties(src/cpu/quantize_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+            set_source_files_properties(src/cpu/quantize_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+        else()
+            set_source_files_properties(src/cpu/quantize_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
+            set_source_files_properties(src/cpu/quantize_avx512.cpp PROPERTIES
+                COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl")
+        endif()
+    endif()
     if(HYPERCINE_BUILD_BENCHMARKS)
         find_package(Threads REQUIRED)
         add_executable(benchmark_wavelet_simd benchmarks/benchmark_wavelet_simd.cpp)
@@ -720,6 +758,17 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME neon_wavelet_bitexact COMMAND test_neon_wavelet)
         set_tests_properties(neon_wavelet_bitexact PROPERTIES
             LABELS "cpu;neon" TIMEOUT 600)
+
+        # Issue #362 S2: the direct NEON forward entry points apply the scalar
+        # plane-extent/stride preflight before arithmetic, allocation or store,
+        # and the horizontal scratch allocation is contained as OUT_OF_MEMORY.
+        # Link only this translation unit so deterministic allocation failure
+        # stays local to the test process (no SDK, GPU or standalone library).
+        add_executable(test_wavelet_neon_bounds tests/test_wavelet_neon_bounds.cpp src/cpu/wavelet_cpu.cpp)
+        target_include_directories(test_wavelet_neon_bounds PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        add_test(NAME wavelet_neon_bounds COMMAND test_wavelet_neon_bounds)
+        set_tests_properties(wavelet_neon_bounds PROPERTIES
+            LABELS "cpu;neon;api;memory-safety" TIMEOUT 300)
 
         # Issue #65 P3: explicit NEON inverse. Same rule as the forward proof:
         # bit-exact where NEON is compiled in, fail-closed otherwise. No skip.
@@ -1119,6 +1168,12 @@ if(HYPERCINE_BUILD_STANDALONE)
             target_link_libraries(hypercine_encode_filmscan3_metal PRIVATE hypercine_standalone)
         endif()
         if(HYPERCINE_ENABLE_VULKAN)
+            add_executable(test_vulkan_packet_parity tests/test_vulkan_packet_parity.cpp)
+            target_link_libraries(test_vulkan_packet_parity PRIVATE hypercine_standalone)
+            add_test(NAME vulkan_packet_parity COMMAND test_vulkan_packet_parity)
+            set_tests_properties(vulkan_packet_parity PROPERTIES
+                LABELS "vulkan;encoder" SKIP_RETURN_CODE 77)
+
             # CPU<->Vulkan parity. GPU-required run fails closed when no Vulkan
             # compute device is usable; the same binary is a skip when not required.
             add_executable(test_vulkan_filmscan3 tests/test_vulkan_filmscan3.cpp)
@@ -1268,6 +1323,10 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(cuda_filmscan3_tool_contract PROPERTIES
                 LABELS "cuda;tool-contract" TIMEOUT 30)
         endif()
+        add_executable(test_quantize_simd tests/test_quantize_simd.cpp)
+        target_link_libraries(test_quantize_simd PRIVATE hypercine_standalone hypercine_cpu_isa)
+        add_test(NAME filmscan3_quantize_simd COMMAND test_quantize_simd)
+        set_tests_properties(filmscan3_quantize_simd PROPERTIES LABELS "cpu;simd;filmscan3" TIMEOUT 180)
         add_executable(test_filmscan3 tests/test_filmscan3.cpp)
         target_link_libraries(test_filmscan3 PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_api COMMAND test_filmscan3)
@@ -1397,6 +1456,10 @@ if(HYPERCINE_BUILD_STANDALONE)
         # Issue #383: a native planes entry exists so a generation loop can run
         # without the declared 8-bit/4:2:2 re-entry. It must be byte-equal to the
         # converted path, not a second input dialect.
+        add_executable(test_cg709_simd tests/test_cg709_simd.cpp)
+        target_link_libraries(test_cg709_simd PRIVATE hypercine_standalone hypercine_cpu_isa)
+        add_test(NAME filmscan3_cg709_simd COMMAND test_cg709_simd)
+        set_tests_properties(filmscan3_cg709_simd PROPERTIES LABELS "cpu;simd;filmscan3" TIMEOUT 180)
         add_executable(test_filmscan3_planes tests/test_filmscan3_planes.cpp)
         target_link_libraries(test_filmscan3_planes PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_planes_domain COMMAND test_filmscan3_planes)
