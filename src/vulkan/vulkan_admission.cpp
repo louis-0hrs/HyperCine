@@ -64,6 +64,25 @@ int32_t select_memory_type(uint32_t type_count, const uint32_t* property_flags,
     return -1;
 }
 
+int32_t select_preferred_memory_type(uint32_t type_count,
+                                     const uint32_t* property_flags,
+                                     uint32_t memory_type_bits,
+                                     uint32_t base_required,
+                                     uint32_t preferred_extra,
+                                     uint32_t forbidden) {
+    // First pass: an allowed type that has both the base and preferred flags.
+    // Second pass: the base alone, so a device without HOST_CACHED keeps its
+    // old HOST_VISIBLE|HOST_COHERENT behaviour instead of failing admission.
+    if (preferred_extra != 0u) {
+        const int32_t preferred = select_memory_type(
+            type_count, property_flags, memory_type_bits,
+            base_required | preferred_extra, forbidden);
+        if (preferred >= 0) return preferred;
+    }
+    return select_memory_type(type_count, property_flags, memory_type_bits,
+                              base_required, forbidden);
+}
+
 const char* check_convert(const ConvertRequest& r, uint64_t* peak_buffer_bytes) {
     uint64_t scratch = 0; // per call: no state shared between threads
     uint64_t* peak = peak_buffer_bytes ? peak_buffer_bytes : &scratch;
