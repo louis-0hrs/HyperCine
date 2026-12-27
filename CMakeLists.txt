@@ -417,6 +417,14 @@ if(HYPERCINE_BUILD_TESTS)
     add_test(NAME wavelet_cpu_bounds COMMAND test_wavelet_cpu_bounds)
     set_tests_properties(wavelet_cpu_bounds PROPERTIES LABELS "cpu;api;memory-safety")
 
+    # Issue #47: pin the scalar CPU arithmetic witness on a synthetic flat
+    # 4:2:2 fixture. No wire-contract or Metal claim.
+    add_executable(test_inverse_cpu_arithmetic tests/test_inverse_cpu_arithmetic.cpp src/cpu/wavelet_cpu.cpp)
+    target_include_directories(test_inverse_cpu_arithmetic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    add_test(NAME cpu_inverse_arithmetic_discriminator COMMAND test_inverse_cpu_arithmetic)
+    set_tests_properties(cpu_inverse_arithmetic_discriminator PROPERTIES
+        LABELS "cpu;wavelet;arithmetic" TIMEOUT 60)
+
     # hypercine.h exposes upstream type definitions. Check it only in SDK mode;
     # the strict standalone compile database must remain entirely SDK-free.
     if(HYPERCINE_BUILD_UPSTREAM AND NOT HYPERCINE_BUILD_STANDALONE AND NOT HYPERCINE_BUILD_QUALITY_STATE_ONLY)
