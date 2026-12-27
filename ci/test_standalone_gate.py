@@ -903,7 +903,9 @@ class ConditionalCommandBindingTests(unittest.TestCase):
         python = sys.executable
         with tempfile.TemporaryDirectory() as directory:
             directory = Path(directory)
-            build = directory / 'build'
+            # main() resolves --build-dir; hosted Windows TEMP uses an 8.3
+            # short name, so resolve here too or target paths diverge.
+            build = (directory / 'build').resolve()
             build.mkdir()
             tools = {
                 'ffmpeg': str(directory / 'ffmpeg'),
