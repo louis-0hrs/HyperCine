@@ -148,11 +148,35 @@ if(TARGET CFHDCodecStatic)
     add_test(NAME test_avi_sample
         COMMAND test_avi_sample "${CMAKE_SOURCE_DIR}/upstream/Example/videos/CFHDsample422.AVI"
     )
+
+    # Issue #16 S2: Phase 3B-0 capability baseline probe (research harness).
+    # Drives the unchanged upstream encoder, walks tags without the production
+    # gate, and decodes with the upstream reference. It enables no new
+    # production format and makes no pixel-correctness claim.
+    add_executable(test_decode_phase3b0
+        test_decode_phase3b0.cpp
+        seh_guard.c
+        ${CMAKE_SOURCE_DIR}/upstream/Example/readavi.cpp
+        ${CMAKE_SOURCE_DIR}/upstream/Example/mp4reader.cpp
+        ${CMAKE_SOURCE_DIR}/upstream/Example/fileio.cpp)
+    target_compile_definitions(test_decode_phase3b0 PRIVATE _ALLOCATOR=1)
+    target_link_libraries(test_decode_phase3b0 PRIVATE HyperCine::Decoder hypercine_wavelet CFHDCodecStatic)
+    if(WIN32)
+        target_link_libraries(test_decode_phase3b0 PRIVATE psapi)
+    endif()
+    # Issue #16 S2: the probe writes its regenerated JSON output into the build
+    # tree and verifies the committed pinned fixtures and baseline facts, so a
+    # test run never rewrites tracked evidence.
+    add_test(NAME test_decode_phase3b0 COMMAND test_decode_phase3b0
+        "${CMAKE_CURRENT_BINARY_DIR}/phase3b0_results"
+        "${CMAKE_SOURCE_DIR}/tests/fixtures/phase3b0"
+        "${CMAKE_SOURCE_DIR}")
+    set_tests_properties(test_decode_phase3b0 PROPERTIES TIMEOUT 1800)
 else()
     # test_transform_wavelet above deliberately stays: it compiles the frozen
     # WaveletDemo helper sources but links no SDK archive.
     hypercine_test_needs_sdk(
-        test_codec_roundtrip test_yuy2_stability test_avi_sample)
+        test_codec_roundtrip test_yuy2_stability test_avi_sample test_decode_phase3b0)
 endif()
 
 # 4. Phase 1A CUDA wavelet transform test
