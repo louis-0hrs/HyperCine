@@ -59,6 +59,15 @@ scalar CPU path), and covers padded storage rejection without GPU traffic,
 failure after real GPU completion with backend retention, `Reset`, and two
 concurrent 16-frame sessions with opposite hashing policies.
 
+`tests/encoder_capability/test_encoder_cuda_backend_proof.cpp` is the #34 S5
+native admission proof (`encoder_cuda_backend_proof`, same CUDA-only
+GPU-required registration): it records the runtime device/driver identity, the
+six qualified geometries up to the maximum 3840x2160 and their unqualified or
+over-budget refusals, required-GPU abort and explicit opt-in fallback reasons,
+and compares one real CUDA dispatch at 128x24 and 3840x2160 against an
+independent explicit-scalar session. Its dated receipt is
+`docs/validation/ISSUE34_S5_CUDA_BACKEND_20261225.md`.
+
 Configure the SDK-free standalone build with tests, external decode required and
 CUDA enabled. The build must use one consistent host compiler: on this host the
 default GCC 14.2 front end combined with the toolkit's GCC 13 library path fails

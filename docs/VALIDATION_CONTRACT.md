@@ -8,11 +8,12 @@ valid only for its measured scope.
 
 ## Product goals and dialects
 
-Build a standards-correct VC-5 encoder **and** decoder; retain GoPro as an
-engineering reference and preserve bidirectional CineForm compatibility.
-HyperCine must read valid GoPro CFHD in its declared supported domain and emit
-CFHD that correctly decodes in the corresponding GoPro and independent decoder
-builds. Application, container and active-metadata behavior need their own tests.
+Build a standards-correct VC-5 encoder **and** decoder and preserve
+bidirectional CineForm compatibility. Use pinned GoPro evidence for declared
+legacy CFHD compatibility. HyperCine must read valid GoPro CFHD in its declared
+supported domain and emit CFHD that correctly decodes in the corresponding GoPro
+and independent decoder builds. Application, container and active-metadata
+behavior need their own tests.
 
 Prefer VC-5 choices that also interoperate wherever the standard permits and
 measure that interoperability. Do not assume that every legal VC-5 feature is
@@ -44,6 +45,13 @@ Universal GoPro encoder-byte identity is not the product objective. It remains
 valuable for existing regression contracts and differential diagnosis. No current
 test is removed, renamed, skipped or weakened by this document. Normative decoder
 exactness and internal determinism remain strict.
+
+Keep exact same-packet pixel comparisons against independently qualified
+expectations in the declared domain. Use the applicable normative outputs or
+independently validated mathematical or reference evidence for pixel correctness.
+FFmpeg serves as a smoke test or separately labeled compatibility candidate. Its
+output alone cannot establish pixel correctness or conformance. Nondeterministic
+reference output is `UNQUALIFIED`.
 
 For the standards lane, [RP 2073-2:2022, sections 9.1-9.4](https://pub.smpte.org/latest/rp2073-2/rp2073-2-2022.pdf)
 distinguishes bitstream, decoder and metadata checks. The bitstream procedure
@@ -97,10 +105,15 @@ never rewrite old records or claim retrospective attestation.
 
 ## Multigeneration quality
 
-For fixed encoder/decoder configuration and defined state, run
-`x[n+1] = D(E(x[n]))`. Execute every intervening generation. The experiment in
-[#383](https://github.com/louis-0hrs/HyperCine/issues/383) starts CPU-first, using
-synthetic fields, ramps, edges and seeded noise, then admitted real test cases.
+Product generation quality under [#383](https://github.com/louis-0hrs/HyperCine/issues/383)
+requires `x[n+1] = HyperCineDecode(HyperCineEncode(x[n]))` with pinned native mode,
+format, precision and state. Execute every intervening generation. Start CPU-first
+with synthetic fields, ramps, edges and seeded noise, then admitted real cases.
+If a qualified HyperCine decoder is unavailable for the domain, report product
+quality as `BLOCKED` and prioritize the native decoder. Historical FFmpeg-only
+and HyperCine-encode/FFmpeg-decode reports remain diagnostic records. Do not run
+new FFmpeg generation-loss campaigns or compensate for FFmpeg rounding in
+HyperCine. Existing required regressions run in their declared scope.
 
 Distinguish initial losslessness (`x[1] == x[0]`), no additional measured loss
 (`x[n] == x[1]` for all tested n >= 2), later stabilization, and continuing drift
@@ -126,7 +139,12 @@ merely to improve results. Qualify decoder stability before interpreting drift.
 Harness controls include identity, an idempotent quantizer, deliberately drifting
 and cycling transforms, wrong channels/range, missing or unstable decoders, and
 the accidental reuse of `x[0]`. Test the actual chained inputs, not just the final
-score. Include HyperCine, qualified GoPro and mixed CFHD chains where available.
+score. Confine any external attribution to a reproducible HyperCine acceptance
+blocker under [AGENTS.md §1](../AGENTS.md#1-upstream-immutability-absolute-rule).
+Preserve the independent same-packet pixel and interoperability tests above.
+
+The remaining examples in this section document historical FFmpeg-based controls
+and existing regression commands. They do not direct new quality measurements.
 
 ### Read TV-range excursions separately from PSNR
 
@@ -210,9 +228,9 @@ separate instances. Reusing an SDK decoder handle remains untested
 (`sdk_session_reuse` is `NOT_RUN`). Treat absent evidence as unmeasured.
 Repeat agreement alone cannot establish pixel correctness.
 
-From the checkout root, bind `HYPERCINE_FFMPEG` to a trusted local executable
-and `HYPERCINE_FFMPEG_SHA256` to its independently verified digest. Run this
-POSIX shell example with scratch space outside the checkout:
+The historical FFmpeg-only reproduction command binds `HYPERCINE_FFMPEG`
+to a trusted local executable and `HYPERCINE_FFMPEG_SHA256` to its independently
+verified digest. It used the checkout root and scratch space outside the checkout:
 
 ```sh
 (
@@ -248,6 +266,38 @@ luma rail hits, but `film1` had 4,096 luma samples below 64 and 4,096 above
 940, while `film2` had none. Treat those counts as build- and case-specific,
 not universal presets or acceptance thresholds. This measures a synthetic
 FFmpeg chain, not HyperCine quality, GoPro interoperability or VC-5 conformance.
+
+### Read the HyperCine-encoder / FFmpeg-decoder control separately
+
+`tools/measure_hypercine_generations.py` drives the standalone HyperCine CPU
+encoder (`--input-yuv422p10le`) and a pinned FFmpeg decoder for one 128x64
+native yuv422p10le chain. It is **not** a HyperCine-to-HyperCine, GoPro or
+VC-5 qualification: the decoder remains FFmpeg. Each generation is a fresh
+single-frame encoder and decoder process. The report records the actual
+`quant` and `scale` arrays and rate `state` read from the encoder trace for
+every generation, plus packet and AVI hashes. Multi-frame adaptive sequence
+state, a HyperCine production decoder and coefficient-domain instrumentation
+remain `NOT_RUN` or `NOT_MEASURED` unless a report explicitly records them.
+
+Both executables are bound by SHA-256; a wrong digest, missing or oversized
+encoder output, malformed trace, missing or extra output file, unstable
+decoder repeat or scratch escape refuses before a result is published. The
+bounded control's receipt is
+[ISSUE383_HYPERCINE_GENERATION_CONTROL_20261226.md](validation/ISSUE383_HYPERCINE_GENERATION_CONTROL_20261226.md).
+The historical reproduction command used the checkout root, a trusted local
+FFmpeg, the built standalone encoder, and scratch space outside the checkout:
+
+```sh
+python3 -B tools/measure_hypercine_generations.py \
+  --hypercine-encoder "$HYPERCINE_ENCODER" \
+  --hypercine-encoder-sha256 "$HYPERCINE_ENCODER_SHA256" \
+  --ffmpeg "$HYPERCINE_FFMPEG" --ffmpeg-sha256 "$HYPERCINE_FFMPEG_SHA256" \
+  --case ramp --quality film3 --output "$HYPERCINE_REPORT_OUTPUT"
+```
+
+This receipt records a mixed-path control in the declared pixel domain. It
+establishes neither a product-quality threshold nor a GoPro interoperability
+or normative VC-5 conformance verdict.
 
 ## Run the synthetic VC-5 evidence check
 
