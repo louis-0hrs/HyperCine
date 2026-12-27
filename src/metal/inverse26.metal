@@ -78,3 +78,13 @@ kernel void inverse_horizontal26(device const short* low [[buffer(0)]],
     dst[out] = short(pair.x);
     dst[out + 1u] = short(pair.y);
 }
+
+kernel void scale_plane4(device short* dst [[buffer(0)]],
+                         constant Inverse1DArgs& a [[buffer(1)]],
+                         uint2 pos [[thread_position_in_grid]]) {
+    if (pos.x >= a.width || pos.y >= a.height) return;
+    int v = int(dst[pos.y * a.dst_stride + pos.x]) * 4;
+    if (v > 32767) v = 32767;
+    if (v < -32768) v = -32768;
+    dst[pos.y * a.dst_stride + pos.x] = short(v);
+}

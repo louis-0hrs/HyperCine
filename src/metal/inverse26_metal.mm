@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 
 #include "metal_inverse.h"
+#include "metal_inverse_experimental.h"
 #include "inverse26_contract.h"
 #include "inverse26_msl.h"
 
@@ -20,6 +21,7 @@ namespace hypercine::detail {
 namespace {
 
 std::atomic<int> g_force_unavailable{0};
+std::atomic<int> g_force_scale_unavailable{0};
 thread_local std::string g_last_error;
 
 void SetError(const char* message) { g_last_error = message ? message : ""; }
@@ -37,6 +39,7 @@ struct Pipelines {
     id<MTLCommandQueue> queue = nil;
     id<MTLComputePipelineState> vertical = nil;
     id<MTLComputePipelineState> horizontal = nil;
+    id<MTLComputePipelineState> scale4 = nil;
     std::string name;
     std::string error;
 };
@@ -84,7 +87,16 @@ Pipelines Compile() {
         };
         out.vertical = make(@"inverse_vertical26");
         out.horizontal = make(@"inverse_horizontal26");
-        if (!out.vertical || !out.horizontal) out.device = nil;
+        if (!out.vertical || !out.horizontal) {
+            out.device = nil;
+            return out;
+        }
+        // Scale is opt-in. A missing scale pipeline must not disable the
+        // unscaled 1D, spatial or chain entries on the same device.
+        if (!g_force_scale_unavailable.load(std::memory_order_relaxed)) {
+            out.scale4 = make(@"scale_plane4");
+        }
+        if (!out.scale4 && out.error.empty()) out.error = "Metal scale pipeline unavailable";
     }
     return out;
 }
@@ -101,6 +113,24 @@ id<MTLBuffer> StagedBuffer(id<MTLDevice> device, const int16_t* source, int rows
         StageActiveRows(static_cast<int16_t*>(buffer.contents), source, rows, columns, stride);
     }
     return buffer;
+}
+
+std::size_t Bytes(int rows, int stride) {
+    return static_cast<std::size_t>(rows) * static_cast<std::size_t>(stride) * sizeof(int16_t);
+}
+
+void CopyActiveRows(void* dst, const int16_t* src, int rows, int columns, int stride) {
+    auto* out = static_cast<int16_t*>(dst);
+    for (int y = 0; y < rows; ++y) {
+        std::memcpy(out + static_cast<std::size_t>(y) * stride,
+                    src + static_cast<std::size_t>(y) * stride,
+                    static_cast<std::size_t>(columns) * sizeof(int16_t));
+    }
+}
+
+id<MTLBuffer> Upload(id<MTLDevice> device, const void* data, std::size_t bytes) {
+    if (bytes > device.maxBufferLength) return nil;
+    return [device newBufferWithBytes:data length:bytes options:MTLResourceStorageModeShared];
 }
 
 HyperCineStatus Dispatch1D(InverseKind kind, const int16_t* low, int low_stride, const int16_t* high,
@@ -171,6 +201,40 @@ HyperCineStatus Dispatch1D(InverseKind kind, const int16_t* low, int low_stride,
     return HYPERCINE_STATUS_SUCCESS;
 }
 
+id<MTLBuffer> ChainBuffer(bool recycle, NSArray* used, id<MTLDevice> device, std::size_t bytes, const void* src) {
+    // One chain at a time. The idle list is process-global and unsynchronized.
+    static NSMutableArray* idle = nil;
+    static NSMutableArray* live = nil;
+    if (!idle) {
+        idle = [NSMutableArray new];
+        live = [NSMutableArray new];
+    }
+    if (recycle) {
+        for (id<MTLBuffer> buffer in used) [idle addObject:buffer];
+        return nil;
+    }
+    for (NSUInteger i = 0; i < idle.count; ++i) {
+        id<MTLBuffer> existing = idle[i];
+        if (existing.length == bytes) {
+            [idle removeObjectAtIndex:i];
+            if (src) std::memcpy(existing.contents, src, bytes);
+            return existing;
+        }
+    }
+    if (!device || bytes > device.maxBufferLength) return nil;
+    id<MTLBuffer> created = src ? [device newBufferWithBytes:src length:bytes options:MTLResourceStorageModeShared]
+                                : [device newBufferWithLength:bytes options:MTLResourceStorageModeShared];
+    if (created) [live addObject:created];
+    return created;
+}
+
+id<MTLBuffer> ChainUploadRows(id<MTLDevice> device, int rows, int columns, int stride, const int16_t* src) {
+    id<MTLBuffer> buffer = ChainBuffer(false, nil, device, ActiveSpanBytes(rows, columns, stride), nullptr);
+    if (!buffer) return nil;
+    CopyActiveRows(buffer.contents, src, rows, columns, stride);
+    return buffer;
+}
+
 }  // namespace
 
 bool MetalInverseDevicePresent() {
@@ -189,6 +253,10 @@ const char* MetalInverseLastError() { return g_last_error.c_str(); }
 
 void MetalInverseTestForceUnavailable(bool force) {
     g_force_unavailable.store(force ? 1 : 0, std::memory_order_relaxed);
+}
+
+void MetalInverseTestForceScaleUnavailable(bool force) {
+    g_force_scale_unavailable.store(force ? 1 : 0, std::memory_order_relaxed);
 }
 
 HyperCineStatus MetalInverseVertical26(const int16_t* lowpass, int low_stride, const int16_t* highpass,
@@ -318,6 +386,239 @@ HyperCineStatus MetalInverseSpatial2D(const int16_t* ll, int ll_stride, const in
             return HYPERCINE_STATUS_NOT_SUPPORTED;
         }
         PublishActiveRows(dst, static_cast<const int16_t*>(dst_buf.contents), recon_h, recon_w, dst_stride);
+    }
+    return HYPERCINE_STATUS_SUCCESS;
+}
+
+HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* levels, int count) {
+    SetError("");
+    if (!levels || count < 1 || count > 6) {
+        SetError("invalid argument");
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+    int dst_stride_of[6] = {};
+    int carried_stride = 0;
+    bool needs_scale = false;
+    for (int i = 0; i < count; ++i) {
+        const MetalInverseChainLevel& level = levels[i];
+        const bool host_ll = i == 0;
+        if (level.scale_after != 0 && level.scale_after != 2) {
+            SetError("invalid argument");
+            return HYPERCINE_STATUS_INVALID_ARGUMENT;
+        }
+        if (level.scale_after == 2) needs_scale = true;
+        if (level.width < 3 || level.height < 3 || level.width > (std::numeric_limits<int>::max)() / 2 ||
+            level.height > (std::numeric_limits<int>::max)() / 2 || !level.lh || !level.hl || !level.hh) {
+            SetError("invalid argument");
+            return HYPERCINE_STATUS_INVALID_ARGUMENT;
+        }
+        if (host_ll) {
+            if (!level.ll) {
+                SetError("invalid argument");
+                return HYPERCINE_STATUS_INVALID_ARGUMENT;
+            }
+        } else if (level.ll || level.width != levels[i - 1].width * 2 || level.height != levels[i - 1].height * 2) {
+            SetError("invalid argument");
+            return HYPERCINE_STATUS_INVALID_ARGUMENT;
+        }
+        const int ll_stride = host_ll ? level.ll_stride : carried_stride;
+        const int recon_w = level.width * 2;
+        const int recon_h = level.height * 2;
+        int dst_stride = 0;
+        if (level.snapshot) {
+            dst_stride = level.snapshot_stride;
+        } else {
+            // Reject before signed alignment in int; the stride must fit before
+            // it is narrowed to the device argument.
+            if (recon_w > (std::numeric_limits<int>::max)() - 7) {
+                SetError("invalid argument");
+                return HYPERCINE_STATUS_INVALID_ARGUMENT;
+            }
+            const long long aligned = (static_cast<long long>(recon_w) + 7) & ~7LL;
+            if (aligned > (std::numeric_limits<int>::max)()) {
+                SetError("invalid argument");
+                return HYPERCINE_STATUS_INVALID_ARGUMENT;
+            }
+            dst_stride = static_cast<int>(aligned);
+        }
+        if (ll_stride < level.width || dst_stride < recon_w ||
+            !ExtentFits(level.width, level.height, ll_stride) ||
+            !ExtentFits(level.width, level.height, level.lh_stride) ||
+            !ExtentFits(level.width, level.height, level.hl_stride) ||
+            !ExtentFits(level.width, level.height, level.hh_stride) ||
+            !ExtentFits(level.width, recon_h, level.width) ||
+            !ExtentFits(recon_w, recon_h, dst_stride) ||
+            !IndexFits(level.height, ll_stride, level.width) ||
+            !IndexFits(level.height, level.lh_stride, level.width) ||
+            !IndexFits(level.height, level.hl_stride, level.width) ||
+            !IndexFits(level.height, level.hh_stride, level.width) ||
+            !IndexFits(recon_h, level.width, level.width) ||
+            !IndexFits(recon_h, dst_stride, recon_w)) {
+            SetError("invalid argument");
+            return HYPERCINE_STATUS_INVALID_ARGUMENT;
+        }
+        dst_stride_of[i] = dst_stride;
+        carried_stride = dst_stride;
+    }
+    if (g_force_unavailable.load(std::memory_order_relaxed)) {
+        SetError("Metal inverse forced unavailable");
+        return HYPERCINE_STATUS_NOT_SUPPORTED;
+    }
+    const Pipelines& gpu = Library();
+    if (!gpu.device || !gpu.queue || !gpu.vertical || !gpu.horizontal) {
+        SetError(gpu.error.empty() ? "No Metal device" : gpu.error.c_str());
+        return HYPERCINE_STATUS_NOT_SUPPORTED;
+    }
+    if (needs_scale && !gpu.scale4) {
+        SetError(gpu.error.empty() ? "Metal scale pipeline unavailable" : gpu.error.c_str());
+        return HYPERCINE_STATUS_NOT_SUPPORTED;
+    }
+    const std::size_t limit = gpu.device.maxBufferLength;
+    for (int i = 0; i < count; ++i) {
+        const MetalInverseChainLevel& level = levels[i];
+        const int recon_h = level.height * 2;
+        const int ll_stride = i == 0 ? level.ll_stride : dst_stride_of[i - 1];
+        const std::size_t sizes[] = {ActiveSpanBytes(level.height, level.width, ll_stride),
+                                     ActiveSpanBytes(level.height, level.width, level.lh_stride),
+                                     ActiveSpanBytes(level.height, level.width, level.hl_stride),
+                                     ActiveSpanBytes(level.height, level.width, level.hh_stride),
+                                     Bytes(recon_h, level.width), Bytes(recon_h, dst_stride_of[i])};
+        for (std::size_t bytes : sizes) {
+            if (bytes > limit) {
+                SetError("Metal buffer capacity exceeded");
+                return HYPERCINE_STATUS_OUT_OF_MEMORY;
+            }
+        }
+    }
+    @autoreleasepool {
+        NSMutableArray* kept = [NSMutableArray array];
+        struct RecycleOnExit {
+            NSMutableArray* buffers;
+            ~RecycleOnExit() { if (buffers) ChainBuffer(true, buffers, nil, 0, nullptr); }
+        } recycle_on_exit{kept};
+        id<MTLBuffer> carried = nil;
+        carried_stride = 0;
+        id<MTLBuffer> dsts[6] = {};
+        int recon_widths[6] = {};
+        int recon_heights[6] = {};
+        id<MTLCommandBuffer> command = [gpu.queue commandBuffer];
+        if (!command) {
+            SetError("Metal command allocation failed");
+            return HYPERCINE_STATUS_NOT_SUPPORTED;
+        }
+        auto keep = [&](id<MTLBuffer> buffer) -> id<MTLBuffer> {
+            if (buffer) [kept addObject:buffer];
+            return buffer;
+        };
+        for (int i = 0; i < count; ++i) {
+            const MetalInverseChainLevel& level = levels[i];
+            const int recon_w = level.width * 2;
+            const int recon_h = level.height * 2;
+            const int mid_stride = level.width;
+            const int dst_stride = dst_stride_of[i];
+            id<MTLBuffer> ll_buf = nil;
+            int ll_stride = 0;
+            if (i == 0) {
+                ll_buf = keep(ChainUploadRows(gpu.device, level.height, level.width, level.ll_stride, level.ll));
+                ll_stride = level.ll_stride;
+            } else {
+                ll_buf = carried;
+                ll_stride = carried_stride;
+            }
+            id<MTLBuffer> hl_buf = keep(
+                ChainUploadRows(gpu.device, level.height, level.width, level.hl_stride, level.hl));
+            id<MTLBuffer> lh_buf = keep(
+                ChainUploadRows(gpu.device, level.height, level.width, level.lh_stride, level.lh));
+            id<MTLBuffer> hh_buf = keep(
+                ChainUploadRows(gpu.device, level.height, level.width, level.hh_stride, level.hh));
+            id<MTLBuffer> mid_low = keep(ChainBuffer(false, nil, gpu.device, Bytes(recon_h, mid_stride), nullptr));
+            id<MTLBuffer> mid_high = keep(ChainBuffer(false, nil, gpu.device, Bytes(recon_h, mid_stride), nullptr));
+            id<MTLBuffer> dst_buf = keep(ChainBuffer(false, nil, gpu.device, Bytes(recon_h, dst_stride), nullptr));
+            if (!ll_buf || !hl_buf || !lh_buf || !hh_buf || !mid_low || !mid_high || !dst_buf) {
+                SetError("Metal buffer allocation failed");
+                return HYPERCINE_STATUS_OUT_OF_MEMORY;
+            }
+            auto dispatch_vertical = [&](id<MTLBuffer> low, id<MTLBuffer> high, uint32_t low_s, uint32_t high_s,
+                                         id<MTLBuffer> out) -> bool {
+                id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+                if (!encoder) return false;
+                Args args{static_cast<uint32_t>(level.width), static_cast<uint32_t>(level.height), low_s, high_s,
+                          static_cast<uint32_t>(mid_stride)};
+                [encoder setComputePipelineState:gpu.vertical];
+                [encoder setBuffer:low offset:0 atIndex:0];
+                [encoder setBuffer:high offset:0 atIndex:1];
+                [encoder setBuffer:out offset:0 atIndex:2];
+                [encoder setBytes:&args length:sizeof(args) atIndex:3];
+                const NSUInteger tx = std::min<NSUInteger>(gpu.vertical.threadExecutionWidth, 32);
+                const NSUInteger ty = std::min<NSUInteger>(8, gpu.vertical.maxTotalThreadsPerThreadgroup / tx);
+                [encoder dispatchThreads:MTLSizeMake(level.width, level.height, 1)
+                   threadsPerThreadgroup:MTLSizeMake(tx, ty ? ty : 1, 1)];
+                [encoder endEncoding];
+                return true;
+            };
+            if (!dispatch_vertical(ll_buf, hl_buf, static_cast<uint32_t>(ll_stride),
+                                   static_cast<uint32_t>(level.hl_stride), mid_low) ||
+                !dispatch_vertical(lh_buf, hh_buf, static_cast<uint32_t>(level.lh_stride),
+                                   static_cast<uint32_t>(level.hh_stride), mid_high)) {
+                SetError("Metal vertical encoder allocation failed");
+                return HYPERCINE_STATUS_NOT_SUPPORTED;
+            }
+            id<MTLComputeCommandEncoder> encoder = [command computeCommandEncoder];
+            if (!encoder) {
+                SetError("Metal horizontal encoder allocation failed");
+                return HYPERCINE_STATUS_NOT_SUPPORTED;
+            }
+            Args args{static_cast<uint32_t>(level.width), static_cast<uint32_t>(recon_h),
+                      static_cast<uint32_t>(mid_stride), static_cast<uint32_t>(mid_stride),
+                      static_cast<uint32_t>(dst_stride)};
+            [encoder setComputePipelineState:gpu.horizontal];
+            [encoder setBuffer:mid_low offset:0 atIndex:0];
+            [encoder setBuffer:mid_high offset:0 atIndex:1];
+            [encoder setBuffer:dst_buf offset:0 atIndex:2];
+            [encoder setBytes:&args length:sizeof(args) atIndex:3];
+            const NSUInteger tx = std::min<NSUInteger>(gpu.horizontal.threadExecutionWidth, 32);
+            const NSUInteger ty = std::min<NSUInteger>(8, gpu.horizontal.maxTotalThreadsPerThreadgroup / tx);
+            [encoder dispatchThreads:MTLSizeMake(level.width, recon_h, 1)
+               threadsPerThreadgroup:MTLSizeMake(tx, ty ? ty : 1, 1)];
+            [encoder endEncoding];
+            if (level.scale_after == 2) {
+                id<MTLComputeCommandEncoder> scale = [command computeCommandEncoder];
+                if (!scale) {
+                    SetError("Metal scale encoder allocation failed");
+                    return HYPERCINE_STATUS_NOT_SUPPORTED;
+                }
+                Args scale_args{static_cast<uint32_t>(recon_w), static_cast<uint32_t>(recon_h), 0u, 0u,
+                                static_cast<uint32_t>(dst_stride)};
+                [scale setComputePipelineState:gpu.scale4];
+                [scale setBuffer:dst_buf offset:0 atIndex:0];
+                [scale setBytes:&scale_args length:sizeof(scale_args) atIndex:1];
+                const NSUInteger sx = std::min<NSUInteger>(gpu.scale4.threadExecutionWidth, 32);
+                const NSUInteger sy = std::min<NSUInteger>(8, gpu.scale4.maxTotalThreadsPerThreadgroup / sx);
+                [scale dispatchThreads:MTLSizeMake(recon_w, recon_h, 1)
+                   threadsPerThreadgroup:MTLSizeMake(sx, sy ? sy : 1, 1)];
+                [scale endEncoding];
+            }
+            carried = dst_buf;
+            carried_stride = dst_stride;
+            dsts[i] = dst_buf;
+            recon_widths[i] = recon_w;
+            recon_heights[i] = recon_h;
+        }
+        [command commit];
+        [command waitUntilCompleted];
+        if (command.status != MTLCommandBufferStatusCompleted) {
+            SetError("Metal inverse command failed");
+            return HYPERCINE_STATUS_NOT_SUPPORTED;
+        }
+        for (int i = 0; i < count; ++i) {
+            if (!levels[i].snapshot) continue;
+            const auto* src = static_cast<const int16_t*>(dsts[i].contents);
+            for (int y = 0; y < recon_heights[i]; ++y) {
+                std::memcpy(levels[i].snapshot + static_cast<std::size_t>(y) * levels[i].snapshot_stride,
+                            src + static_cast<std::size_t>(y) * dst_stride_of[i],
+                            static_cast<std::size_t>(recon_widths[i]) * sizeof(int16_t));
+            }
+        }
     }
     return HYPERCINE_STATUS_SUCCESS;
 }
