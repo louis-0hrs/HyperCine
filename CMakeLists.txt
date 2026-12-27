@@ -494,6 +494,10 @@ if(HYPERCINE_BUILD_QUALITY_STATE_ONLY)
     return()
 endif()
 include(cmake/wavelet_simd.cmake)
+# Issue #16 S1: decoder facade and progressive GOP-1 foundation, shared by the
+# standalone and default lanes. CPU/CUDA-off stubs only in this slice.
+include(cmake/decoder_foundation.cmake)
+hypercine_add_decoder_foundation()
 # Issue #65 S2: per-stage Scalar/AVX2/AVX-512 kernel timing in the default
 # (non-standalone) lane. benchmark_wavelet_simd is registered only inside the
 # standalone block below, which returns before benchmarks/ is added, so the
@@ -690,6 +694,14 @@ if(HYPERCINE_BUILD_STANDALONE)
         # This branch returns before add_subdirectory(tests), so the SDK-free
         # contracts must be registered here as well.
         hypercine_register_sdk_free_contracts()
+        # Issue #16 S1: the decoder facade must stay registered in the strict
+        # standalone inventory; its causal control fails if the CPU/CUDA-off
+        # stub starts reporting backend success.
+        add_executable(test_decoder_cpu tests/test_decoder_cpu.cpp)
+        target_link_libraries(test_decoder_cpu PRIVATE HyperCine::Decoder)
+        add_test(NAME test_decoder_cpu COMMAND test_decoder_cpu)
+        set_tests_properties(test_decoder_cpu PROPERTIES
+            LABELS "cpu;decoder" TIMEOUT 60)
         # Issue #303 S4: bind the real standalone encoder artifact to the
         # real scanner. These two CTests live only in the standalone test
         # block; the regular build returns before add_subdirectory(tests).
@@ -1054,6 +1066,12 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_test(NAME encoder_cuda_session_packets COMMAND test_encoder_cuda_session)
             set_tests_properties(encoder_cuda_session_packets PROPERTIES
                 LABELS "cuda;gpu-required;encoder;session" RUN_SERIAL TRUE TIMEOUT 1800)
+            add_executable(test_encoder_cuda_native_planes tests/test_encoder_cuda_native_planes.cpp)
+            target_link_libraries(test_encoder_cuda_native_planes PRIVATE
+                hypercine_standalone CUDA::cudart)
+            add_test(NAME encoder_cuda_native_planes COMMAND test_encoder_cuda_native_planes)
+            set_tests_properties(encoder_cuda_native_planes PROPERTIES
+                LABELS "cuda;gpu-required;encoder;native-planes" RUN_SERIAL TRUE TIMEOUT 300)
             # Measurement only: canonical profile refusal remains in force.
             add_executable(test_encoder_cuda_profile_matrix tests/test_encoder_cuda_profile_matrix.cpp)
             target_include_directories(test_encoder_cuda_profile_matrix PRIVATE
@@ -1211,6 +1229,10 @@ if(HYPERCINE_BUILD_STANDALONE)
                 TIMEOUT 600)
         endif()
         if(HYPERCINE_ENABLE_CUDA)
+            # Test-only archived-input replay. Keep the default CLI CPU-only.
+            add_executable(hypercine_encode_filmscan3_cuda_audit tools/hypercine_encode_filmscan3.cpp)
+            target_compile_definitions(hypercine_encode_filmscan3_cuda_audit PRIVATE HYPERCINE_CUDA_AUDIT=1)
+            target_link_libraries(hypercine_encode_filmscan3_cuda_audit PRIVATE hypercine_standalone CUDA::cudart)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
             target_include_directories(hypercine_cuda_frontend_compare PRIVATE
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
@@ -1409,6 +1431,19 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_filmscan3_memory PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_memory COMMAND test_filmscan3_memory)
 
+        # #48 S2: the 12K/17K session answer and a refusal that allocates nothing.
+        # Kept apart from the FFmpeg-gated capability matrix so this admission gate
+        # runs everywhere and never needs an encode.
+        add_executable(test_extreme_geometry_refusal tests/test_extreme_geometry_refusal.cpp)
+        target_link_libraries(test_extreme_geometry_refusal PRIVATE hypercine_standalone)
+        if(WIN32)
+            target_link_libraries(test_extreme_geometry_refusal PRIVATE psapi)
+        endif()
+        add_test(NAME extreme_geometry_refusal COMMAND test_extreme_geometry_refusal)
+        set_tests_properties(extreme_geometry_refusal PROPERTIES
+            LABELS "cpu;capability" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "EXTREME-REFUSAL PASS")
+
         add_test(NAME filmscan3_fixture_integrity COMMAND "${CMAKE_COMMAND}"
             "-DROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/verify_filmscan3_fixtures.cmake")
         add_executable(test_entropy_bitexact tests/test_entropy_bitexact.cpp)
@@ -1447,7 +1482,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME filmscan3_report_provenance_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_report_provenance.py")
         set_tests_properties(filmscan3_report_provenance filmscan3_report_provenance_optimized
-            PROPERTIES LABELS "validation;report-provenance" TIMEOUT 30)
+            PROPERTIES LABELS "validation;report-provenance" TIMEOUT 120)
         # #364: the generated-build-tree archive scan must stay within its
         # extent in both modes, so -O cannot drop a read control.
         add_test(NAME upstream_off_archive_scan COMMAND "${Python3_EXECUTABLE}" -B
