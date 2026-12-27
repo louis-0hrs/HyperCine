@@ -168,8 +168,12 @@ statistics use the first repeat from each decoder/conversion arm.
 calls `DecodeSample` for every archived packet in order, writing only the sampled
 frames. FFmpeg decodes the same multi-frame AVI and a `select` filter emits the
 same frame indices. The report records stateful and independent SDK hashes,
-FFmpeg hashes, reproducibility, and per-frame p10 statistics. Rate-control state
-that the sequence manifest does not model is not claimed.
+FFmpeg hashes, reproducibility, and per-frame p10 statistics. Every sampled frame
+from every repeat and each independent SDK control must have the expected p10
+byte length and zero upper six bits in every sample before its hash is recorded.
+Malformed output aborts without writing a new report; valid but differing
+repeats are reported as unstable. Rate-control state that the sequence manifest
+does not model is not claimed.
 
 Under the sequence work directory, `ffmpeg-selected-<repeat>.p10` retains the
 complete selected-frame stream from each repeat in decode order. Extracted
