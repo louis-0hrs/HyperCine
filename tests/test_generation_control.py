@@ -31,6 +31,7 @@ HC_SPEC.loader.exec_module(hc)
 # The shared supervisor is the production dependency of the command boundary;
 # the mutations below load disposable copies of these exact bytes.
 import compat_process  # noqa: E402
+import summarize_hypercine_generations as matrix  # noqa: E402
 
 COUNTS = (4, 2, 2)
 RGB_COUNTS = (4, 4, 4)
@@ -2645,6 +2646,65 @@ class HyperCineGenerationControls(unittest.TestCase):
                     with self.assertRaisesRegex(RuntimeError, "unexpected scratch entry"):
                         ledger.settle()
                     self.assertEqual(mutant.HyperCineScratchLedger(scratch, 100).settle(), 0)
+
+
+class HyperCineQualityMatrix(unittest.TestCase):
+    def make_case(self, cycling=False):
+        source = m.pattern("flat")
+        shifted = struct.pack("<H", 513) + source[2:]
+
+        def step(previous, n):
+            output = source if cycling and n % 2 == 0 else shifted
+            return output, {
+                "encoder_quality_option": "film3", "hypercine_quality_option": "filmscan3",
+                "worker_configuration": hc.worker_configuration(repeat=n == 1),
+                "quant": [1] * 36, "scale": [1] * 36, "encoder_state": {
+                    "frame_index": 0, "fs_rate_limiter": 4,
+                    "previous_sample_bytes": 0, "fs_overbitrate": 0,
+                },
+                "packet_sha256": hc.sha256(previous), "packet_bytes": 100,
+            }
+
+        case = m.run_chain(source, step)
+        first = hc.sha256(shifted)
+        case.update(fresh_process_decoder_repeat_sha256=[first] * 5,
+                    same_process_decoder_repeat_sha256=[first] * 2, scratch_peak_bytes=100)
+        return case
+
+    def test_initial_loss_and_later_stability_are_separate(self):
+        result = matrix.summarize_case(self.make_case(), "flat", "film3")
+        self.assertFalse(result["initial_lossless"])
+        self.assertTrue(result["no_extra_loss_after_first"])
+        self.assertEqual(result["stable_since"], 1)
+        self.assertEqual(len(result["frames"]), 50)
+        self.assertEqual(result["checkpoints"]["50"]["versus_original"]["Y"]["max_abs_error"], 1)
+        self.assertEqual(result["checkpoints"]["50"]["versus_first"]["Y"]["psnr_db"], "Infinity")
+
+    def test_cycle_is_not_a_fixed_point(self):
+        result = matrix.summarize_case(self.make_case(cycling=True), "flat", "film3")
+        self.assertIsNone(result["stable_since"])
+        self.assertFalse(result["no_extra_loss_after_first"])
+        self.assertEqual(result["nonadjacent_repeats"][0], [0, 2])
+
+    def test_reject_broken_lineage_repeats_and_changed_tables(self):
+        case = self.make_case()
+        with mock.patch.dict(case["rows"][3], input_sha256=case["source_sha256"]):
+            with self.assertRaisesRegex(ValueError, "broken generation chain"):
+                matrix.summarize_case(case, "flat", "film3")
+        with mock.patch.dict(case, same_process_decoder_repeat_sha256=["0" * 64] * 2):
+            with self.assertRaisesRegex(ValueError, "unstable decoder"):
+                matrix.summarize_case(case, "flat", "film3")
+        with mock.patch.dict(case["rows"][10]["step_evidence"], quant=[2] * 36):
+            with self.assertRaisesRegex(ValueError, "encoder state"):
+                matrix.summarize_case(case, "flat", "film3")
+
+    def test_incomplete_matrix_does_not_publish(self):
+        with tempfile.TemporaryDirectory() as root:
+            output = Path(root) / "summary.json"
+            args = ["summarize", "--reports", root, "--output", str(output)]
+            with mock.patch.object(sys, "argv", args), self.assertRaises(SystemExit):
+                matrix.main()
+            self.assertFalse(output.exists())
 
 
 if __name__ == "__main__":
