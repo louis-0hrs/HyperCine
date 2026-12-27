@@ -122,6 +122,11 @@ BackendSelectionError::BackendSelectionError(const BackendSelection& result)
 
 EncoderSession::EncoderSession(const EncoderSessionConfig& config, const EncoderDevice& device)
     : config_(config), selection_(RequireSelection(SelectBackend(config_, device))) {
+    // S3: the already-admitted caller ceiling must reach the Metal workspace
+    // precheck before the first frame, not only the capability gate. Only the
+    // effective Metal backend is touched; no capability or fallback policy change.
+    if (selection_.effective.effective_backend == SessionBackend::Metal)
+        SetMetalWorkspaceBudget(*selection_.frontend, config_.gpu_memory_budget_bytes);
     FrontendAccess::Use(encoder_, selection_.frontend);
     // The profile travels through the one existing writer entry point, and only
     // after capability permission admitted this profile for the selected
