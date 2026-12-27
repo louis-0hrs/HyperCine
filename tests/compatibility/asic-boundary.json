@@ -1,0 +1,108 @@
+{
+  "schema": "hypercine.media-asic-boundary/1",
+  "issue": "#34",
+  "slice": "S6",
+  "doc": "docs/architecture/MEDIA_ASIC_BOUNDARY.md",
+  "scanned_roots": ["src", "include", "tools", "benchmarks"],
+  "frozen_exempt_roots": ["upstream"],
+  "verdicts": {
+    "cfhd_wavelet_entropy_path": "programmable-compute-only",
+    "fixed_function_asic_cfhd_routing": "prohibited",
+    "cross_vendor_asic_bitstream_identity": "not-claimed"
+  },
+  "documentation_mentions": [
+    {
+      "path": "benchmarks/public/README.md",
+      "family": "videotoolbox",
+      "identifier": "VideoToolbox",
+      "text": "VideoToolbox ProRes encode and decode"
+    },
+    {
+      "path": "benchmarks/public/README.md",
+      "family": "videotoolbox",
+      "identifier": "VideoToolbox",
+      "text": "Apple M2 Pro CPU / VideoToolbox"
+    },
+    {
+      "path": "benchmarks/public/RESEARCH.md",
+      "family": "videotoolbox",
+      "identifier": "VideoToolbox",
+      "text": "VideoToolbox ProRes hardware encode"
+    },
+    {
+      "path": "benchmarks/public/RESEARCH.md",
+      "family": "videotoolbox",
+      "identifier": "VideoToolbox",
+      "text": "native VideoToolbox which uses four"
+    },
+    {
+      "path": "benchmarks/public/generate_leaderboard.py",
+      "family": "videotoolbox",
+      "identifier": "VideoToolbox",
+      "text": "VT denotes VideoToolbox hardware. CLI includes file I/O and verification."
+    },
+    {
+      "path": "benchmarks/public/m2-speed.md",
+      "family": "videotoolbox",
+      "identifier": "VideoToolbox",
+      "text": "VT denotes VideoToolbox hardware. CLI includes file I/O and verification."
+    }
+  ],
+  "required_families": ["nvenc", "amf", "vpl", "videotoolbox"],
+  "families": [
+    {
+      "id": "nvenc",
+      "vendor": "NVIDIA",
+      "adapter": "NVENC",
+      "identifiers": [
+        "NV_ENC_",
+        "NVENCAPI",
+        "nvEncodeAPI",
+        "h264_nvenc",
+        "hevc_nvenc",
+        "av1_nvenc"
+      ]
+    },
+    {
+      "id": "amf",
+      "vendor": "AMD",
+      "adapter": "VCN/AMF",
+      "identifiers": [
+        "AMFCreateComponent",
+        "AMFContext",
+        "amfrt_factory",
+        "AMF_SURFACE",
+        "h264_amf",
+        "hevc_amf",
+        "av1_amf"
+      ]
+    },
+    {
+      "id": "vpl",
+      "vendor": "Intel",
+      "adapter": "oneVPL/QuickSync",
+      "identifiers": [
+        "MFXCreateSession",
+        "MFXVideoENCODE",
+        "mfxSession",
+        "mfxFrameSurface1",
+        "mfxLoader",
+        "h264_qsv",
+        "hevc_qsv",
+        "av1_qsv"
+      ]
+    },
+    {
+      "id": "videotoolbox",
+      "vendor": "Apple",
+      "adapter": "VideoToolbox",
+      "identifiers": [
+        "VideoToolbox",
+        "VTCompressionSession",
+        "VTDecompressionSession",
+        "VTSessionCreate",
+        "VTRegisterProfessionalVideoWorkflowVideoEncoders"
+      ]
+    }
+  ]
+}
