@@ -949,6 +949,23 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_test(NAME experimental_reconstruct_cpu_parity COMMAND test_experimental_reconstruct)
             set_tests_properties(experimental_reconstruct_cpu_parity PROPERTIES
                 LABELS "metal;gpu-required;experimental" SKIP_RETURN_CODE 77 TIMEOUT 600)
+            # Scale-2 caller coverage: mixed 0/2/0, null-snapshot carry, zero-only,
+            # signed saturation, LL=8200 arithmetic and signed preflight bounds.
+            add_executable(test_experimental_chain_scale tests/test_experimental_chain_scale.cpp)
+            target_include_directories(test_experimental_chain_scale PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_experimental_chain_scale PRIVATE hypercine_standalone)
+            add_test(NAME experimental_chain_scale_contract COMMAND test_experimental_chain_scale)
+            set_tests_properties(experimental_chain_scale_contract PROPERTIES
+                LABELS "metal;gpu-required;experimental" SKIP_RETURN_CODE 77 TIMEOUT 600)
+            # Fault injection: only scale_plane4 is absent; unscaled entries stay live.
+            add_executable(test_experimental_chain_scale_missing tests/test_experimental_chain_scale_missing.cpp)
+            target_include_directories(test_experimental_chain_scale_missing PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_experimental_chain_scale_missing PRIVATE hypercine_standalone)
+            add_test(NAME experimental_chain_scale_missing_pipeline COMMAND test_experimental_chain_scale_missing)
+            set_tests_properties(experimental_chain_scale_missing_pipeline PROPERTIES
+                LABELS "metal;gpu-required;experimental" SKIP_RETURN_CODE 77 TIMEOUT 600)
             add_executable(hypercine_encode_filmscan3_metal tools/hypercine_encode_filmscan3.cpp)
             target_compile_definitions(hypercine_encode_filmscan3_metal PRIVATE HYPERCINE_METAL_AUDIT=1)
             target_link_libraries(hypercine_encode_filmscan3_metal PRIVATE hypercine_standalone)

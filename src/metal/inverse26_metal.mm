@@ -20,6 +20,7 @@ namespace hypercine::detail {
 namespace {
 
 std::atomic<int> g_force_unavailable{0};
+std::atomic<int> g_force_scale_unavailable{0};
 thread_local std::string g_last_error;
 
 void SetError(const char* message) { g_last_error = message ? message : ""; }
@@ -103,8 +104,16 @@ Pipelines Compile() {
         };
         out.vertical = make(@"inverse_vertical26");
         out.horizontal = make(@"inverse_horizontal26");
-        out.scale4 = make(@"scale_plane4");
-        if (!out.vertical || !out.horizontal || !out.scale4) out.device = nil;
+        if (!out.vertical || !out.horizontal) {
+            out.device = nil;
+            return out;
+        }
+        // Scale is opt-in. A missing scale pipeline must not disable the
+        // unscaled 1D, spatial or chain entries on the same device.
+        if (!g_force_scale_unavailable.load(std::memory_order_relaxed)) {
+            out.scale4 = make(@"scale_plane4");
+        }
+        if (!out.scale4 && out.error.empty()) out.error = "Metal scale pipeline unavailable";
     }
     return out;
 }
@@ -141,6 +150,23 @@ bool Reject1D(Kind kind, const int16_t* low, int low_stride, const int16_t* high
 
 std::size_t Bytes(int rows, int stride) {
     return static_cast<std::size_t>(rows) * static_cast<std::size_t>(stride) * sizeof(int16_t);
+}
+
+// Host input planes are guaranteed through the last active sample, not through
+// the last row's unused suffix. The last active row is therefore width samples,
+// not stride samples.
+std::size_t ActiveBytes(int rows, int columns, int stride) {
+    return (static_cast<std::size_t>(rows - 1) * static_cast<std::size_t>(stride) +
+            static_cast<std::size_t>(columns)) * sizeof(int16_t);
+}
+
+void CopyActiveRows(void* dst, const int16_t* src, int rows, int columns, int stride) {
+    auto* out = static_cast<int16_t*>(dst);
+    for (int y = 0; y < rows; ++y) {
+        std::memcpy(out + static_cast<std::size_t>(y) * stride,
+                    src + static_cast<std::size_t>(y) * stride,
+                    static_cast<std::size_t>(columns) * sizeof(int16_t));
+    }
 }
 
 id<MTLBuffer> Upload(id<MTLDevice> device, const void* data, std::size_t bytes) {
@@ -242,6 +268,13 @@ id<MTLBuffer> ChainBuffer(bool recycle, NSArray* used, id<MTLDevice> device, std
     return created;
 }
 
+id<MTLBuffer> ChainUploadRows(id<MTLDevice> device, int rows, int columns, int stride, const int16_t* src) {
+    id<MTLBuffer> buffer = ChainBuffer(false, nil, device, ActiveBytes(rows, columns, stride), nullptr);
+    if (!buffer) return nil;
+    CopyActiveRows(buffer.contents, src, rows, columns, stride);
+    return buffer;
+}
+
 }  // namespace
 
 bool MetalInverseDevicePresent() {
@@ -260,6 +293,10 @@ const char* MetalInverseLastError() { return g_last_error.c_str(); }
 
 void MetalInverseTestForceUnavailable(bool force) {
     g_force_unavailable.store(force ? 1 : 0, std::memory_order_relaxed);
+}
+
+void MetalInverseTestForceScaleUnavailable(bool force) {
+    g_force_scale_unavailable.store(force ? 1 : 0, std::memory_order_relaxed);
 }
 
 HyperCineStatus MetalInverseVertical26(const int16_t* lowpass, int low_stride, const int16_t* highpass,
@@ -399,6 +436,7 @@ HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* leve
     }
     int dst_stride_of[6] = {};
     int carried_stride = 0;
+    bool needs_scale = false;
     for (int i = 0; i < count; ++i) {
         const MetalInverseChainLevel& level = levels[i];
         const bool host_ll = i == 0;
@@ -406,6 +444,7 @@ HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* leve
             SetError("invalid argument");
             return HYPERCINE_STATUS_INVALID_ARGUMENT;
         }
+        if (level.scale_after == 2) needs_scale = true;
         if (level.width < 3 || level.height < 3 || level.width > (std::numeric_limits<int>::max)() / 2 ||
             level.height > (std::numeric_limits<int>::max)() / 2 || !level.lh || !level.hl || !level.hh) {
             SetError("invalid argument");
@@ -423,7 +462,23 @@ HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* leve
         const int ll_stride = host_ll ? level.ll_stride : carried_stride;
         const int recon_w = level.width * 2;
         const int recon_h = level.height * 2;
-        const int dst_stride = level.snapshot ? level.snapshot_stride : ((recon_w + 7) & ~7);
+        int dst_stride = 0;
+        if (level.snapshot) {
+            dst_stride = level.snapshot_stride;
+        } else {
+            // Reject before signed alignment in int; the stride must fit before
+            // it is narrowed to the device argument.
+            if (recon_w > (std::numeric_limits<int>::max)() - 7) {
+                SetError("invalid argument");
+                return HYPERCINE_STATUS_INVALID_ARGUMENT;
+            }
+            const long long aligned = (static_cast<long long>(recon_w) + 7) & ~7LL;
+            if (aligned > (std::numeric_limits<int>::max)()) {
+                SetError("invalid argument");
+                return HYPERCINE_STATUS_INVALID_ARGUMENT;
+            }
+            dst_stride = static_cast<int>(aligned);
+        }
         if (ll_stride < level.width || dst_stride < recon_w ||
             !ExtentFits(level.width, level.height, ll_stride) ||
             !ExtentFits(level.width, level.height, level.lh_stride) ||
@@ -448,8 +503,12 @@ HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* leve
         return HYPERCINE_STATUS_NOT_SUPPORTED;
     }
     const Pipelines& gpu = Library();
-    if (!gpu.device || !gpu.queue || !gpu.vertical || !gpu.horizontal || !gpu.scale4) {
+    if (!gpu.device || !gpu.queue || !gpu.vertical || !gpu.horizontal) {
         SetError(gpu.error.empty() ? "No Metal device" : gpu.error.c_str());
+        return HYPERCINE_STATUS_NOT_SUPPORTED;
+    }
+    if (needs_scale && !gpu.scale4) {
+        SetError(gpu.error.empty() ? "Metal scale pipeline unavailable" : gpu.error.c_str());
         return HYPERCINE_STATUS_NOT_SUPPORTED;
     }
     const std::size_t limit = gpu.device.maxBufferLength;
@@ -457,8 +516,10 @@ HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* leve
         const MetalInverseChainLevel& level = levels[i];
         const int recon_h = level.height * 2;
         const int ll_stride = i == 0 ? level.ll_stride : dst_stride_of[i - 1];
-        const std::size_t sizes[] = {Bytes(level.height, ll_stride), Bytes(level.height, level.lh_stride),
-                                     Bytes(level.height, level.hl_stride), Bytes(level.height, level.hh_stride),
+        const std::size_t sizes[] = {ActiveBytes(level.height, level.width, ll_stride),
+                                     ActiveBytes(level.height, level.width, level.lh_stride),
+                                     ActiveBytes(level.height, level.width, level.hl_stride),
+                                     ActiveBytes(level.height, level.width, level.hh_stride),
                                      Bytes(recon_h, level.width), Bytes(recon_h, dst_stride_of[i])};
         for (std::size_t bytes : sizes) {
             if (bytes > limit) {
@@ -496,15 +557,18 @@ HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* leve
             id<MTLBuffer> ll_buf = nil;
             int ll_stride = 0;
             if (i == 0) {
-                ll_buf = keep(ChainBuffer(false, nil, gpu.device, Bytes(level.height, level.ll_stride), level.ll));
+                ll_buf = keep(ChainUploadRows(gpu.device, level.height, level.width, level.ll_stride, level.ll));
                 ll_stride = level.ll_stride;
             } else {
                 ll_buf = carried;
                 ll_stride = carried_stride;
             }
-            id<MTLBuffer> hl_buf = keep(ChainBuffer(false, nil, gpu.device, Bytes(level.height, level.hl_stride), level.hl));
-            id<MTLBuffer> lh_buf = keep(ChainBuffer(false, nil, gpu.device, Bytes(level.height, level.lh_stride), level.lh));
-            id<MTLBuffer> hh_buf = keep(ChainBuffer(false, nil, gpu.device, Bytes(level.height, level.hh_stride), level.hh));
+            id<MTLBuffer> hl_buf = keep(
+                ChainUploadRows(gpu.device, level.height, level.width, level.hl_stride, level.hl));
+            id<MTLBuffer> lh_buf = keep(
+                ChainUploadRows(gpu.device, level.height, level.width, level.lh_stride, level.lh));
+            id<MTLBuffer> hh_buf = keep(
+                ChainUploadRows(gpu.device, level.height, level.width, level.hh_stride, level.hh));
             id<MTLBuffer> mid_low = keep(ChainBuffer(false, nil, gpu.device, Bytes(recon_h, mid_stride), nullptr));
             id<MTLBuffer> mid_high = keep(ChainBuffer(false, nil, gpu.device, Bytes(recon_h, mid_stride), nullptr));
             id<MTLBuffer> dst_buf = keep(ChainBuffer(false, nil, gpu.device, Bytes(recon_h, dst_stride), nullptr));
