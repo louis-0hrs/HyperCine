@@ -31,6 +31,23 @@ FORBIDDEN_INCLUDES = (
     "amf", "VideoToolbox", "OpenCL", "CL/cl", "oneapi", "sycl",
 )
 
+# Issue #16 S1: the CUDA-facing decoder headers and their legacy research
+# compatibility includes are carried forward from Phase 3A-F. They are the only
+# public headers allowed to name a CUDA include; every other SDK token stays
+# forbidden in them, and every other header under include/hypercine must stay
+# fully SDK-free.
+DECODER_CUDA_HEADERS = {
+    "decode_color_cuda.h", "decode_entropy_cuda.h", "decoder_cuda.h",
+    "research/decode_gpu_index.h", "research/decode_phase2a.h",
+    "research/decode_phase2b.h", "research/decode_phase2c.h",
+    "research/decode_phase2d.h", "research/decode_phase2e.h",
+}
+ALLOWED_CUDA_INCLUDES = {
+    "cuda_runtime.h", "cuda_runtime_api.h",
+    "hypercine/decode_color_cuda.h", "hypercine/decode_entropy_cuda.h",
+    "hypercine/decode_inverse_cuda.h",
+}
+
 PUBLIC_SEAM_IDENTIFIERS = (
     "SurfaceHandle", "FrameSurfaceDescriptor", "DeviceIdentity",
     "SurfaceAccessDomain", "SurfaceHandoffPlan", "PlanSurfaceHandoff",
@@ -80,10 +97,16 @@ class MediaSurfaceIncludeBoundaryTests(unittest.TestCase):
         headers = sorted(PUBLIC_HEADERS.rglob("*.h"))
         self.assertTrue(headers, "no public headers found")
         self.assertIn(PUBLIC_HEADERS / "vulkan_frontend.h", headers)
+        for relative in sorted(DECODER_CUDA_HEADERS):
+            self.assertTrue((PUBLIC_HEADERS / relative).is_file(), relative)
         for header in headers:
-            with self.subTest(header=header.name):
+            relative = header.relative_to(PUBLIC_HEADERS).as_posix()
+            with self.subTest(header=relative):
                 text = header.read_text(encoding="utf-8")
-                self.assertEqual(forbidden_includes(text), [],
+                hits = forbidden_includes(text)
+                if relative in DECODER_CUDA_HEADERS:
+                    hits = [hit for hit in hits if hit not in ALLOWED_CUDA_INCLUDES]
+                self.assertEqual(hits, [],
                                  f"{header.relative_to(ROOT)} includes an SDK header")
 
     def test_seam_sources_are_internal_and_sdk_free(self):
@@ -138,6 +161,8 @@ class MediaSurfaceIncludeBoundaryTests(unittest.TestCase):
             scratch = Path(tmp) / "include" / "hypercine"
             scratch.mkdir(parents=True)
             for header in PUBLIC_HEADERS.glob("*.h"):
+                if header.name in DECODER_CUDA_HEADERS:
+                    continue
                 shutil.copy2(header, scratch / header.name)
             # The copied tree must scan clean first, so a later hit is real.
             for header in scratch.glob("*.h"):

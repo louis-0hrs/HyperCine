@@ -92,16 +92,17 @@ class MacScopeTests(unittest.TestCase):
                     self.assertEqual(expected_non_mac(event),actual)
     def test_reviewed_job_addition_requires_an_existing_unique_anchor(self):
         additions=copy.deepcopy(REVIEWED['job_additions'])
-        self.assertEqual(1,len(additions))
-        missing=copy.deepcopy(additions)
-        missing[0]['anchor']=['ci-cuda-build.yml','not-a-job']
-        with self.assertRaises(ValueError):
-            expected_non_mac(events()[0],missing)
-        duplicate=copy.deepcopy(additions)
-        duplicate[0]['anchor']=['quality-state.yml','quality-state']
-        with self.assertRaises(ValueError):
-            expected_non_mac(events()[0],duplicate)
-        # Dropping the reviewed addition returns the frozen rows unchanged.
+        self.assertEqual(2,len(additions))
+        for index in range(len(additions)):
+            missing=copy.deepcopy(additions)
+            missing[index]['anchor']=['ci-cuda-build.yml','not-a-job']
+            with self.assertRaises(ValueError):
+                expected_non_mac(events()[0],missing)
+            duplicate=copy.deepcopy(additions)
+            duplicate[index]['anchor']=['quality-state.yml','quality-state']
+            with self.assertRaises(ValueError):
+                expected_non_mac(events()[0],duplicate)
+        # Dropping the reviewed additions returns the frozen rows unchanged.
         self.assertEqual(BASE['non_mac_jobs']['push:refs/heads/main'],
                          expected_non_mac(events()[0],[]))
     def test_offline_has_no_hosted_mac_fallback_but_non_mac_jobs(self):

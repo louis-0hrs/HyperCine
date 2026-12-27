@@ -79,8 +79,12 @@ REQUIRED = {
     'encoder_profile_session_matrix', 'overbitrate_hysteresis_sdk_sequence',
     'wavelet_simd_exact', 'wavelet_simd_packets',
     'wavelet_cpu_bounds',
+    # #47: losing the scalar CPU arithmetic witness would let a pair-sum
+    # rewrite silently change the middle-level rounding.
+    'cpu_inverse_arithmetic_discriminator',
     'cpu_isa_selection', 'gop2_reference_inventory_integrity', 'gop2_original_stage_contract',
     'gop2_stage_seal_contract',
+    'filmscan3_quantize_simd',
     'filmscan3_api', 'filmscan3_fixture_integrity',
     'profile_enter_contract', 'p6_writer_trace_contract', 'p6_writer_trace_optimized',
     'p6_output_ownership_contract', 'p6_output_ownership_optimized',
@@ -97,11 +101,13 @@ REQUIRED = {
     'filmscan3_4k_gate_contract',
     # #383: losing the native planes entry would silently return the generation
     # measurement lane to an 8-bit BGRA re-entry.
-    'filmscan3_planes_domain',
+    'filmscan3_planes_domain', 'filmscan3_cg709_simd',
     # #259: loss of the capability/budget/ISA gates must fail the CI inventory.
     'encoder_capability_contract', 'filmscan3_geometry_budget',
+    'filmscan3_memory', 'filmscan3_memory_admission',
     'wavelet_isa_session_policy', 'wavelet_isa_parallel_sessions',
     'neon_wavelet_bitexact', 'neon_inverse_wavelet_bitexact', 'neon_concurrency_contract',
+    'wavelet_neon_bounds',
     'filmscan3_cg709_neon',
     # #34: the executable capability matrix and its selection/refusal bindings
     # must not disappear from standalone CI without the gate turning red.
@@ -119,6 +125,9 @@ REQUIRED = {
     'measured_backend_selection_contract',
     'media_measurement_schema_contract',
     'media_measurement_schema_contract_optimized',
+    # #16 S1: losing the decoder facade's CPU/CUDA-off contract would let the
+    # BackendUnavailable stub disappear without the gate noticing.
+    'test_decoder_cpu',
     # SDK-free Python contracts shared with the regular test tree; they are
     # registered by hypercine_register_sdk_free_contracts(), so their absence
     # from this inventory would let a dropped registration stay green.
@@ -149,7 +158,16 @@ REQUIRED |= {'standalone_external_' + size for size in
              ('256x256', '1920x1080', '128x24', '384x40', '4096x24', '128x4096', '2048x1024')}
 
 REQUIRED |= {'scalar_inverse_arithmetic', 'scalar_inverse_rejection', 'scalar_inverse_vectors',
-             'scalar_inverse_replay_contract', 'original_descale_review_contract'} | {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
+             'scalar_inverse_replay_contract', 'scalar_inverse_oracle_derivation_contract',
+             'original_descale_review_contract'} | {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
+
+# Mandatory only for a Metal build; checked as commands, not just names.
+METAL_WORKSPACE_COMMAND_SPECS = {
+    'filmscan3_metal_workspace': (('{target:test_metal_filmscan3_workspace}',),
+                                  ('metal', 'gpu-required', 'workspace', 'memory'), 1800),
+    'filmscan3_metal_workspace_peak': (('{target:test_metal_filmscan3_workspace}', '--peak'),
+                                       ('metal', 'gpu-required', 'workspace', 'memory'), 1800),
+}
 
 
 def ctest_parallel_jobs(value):
@@ -173,17 +191,40 @@ def cmake_enabled(value):
             and not value.endswith('-NOTFOUND'))
 
 
+# Backend-dependent registrations required only when their CMake cache option
+# is enabled. Each entry is (option, command templates, label set, timeout
+# seconds, skip return code). The ordinary registration is optional,
+# software-capable evidence: it may exit 77 when no device is present.
+# Explicit --gpu-required runs remain separate native evidence, so the label
+# set excludes gpu-required and the bound command is the bare target. The
+# 1800 s ceiling keeps software Vulkan (llvmpipe/lavapipe) bounded but viable.
+CONDITIONAL_COMMAND_SPECS = {
+    'vulkan_packet_parity': (
+        'HYPERCINE_ENABLE_VULKAN', ('{target:test_vulkan_packet_parity}',),
+        ('encoder', 'vulkan'), 1800, 77),
+}
+
+
+def conditional_tests(cache):
+    """Return the conditional CTest names enabled by the CMake cache."""
+    return {name for name, (option, _templates, _labels, _timeout, _skip)
+            in CONDITIONAL_COMMAND_SPECS.items()
+            if cmake_enabled(cache.get(option, ''))}
+
+
 def required_tests(cache):
     required = set(REQUIRED)
     if cache.get('HYPERCINE_REFERENCE_CORPUS_ROOT'):
         required |= {'windows_reference_binaries', 'filmscan3_actual_tier_a'}
     if cache.get('HYPERCINE_FS3_SEQUENCE_ROOT'):
         required.add('filmscan3_actual_sequence')
+    required |= conditional_tests(cache)
     if cmake_enabled(cache.get('HYPERCINE_ENABLE_METAL', '')):
         required |= {'filmscan3_metal_required', 'filmscan3_metal_4k_ffmpeg_gate',
                      'filmscan3_metal_4k_encoder', 'filmscan3_metal_multisession',
                      'filmscan3_metal_geometry_matrix', 'encoder_metal_session_packets',
-                     'encoder_metal_profile_matrix'}
+                     'encoder_metal_profile_matrix', 'metal_inverse26_scalar_parity'}
+        required.update(METAL_WORKSPACE_COMMAND_SPECS)
         for gate in ('autonomous_manifest', 'sequence_manifest', 'external_decode',
                      'actual_tier_a', 'actual_sequence'):
             if 'filmscan3_' + gate in required:
@@ -440,6 +481,41 @@ def validate_vc5_inventory(document, source, cmake, path_class=Path):
         raise ValueError('VC-5 contract inventory mismatch: ' + ', '.join(difference))
 
 
+def validate_metal_inverse26_registration(document, build, path_class=Path, enabled=True):
+    """Bind the opt-in Metal inverse parity gate only on Metal-enabled lanes.
+
+    The CTest exists only when HYPERCINE_ENABLE_METAL is on. It must invoke
+    the dedicated target with the exact Metal-required labels, a 600 s
+    timeout and skip code 77 so missing hardware stays visibly skipped.
+    """
+    if not enabled:
+        return
+    name = 'metal_inverse26_scalar_parity'
+    matches = [test for test in document.get('tests', []) if test.get('name') == name]
+    if len(matches) != 1:
+        raise ValueError('missing/duplicate Metal inverse CTest registration: ' + name)
+    test = matches[0]
+    expected = [str(path_class(build) / 'test_metal_inverse26')]
+    command = test.get('command')
+    if (not isinstance(command, list) or len(command) != 1
+            or not isinstance(command[0], str)
+            or path_class(command[0]) != path_class(expected[0])):
+        raise ValueError('invalid Metal inverse CTest command: ' + name)
+    properties = {prop.get('name'): prop.get('value')
+                  for prop in test.get('properties', [])}
+    labels = properties.get('LABELS')
+    if (not isinstance(labels, list) or len(labels) != 2
+            or any(not isinstance(label, str) for label in labels)
+            or set(labels) != {'metal', 'gpu-required'}):
+        raise ValueError('invalid Metal inverse CTest labels: ' + name)
+    timeout = properties.get('TIMEOUT')
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout != 600:
+        raise ValueError('invalid Metal inverse CTest timeout: ' + name)
+    skip = properties.get('SKIP_RETURN_CODE')
+    if isinstance(skip, bool) or not isinstance(skip, (int, float)) or skip != 77:
+        raise ValueError('invalid Metal inverse CTest skip code: ' + name)
+
+
 def validate_gate_guardrails(document, source, python, path_class=Path):
     """Bind the mandatory gate registration to its own runner and test file."""
     source = path_class(source)
@@ -468,7 +544,7 @@ def validate_gate_guardrails(document, source, python, path_class=Path):
         raise ValueError('invalid mandatory gate CTest timeout: ' + name)
 
 
-# #303 S10: the 136 mandatory names not bound by the VC-5, compatibility or
+# #303 S10: mandatory names outside the VC-5, compatibility and
 # gate validators. Each entry is (command template, label set, timeout seconds).
 # The map is explicit, not derived from REQUIRED: a new mandatory name must fail
 # validation until its command and properties are bound here.
@@ -513,6 +589,7 @@ REQUIRED_COMMAND_SPECS = {
     'media_measurement_schema_contract': (('{python}', '-B', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
     'media_measurement_schema_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
     'cpu_isa_selection': (('{target:test_cpu_isa}',), ('cpu', 'isa',), 60),
+    'test_decoder_cpu': (('{target:test_decoder_cpu}',), ('cpu', 'decoder',), 60),
     'cuda_output_dir_platform_contract': (('{python}', '-B', '{source}/tests/test_cuda_output_dir_platform.py',), ('cuda', 'no-gpu', 'output-dir', 'platform-required',), 120),
     'dialect_capability_proof': (('{target:test_dialect_capability_proof}',), ('api', 'cpu',), 60),
     'encoder_backend_selection_contract': (('{target:test_encoder_backend_selection}', 'contract',), ('cpu', 'encoder', 'session',), 180),
@@ -533,6 +610,7 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_api': (('{target:test_filmscan3}',), ('cpu', 'filmscan3',), 300),
     'filmscan3_autonomous_manifest': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}',), ('filmscan3', 'reference-oracle', 'validation',), 300),
     'filmscan3_backend_selection': (('{target:test_filmscan3_backend}',), ('cpu', 'encoder', 'filmscan3',), 120),
+    'filmscan3_cg709_simd': (('{target:test_cg709_simd}',), ('cpu', 'simd', 'filmscan3',), 180),
     'filmscan3_cg709_neon': (('{target:test_neon_cg709}',), ('cpu', 'filmscan3', 'neon',), 120),
     'filmscan3_cli_4k_ffmpeg_gate': (('{python}', '{source}/tests/validate_filmscan3_4k_ffmpeg.py', '--encoder', '{target:hypercine_encode_filmscan3}', '--frames', '1', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}',), ('cli', 'cpu', 'external-decode', 'output-safety',), 180),
     'filmscan3_external_decode': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}', '--ffmpeg', '{ffmpeg}',), ('external-decode', 'filmscan3', 'validation',), 300),
@@ -544,11 +622,14 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_geometry_external_decode': (('{python}', '{source}/tests/validate_filmscan3_geometry.py', '--encoder', '{target:test_filmscan3_geometry}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--output-dir', '{build}/geometry-p4',), ('external-decode', 'filmscan3', 'geometry', 'validation',), 600),
     'filmscan3_geometry_reference_p10': (('{python}', '-O', '{source}/tests/test_geometry_reference_p10.py',), ('filmscan3', 'geometry', 'reference-oracle', 'validation',), 120),
     'filmscan3_geometry_validation': (('{python}', '{source}/tests/test_filmscan3_geometry_validation.py',), ('filmscan3', 'geometry', 'validation',), 120),
+    'filmscan3_memory': (('{target:test_filmscan3_memory}',), ('cpu', 'validation', 'memory'), 60),
+    'filmscan3_memory_admission': (('{target:test_filmscan3_memory_admission}',), ('cpu', 'validation', 'memory'), 60),
     'filmscan3_output_safety': (('{python}', '{source}/tests/test_filmscan3_output_safety.py', '--encoder', '{target:hypercine_encode_filmscan3}',), ('negative-control', 'output-safety',), 180),
     'filmscan3_output_transaction': (('{target:test_filmscan3_output_transaction}',), ('negative-control', 'output-safety',), 180),
     'filmscan3_planes_domain': (('{target:test_filmscan3_planes}',), ('cpu', 'filmscan3', 'planes',), 300),
-    'filmscan3_report_provenance': (('{python}', '-B', '{source}/tests/test_filmscan3_report_provenance.py',), ('report-provenance', 'validation',), 30),
-    'filmscan3_report_provenance_optimized': (('{python}', '-B', '-O', '{source}/tests/test_filmscan3_report_provenance.py',), ('report-provenance', 'validation',), 30),
+    'filmscan3_quantize_simd': (('{target:test_quantize_simd}',), ('cpu', 'filmscan3', 'simd',), 180),
+    'filmscan3_report_provenance': (('{python}', '-B', '{source}/tests/test_filmscan3_report_provenance.py',), ('report-provenance', 'validation',), 120),
+    'filmscan3_report_provenance_optimized': (('{python}', '-B', '-O', '{source}/tests/test_filmscan3_report_provenance.py',), ('report-provenance', 'validation',), 120),
     'filmscan3_sequence_manifest': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}', '--sequence',), ('filmscan3', 'reference-oracle', 'validation',), 300),
     'gop2_original_stage_contract': (('{python}', '-B', '{source}/tests/test_gop2_stage_contract.py',), ('gop2', 'validation',), 60),
     'gop2_reference_inventory_integrity': (('{python}', '-B', '{source}/tests/test_gop2_reference_inventory.py',), ('gop2', 'validation',), 900),
@@ -561,6 +642,7 @@ REQUIRED_COMMAND_SPECS = {
     'media_asic_boundary_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_media_asic_boundary.py',), ('architecture', 'contract', 'validation',), 120),
     'metal_packet_capture_evidence': (('{python}', '-B', '{source}/tools/metal_packet_capture.py', '--verify', '{source}/docs/validation/metal-packet-capture-381-20261118.json', '--packet', '{source}/tests/fixtures/macos-filmscan3/flat.cfhd', '--manifest', '{source}/tests/fixtures/macos-filmscan3/manifest.json',), ('contract',), 120),
     'neon_concurrency_contract': (('{target:test_neon_concurrency}',), ('concurrency', 'cpu', 'neon',), 900),
+    'wavelet_neon_bounds': (('{target:test_wavelet_neon_bounds}',), ('api', 'cpu', 'memory-safety', 'neon'), 300),
     'neon_wavelet_bitexact': (('{target:test_neon_wavelet}',), ('cpu', 'neon',), 600),
     'neon_inverse_wavelet_bitexact': (('{target:test_neon_inverse_wavelet}',), ('cpu', 'neon',), 600),
     'optimized_standalone_acceptance': (('{python}', '-O', '{source}/tests/test_optimized_standalone_acceptance.py',), ('standalone', 'validation',), 120),
@@ -598,6 +680,7 @@ REQUIRED_COMMAND_SPECS = {
     'scalar_inverse_graph_workers_16': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '16',), ('scheduler', 'validation',), 30),
     'scalar_inverse_graph_workers_2': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '2',), ('scheduler', 'validation',), 30),
     'scalar_inverse_graph_workers_4': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '4',), ('scheduler', 'validation',), 30),
+    'scalar_inverse_oracle_derivation_contract': (('{python}', '-B', '{source}/tests/test_issue542_scalar_oracle_derivation.py',), ('scheduler', 'validation',), 120),
     'scalar_inverse_rejection': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', 'rejection',), ('scheduler', 'validation',), 60),
     'scalar_inverse_replay_contract': (('{python}', '{source}/tests/test_scalar_inverse_replay.py', '--probe', '{target:tests/scalar_inverse_research/test_decode_spatial_scalar}',), ('scheduler', 'validation',), 120),
     'scalar_inverse_vectors': (('{python}', '{source}/tests/reference_scalar_inverse/generate_vectors.py', '--check',), ('scheduler', 'validation',), 120),
@@ -639,6 +722,7 @@ REQUIRED_COMMAND_SPECS = {
     'upstream_immutable_guardrails': (('{python}', '-B', '{source}/ci/test_upstream_immutable.py',), ('reference-oracle', 'validation',), 120),
     'upstream_off_archive_scan': (('{python}', '-B', '{source}/tests/test_upstream_off_archive_scan.py',), ('bounded-read', 'validation',), 30),
     'upstream_off_archive_scan_optimized': (('{python}', '-B', '-O', '{source}/tests/test_upstream_off_archive_scan.py',), ('bounded-read', 'validation',), 30),
+    'cpu_inverse_arithmetic_discriminator': (('{target:test_inverse_cpu_arithmetic}',), ('cpu', 'wavelet', 'arithmetic',), 60),
     'wavelet_cpu_bounds': (('{target:test_wavelet_cpu_bounds}',), ('api', 'cpu', 'memory-safety',), 300),
     'wavelet_isa_parallel_sessions': (('{target:test_wavelet_isa_parallel_sessions}',), ('concurrency', 'cpu', 'neon',), 900),
     'wavelet_isa_session_policy': (('{target:test_wavelet_isa_policy}',), ('concurrency', 'cpu', 'neon',), 600),
@@ -685,9 +769,12 @@ def _required_token(template, source, python, build, path_class, tools):
     return re.sub(r'\{([a-z]+)(?::([^}]+))?\}', replace, template)
 
 
-def required_expected_commands(source, python, build, path_class=Path, tools=None):
+def required_expected_commands(source, python, build, path_class=Path, tools=None, *, metal=False):
     expected = {}
-    for name, (templates, labels, timeout) in REQUIRED_COMMAND_SPECS.items():
+    specs = dict(REQUIRED_COMMAND_SPECS)
+    if metal:
+        specs.update(METAL_WORKSPACE_COMMAND_SPECS)
+    for name, (templates, labels, timeout) in specs.items():
         command = []
         path_tokens = []
         for template in templates:
@@ -711,12 +798,34 @@ def _validate_required_properties(name, test, labels_expected, timeout_expected)
         raise ValueError('invalid required CTest timeout: ' + name)
 
 
-def validate_required_commands(document, source, python, build, path_class=Path, tools=None):
+def _backend_properties(name, test, build, path_class, extra):
+    # A failing child can produce passing JUnit via WILL_FAIL or a
+    # matching PASS_REGULAR_EXPRESSION. Bind the execution context too.
+    properties = {}
+    allowed = ('LABELS', 'TIMEOUT', 'WORKING_DIRECTORY') + extra
+    entries = test.get('properties')
+    if not isinstance(entries, list):
+        raise ValueError('missing conditional CTest properties: ' + name)
+    for prop in entries:
+        key = prop.get('name') if isinstance(prop, dict) else None
+        if key not in allowed or key in properties:
+            raise ValueError('unexpected or duplicate conditional CTest property: ' + name)
+        properties[key] = prop.get('value')
+    if 'WORKING_DIRECTORY' in properties:
+        directory = properties['WORKING_DIRECTORY']
+        if not isinstance(directory, str) or path_class(directory) != build:
+            raise ValueError('invalid conditional CTest working directory: ' + name)
+    return properties
+
+
+def validate_required_commands(document, source, python, build, path_class=Path, tools=None, *, metal=False):
     """Bind the remaining mandatory names to their CTest commands and properties."""
     source, build = path_class(source), path_class(build)
-    expected = required_expected_commands(source, python, build, path_class, tools)
+    expected = required_expected_commands(source, python, build, path_class, tools, metal=metal)
     compat = set(COMPAT_COMMAND_PROPERTIES)
     remaining = set(REQUIRED) - set(VC5_TEST_SPECS) - {'standalone_gate_guardrails'} - compat
+    if metal:
+        remaining.update(METAL_WORKSPACE_COMMAND_SPECS)
     extra = sorted(remaining - set(expected))
     if extra:
         raise ValueError('unbound REQUIRED CTest registration: ' + ', '.join(extra))
@@ -734,12 +843,59 @@ def validate_required_commands(document, source, python, build, path_class=Path,
             if not isinstance(got, str) or (path_class(got) != path_class(want)
                                            if path_token else got != want):
                 raise ValueError('invalid required CTest command: ' + name)
+        if name in METAL_WORKSPACE_COMMAND_SPECS:
+            # The peak probe measures shared device allocation in isolation.
+            peak = name == 'filmscan3_metal_workspace_peak'
+            props = _backend_properties(name, matches[0], build, path_class,
+                                        ('RUN_SERIAL',) if peak else ())
+            if peak and props.get('RUN_SERIAL') is not True:
+                raise ValueError('Metal workspace peak must run serially: ' + name)
         _validate_required_properties(name, matches[0], spec['labels'], spec['timeout'])
     for name, (labels, timeout) in COMPAT_COMMAND_PROPERTIES.items():
         matches = [test for test in document['tests'] if test.get('name') == name]
         if len(matches) != 1:
             raise ValueError('missing/duplicate required CTest registration: ' + name)
         _validate_required_properties(name, matches[0], labels, timeout)
+
+
+def validate_conditional_commands(document, cache, source, python, build,
+                                  path_class=Path):
+    """Bind enabled conditional registrations to their canonical CTest entries."""
+    source, build = path_class(source), path_class(build)
+    for name, (option, templates, labels_expected, timeout_expected,
+               skip_expected) in CONDITIONAL_COMMAND_SPECS.items():
+        matches = [test for test in document['tests'] if test.get('name') == name]
+        if not cmake_enabled(cache.get(option, '')):
+            if matches:
+                raise ValueError('disabled backend has a conditional CTest registration: ' + name)
+            continue
+        if len(matches) != 1:
+            raise ValueError('missing/duplicate conditional CTest registration: ' + name)
+        expected = []
+        path_tokens = []
+        for template in templates:
+            expected.append(_required_token(template, source, python, build,
+                                            path_class, None))
+            path_tokens.append('{' in template)
+        actual = matches[0].get('command')
+        if not isinstance(actual, list) or len(actual) != len(expected):
+            raise ValueError('invalid conditional CTest command: ' + name)
+        for got, want, path_token in zip(actual, expected, path_tokens):
+            if not isinstance(got, str) or (path_class(got) != path_class(want)
+                                           if path_token else got != want):
+                raise ValueError('invalid conditional CTest command: ' + name)
+        properties = _backend_properties(name, matches[0], build, path_class, ('SKIP_RETURN_CODE',))
+        labels = properties.get('LABELS')
+        if (not isinstance(labels, list) or len(labels) != len(labels_expected)
+                or any(not isinstance(label, str) for label in labels)
+                or set(labels) != set(labels_expected)):
+            raise ValueError('invalid conditional CTest labels: ' + name)
+        value = properties.get('TIMEOUT')
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != timeout_expected:
+            raise ValueError('invalid conditional CTest timeout: ' + name)
+        value = properties.get('SKIP_RETURN_CODE')
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != skip_expected:
+            raise ValueError('invalid conditional CTest skip return code: ' + name)
 
 
 def completed_tests(path, registered):
@@ -799,11 +955,16 @@ def main():
     validate_vc5_inventory(document, Path(__file__).resolve().parents[1],
                            cache.get('CMAKE_COMMAND', 'cmake'))
     validate_gate_guardrails(document, Path(__file__).resolve().parents[1], cache['_Python3_EXECUTABLE'])
+    validate_metal_inverse26_registration(document, build,
+                                         enabled=cmake_enabled(cache.get('HYPERCINE_ENABLE_METAL', '')))
     validate_required_commands(document, Path(__file__).resolve().parents[1],
                               cache['_Python3_EXECUTABLE'], build,
+                              metal=cmake_enabled(cache.get('HYPERCINE_ENABLE_METAL', '')),
                               tools={'ffmpeg': cache['HYPERCINE_FFMPEG_EXECUTABLE'],
                                      'ffprobe': cache['HYPERCINE_FFPROBE_EXECUTABLE'],
                                      'cmake': cache.get('CMAKE_COMMAND', 'cmake')})
+    validate_conditional_commands(document, cache, Path(__file__).resolve().parents[1],
+                                  cache['_Python3_EXECUTABLE'], build)
     if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT') and 'scalar_inverse_original_six_pairs' not in registered:
         raise ValueError('requested original scalar replay not registered')
     (build / 'registered-tests.json').write_text(json.dumps(document, indent=2) + '\n')

@@ -13,6 +13,9 @@
 //   * Nothing here includes Vulkan headers in a public header; they live only
 //     in this translation unit.
 
+#include "../core/filmscan3_backend.h"
+#include "vulkan_wavelet.h"
+
 #include "hypercine/vulkan_frontend.h"
 #ifdef HYPERCINE_VULKAN_INVERSE_AVAILABLE
 #include "vulkan_inverse.h"
@@ -324,20 +327,17 @@ bool open_instance(InstanceBundle& out, std::string& why, uint32_t index = kInva
         return abandon("second vkEnumeratePhysicalDevices failed");
     }
     if (count < out.devices.size()) out.devices.resize(count);
-    count = static_cast<uint32_t>(out.devices.size());
-    // An explicit index is only valid for the devices actually returned; an
-    // unavailable index rolls the instance back like any other failure.
-    if (index != kInvalid && index >= count) {
+    if (index != kInvalid && index >= out.devices.size())
         return abandon("Vulkan physical device index unavailable");
-    }
 
     // Prefer a discrete GPU with a compute queue; fall back to integrated, then
     // anything with a compute queue. Never silently pick a CPU device if a
     // real GPU is present.
     int best_score = -1;
-    for (uint32_t i = 0; i < count; ++i) {
-        if (index != kInvalid && i != index) continue;
-        VkPhysicalDevice d = out.devices[i];
+    const uint32_t device_count = static_cast<uint32_t>(out.devices.size());
+    for (uint32_t di = 0; di < device_count; ++di) {
+        if (index != kInvalid && di != index) continue;
+        VkPhysicalDevice d = out.devices[di];
         VkPhysicalDeviceProperties p{};
         g_api.vkGetPhysicalDeviceProperties(d, &p);
         uint32_t qcount = 0;
@@ -345,8 +345,8 @@ bool open_instance(InstanceBundle& out, std::string& why, uint32_t index = kInva
         std::vector<VkQueueFamilyProperties> qs(qcount);
         g_api.vkGetPhysicalDeviceQueueFamilyProperties(d, &qcount, qs.data());
         uint32_t fam = kInvalid;
-        for (uint32_t i = 0; i < qcount; ++i) {
-            if (qs[i].queueFlags & VK_QUEUE_COMPUTE_BIT) { fam = i; break; }
+        for (uint32_t q = 0; q < qcount; ++q) {
+            if (qs[q].queueFlags & VK_QUEUE_COMPUTE_BIT) { fam = q; break; }
         }
         if (fam == kInvalid) continue;
         int score = 0;
@@ -366,17 +366,19 @@ bool open_instance(InstanceBundle& out, std::string& why, uint32_t index = kInva
     return true;
 }
 
-// Host-visible and host-coherent for P1. The buffer's own memoryTypeBits decide
-// which of those types are legal for it: choosing one global type and hoping it
-// is allowed for every buffer is the defect this replaced.
+// Per-buffer host-visible and host-coherent selection for P1. The buffer's own
+// memoryTypeBits decide which types are legal for it: choosing one global type
+// and hoping it is allowed for every buffer is the defect this replaced.
+// Prefer HOST_CACHED when the device offers an allowed cached type, and fall
+// back to plain HOST_VISIBLE|HOST_COHERENT when it does not.
 uint32_t pick_buffer_memory_type(const VkPhysicalDeviceMemoryProperties& mem,
                                 uint32_t memory_type_bits) {
     uint32_t flags[32];
     const uint32_t n = mem.memoryTypeCount > 32u ? 32u : mem.memoryTypeCount;
     for (uint32_t i = 0; i < n; ++i) flags[i] = mem.memoryTypes[i].propertyFlags;
-    const int32_t idx = admission::select_memory_type(
-        n, flags, memory_type_bits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0u);
+    const uint32_t base = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const int32_t idx = admission::select_preferred_memory_type(
+        n, flags, memory_type_bits, base, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0u);
     return idx < 0 ? kInvalid : static_cast<uint32_t>(idx);
 }
 
@@ -973,20 +975,13 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         DispatchResult res;
         if (timestamps) {
             uint64_t ts[2] = {0, 0};
-            const auto result = vkGetQueryPoolResults(device, query_pool, 0, 2, sizeof(ts), ts,
-                sizeof(uint64_t), VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+            const VkResult result = vkGetQueryPoolResults(
+                device, query_pool, 0, 2, sizeof(ts), ts, sizeof(uint64_t),
+                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
             if (result == VK_ERROR_DEVICE_LOST) {
-                // A lost device invalidates every child object with it: the
-                // completion observer settles the ledger to DeviceLost, so the
-                // next request is refused and teardown performs the explicit
-                // dependency-ordered child-first cleanup.
                 note_error(static_cast<int32_t>(result));
                 observe_completion_result(static_cast<int32_t>(result));
-                device_lost_reported = true;
-                throw std::runtime_error(
-                    "vkGetQueryPoolResults reported VK_ERROR_DEVICE_LOST during timestamp "
-                    "readback; the device is lost, no further dispatch is admitted and teardown "
-                    "performs an explicit dependency-ordered child-first cleanup");
+                throw std::runtime_error("device lost during Vulkan timestamp readback");
             }
             if (result == VK_SUCCESS) {
                 const double period = static_cast<double>(props.limits.timestampPeriod);
@@ -1255,26 +1250,43 @@ void reset_counters() {
 
 } // namespace detail
 
-static DeviceInfo describe(const InstanceBundle& b) {
+namespace {
+
+// Build the public device report from the properties of one concrete physical
+// device. Discovery and the opened session both go through this, but a session
+// refreshes its report after the device has been reopened and the logical
+// device exists, so callers never see stale identities from a separate
+// discovery enumeration.
+DeviceInfo device_info_from_properties(const VkPhysicalDeviceProperties& props,
+                                       uint32_t compute_family) {
     DeviceInfo out;
     out.available = true;
-    out.device_name = b.props.deviceName;
-    out.vendor_id = b.props.vendorID;
-    out.device_id = b.props.deviceID;
-    out.device_type = static_cast<uint32_t>(b.props.deviceType);
-    out.software_device = (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ||
-                          (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER);
-    out.api_version = b.props.apiVersion;
-    out.driver_version = b.props.driverVersion;
-    out.compute_queue_family = b.compute_family;
-    out.max_storage_buffer_range = b.props.limits.maxStorageBufferRange;
-    out.max_compute_workgroup_invocations = b.props.limits.maxComputeWorkGroupInvocations;
+    out.device_name = props.deviceName;
+    out.vendor_id = props.vendorID;
+    out.device_id = props.deviceID;
+    out.device_type = static_cast<uint32_t>(props.deviceType);
+    out.software_device = (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ||
+                          (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER);
+    out.api_version = props.apiVersion;
+    out.driver_version = props.driverVersion;
+    out.compute_queue_family = compute_family;
+    out.max_storage_buffer_range = props.limits.maxStorageBufferRange;
+    out.max_compute_workgroup_invocations = props.limits.maxComputeWorkGroupInvocations;
     return out;
 }
+
+DeviceInfo describe(const InstanceBundle& b) {
+    return device_info_from_properties(b.props, b.compute_family);
+}
+
+} // namespace
 
 VulkanFrontend::VulkanFrontend() : VulkanFrontend(kInvalid) {}
 
 VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
+    // Probe first, as before, so an unavailable system fails before the session
+    // bundle is built. The report filled here is provisional and is replaced
+    // below from the physical device this session actually reopens.
     info_ = DiscoverDevice();
     if (!info_.available) return;
     InstanceBundle b;
@@ -1296,6 +1308,8 @@ VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
         }
     } instance_owner{&b, true};
 
+    // Report the same physical device passed to vkCreateDevice.
+    info_ = describe(b);
     try {
         // Constructor-level capability admission: without any host-visible
         // coherent type no P1 buffer can ever be created. Per-buffer selection
@@ -1325,6 +1339,13 @@ VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
         impl_->limits.max_compute_workgroup_invocations =
             b.props.limits.maxComputeWorkGroupInvocations;
         impl_->create_device(b);
+        // Confirm the identity of this actual session from the physical device
+        // that was just reopened and used to create the logical device. Do not
+        // reuse the separate discovery enumeration that ran before the reopen.
+        VkPhysicalDeviceProperties session_props{};
+        g_api.vkGetPhysicalDeviceProperties(impl_->physical, &session_props);
+        impl_->props = session_props;
+        info_ = device_info_from_properties(session_props, impl_->queue_family);
     } catch (const std::exception& e) {
         info_.available = false;
         info_.notes = e.what();
@@ -1364,6 +1385,8 @@ DeviceInfo DiscoverDevice() {
     return out;
 }
 
+const char* DeviceTypeName(uint32_t device_type) { return device_type_name(device_type); }
+
 bool VulkanFrontend::is_hardware_gpu() const noexcept {
     if (!impl_) return false;
     const auto type = impl_->props.deviceType;
@@ -1375,12 +1398,30 @@ uint64_t VulkanFrontend::completed_dispatches() const noexcept {
     return impl_ ? impl_->dispatches : 0;
 }
 
-const char* DeviceTypeName(uint32_t device_type) { return device_type_name(device_type); }
-
 bool IsAvailable() { return DiscoverDevice().available; }
 
 double VulkanFrontend::last_dispatch_gpu_ns() const {
     return impl_ ? impl_->last_gpu_ns : -1.0;
+}
+
+standalone::WaveletLevel ForwardLevel26(VulkanFrontend& gpu, const standalone::Plane& src,
+                                        int prescale) {
+    using standalone::Plane;
+    standalone::detail::ValidateWaveletInput(src, prescale);
+    if (!gpu.impl_) throw std::runtime_error("Vulkan frontend unavailable: " + gpu.info_.notes);
+    const int w = src.width / 2;
+    const int h = src.height / 2;
+    Plane low(w, src.height), high(w, src.height);
+    standalone::WaveletLevel level{{Plane(w, h), Plane(w, h), Plane(w, h), Plane(w, h)}};
+    gpu.forward_horizontal(src.pixels.data(), src.width, src.height, src.stride,
+                           low.pixels.data(), low.stride, high.pixels.data(), high.stride, prescale);
+    auto vertical = [&](const Plane& input, Plane& lo, Plane& hi) {
+        gpu.ForwardVertical26(input.pixels.data(), input.width, input.height, input.stride,
+                              lo.pixels.data(), lo.stride, hi.pixels.data(), hi.stride);
+    };
+    vertical(low, level.bands[0], level.bands[2]);
+    vertical(high, level.bands[1], level.bands[3]);
+    return level;
 }
 
 std::string VulkanFrontend::ShaderFingerprint() const {
@@ -1498,6 +1539,12 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
 void VulkanFrontend::ForwardHorizontal26(const int16_t* src, int width, int height, int src_stride,
                                          int16_t* low, int low_stride,
                                          int16_t* high, int high_stride) {
+    forward_horizontal(src, width, height, src_stride, low, low_stride, high, high_stride, 0);
+}
+
+void VulkanFrontend::forward_horizontal(const int16_t* src, int width, int height, int src_stride,
+                                        int16_t* low, int low_stride, int16_t* high, int high_stride,
+                                        int prescale) {
     if (!impl_) throw std::runtime_error("Vulkan frontend not available: " + info_.notes);
     impl_->require_usable();
 
@@ -1540,7 +1587,8 @@ void VulkanFrontend::ForwardHorizontal26(const int16_t* src, int width, int heig
     auto& high_buf = owned.items[2];
     std::memcpy(in_buf.mapped, in.data(), in.size() * 4u);
 
-    struct Push { uint32_t width, height, src_stride, low_stride, high_stride, pad0; } push{};
+    struct Push { uint32_t width, height, src_stride, low_stride, high_stride, prescale; } push{};
+    push.prescale = static_cast<uint32_t>(prescale);
     push.width = static_cast<uint32_t>(width);
     push.height = static_cast<uint32_t>(height);
     push.src_stride = src_str;
