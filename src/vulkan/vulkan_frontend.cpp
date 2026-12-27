@@ -1233,7 +1233,7 @@ namespace {
 
 // Build the public device report from the properties of one concrete physical
 // device. Discovery and the opened session both go through this, but a session
-// fills its report only after the device has been reopened and the logical
+// refreshes its report after the device has been reopened and the logical
 // device exists, so callers never see stale identities from a separate
 // discovery enumeration.
 DeviceInfo device_info_from_properties(const VkPhysicalDeviceProperties& props,
@@ -1252,6 +1252,10 @@ DeviceInfo device_info_from_properties(const VkPhysicalDeviceProperties& props,
     out.max_storage_buffer_range = props.limits.maxStorageBufferRange;
     out.max_compute_workgroup_invocations = props.limits.maxComputeWorkGroupInvocations;
     return out;
+}
+
+DeviceInfo describe(const InstanceBundle& b) {
+    return device_info_from_properties(b.props, b.compute_family);
 }
 
 } // namespace
@@ -1350,7 +1354,7 @@ DeviceInfo DiscoverDevice() {
         out.notes = why;
         return out;
     }
-    DeviceInfo out = device_info_from_properties(b.props, b.compute_family);
+    DeviceInfo out = describe(b);
     if (b.instance && g_api.vkDestroyInstance) {
         g_api.vkDestroyInstance(b.instance, nullptr);
         g_objects_destroyed.fetch_add(1, std::memory_order_relaxed);
