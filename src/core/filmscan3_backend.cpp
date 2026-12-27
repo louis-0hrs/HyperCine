@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "filmscan3_backend.h"
 #include "encoder_session_config.h"
+#include "../cpu/cg709.h"
 namespace hypercine { namespace standalone { namespace detail {
 FrontendFrame WaveletPyramid(Frontend& frontend, Planes color, bool audit) {
     FrontendFrame out;
@@ -30,6 +31,7 @@ namespace {
 class BoundFrontend final : public Frontend {
     const std::shared_ptr<Frontend> inner_;
     const FilmScan3Geometry geometry_;
+    const BlockQuantizer quantize_;
 
     void RequireBoundGeometry() const {
         const auto current=inner_->Geometry();
@@ -44,8 +46,9 @@ class BoundFrontend final : public Frontend {
             throw std::invalid_argument("planes differ from the bound session geometry");
     }
 public:
-    BoundFrontend(std::shared_ptr<Frontend> inner, FilmScan3Geometry geometry)
-        : inner_(std::move(inner)), geometry_(geometry) {}
+    BoundFrontend(std::shared_ptr<Frontend> inner, FilmScan3Geometry geometry, BlockQuantizer quantize)
+        : inner_(std::move(inner)), geometry_(geometry), quantize_(quantize) {}
+    BlockQuantizer Quantizer() const noexcept override { return quantize_; }
     FilmScan3Geometry Geometry() const noexcept override { return geometry_; }
     FrontendBackend Backend() const noexcept override { return inner_->Backend(); }
     WaveletIsa Isa() const noexcept override { return inner_->Isa(); }
@@ -105,7 +108,7 @@ class Cpu final : public Frontend {
     // `Auto` is stored as-is and stays live: it means "follow the process-global
     // default", which is exactly what the default-constructed encoder and the C API
     // always did. Freezing it here would make the shared CPU frontend cache whatever
-    // the switch happened to be at first use, forever. Only an explicit Scalar/Neon
+    // the switch happened to be at first use, forever. Only an explicit ISA
     // request becomes session-owned, and that is resolved once at construction.
     WaveletIsa requested_;
     WaveletIsa resolved_;
@@ -130,6 +133,11 @@ public:
         : geometry_(geometry), requested_(isa),
           resolved_(isa == WaveletIsa::Auto ? WaveletIsa::Auto : ResolveWaveletIsa(isa)),
           convert_(SelectConverter(color_isa)) {}
+    // Internal x86 selection binds an already-checked converter directly.
+    Cpu(FilmScan3Geometry geometry, WaveletIsa isa, Converter convert)
+        : geometry_(geometry), requested_(isa),
+          resolved_(isa == WaveletIsa::Auto ? WaveletIsa::Auto : ResolveWaveletIsa(isa)),
+          convert_(convert) {}
     FrontendBackend Backend() const noexcept override { return FrontendBackend::Cpu; }
     FilmScan3Geometry Geometry() const noexcept override { return geometry_; }
     WaveletIsa Isa() const noexcept override {
@@ -146,15 +154,25 @@ private:
         return WaveletPyramid(*this,planes,audit);
     }
     std::string DeviceName() const override {
-        return Isa() == WaveletIsa::Neon ? "CPU neon" : "CPU scalar";
+        switch (Isa()) {
+        case WaveletIsa::Avx2: return "CPU AVX2";
+        case WaveletIsa::Avx512: return "CPU AVX-512";
+        case WaveletIsa::Neon: return "CPU neon";
+        default: return "CPU scalar";
+        }
     }
 };
 }
-std::shared_ptr<Frontend> BindFrontend(std::shared_ptr<Frontend> frontend) {
+std::shared_ptr<Frontend> BindFrontend(std::shared_ptr<Frontend> frontend,
+                                       hypercine::detail::CpuIsa quantization) {
+    using hypercine::detail::CpuIsa;
     if(!frontend)throw std::invalid_argument("null FilmScan3 frontend");
     const auto geometry=frontend->Geometry();
     ValidateFilmScan3Geometry(geometry);
-    return std::make_shared<BoundFrontend>(std::move(frontend),geometry);
+    if (quantization!=CpuIsa::Auto && frontend->Backend()!=FrontendBackend::Cpu)
+        throw std::invalid_argument("explicit quantization requires a CPU frontend");
+    const auto quantize=SelectQuantizer(quantization);
+    return std::make_shared<BoundFrontend>(std::move(frontend),geometry,quantize);
 }
 std::shared_ptr<Frontend> CpuFrontend() { static auto cpu=std::make_shared<Cpu>();return cpu; }
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry) {
@@ -164,6 +182,11 @@ std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry) {
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry, WaveletIsa isa) {
     ValidateFilmScan3Geometry(geometry);
     return std::make_shared<Cpu>(geometry, isa);
+}
+std::shared_ptr<Frontend> CpuFrontendWithCg709(FilmScan3Geometry geometry, WaveletIsa wavelet,
+                                               hypercine::detail::CpuIsa color) {
+    ValidateFilmScan3Geometry(geometry);
+    return std::make_shared<Cpu>(geometry,wavelet,SelectCg709(color));
 }
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry, WaveletIsa isa, Cg709Isa color_isa) {
     ValidateFilmScan3Geometry(geometry);

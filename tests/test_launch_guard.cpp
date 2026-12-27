@@ -79,9 +79,10 @@ void Fill(std::vector<int16_t>& plane, int seed) {
 void HorizontalLaunchLeavesBuffers() {
     const int width = 1920;
     const int height = 512;
-    const int half = width / 2;
-    std::vector<int16_t> src(static_cast<std::size_t>(width) * height);
-    std::vector<int16_t> low(static_cast<std::size_t>(half) * height, 0x5a5a);
+    const int stride = width + 8;
+    const int out_stride = width / 2 + 8;
+    std::vector<int16_t> src(static_cast<std::size_t>(stride) * height);
+    std::vector<int16_t> low(static_cast<std::size_t>(out_stride) * height, 0x5a5a);
     std::vector<int16_t> high(low.size(), static_cast<int16_t>(0xa5a5));
     Fill(src, 17);
     const auto low_before = low;
@@ -89,15 +90,21 @@ void HorizontalLaunchLeavesBuffers() {
     {
         Arm arm(detail::LaunchSite::HorizontalNeon);
         const auto status = HyperCine_ForwardHorizontal26_NEON(
-            src.data(), width, height, width, low.data(), half, high.data(), half);
+            src.data(), width, height, stride, low.data(), out_stride, high.data(), out_stride);
         Require(status == HYPERCINE_STATUS_OUT_OF_MEMORY, "horizontal launch fault was not a resource refusal");
     }
     Require(low == low_before && high == high_before, "horizontal launch fault wrote an output");
-    Require(HyperCine_ForwardHorizontal26_NEON(src.data(), width, height, width, low.data(), half, high.data(), half)
+    detail::HorizontalNeonScratchFault().store(7, std::memory_order_relaxed);
+    const auto scratch_fault = HyperCine_ForwardHorizontal26_NEON(
+        src.data(), width, height, stride, low.data(), out_stride, high.data(), out_stride);
+    detail::HorizontalNeonScratchFault().store(0, std::memory_order_relaxed);
+    Require(scratch_fault == HYPERCINE_STATUS_OUT_OF_MEMORY, "late NEON scratch fault did not refuse");
+    Require(low == low_before && high == high_before, "late NEON scratch fault wrote output or padding");
+    Require(HyperCine_ForwardHorizontal26_NEON(src.data(), width, height, stride, low.data(), out_stride, high.data(), out_stride)
                 == HYPERCINE_STATUS_SUCCESS,
             "horizontal retry failed");
-    std::vector<int16_t> low_cpu(low.size()), high_cpu(high.size());
-    Require(HyperCine_ForwardHorizontal26_CPU(src.data(), width, height, width, low_cpu.data(), half, high_cpu.data(), half)
+    std::vector<int16_t> low_cpu = low_before, high_cpu = high_before;
+    Require(HyperCine_ForwardHorizontal26_CPU(src.data(), width, height, stride, low_cpu.data(), out_stride, high_cpu.data(), out_stride)
                 == HYPERCINE_STATUS_SUCCESS,
             "horizontal scalar failed");
     Require(low == low_cpu && high == high_cpu, "horizontal retry diverged from scalar");
@@ -165,6 +172,197 @@ void SameState(const FilmScan3State& a, const FilmScan3State& b, const char* wha
                 a.previous_sample_bytes == b.previous_sample_bytes && a.fs_overbitrate == b.fs_overbitrate,
             what);
 }
+// A one-slot model refuses a submission while its completed wavelet is still
+// borrowed, just like a backend that cannot afford an overlapping workspace.
+struct BorrowSlots final : detail::Frontend {
+    FilmScan3Geometry Geometry() const noexcept override { return {128, 24}; }
+    std::string DeviceName() const override { return "borrow slot model"; }
+    Planes Convert(const uint8_t*, std::size_t, int, int, std::size_t) override {
+        throw std::logic_error("unexpected slot conversion");
+    }
+    WaveletLevel Forward(const Plane&, int) override { throw std::logic_error("unexpected slot transform"); }
+    bool OverlapsNextFrame() const noexcept override { return true; }
+    void ReleaseBorrowedFrame() noexcept override { held = -1; }
+    void AbandonTransform() noexcept override { pending = held = -1; staged = false; }
+    void BeginInputStage(const uint8_t*, std::size_t, int, int, std::size_t) override { staged = true; }
+    void SubmitTransform(const uint8_t* data, std::size_t bytes, int w, int h,
+                         std::size_t stride, bool audit) override {
+        Require(pending == -1, "two transforms in flight");
+        const int slot = held == 0 ? 1 : 0;
+        if (slot >= capacity) throw std::length_error("one-slot budget refuses overlap");
+        submitted.push_back(slot);
+        frames[slot] = cpu->Transform(data, bytes, w, h, stride, audit);
+        pending = slot;
+        staged = false;
+    }
+    detail::FrontendFrame CompleteTransform() override {
+        Require(pending >= 0, "complete without submit");
+        held = pending;
+        pending = -1;
+        return std::move(frames[held]);
+    }
+    detail::FrontendFrame Transform(const uint8_t* data, std::size_t bytes, int w, int h,
+                                    std::size_t stride, bool audit) override {
+        SubmitTransform(data, bytes, w, h, stride, audit);
+        return CompleteTransform();
+    }
+    int capacity = 1, pending = -1, held = -1;
+    bool staged = false;
+    std::vector<int> submitted;
+    detail::FrontendFrame frames[2];
+    const std::shared_ptr<detail::Frontend> cpu = detail::CpuFrontend(Geometry(), WaveletIsa::Scalar,
+                                                                      detail::Cg709Isa::Scalar);
+};
+struct SlotSource {
+    const std::vector<uint8_t>* data;
+    int remaining;
+    static bool Pull(void* context, const uint8_t*& ptr, std::size_t& bytes, std::size_t& stride) {
+        auto& self = *static_cast<SlotSource*>(context);
+        if (self.remaining == 0) return false;
+        --self.remaining;
+        ptr = self.data->data(); bytes = self.data->size(); stride = 128 * 4;
+        ++self.data;
+        return true;
+    }
+};
+void SameFrame(const FilmScan3Frame& a, const FilmScan3Frame& b) {
+    Require(a.sample == b.sample && a.tables.quant == b.tables.quant && a.tables.scale == b.tables.scale &&
+                FilmScan3FullCoefficientHashesEqual(a, b), "slot packet, tables or hashes diverged");
+    SameState(a.state, b.state, "slot frame state diverged");
+}
+void CompletedAndLiveBorrows() {
+    const FilmScan3Geometry geom{128, 24};
+    const std::vector<uint8_t> in[]{NoiseFrame(geom, 0), NoiseFrame(geom, 1)};
+    auto sequence = [&](FilmScan3Encoder& enc, int start, int count) {
+        SlotSource source{in + start, count};
+        return enc.EncodeSequence(SlotSource::Pull, &source);
+    };
+    for (bool first_sequence : {false, true}) for (bool reset : {false, true}) {
+        auto slots = std::make_shared<BorrowSlots>();
+        FilmScan3Encoder enc;
+        detail::FrontendAccess::Use(enc, slots);
+        FilmScan3Encoder serial{geom, WaveletIsa::Scalar};
+        const auto first = first_sequence ? sequence(enc, 0, 1).at(0)
+                                          : enc.Encode(in[0].data(), in[0].size(), 128 * 4);
+        SameFrame(first, serial.Encode(in[0].data(), in[0].size(), 128 * 4));
+        if (reset) { enc.Reset(); serial.Reset(); }
+        SameFrame(sequence(enc, 1, 1).at(0), serial.Encode(in[1].data(), in[1].size(), 128 * 4));
+        Require(slots->submitted == std::vector<int>{0, 0}, "completed borrow retained across serial calls");
+    }
+    auto slots = std::make_shared<BorrowSlots>();
+    FilmScan3Encoder enc;
+    detail::FrontendAccess::Use(enc, slots);
+    const auto before = enc.state();
+    bool refused = false;
+    try { sequence(enc, 0, 2); } catch (const std::length_error&) { refused = true; }
+    Require(refused && slots->submitted == std::vector<int>{0}, "one slot did not refuse live overlap");
+    Require(slots->held == -1 && slots->pending == -1 && !slots->staged, "refused overlap did not drain");
+    SameState(enc.state(), before, "refused overlap advanced state");
+    slots->capacity = 2;
+    slots->submitted.clear();
+    const auto retry = sequence(enc, 0, 2);
+    Require(retry.size() == 2 && slots->submitted == std::vector<int>{0, 1}, "retry did not use both slots");
+    FilmScan3Encoder serial{geom, WaveletIsa::Scalar};
+    for (unsigned i = 0; i < 2; ++i)
+        SameFrame(retry[i], serial.Encode(in[i].data(), in[i].size(), 128 * 4));
+    SameState(enc.state(), serial.state(), "overlap retry session state diverged");
+    std::cout << "PASS borrow: 4/4 serial 0->0; one-slot overlap refused; retry 0->1\n";
+}
+
+// Derive the two signed rounding rules independently, then run only the
+// scalar filters as the reference. Include horizontal and lowpass tails.
+WaveletLevel PrescaleReference(const Plane& in) {
+    auto round = [](int v) {
+        const int n = v + 3;
+        return static_cast<int16_t>(n / 4 - (n % 4 < 0));
+    };
+    const int w = in.width / 2, h = in.height;
+    Plane scaled(in.width, h), low(w, h), high(w, h);
+    for (int y = 0; y < h; ++y) for (int x = 0; x < in.width; ++x)
+        scaled.pixels[y * scaled.stride + x] = round(in.pixels[y * in.stride + x]);
+    Require(HyperCine_ForwardHorizontal26_CPU(scaled.pixels.data(), in.width, h, scaled.stride,
+                low.pixels.data(), low.stride, high.pixels.data(), high.stride) == HYPERCINE_STATUS_SUCCESS,
+            "reference prescale horizontal failed");
+    for (int y = 0; y < h; ++y) for (int x = 0; x < w; ++x)
+        low.pixels[y * low.stride + x] = round(in.pixels[y * in.stride + 2*x] + in.pixels[y * in.stride + 2*x+1]);
+    WaveletLevel out{{Plane(w,h/2), Plane(w,h/2), Plane(w,h/2), Plane(w,h/2)}};
+    for (int pair = 0; pair < 2; ++pair) {
+        const auto& src = pair ? high : low;
+        auto& a = out.bands[pair]; auto& b = out.bands[pair+2];
+        Require(HyperCine_ForwardVertical26_CPU(src.pixels.data(), w, h, src.stride,
+                    a.pixels.data(), a.stride, b.pixels.data(), b.stride) == HYPERCINE_STATUS_SUCCESS,
+                "reference prescale vertical failed");
+    }
+    return out;
+}
+void PrescaleDispatchAndTails() {
+    struct RestoreSwitch {
+        bool prior = HyperCine_IsNEONWaveletEnabled();
+        ~RestoreSwitch() { HyperCine_SetNEONWaveletEnabled(prior); }
+    } restore;
+    const bool native = HyperCine_IsNEONWaveletAvailable();
+    unsigned cases = 0, neon_entries = 0;
+    for (int width : {6, 8, 10, 14, 16, 18, 30, 32, 34, 62, 64, 66}) {
+        Plane in(width, 10);
+        constexpr int16_t signed_edges[] = {-32768, 32767, -32767, 32766, -9, -8, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4};
+        for (int y = 0; y < in.height; ++y) for (int x = 0; x < width; ++x)
+            in.pixels[y * in.stride + x] = signed_edges[(5*x + 7*y) % 18];
+        const auto reference = PrescaleReference(in);
+        for (int enabled : {0, 1}) {
+            HyperCine_SetNEONWaveletEnabled(enabled);
+            for (auto isa : {WaveletIsa::Scalar, WaveletIsa::Neon, WaveletIsa::Auto}) {
+                if (isa == WaveletIsa::Neon && !native) continue;
+                const bool vector = native && (isa == WaveletIsa::Neon || (isa == WaveletIsa::Auto && enabled));
+                const auto before = detail::WaveletDispatchSnapshot();
+                const auto actual = ForwardLevel(in, 2, isa);
+                const auto after = detail::WaveletDispatchSnapshot();
+                Require(after.neon - before.neon == (vector ? 3u : 0u) &&
+                            after.scalar - before.scalar == (vector ? 0u : 3u), "wrong prescale kernel dispatch");
+                for (int b = 0; b < 4; ++b)
+                    Require(actual.bands[b].pixels == reference.bands[b].pixels, "signed prescale or tail mismatch");
+                ++cases;
+                neon_entries += static_cast<unsigned>(after.neon - before.neon);
+            }
+        }
+    }
+    std::cout << "PASS prescale-2: " << cases << " cases over 12 widths; " << neon_entries << " NEON dispatches\n";
+}
+
+void PrescaleWorkerFallback() {
+    const int width = 1930; // qualifies for horizontal workers; both prescale loops have tails
+    Plane in(width, 512);
+    for (std::size_t i = 0; i < in.pixels.size(); ++i)
+        in.pixels[i] = static_cast<int16_t>(int(i * 29 % 65536) - 32768);
+    const auto reference = PrescaleReference(in);
+    struct RestoreSwitch {
+        bool prior = HyperCine_IsNEONWaveletEnabled();
+        ~RestoreSwitch() { HyperCine_SetNEONWaveletEnabled(prior); }
+    } restore;
+    HyperCine_SetNEONWaveletEnabled(true);
+    bool refused = false;
+    try {
+        Arm arm(detail::LaunchSite::HorizontalNeon);
+        ForwardLevel(in, 2, WaveletIsa::Neon);
+    } catch (const std::runtime_error&) { refused = true; }
+    Require(refused, "explicit prescale NEON did not enter the guarded worker dispatch");
+    const auto before = detail::WaveletDispatchSnapshot();
+    {
+        Arm arm(detail::LaunchSite::HorizontalNeon);
+        const auto fallback = ForwardLevel(in, 2, WaveletIsa::Auto);
+        for (int b = 0; b < 4; ++b)
+            Require(fallback.bands[b].pixels == reference.bands[b].pixels, "Auto prescale fallback diverged");
+    }
+    const auto after = detail::WaveletDispatchSnapshot();
+    Require(after.scalar - before.scalar == 1 && after.neon - before.neon == 2,
+            "Auto did not fall back only on the failed prescale worker dispatch");
+    const auto retry = ForwardLevel(in, 2, WaveletIsa::Neon);
+    const auto end = detail::WaveletDispatchSnapshot();
+    Require(end.neon - after.neon == 3 && end.scalar == after.scalar, "NEON retry dispatched the wrong kernels");
+    for (int b = 0; b < 4; ++b)
+        Require(retry.bands[b].pixels == reference.bands[b].pixels, "NEON prescale worker retry diverged");
+    std::cout << "PASS prescale worker: explicit refusal; Auto 1 scalar+2 NEON; retry 3 NEON\n";
+}
+
 void EncoderRetryMatchesClean() {
     const auto geom = Hd();
     const auto input = NoiseFrame(geom, 3);
@@ -309,9 +507,13 @@ int main() {
             HorizontalRejectsBeforePointers();
             HorizontalLaunchLeavesBuffers();
             VerticalLaunchLeavesBuffers();
+            PrescaleWorkerFallback();
+            std::cout << "PASS NEON launch and 7th-strip scratch refusal: no output writes; exact retry\n";
         } else {
             UnavailableNeonRefuses();
         }
+        PrescaleDispatchAndTails();
+        CompletedAndLiveBorrows();
         EncoderFaultDoesNotAdvance();
         EncoderRetryMatchesClean();
         Cg709RequestMatchesBuild();

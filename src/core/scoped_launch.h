@@ -35,6 +35,13 @@ inline void ArmLaunchFault(LaunchSite site, int after_successes) {
     LaunchFaultSlot(site).store(after_successes, std::memory_order_relaxed);
 }
 
+// One-shot horizontal NEON scratch fault, injected before any worker runs.
+// A positive value fails after that many strip buffers have been reserved.
+inline std::atomic<int>& HorizontalNeonScratchFault() {
+    static std::atomic<int> after{0};
+    return after;
+}
+
 // `body(index)` runs only after every worker exists. A later constructor
 // exception joins the earlier workers before it propagates; those workers
 // leave without calling body.

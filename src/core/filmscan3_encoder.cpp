@@ -285,6 +285,9 @@ std::vector<FilmScan3Frame> FilmScan3Encoder::EncodeSequence(
         ~Drain() { if(armed && frontend) frontend->AbandonTransform(); }
     } drain{selected.get()};
     const auto fill=Clock::now();
+    // The previous call has finished packing its last borrowed frame. During
+    // the loop below the current borrow must stay held across the next submit.
+    selected->ReleaseBorrowedFrame();
     submit(data,bytes,stride);
     auto prepared=selected->CompleteTransform();
     if(on_slot) on_slot(slot_context, -1, elapsed(fill));
@@ -344,6 +347,7 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
     auto pyramid=std::move(prepared);
     const auto pixels=static_cast<std::size_t>(g.width)*g.height;
     using Clock=std::chrono::steady_clock;
+    const auto quantize=frontend.Quantizer();
     const bool profile=frontend.ProfileHost();
     auto stamp=[&]{return profile ? Clock::now() : Clock::time_point{};};
     auto elapsed=[&](Clock::time_point start){return profile ? std::chrono::duration<double,std::milli>(Clock::now()-start).count() : 0.0;};
@@ -462,8 +466,8 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
                     const unsigned q=result.tables.quant[c*12+lv*4+b];
                     const std::size_t cap=4*(static_cast<std::size_t>(plane->width)*plane->height+1);
                     uint64_t* slot=coefficient_hashing_ ? &result.coefficient_fnv64[c*10+sub_level+(b-1)] : nullptr;
-                    jobs[b-1]=std::async(std::launch::async,[plane,q,cap,slot]{
-                        QuantizeFilmScan3Block(plane->samples(),plane->sample_count(),q);
+                    jobs[b-1]=std::async(std::launch::async,[plane,q,cap,slot,quantize]{
+                        quantize(plane->samples(),plane->sample_count(),q);
                         if(slot) *slot=Hash(*plane);
                         return PackHighpass(*plane,cap);
                     });
@@ -473,7 +477,7 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
             } else {
                 for(int b=1;b<4;++b) {
                     auto& p=bands[b];const auto q=result.tables.quant[c*12+lv*4+b];
-                    start=stamp();QuantizeFilmScan3Block(p.samples(),p.sample_count(),q);
+                    start=stamp();quantize(p.samples(),p.sample_count(),q);
                     timing.quant_ms+=elapsed(start);
                     if(coefficient_hashing_){
                         start=stamp();
@@ -504,7 +508,7 @@ FilmScan3Frame FilmScan3Encoder::EncodePrepared(std::shared_ptr<detail::Frontend
                     const std::size_t i=cursor.fetch_add(1,std::memory_order_relaxed);
                     if(i>=dense.size()) return;
                     auto& job=dense[i];
-                    QuantizeFilmScan3Block(job.plane->samples(),job.plane->sample_count(),job.quant);
+                    quantize(job.plane->samples(),job.plane->sample_count(),job.quant);
                     if(job.hash_slot) *job.hash_slot=Hash(*job.plane);
                     *job.dest=PackHighpass(*job.plane,job.cap);
                 }

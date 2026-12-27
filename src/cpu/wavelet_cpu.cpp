@@ -4,6 +4,7 @@
 
 #include "hypercine/wavelet.h"
 #include "../core/scoped_launch.h"
+#include <array>
 #include <system_error>
 #include <atomic>
 #include <cstddef>
@@ -88,21 +89,15 @@ bool HyperCine_IsNEONWaveletEnabled(void) {
     return g_neon_enabled.load(std::memory_order_acquire);
 }
 
-static HyperCineStatus ForwardHorizontalNeonSerial(
+// The public entry validates every extent and reserves the scratch before
+// calling a strip. Workers therefore cannot run out of memory after a peer
+// has started writing output.
+static void ForwardHorizontalNeonStrip(
     const int16_t* src, int width, int height, int src_stride,
-    int16_t* lowpass, int low_stride,
-    int16_t* highpass, int high_stride
-) {
-    if (!src || !lowpass || !highpass) return HYPERCINE_STATUS_INVALID_ARGUMENT;
-    if (width < 6 || (width % 2) != 0 || height <= 0) return HYPERCINE_STATUS_INVALID_ARGUMENT;
-    if (src_stride < width || low_stride < (width / 2) || high_stride < (width / 2)) {
-        return HYPERCINE_STATUS_INVALID_ARGUMENT;
-    }
-
+    int16_t* lowpass, int low_stride, int16_t* highpass, int high_stride,
+    int32_t* pair
+) noexcept {
     const int half_w = width / 2;
-    // pair[k] = in[2k] + in[2k+1], unclamped, as int32.
-    std::vector<int32_t> pair(static_cast<size_t>(half_w));
-
     for (int y = 0; y < height; ++y) {
         const int16_t* in_row = src + y * src_stride;
         int16_t* low_row = lowpass + y * low_stride;
@@ -116,8 +111,8 @@ static HyperCineStatus ForwardHorizontalNeonSerial(
                                              vmovl_s16(vget_low_s16(ab.val[1])));
             const int32x4_t p_hi = vaddq_s32(vmovl_s16(vget_high_s16(ab.val[0])),
                                              vmovl_s16(vget_high_s16(ab.val[1])));
-            vst1q_s32(pair.data() + c, p_lo);
-            vst1q_s32(pair.data() + c + 4, p_hi);
+            vst1q_s32(pair + c, p_lo);
+            vst1q_s32(pair + c + 4, p_hi);
             vst1q_s16(low_row + c, vqmovn_high_s32(vqmovn_s32(p_lo), p_hi));
         }
         for (; c < half_w; ++c) {
@@ -131,10 +126,10 @@ static HyperCineStatus ForwardHorizontalNeonSerial(
         const int interior_end = half_w - 1; // exclusive: last is a border case
         c = 1;
         for (; c + 8 <= interior_end; c += 8) {
-            const int32x4_t prev_lo = vld1q_s32(pair.data() + c - 1);
-            const int32x4_t prev_hi = vld1q_s32(pair.data() + c + 3);
-            const int32x4_t next_lo = vld1q_s32(pair.data() + c + 1);
-            const int32x4_t next_hi = vld1q_s32(pair.data() + c + 5);
+            const int32x4_t prev_lo = vld1q_s32(pair + c - 1);
+            const int32x4_t prev_hi = vld1q_s32(pair + c + 3);
+            const int32x4_t next_lo = vld1q_s32(pair + c + 1);
+            const int32x4_t next_hi = vld1q_s32(pair + c + 5);
 
             const int32x4_t hp_lo = Shift8x4(vaddq_s32(vsubq_s32(next_lo, prev_lo),
                                                         vdupq_n_s32(4)));
@@ -179,7 +174,6 @@ static HyperCineStatus ForwardHorizontalNeonSerial(
             high_row[half_w - 1] = Saturate16S(FloorDivide8(sum + 4));
         }
     }
-    return HYPERCINE_STATUS_SUCCESS;
 }
 
 HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
@@ -200,33 +194,41 @@ HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
     // Each row carries its own borders, so horizontal strips do not share
     // coefficients. 1920-wide levels pay for the join; narrower ones stay
     // on the single core that already fits in L2.
-    if (width >= 1920 && height >= 512) {
-        constexpr unsigned threads = 8;
-        std::vector<HyperCineStatus> status(threads, HYPERCINE_STATUS_SUCCESS);
-        const int base = height / static_cast<int>(threads);
-        try {
-            hypercine::standalone::detail::LaunchJoin(
-                hypercine::standalone::detail::LaunchSite::HorizontalNeon, threads,
-                [&](unsigned t) {
-                    const int y0 = static_cast<int>(t) * base;
-                    const int y1 = (t + 1 == threads) ? height : y0 + base;
-                    status[t] = ForwardHorizontalNeonSerial(
-                        src + static_cast<std::ptrdiff_t>(y0) * src_stride, width, y1 - y0, src_stride,
-                        lowpass + static_cast<std::ptrdiff_t>(y0) * low_stride, low_stride,
-                        highpass + static_cast<std::ptrdiff_t>(y0) * high_stride, high_stride);
-                });
-        } catch (const hypercine::standalone::detail::LaunchFailure&) {
-            return HYPERCINE_STATUS_OUT_OF_MEMORY;
-        } catch (const std::system_error&) {
-            return HYPERCINE_STATUS_OUT_OF_MEMORY;
-        }
-        for (const auto part : status) {
-            if (part != HYPERCINE_STATUS_SUCCESS) return part;
+    using namespace hypercine::standalone::detail;
+    try {
+        const auto half_w = static_cast<std::size_t>(width / 2);
+        if (width >= 1920 && height >= 512) {
+            constexpr unsigned threads = 8;
+            std::array<std::vector<int32_t>, threads> scratch;
+            const int fault = HorizontalNeonScratchFault().exchange(0, std::memory_order_relaxed);
+            for (unsigned t = 0; t < threads; ++t) {
+                if (fault > 0 && static_cast<int>(t) == fault) throw std::bad_alloc();
+                scratch[t].resize(half_w);
+            }
+            const int base = height / static_cast<int>(threads);
+            LaunchJoin(LaunchSite::HorizontalNeon, threads, [&](unsigned t) {
+                const int y0 = static_cast<int>(t) * base;
+                const int y1 = (t + 1 == threads) ? height : y0 + base;
+                ForwardHorizontalNeonStrip(
+                    src + static_cast<std::ptrdiff_t>(y0) * src_stride, width, y1 - y0, src_stride,
+                    lowpass + static_cast<std::ptrdiff_t>(y0) * low_stride, low_stride,
+                    highpass + static_cast<std::ptrdiff_t>(y0) * high_stride, high_stride, scratch[t].data());
+            });
+        } else {
+            std::vector<int32_t> pair(half_w);
+            ForwardHorizontalNeonStrip(src, width, height, src_stride, lowpass, low_stride,
+                                      highpass, high_stride, pair.data());
         }
         return HYPERCINE_STATUS_SUCCESS;
+    } catch (const LaunchFailure&) {
+        return HYPERCINE_STATUS_OUT_OF_MEMORY;
+    } catch (const std::system_error&) {
+        return HYPERCINE_STATUS_OUT_OF_MEMORY;
+    } catch (const std::bad_alloc&) {
+        return HYPERCINE_STATUS_OUT_OF_MEMORY;
+    } catch (const std::length_error&) {
+        return HYPERCINE_STATUS_OUT_OF_MEMORY;
     }
-    return ForwardHorizontalNeonSerial(src, width, height, src_stride,
-                                       lowpass, low_stride, highpass, high_stride);
 }
 
 HyperCineStatus HyperCine_ForwardVertical26_NEON(
@@ -237,6 +239,11 @@ HyperCineStatus HyperCine_ForwardVertical26_NEON(
     if (!src || !lowpass || !highpass) return HYPERCINE_STATUS_INVALID_ARGUMENT;
     if (height < 6 || (height % 2) != 0 || width <= 0) return HYPERCINE_STATUS_INVALID_ARGUMENT;
     if (src_stride < width || low_stride < width || high_stride < width) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+    if (!CpuPlaneExtentFits(width, height, src_stride) ||
+        !CpuPlaneExtentFits(width, height / 2, low_stride) ||
+        !CpuPlaneExtentFits(width, height / 2, high_stride)) {
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     }
 
