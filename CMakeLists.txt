@@ -417,6 +417,14 @@ if(HYPERCINE_BUILD_TESTS)
     add_test(NAME wavelet_cpu_bounds COMMAND test_wavelet_cpu_bounds)
     set_tests_properties(wavelet_cpu_bounds PROPERTIES LABELS "cpu;api;memory-safety")
 
+    # Issue #47: pin the scalar CPU arithmetic witness on a synthetic flat
+    # 4:2:2 fixture. No wire-contract or Metal claim.
+    add_executable(test_inverse_cpu_arithmetic tests/test_inverse_cpu_arithmetic.cpp src/cpu/wavelet_cpu.cpp)
+    target_include_directories(test_inverse_cpu_arithmetic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    add_test(NAME cpu_inverse_arithmetic_discriminator COMMAND test_inverse_cpu_arithmetic)
+    set_tests_properties(cpu_inverse_arithmetic_discriminator PROPERTIES
+        LABELS "cpu;wavelet;arithmetic" TIMEOUT 60)
+
     # hypercine.h exposes upstream type definitions. Check it only in SDK mode;
     # the strict standalone compile database must remain entirely SDK-free.
     if(HYPERCINE_BUILD_UPSTREAM AND NOT HYPERCINE_BUILD_STANDALONE AND NOT HYPERCINE_BUILD_QUALITY_STATE_ONLY)
@@ -437,6 +445,8 @@ if(HYPERCINE_BUILD_TESTS)
 endif()
 
 option(HYPERCINE_ENABLE_VULKAN "Enable experimental Vulkan compute FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION "Register the NVIDIA A2 S24 host-cached-memory qualification test" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION "Register the NVIDIA A2 S25 4K host-cached-memory qualification test" OFF)
 option(HYPERCINE_ENABLE_VULKAN_INVERSE "Enable internal Vulkan inverse 2-6 experiment" OFF)
 if(HYPERCINE_ENABLE_VULKAN_INVERSE AND (NOT HYPERCINE_ENABLE_VULKAN OR NOT HYPERCINE_BUILD_STANDALONE))
     message(FATAL_ERROR "Vulkan inverse requires HYPERCINE_ENABLE_VULKAN=ON and HYPERCINE_BUILD_STANDALONE=ON")
@@ -696,9 +706,15 @@ if(HYPERCINE_BUILD_STANDALONE)
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/filmscan3.metal" HYPERCINE_FILMSCAN3_MSL)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "src/metal/filmscan3.metal")
         configure_file(src/metal/filmscan3_msl.h.in generated/filmscan3_msl.h @ONLY)
-        target_sources(hypercine_standalone PRIVATE src/metal/filmscan3_metal.mm)
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/inverse26.metal" HYPERCINE_INVERSE26_MSL)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "src/metal/inverse26.metal")
+        configure_file(src/metal/inverse26_msl.h.in generated/inverse26_msl.h @ONLY)
+        target_sources(hypercine_standalone PRIVATE
+            src/metal/filmscan3_metal.mm
+            src/metal/inverse26_metal.mm)
         target_include_directories(hypercine_standalone PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-        set_source_files_properties(src/metal/filmscan3_metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_source_files_properties(src/metal/filmscan3_metal.mm src/metal/inverse26_metal.mm
+            PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_METAL_AVAILABLE=1)
         target_link_libraries(hypercine_standalone PRIVATE "-framework Metal" "-framework Foundation")
     endif()
@@ -1199,6 +1215,38 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(filmscan3_metal_workspace_peak PROPERTIES
                 LABELS "metal;gpu-required;workspace;memory" RUN_SERIAL TRUE TIMEOUT 1800)
             # Same host tool/writer, with mandatory Metal and per-stage scalar audit.
+            add_executable(test_metal_inverse26 tests/test_metal_inverse26.cpp)
+            target_include_directories(test_metal_inverse26 PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_metal_inverse26 PRIVATE hypercine_standalone)
+            add_test(NAME metal_inverse26_scalar_parity COMMAND test_metal_inverse26)
+            set_tests_properties(metal_inverse26_scalar_parity PROPERTIES
+                LABELS "metal;gpu-required" SKIP_RETURN_CODE 77 TIMEOUT 600)
+            # Experimental only. Chains the existing inverse kernel. Not a public decoder.
+            add_executable(test_experimental_reconstruct tests/test_experimental_reconstruct.cpp)
+            target_include_directories(test_experimental_reconstruct PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_experimental_reconstruct PRIVATE hypercine_standalone)
+            add_test(NAME experimental_reconstruct_cpu_parity COMMAND test_experimental_reconstruct)
+            set_tests_properties(experimental_reconstruct_cpu_parity PROPERTIES
+                LABELS "metal;gpu-required;experimental" SKIP_RETURN_CODE 77 TIMEOUT 600)
+            # Scale-2 caller coverage: mixed 0/2/0, null-snapshot carry, zero-only,
+            # signed saturation, LL=8200 arithmetic and signed preflight bounds.
+            add_executable(test_experimental_chain_scale tests/test_experimental_chain_scale.cpp)
+            target_include_directories(test_experimental_chain_scale PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_experimental_chain_scale PRIVATE hypercine_standalone)
+            add_test(NAME experimental_chain_scale_contract COMMAND test_experimental_chain_scale)
+            set_tests_properties(experimental_chain_scale_contract PROPERTIES
+                LABELS "metal;gpu-required;experimental" SKIP_RETURN_CODE 77 TIMEOUT 600)
+            # Fault injection: only scale_plane4 is absent; unscaled entries stay live.
+            add_executable(test_experimental_chain_scale_missing tests/test_experimental_chain_scale_missing.cpp)
+            target_include_directories(test_experimental_chain_scale_missing PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_experimental_chain_scale_missing PRIVATE hypercine_standalone)
+            add_test(NAME experimental_chain_scale_missing_pipeline COMMAND test_experimental_chain_scale_missing)
+            set_tests_properties(experimental_chain_scale_missing_pipeline PROPERTIES
+                LABELS "metal;gpu-required;experimental" SKIP_RETURN_CODE 77 TIMEOUT 600)
             add_executable(hypercine_encode_filmscan3_metal tools/hypercine_encode_filmscan3.cpp)
             target_compile_definitions(hypercine_encode_filmscan3_metal PRIVATE HYPERCINE_METAL_AUDIT=1)
             target_link_libraries(hypercine_encode_filmscan3_metal PRIVATE hypercine_standalone)
@@ -1290,6 +1338,51 @@ if(HYPERCINE_BUILD_STANDALONE)
                             --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
                 set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
                     LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
+                # #420 S24: host-cached-memory gate. Test-only; Linux-only.
+                add_executable(test_vulkan_host_cached_memory tests/test_vulkan_host_cached_memory.cpp)
+                target_link_libraries(test_vulkan_host_cached_memory PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_host_cached_memory COMMAND test_vulkan_host_cached_memory)
+                set_tests_properties(vulkan_host_cached_memory PROPERTIES
+                    LABELS "vulkan;linux" TIMEOUT 300 RUN_SERIAL TRUE)
+                # #420 S24 optional NVIDIA A2 qualification entry. OFF keeps the
+                # default parity/controls inventory unchanged; ON adds a
+                # separate named test that refuses every non-A2 session and
+                # requires all three wall ceilings.
+                if(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION)
+                    add_test(NAME vulkan_host_cached_memory_a2
+                        COMMAND test_vulkan_host_cached_memory --require-a2)
+                    set_tests_properties(vulkan_host_cached_memory_a2 PROPERTIES
+                        LABELS "vulkan;a2-qualification;linux" TIMEOUT 300 RUN_SERIAL TRUE)
+                endif()
+                # #420 S24 selector gate: portable, no Vulkan loader or device.
+                # It calls the production admission helper used by
+                # pick_buffer_memory_type(), and is separate from the A2 timing
+                # gate above.
+                add_executable(test_vulkan_memory_selector tests/test_vulkan_memory_selector.cpp)
+                target_sources(test_vulkan_memory_selector PRIVATE src/vulkan/vulkan_admission.cpp)
+                target_include_directories(test_vulkan_memory_selector PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
+                target_link_libraries(test_vulkan_memory_selector PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_memory_selector_controls COMMAND test_vulkan_memory_selector)
+                set_tests_properties(vulkan_memory_selector_controls PROPERTIES
+                    LABELS "vulkan;memory-selector;linux" TIMEOUT 120)
+            endif()
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(test_vulkan_host_cached_memory_4k tests/test_vulkan_host_cached_memory_4k.cpp)
+                target_link_libraries(test_vulkan_host_cached_memory_4k PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_host_cached_memory_4k COMMAND test_vulkan_host_cached_memory_4k)
+                set_tests_properties(vulkan_host_cached_memory_4k PROPERTIES
+                    LABELS "vulkan;linux" TIMEOUT 600 RUN_SERIAL TRUE)
+                # #420 S25 optional NVIDIA A2 qualification entry. OFF keeps
+                # the default correctness inventory (parity/readback and
+                # negative controls) green on any Vulkan host; ON adds a
+                # separate named test that refuses every non-A2 session and
+                # enforces the calibrated 260/150/170 ms 4K ceilings.
+                if(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION)
+                    add_test(NAME vulkan_host_cached_memory_4k_a2
+                        COMMAND test_vulkan_host_cached_memory_4k --require-a2)
+                    set_tests_properties(vulkan_host_cached_memory_4k_a2 PROPERTIES
+                        LABELS "vulkan;a2-qualification;linux" TIMEOUT 600 RUN_SERIAL TRUE)
+                endif()
             endif()
             # #420 S5a: 1080p throughput table, test-only. S5b rollback
             # accounting is blocked on #423 and is not implemented here.
@@ -1532,6 +1625,16 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_entropy_bitexact tests/test_entropy_bitexact.cpp)
         target_link_libraries(test_entropy_bitexact PRIVATE hypercine_standalone)
         add_test(NAME entropy_bitexact COMMAND test_entropy_bitexact)
+        add_executable(test_experimental_band_reader tests/test_experimental_band_reader.cpp)
+        target_link_libraries(test_experimental_band_reader PRIVATE hypercine_standalone)
+        if(HYPERCINE_ENABLE_METAL)
+            target_include_directories(test_experimental_band_reader PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_compile_definitions(test_experimental_band_reader PRIVATE
+                HYPERCINE_EXPERIMENTAL_METAL_CHAIN=1)
+        endif()
+        add_test(NAME experimental_band_reader COMMAND test_experimental_band_reader)
+        set_tests_properties(experimental_band_reader PROPERTIES LABELS "experimental;cpu" TIMEOUT 300)
         add_executable(test_standalone tests/test_standalone.cpp)
         target_link_libraries(test_standalone PRIVATE hypercine_standalone)
         foreach(stage color wavelet quantization entropy sample geometry)

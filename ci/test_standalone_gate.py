@@ -427,7 +427,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 155)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 156)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
         self.assertEqual(len(paths), 68)
         self.assertEqual(len(set(paths)), 68)
@@ -711,7 +711,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 155)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 156)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -769,7 +769,7 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         return bindings
 
     def test_six_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 155)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 156)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
         self.assertEqual(len(paths), 74)
@@ -843,7 +843,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         return paths
 
     def test_six_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 155)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 156)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -1963,7 +1963,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 155
+    specifications = 156
     fixture_files = 4
     fixture_directories = 2
     fixture_paths = 6
@@ -2171,7 +2171,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_107_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 155)
+        self.assertEqual(len(specs), 156)
         with_path, roots, other = self.source_token_bindings(specs)
         self.assertEqual((len(with_path), len(roots), other), (107, 2, 0))
         self.assertEqual(len(with_path) + len(roots) + other, 109)
@@ -2234,7 +2234,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (155, 109, 107, 2, 0, 74, 68, 63, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
+            (156, 109, 107, 2, 0, 74, 68, 63, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
             self.assertEqual((len(paths), len(files), len(directories)), (6, 4, 2))
@@ -18534,6 +18534,7 @@ class StandaloneGateTests(unittest.TestCase):
                     enabled = 'METAL_ENABLED' in result.stdout
                     required = required_tests({'HYPERCINE_ENABLE_METAL': value})
                     self.assertEqual('filmscan3_metal_required' in required, enabled)
+                    self.assertEqual('metal_inverse26_scalar_parity' in required, enabled)
                     inventory = {'tests': [{'name': name} for name in REQUIRED]}
                     if enabled:
                         with self.assertRaises(ValueError):
@@ -18817,12 +18818,84 @@ class StandaloneGateTests(unittest.TestCase):
                  'filmscan3_metal_4k_ffmpeg_gate', 'filmscan3_metal_4k_encoder',
                  'filmscan3_metal_multisession', 'filmscan3_metal_geometry_matrix',
                  'encoder_metal_session_packets', 'encoder_metal_profile_matrix',
-                 'filmscan3_metal_workspace', 'filmscan3_metal_workspace_peak'}
+                 'filmscan3_metal_workspace', 'filmscan3_metal_workspace_peak',
+                 'metal_inverse26_scalar_parity'}
         self.assertEqual(required - REQUIRED, metal)
         for omitted in metal:
             with self.subTest(omitted=omitted), self.assertRaises(ValueError):
                 registered_tests({'tests': [{'name': n} for n in required - {omitted}]}, required)
         self.assertEqual(required_tests({'HYPERCINE_ENABLE_METAL': 'OFF'}), REQUIRED)
+
+    def test_metal_inverse26_registration_is_bound_only_under_metal(self):
+        name = 'metal_inverse26_scalar_parity'
+        build = Path('/work/build')
+
+        def document():
+            return {'tests': [{
+                'name': name,
+                'command': [str(build / 'test_metal_inverse26')],
+                'properties': [
+                    {'name': 'LABELS', 'value': ['metal', 'gpu-required']},
+                    {'name': 'TIMEOUT', 'value': 600},
+                    {'name': 'SKIP_RETURN_CODE', 'value': 77},
+                ],
+            }]}
+
+        runner.validate_metal_inverse26_registration(document(), build)
+        # No Metal branch: absent registration is not an error.
+        runner.validate_metal_inverse26_registration({'tests': []}, build, enabled=False)
+        with self.assertRaisesRegex(ValueError, name):
+            runner.validate_metal_inverse26_registration({'tests': []}, build)
+
+        def entry(mutator):
+            doc = document()
+            mutator(doc['tests'][0])
+            return doc
+
+        mutations = (
+            ('target', lambda t: t.__setitem__('command', [str(build / 'other_target')])),
+            ('command-extra', lambda t: t['command'].append('extra')),
+            ('labels-missing', lambda t: t['properties'][0].__setitem__('value', ['metal'])),
+            ('labels-extra', lambda t: t['properties'][0].__setitem__(
+                'value', ['metal', 'gpu-required', 'extra'])),
+            ('labels-other', lambda t: t['properties'][0].__setitem__('value', ['metal', 'contract'])),
+            ('timeout', lambda t: t['properties'][1].__setitem__('value', 601)),
+            ('timeout-bool', lambda t: t['properties'][1].__setitem__('value', True)),
+            ('skip', lambda t: t['properties'][2].__setitem__('value', 0)),
+            ('skip-string', lambda t: t['properties'][2].__setitem__('value', '77')),
+        )
+        for label, mutator in mutations:
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, name):
+                runner.validate_metal_inverse26_registration(entry(mutator), build)
+
+        duplicate = document()
+        duplicate['tests'].append(copy.deepcopy(duplicate['tests'][0]))
+        with self.assertRaisesRegex(ValueError, name):
+            runner.validate_metal_inverse26_registration(duplicate, build)
+
+    def test_metal_inverse26_cmake_registration_and_skip_are_guarded(self):
+        root = Path(__file__).resolve().parent.parent
+        name = 'metal_inverse26_scalar_parity'
+        registration = 'add_test(NAME metal_inverse26_scalar_parity COMMAND test_metal_inverse26)'
+        self.assertNotIn(name, REQUIRED)
+        self.assertNotIn(name, required_tests({'HYPERCINE_ENABLE_METAL': 'OFF'}))
+        self.assertIn(name, required_tests({'HYPERCINE_ENABLE_METAL': 'ON'}))
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED]},
+                             required_tests({'HYPERCINE_ENABLE_METAL': 'ON'}))
+        cmake = (root / 'CMakeLists.txt').read_text(encoding='utf-8')
+        self.assertIn('add_executable(test_metal_inverse26 tests/test_metal_inverse26.cpp)', cmake)
+        self.assertIn(registration, cmake)
+        metal_blocks = cmake.split('if(HYPERCINE_ENABLE_METAL)')[1:]
+        self.assertTrue(any(registration in block.split('endif()', 1)[0]
+                            for block in metal_blocks))
+        properties = (cmake.split(f'set_tests_properties({name}', 1)[1]
+                      .split(')', 1)[0])
+        for token in ('metal', 'gpu-required', 'TIMEOUT 600', 'SKIP_RETURN_CODE 77'):
+            self.assertIn(token, properties)
+        test_source = (root / 'tests' / 'test_metal_inverse26.cpp').read_text(encoding='utf-8')
+        self.assertIn('SKIP: no Metal device', test_source)
+        self.assertIn('return 77;', test_source)
 
     def test_configured_original_corpora_are_binding(self):
         for key, expected in (
