@@ -87,10 +87,27 @@ class Cpu final : public Frontend {
     // request becomes session-owned, and that is resolved once at construction.
     WaveletIsa requested_;
     WaveletIsa resolved_;
+    using Converter = decltype(&ConvertFilmScan3Bgra);
+    const Converter convert_;
+
+    static Converter SelectConverter(Cg709Isa isa) {
+        switch (isa) {
+            case Cg709Isa::Scalar: return ConvertFilmScan3Bgra;
+            case Cg709Isa::Neon:
+#if defined(__ARM_NEON)
+                return ConvertFilmScan3BgraNeon;
+#else
+                throw std::runtime_error("NEON CG709 conversion is unavailable in this build");
+#endif
+        }
+        throw std::invalid_argument("invalid FilmScan3 CG709 ISA");
+    }
 public:
-    explicit Cpu(FilmScan3Geometry geometry = {}, WaveletIsa isa = WaveletIsa::Auto)
+    explicit Cpu(FilmScan3Geometry geometry = {}, WaveletIsa isa = WaveletIsa::Auto,
+                 Cg709Isa color_isa = Cg709Isa::Scalar)
         : geometry_(geometry), requested_(isa),
-          resolved_(isa == WaveletIsa::Auto ? WaveletIsa::Auto : ResolveWaveletIsa(isa)) {}
+          resolved_(isa == WaveletIsa::Auto ? WaveletIsa::Auto : ResolveWaveletIsa(isa)),
+          convert_(SelectConverter(color_isa)) {}
     FrontendBackend Backend() const noexcept override { return FrontendBackend::Cpu; }
     FilmScan3Geometry Geometry() const noexcept override { return geometry_; }
     WaveletIsa Isa() const noexcept override {
@@ -98,7 +115,7 @@ public:
     }
 private:
     Planes Convert(const uint8_t* p,std::size_t n,int w,int h,std::size_t s) override {
-        return ConvertFilmScan3Bgra(p,n,w,h,s);
+        return convert_(p,n,w,h,s);
     }
     WaveletLevel Forward(const Plane& p,int s) override {
         return requested_ == WaveletIsa::Auto ? ForwardLevel(p,s) : ForwardLevel(p,s,resolved_);
@@ -125,6 +142,10 @@ std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry) {
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry, WaveletIsa isa) {
     ValidateFilmScan3Geometry(geometry);
     return std::make_shared<Cpu>(geometry, isa);
+}
+std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry geometry, WaveletIsa isa, Cg709Isa color_isa) {
+    ValidateFilmScan3Geometry(geometry);
+    return std::make_shared<Cpu>(geometry, isa, color_isa);
 }
 std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend backend, FilmScan3Geometry geometry) {
     ValidateFilmScan3Geometry(geometry);

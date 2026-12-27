@@ -23,6 +23,7 @@
 #include <vector>
 
 namespace hypercine {
+namespace standalone { struct Plane; struct WaveletLevel; }
 namespace vulkan {
 
 // Human-readable report of the selected physical device and the runtime ICD.
@@ -107,6 +108,7 @@ public:
     double last_dispatch_gpu_ns() const;
 
 private:
+    friend standalone::Plane InverseSpatial26(VulkanFrontend&, const standalone::WaveletLevel&);
     struct Impl;
     Impl* impl_;
     DeviceInfo info_;
