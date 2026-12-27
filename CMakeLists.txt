@@ -494,6 +494,10 @@ if(HYPERCINE_BUILD_QUALITY_STATE_ONLY)
     return()
 endif()
 include(cmake/wavelet_simd.cmake)
+# Issue #16 S1: decoder facade and progressive GOP-1 foundation, shared by the
+# standalone and default lanes. CPU/CUDA-off stubs only in this slice.
+include(cmake/decoder_foundation.cmake)
+hypercine_add_decoder_foundation()
 # Issue #65 S2: per-stage Scalar/AVX2/AVX-512 kernel timing in the default
 # (non-standalone) lane. benchmark_wavelet_simd is registered only inside the
 # standalone block below, which returns before benchmarks/ is added, so the
@@ -671,6 +675,14 @@ if(HYPERCINE_BUILD_STANDALONE)
         # This branch returns before add_subdirectory(tests), so the SDK-free
         # contracts must be registered here as well.
         hypercine_register_sdk_free_contracts()
+        # Issue #16 S1: the decoder facade must stay registered in the strict
+        # standalone inventory; its causal control fails if the CPU/CUDA-off
+        # stub starts reporting backend success.
+        add_executable(test_decoder_cpu tests/test_decoder_cpu.cpp)
+        target_link_libraries(test_decoder_cpu PRIVATE HyperCine::Decoder)
+        add_test(NAME test_decoder_cpu COMMAND test_decoder_cpu)
+        set_tests_properties(test_decoder_cpu PROPERTIES
+            LABELS "cpu;decoder" TIMEOUT 60)
         # Issue #303 S4: bind the real standalone encoder artifact to the
         # real scanner. These two CTests live only in the standalone test
         # block; the regular build returns before add_subdirectory(tests).
