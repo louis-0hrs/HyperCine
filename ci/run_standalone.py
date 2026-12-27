@@ -82,6 +82,9 @@ REQUIRED = {
     # #47: losing the scalar CPU arithmetic witness would let a pair-sum
     # rewrite silently change the middle-level rounding.
     'cpu_inverse_arithmetic_discriminator',
+    # #47: pin the actual-band p10 tail diagnostic so a conversion-path
+    # change cannot silently hide the remaining plane difference.
+    'cpu_inverse_plane_tail',
     'cpu_isa_selection', 'gop2_reference_inventory_integrity', 'gop2_original_stage_contract',
     'gop2_stage_seal_contract',
     'filmscan3_quantize_simd',
@@ -689,6 +692,7 @@ REQUIRED_COMMAND_SPECS = {
     'upstream_off_archive_scan': (('{python}', '-B', '{source}/tests/test_upstream_off_archive_scan.py',), ('bounded-read', 'validation',), 30),
     'upstream_off_archive_scan_optimized': (('{python}', '-B', '-O', '{source}/tests/test_upstream_off_archive_scan.py',), ('bounded-read', 'validation',), 30),
     'cpu_inverse_arithmetic_discriminator': (('{target:test_inverse_cpu_arithmetic}',), ('cpu', 'wavelet', 'arithmetic',), 60),
+    'cpu_inverse_plane_tail': (('{target:test_inverse_plane_tail}',), ('cpu', 'wavelet', 'arithmetic',), 60),
     'wavelet_cpu_bounds': (('{target:test_wavelet_cpu_bounds}',), ('api', 'cpu', 'memory-safety',), 300),
     'wavelet_isa_parallel_sessions': (('{target:test_wavelet_isa_parallel_sessions}',), ('concurrency', 'cpu', 'neon',), 900),
     'wavelet_isa_session_policy': (('{target:test_wavelet_isa_policy}',), ('concurrency', 'cpu', 'neon',), 600),
