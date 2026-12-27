@@ -28,11 +28,22 @@ of losing coverage:
      `--min-registered-tests` but never read either one, so a configuration
      with fewer registered tests still printed "inventory complete".
 
+Issue #33/#759: `hypercine_encode_filmscan3_cuda_audit` is created only when
+HYPERCINE_BUILD_STANDALONE and HYPERCINE_ENABLE_CUDA are both ON, while the
+upstream-enabled CUDA gates configure HYPERCINE_BUILD_STANDALONE=OFF. The
+`--standalone-cuda` profile checks that narrow target's inventory instead of
+the upstream executable/CTest inventory: the executable, its link line, every
+translation unit in its compile closure, the audit compile definition and an
+embedded CUDA ELF cubin.
+
 Usage:
   python3 ci/check_cuda_build_inventory.py --build-dir build-cuda --log build.log
   python3 ci/check_cuda_build_inventory.py --build-dir build-cuda-sm52 \\
       --log build-sm52.log --require-sm52-elf tests/test_phase2c \\
       hypercine_m4_resolution_probe
+  python3 ci/check_cuda_build_inventory.py --standalone-cuda \\
+      --build-dir build-cuda-standalone --log build-standalone.log \\
+      --cuobjdump /usr/local/cuda-12.8/bin/cuobjdump
 """
 import argparse
 import json
@@ -102,6 +113,43 @@ OBJECT_LINE = re.compile(r'^\[\d+/\d+\] Building (?:C|CXX|CUDA) object ')
 ELF_LINE = re.compile(r'^\s*ELF file\s+\d+:\s+(.+?)\s*$')
 SM52_ELF_LINE = re.compile(r'^\s*ELF file\s+\d+:\s+\S*\.sm_52\.cubin\s*$')
 PTX_LINE = re.compile(r'^\s*PTX file\s+\d+:\s+(.+?)\s*$')
+# Ninja's compile edge with its object path, and its link edge for an
+# executable. Both are needed to prove a standalone-CUDA target was compiled
+# and linked rather than merely configured.
+BUILD_OBJECT_LINE = re.compile(
+    r'^\[\d+/\d+\] Building (?:C|CXX|CUDA) object (.+?)\s*$')
+LINK_EXECUTABLE_LINE = re.compile(
+    r'^\[\d+/\d+\] Linking (?:C|CXX|CUDA) executable (.+?)\s*$')
+
+# Issue #33/#759: the archived-replay audit executable exists only in the
+# standalone+CUDA configuration. Its compile closure is explicit: the audit
+# entry point, the standalone encoder library with its CUDA wavelet sources
+# and the shared quality-state unit. Deleting any of them, or narrowing the
+# standalone/CUDA condition, turns the build green while removing coverage.
+STANDALONE_CUDA_EXECUTABLE = 'hypercine_encode_filmscan3_cuda_audit'
+STANDALONE_CUDA_AUDIT_SOURCE = 'tools/hypercine_encode_filmscan3.cpp'
+STANDALONE_CUDA_AUDIT_DEFINE = '-DHYPERCINE_CUDA_AUDIT=1'
+STANDALONE_CUDA_SOURCES = (
+    'src/cpu/wavelet_cpu.cpp',
+    'src/cpu/standalone_frontend.cpp',
+    'src/cpu/filmscan3_frontend.cpp',
+    'src/core/standalone_encoder.cpp',
+    'src/core/filmscan3_encoder.cpp',
+    'src/core/filmscan3_backend.cpp',
+    'src/core/filmscan3_memory.cpp',
+    'src/core/quality_profile_bridge.cpp',
+    'src/core/encoder_capability.cpp',
+    'src/core/encoder_backend_selection.cpp',
+    'src/core/media_surface.cpp',
+    'src/core/measured_backend_selection.cpp',
+    'src/core/encoder_wire_request.cpp',
+    'src/core/quality_state.cpp',
+    'src/cuda/filmscan3_cuda_frontend.cpp',
+    'src/cuda/wavelet_cuda_reference.cu',
+    'src/cuda/wavelet_cuda_optimized.cu',
+    'src/cuda/wavelet_cuda_api.cu',
+    STANDALONE_CUDA_AUDIT_SOURCE,
+)
 
 
 def built_executable(build_dir, subdir, name):
@@ -150,13 +198,7 @@ def registered_tests(build_dir, ctest='ctest'):
     return names, total, None
 
 
-def compiled_tus(build_dir):
-    """Unique source files the configure step registered for compilation.
-
-    Derived from `compile_commands.json` rather than from Ninja progress lines,
-    which also cover links and custom commands and therefore cannot be called
-    translation units.
-    """
+def load_compile_commands(build_dir):
     path = os.path.join(build_dir, 'compile_commands.json')
     try:
         with open(path, encoding='utf-8') as handle:
@@ -165,10 +207,24 @@ def compiled_tus(build_dir):
         return None, 'cannot read {}: {}'.format(path, exc)
     if not isinstance(entries, list):
         return None, '{} is not a compile-commands list'.format(path)
+    return entries, None
+
+
+def compiled_tus(build_dir):
+    """Unique source files the configure step registered for compilation.
+
+    Derived from `compile_commands.json` rather than from Ninja progress lines,
+    which also cover links and custom commands and therefore cannot be called
+    translation units.
+    """
+    entries, error = load_compile_commands(build_dir)
+    if error:
+        return None, error
     files = {entry.get('file') for entry in entries
              if isinstance(entry, dict) and entry.get('file')}
     if not files:
-        return None, '{} lists no source files'.format(path)
+        return None, '{} lists no source files'.format(
+            os.path.join(build_dir, 'compile_commands.json'))
     return len(files), None
 
 
@@ -223,6 +279,123 @@ def sm52_elf_artifacts(build_dir, binaries, cuobjdump='cuobjdump'):
     return verified, failures
 
 
+def normalized_path(text):
+    return str(text).replace('\\', '/')
+
+
+def compiled_object_paths(lines):
+    paths = []
+    for line in lines:
+        match = BUILD_OBJECT_LINE.match(line)
+        if match:
+            paths.append(normalized_path(match.group(1)))
+    return paths
+
+
+def source_compiled(objects, source):
+    """True when a Ninja object path matches the given CMake source path."""
+    for suffix in ('.o', '.obj'):
+        name = source + suffix
+        for path in objects:
+            if path == name or path.endswith('/' + name):
+                return True
+    return False
+
+
+def command_for_source(entries, source):
+    """Every compile command registered for one source file."""
+    commands = []
+    for entry in entries:
+        if not isinstance(entry, dict):
+            continue
+        file_name = normalized_path(entry.get('file', ''))
+        if file_name == source or file_name.endswith('/' + source):
+            command = entry.get('command')
+            if command is None and isinstance(entry.get('arguments'), list):
+                command = ' '.join(str(part) for part in entry['arguments'])
+            if isinstance(command, str):
+                commands.append(command)
+    return commands
+
+
+def standalone_cuda_failures(build_dir, lines, cuobjdump):
+    """Issue #33/#759: inventory of the standalone+CUDA audit target.
+
+    Returns (failures, elf_count); elf_count is the number of embedded CUDA
+    ELF cubins when the executable was checked, else None.
+    """
+    failures = []
+    executable = built_executable(build_dir, '', STANDALONE_CUDA_EXECUTABLE)
+    if not executable:
+        failures.append(
+            'configured-target inventory is incomplete: standalone CUDA '
+            'executable {} was never built'.format(STANDALONE_CUDA_EXECUTABLE))
+
+    linked = False
+    for line in lines:
+        match = LINK_EXECUTABLE_LINE.match(line)
+        if not match:
+            continue
+        if os.path.basename(normalized_path(match.group(1))) in (
+                STANDALONE_CUDA_EXECUTABLE,
+                STANDALONE_CUDA_EXECUTABLE + '.exe'):
+            linked = True
+            break
+    if not linked:
+        failures.append(
+            'build log has no link line for {}: the target was not linked '
+            'rather than built'.format(STANDALONE_CUDA_EXECUTABLE))
+
+    objects = compiled_object_paths(lines)
+    missing = [source for source in STANDALONE_CUDA_SOURCES
+               if not source_compiled(objects, source)]
+    if missing:
+        failures.append(
+            'standalone CUDA compile inventory is incomplete: {} of {} expected '
+            'translation units were not compiled: {}'.format(
+                len(missing), len(STANDALONE_CUDA_SOURCES), ', '.join(missing)))
+
+    entries, error = load_compile_commands(build_dir)
+    if error:
+        failures.append('translation-unit inventory unavailable: ' + error)
+    else:
+        registered = {normalized_path(entry.get('file'))
+                      for entry in entries
+                      if isinstance(entry, dict) and entry.get('file')}
+        unregistered = [source for source in STANDALONE_CUDA_SOURCES
+                        if not any(path == source or path.endswith('/' + source)
+                                   for path in registered)]
+        if unregistered:
+            failures.append(
+                'compile_commands.json does not register {} of {} required '
+                'standalone CUDA translation units: {}'.format(
+                    len(unregistered), len(STANDALONE_CUDA_SOURCES),
+                    ', '.join(unregistered)))
+        if not any(STANDALONE_CUDA_AUDIT_DEFINE in command.split()
+                   for command in command_for_source(
+                       entries, STANDALONE_CUDA_AUDIT_SOURCE)):
+            failures.append(
+                'audit translation unit {} is not compiled with {}'.format(
+                    STANDALONE_CUDA_AUDIT_SOURCE,
+                    STANDALONE_CUDA_AUDIT_DEFINE))
+
+    elf_count = None
+    if executable:
+        elf, error = cuobjdump_listing(
+            cuobjdump, '--list-elf', executable, STANDALONE_CUDA_EXECUTABLE)
+        if error:
+            failures.append(error)
+        else:
+            elfs = [line for line in elf.splitlines() if ELF_LINE.match(line)]
+            if not elfs:
+                failures.append(
+                    '{} contains no CUDA ELF cubin in cuobjdump --list-elf: '
+                    'no ELF entries'.format(STANDALONE_CUDA_EXECUTABLE))
+            else:
+                elf_count = len(elfs)
+    return failures, elf_count
+
+
 def main():
     ap = argparse.ArgumentParser()
     ap.add_argument('--build-dir', required=True)
@@ -240,7 +413,36 @@ def main():
                     metavar='BINARY',
                     help='build-dir-relative binaries that must contain '
                          'an sm_52 ELF cubin')
+    ap.add_argument('--standalone-cuda', action='store_true',
+                    help='check the narrow standalone+CUDA audit target '
+                         'inventory (issue #33/#759)')
     args = ap.parse_args()
+
+    if args.standalone_cuda:
+        try:
+            with open(args.log, encoding='utf-8', errors='replace') as handle:
+                standalone_lines = handle.read().splitlines()
+        except OSError as exc:
+            print('FAIL: standalone CUDA-ON build inventory check')
+            print('  - cannot read build log: {}'.format(exc))
+            return 1
+        errors = [line for line in standalone_lines if 'error:' in line]
+        failures, elf_count = standalone_cuda_failures(
+            args.build_dir, standalone_lines, args.cuobjdump)
+        if errors:
+            failures.insert(
+                0, 'build log contains {} error line(s)'.format(len(errors)))
+        if failures:
+            print('FAIL: standalone CUDA-ON build inventory check')
+            for item in failures:
+                print('  - ' + item)
+            return 1
+        print('PASS: standalone CUDA-ON build inventory complete '
+              '(1 executable, {} translation units compiled, 0 error lines, '
+              'CUDA ELF verified in {}: {} ELF entries)'.format(
+                  len(STANDALONE_CUDA_SOURCES), STANDALONE_CUDA_EXECUTABLE,
+                  elf_count))
+        return 0
 
     failures = []
 
