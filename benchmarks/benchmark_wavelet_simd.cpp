@@ -2,7 +2,11 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "cpu/wavelet_simd.h"
+#ifdef HYPERCINE_WAVELET_STAGES_ONLY
+#include "hypercine/standalone.h"
+#else
 #include "hypercine/filmscan3.h"
+#endif
 #include "bench_host.h"
 #include <algorithm>
 #include <chrono>
@@ -17,9 +21,13 @@
 #include <thread>
 #include <utility>
 #include <vector>
+#ifndef HYPERCINE_WAVELET_STAGES_ONLY
 #include "../tests/wavelet_simd_frontend.h"
+#endif
 #ifdef _WIN32
+#if defined(_M_IX86) || defined(_M_X64)
 #include <intrin.h>
+#endif
 #endif
 using namespace hypercine::detail;
 using namespace hypercine::standalone;
@@ -121,9 +129,15 @@ private:
     bool stop_=false;
 };
 
+double SortedMedian(const std::vector<double>& values) {
+    if (values.empty()) throw std::logic_error("median requires samples");
+    const auto mid=values.size()/2;
+    return values.size()%2 ? values[mid] : (values[mid-1]+values[mid])/2;
+}
+
 double Median(std::vector<double> values) {
     std::sort(values.begin(),values.end());
-    return values[values.size()/2];
+    return SortedMedian(values);
 }
 
 struct SessionStageSample {
@@ -358,6 +372,7 @@ std::vector<int> StripBoundaries(int extent,int strips,bool vertical,int stride,
     return bounds;
 }
 
+#ifndef HYPERCINE_WAVELET_STAGES_ONLY
 SessionStageSample SnapshotStages(const hypercine_test::SimdFrontend& meter) {
     SessionStageSample sample;
     sample.convert_ms=meter.conversion_ms;
@@ -389,13 +404,14 @@ bool SameSessionFrame(const FilmScan3Frame& a,const FilmScan3Frame& b) {
         && a.state.previous_sample_bytes==b.state.previous_sample_bytes
         && a.state.fs_overbitrate==b.state.fs_overbitrate;
 }
+#endif
 
 void PrintRow(const char* stage,int isa,int w,int h,int workers,int frames,
               std::vector<double> times,double busy_median,double busy_max_median,
               int threads_created,const SessionStageBreakdown* breakdown,const StripSummary* strip) {
     const double avg=std::accumulate(times.begin(),times.end(),0.0)/times.size();
     std::sort(times.begin(),times.end());
-    const double median=times[times.size()/2];
+    const double median=SortedMedian(times);
     std::cout<<"{\"stage\":\""<<stage<<"\",\"isa\":"<<isa<<",\"width\":"<<w<<",\"height\":"<<h
         <<",\"workers\":"<<workers<<",\"frames\":"<<frames<<",\"warmups\":3,\"avg_ms\":"<<avg
         <<",\"min_ms\":"<<times.front()<<",\"max_ms\":"<<times.back()<<",\"median_ms\":"<<median
@@ -520,6 +536,205 @@ void MeasureStage(const char* stage,int isa,int w,int h,int workers,int frames,
              Median(worker_busy_max),pool.threads_created(),nullptr,&summary);
 }
 
+class InverseStageWorkspace {
+public:
+    InverseStageWorkspace(int width,int height,int misalign_samples=0):
+        w_(width),h_(height),
+        low_store_(std::size_t(width)*height/2,misalign_samples),
+        high_store_(std::size_t(width)*height/2,misalign_samples),
+        dst_store_(std::size_t(width)*height,misalign_samples),
+        low_(low_store_.active()),
+        high_(high_store_.active()),
+        dst_(dst_store_.active()) {
+        uint32_t seed=0x1337beefu;
+        for (std::size_t i=0;i<input_samples();++i) {
+            seed=seed*1664525u+1013904223u;
+            low_[i]=static_cast<int16_t>(int(seed>>16)-32768);
+        }
+        uint32_t seed_high=0x9e3779b9u;
+        for (std::size_t i=0;i<input_samples();++i) {
+            seed_high=seed_high*1664525u+1013904223u;
+            high_[i]=static_cast<int16_t>(int(seed_high>>16)-32768);
+        }
+    }
+    int16_t* low() const { return low_; }
+    int16_t* high() const { return high_; }
+    int16_t* dst() const { return dst_; }
+    std::size_t input_samples() const { return std::size_t(w_)*h_/2; }
+    std::size_t output_samples() const { return std::size_t(w_)*h_; }
+    void ResetOutput() {
+        std::fill(dst_,dst_+output_samples(),kStripCanary);
+    }
+    void CheckCanaries() const {
+        CheckGuards(low_store_);
+        CheckGuards(high_store_);
+        CheckGuards(dst_store_);
+    }
+    void CheckAlignment() const {
+        CheckStoreAlignment("low",low_store_);
+        CheckStoreAlignment("high",high_store_);
+        CheckStoreAlignment("dst",dst_store_);
+    }
+    uint64_t OutputHash() const {
+        return Fnv64Update(14695981039346656037ULL,dst_,
+            output_samples()*sizeof(int16_t));
+    }
+private:
+    static void CheckGuards(const StripStore& store) {
+        const int16_t* data=store.data();
+        for (std::size_t i=0;i<kStripGuardSamples;++i) {
+            if (data[i]!=kStripCanary ||
+                data[store.size()-kStripGuardSamples+i]!=kStripCanary)
+                throw std::logic_error("inverse stage canary changed outside the guarded plane");
+        }
+    }
+    static void CheckStoreAlignment(const char* plane,const StripStore& store) {
+        RequireAddressAligned(plane,"guard start",store.data());
+        RequireAddressAligned(plane,"active start",store.active());
+        RequireAddressAligned(plane,"guard end",
+            store.data()+store.size()-kStripGuardSamples);
+    }
+    int w_;
+    int h_;
+    StripStore low_store_;
+    StripStore high_store_;
+    StripStore dst_store_;
+    int16_t* low_;
+    int16_t* high_;
+    int16_t* dst_;
+};
+
+std::vector<int> InverseStripBoundaries(int extent,int strips,bool vertical,
+                                        int unit_stride,int unit_output_stride,
+                                        const int16_t* low,const int16_t* high,
+                                        const int16_t* dst) {
+    if (strips<1 || extent<strips)
+        throw std::logic_error("strip count does not fit the inverse stage extent");
+    const int align=static_cast<int>(kStripAlignSamples);
+    const int unit=vertical?align:StripUnitAlignment(unit_stride,unit_output_stride);
+    if ((extent%unit)!=0)
+        throw std::logic_error("strip boundary is not cache-line aligned");
+    const auto aligned=[&](int b) {
+        return vertical ? (b%align)==0
+                        : ((b*unit_stride)%align)==0 &&
+                          ((b*unit_output_stride)%align)==0;
+    };
+    std::vector<int> bounds;
+    bounds.push_back(0);
+    for (int k=1;k<strips;++k) {
+        const int b=((k*extent)/strips/unit)*unit;
+        if (b<=bounds.back() || b>=extent || !aligned(b))
+            throw std::logic_error("strip boundary is not cache-line aligned");
+        bounds.push_back(b);
+    }
+    if (!aligned(extent))
+        throw std::logic_error("strip boundary is not cache-line aligned");
+    bounds.push_back(extent);
+    for (int b:bounds) {
+        RequireStripStartAligned("low",b,low+std::size_t(b)*unit_stride);
+        RequireStripStartAligned("high",b,high+std::size_t(b)*unit_stride);
+        RequireStripStartAligned("dst",b,dst+std::size_t(b)*unit_output_stride);
+    }
+    return bounds;
+}
+
+void MeasureInverseStage(const char* stage,int isa,int w,int h,int workers,int frames,
+                         int strips,bool vertical,bool misalign32) {
+    InverseStageWorkspace ws(w,h,misalign32?static_cast<int>(kStripMisalignSamples):0);
+    ws.CheckAlignment();
+    const auto cpu_isa=static_cast<CpuIsa>(isa);
+    const int extent=vertical?w:h;
+    const int boundary_input_stride=vertical?1:w/2;
+    const int boundary_output_stride=vertical?1:w;
+    const int input_stride=vertical?w:w/2;
+    const int output_stride=w;
+    const int subband_width=w/2;
+    const int subband_height=vertical?h/2:h;
+    const std::vector<int> boundaries=InverseStripBoundaries(extent,strips,vertical,
+        boundary_input_stride,boundary_output_stride,ws.low(),ws.high(),ws.dst());
+    const std::vector<int> reference{0,extent};
+    const AlignedVector<int16_t> low_original(ws.low(),ws.low()+ws.input_samples());
+    const AlignedVector<int16_t> high_original(ws.high(),ws.high()+ws.input_samples());
+    const auto inputs_unchanged=[&] {
+        if (!std::equal(low_original.begin(),low_original.end(),ws.low()) ||
+            !std::equal(high_original.begin(),high_original.end(),ws.high()))
+            throw std::logic_error("inverse wavelet stage modified its input planes");
+    };
+    const auto run=[&](int begin,int end) {
+        HyperCineStatus status;
+        if (vertical) {
+            status=InverseVertical26(cpu_isa,ws.low()+begin,input_stride,
+                ws.high()+begin,input_stride,end-begin,subband_height,
+                ws.dst()+begin,output_stride);
+        } else {
+            const std::size_t offset=std::size_t(begin)*input_stride;
+            status=InverseHorizontal26(cpu_isa,ws.low()+offset,input_stride,
+                ws.high()+offset,input_stride,subband_width,end-begin,
+                ws.dst()+std::size_t(begin)*output_stride,output_stride);
+        }
+        if (status!=HYPERCINE_STATUS_SUCCESS)
+            throw std::logic_error("inverse wavelet stage failed");
+    };
+    const auto run_plan=[&](const std::vector<int>& plan,int worker) {
+        for (std::size_t i=0;i+1<plan.size();++i) {
+            const int length=plan[i+1]-plan[i];
+            const int begin=plan[i]+length*worker/workers;
+            const int end=plan[i]+length*(worker+1)/workers;
+            if (begin<end) run(begin,end);
+        }
+    };
+    // The 1-strip full-plane result is the reference for every strip variant.
+    // It is computed outside all timing on the same ISA and geometry.
+    ws.ResetOutput();
+    for (int worker=0;worker<workers;++worker) run_plan(reference,worker);
+    ws.CheckCanaries();
+    inputs_unchanged();
+    const uint64_t reference_hash=ws.OutputHash();
+
+    ws.ResetOutput();
+    WorkerPool pool(workers);
+    for (int i=0;i<3;++i) pool.Run([&](int worker) { run_plan(boundaries,worker); });
+    ws.CheckCanaries();
+    inputs_unchanged();
+    if (ws.OutputHash()!=reference_hash)
+        throw std::logic_error("strip result differs from the single-strip reference");
+
+    std::vector<double> times;
+    std::vector<double> worker_busy;
+    std::vector<double> worker_busy_max;
+    times.reserve(static_cast<std::size_t>(frames));
+    worker_busy.reserve(static_cast<std::size_t>(frames));
+    worker_busy_max.reserve(static_cast<std::size_t>(frames));
+    for (int i=0;i<frames;++i) {
+        const auto start=Clock::now();
+        const WorkerPool::WorkerBusy busy=pool.Run([&](int worker) { run_plan(boundaries,worker); });
+        times.push_back(std::chrono::duration<double,std::milli>(Clock::now()-start).count());
+        worker_busy.push_back(busy.sum_ms);
+        worker_busy_max.push_back(busy.max_ms);
+        inputs_unchanged();
+    }
+    ws.CheckCanaries();
+    if (ws.OutputHash()!=reference_hash)
+        throw std::logic_error("strip result differs from the single-strip reference");
+
+    StripSummary summary;
+    summary.strips=strips;
+    summary.boundaries=boundaries;
+    summary.plane_working_set_bytes=std::size_t(w)*h*4u;
+    for (std::size_t i=0;i+1<boundaries.size();++i) {
+        const int length=boundaries[i+1]-boundaries[i];
+        const std::size_t working_set=vertical
+            ? std::size_t(length)*h*4u
+            : std::size_t(length)*w*4u;
+        summary.max_strip_working_set_bytes=
+            std::max(summary.max_strip_working_set_bytes,working_set);
+    }
+    summary.output_hash=ws.OutputHash();
+    PrintRow(stage,isa,w,h,workers,frames,std::move(times),Median(worker_busy),
+             Median(worker_busy_max),pool.threads_created(),nullptr,&summary);
+}
+
+#ifndef HYPERCINE_WAVELET_STAGES_ONLY
 void MeasureSession(const AlignedVector<uint8_t>& bgra,int isa_index) {
     const auto isa=static_cast<CpuIsa>(isa_index);
     const int frames=16,warmups=3,workers=1,w=1920,h=1080;
@@ -585,6 +800,40 @@ void MeasureSession(const AlignedVector<uint8_t>& bgra,int isa_index) {
     PrintRow("test_injected_fs3_session",isa_index,w,h,workers,frames,std::move(times),
              Median(worker_busy),Median(worker_busy_max),pool.threads_created(),&breakdown,nullptr);
 }
+#ifdef HYPERCINE_ENABLE_AVX_SESSIONS
+void MeasureExplicitSession(const AlignedVector<uint8_t>& bgra,int isa_index,bool hash) {
+    const int frames=16,warmups=3,workers=1;
+    const auto policy=isa_index==int(CpuIsa::Avx2) ? WaveletIsa::Avx2 :
+                      isa_index==int(CpuIsa::Avx512) ? WaveletIsa::Avx512 : WaveletIsa::Scalar;
+    FilmScan3Encoder encoder(FilmScan3Geometry{},policy);
+    encoder.SetCoefficientHashing(hash);
+    WorkerPool pool(workers);
+    std::vector<double> times,worker_busy,worker_busy_max;
+    times.reserve(frames);worker_busy.reserve(frames);worker_busy_max.reserve(frames);
+    const auto expected=hash ? FilmScan3CoefficientHash::Full
+                             : FilmScan3CoefficientHash::DiagnosticOff;
+    for (int i=0;i<warmups+frames;++i) {
+        const bool timed=i>=warmups;
+        FilmScan3Frame packet;
+        const auto start=Clock::now();
+        const WorkerPool::WorkerBusy busy=pool.Run([&](int) {
+            packet=encoder.Encode(bgra.data(),bgra.size(),1920*4);
+        });
+        const double elapsed=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+        if (packet.sample.empty() || packet.coefficient_hash!=expected)
+            throw std::logic_error("explicit FS3 session failed or lost its coefficient diagnostic");
+        if (timed) {
+            times.push_back(elapsed);
+            worker_busy.push_back(busy.sum_ms);
+            worker_busy_max.push_back(busy.max_ms);
+        }
+    }
+    PrintRow(hash?"fs3_session_hash_on":"fs3_session_hash_off",isa_index,1920,1080,workers,frames,
+             std::move(times),Median(worker_busy),Median(worker_busy_max),pool.threads_created(),
+             nullptr,nullptr);
+}
+#endif // HYPERCINE_ENABLE_AVX_SESSIONS
+#endif // !HYPERCINE_WAVELET_STAGES_ONLY
 }
 int main(int argc,char** argv) { try {
     const int workers=argc>1?std::stoi(argv[1]):1;
@@ -595,7 +844,7 @@ int main(int argc,char** argv) { try {
         if (std::string(argv[i])=="--misalign32") misalign32=true;
         else return 2;
     }
-#ifdef _WIN32
+#if defined(_M_IX86) || defined(_M_X64)
     int regs[4]; char brand[49]={};
     for (int i=0;i<3;++i) { __cpuid(regs,static_cast<int>(0x80000002u+i));std::copy_n(reinterpret_cast<char*>(regs),16,brand+16*i); }
     std::cout<<"CPU: "<<brand<<"; logical_threads="<<std::thread::hardware_concurrency()<<'\n';
@@ -607,19 +856,34 @@ int main(int argc,char** argv) { try {
     for (auto size:{std::pair<int,int>{1920,1080},{3840,2160}}) {
         const int w=size.first,h=size.second;
         for (auto isa:{CpuIsa::Scalar,CpuIsa::Avx2,CpuIsa::Avx512}) {
-            if (!WaveletSimdAvailable(isa)) continue;
-            for (bool vertical:{false,true})
-                MeasureStage(vertical?"vertical":"horizontal",int(isa),w,h,workers,31,
-                             strips,vertical,misalign32);
+            if (!WaveletSimdAvailable(isa)) {
+                std::cout << "HW_PENDING ISA=" << int(isa) << '\n';
+                continue;
+            }
+            for (bool inverse : {false,true}) for (bool vertical : {false,true}) {
+                const char* stage = inverse ? (vertical ? "inverse_vertical" : "inverse_horizontal")
+                                            : (vertical ? "vertical" : "horizontal");
+                if (inverse)
+                    MeasureInverseStage(stage,int(isa),w,h,workers,31,
+                                        strips,vertical,misalign32);
+                else
+                    MeasureStage(stage,int(isa),w,h,workers,31,
+                                 strips,vertical,misalign32);
+            }
         }
     }
-    // Complete FS3 sessions via test-only frontend injection, separately from
-    // isolated stages. Production dispatch remains scalar.
+    // Complete FS3 sessions via explicit opt-in or test injection, separately from
+    // isolated stages. Auto never selects an AVX session.
+#ifndef HYPERCINE_WAVELET_STAGES_ONLY
     AlignedVector<uint8_t> bgra(1920*1080*4);
     for (std::size_t i=0;i<bgra.size();++i) bgra[i]=static_cast<uint8_t>((i/4+i/(1920*4))%256);
     for (auto isa:{CpuIsa::Scalar,CpuIsa::Avx2,CpuIsa::Avx512}) {
         if (!WaveletSimdAvailable(isa)) continue;
+#ifdef HYPERCINE_ENABLE_AVX_SESSIONS
+        for (bool hash:{true,false}) MeasureExplicitSession(bgra,int(isa),hash);
+#endif
         MeasureSession(bgra,int(isa));
     }
+#endif
     return 0;
 } catch(const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; } }
