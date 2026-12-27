@@ -1217,6 +1217,15 @@ if(HYPERCINE_BUILD_STANDALONE)
             target_link_libraries(test_metal_filmscan3_4k PRIVATE hypercine_standalone)
             add_test(NAME filmscan3_metal_4k_encoder COMMAND test_metal_filmscan3_4k)
             set_tests_properties(filmscan3_metal_4k_encoder PROPERTIES LABELS "metal;gpu-required" TIMEOUT 1800)
+            # #45 S3: workspace admission before any allocation, replacement
+            # overlap and rollback observation, and warm-path reuse.
+            add_executable(test_metal_filmscan3_workspace tests/test_metal_filmscan3_workspace.cpp)
+            target_link_libraries(test_metal_filmscan3_workspace PRIVATE hypercine_standalone)
+            add_test(NAME filmscan3_metal_workspace COMMAND test_metal_filmscan3_workspace)
+            set_tests_properties(filmscan3_metal_workspace PROPERTIES LABELS "metal;gpu-required;workspace;memory" TIMEOUT 1800)
+            add_test(NAME filmscan3_metal_workspace_peak COMMAND test_metal_filmscan3_workspace --peak)
+            set_tests_properties(filmscan3_metal_workspace_peak PROPERTIES
+                LABELS "metal;gpu-required;workspace;memory" RUN_SERIAL TRUE TIMEOUT 1800)
             # Same host tool/writer, with mandatory Metal and per-stage scalar audit.
             add_executable(test_metal_inverse26 tests/test_metal_inverse26.cpp)
             target_include_directories(test_metal_inverse26 PRIVATE
@@ -1258,8 +1267,10 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_executable(test_vulkan_packet_parity tests/test_vulkan_packet_parity.cpp)
             target_link_libraries(test_vulkan_packet_parity PRIVATE hypercine_standalone)
             add_test(NAME vulkan_packet_parity COMMAND test_vulkan_packet_parity)
+            # Ordinary optional registration: exits 77 without a device. Explicit
+            # --gpu-required runs remain separate native evidence.
             set_tests_properties(vulkan_packet_parity PROPERTIES
-                LABELS "vulkan;encoder" SKIP_RETURN_CODE 77)
+                LABELS "vulkan;encoder" SKIP_RETURN_CODE 77 TIMEOUT 1800)
 
             # CPU<->Vulkan parity. GPU-required run fails closed when no Vulkan
             # compute device is usable; the same binary is a skip when not required.
@@ -1602,6 +1613,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_filmscan3_memory tests/test_filmscan3_memory.cpp)
         target_link_libraries(test_filmscan3_memory PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_memory COMMAND test_filmscan3_memory)
+        set_tests_properties(filmscan3_memory PROPERTIES LABELS "cpu;validation;memory" TIMEOUT 60)
+        # #45 S2: S1 workspace admission before any factory/allocation.
+        add_executable(test_filmscan3_memory_admission tests/test_filmscan3_memory_admission.cpp)
+        target_link_libraries(test_filmscan3_memory_admission PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_memory_admission COMMAND test_filmscan3_memory_admission)
+        set_tests_properties(filmscan3_memory_admission PROPERTIES
+            LABELS "cpu;validation;memory" TIMEOUT 60)
 
         # #48 S2: the 12K/17K session answer and a refusal that allocates nothing.
         # Kept apart from the FFmpeg-gated capability matrix so this admission gate
