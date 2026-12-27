@@ -19,6 +19,12 @@
 
 namespace hypercine::detail {
 
+#ifdef HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK
+// Publication CV wait attempts by this thread (both input overloads).
+// Snapshot inside the callback to exclude scheduler and other workers' waits.
+std::size_t input_wait_attempts_for_test() noexcept;
+#endif
+
 // Synthetic infrastructure only: no codec profile is qualified by this module.
 enum class GraphProfile { Synthetic, Unsupported };
 enum class TaskState { Pending, Ready, Running, Completed, Failed, Canceled };

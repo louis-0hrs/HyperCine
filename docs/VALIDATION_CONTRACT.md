@@ -249,6 +249,38 @@ luma rail hits, but `film1` had 4,096 luma samples below 64 and 4,096 above
 not universal presets or acceptance thresholds. This measures a synthetic
 FFmpeg chain, not HyperCine quality, GoPro interoperability or VC-5 conformance.
 
+### Read the HyperCine-encoder / FFmpeg-decoder control separately
+
+`tools/measure_hypercine_generations.py` drives the standalone HyperCine CPU
+encoder (`--input-yuv422p10le`) and a pinned FFmpeg decoder for one 128x64
+native yuv422p10le chain. It is **not** a HyperCine-to-HyperCine, GoPro or
+VC-5 qualification: the decoder remains FFmpeg. Each generation is a fresh
+single-frame encoder and decoder process. The report records the actual
+`quant` and `scale` arrays and rate `state` read from the encoder trace for
+every generation, plus packet and AVI hashes. Multi-frame adaptive sequence
+state, a HyperCine production decoder and coefficient-domain instrumentation
+remain `NOT_RUN` or `NOT_MEASURED` unless a report explicitly records them.
+
+Both executables are bound by SHA-256; a wrong digest, missing or oversized
+encoder output, malformed trace, missing or extra output file, unstable
+decoder repeat or scratch escape refuses before a result is published. The
+bounded control's receipt is
+[ISSUE383_HYPERCINE_GENERATION_CONTROL_20261226.md](validation/ISSUE383_HYPERCINE_GENERATION_CONTROL_20261226.md).
+Run it from the checkout root with a trusted local FFmpeg and the built
+standalone encoder; keep scratch space outside the checkout:
+
+```sh
+python3 -B tools/measure_hypercine_generations.py \
+  --hypercine-encoder "$HYPERCINE_ENCODER" \
+  --hypercine-encoder-sha256 "$HYPERCINE_ENCODER_SHA256" \
+  --ffmpeg "$HYPERCINE_FFMPEG" --ffmpeg-sha256 "$HYPERCINE_FFMPEG_SHA256" \
+  --case ramp --quality film3 --output "$HYPERCINE_REPORT_OUTPUT"
+```
+
+Repeat with another admitted case and a new output path. Treat a report as a
+control measurement in the declared pixel domain, not as a quality threshold,
+GoPro interoperability result or normative VC-5 conformance verdict.
+
 ## Run the synthetic VC-5 evidence check
 
 The [partial inspector and synthetic packet guide](validation/VC5_INSPECTOR_303.md)
