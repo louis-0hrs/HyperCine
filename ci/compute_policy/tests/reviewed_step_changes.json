@@ -642,6 +642,30 @@
           "ubuntu-24.04"
         ]
       ]
+    },
+    {
+      "pr": 759,
+      "source": "28ecd5e9c759a907885717153ced611c0e945d9c",
+      "workflow": "ci-cuda-build.yml",
+      "job": "cuda-standalone-build",
+      "anchor": [
+        "ci-cuda-build.yml",
+        "cuda-build-sm52"
+      ],
+      "events": [
+        "push:refs/heads/main",
+        "pull_request:refs/pull/42/merge",
+        "pull_request:refs/pull/7/merge",
+        "workflow_dispatch:refs/heads/main"
+      ],
+      "row": [
+        "ci-cuda-build.yml",
+        "cuda-standalone-build",
+        "",
+        [
+          "ubuntu-24.04"
+        ]
+      ]
     }
   ]
 }

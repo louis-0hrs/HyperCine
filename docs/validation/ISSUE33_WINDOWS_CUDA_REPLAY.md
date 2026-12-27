@@ -47,6 +47,37 @@ fixture has no such captures), raw metadata equality, 120-frame limiter
 parity, other profiles/resolutions, sanitizer coverage, performance, or
 public/backend product qualification.
 
+## Hosted standalone CUDA compile-only gate
+
+The audit executable is configured only when `HYPERCINE_BUILD_STANDALONE=ON`
+and `HYPERCINE_ENABLE_CUDA=ON`. Both upstream-enabled hosted CUDA compile jobs
+configure `HYPERCINE_BUILD_STANDALONE=OFF`, so without a dedicated job a
+regression in this combination would leave hosted CUDA CI green while the new
+executable compiled nowhere.
+
+The `ci-cuda-build.yml` job `Linux GCC (CUDA-ON standalone compile-only)`
+(`ubuntu-24.04`, pinned CUDA toolkit 12.8, no GPU, corpus or FFmpeg)
+configures `HYPERCINE_BUILD_STANDALONE=ON`, `HYPERCINE_BUILD_UPSTREAM=OFF`,
+`HYPERCINE_ENABLE_CUDA=ON`, `CMAKE_CUDA_ARCHITECTURES=86`, builds only the
+`hypercine_encode_filmscan3_cuda_audit` target, and runs:
+
+```sh
+python3 ci/check_cuda_build_inventory.py --standalone-cuda \
+  --build-dir build-cuda-standalone --log build-standalone.log \
+  --cuobjdump /usr/local/cuda-12.8/bin/cuobjdump
+```
+
+That profile asserts an explicit target inventory: the executable, its link
+line, all 19 translation units in its compile closure (the three CUDA wavelet
+kernels, the CUDA frontend, the standalone encoder and quality-state units,
+and the audit entry point compiled with `-DHYPERCINE_CUDA_AUDIT=1`), and an
+embedded CUDA ELF cubin in the executable. `ci/test_cuda_build_inventory.py`
+holds the synthetic deletion/omission negative controls for this profile
+(deleted executable, omitted CUDA source, unregistered source, missing audit
+definition, missing link line, build error line, missing ELF cubin and a
+cuobjdump failure). This gate is compile-only: it does not execute the audit
+and is not a GPU, pixel or product qualification.
+
 ## Native receipt (2026-12-26)
 
 Base `0212cedea51dd98b0049a1d8c3d1ebee6469cc15`, Debian GNU/Linux 13
