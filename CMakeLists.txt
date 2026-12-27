@@ -93,6 +93,19 @@ function(hypercine_register_quality_state_corpus_contracts)
         PROPERTIES LABELS "quality;oracle-contract" TIMEOUT 30)
 endfunction()
 
+# #111 S6: the claim/approval interpretation matrix must stay consistent with
+# itself and with its Markdown companion. Registered only when tests and a
+# Python interpreter are both enabled.
+function(hypercine_register_claim_approval_matrix_contracts)
+    set(test_file "${PROJECT_SOURCE_DIR}/ci/test_claim_approval_matrix.py")
+    add_test(NAME claim_approval_matrix_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${test_file}")
+    add_test(NAME claim_approval_matrix_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${test_file}")
+    set_tests_properties(claim_approval_matrix_contract claim_approval_matrix_contract_optimized
+        PROPERTIES LABELS "validation;claim-approval" TIMEOUT 30)
+endfunction()
+
 # SDK-free contracts, registered by both the regular test tree and the
 # standalone build, which returns before add_subdirectory(tests). Kept in one
 # function so the two build modes cannot drift apart.
@@ -369,6 +382,7 @@ if(HYPERCINE_BUILD_TESTS)
     add_subdirectory(tests/geometry_extreme)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        hypercine_register_claim_approval_matrix_contracts()
         # #364: the fixed-input 1080p reader must stay within its pin in both modes.
         add_test(NAME independent_ffmpeg_1080_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_observe_ffmpeg_1080.py")
