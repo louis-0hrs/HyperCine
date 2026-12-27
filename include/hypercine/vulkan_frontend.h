@@ -47,8 +47,11 @@ struct DeviceInfo {
     uint64_t max_storage_buffer_range = 0;
     uint64_t max_compute_workgroup_invocations = 0;
     // Session preflight choice for host-visible coherent memory across all
-    // memory types (the selector the session constructor admits with;
-    // individual buffers still intersect their own memoryTypeBits).
+    // memory types (the selector the session constructor admits with).
+    // Discovery fills these from its enumerated device; an opened session
+    // fills them from the physical device it reopened, never leaving the
+    // defaults. Individual buffers still intersect their own memoryTypeBits,
+    // so a per-buffer choice may differ from this preflight type.
     // 0xFFFFFFFF means no such type was found.
     uint32_t host_memory_type_index = 0xFFFFFFFFu;
     // The preflight type advertises VK_MEMORY_PROPERTY_HOST_CACHED_BIT.

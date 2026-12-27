@@ -1239,6 +1239,24 @@ DeviceInfo device_info_from_properties(const VkPhysicalDeviceProperties& props,
     return out;
 }
 
+// The one population helper for the two host-memory report fields. Discovery
+// passes the memory properties of the device it enumerated; the opened
+// session passes properties queried again from the physical device it
+// actually reopened and used to create its logical device. The fields report
+// the preflight choice across all memory types; per-buffer allocation still
+// intersects each buffer's own memoryTypeBits via pick_buffer_memory_type().
+void populate_host_memory_fields(DeviceInfo& info,
+                                 const VkPhysicalDeviceMemoryProperties& mem) {
+    uint32_t flags[32];
+    const uint32_t n = mem.memoryTypeCount > 32u ? 32u : mem.memoryTypeCount;
+    for (uint32_t i = 0; i < n; ++i) flags[i] = mem.memoryTypes[i].propertyFlags;
+    const uint32_t base = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const admission::PreflightMemoryChoice choice = admission::select_preflight_memory_type(
+        n, flags, base, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    info.host_memory_type_index = choice.type_index;
+    info.host_memory_cached = choice.preferred;
+}
+
 } // namespace
 
 VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
@@ -1299,8 +1317,12 @@ VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
         // reuse the separate discovery enumeration that ran before the reopen.
         VkPhysicalDeviceProperties session_props{};
         g_api.vkGetPhysicalDeviceProperties(impl_->physical, &session_props);
+        VkPhysicalDeviceMemoryProperties session_mem{};
+        g_api.vkGetPhysicalDeviceMemoryProperties(impl_->physical, &session_mem);
         impl_->props = session_props;
+        impl_->mem = session_mem;
         info_ = device_info_from_properties(session_props, impl_->queue_family);
+        populate_host_memory_fields(info_, session_mem);
     } catch (const std::exception& e) {
         info_.available = false;
         info_.notes = e.what();
@@ -1329,10 +1351,7 @@ DeviceInfo DiscoverDevice() {
     std::string why;
     if (!open_instance(b, why)) { out.notes = why; return out; }
     out = device_info_from_properties(b.props, b.compute_family);
-    out.host_memory_type_index = pick_buffer_memory_type(b.mem, 0xFFFFFFFFu);
-    out.host_memory_cached = out.host_memory_type_index != kInvalid &&
-        (b.mem.memoryTypes[out.host_memory_type_index].propertyFlags &
-         VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
+    populate_host_memory_fields(out, b.mem);
     if (b.instance && g_api.vkDestroyInstance) {
         g_api.vkDestroyInstance(b.instance, nullptr);
         g_objects_destroyed.fetch_add(1, std::memory_order_relaxed);

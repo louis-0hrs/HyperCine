@@ -161,6 +161,15 @@ function(hypercine_register_sdk_free_contracts)
         "${PROJECT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_a2_ceilings_controls.py")
     set_tests_properties(s28_a2_ceilings_controls s28_a2_ceilings_controls_optimized
         PROPERTIES LABELS "validation;s28-a2-controls" TIMEOUT 120)
+    # S29: wrapper and opt-in inventory controls are pure-Python contract
+    # checks and stay registered unconditionally; the two-device hardware proof
+    # itself is gated on the explicit A2 + llvmpipe ICD opt-ins above.
+    add_test(NAME s29_host_memory_type_controls COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_vulkan_host_memory_type_controls.py")
+    add_test(NAME s29_host_memory_type_controls_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_vulkan_host_memory_type_controls.py")
+    set_tests_properties(s29_host_memory_type_controls s29_host_memory_type_controls_optimized
+        PROPERTIES LABELS "validation;s29-host-memory-controls" TIMEOUT 120)
     # #381: the oracle subprocess and privacy controls are mandatory in both
     # Python modes; actual Debian identity remains host-dependent, never fake PASS.
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/tests/test_ffmpeg_oracle_qualification.py" OR
@@ -1331,12 +1340,23 @@ if(HYPERCINE_BUILD_STANDALONE)
             if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
                 add_executable(test_vulkan_host_memory_type tests/test_vulkan_host_memory_type.cpp)
                 target_link_libraries(test_vulkan_host_memory_type PRIVATE hypercine_standalone)
-                add_test(NAME vulkan_host_memory_type
-                    COMMAND "${Python3_EXECUTABLE}" -B
-                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_memory_type_devices.py"
-                        "$<TARGET_FILE:test_vulkan_host_memory_type>")
-                set_tests_properties(vulkan_host_memory_type PROPERTIES
-                    LABELS "vulkan;linux" TIMEOUT 180 RUN_SERIAL TRUE)
+                # S29 shares the explicit A2 and llvmpipe ICD opt-ins: without
+                # both HYPERCINE_A2_ICD and HYPERCINE_LLVMPIPE_ICD the
+                # two-device wrapper is not registered, so a default Linux
+                # Vulkan configuration stays green instead of failing before
+                # launch on a host without those specific ICDs. With the
+                # opt-ins set (even to missing/invalid paths) the test stays
+                # registered and fails closed at run time; there is no
+                # SKIP_RETURN_CODE.
+                if(HYPERCINE_A2_ICD AND HYPERCINE_LLVMPIPE_ICD)
+                    add_test(NAME vulkan_host_memory_type
+                        COMMAND "${Python3_EXECUTABLE}" -B
+                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_memory_type_devices.py"
+                            "$<TARGET_FILE:test_vulkan_host_memory_type>")
+                    set_tests_properties(vulkan_host_memory_type PROPERTIES
+                        LABELS "vulkan;linux;a2-opt-in;llvmpipe-opt-in" TIMEOUT 180 RUN_SERIAL TRUE
+                        ENVIRONMENT "HYPERCINE_A2_ICD=${HYPERCINE_A2_ICD};HYPERCINE_LLVMPIPE_ICD=${HYPERCINE_LLVMPIPE_ICD}")
+                endif()
             endif()
 
         endif()

@@ -100,6 +100,23 @@ int32_t select_preferred_memory_type(uint32_t type_count,
                                      uint32_t preferred_extra,
                                      uint32_t forbidden);
 
+// Session preflight host-memory report: the same two-pass policy applied
+// across ALL memory types (memory_type_bits all ones), the call the session
+// constructor admits with. type_index is 0xFFFFFFFF when no type satisfies
+// base_required; preferred says whether that type carries preferred_extra.
+// This is the preflight fact only: per-buffer allocation still calls
+// select_preferred_memory_type() with the buffer's own memoryTypeBits, which
+// may exclude the preflight type and fall back within that mask.
+struct PreflightMemoryChoice {
+    uint32_t type_index = 0xFFFFFFFFu;
+    bool preferred = false;
+};
+
+PreflightMemoryChoice select_preflight_memory_type(uint32_t type_count,
+                                                   const uint32_t* property_flags,
+                                                   uint32_t base_required,
+                                                   uint32_t preferred_extra);
+
 } // namespace admission
 } // namespace vulkan
 } // namespace hypercine
