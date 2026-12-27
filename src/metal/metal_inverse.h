@@ -14,6 +14,15 @@ namespace hypercine::detail {
 // HYPERCINE_STATUS_INVALID_ARGUMENT: same geometry checks as the scalar entry.
 // HYPERCINE_STATUS_OUT_OF_MEMORY: the plane does not fit a Metal buffer.
 // Caller output is left unchanged unless the status is SUCCESS.
+//
+// Internal plane contract: each row has `stride` samples, of which the first
+// `columns` are active (`columns <= stride`). For inputs `columns = width`;
+// for outputs it is `width` (vertical) or `2 * width` (horizontal and
+// spatial). Only active columns are read from inputs and written to outputs.
+// The unused suffix of every row, including the final row, is neither read nor
+// written, so a caller may allocate as few as
+// (rows - 1) * stride + columns samples. Output padding is preserved because
+// only active output columns are published after SUCCESS.
 
 bool MetalInverseDevicePresent();
 const char* MetalInverseDeviceName();

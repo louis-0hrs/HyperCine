@@ -17,6 +17,13 @@ add_executable(test_reference_oracle test_reference_oracle.cpp)
 add_test(NAME test_reference_oracle COMMAND test_reference_oracle)
 set_tests_properties(test_reference_oracle PROPERTIES LABELS "reference-oracle")
 
+# Issue #16 S1: CPU/CUDA-off decoder facade contract. Also registered in the
+# standalone block, which returns before this file is included.
+add_executable(test_decoder_cpu test_decoder_cpu.cpp)
+target_link_libraries(test_decoder_cpu PRIVATE HyperCine::Decoder)
+add_test(NAME test_decoder_cpu COMMAND test_decoder_cpu)
+set_tests_properties(test_decoder_cpu PROPERTIES LABELS "cpu;decoder" TIMEOUT 60)
+
 # Issue #46. Also registered in the quality-only and standalone blocks, which
 # return before this file is included.
 add_executable(test_overbitrate_hysteresis test_overbitrate_hysteresis.cpp)

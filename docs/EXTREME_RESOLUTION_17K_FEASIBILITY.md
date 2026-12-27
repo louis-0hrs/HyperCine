@@ -336,3 +336,46 @@ full current SDK-free Release CTest **29/29 PASS**, zero skips, 81.48 seconds,
 with required FFmpeg n8.0 external decodes. The independent model-only
 CTest also passes **1/1**, containing four arithmetic unit cases. No extreme
 frame, new Metal device query, SDK runtime or GPU test was run in this child.
+
+## Measured session admission for 12K/17K (2026-12-14, Windows x86_64)
+
+`test_extreme_geometry_refusal` (`extreme_geometry_refusal` in the root CTest
+inventory) now binds the answer a caller actually receives for the 12K/17K
+rasters, and the fact that the refusal costs no plane allocation. It is
+registered outside the FFmpeg-gated matrix, so the admission gate runs in every
+SDK-free build and never needs an encode.
+
+Measured flags on `origin/main` `4334d3aca9701347be7648d871ff2659557349c8`
+(merge #537), MSVC 19.44 Release, CPU scalar session:
+
+| Geometry | Capability primary | validator invoked / passed | envelope | memory budget | allocation | Constructor refusal |
+| --- | --- | --- | --- | --- | --- | --- |
+| 12288×8040 | BackendNotQualifiedForGeometry | yes / no | yes | yes | 0 | `std::length_error` |
+| 17536×8040 | BackendNotQualifiedForGeometry | yes / no | yes | yes | 0 | `std::length_error` |
+| 17520×8040 | FormatMathematicallyInvalid | yes / no | yes | yes | 0 | `std::invalid_argument` |
+
+Two findings worth stating plainly, because the earlier slice plan had guessed
+otherwise:
+
+- A legal wedge shape that is over budget keeps **BackendNotQualifiedForGeometry**
+  as its primary reason, not `MemoryBudgetExceeded`: an unqualified 12288 raster
+  stays unqualified even if a later build could afford it. Both flags are set,
+  and the test asserts both.
+- 17520×8040 carries the budget flag **as well**, because its pixel product is
+  over budget too. The format axis is primary only because no budget change can
+  ever make a non-`%128` width legal. The row therefore does not claim
+  `memory=0`.
+
+The same test measures peak process RSS around the three refusals against a real
+128×24 baseline session. Two runs on this host raised peak RSS by
+**57,344 bytes** and **106,496 bytes**; the gate allows under 64 MiB. The
+counter-proofs turn it red: disabling the pixel-budget throw makes the
+constructor build a 12288×8040 session (≈0.4 GB of planes) instead of refusing,
+and relaxing the shape gate from `%128` to `%16` reclassifies 17520×8040 as a
+budget case.
+
+This is admission evidence only. It is not a 12K/17K encode, packet, pixel,
+compression or decoder result, it does not measure the 64-MiB sized-chunk bound
+as a universal CineForm limit, and it says nothing about an original GoPro
+encoder or FFmpeg decode of these rasters. Those stay `SDK_ORACLE_PENDING` and
+`REFERENCE_PENDING`.

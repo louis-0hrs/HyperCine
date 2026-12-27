@@ -13,7 +13,13 @@
 //   * Nothing here includes Vulkan headers in a public header; they live only
 //     in this translation unit.
 
+#include "../core/filmscan3_backend.h"
+#include "vulkan_wavelet.h"
+
 #include "hypercine/vulkan_frontend.h"
+#ifdef HYPERCINE_VULKAN_INVERSE_AVAILABLE
+#include "vulkan_inverse.h"
+#endif
 
 #include <vulkan/vulkan.h>
 
@@ -212,13 +218,9 @@ struct Api {
 };
 
 Api g_api;
-bool g_api_loaded = false;
-
 bool ensure_api() {
-    if (g_api_loaded) return g_api.handle != nullptr;
-    g_api_loaded = true;
-    g_api.load();
-    return g_api.handle != nullptr;
+    static const bool loaded = g_api.load();
+    return loaded;
 }
 
 // Resolve a device-level function through the loader once a device is live.
@@ -241,7 +243,7 @@ struct InstanceBundle {
     uint32_t compute_family = kInvalid;
 };
 
-bool open_instance(InstanceBundle& out, std::string& why) {
+bool open_instance(InstanceBundle& out, std::string& why, uint32_t index = kInvalid) {
     if (!ensure_api()) { why = "libvulkan could not be loaded"; return false; }
 
     // Instance-level entry points must be queried with a live VkInstance;
@@ -314,12 +316,17 @@ bool open_instance(InstanceBundle& out, std::string& why) {
         return abandon("second vkEnumeratePhysicalDevices failed");
     }
     if (count < out.devices.size()) out.devices.resize(count);
+    if (index != kInvalid && index >= out.devices.size())
+        return abandon("Vulkan physical device index unavailable");
 
     // Prefer a discrete GPU with a compute queue; fall back to integrated, then
     // anything with a compute queue. Never silently pick a CPU device if a
     // real GPU is present.
     int best_score = -1;
-    for (VkPhysicalDevice d : out.devices) {
+    const uint32_t device_count = static_cast<uint32_t>(out.devices.size());
+    for (uint32_t di = 0; di < device_count; ++di) {
+        if (index != kInvalid && di != index) continue;
+        VkPhysicalDevice d = out.devices[di];
         VkPhysicalDeviceProperties p{};
         g_api.vkGetPhysicalDeviceProperties(d, &p);
         uint32_t qcount = 0;
@@ -327,8 +334,8 @@ bool open_instance(InstanceBundle& out, std::string& why) {
         std::vector<VkQueueFamilyProperties> qs(qcount);
         g_api.vkGetPhysicalDeviceQueueFamilyProperties(d, &qcount, qs.data());
         uint32_t fam = kInvalid;
-        for (uint32_t i = 0; i < qcount; ++i) {
-            if (qs[i].queueFlags & VK_QUEUE_COMPUTE_BIT) { fam = i; break; }
+        for (uint32_t q = 0; q < qcount; ++q) {
+            if (qs[q].queueFlags & VK_QUEUE_COMPUTE_BIT) { fam = q; break; }
         }
         if (fam == kInvalid) continue;
         int score = 0;
@@ -365,6 +372,7 @@ uint32_t pick_buffer_memory_type(const VkPhysicalDeviceMemoryProperties& mem,
 } // namespace
 
 struct VulkanFrontend::Impl : lifetime::Sink {
+    uint64_t dispatches = 0;
     double last_gpu_ns = -1.0;
     VkInstance instance = VK_NULL_HANDLE;
     VkPhysicalDevice physical = VK_NULL_HANDLE;
@@ -576,6 +584,8 @@ struct VulkanFrontend::Impl : lifetime::Sink {
     };
 
     Buffer make_buffer(VkDeviceSize bytes, VkBufferUsageFlags usage) {
+        if (!bytes || bytes > props.limits.maxStorageBufferRange)
+            throw std::length_error("unsupported storage buffer size");
         Buffer b;
         b.size = bytes;
         VkBufferCreateInfo bi{};
@@ -781,7 +791,9 @@ struct VulkanFrontend::Impl : lifetime::Sink {
                        std::vector<VkDeviceSize> sizes,
                        const std::vector<Buffer>& buffers,
                        const void* push, uint32_t push_bytes,
-                       uint32_t gx, uint32_t gy, uint32_t gz) {
+                       uint32_t gx, uint32_t gy, uint32_t gz, bool host_readback = false) {
+        if (host_readback && !vkCmdPipelineBarrier)
+            throw std::runtime_error("Vulkan inverse requires vkCmdPipelineBarrier");
         // descriptor set
         VkDescriptorSetAllocateInfo ai{};
         ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
@@ -864,6 +876,14 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         vkCmdDispatch(cmd, gx, gy, gz);
         if (timestamps)
             vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query_pool, 1);
+        if (host_readback) {
+            VkMemoryBarrier barrier{};
+            barrier.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+            barrier.srcAccessMask = VK_ACCESS_SHADER_WRITE_BIT;
+            barrier.dstAccessMask = VK_ACCESS_HOST_READ_BIT;
+            vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
+                                 VK_PIPELINE_STAGE_HOST_BIT, 0, 1, &barrier, 0, nullptr, 0, nullptr);
+        }
         if (take_fault(detail::Stage::EndCommandBuffer))
             throw std::runtime_error("vkEndCommandBuffer failed (injected)");
         if (vkEndCommandBuffer(cmd) != VK_SUCCESS)
@@ -939,13 +959,21 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         DispatchResult res;
         if (timestamps) {
             uint64_t ts[2] = {0, 0};
-            if (vkGetQueryPoolResults(device, query_pool, 0, 2, sizeof(ts), ts, sizeof(uint64_t),
-                                      VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT) == VK_SUCCESS) {
+            const VkResult result = vkGetQueryPoolResults(
+                device, query_pool, 0, 2, sizeof(ts), ts, sizeof(uint64_t),
+                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+            if (result == VK_ERROR_DEVICE_LOST) {
+                note_error(static_cast<int32_t>(result));
+                observe_completion_result(static_cast<int32_t>(result));
+                throw std::runtime_error("device lost during Vulkan timestamp readback");
+            }
+            if (result == VK_SUCCESS) {
                 const double period = static_cast<double>(props.limits.timestampPeriod);
                 res.gpu_ns = static_cast<double>(ts[1] - ts[0]) * period;
             }
         }
         last_gpu_ns = res.gpu_ns;
+        ++dispatches;
         return res;
     }
 
@@ -1199,12 +1227,31 @@ void reset_counters() {
 
 } // namespace detail
 
-VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
+VulkanFrontend::VulkanFrontend() : VulkanFrontend(kInvalid) {}
+
+static DeviceInfo describe(const InstanceBundle& b) {
+    DeviceInfo out;
+    out.available = true;
+    out.device_name = b.props.deviceName;
+    out.vendor_id = b.props.vendorID;
+    out.device_id = b.props.deviceID;
+    out.device_type = static_cast<uint32_t>(b.props.deviceType);
+    out.software_device = (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ||
+                          (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER);
+    out.api_version = b.props.apiVersion;
+    out.driver_version = b.props.driverVersion;
+    out.compute_queue_family = b.compute_family;
+    out.max_storage_buffer_range = b.props.limits.maxStorageBufferRange;
+    out.max_compute_workgroup_invocations = b.props.limits.maxComputeWorkGroupInvocations;
+    return out;
+}
+
+VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
     info_ = DiscoverDevice();
     if (!info_.available) return;
     InstanceBundle b;
     std::string why;
-    if (!open_instance(b, why)) { info_.available = false; info_.notes = why; return; }
+    if (!open_instance(b, why, index)) { info_.available = false; info_.notes = why; return; }
     // The instance is owned from here on, before anything that can throw. The
     // previous code assigned it only after `new Impl()`; a throw there leaked a
     // live VkInstance that no guard knew about.
@@ -1221,6 +1268,8 @@ VulkanFrontend::VulkanFrontend() : impl_(nullptr) {
         }
     } instance_owner{&b, true};
 
+    // Report the same physical device passed to vkCreateDevice.
+    info_ = describe(b);
     try {
         // Constructor-level capability admission: without any host-visible
         // coherent type no P1 buffer can ever be created. Per-buffer selection
@@ -1272,22 +1321,14 @@ VulkanFrontend::~VulkanFrontend() {
 }
 
 DeviceInfo DiscoverDevice() {
-    DeviceInfo out;
     InstanceBundle b;
     std::string why;
-    if (!open_instance(b, why)) { out.notes = why; return out; }
-    out.available = true;
-    out.device_name = b.props.deviceName;
-    out.vendor_id = b.props.vendorID;
-    out.device_id = b.props.deviceID;
-    out.device_type = static_cast<uint32_t>(b.props.deviceType);
-    out.software_device = (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ||
-                          (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER);
-    out.api_version = b.props.apiVersion;
-    out.driver_version = b.props.driverVersion;
-    out.compute_queue_family = b.compute_family;
-    out.max_storage_buffer_range = b.props.limits.maxStorageBufferRange;
-    out.max_compute_workgroup_invocations = b.props.limits.maxComputeWorkGroupInvocations;
+    if (!open_instance(b, why)) {
+        DeviceInfo out;
+        out.notes = why;
+        return out;
+    }
+    DeviceInfo out = describe(b);
     if (b.instance && g_api.vkDestroyInstance) {
         g_api.vkDestroyInstance(b.instance, nullptr);
         g_objects_destroyed.fetch_add(1, std::memory_order_relaxed);
@@ -1297,10 +1338,41 @@ DeviceInfo DiscoverDevice() {
 
 const char* DeviceTypeName(uint32_t device_type) { return device_type_name(device_type); }
 
+bool VulkanFrontend::is_hardware_gpu() const noexcept {
+    if (!impl_) return false;
+    const auto type = impl_->props.deviceType;
+    return type == VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU ||
+           type == VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU;
+}
+
+uint64_t VulkanFrontend::completed_dispatches() const noexcept {
+    return impl_ ? impl_->dispatches : 0;
+}
+
 bool IsAvailable() { return DiscoverDevice().available; }
 
 double VulkanFrontend::last_dispatch_gpu_ns() const {
     return impl_ ? impl_->last_gpu_ns : -1.0;
+}
+
+standalone::WaveletLevel ForwardLevel26(VulkanFrontend& gpu, const standalone::Plane& src,
+                                        int prescale) {
+    using standalone::Plane;
+    standalone::detail::ValidateWaveletInput(src, prescale);
+    if (!gpu.impl_) throw std::runtime_error("Vulkan frontend unavailable: " + gpu.info_.notes);
+    const int w = src.width / 2;
+    const int h = src.height / 2;
+    Plane low(w, src.height), high(w, src.height);
+    standalone::WaveletLevel level{{Plane(w, h), Plane(w, h), Plane(w, h), Plane(w, h)}};
+    gpu.forward_horizontal(src.pixels.data(), src.width, src.height, src.stride,
+                           low.pixels.data(), low.stride, high.pixels.data(), high.stride, prescale);
+    auto vertical = [&](const Plane& input, Plane& lo, Plane& hi) {
+        gpu.ForwardVertical26(input.pixels.data(), input.width, input.height, input.stride,
+                              lo.pixels.data(), lo.stride, hi.pixels.data(), hi.stride);
+    };
+    vertical(low, level.bands[0], level.bands[2]);
+    vertical(high, level.bands[1], level.bands[3]);
+    return level;
 }
 
 std::string VulkanFrontend::ShaderFingerprint() const {
@@ -1309,6 +1381,12 @@ std::string VulkanFrontend::ShaderFingerprint() const {
        << std::hex << color_cg709_spv_fnv1a64 << std::dec << "\n";
     ss << "wavelet_h26 words " << wavelet_h26_spv_words << " fnv1a64 "
        << std::hex << wavelet_h26_spv_fnv1a64 << std::dec << "\n";
+    ss << "wavelet_v26 words " << wavelet_v26_spv_words << " fnv1a64 "
+       << std::hex << wavelet_v26_spv_fnv1a64 << std::dec << "\n";
+#ifdef HYPERCINE_VULKAN_INVERSE_AVAILABLE
+    ss << "inverse_spatial26 words " << inverse_spatial26_spv_words << " fnv1a64 "
+       << std::hex << inverse_spatial26_spv_fnv1a64 << std::dec << "\n";
+#endif
     return ss.str();
 }
 
@@ -1412,6 +1490,12 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
 void VulkanFrontend::ForwardHorizontal26(const int16_t* src, int width, int height, int src_stride,
                                          int16_t* low, int low_stride,
                                          int16_t* high, int high_stride) {
+    forward_horizontal(src, width, height, src_stride, low, low_stride, high, high_stride, 0);
+}
+
+void VulkanFrontend::forward_horizontal(const int16_t* src, int width, int height, int src_stride,
+                                        int16_t* low, int low_stride, int16_t* high, int high_stride,
+                                        int prescale) {
     if (!impl_) throw std::runtime_error("Vulkan frontend not available: " + info_.notes);
     impl_->require_usable();
 
@@ -1454,7 +1538,8 @@ void VulkanFrontend::ForwardHorizontal26(const int16_t* src, int width, int heig
     auto& high_buf = owned.items[2];
     std::memcpy(in_buf.mapped, in.data(), in.size() * 4u);
 
-    struct Push { uint32_t width, height, src_stride, low_stride, high_stride, pad0; } push{};
+    struct Push { uint32_t width, height, src_stride, low_stride, high_stride, prescale; } push{};
+    push.prescale = static_cast<uint32_t>(prescale);
     push.width = static_cast<uint32_t>(width);
     push.height = static_cast<uint32_t>(height);
     push.src_stride = src_str;
@@ -1558,5 +1643,83 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
     download(low_buf, low, width, height / 2, low_stride);
     download(high_buf, high, width, height / 2, high_stride);
 }
+
+#ifdef HYPERCINE_VULKAN_INVERSE_AVAILABLE
+standalone::Plane InverseSpatial26(VulkanFrontend& frontend, const standalone::WaveletLevel& level) {
+    const int width = level.bands[0].width;
+    const int height = level.bands[0].height;
+    // Bound all products and the shader's indices before looking at storage.
+    if (width < 3 || width > 960 || height < 3 || height > 540)
+        throw std::invalid_argument("Vulkan inverse subband geometry out of bounds");
+    for (const auto& band : level.bands) {
+        if (band.width != width || band.height != height)
+            throw std::invalid_argument("Vulkan inverse subband shapes differ");
+        if (band.stride < width || band.stride % 8 != 0 ||
+            !standalone::PlaneStorageFits(band.stride, height))
+            throw std::invalid_argument("Vulkan inverse subband stride is invalid");
+        if (band.pixels.size() < static_cast<std::size_t>(band.stride) * height)
+            throw std::invalid_argument("Vulkan inverse subband storage is truncated");
+    }
+
+    auto* impl = frontend.impl_;
+    if (!impl)
+        throw InverseSpatial26Unavailable("Vulkan inverse has no usable device: " + frontend.info().notes);
+    impl->require_usable();
+    const auto type = impl->props.deviceType;
+    if (type != VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU && type != VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU)
+        throw InverseSpatial26Unavailable(std::string("Vulkan inverse requires a physical GPU; selected ") +
+                                          impl->props.deviceName);
+
+    const std::size_t band_size = static_cast<std::size_t>(width) * height;
+    const auto bytes = 4 * band_size * sizeof(int32_t); // identical upload and download sizes
+    const auto gx = (static_cast<uint32_t>(width) + 7) / 8;
+    const auto gy = (static_cast<uint32_t>(height) + 7) / 8;
+    const auto& limits = impl->props.limits;
+    if (bytes > limits.maxStorageBufferRange || gx > limits.maxComputeWorkGroupCount[0] ||
+        gy > limits.maxComputeWorkGroupCount[1] || limits.maxComputeWorkGroupSize[0] < 8 ||
+        limits.maxComputeWorkGroupSize[1] < 8 || limits.maxComputeWorkGroupInvocations < 64)
+        throw std::runtime_error("Vulkan inverse exceeds device dispatch limits");
+
+    // Each input is owning, aligned storage. Only compact active rows cross
+    // the device boundary; no device-specific stride is exposed to callers.
+    std::vector<int32_t> packed(4 * band_size);
+    for (std::size_t b = 0; b < level.bands.size(); ++b) {
+        const auto& band = level.bands[b];
+        for (int y = 0; y < height; ++y)
+            for (int x = 0; x < width; ++x)
+                packed[b * band_size + static_cast<std::size_t>(y) * width + x] =
+                    band.pixels[static_cast<std::size_t>(y) * band.stride + x];
+    }
+    standalone::Plane result(2 * width, 2 * height); // zero-initialized, including padding
+
+    struct Buffers {
+        VulkanFrontend::Impl* self;
+        std::vector<VulkanFrontend::Impl::Buffer> items;
+        ~Buffers() { for (auto& b : items) self->destroy(b); }
+    } owned{impl, {}};
+    owned.items.reserve(2);
+    owned.items.push_back(impl->make_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    owned.items.push_back(impl->make_buffer(bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    auto& input = owned.items[0];
+    auto& output = owned.items[1];
+
+    struct Push { uint32_t width, height; } push{static_cast<uint32_t>(width), static_cast<uint32_t>(height)};
+    auto pipe = impl->make_pipeline(inverse_spatial26_spv, inverse_spatial26_spv_words, 2, sizeof(Push));
+    struct PipeGuard {
+        VulkanFrontend::Impl* self;
+        VulkanFrontend::Impl::Pipeline* p;
+        ~PipeGuard() { self->destroy_pipeline(*p); }
+    } pipe_guard{impl, &pipe};
+
+    std::memcpy(input.mapped, packed.data(), bytes);
+    impl->run(pipe, 2, {}, {input, output}, &push, sizeof(Push), gx, gy, 1, true);
+    std::memcpy(packed.data(), output.mapped, bytes);
+    for (int y = 0; y < result.height; ++y)
+        for (int x = 0; x < result.width; ++x)
+            result.pixels[static_cast<std::size_t>(y) * result.stride + x] =
+                static_cast<int16_t>(packed[static_cast<std::size_t>(y) * result.width + x]);
+    return result;
+}
+#endif
 
 }} // namespace hypercine::vulkan
