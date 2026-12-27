@@ -170,12 +170,8 @@ def not_under(path, directory):
 
 def require_qualified_environment(environ=None):
     source = os.environ if environ is None else environ
-    actual = source.get(QUALIFICATION_ENV)
-    if actual != QUALIFICATION_VALUE:
-        raise RowFailure(
-            f"unnamed environment: {QUALIFICATION_ENV}={actual!r} != "
-            f"{QUALIFICATION_VALUE!r}"
-        )
+    if source.get(QUALIFICATION_ENV) != QUALIFICATION_VALUE:
+        raise RowFailure("qualification: required environment value missing or incorrect")
 
 
 def base_env(environ=None):
@@ -192,7 +188,7 @@ def base_env(environ=None):
 def check_base_environment(env):
     for key in env:
         if key.startswith(("VK_", S23_ENV_PREFIX, "MESA_VK_DEVICE_SELECT", "DRI_PRIME")):
-            raise RowFailure(f"base environment leaked {key}")
+            raise RowFailure("base environment: unexpected inherited variable")
         if key == "NODEVICE_SELECT":
             raise RowFailure("base environment leaked NODEVICE_SELECT")
         if key == QUALIFICATION_ENV:
@@ -220,16 +216,14 @@ def check_child_environment(env, resolved, label):
         if key.startswith(("VK_", S23_ENV_PREFIX))
     }
     if actual != expected:
-        raise RowFailure(
-            f"{label}: unexpected child environment {actual!r} != {expected!r}"
-        )
+        raise RowFailure(f"{label}: child environment mismatch")
     for key in env:
         if key == "NODEVICE_SELECT":
             raise RowFailure(f"{label}: NODEVICE_SELECT leaked")
         if key == QUALIFICATION_ENV:
             raise RowFailure(f"{label}: {QUALIFICATION_ENV} leaked")
         if key.startswith(("MESA_VK_DEVICE_SELECT", "DRI_PRIME")):
-            raise RowFailure(f"{label}: {key} leaked")
+            raise RowFailure(f"{label}: device selection environment leaked")
         if key in ("VK_LOADER_DRIVERS_SELECT", "VK_LOADER_DRIVERS_DISABLE"):
             raise RowFailure(f"{label}: {key} leaked")
     if "VK_LOADER_DEBUG" not in env or env["VK_LOADER_DEBUG"] != "layer":
@@ -250,10 +244,7 @@ def check_qualification_environment_controls():
         except RowFailure:
             pass
         else:
-            raise RowFailure(
-                "qualification environment control: accepted "
-                f"{environ.get(QUALIFICATION_ENV)!r}"
-            )
+            raise RowFailure("qualification environment control: accepted invalid value")
 
 
 def check_inherited_environment_controls():
@@ -303,6 +294,12 @@ def check_inherited_environment_controls():
         )
 
 
+def os_failure(operation, exc):
+    errno = exc.errno if isinstance(exc, OSError) else None
+    suffix = f" errno={errno}" if type(errno) is int else ""
+    return RowFailure(f"{operation} failed{suffix}")
+
+
 def run_child(cmd, cwd, env, timeout, label):
     try:
         proc = subprocess.Popen(
@@ -314,8 +311,8 @@ def run_child(cmd, cwd, env, timeout, label):
             text=True,
             start_new_session=True,
         )
-    except OSError as exc:
-        raise RowFailure(f"{label}: cannot run {cmd[0]}: {exc}")
+    except (OSError, ValueError) as exc:
+        raise os_failure(f"{label}: spawn", exc) from None
     try:
         out, err = proc.communicate(timeout=timeout)
     except subprocess.TimeoutExpired:
@@ -325,6 +322,8 @@ def run_child(cmd, cwd, env, timeout, label):
             pass
         proc.communicate()
         raise RowFailure(f"{label}: timeout after {timeout}s")
+    except (OSError, UnicodeError) as exc:
+        raise os_failure(f"{label}: read child output", exc) from None
     return proc.returncode, out, err
 
 
@@ -346,14 +345,10 @@ def check_vulkaninfo(vulkaninfo, env, cwd, label, expected_inserts):
         raise RowFailure(f"{label}: vulkaninfo exit {code} != 0")
     inserts = parse_inserts(err)
     if inserts != list(expected_inserts):
-        raise RowFailure(
-            f"{label}: inserts {inserts!r} != {list(expected_inserts)!r}"
-        )
+        raise RowFailure(f"{label}: layer insertion list mismatch")
     devices = DEVICE_NAME_RE.findall(out)
     if devices != EXPECTED_DEVICES:
-        raise RowFailure(
-            f"{label}: devices {devices!r} != {EXPECTED_DEVICES!r}"
-        )
+        raise RowFailure(f"{label}: device inventory mismatch")
     return inserts, devices
 
 
@@ -370,10 +365,7 @@ def check_binary(filmscan3, env, cwd, label):
             f"{label}: expected one Vulkan device line, got {len(device_lines)}"
         )
     if device_lines[0] != EXPECTED_DEVICE_LINE:
-        raise RowFailure(
-            f"{label}: Vulkan device line {device_lines[0]!r} != "
-            f"{EXPECTED_DEVICE_LINE!r}"
-        )
+        raise RowFailure(f"{label}: selected device identity mismatch")
     results = [line for line in lines if line.strip() == EXPECTED_BINARY_RESULT]
     if len(results) != 1:
         raise RowFailure(
@@ -382,8 +374,15 @@ def check_binary(filmscan3, env, cwd, label):
     return device_lines[0]
 
 
+class DiagnosticArgumentParser(argparse.ArgumentParser):
+    def error(self, message):
+        # argparse's default diagnostic can echo arbitrary argument text.
+        self.exit(2, "S23 RESULT: FAIL (invalid command arguments)\n")
+
+
 def main(argv=None):
-    parser = argparse.ArgumentParser(
+    parser = DiagnosticArgumentParser(
+        prog="test_vulkan_implicit_layer_enable_environment.py",
         description="HyperCine Vulkan S23 implicit enable_environment matrix"
     )
     parser.add_argument("filmscan3", help="test_vulkan_filmscan3 binary")
@@ -392,11 +391,16 @@ def main(argv=None):
     args = parser.parse_args(argv)
 
     try:
-        require_qualified_environment()
+        return run_matrix(args)
     except RowFailure as exc:
         print(f"S23 RESULT: FAIL ({exc})")
-        return 1
+    except (OSError, ValueError) as exc:
+        print(f"S23 RESULT: FAIL ({os_failure('setup', exc)})")
+    return 1
 
+
+def run_matrix(args):
+    require_qualified_environment()
     filmscan3 = os.path.abspath(args.filmscan3)
     vulkaninfo = args.vulkaninfo
     if vulkaninfo is None:
@@ -418,23 +422,21 @@ def main(argv=None):
         return 1
 
     base = base_env()
-    try:
-        check_base_environment(base)
-        check_qualification_environment_controls()
-        check_inherited_environment_controls()
-    except RowFailure as exc:
-        print(f"S23 RESULT: FAIL ({exc})")
-        return 1
+    check_base_environment(base)
+    check_qualification_environment_controls()
+    check_inherited_environment_controls()
 
     counts = {key: 0 for key in EXPECTED_COUNTS}
-    inserts_seen = []
+    operation = "temporary directory creation"
     try:
         with tempfile.TemporaryDirectory(prefix="hc-s23-") as root:
+            operation = "matrix directory creation"
             g_dir = os.path.join(root, "G")
             h_dir = os.path.join(root, "H")
             cwd = os.path.join(root, "cwd")
             for directory in (g_dir, h_dir, cwd):
                 os.mkdir(directory)
+            operation = "manifest creation"
             write_manifest(
                 g_dir, "VkLayer_S23_en.json",
                 manifest(EN, HOST_LIBRARY, with_enable=True),
@@ -443,33 +445,32 @@ def main(argv=None):
                 h_dir, "VkLayer_S23_other.json",
                 manifest(OTHER, HOST_LIBRARY, with_enable=False),
             )
+            operation = "manifest inventory"
             if os.listdir(g_dir) != ["VkLayer_S23_en.json"]:
                 raise RowFailure("G does not contain exactly one manifest")
             if os.listdir(h_dir) != ["VkLayer_S23_other.json"]:
                 raise RowFailure("H does not contain exactly one manifest")
+            operation = "initial path isolation"
             for directory in (g_dir, h_dir):
                 for protected in (USER_EXPLICIT_DIR, SYSTEM_EXPLICIT_DIR,
                                   HOST_IMPLICIT_DIR):
                     if not not_under(directory, protected):
-                        raise RowFailure(
-                            f"{directory} lies under {protected}"
-                        )
+                        raise RowFailure("initial path isolation: protected directory")
 
             for name, overrides, expected_inserts in CASES:
+                operation = f"{name}: row execution"
                 for directory in (g_dir, h_dir):
                     for protected in (USER_EXPLICIT_DIR, SYSTEM_EXPLICIT_DIR,
                                       HOST_IMPLICIT_DIR):
                         if not not_under(directory, protected):
-                            raise RowFailure(
-                                f"{name}: {directory} lies under {protected}"
-                            )
+                            raise RowFailure(f"{name}: path isolation: protected directory")
                 env = dict(base)
                 env["VK_LOADER_DEBUG"] = "layer"
                 resolved = resolve_env(overrides, g_dir, h_dir)
                 env.update(resolved)
                 check_child_environment(env, resolved, name)
 
-                inserts, devices = check_vulkaninfo(
+                inserts, _ = check_vulkaninfo(
                     vulkaninfo, env, cwd, name, expected_inserts
                 )
                 device_line = check_binary(filmscan3, env, cwd, name)
@@ -505,13 +506,9 @@ def main(argv=None):
                     counts["ignored_add"] += 1
                 if env.get("VK_IMPLICIT_LAYER_PATH") == "":
                     counts["empty_path"] += 1
-                inserts_seen.append((name, inserts, devices))
-    except RowFailure as exc:
-        print(f"S23 RESULT: FAIL ({exc})")
-        return 1
-    except OSError as exc:
-        print(f"S23 RESULT: FAIL ({exc})")
-        return 1
+            operation = "temporary directory cleanup"
+    except (OSError, ValueError) as exc:
+        raise os_failure(operation, exc) from None
 
     if counts != EXPECTED_COUNTS:
         print(f"S23 RESULT: FAIL (counters {counts!r})")
