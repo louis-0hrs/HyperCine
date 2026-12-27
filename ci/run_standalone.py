@@ -190,7 +190,7 @@ def required_tests(cache):
         required |= {'filmscan3_metal_required', 'filmscan3_metal_4k_ffmpeg_gate',
                      'filmscan3_metal_4k_encoder', 'filmscan3_metal_multisession',
                      'filmscan3_metal_geometry_matrix', 'encoder_metal_session_packets',
-                     'encoder_metal_profile_matrix'}
+                     'encoder_metal_profile_matrix', 'metal_inverse26_scalar_parity'}
         for gate in ('autonomous_manifest', 'sequence_manifest', 'external_decode',
                      'actual_tier_a', 'actual_sequence'):
             if 'filmscan3_' + gate in required:
@@ -445,6 +445,41 @@ def validate_vc5_inventory(document, source, cmake, path_class=Path):
     difference = sorted(closure_names ^ inventory)
     if difference:
         raise ValueError('VC-5 contract inventory mismatch: ' + ', '.join(difference))
+
+
+def validate_metal_inverse26_registration(document, build, path_class=Path, enabled=True):
+    """Bind the opt-in Metal inverse parity gate only on Metal-enabled lanes.
+
+    The CTest exists only when HYPERCINE_ENABLE_METAL is on. It must invoke
+    the dedicated target with the exact Metal-required labels, a 600 s
+    timeout and skip code 77 so missing hardware stays visibly skipped.
+    """
+    if not enabled:
+        return
+    name = 'metal_inverse26_scalar_parity'
+    matches = [test for test in document.get('tests', []) if test.get('name') == name]
+    if len(matches) != 1:
+        raise ValueError('missing/duplicate Metal inverse CTest registration: ' + name)
+    test = matches[0]
+    expected = [str(path_class(build) / 'test_metal_inverse26')]
+    command = test.get('command')
+    if (not isinstance(command, list) or len(command) != 1
+            or not isinstance(command[0], str)
+            or path_class(command[0]) != path_class(expected[0])):
+        raise ValueError('invalid Metal inverse CTest command: ' + name)
+    properties = {prop.get('name'): prop.get('value')
+                  for prop in test.get('properties', [])}
+    labels = properties.get('LABELS')
+    if (not isinstance(labels, list) or len(labels) != 2
+            or any(not isinstance(label, str) for label in labels)
+            or set(labels) != {'metal', 'gpu-required'}):
+        raise ValueError('invalid Metal inverse CTest labels: ' + name)
+    timeout = properties.get('TIMEOUT')
+    if isinstance(timeout, bool) or not isinstance(timeout, (int, float)) or timeout != 600:
+        raise ValueError('invalid Metal inverse CTest timeout: ' + name)
+    skip = properties.get('SKIP_RETURN_CODE')
+    if isinstance(skip, bool) or not isinstance(skip, (int, float)) or skip != 77:
+        raise ValueError('invalid Metal inverse CTest skip code: ' + name)
 
 
 def validate_gate_guardrails(document, source, python, path_class=Path):
@@ -810,6 +845,8 @@ def main():
     validate_vc5_inventory(document, Path(__file__).resolve().parents[1],
                            cache.get('CMAKE_COMMAND', 'cmake'))
     validate_gate_guardrails(document, Path(__file__).resolve().parents[1], cache['_Python3_EXECUTABLE'])
+    validate_metal_inverse26_registration(document, build,
+                                         enabled=cmake_enabled(cache.get('HYPERCINE_ENABLE_METAL', '')))
     validate_required_commands(document, Path(__file__).resolve().parents[1],
                               cache['_Python3_EXECUTABLE'], build,
                               tools={'ffmpeg': cache['HYPERCINE_FFMPEG_EXECUTABLE'],

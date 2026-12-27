@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 
 #include "metal_inverse.h"
+#include "inverse26_contract.h"
 #include "hypercine/wavelet.h"
 
 #include <algorithm>
@@ -10,6 +11,8 @@
 #include <iostream>
 #include <stdexcept>
 #include <string>
+#include <sys/mman.h>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 
@@ -46,6 +49,211 @@ uint32_t Next(uint32_t& seed) {
     return seed;
 }
 
+struct Stats {
+    std::size_t vertical = 0, horizontal = 0, spatial = 0;
+    std::size_t minimal_vertical = 0, minimal_horizontal = 0, minimal_spatial = 0;
+    std::size_t samples = 0, padding = 0, negative = 0, positive = 0, zero = 0;
+    std::size_t regions[9] = {};
+};
+
+// Minimal-tail fixture: only the active columns of the final row are
+// allocated, with a PROT_NONE guard page immediately after the last active
+// sample. Any transfer that reads or writes rows * stride bytes -- the old
+// byte-count mutant -- faults here instead of silently reading or overwriting
+// past the caller allocation.
+struct GuardedPlane {
+    int width = 0;
+    int height = 0;
+    int stride = 0;
+    std::size_t count = 0;
+    int16_t* data = nullptr;
+    void* mapping = nullptr;
+    std::size_t mapped = 0;
+
+    GuardedPlane() = default;
+    GuardedPlane(const GuardedPlane&) = delete;
+    GuardedPlane& operator=(const GuardedPlane&) = delete;
+    GuardedPlane(GuardedPlane&& other) noexcept { Steal(other); }
+    GuardedPlane& operator=(GuardedPlane&& other) noexcept {
+        if (this != &other) {
+            Release();
+            Steal(other);
+        }
+        return *this;
+    }
+    ~GuardedPlane() { Release(); }
+
+    void Release() noexcept {
+        if (mapping) munmap(mapping, mapped);
+        mapping = nullptr;
+        mapped = 0;
+        data = nullptr;
+        count = 0;
+    }
+    void Steal(GuardedPlane& other) noexcept {
+        width = other.width;
+        height = other.height;
+        stride = other.stride;
+        count = other.count;
+        data = other.data;
+        mapping = other.mapping;
+        mapped = other.mapped;
+        other.width = other.height = other.stride = 0;
+        other.count = 0;
+        other.data = nullptr;
+        other.mapping = nullptr;
+        other.mapped = 0;
+    }
+    static GuardedPlane Alloc(int w, int h, int stride, int16_t fill) {
+        if (w <= 0 || h <= 0 || stride < w) throw std::logic_error("bad guarded fixture");
+        const std::size_t samples =
+            static_cast<std::size_t>(h - 1) * static_cast<std::size_t>(stride) + static_cast<std::size_t>(w);
+        if (samples * sizeof(int16_t) != hypercine::detail::ActiveSpanBytes(h, w, stride))
+            throw std::logic_error("guarded fixture span mismatch");
+        const long page = sysconf(_SC_PAGESIZE);
+        if (page <= 0) throw std::logic_error("page size unavailable");
+        const std::size_t bytes = samples * sizeof(int16_t);
+        const std::size_t page_size = static_cast<std::size_t>(page);
+        const std::size_t data_pages = (bytes + page_size - 1) / page_size;
+        const std::size_t map_bytes = (data_pages + 1) * page_size;
+        int flags = MAP_PRIVATE;
+#ifdef MAP_ANON
+        flags |= MAP_ANON;
+#else
+        flags |= MAP_ANONYMOUS;
+#endif
+        void* map = mmap(nullptr, map_bytes, PROT_READ | PROT_WRITE, flags, -1, 0);
+        if (map == MAP_FAILED) throw std::runtime_error("mmap failed for guarded fixture");
+        char* guard = static_cast<char*>(map) + data_pages * page_size;
+        if (mprotect(guard, page_size, PROT_NONE) != 0) {
+            munmap(map, map_bytes);
+            throw std::runtime_error("mprotect failed for guarded fixture");
+        }
+        GuardedPlane out;
+        out.width = w;
+        out.height = h;
+        out.stride = stride;
+        out.count = samples;
+        out.mapping = map;
+        out.mapped = map_bytes;
+        out.data = reinterpret_cast<int16_t*>(guard - bytes);
+        std::fill(out.data, out.data + out.count, fill);
+        return out;
+    }
+    int16_t Raw(std::size_t index) const { return data[index]; }
+    int16_t& Raw(std::size_t index) { return data[index]; }
+    std::size_t Offset(int x, int y) const { return static_cast<std::size_t>(y) * stride + x; }
+};
+
+void FillGuarded(GuardedPlane& plane, uint32_t seed, int16_t padding) {
+    std::fill(plane.data, plane.data + plane.count, padding);
+    for (int y = 0; y < plane.height; ++y) {
+        for (int x = 0; x < plane.width; ++x) {
+            const uint32_t bits = Next(seed) & 65535u;
+            plane.Raw(plane.Offset(x, y)) = static_cast<int16_t>(static_cast<int32_t>(bits) - 32768);
+        }
+    }
+}
+
+void CompareGuarded(const std::string& name, const GuardedPlane& expected, const GuardedPlane& actual, Stats& stats,
+                    bool spatial) {
+    if (expected.width != actual.width || expected.height != actual.height ||
+        expected.stride != actual.stride || expected.count != actual.count)
+        throw std::runtime_error(name + ": guarded shape mismatch");
+    for (int y = 0; y < actual.height; ++y) {
+        const int cells = y == actual.height - 1 ? actual.width : actual.stride;
+        for (int x = 0; x < cells; ++x) {
+            const std::size_t offset = actual.Offset(x, y);
+            const auto want = expected.Raw(offset);
+            const auto got = actual.Raw(offset);
+            if (want != got)
+                throw std::runtime_error(name + ": S16 mismatch at (" + std::to_string(x) + "," + std::to_string(y) +
+                                         ") expected " + std::to_string(want) + " got " + std::to_string(got));
+            if (x >= actual.width) {
+                ++stats.padding;
+                continue;
+            }
+            ++stats.samples;
+            if (got < 0) ++stats.negative;
+            else if (got > 0) ++stats.positive;
+            else ++stats.zero;
+            if (spatial) {
+                const int rx = x < 2 ? 0 : (x >= actual.width - 2 ? 2 : 1);
+                const int ry = y < 2 ? 0 : (y >= actual.height - 2 ? 2 : 1);
+                ++stats.regions[ry * 3 + rx];
+            }
+        }
+    }
+}
+
+void CheckVerticalMinimal(int width, int height, int low_extra, int high_extra, int dst_extra, uint32_t seed,
+                          Stats& stats) {
+    const int16_t in_pad = -23456, out_pad = 23456;
+    GuardedPlane low = GuardedPlane::Alloc(width, height, width + low_extra, in_pad);
+    GuardedPlane high = GuardedPlane::Alloc(width, height, width + high_extra, in_pad);
+    FillGuarded(low, seed, in_pad);
+    FillGuarded(high, seed ^ 0x5bd1e995u, in_pad);
+    GuardedPlane cpu = GuardedPlane::Alloc(width, height * 2, width + dst_extra, out_pad);
+    GuardedPlane gpu = GuardedPlane::Alloc(width, height * 2, width + dst_extra, out_pad);
+    const auto cpu_status = HyperCine_InverseVertical26_CPU(low.data, low.stride, high.data, high.stride, width,
+                                                            height, cpu.data, cpu.stride);
+    const auto gpu_status = MetalInverseVertical26(low.data, low.stride, high.data, high.stride, width, height,
+                                                   gpu.data, gpu.stride);
+    if (cpu_status != HYPERCINE_STATUS_SUCCESS || gpu_status != cpu_status)
+        throw std::runtime_error("minimal vertical: status cpu " + std::to_string(cpu_status) + " gpu " +
+                                 std::to_string(gpu_status) + " " + MetalInverseLastError());
+    CompareGuarded("minimal vertical " + std::to_string(width) + "x" + std::to_string(height), cpu, gpu, stats,
+                   false);
+    ++stats.vertical;
+    ++stats.minimal_vertical;
+}
+
+void CheckHorizontalMinimal(int width, int height, int low_extra, int high_extra, int dst_extra, uint32_t seed,
+                            Stats& stats) {
+    const int16_t in_pad = -23456, out_pad = 23456;
+    GuardedPlane low = GuardedPlane::Alloc(width, height, width + low_extra, in_pad);
+    GuardedPlane high = GuardedPlane::Alloc(width, height, width + high_extra, in_pad);
+    FillGuarded(low, seed, in_pad);
+    FillGuarded(high, seed ^ 0x5bd1e995u, in_pad);
+    GuardedPlane cpu = GuardedPlane::Alloc(width * 2, height, width * 2 + dst_extra, out_pad);
+    GuardedPlane gpu = GuardedPlane::Alloc(width * 2, height, width * 2 + dst_extra, out_pad);
+    const auto cpu_status = HyperCine_InverseHorizontal26_CPU(low.data, low.stride, high.data, high.stride, width,
+                                                              height, cpu.data, cpu.stride);
+    const auto gpu_status = MetalInverseHorizontal26(low.data, low.stride, high.data, high.stride, width, height,
+                                                     gpu.data, gpu.stride);
+    if (cpu_status != HYPERCINE_STATUS_SUCCESS || gpu_status != cpu_status)
+        throw std::runtime_error("minimal horizontal: status cpu " + std::to_string(cpu_status) + " gpu " +
+                                 std::to_string(gpu_status) + " " + MetalInverseLastError());
+    CompareGuarded("minimal horizontal " + std::to_string(width) + "x" + std::to_string(height), cpu, gpu, stats,
+                   false);
+    ++stats.horizontal;
+    ++stats.minimal_horizontal;
+}
+
+void CheckSpatialMinimal(int width, int height, const int extras[4], int dst_extra, uint32_t seed, Stats& stats) {
+    const int16_t band_pad[4] = {-20000, -19999, -19998, -19997};
+    const int16_t out_pad = 23456;
+    GuardedPlane bands[4];
+    for (int b = 0; b < 4; ++b) {
+        bands[b] = GuardedPlane::Alloc(width, height, width + extras[b], band_pad[b]);
+        FillGuarded(bands[b], seed + static_cast<uint32_t>(b * 17), band_pad[b]);
+    }
+    GuardedPlane cpu = GuardedPlane::Alloc(width * 2, height * 2, width * 2 + dst_extra, out_pad);
+    GuardedPlane gpu = GuardedPlane::Alloc(width * 2, height * 2, width * 2 + dst_extra, out_pad);
+    const auto cpu_status = HyperCine_InverseSpatial2D_CPU(
+        bands[0].data, bands[0].stride, bands[1].data, bands[1].stride, bands[2].data, bands[2].stride,
+        bands[3].data, bands[3].stride, width, height, cpu.data, cpu.stride);
+    const auto gpu_status = MetalInverseSpatial2D(
+        bands[0].data, bands[0].stride, bands[1].data, bands[1].stride, bands[2].data, bands[2].stride,
+        bands[3].data, bands[3].stride, width, height, gpu.data, gpu.stride);
+    if (cpu_status != HYPERCINE_STATUS_SUCCESS || gpu_status != cpu_status)
+        throw std::runtime_error("minimal spatial: status cpu " + std::to_string(cpu_status) + " gpu " +
+                                 std::to_string(gpu_status) + " " + MetalInverseLastError());
+    CompareGuarded("minimal spatial " + std::to_string(width) + "x" + std::to_string(height), cpu, gpu, stats, true);
+    ++stats.spatial;
+    ++stats.minimal_spatial;
+}
+
 void Fill(Buf& plane, uint32_t seed, int16_t padding) {
     std::fill(plane.samples.begin(), plane.samples.end(), padding);
     for (int y = 0; y < plane.height; ++y) {
@@ -68,12 +276,6 @@ void FillChecker(Buf& plane, int16_t padding) {
         for (int x = 0; x < plane.width; ++x)
             plane.At(x, y) = ((x + y) & 1) ? static_cast<int16_t>(-32768) : static_cast<int16_t>(32767);
 }
-
-struct Stats {
-    std::size_t vertical = 0, horizontal = 0, spatial = 0;
-    std::size_t samples = 0, padding = 0, negative = 0, positive = 0, zero = 0;
-    std::size_t regions[9] = {};
-};
 
 void Compare(const std::string& name, const Buf& expected, const Buf& actual, Stats& stats, bool spatial) {
     if (expected.width != actual.width || expected.height != actual.height || expected.stride != actual.stride ||
@@ -340,6 +542,21 @@ void Parity(Stats& stats) {
     ++stats.spatial;
 }
 
+void MinimalTail(Stats& stats) {
+    uint32_t seed = 0x51ed270bu;
+    // Vertical: multi-row and single minimal tail row with stride padding.
+    CheckVerticalMinimal(3, 3, 2, 3, 2, seed++, stats);
+    CheckVerticalMinimal(5, 4, 1, 4, 3, seed++, stats);
+    // Horizontal: height 1 is one minimal row; also multi-row output.
+    CheckHorizontalMinimal(3, 1, 2, 3, 2, seed++, stats);
+    CheckHorizontalMinimal(4, 3, 3, 1, 4, seed++, stats);
+    // Spatial: minimum 3x3 and a non-square subband, distinct band strides.
+    const int extras_a[4] = {1, 2, 3, 4};
+    CheckSpatialMinimal(3, 3, extras_a, 3, seed++, stats);
+    const int extras_b[4] = {4, 3, 2, 1};
+    CheckSpatialMinimal(4, 3, extras_b, 2, seed++, stats);
+}
+
 }  // namespace
 
 int main() {
@@ -353,14 +570,20 @@ int main() {
         ForceClosed();
         Stats stats;
         Parity(stats);
+        MinimalTail(stats);
         if (!stats.vertical || !stats.horizontal || !stats.spatial || !stats.negative || !stats.positive || !stats.padding)
             throw std::runtime_error("coverage missing");
+        if (!stats.minimal_vertical || !stats.minimal_horizontal || !stats.minimal_spatial)
+            throw std::runtime_error("minimal-tail coverage missing");
         for (std::size_t i = 0; i < 9; ++i)
             if (!stats.regions[i]) throw std::runtime_error("spatial region coverage missing");
         std::cout << "Metal device: " << MetalInverseDeviceName() << '\n';
         std::cout << "PASS inverse26 vertical=" << stats.vertical << " horizontal=" << stats.horizontal
                   << " spatial=" << stats.spatial << " samples=" << stats.samples << " negative=" << stats.negative
-                  << " positive=" << stats.positive << " zero=" << stats.zero << " padding=" << stats.padding << '\n';
+                  << " positive=" << stats.positive << " zero=" << stats.zero << " padding=" << stats.padding
+                  << " minimal_vertical=" << stats.minimal_vertical
+                  << " minimal_horizontal=" << stats.minimal_horizontal
+                  << " minimal_spatial=" << stats.minimal_spatial << '\n';
         std::cout << "Spatial regions:";
         for (std::size_t n : stats.regions) std::cout << ' ' << n;
         std::cout << '\n';

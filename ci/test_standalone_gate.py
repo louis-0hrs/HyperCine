@@ -18513,6 +18513,7 @@ class StandaloneGateTests(unittest.TestCase):
                     enabled = 'METAL_ENABLED' in result.stdout
                     required = required_tests({'HYPERCINE_ENABLE_METAL': value})
                     self.assertEqual('filmscan3_metal_required' in required, enabled)
+                    self.assertEqual('metal_inverse26_scalar_parity' in required, enabled)
                     inventory = {'tests': [{'name': name} for name in REQUIRED]}
                     if enabled:
                         with self.assertRaises(ValueError):
@@ -18795,12 +18796,84 @@ class StandaloneGateTests(unittest.TestCase):
                  'filmscan3_metal_sequence_manifest', 'filmscan3_metal_external_decode',
                  'filmscan3_metal_4k_ffmpeg_gate', 'filmscan3_metal_4k_encoder',
                  'filmscan3_metal_multisession', 'filmscan3_metal_geometry_matrix',
-                 'encoder_metal_session_packets', 'encoder_metal_profile_matrix'}
+                 'encoder_metal_session_packets', 'encoder_metal_profile_matrix',
+                 'metal_inverse26_scalar_parity'}
         self.assertEqual(required - REQUIRED, metal)
         for omitted in metal:
             with self.subTest(omitted=omitted), self.assertRaises(ValueError):
                 registered_tests({'tests': [{'name': n} for n in required - {omitted}]}, required)
         self.assertEqual(required_tests({'HYPERCINE_ENABLE_METAL': 'OFF'}), REQUIRED)
+
+    def test_metal_inverse26_registration_is_bound_only_under_metal(self):
+        name = 'metal_inverse26_scalar_parity'
+        build = Path('/work/build')
+
+        def document():
+            return {'tests': [{
+                'name': name,
+                'command': [str(build / 'test_metal_inverse26')],
+                'properties': [
+                    {'name': 'LABELS', 'value': ['metal', 'gpu-required']},
+                    {'name': 'TIMEOUT', 'value': 600},
+                    {'name': 'SKIP_RETURN_CODE', 'value': 77},
+                ],
+            }]}
+
+        runner.validate_metal_inverse26_registration(document(), build)
+        # No Metal branch: absent registration is not an error.
+        runner.validate_metal_inverse26_registration({'tests': []}, build, enabled=False)
+        with self.assertRaisesRegex(ValueError, name):
+            runner.validate_metal_inverse26_registration({'tests': []}, build)
+
+        def entry(mutator):
+            doc = document()
+            mutator(doc['tests'][0])
+            return doc
+
+        mutations = (
+            ('target', lambda t: t.__setitem__('command', [str(build / 'other_target')])),
+            ('command-extra', lambda t: t['command'].append('extra')),
+            ('labels-missing', lambda t: t['properties'][0].__setitem__('value', ['metal'])),
+            ('labels-extra', lambda t: t['properties'][0].__setitem__(
+                'value', ['metal', 'gpu-required', 'extra'])),
+            ('labels-other', lambda t: t['properties'][0].__setitem__('value', ['metal', 'contract'])),
+            ('timeout', lambda t: t['properties'][1].__setitem__('value', 601)),
+            ('timeout-bool', lambda t: t['properties'][1].__setitem__('value', True)),
+            ('skip', lambda t: t['properties'][2].__setitem__('value', 0)),
+            ('skip-string', lambda t: t['properties'][2].__setitem__('value', '77')),
+        )
+        for label, mutator in mutations:
+            with self.subTest(label=label), self.assertRaisesRegex(ValueError, name):
+                runner.validate_metal_inverse26_registration(entry(mutator), build)
+
+        duplicate = document()
+        duplicate['tests'].append(copy.deepcopy(duplicate['tests'][0]))
+        with self.assertRaisesRegex(ValueError, name):
+            runner.validate_metal_inverse26_registration(duplicate, build)
+
+    def test_metal_inverse26_cmake_registration_and_skip_are_guarded(self):
+        root = Path(__file__).resolve().parent.parent
+        name = 'metal_inverse26_scalar_parity'
+        registration = 'add_test(NAME metal_inverse26_scalar_parity COMMAND test_metal_inverse26)'
+        self.assertNotIn(name, REQUIRED)
+        self.assertNotIn(name, required_tests({'HYPERCINE_ENABLE_METAL': 'OFF'}))
+        self.assertIn(name, required_tests({'HYPERCINE_ENABLE_METAL': 'ON'}))
+        with self.assertRaisesRegex(ValueError, name):
+            registered_tests({'tests': [{'name': n} for n in REQUIRED]},
+                             required_tests({'HYPERCINE_ENABLE_METAL': 'ON'}))
+        cmake = (root / 'CMakeLists.txt').read_text(encoding='utf-8')
+        self.assertIn('add_executable(test_metal_inverse26 tests/test_metal_inverse26.cpp)', cmake)
+        self.assertIn(registration, cmake)
+        metal_blocks = cmake.split('if(HYPERCINE_ENABLE_METAL)')[1:]
+        self.assertTrue(any(registration in block.split('endif()', 1)[0]
+                            for block in metal_blocks))
+        properties = (cmake.split(f'set_tests_properties({name}', 1)[1]
+                      .split(')', 1)[0])
+        for token in ('metal', 'gpu-required', 'TIMEOUT 600', 'SKIP_RETURN_CODE 77'):
+            self.assertIn(token, properties)
+        test_source = (root / 'tests' / 'test_metal_inverse26.cpp').read_text(encoding='utf-8')
+        self.assertIn('SKIP: no Metal device', test_source)
+        self.assertIn('return 77;', test_source)
 
     def test_configured_original_corpora_are_binding(self):
         for key, expected in (
