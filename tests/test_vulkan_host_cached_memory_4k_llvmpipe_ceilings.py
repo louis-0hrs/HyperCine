@@ -19,8 +19,9 @@
 #     three "S26 " lines, nothing extra and nothing missing;
 #   * the twelve negative rows must be the exact held/rejected rows, in
 #     order; the S25 cases line must be the exact pin (checks=18), the S25
-#     wall_ms line must carry ceilings=260.0/150.0/170.0, and every wall
-#     must be <= 165/125/130;
+#     wall_ms line must carry ceilings=260.0/150.0/170.0, and every wall must
+#     be a well-formed, finite, strictly positive measurement for exactly one
+#     of color/wavelet_h/wavelet_v before any ceiling is applied;
 #   * the S25 measured_checks line must be the exact complete 8/8 pin and the
 #     S25 measured_samples line must be the exact #660 sample totals with
 #     poison=0x5A5A, so an unchecked or no-op repetition cannot pass;
@@ -29,10 +30,15 @@
 #     env line must be the exact clean-env line and the S26 result must be
 #     the exact S26 PASS line;
 #   * no "MISMATCH", no "S25 RESULT: FAIL", no "NVIDIA A2" device.
-# Any error prints "S27 RESULT: FAIL (...)" and exits 1; there is no skip,
-# so a missing device, a missing binary or an Exit 77 is red, never green.
+# Any error prints one fixed, wrapper-owned diagnostic
+# "S27 RESULT: FAIL (lane=s27-llvmpipe-ceilings stage=... code=...)"; no path,
+# exception text or child output is forwarded. Child output is used only for
+# validation, and only the twenty allowlisted child lines plus the three S27
+# rows are printed after the whole output validates. There is no skip, so a
+# missing device, a missing binary or an Exit 77 is red, never green.
 
 import importlib.util
+import math
 import os
 import re
 import signal
@@ -63,15 +69,11 @@ EXPECTED_LINE_COUNT = (
     EXPECTED_NEGATIVE_COUNT + EXPECTED_SUMMARY_LINES + EXPECTED_S26_LINES
 )
 EXPECTED_S25_CEILINGS = "ceilings=260.0/150.0/170.0"
+WALL_PHASES = ("color", "wavelet_h", "wavelet_v")
 TIGHT_CEILINGS = (("color", 165.0), ("wavelet_h", 125.0), ("wavelet_v", 130.0))
 EXPECTED_S26_RESULT = (
     "S26 RESULT: PASS (S25 4K copy-out on llvmpipe; 33177600 samples, "
     "3 wall ceilings; not a six-profile or throughput-table qualification)"
-)
-EXPECTED_PREFIXES = (
-    ("S25 NEGATIVE: ",) * EXPECTED_NEGATIVE_COUNT
-    + ("S25 ",) * EXPECTED_SUMMARY_LINES
-    + ("S26 ",) * EXPECTED_S26_LINES
 )
 EXPECTED_S26_ENV_LINE = "S26 env=clean cleared=4 pinned=2"
 EXPECTED_MEASURED_CHECKS = "S25 measured_checks color=8/8 wavelet_h=8/8 wavelet_v=8/8"
@@ -79,9 +81,8 @@ EXPECTED_MEASURED_SAMPLES = (
     "S25 measured_samples color=132710400 wavelet_h=66355200 "
     "wavelet_v=66355200 poison=0x5A5A"
 )
-WALL_RE = re.compile(
-    r"^S25 wall_ms color=([0-9.]+) wavelet_h=([0-9.]+) wavelet_v=([0-9.]+) "
-    r"ceilings=([0-9./]+)$"
+NUMBER_RE = re.compile(
+    r"\A[+-]?(?:[0-9]+(?:\.[0-9]+)?|\.[0-9]+)(?:[eE][+-]?[0-9]+)?\Z"
 )
 S25_PASS_RE = re.compile(
     r"^S25 RESULT: PASS \(3 parity cases, 33177600 samples, "
@@ -91,147 +92,266 @@ S25_PASS_RE = re.compile(
 S26_DEVICE_RE = re.compile(
     r'^S26 device="([^"]+)" cases=3 samples=33177600 wall_checks=3$'
 )
+ALLOWED_ICD_CODES = frozenset((
+    "ICD_ENV_UNSET",
+    "ICD_ENV_EMPTY",
+    "ICD_MISSING",
+    "ICD_UNREADABLE",
+    "ICD_INVALID_JSON",
+    "ICD_NOT_MANIFEST",
+    "ICD_NO_LIBRARY",
+))
 
 
-def fail(reason):
-    print("S27 RESULT: FAIL (%s)" % reason)
+class LaneError(Exception):
+    """The explicit llvmpipe ceilings lane is missing or invalid."""
+
+    def __init__(self, code, env_name=None):
+        super().__init__(code)
+        self.code = code
+        self.env_name = env_name
+
+
+class WallError(Exception):
+    """One S25 wall_ms row or ceiling field is malformed or out of range."""
+
+    def __init__(self, code, phase=None):
+        super().__init__(code)
+        self.code = code
+        self.phase = phase
+
+
+def format_failure(stage, code, phase=None, env_name=None):
+    """Return a fixed diagnostic built only from enumerated tokens."""
+    fields = ["lane=s27-llvmpipe-ceilings", "stage=%s" % stage, "code=%s" % code]
+    if phase is not None:
+        fields.append("phase=%s" % phase)
+    if env_name is not None:
+        fields.append("env=%s" % env_name)
+    return "S27 RESULT: FAIL (%s)" % " ".join(fields)
+
+
+def fail(stage, code, phase=None, env_name=None):
+    print(format_failure(stage, code, phase=phase, env_name=env_name))
     return 1
 
 
 def _load_s26_wrapper(path):
     spec = importlib.util.spec_from_file_location("hypercine_s26_llvmpipe_wrapper", path)
     if spec is None or spec.loader is None:
-        raise RuntimeError("cannot load the S26 wrapper %r" % path)
+        raise LaneError("S26_WRAPPER_INVALID")
     module = importlib.util.module_from_spec(spec)
     sys.modules.setdefault(spec.name, module)
-    spec.loader.exec_module(module)
+    try:
+        spec.loader.exec_module(module)
+    except Exception:
+        raise LaneError("S26_WRAPPER_INVALID") from None
     return module
 
 
 def require_explicit_icd(s26_wrapper):
     """Validate the same explicit opt-in the S26 wrapper requires."""
     module = _load_s26_wrapper(s26_wrapper)
-    return module.resolve_icd(dict(os.environ))
+    try:
+        return module.resolve_icd(dict(os.environ))
+    except module.LaneError as exc:
+        code = getattr(exc, "code", "ICD_RESOLVER_FAILED")
+        if code not in ALLOWED_ICD_CODES:
+            code = "ICD_RESOLVER_FAILED"
+        env_name = getattr(exc, "env_name", "HYPERCINE_LLVMPIPE_ICD")
+        if env_name != "HYPERCINE_LLVMPIPE_ICD":
+            env_name = "HYPERCINE_LLVMPIPE_ICD"
+        raise LaneError(code, env_name) from None
+    except Exception:
+        raise LaneError("ICD_RESOLVER_FAILED", "HYPERCINE_LLVMPIPE_ICD") from None
+
+
+def _positive_wall(phase, raw):
+    lowered = raw.lower()
+    if lowered in (
+        "nan", "+nan", "-nan", "inf", "+inf", "-inf",
+        "infinity", "+infinity", "-infinity",
+    ):
+        raise WallError("WALL_NOT_FINITE", phase)
+    if not NUMBER_RE.fullmatch(raw):
+        raise WallError("WALL_MALFORMED", phase)
+    value = float(raw)
+    if not math.isfinite(value):
+        raise WallError("WALL_NOT_FINITE", phase)
+    if value <= 0.0:
+        raise WallError("WALL_NOT_POSITIVE", phase)
+    return value
+
+
+def parse_wall_line(line):
+    """Require exactly one positive finite measurement per phase first."""
+    prefix = "S25 wall_ms "
+    if not line.startswith(prefix):
+        raise WallError("WALL_LINE_MALFORMED")
+    body = line[len(prefix):]
+    tokens = body.split(" ")
+    if not body or any(not token for token in tokens):
+        raise WallError("WALL_LINE_MALFORMED")
+    walls = {}
+    ceilings_raw = None
+    for token in tokens:
+        if "=" not in token:
+            raise WallError("WALL_MALFORMED")
+        key, raw = token.split("=", 1)
+        if not key or not raw:
+            raise WallError("WALL_MALFORMED")
+        if key == "ceilings":
+            if ceilings_raw is not None:
+                raise WallError("CEILINGS_DUPLICATE")
+            ceilings_raw = raw
+        elif key in WALL_PHASES:
+            if key in walls:
+                raise WallError("WALL_DUPLICATE", key)
+            walls[key] = _positive_wall(key, raw)
+        else:
+            raise WallError("WALL_FIELD_UNKNOWN")
+    for phase in WALL_PHASES:
+        if phase not in walls:
+            raise WallError("WALL_MISSING", phase)
+    if ceilings_raw is None:
+        raise WallError("CEILINGS_MISSING")
+    if "ceilings=" + ceilings_raw != EXPECTED_S25_CEILINGS:
+        raise WallError("CEILINGS_MISMATCH")
+    return walls, ceilings_raw
+
+
+def kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def reap_child(proc):
+    try:
+        proc.communicate(timeout=10)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
 
 
 def run_s26(s26_wrapper, s25_binary):
-    proc = subprocess.Popen(
-        [sys.executable, "-B", s26_wrapper, s25_binary],
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        start_new_session=True,
-    )
+    """Run one fresh S26 wrapper; failures are returned as fixed (stage, code)."""
     try:
-        output, _ = proc.communicate(timeout=TIMEOUT_S)
+        proc = subprocess.Popen(
+            [sys.executable, "-B", s26_wrapper, s25_binary],
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except (OSError, ValueError):
+        return None, None, ("spawn", "SPAWN_FAILED")
+    try:
+        raw, _ = proc.communicate(timeout=TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        proc.communicate()
-        return None, None
-    return output or "", proc.returncode
+        kill_group(proc)
+        reap_child(proc)
+        return None, None, ("timeout", "CHILD_TIMEOUT")
+    except (OSError, ValueError):
+        kill_group(proc)
+        reap_child(proc)
+        return None, None, ("read", "CHILD_READ_FAILED")
+    if isinstance(raw, bytes):
+        output = raw.decode("utf-8", "replace")
+    else:
+        output = raw or ""
+    return output, proc.returncode, None
+
+
+def validate_child(returncode, output):
+    """Validate the complete S26 output; return (lines, walls, ceilings) or error."""
+    lines = (output or "").splitlines()
+    if any("NVIDIA A2" in line for line in lines):
+        return None, ("validate", "DEVICE_MISMATCH", None)
+    if any("MISMATCH" in line for line in lines):
+        return None, ("validate", "MISMATCH_DETECTED", None)
+    if any(
+        line.startswith("S25 RESULT: FAIL") or line.startswith("S26 RESULT: FAIL")
+        for line in lines
+    ):
+        return None, ("validate", "CHILD_REPORTED_FAIL", None)
+    if returncode < 0:
+        return None, ("validate", "CHILD_SIGNALED", None)
+    if returncode != 0:
+        return None, ("validate", "CHILD_EXIT", None)
+    if len(lines) != EXPECTED_LINE_COUNT:
+        return None, ("validate", "LINE_COUNT_MISMATCH", None)
+    for index, expected in enumerate(EXPECTED_NEGATIVE_LINES):
+        if lines[index] != expected:
+            return None, ("validate", "NEGATIVE_MISMATCH", None)
+
+    base = EXPECTED_NEGATIVE_COUNT
+    if lines[base] != EXPECTED_CASES_LINE:
+        return None, ("validate", "CASES_MISMATCH", None)
+    try:
+        walls, ceilings = parse_wall_line(lines[base + 1])
+    except WallError as exc:
+        return None, ("validate", exc.code, exc.phase)
+    if lines[base + 2] != EXPECTED_MEASURED_CHECKS:
+        return None, ("validate", "MEASURED_CHECKS_MISMATCH", None)
+    if lines[base + 3] != EXPECTED_MEASURED_SAMPLES:
+        return None, ("validate", "MEASURED_SAMPLES_MISMATCH", None)
+    s25_pass = S25_PASS_RE.fullmatch(lines[base + 4])
+    if s25_pass is None:
+        return None, ("validate", "RESULT_MISMATCH", None)
+    s25_device = s25_pass.group(1)
+    s26_device = S26_DEVICE_RE.fullmatch(lines[base + 5])
+    if s26_device is None:
+        return None, ("validate", "DEVICE_MISMATCH", None)
+    if not s25_device.startswith(EXPECTED_DEVICE_PREFIX):
+        return None, ("validate", "DEVICE_MISMATCH", None)
+    if not s26_device.group(1).startswith(EXPECTED_DEVICE_PREFIX):
+        return None, ("validate", "DEVICE_MISMATCH", None)
+    if s26_device.group(1) != s25_device:
+        return None, ("validate", "DEVICE_MISMATCH", None)
+    if lines[base + 6] != EXPECTED_S26_ENV_LINE:
+        return None, ("validate", "ENV_LINE_MISMATCH", None)
+    if lines[base + 7] != EXPECTED_S26_RESULT:
+        return None, ("validate", "RESULT_MISMATCH", None)
+    for name, ceiling in TIGHT_CEILINGS:
+        if walls[name] > ceiling:
+            return None, ("validate", "CEILING_EXCEEDED", name)
+    return (lines, walls, ceilings), None
 
 
 def main():
     if len(sys.argv) != 3:
-        return fail(
-            "usage: %s <s26-wrapper.py> <test_vulkan_host_cached_memory_4k>"
-            % os.path.basename(sys.argv[0])
-        )
+        return fail("usage", "USAGE")
     s26_wrapper, s25_binary = sys.argv[1], sys.argv[2]
     if not os.path.isfile(s26_wrapper):
-        return fail("S26 wrapper missing")
+        return fail("preflight", "S26_WRAPPER_MISSING")
     if not os.path.isfile(s25_binary) or not os.access(s25_binary, os.X_OK):
-        return fail("S25 binary missing")
+        return fail("preflight", "S25_BINARY_MISSING")
 
     try:
         require_explicit_icd(s26_wrapper)
-    except Exception as exc:
-        return fail(str(exc))
+    except LaneError as exc:
+        return fail("preflight", exc.code, env_name=exc.env_name)
 
-    try:
-        output, returncode = run_s26(s26_wrapper, s25_binary)
-    except OSError as exc:
-        return fail("cannot start S26 wrapper: %s" % exc)
-    if returncode is None:
-        return fail("S26 wrapper exceeded %d s" % TIMEOUT_S)
+    output, returncode, error = run_s26(s26_wrapper, s25_binary)
+    if error is not None:
+        stage, code = error
+        return fail(stage, code)
+    validated, reason = validate_child(returncode, output)
+    if reason is not None:
+        stage, code, phase = reason
+        return fail(stage, code, phase=phase)
 
-    lines = output.splitlines()
-
-    def fail_with_output(reason):
-        for line in lines:
-            print(line)
-        return fail(reason)
-
-    if returncode != 0:
-        return fail_with_output("S26 wrapper exit %d" % returncode)
-    if any("MISMATCH" in line for line in lines):
-        return fail_with_output("S25 reported MISMATCH")
-    if any(line.startswith("S25 RESULT: FAIL") for line in lines):
-        return fail_with_output("S25 reported FAIL")
-    if any("NVIDIA A2" in line for line in lines):
-        return fail_with_output("device is not llvmpipe: NVIDIA A2 present")
-    if len(lines) != EXPECTED_LINE_COUNT:
-        return fail_with_output(
-            "expected twenty S26 wrapper lines, got %d" % len(lines)
-        )
-    for line, prefix in zip(lines, EXPECTED_PREFIXES):
-        if not line.startswith(prefix):
-            return fail_with_output("unexpected line order")
-    for index, expected in enumerate(EXPECTED_NEGATIVE_LINES):
-        if lines[index] != expected:
-            return fail_with_output("unexpected S25 NEGATIVE line")
-
-    base = EXPECTED_NEGATIVE_COUNT
-    if lines[base] != EXPECTED_CASES_LINE:
-        return fail_with_output("unexpected S25 cases line")
-
-    wall = WALL_RE.match(lines[base + 1])
-    if wall is None:
-        return fail_with_output("unexpected S25 wall_ms line")
-    color_raw, h_raw, v_raw, ceilings = wall.groups()
-    if "ceilings=" + ceilings != EXPECTED_S25_CEILINGS:
-        return fail_with_output("unexpected S25 ceilings %r" % ceilings)
-    walls = {"color": float(color_raw), "wavelet_h": float(h_raw),
-             "wavelet_v": float(v_raw)}
-    for name, ceiling in TIGHT_CEILINGS:
-        if walls[name] > ceiling:
-            return fail_with_output(
-                "%s wall %.1f ms over llvmpipe ceiling %.1f ms"
-                % (name, walls[name], ceiling)
-            )
-
-    if lines[base + 2] != EXPECTED_MEASURED_CHECKS:
-        return fail_with_output("unexpected S25 measured_checks line")
-    if lines[base + 3] != EXPECTED_MEASURED_SAMPLES:
-        return fail_with_output("unexpected S25 measured_samples line")
-
-    s25_pass = S25_PASS_RE.match(lines[base + 4])
-    if s25_pass is None:
-        return fail_with_output("unexpected S25 RESULT line")
-    s25_device = s25_pass.group(1)
-
-    s26_device = S26_DEVICE_RE.match(lines[base + 5])
-    if s26_device is None:
-        return fail_with_output("unexpected S26 device line")
-    if not s26_device.group(1).startswith(EXPECTED_DEVICE_PREFIX):
-        return fail_with_output("S26 device is not llvmpipe")
-    if not s25_device.startswith(EXPECTED_DEVICE_PREFIX):
-        return fail_with_output("S25 device is not llvmpipe")
-
-    if lines[base + 6] != EXPECTED_S26_ENV_LINE:
-        return fail_with_output("unexpected S26 env line")
-
-    if lines[base + 7] != EXPECTED_S26_RESULT:
-        return fail_with_output("unexpected S26 RESULT line")
-
+    lines, walls, ceilings = validated
+    for line in lines:
+        print(line)
     print("S27 cases=3 samples=33177600 wall_checks=6 checks=9")
     print(
         "S27 wall_ms color=%.1f wavelet_h=%.1f wavelet_v=%.1f "
         "s25_ceilings=%s tight_ceilings=165.0/125.0/130.0"
-        % (walls["color"], walls["wavelet_h"], walls["wavelet_v"], ceilings)
+        % (
+            walls["color"], walls["wavelet_h"], walls["wavelet_v"],
+            "ceilings=" + ceilings,
+        )
     )
     print(
         "S27 RESULT: PASS (S25 4K copy-out via S26 llvmpipe gate; "

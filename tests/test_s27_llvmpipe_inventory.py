@@ -319,7 +319,8 @@ class InventoryTest(unittest.TestCase):
         )
 
     def test_wrong_path_missing_icd_is_registered_and_fails_closed(self):
-        missing = Path(tempfile.mkdtemp()) / "missing_lvp_icd.json"
+        sentinel = "HC_S27_SENTINEL_7c3f"
+        missing = Path(tempfile.mkdtemp()) / (sentinel + "_missing_lvp_icd.json")
         self.addCleanup(shutil.rmtree, str(missing.parent), True)
         project = self._project(icd_env=str(missing))
         inventory = project.inventory()
@@ -330,23 +331,35 @@ class InventoryTest(unittest.TestCase):
         self.assertNotEqual(run.returncode, 0, run.stdout)
         self.assertIn("S26 RESULT: FAIL", run.stdout)
         self.assertIn("S27 RESULT: FAIL", run.stdout)
-        self.assertIn("HYPERCINE_LLVMPIPE_ICD is not a file", run.stdout)
+        self.assertIn(
+            "S26 RESULT: FAIL (lane=s26-llvmpipe stage=preflight "
+            "code=ICD_MISSING env=HYPERCINE_LLVMPIPE_ICD)",
+            run.stdout,
+        )
+        self.assertIn(
+            "S27 RESULT: FAIL (lane=s27-llvmpipe-ceilings stage=preflight "
+            "code=ICD_MISSING env=HYPERCINE_LLVMPIPE_ICD)",
+            run.stdout,
+        )
+        self.assertNotIn(sentinel, run.stdout)
+        self.assertNotIn("Traceback", run.stdout)
         self.assertIn("2 tests failed out of 2", run.stdout)
         self.assertNotIn("100% tests passed", run.stdout)
 
     def test_wrappers_fail_closed_on_unset_empty_and_malformed_icd(self):
         s26_wrapper = TESTS / "test_vulkan_host_cached_memory_4k_llvmpipe.py"
         s27_wrapper = TESTS / "test_vulkan_host_cached_memory_4k_llvmpipe_ceilings.py"
-        malformed = Path(tempfile.mkdtemp()) / "lvp_icd.json"
+        sentinel = "HC_S27_SENTINEL_7c3f"
+        malformed = Path(tempfile.mkdtemp()) / (sentinel + "_lvp_icd.json")
         self.addCleanup(shutil.rmtree, str(malformed.parent), True)
         malformed.write_text("{}", encoding="utf-8")
 
         cases = (
-            ("unset", None, "HYPERCINE_LLVMPIPE_ICD is not set"),
-            ("empty", "", "HYPERCINE_LLVMPIPE_ICD is not set"),
-            ("malformed", str(malformed), "HYPERCINE_LLVMPIPE_ICD is not a Vulkan ICD manifest"),
+            ("unset", None, "ICD_ENV_UNSET"),
+            ("empty", "", "ICD_ENV_EMPTY"),
+            ("malformed", str(malformed), "ICD_NOT_MANIFEST"),
         )
-        for label, value, expected in cases:
+        for label, value, code in cases:
             with self.subTest(label=label):
                 env = _base_env()
                 if value is not None:
@@ -354,17 +367,26 @@ class InventoryTest(unittest.TestCase):
                 s26 = _run([sys.executable, "-B", str(s26_wrapper), sys.executable],
                            env=env, timeout=30)
                 self.assertEqual(s26.returncode, 1, s26.stdout)
-                self.assertIn("S26 RESULT: FAIL", s26.stdout)
-                self.assertIn(expected, s26.stdout)
+                self.assertEqual(
+                    s26.stdout,
+                    "S26 RESULT: FAIL (lane=s26-llvmpipe stage=preflight "
+                    "code=%s env=HYPERCINE_LLVMPIPE_ICD)\n" % code,
+                )
                 self.assertNotIn("S26 RESULT: PASS", s26.stdout)
+                self.assertNotIn(sentinel, s26.stdout)
                 s27 = _run([
                     sys.executable, "-B", str(s27_wrapper),
                     str(s26_wrapper), sys.executable,
                 ], env=env, timeout=30)
                 self.assertEqual(s27.returncode, 1, s27.stdout)
-                self.assertIn("S27 RESULT: FAIL", s27.stdout)
-                self.assertIn(expected, s27.stdout)
+                self.assertEqual(
+                    s27.stdout,
+                    "S27 RESULT: FAIL (lane=s27-llvmpipe-ceilings stage=preflight "
+                    "code=%s env=HYPERCINE_LLVMPIPE_ICD)\n" % code,
+                )
                 self.assertNotIn("S27 RESULT: PASS", s27.stdout)
+                self.assertNotIn(sentinel, s27.stdout)
+                self.assertNotIn("Traceback", s26.stdout + s27.stdout)
 
 
 if __name__ == "__main__":

@@ -17,12 +17,18 @@
 #   * the shared strict parser checks the complete S25 rows, exact counts,
 #     finite positive timings, ceilings, one row per phase, matching device
 #     identity and llvmpipe, and rejects MISMATCH or S25 RESULT: FAIL.
-# Any error prints "S26 RESULT: FAIL (...)" and exits 1; a missing explicit
-# lane, missing device, missing binary or an Exit 77 is red, never green.
+# Any error prints one fixed, wrapper-owned diagnostic
+# "S26 RESULT: FAIL (lane=s26-llvmpipe stage=... code=...)"; no path,
+# exception text or child output is forwarded. Child output is used only for
+# validation, and only the validated allowlisted S25 rows plus the three S26
+# rows are printed after the whole output validates. There is no skip, so a
+# missing explicit lane, missing device, missing binary or an Exit 77 is red,
+# never green.
 
 import importlib.util
 import json
 import os
+import signal
 import subprocess
 import sys
 
@@ -37,6 +43,10 @@ VK_CLEARED = (
 VK_PINNED = ("VK_DRIVER_FILES", "VK_ICD_FILENAMES")
 VK_ALL = VK_CLEARED + VK_PINNED
 ENV_LINE = "S26 env=clean cleared=4 pinned=2"
+S26_RESULT_PASS = (
+    "S26 RESULT: PASS (S25 4K copy-out on llvmpipe; 33177600 samples, "
+    "3 wall ceilings; not a six-profile or throughput-table qualification)"
+)
 
 
 def _load_output_module():
@@ -60,33 +70,47 @@ verify_s26_device_line = _output.verify_s26_device_line
 class LaneError(Exception):
     """The explicit llvmpipe qualification lane is missing or invalid."""
 
+    def __init__(self, code, env_name=None):
+        super().__init__(code)
+        self.code = code
+        self.env_name = env_name
 
-def fail(reason):
-    print("S26 RESULT: FAIL (%s)" % reason)
+
+def format_failure(stage, code, env_name=None):
+    """Return a fixed diagnostic built only from enumerated tokens."""
+    fields = ["lane=s26-llvmpipe", "stage=%s" % stage, "code=%s" % code]
+    if env_name is not None:
+        fields.append("env=%s" % env_name)
+    return "S26 RESULT: FAIL (%s)" % " ".join(fields)
+
+
+def fail(stage, code, env_name=None):
+    print(format_failure(stage, code, env_name=env_name))
     return 1
 
 
-def resolve_icd(environ):
+def resolve_icd(environ, env_name=ICD_ENV):
     """Return the explicit lvp ICD manifest path; fail closed when absent."""
-    icd = environ.get(ICD_ENV, "")
+    if env_name not in environ:
+        raise LaneError("ICD_ENV_UNSET", env_name)
+    icd = environ[env_name]
     if not icd:
-        raise LaneError(
-            "%s is not set; set it to the llvmpipe ICD manifest to opt in"
-            % ICD_ENV
-        )
+        raise LaneError("ICD_ENV_EMPTY", env_name)
     if not os.path.isfile(icd):
-        raise LaneError("%s is not a file: %r" % (ICD_ENV, icd))
+        raise LaneError("ICD_MISSING", env_name)
     if not os.access(icd, os.R_OK):
-        raise LaneError("%s is not readable: %r" % (ICD_ENV, icd))
+        raise LaneError("ICD_UNREADABLE", env_name)
     try:
         with open(icd, "r", encoding="utf-8") as handle:
             manifest = json.load(handle)
-    except (OSError, ValueError) as exc:
-        raise LaneError("%s is not a readable JSON manifest: %s" % (ICD_ENV, exc))
+    except OSError:
+        raise LaneError("ICD_UNREADABLE", env_name) from None
+    except ValueError:
+        raise LaneError("ICD_INVALID_JSON", env_name) from None
     if not isinstance(manifest, dict) or not isinstance(manifest.get("ICD"), dict):
-        raise LaneError("%s is not a Vulkan ICD manifest" % ICD_ENV)
+        raise LaneError("ICD_NOT_MANIFEST", env_name)
     if not isinstance(manifest["ICD"].get("library_path"), str):
-        raise LaneError("%s has no ICD library_path" % ICD_ENV)
+        raise LaneError("ICD_NO_LIBRARY", env_name)
     return icd
 
 
@@ -102,74 +126,121 @@ def verify_child_env(env, icd):
     """Assert that the child env has exactly the pinned VK driver variables."""
     leftovers = [name for name in VK_CLEARED if name in env]
     if leftovers:
-        raise LaneError("inherited Vulkan selectors remain: %s" % ", ".join(leftovers))
+        raise LaneError("ENV_UNCLEAN")
     for name in VK_PINNED:
         if env.get(name) != icd:
-            raise LaneError("%s is not pinned to %s" % (name, ICD_ENV))
+            raise LaneError("ENV_PIN_MISMATCH")
     extra = sorted(
         name for name in env if name in VK_ALL and name not in VK_PINNED
     )
     if extra:
-        raise LaneError("unexpected Vulkan selectors remain: %s" % ", ".join(extra))
+        raise LaneError("ENV_UNCLEAN")
     return ENV_LINE
 
 
-def main():
-    if len(sys.argv) != 2:
-        return fail("usage: %s <test_vulkan_host_cached_memory_4k>" % sys.argv[0])
-    binary = sys.argv[1]
-    if not os.path.isfile(binary) or not os.access(binary, os.X_OK):
-        return fail("S25 binary missing")
-
+def kill_group(proc):
     try:
-        icd = resolve_icd(os.environ)
-        env = build_child_env(os.environ, icd)
-        env_line = verify_child_env(env, icd)
-    except LaneError as exc:
-        return fail(str(exc))
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
 
+
+def reap_child(proc):
     try:
-        child = subprocess.run(
+        proc.communicate(timeout=10)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
+
+
+def run_s25(binary, env):
+    """Run one fresh S25 child; failures are returned as fixed (stage, code)."""
+    try:
+        proc = subprocess.Popen(
             [binary, "--require-llvmpipe"],
             env=env,
             stdout=subprocess.PIPE,
             stderr=subprocess.STDOUT,
-            text=True,
-            timeout=TIMEOUT_S,
+            start_new_session=True,
         )
-    except subprocess.TimeoutExpired:
-        return fail("S25 child exceeded %d s" % TIMEOUT_S)
-    except OSError as exc:
-        return fail("cannot start S25 binary: %s" % exc)
-
-    output = child.stdout or ""
-    # The shared parser validates the S25 LLVMPIPE_QUALIFICATION row, but S26
-    # keeps its published twenty-line stdout contract (12 negative + 5 S25
-    # summary + 3 S26 rows) so downstream S27 wrappers stay unchanged.
-    for line in output.splitlines():
-        if line.startswith("S25 LLVMPIPE_QUALIFICATION: "):
-            continue
-        print(line)
-
+    except (OSError, ValueError):
+        return None, None, ("spawn", "SPAWN_FAILED")
     try:
-        parsed = parse_s25_output(output)
-    except OutputError as exc:
-        return fail(str(exc))
-    if child.returncode != 0:
-        return fail("S25 exit %d" % child.returncode)
+        raw, _ = proc.communicate(timeout=TIMEOUT_S)
+    except subprocess.TimeoutExpired:
+        kill_group(proc)
+        reap_child(proc)
+        return None, None, ("timeout", "CHILD_TIMEOUT")
+    except (OSError, ValueError):
+        kill_group(proc)
+        reap_child(proc)
+        return None, None, ("read", "CHILD_READ_FAILED")
+    if isinstance(raw, bytes):
+        output = raw.decode("utf-8", "replace")
+    else:
+        output = raw or ""
+    return output, proc.returncode, None
 
+
+def validate_child(returncode, output):
+    """Validate the complete S25 output and return allowlisted wrapper lines."""
+    lines = (output or "").splitlines()
+    if any("MISMATCH" in line for line in lines):
+        return None, ("validate", "MISMATCH_DETECTED")
+    if any(line.startswith("S25 RESULT: FAIL") for line in lines):
+        return None, ("validate", "CHILD_REPORTED_FAIL")
+    if returncode < 0:
+        return None, ("validate", "CHILD_SIGNALED")
+    if returncode != 0:
+        return None, ("validate", "CHILD_EXIT")
+    try:
+        parsed = parse_s25_output(output or "")
+    except OutputError:
+        return None, ("validate", "CHILD_OUTPUT_INVALID")
+    if tuple(parsed.negative_lines) != tuple(_output.EXPECTED_NEGATIVE_LINES):
+        return None, ("validate", "CHILD_OUTPUT_INVALID")
     device_row = s26_device_line(parsed)
     try:
         verify_s26_device_line(device_row, parsed)
-    except OutputError as exc:
-        return fail(str(exc))
+    except OutputError:
+        return None, ("validate", "DEVICE_MISMATCH")
+    allowlisted = [
+        *parsed.negative_lines,
+        parsed.cases_line,
+        parsed.wall_lines[0],
+        parsed.measured_checks_line,
+        parsed.measured_samples_line,
+        parsed.result_line,
+        device_row,
+        ENV_LINE,
+        S26_RESULT_PASS,
+    ]
+    return allowlisted, None
 
-    print(device_row)
-    print(env_line)
-    print(
-        "S26 RESULT: PASS (S25 4K copy-out on llvmpipe; 33177600 samples, "
-        "3 wall ceilings; not a six-profile or throughput-table qualification)"
-    )
+
+def main():
+    if len(sys.argv) != 2:
+        return fail("usage", "USAGE")
+    binary = sys.argv[1]
+    if not os.path.isfile(binary) or not os.access(binary, os.X_OK):
+        return fail("preflight", "BINARY_MISSING")
+
+    try:
+        icd = resolve_icd(os.environ)
+        env = build_child_env(os.environ, icd)
+        verify_child_env(env, icd)
+    except LaneError as exc:
+        return fail("preflight", exc.code, env_name=exc.env_name)
+
+    output, returncode, error = run_s25(binary, env)
+    if error is not None:
+        stage, code = error
+        return fail(stage, code)
+    allowlisted, reason = validate_child(returncode, output)
+    if reason is not None:
+        stage, code = reason
+        return fail(stage, code)
+    for line in allowlisted:
+        print(line)
     return 0
 
 
