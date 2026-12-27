@@ -32,6 +32,7 @@ HC_SPEC.loader.exec_module(hc)
 # the mutations below load disposable copies of these exact bytes.
 import compat_process  # noqa: E402
 import summarize_hypercine_generations as matrix  # noqa: E402
+import measure_cfhd_dc_drift as dc  # noqa: E402
 
 COUNTS = (4, 2, 2)
 RGB_COUNTS = (4, 4, 4)
@@ -2705,6 +2706,67 @@ class HyperCineQualityMatrix(unittest.TestCase):
             with mock.patch.object(sys, "argv", args), self.assertRaises(SystemExit):
                 matrix.main()
             self.assertFalse(output.exists())
+
+
+class DcDriftControls(unittest.TestCase):
+    def flat_packet(self):
+        # Minimal synthetic band framing for the parser and inverse, with 30
+        # bands and all highpass samples zero. This is not a full SDK packet.
+        def tag(code, value):
+            return struct.pack(">hH", code, value)
+
+        packet = bytearray(tag(1, 9))
+        for channel, width in enumerate((16, 8, 8)):
+            if channel:
+                packet.extend(tag(62, channel))
+            packet.extend(tag(4, 0x1a4a) + tag(25, 0) + tag(27, width) + tag(28, 8))
+            packet.extend(tag(34, 1) + tag(35, 16))
+            packet.extend(tag(-0x2000, width * 4 + 2) + tag(4, 0x0f0f))
+            packet.extend(struct.pack(">H", 8192) * (width * 8))
+            packet.extend(tag(4, 0x1b4b))
+            for subband in range(1, 10):
+                scale = 2 ** ((subband - 1) // 3)
+                w, h = width * scale, 8 * scale
+                bits = "0" * (w * h) + f"{0x3114ba3:026b}" + "0" * 6
+                payload = int(bits, 2).to_bytes(len(bits) // 8, "big")
+                packet.extend(tag(4, 0x0e0e) + tag(48, 1) + tag(49, w) + tag(50, h))
+                packet.extend(tag(51, subband) + tag(53, 1) + tag(54, 1))
+                packet.extend(tag(-0x2000, len(payload) // 4 + 2) + tag(55, 0))
+                packet.extend(payload + tag(56, 0))
+        return bytes(packet)
+
+    def test_dc_shift_and_channel_order(self):
+        packet = self.flat_packet()
+        source = m.pattern("flat")
+        self.assertEqual(dc.prescale_bias(packet, source), [0, 0, 0])
+        self.assertEqual(dc.feedback_offsets(source, source), [0, 0, 0])
+        shifted = dc.adjust(packet, [0, 16, -16])
+        target = b"".join(struct.pack("<H", v) * n for v, n in zip((512, 513, 511), hc.COUNTS))
+        self.assertEqual(dc.feedback_offsets(source, target), [0, -16, 16])
+        self.assertEqual(dc.adjust(shifted, [0, -16, 16]), packet)
+        self.assertEqual(len(shifted), len(packet))
+        self.assertEqual(len(dc.inverse(shifted, target)), 3)
+        with self.assertRaisesRegex(ValueError, "inverse differs"):
+            dc.inverse(shifted, source)
+        with self.assertRaisesRegex(ValueError, "LL does not match"):
+            dc.prescale_bias(shifted, source)
+
+    def test_odd_numerators_lose_half_a_unit(self):
+        values, prediction, odd = dc.inverse_axis([5] * 4, [0, 1, -1, 0], 4)
+        self.assertEqual(values, [2, 2, 3, 2, 2, 3, 2, 2])
+        self.assertEqual((prediction, odd), (0, 4))
+        self.assertEqual(sum(values) - 20, -2)
+
+    def test_reject_out_of_range_offsets_and_truncated_bands(self):
+        packet = self.flat_packet()
+        with self.assertRaises(ValueError):
+            dc.adjust(packet, [0, 8, 0])
+        with self.assertRaises(ValueError):
+            dc.adjust(packet[:-4], [16, 0, 0])
+        with self.assertRaises(ValueError):
+            dc.adjust(packet, [16, 0])
+        with self.assertRaises(ValueError):
+            dc.inverse(packet, m.pattern("flat")[:-1])
 
 
 if __name__ == "__main__":
