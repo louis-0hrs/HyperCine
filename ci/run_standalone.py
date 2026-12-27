@@ -103,6 +103,7 @@ REQUIRED = {
     'encoder_capability_contract', 'filmscan3_geometry_budget',
     'wavelet_isa_session_policy', 'wavelet_isa_parallel_sessions',
     'neon_wavelet_bitexact', 'neon_inverse_wavelet_bitexact', 'neon_concurrency_contract',
+    'wavelet_neon_bounds',
     'filmscan3_cg709_neon',
     # #34: the executable capability matrix and its selection/refusal bindings
     # must not disappear from standalone CI without the gate turning red.
@@ -183,6 +184,8 @@ def required_tests(cache):
         required |= {'windows_reference_binaries', 'filmscan3_actual_tier_a'}
     if cache.get('HYPERCINE_FS3_SEQUENCE_ROOT'):
         required.add('filmscan3_actual_sequence')
+    if cmake_enabled(cache.get('HYPERCINE_ENABLE_VULKAN', '')):
+        required.add('vulkan_packet_parity')
     if cmake_enabled(cache.get('HYPERCINE_ENABLE_METAL', '')):
         required |= {'filmscan3_metal_required', 'filmscan3_metal_4k_ffmpeg_gate',
                      'filmscan3_metal_4k_encoder', 'filmscan3_metal_multisession',
@@ -568,6 +571,7 @@ REQUIRED_COMMAND_SPECS = {
     'media_asic_boundary_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_media_asic_boundary.py',), ('architecture', 'contract', 'validation',), 120),
     'metal_packet_capture_evidence': (('{python}', '-B', '{source}/tools/metal_packet_capture.py', '--verify', '{source}/docs/validation/metal-packet-capture-381-20261118.json', '--packet', '{source}/tests/fixtures/macos-filmscan3/flat.cfhd', '--manifest', '{source}/tests/fixtures/macos-filmscan3/manifest.json',), ('contract',), 120),
     'neon_concurrency_contract': (('{target:test_neon_concurrency}',), ('concurrency', 'cpu', 'neon',), 900),
+    'wavelet_neon_bounds': (('{target:test_wavelet_neon_bounds}',), ('api', 'cpu', 'memory-safety', 'neon'), 300),
     'neon_wavelet_bitexact': (('{target:test_neon_wavelet}',), ('cpu', 'neon',), 600),
     'neon_inverse_wavelet_bitexact': (('{target:test_neon_inverse_wavelet}',), ('cpu', 'neon',), 600),
     'optimized_standalone_acceptance': (('{python}', '-O', '{source}/tests/test_optimized_standalone_acceptance.py',), ('standalone', 'validation',), 120),
