@@ -472,13 +472,15 @@ The seven committed fixtures (Section 26), the ten `benchmarks/results/decode_ph
 
 **Registration.** `test_decode_phase3b0` is built in the default SDK lane (`tests/CMakeLists.txt`, guarded on `CFHDCodecStatic`), so a CPU-only `HYPERCINE_ENABLE_CUDA=OFF` build compiles and runs it through the S1 stub backend. It is not part of the standalone gate, which returns before `tests/CMakeLists.txt`. `HyperCine::CudaDecoderPipelinePhase2E` on a CPU-only build is the S1 stub, so the regenerated `interlaced_map.json` records `production_init` `BackendUnavailable` and `legacy_init`/`hybrid_init` false; the checked-in JSON remains the Phase 3B-0 CUDA record.
 
+The Windows SEH guard catches the 12 unsupported input-to-encoded conversion faults recorded as `access violation 0x00000000c0000005` in the baseline probe (23 attempts produce no sample: those 12 plus 11 explicit skips). The non-Windows `HyperCineSehCall` fallback does not catch signals, so execution of the probe on Linux is NOT_RUN in this slice; the Linux hosted job compiles the target in the CUDA-ON inventory build only.
+
 **Forward-port adaptations to the probe.** The Phase 3B-0 probe overwrote the tracked fixtures and results on every run and had no pinned comparison. On the forward-port:
 
 - CTest passes a build-tree output directory (`tests/phase3b0_results`) for the regenerated JSON, so a test run never rewrites the committed baseline.
 - The committed fixtures are verified before probing against the Section 26 pin table (name, bytes, FNV-1a of the sample bytes): missing, unexpected or altered fixture bytes fail the test. The probe no longer overwrites fixture files; each generated fixture profile name and byte size is checked against the same pins.
 - The frozen facts are pinned in the probe: completion inventory (297 attempts, 274 samples, 23 not encoded, 7 profiles, 7 fixtures), the twelve capability-matrix rows (four profiles emitted, eight not emitted; per-row emitted, production parse pass, upstream decode pass, difference-coded and peak sample counts), the eight parser disposition rows (274 samples), the YU64 study values, the two upstream AVI entries (24 frames, first sample sizes), and the 1080 interlaced reconfirm facts (4,655,384 bytes, 30 bands, difference subbands 0/1/2 band 8, peak band 0:8, `UnsupportedEncodingMode`).
 
-**Measured on the forward-port (Windows 11 x86_64, MSVC 19.44 x64 Release, CUDA off, CPU-only default build).** `test_decode_phase3b0` passed in 4.7 s. The regenerated probe output reproduced:
+**Measured on the forward-port (Windows 11 x86_64, MSVC 19.44 x64 Release, CUDA off, CPU-only default build).** `test_decode_phase3b0` passed in 4.7 s, and the full default-lane CTest at the code commit reported 145 registered, 144 passed, 1 skipped (`standalone_sdk_decode_3_packets`, the reference-oracle skip) and 0 failed in 1985.06 s. The regenerated probe output reproduced:
 
 | Check | Result |
 | --- | --- |
