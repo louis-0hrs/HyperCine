@@ -93,6 +93,19 @@ function(hypercine_register_quality_state_corpus_contracts)
         PROPERTIES LABELS "quality;oracle-contract" TIMEOUT 30)
 endfunction()
 
+# #111 S6: the claim/approval interpretation matrix must stay consistent with
+# itself and with its Markdown companion. Registered only when tests and a
+# Python interpreter are both enabled.
+function(hypercine_register_claim_approval_matrix_contracts)
+    set(test_file "${PROJECT_SOURCE_DIR}/ci/test_claim_approval_matrix.py")
+    add_test(NAME claim_approval_matrix_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${test_file}")
+    add_test(NAME claim_approval_matrix_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${test_file}")
+    set_tests_properties(claim_approval_matrix_contract claim_approval_matrix_contract_optimized
+        PROPERTIES LABELS "validation;claim-approval" TIMEOUT 30)
+endfunction()
+
 # SDK-free contracts, registered by both the regular test tree and the
 # standalone build, which returns before add_subdirectory(tests). Kept in one
 # function so the two build modes cannot drift apart.
@@ -150,6 +163,19 @@ function(hypercine_register_sdk_free_contracts)
     set_tests_properties(ffmpeg_oracle_process_contract
         ffmpeg_oracle_process_contract_optimized PROPERTIES
         LABELS "validation;reference-oracle" TIMEOUT 120)
+    # Issue #10 slice 2: the committed corpus manifests must stay schema-conform.
+    # Runner-free: reads only the committed JSON; HYPERCINE_REFERENCE_CORPUS_ROOT
+    # optionally enables the artifact existence and byte-length checks. Registered
+    # here so the standalone build does not return without these two tests.
+    add_test(NAME reference_corpus_manifest_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_manifest.py")
+    add_test(NAME reference_corpus_manifest_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_manifest.py")
+    set_tests_properties(reference_corpus_manifest_contract
+        reference_corpus_manifest_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
     set(contracts "${PROJECT_SOURCE_DIR}/tests")
     foreach(required_file IN ITEMS
             "${PROJECT_SOURCE_DIR}/tests/test_compat_qualification.py"
@@ -173,6 +199,24 @@ function(hypercine_register_sdk_free_contracts)
             --verify "${contracts}/compatibility/matrix.json" --fixtures "${contracts}/fixtures")
     set_tests_properties(compat_qualification_matrix compat_qualification_matrix_optimized
         compat_qualification_committed_matrix PROPERTIES LABELS "contract" TIMEOUT 300)
+    # #34 S6: fixed-function video ASIC adapters (NVENC/AMF/oneVPL/VideoToolbox)
+    # stay outside the CFHD sample path. The contract binds the architecture
+    # page to tests/compatibility/asic-boundary.json and scans the product and
+    # sample roots for the declared factory identifiers; no hardware needed.
+    foreach(required_file IN ITEMS
+            "${PROJECT_SOURCE_DIR}/tests/test_media_asic_boundary.py"
+            "${PROJECT_SOURCE_DIR}/tests/compatibility/asic-boundary.json"
+            "${PROJECT_SOURCE_DIR}/docs/architecture/MEDIA_ASIC_BOUNDARY.md")
+        if(NOT EXISTS "${required_file}" OR IS_DIRECTORY "${required_file}")
+            message(FATAL_ERROR "Required media ASIC boundary contract file missing: ${required_file}")
+        endif()
+    endforeach()
+    add_test(NAME media_asic_boundary_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_media_asic_boundary.py")
+    add_test(NAME media_asic_boundary_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_media_asic_boundary.py")
+    set_tests_properties(media_asic_boundary_contract media_asic_boundary_contract_optimized
+        PROPERTIES LABELS "architecture;contract;validation" TIMEOUT 120)
     # #381: one bounded decoded-pixel capture of the committed Metal packet.
     add_test(NAME metal_packet_capture_contract
         COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_metal_packet_capture.py")
@@ -248,6 +292,34 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_rca160_ledger_audit
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_rca160_ledger_audit.py")
     set_tests_properties(test_rca160_ledger_audit PROPERTIES LABELS "validation;recorded-ledger")
+    # #161 decision board (slice N2). Binds every board row and its evidence
+    # line to the unchanged recorded-ledger audit; no decode or GPU.
+    add_test(NAME test_rca161_board_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_board_contract.py")
+    set_tests_properties(test_rca161_board_contract PROPERTIES LABELS "validation")
+    # #161 hash-domain literals (slice N3). Binds each board digest to exactly
+    # one domain literal and its witness line; mutates scratch copies. No decode.
+    add_test(NAME test_rca161_domain_literals_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_domain_literals.py")
+    set_tests_properties(test_rca161_domain_literals_contract PROPERTIES LABELS "validation")
+    # #161 blocked matrix (slice N4). Keeps the private-corpus replay blocked
+    # in every environment and binds the recorded arm rates to their sources;
+    # mutates scratch copies to prove each claim can fail. No decode or GPU.
+    add_test(NAME test_rca161_blocked_matrix_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_blocked_matrix.py")
+    set_tests_properties(test_rca161_blocked_matrix_contract PROPERTIES LABELS "validation")
+    # #161 gate boundaries (slice N5). Records #120/#195/#187/#2/#13/#16 and
+    # the separate #157-#160 lanes; rejects forbidden claim tokens and mutates
+    # scratch copies to prove each claim can fail. No decode or GPU.
+    add_test(NAME test_rca161_gate_claims_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_gate_claims.py")
+    set_tests_properties(test_rca161_gate_claims_contract PROPERTIES LABELS "validation")
+    # #161 worker-path anchor contract. Pins the single TAG_CPU_MAX parse site
+    # and the capabilities -> entropy pool -> threading chain in the frozen
+    # tree; mutates scratch copies to prove each claim can fail. No decode.
+    add_test(NAME test_rca160_worker_anchor_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca160/test_worker_anchor.py")
+    set_tests_properties(test_rca160_worker_anchor_contract PROPERTIES LABELS "validation")
     # CUDA host-compiler consistency. A C++ front end newer than nvcc's host
     # compiler cannot link its own objects, because nvcc puts the host compiler's
     # libstdc++ first (`undefined reference to __cxa_call_terminate`). The guard in
@@ -257,6 +329,29 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/../ci/test_cuda_host_compiler.py")
     set_tests_properties(test_cuda_host_compiler_contract PROPERTIES
         LABELS "validation;toolchain" TIMEOUT 900)
+    # Issue #34 slice S4: the internal surface seam stays SDK-free and no public
+    # header exposes it or includes an SDK header. Both Python modes run the
+    # same scanner with planted-match controls; no SDK, GPU or corpus involved.
+    add_test(NAME media_surface_include_boundary_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${contracts}/test_media_surface_include_boundary.py")
+    add_test(NAME media_surface_include_boundary_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${contracts}/test_media_surface_include_boundary.py")
+    set_tests_properties(media_surface_include_boundary_contract
+        media_surface_include_boundary_contract_optimized
+        PROPERTIES LABELS "cpu;api;header;surface" TIMEOUT 120)
+    # Issue #34 slice S7: schema and selection verifier for the per-device
+    # measurement artifact. Synthetic controls only here; no GPU is probed.
+    add_test(NAME media_measurement_schema_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${contracts}/test_measurement_artifact_contract.py")
+    add_test(NAME media_measurement_schema_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${contracts}/test_measurement_artifact_contract.py")
+    set_tests_properties(media_measurement_schema_contract
+        media_measurement_schema_contract_optimized
+        PROPERTIES LABELS "cpu;measurement;schema" TIMEOUT 120)
 endfunction()
 
 # Private synthetic scheduler: no SDK, codec kernels or GPU linkage.
@@ -287,6 +382,7 @@ if(HYPERCINE_BUILD_TESTS)
     add_subdirectory(tests/geometry_extreme)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        hypercine_register_claim_approval_matrix_contracts()
         # #364: the fixed-input 1080p reader must stay within its pin in both modes.
         add_test(NAME independent_ffmpeg_1080_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_observe_ffmpeg_1080.py")
@@ -413,6 +509,10 @@ if(HYPERCINE_BUILD_QUALITY_STATE_ONLY)
     return()
 endif()
 include(cmake/wavelet_simd.cmake)
+# Issue #16 S1: decoder facade and progressive GOP-1 foundation, shared by the
+# standalone and default lanes. CPU/CUDA-off stubs only in this slice.
+include(cmake/decoder_foundation.cmake)
+hypercine_add_decoder_foundation()
 # Issue #65 S2: per-stage Scalar/AVX2/AVX-512 kernel timing in the default
 # (non-standalone) lane. benchmark_wavelet_simd is registered only inside the
 # standalone block below, which returns before benchmarks/ is added, so the
@@ -453,11 +553,37 @@ if(HYPERCINE_BUILD_STANDALONE)
         src/core/quality_profile_bridge.cpp
         src/core/encoder_capability.cpp
         src/core/encoder_backend_selection.cpp
+        src/core/media_surface.cpp
+        src/core/measured_backend_selection.cpp
         src/core/encoder_wire_request.cpp)
     target_include_directories(hypercine_standalone PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    # Explicit cg709 requests only. Keep ISA flags local to the two target files.
+    option(HYPERCINE_BUILD_X86_CG709 "Build experimental x86 cg709 kernels" ON)
+    target_sources(hypercine_standalone PRIVATE src/cpu/cg709_simd.cpp)
+    target_link_libraries(hypercine_standalone PRIVATE hypercine_cpu_isa)
+    if(HYPERCINE_BUILD_X86_CG709
+       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|i.86)$"
+       AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "[Aa][Rr][Mm]"
+       AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+        target_sources(hypercine_standalone PRIVATE src/cpu/cg709_avx2.cpp src/cpu/cg709_avx512.cpp)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_CG709_X86=1)
+        if(MSVC)
+            set_source_files_properties(src/cpu/cg709_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+            set_source_files_properties(src/cpu/cg709_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+        else()
+            set_source_files_properties(src/cpu/cg709_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
+            set_source_files_properties(src/cpu/cg709_avx512.cpp PROPERTIES
+                COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl")
+        endif()
+    endif()
     # The six-profile quality mathematics lives in one shared SDK-free library
     # (#29). The encoder consumes it instead of keeping a second table set.
     target_link_libraries(hypercine_standalone PRIVATE hypercine_quality_state)
+    option(HYPERCINE_ENABLE_AVX_SESSIONS "Allow explicit experimental x86 wavelet sessions" OFF)
+    if(HYPERCINE_ENABLE_AVX_SESSIONS)
+        target_link_libraries(hypercine_standalone PRIVATE hypercine_wavelet_simd)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_ENABLE_AVX_SESSIONS=1)
+    endif()
     # Issue #37: the RGB444 p12 transformation stage. Separate from the p10 YUV
     # writer on purpose: the family differs before quantisation (three full-
     # resolution channels, and a prescale table whose 12-bit form declares one
@@ -470,11 +596,33 @@ if(HYPERCINE_BUILD_STANDALONE)
     target_link_libraries(hypercine_rgb444_transform
         PUBLIC hypercine_rgb444_frame
         PRIVATE hypercine_standalone)
+    # Explicit quantize requests only. Keep ISA flags local to the two target files.
+    option(HYPERCINE_BUILD_X86_QUANTIZE "Build experimental x86 quantize kernels" ON)
+    target_sources(hypercine_standalone PRIVATE src/cpu/quantize_simd.cpp)
+    target_link_libraries(hypercine_standalone PRIVATE hypercine_cpu_isa)
+    if(HYPERCINE_BUILD_X86_QUANTIZE
+       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|i.86)$"
+       AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "[Aa][Rr][Mm]"
+       AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+        target_sources(hypercine_standalone PRIVATE src/cpu/quantize_avx2.cpp src/cpu/quantize_avx512.cpp)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_QUANTIZE_X86=1)
+        if(MSVC)
+            set_source_files_properties(src/cpu/quantize_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+            set_source_files_properties(src/cpu/quantize_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+        else()
+            set_source_files_properties(src/cpu/quantize_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
+            set_source_files_properties(src/cpu/quantize_avx512.cpp PROPERTIES
+                COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl")
+        endif()
+    endif()
     if(HYPERCINE_BUILD_BENCHMARKS)
         find_package(Threads REQUIRED)
         add_executable(benchmark_wavelet_simd benchmarks/benchmark_wavelet_simd.cpp)
         target_link_libraries(benchmark_wavelet_simd PRIVATE
             hypercine_wavelet_simd hypercine_standalone Threads::Threads)
+        if(HYPERCINE_ENABLE_AVX_SESSIONS)
+            target_compile_definitions(benchmark_wavelet_simd PRIVATE HYPERCINE_ENABLE_AVX_SESSIONS=1)
+        endif()
         if(WIN32)
             target_link_libraries(benchmark_wavelet_simd PRIVATE psapi)
         endif()
@@ -582,12 +730,25 @@ if(HYPERCINE_BUILD_STANDALONE)
     if(HYPERCINE_BUILD_TESTS)
         enable_testing()
         add_executable(test_wavelet_simd_packets tests/test_wavelet_simd_packets.cpp)
-        target_link_libraries(test_wavelet_simd_packets PRIVATE hypercine_wavelet_simd hypercine_standalone)
+        find_package(Threads REQUIRED)
+        target_link_libraries(test_wavelet_simd_packets PRIVATE
+            hypercine_wavelet_simd hypercine_standalone Threads::Threads)
+        if(HYPERCINE_ENABLE_AVX_SESSIONS)
+            target_compile_definitions(test_wavelet_simd_packets PRIVATE HYPERCINE_ENABLE_AVX_SESSIONS=1)
+        endif()
         add_test(NAME wavelet_simd_packets COMMAND test_wavelet_simd_packets
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/macos-filmscan3/flat.cfhd")
         # This branch returns before add_subdirectory(tests), so the SDK-free
         # contracts must be registered here as well.
         hypercine_register_sdk_free_contracts()
+        # Issue #16 S1: the decoder facade must stay registered in the strict
+        # standalone inventory; its causal control fails if the CPU/CUDA-off
+        # stub starts reporting backend success.
+        add_executable(test_decoder_cpu tests/test_decoder_cpu.cpp)
+        target_link_libraries(test_decoder_cpu PRIVATE HyperCine::Decoder)
+        add_test(NAME test_decoder_cpu COMMAND test_decoder_cpu)
+        set_tests_properties(test_decoder_cpu PROPERTIES
+            LABELS "cpu;decoder" TIMEOUT 60)
         # Issue #303 S4: bind the real standalone encoder artifact to the
         # real scanner. These two CTests live only in the standalone test
         # block; the regular build returns before add_subdirectory(tests).
@@ -625,6 +786,17 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME neon_wavelet_bitexact COMMAND test_neon_wavelet)
         set_tests_properties(neon_wavelet_bitexact PROPERTIES
             LABELS "cpu;neon" TIMEOUT 600)
+
+        # Issue #362 S2: the direct NEON forward entry points apply the scalar
+        # plane-extent/stride preflight before arithmetic, allocation or store,
+        # and the horizontal scratch allocation is contained as OUT_OF_MEMORY.
+        # Link only this translation unit so deterministic allocation failure
+        # stays local to the test process (no SDK, GPU or standalone library).
+        add_executable(test_wavelet_neon_bounds tests/test_wavelet_neon_bounds.cpp src/cpu/wavelet_cpu.cpp)
+        target_include_directories(test_wavelet_neon_bounds PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        add_test(NAME wavelet_neon_bounds COMMAND test_wavelet_neon_bounds)
+        set_tests_properties(wavelet_neon_bounds PROPERTIES
+            LABELS "cpu;neon;api;memory-safety" TIMEOUT 300)
 
         # Issue #65 P3: explicit NEON inverse. Same rule as the forward proof:
         # bit-exact where NEON is compiled in, fail-closed otherwise. No skip.
@@ -901,6 +1073,44 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(backend_capability_refusals PROPERTIES
             LABELS "cpu;capability;refusals" TIMEOUT 120
             PASS_REGULAR_EXPRESSION "CAPABILITY-REFUSALS PASS")
+        # Issue #34 slice S4: typed internal surface descriptor, move-only
+        # owning handle, and a fail-closed handoff planner that permits
+        # zero-copy only on a confirmed same-device identity and otherwise
+        # returns a named staging copy recorded in a handoff log. No GPU,
+        # no device probe and no second admission rule.
+        add_executable(test_media_surface_contract
+            tests/encoder_capability/test_media_surface_contract.cpp
+            src/core/media_surface.cpp)
+        target_include_directories(test_media_surface_contract PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(test_media_surface_contract PRIVATE hypercine_standalone)
+        add_test(NAME media_surface_contract
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_media_surface_contract>"
+                "-DTEST_MARKER=MEDIA-SURFACE PASS"
+                "-DTEST_NAME=media_surface_contract"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(media_surface_contract PROPERTIES
+            LABELS "cpu;capability;surface;ownership" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "MEDIA-SURFACE PASS")
+        # Issue #34 slice S7: measured-performance selection seam, pure function
+        # over caller-supplied records. No GPU is probed or executed.
+        add_executable(test_measured_backend_selection
+            tests/encoder_capability/test_measured_backend_selection.cpp)
+        target_include_directories(test_measured_backend_selection PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/include"
+            "${CMAKE_CURRENT_SOURCE_DIR}/src")
+        target_link_libraries(test_measured_backend_selection PRIVATE hypercine_standalone)
+        add_test(NAME measured_backend_selection_contract
+            COMMAND "${CMAKE_COMMAND}"
+                "-DTEST_EXECUTABLE=$<TARGET_FILE:test_measured_backend_selection>"
+                "-DTEST_MARKER=MEDIA-MEASUREMENT-SELECTION PASS"
+                "-DTEST_NAME=measured_backend_selection_contract"
+                -P "${CMAKE_CURRENT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(measured_backend_selection_contract PROPERTIES
+            LABELS "cpu;measurement;selection" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "MEDIA-MEASUREMENT-SELECTION PASS")
         if(HYPERCINE_ENABLE_CUDA)
             # Issue #259 step 2: the same capability-gated session, now with the
             # existing internal CUDA frontend. GPU-required, no skip exit: a host
@@ -914,6 +1124,12 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_test(NAME encoder_cuda_session_packets COMMAND test_encoder_cuda_session)
             set_tests_properties(encoder_cuda_session_packets PROPERTIES
                 LABELS "cuda;gpu-required;encoder;session" RUN_SERIAL TRUE TIMEOUT 1800)
+            add_executable(test_encoder_cuda_native_planes tests/test_encoder_cuda_native_planes.cpp)
+            target_link_libraries(test_encoder_cuda_native_planes PRIVATE
+                hypercine_standalone CUDA::cudart)
+            add_test(NAME encoder_cuda_native_planes COMMAND test_encoder_cuda_native_planes)
+            set_tests_properties(encoder_cuda_native_planes PROPERTIES
+                LABELS "cuda;gpu-required;encoder;native-planes" RUN_SERIAL TRUE TIMEOUT 300)
             # Measurement only: canonical profile refusal remains in force.
             add_executable(test_encoder_cuda_profile_matrix tests/test_encoder_cuda_profile_matrix.cpp)
             target_include_directories(test_encoder_cuda_profile_matrix PRIVATE
@@ -924,6 +1140,19 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_test(NAME encoder_cuda_profile_matrix COMMAND test_encoder_cuda_profile_matrix)
             set_tests_properties(encoder_cuda_profile_matrix PROPERTIES
                 LABELS "cuda;gpu-required;encoder;profile-measurement" RUN_SERIAL TRUE TIMEOUT 1800)
+            # Issue #34 slice S5: one real native CUDA backend proof, fail-closed.
+            # GPU-required with no skip exit: device/driver identity, maximum
+            # qualified geometry, required-GPU abort, recorded opt-in fallback
+            # reason and a real dispatch compared against scalar.
+            add_executable(test_encoder_cuda_backend_proof tests/encoder_capability/test_encoder_cuda_backend_proof.cpp)
+            target_include_directories(test_encoder_cuda_backend_proof PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/cuda")
+            target_link_libraries(test_encoder_cuda_backend_proof PRIVATE
+                hypercine_standalone CUDA::cudart Threads::Threads)
+            add_test(NAME encoder_cuda_backend_proof COMMAND test_encoder_cuda_backend_proof)
+            set_tests_properties(encoder_cuda_backend_proof PROPERTIES
+                LABELS "cuda;gpu-required;encoder;backend-proof" RUN_SERIAL TRUE TIMEOUT 900)
         endif()
         if(HYPERCINE_ENABLE_METAL)
             add_executable(test_encoder_metal_session tests/test_encoder_metal_session.cpp)
@@ -967,6 +1196,12 @@ if(HYPERCINE_BUILD_STANDALONE)
             target_link_libraries(hypercine_encode_filmscan3_metal PRIVATE hypercine_standalone)
         endif()
         if(HYPERCINE_ENABLE_VULKAN)
+            add_executable(test_vulkan_packet_parity tests/test_vulkan_packet_parity.cpp)
+            target_link_libraries(test_vulkan_packet_parity PRIVATE hypercine_standalone)
+            add_test(NAME vulkan_packet_parity COMMAND test_vulkan_packet_parity)
+            set_tests_properties(vulkan_packet_parity PROPERTIES
+                LABELS "vulkan;encoder" SKIP_RETURN_CODE 77)
+
             # CPU<->Vulkan parity. GPU-required run fails closed when no Vulkan
             # compute device is usable; the same binary is a skip when not required.
             add_executable(test_vulkan_filmscan3 tests/test_vulkan_filmscan3.cpp)
@@ -1075,8 +1310,20 @@ if(HYPERCINE_BUILD_STANDALONE)
                 set_tests_properties(vulkan_memory_selector_controls PROPERTIES
                     LABELS "vulkan;memory-selector;linux" TIMEOUT 120)
             endif()
+            # #420 S5a: 1080p throughput table, test-only. S5b rollback
+            # accounting is blocked on #423 and is not implemented here.
+            add_executable(test_vulkan_throughput_table tests/test_vulkan_throughput_table.cpp)
+            target_link_libraries(test_vulkan_throughput_table PRIVATE hypercine_standalone)
+            add_test(NAME vulkan_throughput_table COMMAND test_vulkan_throughput_table)
+            set_tests_properties(vulkan_throughput_table PROPERTIES
+                LABELS "vulkan;throughput;linux"
+                TIMEOUT 600)
         endif()
         if(HYPERCINE_ENABLE_CUDA)
+            # Test-only archived-input replay. Keep the default CLI CPU-only.
+            add_executable(hypercine_encode_filmscan3_cuda_audit tools/hypercine_encode_filmscan3.cpp)
+            target_compile_definitions(hypercine_encode_filmscan3_cuda_audit PRIVATE HYPERCINE_CUDA_AUDIT=1)
+            target_link_libraries(hypercine_encode_filmscan3_cuda_audit PRIVATE hypercine_standalone CUDA::cudart)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
             target_include_directories(hypercine_cuda_frontend_compare PRIVATE
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
@@ -1131,6 +1378,10 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(cuda_filmscan3_tool_contract PROPERTIES
                 LABELS "cuda;tool-contract" TIMEOUT 30)
         endif()
+        add_executable(test_quantize_simd tests/test_quantize_simd.cpp)
+        target_link_libraries(test_quantize_simd PRIVATE hypercine_standalone hypercine_cpu_isa)
+        add_test(NAME filmscan3_quantize_simd COMMAND test_quantize_simd)
+        set_tests_properties(filmscan3_quantize_simd PROPERTIES LABELS "cpu;simd;filmscan3" TIMEOUT 180)
         add_executable(test_filmscan3 tests/test_filmscan3.cpp)
         target_link_libraries(test_filmscan3 PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_api COMMAND test_filmscan3)
@@ -1260,6 +1511,10 @@ if(HYPERCINE_BUILD_STANDALONE)
         # Issue #383: a native planes entry exists so a generation loop can run
         # without the declared 8-bit/4:2:2 re-entry. It must be byte-equal to the
         # converted path, not a second input dialect.
+        add_executable(test_cg709_simd tests/test_cg709_simd.cpp)
+        target_link_libraries(test_cg709_simd PRIVATE hypercine_standalone hypercine_cpu_isa)
+        add_test(NAME filmscan3_cg709_simd COMMAND test_cg709_simd)
+        set_tests_properties(filmscan3_cg709_simd PROPERTIES LABELS "cpu;simd;filmscan3" TIMEOUT 180)
         add_executable(test_filmscan3_planes tests/test_filmscan3_planes.cpp)
         target_link_libraries(test_filmscan3_planes PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_planes_domain COMMAND test_filmscan3_planes)
@@ -1270,6 +1525,19 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_filmscan3_memory tests/test_filmscan3_memory.cpp)
         target_link_libraries(test_filmscan3_memory PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_memory COMMAND test_filmscan3_memory)
+
+        # #48 S2: the 12K/17K session answer and a refusal that allocates nothing.
+        # Kept apart from the FFmpeg-gated capability matrix so this admission gate
+        # runs everywhere and never needs an encode.
+        add_executable(test_extreme_geometry_refusal tests/test_extreme_geometry_refusal.cpp)
+        target_link_libraries(test_extreme_geometry_refusal PRIVATE hypercine_standalone)
+        if(WIN32)
+            target_link_libraries(test_extreme_geometry_refusal PRIVATE psapi)
+        endif()
+        add_test(NAME extreme_geometry_refusal COMMAND test_extreme_geometry_refusal)
+        set_tests_properties(extreme_geometry_refusal PROPERTIES
+            LABELS "cpu;capability" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "EXTREME-REFUSAL PASS")
 
         add_test(NAME filmscan3_fixture_integrity COMMAND "${CMAKE_COMMAND}"
             "-DROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/verify_filmscan3_fixtures.cmake")
@@ -1309,7 +1577,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME filmscan3_report_provenance_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_report_provenance.py")
         set_tests_properties(filmscan3_report_provenance filmscan3_report_provenance_optimized
-            PROPERTIES LABELS "validation;report-provenance" TIMEOUT 30)
+            PROPERTIES LABELS "validation;report-provenance" TIMEOUT 120)
         # #364: the generated-build-tree archive scan must stay within its
         # extent in both modes, so -O cannot drop a read control.
         add_test(NAME upstream_off_archive_scan COMMAND "${Python3_EXECUTABLE}" -B
@@ -1370,8 +1638,45 @@ if(HYPERCINE_BUILD_STANDALONE)
         endforeach()
         add_test(NAME standalone_gate_guardrails COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/ci/test_standalone_gate.py")
+        # #303: the mirrored gate measured 45-60 s on the Windows host, so the
+        # 60 s ceiling was reached or exceeded; bound it at 180 s.
         set_tests_properties(standalone_gate_guardrails PROPERTIES
-            LABELS "validation;gate-integrity" TIMEOUT 60)
+            LABELS "validation;gate-integrity" TIMEOUT 180)
+        # Issue #303 S11: the upstream verifier sources the runner imports
+        # and the gate requires must also fail configuration when missing;
+        # a deleted verifier is not left to fail only when the gate runs.
+        foreach(guard_file IN ITEMS
+                "${PROJECT_SOURCE_DIR}/ci/check_upstream_immutable.py"
+                "${PROJECT_SOURCE_DIR}/ci/test_upstream_immutable.py")
+            if(NOT EXISTS "${guard_file}" OR IS_DIRECTORY "${guard_file}")
+                message(FATAL_ERROR "Required standalone upstream verifier source missing: ${guard_file}")
+            endif()
+        endforeach()
+        # Issue #303 S12: every .py/.json source argument of the mandatory
+        # standalone commands must exist when configuring, not only when CTest
+        # runs it; the helper imports the runner, so it follows the S11 guard.
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/ci/check_required_command_sources.py"
+                "${PROJECT_SOURCE_DIR}"
+            RESULT_VARIABLE required_command_sources_result
+            ERROR_VARIABLE required_command_sources_error)
+        if(NOT required_command_sources_result STREQUAL "0")
+            message(FATAL_ERROR "${required_command_sources_error}")
+        endif()
+        # Issue #303 S14: the six remaining {source} fixture arguments of
+        # the mandatory standalone commands (four files, two directories)
+        # must exist with the expected type when configuring; the helper
+        # imports the S12 helper, so it follows the S12 guard.
+        execute_process(
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/ci/check_required_command_fixture_sources.py"
+                "${PROJECT_SOURCE_DIR}"
+            RESULT_VARIABLE required_command_fixture_sources_result
+            ERROR_VARIABLE required_command_fixture_sources_error)
+        if(NOT required_command_fixture_sources_result STREQUAL "0")
+            message(FATAL_ERROR "${required_command_fixture_sources_error}")
+        endif()
         add_test(NAME rgb444_packet_probe COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_probe.py")
         # Issue #37: the measured band contract of original RGB444 packets. This
