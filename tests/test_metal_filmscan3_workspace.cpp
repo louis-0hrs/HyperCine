@@ -104,6 +104,14 @@ void EqualPyramid(const FrontendFrame& cpu, const FrontendFrame& metal) {
     }
 }
 
+template <class T, class = void> struct HasOverlap : std::false_type {};
+template <class T> struct HasOverlap<T, std::void_t<
+    decltype(std::declval<T&>().OverlapsNextFrame())>> : std::true_type {};
+
+template <class T> void RetireCompletedBorrow(T& frontend) {
+    if constexpr (HasOverlap<T>::value) frontend.ReleaseBorrowedFrame();
+}
+
 bool SameState(const FilmScan3State& a, const FilmScan3State& b) {
     return a.frame_index == b.frame_index && a.fs_rate_limiter == b.fs_rate_limiter &&
            a.previous_sample_bytes == b.previous_sample_bytes &&
@@ -525,6 +533,9 @@ void RefusalPreservesState() {
     detail::FrontendAccess::Use(before, frontend);
     const auto packetBefore =
         before.Encode(input.data(), input.size(), kStride1080);
+    // The packet has been packed. The next raw frontend probe is serial; do
+    // not accidentally turn it into a second-slot request on #737.
+    RetireCompletedBorrow(*frontend);
     const auto timingBefore = detail::ReadMetalTiming(*frontend);
 
     Check(ThrowsLength([&] { TransformFrame(*frontend, kW4K, kH4K, 0); }),
@@ -639,10 +650,6 @@ void EncodeState() {
 // #737 adds explicit submit/complete to Frontend. Compile the same gate on
 // #719 alone (two resident frontends) and on the composed build (two occupied
 // slots in one frontend). The latter must exercise actual borrowed buffers.
-template <class T, class = void> struct HasOverlap : std::false_type {};
-template <class T> struct HasOverlap<T, std::void_t<
-    decltype(std::declval<T&>().OverlapsNextFrame())>> : std::true_type {};
-
 template <class T> void WorkspacePeak(bool require_overlap) {
     constexpr std::size_t paddedStride = kStride1080 + 64u;
     const auto input = MakeFrame(kW1080, kH1080, 0);
