@@ -1344,6 +1344,9 @@ if(HYPERCINE_BUILD_STANDALONE)
                 # #420 S23: named NVIDIA A2 / Mesa loader qualification, not generic Vulkan.
                 # Opt in at configure time; the test itself still fails closed unless
                 # HYPERCINE_S23_QUALIFIED_ENV=device=22 and its pinned prerequisites hold.
+                # The wrapper invokes test_vulkan_filmscan3 with --gpu-required --require-a2
+                # so each row binds the reopened discrete A2 session, not only discovery,
+                # and accepts exactly one unambiguous stdout RESULT verdict.
                 if(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION)
                     add_test(NAME vulkan_implicit_layer_enable_environment
                         COMMAND "${Python3_EXECUTABLE}" -B

@@ -46,6 +46,23 @@ EXPECTED_DEVICE_LINE = (
     "Vulkan device: NVIDIA A2 (vendor 0x10de, device 0x25b6, api 1.3.277, compute family 0)"
 )
 EXPECTED_BINARY_RESULT = "RESULT: PASS (all samples bit-exact)"
+EXPECTED_SESSION_NAME = "NVIDIA A2"
+EXPECTED_SESSION_VENDOR = "10de"
+EXPECTED_SESSION_DEVICE = "25b6"
+EXPECTED_SESSION_TYPE = "discrete-gpu"
+EXPECTED_SESSION_SOFTWARE = "0"
+
+DEVICE_LINE_RE = re.compile(
+    r"^Vulkan device: (?P<name>.+) \(vendor 0x(?P<vendor>[0-9a-f]{4}), "
+    r"device 0x(?P<device>[0-9a-f]{4}), api (?P<api>\d+\.\d+\.\d+), "
+    r"compute family (?P<family>\d+)\)$"
+)
+SESSION_LINE_RE = re.compile(
+    r"^Vulkan session: (?P<name>.+) \(vendor 0x(?P<vendor>[0-9a-f]{4}), "
+    r"device 0x(?P<device>[0-9a-f]{4}), type (?P<type>[a-z-]+), "
+    r"software=(?P<software>[01]), api (?P<api>\d+\.\d+\.\d+), "
+    r"compute family (?P<family>\d+)\)$"
+)
 
 HOST_LIBRARY = "/usr/lib/x86_64-linux-gnu/libVkLayer_MESA_overlay.so"
 HOST_IMPLICIT_DIR = "/usr/share/vulkan/implicit_layer.d"
@@ -354,7 +371,8 @@ def check_vulkaninfo(vulkaninfo, env, cwd, label, expected_inserts):
 
 def check_binary(filmscan3, env, cwd, label):
     code, out, err = run_child(
-        [filmscan3], cwd, env, FILMSCAN3_TIMEOUT, f"{label} filmscan3",
+        [filmscan3, "--gpu-required", "--require-a2"], cwd, env,
+        FILMSCAN3_TIMEOUT, f"{label} filmscan3",
     )
     if code != 0:
         raise RowFailure(f"{label}: filmscan3 exit {code} != 0")
@@ -366,12 +384,69 @@ def check_binary(filmscan3, env, cwd, label):
         )
     if device_lines[0] != EXPECTED_DEVICE_LINE:
         raise RowFailure(f"{label}: selected device identity mismatch")
-    results = [line for line in lines if line.strip() == EXPECTED_BINARY_RESULT]
-    if len(results) != 1:
+    session_lines = [line for line in lines if line.startswith("Vulkan session:")]
+    if len(session_lines) != 1:
         raise RowFailure(
-            f"{label}: expected one RESULT PASS line, got {len(results)}"
+            f"{label}: expected one Vulkan session line, got {len(session_lines)}"
         )
+    check_session_identity(device_lines[0], session_lines[0], label)
+    check_result_verdict(out, err, label)
     return device_lines[0]
+
+
+def check_session_identity(device_line, session_line, label):
+    discovery = DEVICE_LINE_RE.match(device_line)
+    session = SESSION_LINE_RE.match(session_line)
+    if discovery is None or session is None:
+        raise RowFailure(f"{label}: malformed session identity record")
+    if (
+        session.group("name"),
+        session.group("vendor"),
+        session.group("device"),
+        session.group("type"),
+        session.group("software"),
+    ) != (
+        EXPECTED_SESSION_NAME,
+        EXPECTED_SESSION_VENDOR,
+        EXPECTED_SESSION_DEVICE,
+        EXPECTED_SESSION_TYPE,
+        EXPECTED_SESSION_SOFTWARE,
+    ):
+        raise RowFailure(f"{label}: reopened session identity mismatch")
+    if (
+        session.group("name"),
+        session.group("vendor"),
+        session.group("device"),
+        session.group("api"),
+        session.group("family"),
+    ) != (
+        discovery.group("name"),
+        discovery.group("vendor"),
+        discovery.group("device"),
+        discovery.group("api"),
+        discovery.group("family"),
+    ):
+        raise RowFailure(f"{label}: reopened session differs from discovery")
+
+
+def check_result_verdict(out, err, label):
+    stdout_verdicts = [
+        line.strip() for line in out.splitlines()
+        if line.strip().startswith("RESULT:")
+    ]
+    stderr_verdicts = [
+        line.strip() for line in err.splitlines()
+        if line.strip().startswith("RESULT:")
+    ]
+    total = len(stdout_verdicts) + len(stderr_verdicts)
+    if total != 1:
+        raise RowFailure(
+            f"{label}: expected one unambiguous stdout RESULT verdict, got {total}"
+        )
+    if stderr_verdicts:
+        raise RowFailure(f"{label}: RESULT verdict must be on stdout")
+    if stdout_verdicts[0] != EXPECTED_BINARY_RESULT:
+        raise RowFailure(f"{label}: unexpected RESULT verdict")
 
 
 class DiagnosticArgumentParser(argparse.ArgumentParser):
