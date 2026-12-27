@@ -192,6 +192,8 @@ struct Payload {
 struct SampleBands {
     std::vector<Payload> lowpass;
     std::vector<Payload> highpass;
+    unsigned prescale_count = 0;
+    unsigned prescale_value = 0;
 };
 
 SampleBands ReadSampleBands(const std::vector<uint8_t>& sample) {
@@ -211,6 +213,10 @@ SampleBands ReadSampleBands(const std::vector<uint8_t>& sample) {
         if (tag == 49) high_w = static_cast<int>(value);
         if (tag == 50) high_h = static_cast<int>(value);
         if (tag == 53) high_q = value;
+        if (tag == 83) {
+            ++out.prescale_count;
+            out.prescale_value = value;
+        }
         if (tag == 0x4002u) {
             const std::size_t blob = std::size_t{value} * 4u;
             Require(at + blob <= sample.size(), "metadata extent");
@@ -460,6 +466,20 @@ struct ChannelBands {
 std::vector<ChannelBands> DecodeFixtureBands(const std::string& packet_path) {
     const auto sample = ReadFile(packet_path);
     const auto bands = ReadSampleBands(sample);
+    // Fixture binding: each packet must declare the 10-bit prescale table as
+    // one tag 83 with value 0x2000. The frozen SDK reads that word as
+    // (value >> (14 - 2 * level)) & 3, which is {0, 2, 0} for levels 1..3.
+    // The replay below hard-codes the resulting middle-level prescale, so a
+    // drift in this packet field must fail here before any band is replayed.
+    Require(bands.prescale_count == 1,
+            packet_path + ": expected exactly one prescale tag 83");
+    Require(bands.prescale_value == 0x2000u,
+            packet_path + ": expected prescale tag 83 value 0x2000");
+    for (int level = 0; level < 3; ++level) {
+        const unsigned shift = (bands.prescale_value >> (14 - 2 * level)) & 3u;
+        Require(shift == (level == 1 ? 2u : 0u),
+                packet_path + ": expected 10-bit prescale shifts {0,2,0}");
+    }
     Require(bands.lowpass.size() == 3 && bands.highpass.size() == 27,
             "expected 3 lowpass and 27 highpass bands");
     std::vector<ChannelBands> channels(3);
@@ -613,6 +633,13 @@ int main(int argc, char** argv) {
     Require(tail_mismatches == 1229, "gradient Y tail x>=96 mismatch count");
     Require(left_border_mismatches == 80, "gradient Y left border 0..1 mismatch count");
     Require(right_border_mismatches == 96, "gradient Y right border 126..127 mismatch count");
+    long base_tail_mismatches = 0;
+    for (int y = 0; y < 128; ++y)
+        for (int x = 96; x < 128; ++x)
+            base_tail_mismatches +=
+                PixelDiff(gradient_base.final_plane, gradient_sdk, 0, x, y) != 0;
+    Require(base_tail_mismatches == 1994,
+            "gradient Y post-multiply tail x>=96 mismatch count");
 
     // The 14 max-2 tail pixels (x >= 96) under the middle-shift model. All are
     // -2 there, so the SDK plane is above the model by two counts.
@@ -627,6 +654,30 @@ int main(int argc, char** argv) {
         Require(PixelDiff(gradient_shift.final_plane, gradient_sdk, 0, x, y) == -2,
                 "gradient Y tail max-2 pixel");
     }
+    long tail_max_two = 0;
+    for (int y = 0; y < 128; ++y)
+        for (int x = 96; x < 128; ++x)
+            tail_max_two +=
+                std::abs(PixelDiff(gradient_shift.final_plane, gradient_sdk, 0, x, y)) == 2;
+    Require(tail_max_two == 14, "gradient Y tail max-2 pixel count");
+
+    // The six left-border x = 0 max-2 pixels (y, x); complete set for x = 0.
+    const std::array<std::pair<int, int>, 6> left_edge_max_two{{
+        {28, 0}, {61, 0}, {62, 0}, {71, 0}, {95, 0}, {102, 0},
+    }};
+    for (const auto& pixel : left_edge_max_two) {
+        const int y = pixel.first;
+        const int x = pixel.second;
+        Require(std::abs(PixelDiff(gradient_shift.final_plane, gradient_sdk, 0, x, y)) == 2,
+                "gradient Y left-edge max-2 pixel (y,x)");
+    }
+    long left_edge_max_two_count = 0;
+    for (int y = 0; y < 128; ++y)
+        left_edge_max_two_count +=
+            std::abs(PixelDiff(gradient_shift.final_plane, gradient_sdk, 0, 0, y)) == 2;
+    Require(left_edge_max_two_count == 6,
+            "gradient Y left-edge max-2 pixel count");
+
     long max_two_total = 0;
     for (int y = 0; y < 128; ++y)
         for (int x = 0; x < 128; ++x)
@@ -683,6 +734,27 @@ int main(int argc, char** argv) {
     }
     Require(fixed_tail == 11 && lowered_tail == 3,
             "tail max-2 pixels fixed by middle vertical rounding");
+    Require(PixelDiff(gradient_round.final_plane, gradient_sdk, 0, 110, 16) == -1,
+            "residual -1 tail pixel (16,110)");
+    Require(PixelDiff(gradient_round.final_plane, gradient_sdk, 0, 123, 127) == -1,
+            "residual -1 tail pixel (127,123)");
+    Require(PixelDiff(gradient_round.final_plane, gradient_sdk, 0, 127, 127) == -1,
+            "residual -1 tail pixel (127,127)");
+
+    // Whole-plane transition counts for the diagnostic vertical rounding.
+    long fixed_total = 0, introduced_total = 0;
+    for (int y = 0; y < 128; ++y) {
+        for (int x = 0; x < 128; ++x) {
+            const int shift_diff =
+                PixelDiff(gradient_shift.final_plane, gradient_sdk, 0, x, y);
+            const int round_diff =
+                PixelDiff(gradient_round.final_plane, gradient_sdk, 0, x, y);
+            if (shift_diff != 0 && round_diff == 0) ++fixed_total;
+            if (shift_diff == 0 && round_diff != 0) ++introduced_total;
+        }
+    }
+    Require(fixed_total == 4110 && introduced_total == 2117,
+            "gradient Y vertical-round fixed/introduced counts");
 
     // Intermediate-value witness for a right-border tail outlier (72,127):
     // the middle stage plane is identical at the coarsest level, and the 3x3
@@ -720,6 +792,12 @@ int main(int argc, char** argv) {
             "tail pixel (72,127) middle shift");
     Require(PixelDiff(gradient_round.final_plane, gradient_sdk, 0, 127, 72) == 0,
             "tail pixel (72,127) after middle vertical rounding");
+    Require(ClampP10(gradient_shift.final_plane.At(127, 72)) == 622,
+            "tail pixel (72,127) middle-shift absolute value");
+    Require(ClampP10(gradient_round.final_plane.At(127, 72)) == 624,
+            "tail pixel (72,127) vertical-round absolute value");
+    Require(gradient_sdk[static_cast<std::size_t>(72) * 128 + 127] == 624,
+            "tail pixel (72,127) SDK absolute value");
 
     // Canonical Y shows the same shape, and the same diagnostic rounding moves
     // it much closer. Chroma is included as a second-plane sanity check.
@@ -732,16 +810,27 @@ int main(int argc, char** argv) {
     const Stats canonical_base_stats = ComparePlane(canonical_base.final_plane, canonical_sdk, 0);
     const Stats canonical_shift_stats = ComparePlane(canonical_shift.final_plane, canonical_sdk, 0);
     const Stats canonical_round_stats = ComparePlane(canonical_round.final_plane, canonical_sdk, 0);
-    Require(canonical_base_stats.mismatches == 8250 && canonical_base_stats.max_abs == 3,
+    Require(canonical_base_stats.mismatches == 8250 && canonical_base_stats.max_abs == 3 &&
+            canonical_base_stats.positive == 355 && canonical_base_stats.negative == 7895,
             "canonical Y post-multiply");
-    Require(canonical_shift_stats.mismatches == 5104 && canonical_shift_stats.max_abs == 2,
+    Require(canonical_shift_stats.mismatches == 5104 && canonical_shift_stats.max_abs == 2 &&
+            canonical_shift_stats.positive == 454 && canonical_shift_stats.negative == 4650,
             "canonical Y middle shift");
-    Require(canonical_round_stats.mismatches == 1352 && canonical_round_stats.max_abs == 2,
+    Require(canonical_round_stats.mismatches == 1352 && canonical_round_stats.max_abs == 2 &&
+            canonical_round_stats.positive == 679 && canonical_round_stats.negative == 673,
             "canonical Y middle shift + vertical round");
+    const auto canonical_cb_shift =
+        ReconstructChannel(canonical_bands[2], Model::kMiddleShift);
+    const Stats canonical_cb_shift_stats =
+        ComparePlane(canonical_cb_shift.final_plane, canonical_sdk, 16384);
+    Require(canonical_cb_shift_stats.mismatches == 2232 &&
+            canonical_cb_shift_stats.max_abs == 2,
+            "canonical Cb middle shift");
     const auto canonical_cb_round =
         ReconstructChannel(canonical_bands[2], Model::kMiddleShiftVerticalRound);
     const Stats canonical_cb_stats = ComparePlane(canonical_cb_round.final_plane, canonical_sdk, 16384);
-    Require(canonical_cb_stats.mismatches == 32 && canonical_cb_stats.max_abs == 1,
+    Require(canonical_cb_stats.mismatches == 32 && canonical_cb_stats.max_abs == 1 &&
+            canonical_cb_stats.positive == 15 && canonical_cb_stats.negative == 17,
             "canonical Cb middle shift + vertical round");
 
     // Flat stays exact for every model (its highpass bands are zero).
