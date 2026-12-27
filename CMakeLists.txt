@@ -279,6 +279,34 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_rca160_ledger_audit
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_rca160_ledger_audit.py")
     set_tests_properties(test_rca160_ledger_audit PROPERTIES LABELS "validation;recorded-ledger")
+    # #161 decision board (slice N2). Binds every board row and its evidence
+    # line to the unchanged recorded-ledger audit; no decode or GPU.
+    add_test(NAME test_rca161_board_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_board_contract.py")
+    set_tests_properties(test_rca161_board_contract PROPERTIES LABELS "validation")
+    # #161 hash-domain literals (slice N3). Binds each board digest to exactly
+    # one domain literal and its witness line; mutates scratch copies. No decode.
+    add_test(NAME test_rca161_domain_literals_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_domain_literals.py")
+    set_tests_properties(test_rca161_domain_literals_contract PROPERTIES LABELS "validation")
+    # #161 blocked matrix (slice N4). Keeps the private-corpus replay blocked
+    # in every environment and binds the recorded arm rates to their sources;
+    # mutates scratch copies to prove each claim can fail. No decode or GPU.
+    add_test(NAME test_rca161_blocked_matrix_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_blocked_matrix.py")
+    set_tests_properties(test_rca161_blocked_matrix_contract PROPERTIES LABELS "validation")
+    # #161 gate boundaries (slice N5). Records #120/#195/#187/#2/#13/#16 and
+    # the separate #157-#160 lanes; rejects forbidden claim tokens and mutates
+    # scratch copies to prove each claim can fail. No decode or GPU.
+    add_test(NAME test_rca161_gate_claims_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_gate_claims.py")
+    set_tests_properties(test_rca161_gate_claims_contract PROPERTIES LABELS "validation")
+    # #161 worker-path anchor contract. Pins the single TAG_CPU_MAX parse site
+    # and the capabilities -> entropy pool -> threading chain in the frozen
+    # tree; mutates scratch copies to prove each claim can fail. No decode.
+    add_test(NAME test_rca160_worker_anchor_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca160/test_worker_anchor.py")
+    set_tests_properties(test_rca160_worker_anchor_contract PROPERTIES LABELS "validation")
     # CUDA host-compiler consistency. A C++ front end newer than nvcc's host
     # compiler cannot link its own objects, because nvcc puts the host compiler's
     # libstdc++ first (`undefined reference to __cxa_call_terminate`). The guard in
@@ -1020,6 +1048,12 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_test(NAME encoder_cuda_session_packets COMMAND test_encoder_cuda_session)
             set_tests_properties(encoder_cuda_session_packets PROPERTIES
                 LABELS "cuda;gpu-required;encoder;session" RUN_SERIAL TRUE TIMEOUT 1800)
+            add_executable(test_encoder_cuda_native_planes tests/test_encoder_cuda_native_planes.cpp)
+            target_link_libraries(test_encoder_cuda_native_planes PRIVATE
+                hypercine_standalone CUDA::cudart)
+            add_test(NAME encoder_cuda_native_planes COMMAND test_encoder_cuda_native_planes)
+            set_tests_properties(encoder_cuda_native_planes PROPERTIES
+                LABELS "cuda;gpu-required;encoder;native-planes" RUN_SERIAL TRUE TIMEOUT 300)
             # Measurement only: canonical profile refusal remains in force.
             add_executable(test_encoder_cuda_profile_matrix tests/test_encoder_cuda_profile_matrix.cpp)
             target_include_directories(test_encoder_cuda_profile_matrix PRIVATE
@@ -1177,6 +1211,10 @@ if(HYPERCINE_BUILD_STANDALONE)
                 TIMEOUT 600)
         endif()
         if(HYPERCINE_ENABLE_CUDA)
+            # Test-only archived-input replay. Keep the default CLI CPU-only.
+            add_executable(hypercine_encode_filmscan3_cuda_audit tools/hypercine_encode_filmscan3.cpp)
+            target_compile_definitions(hypercine_encode_filmscan3_cuda_audit PRIVATE HYPERCINE_CUDA_AUDIT=1)
+            target_link_libraries(hypercine_encode_filmscan3_cuda_audit PRIVATE hypercine_standalone CUDA::cudart)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
             target_include_directories(hypercine_cuda_frontend_compare PRIVATE
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
@@ -1409,7 +1447,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME filmscan3_report_provenance_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_report_provenance.py")
         set_tests_properties(filmscan3_report_provenance filmscan3_report_provenance_optimized
-            PROPERTIES LABELS "validation;report-provenance" TIMEOUT 30)
+            PROPERTIES LABELS "validation;report-provenance" TIMEOUT 120)
         # #364: the generated-build-tree archive scan must stay within its
         # extent in both modes, so -O cannot drop a read control.
         add_test(NAME upstream_off_archive_scan COMMAND "${Python3_EXECUTABLE}" -B

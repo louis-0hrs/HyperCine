@@ -159,7 +159,8 @@ variants (neighbor versus default). Each channel B/G/R/A is measured over the
 full frame and the alpha channel is included because it is a real output byte.
 This is a **conversion-path comparison**, not decoder parity: the SDK's cgRGB
 policy and FFmpeg's swscale policy are not assumed identical. Results are
-reported without choosing a "correct" converter.
+reported without choosing a "correct" converter. Orientation and channel
+statistics use the first repeat from each decoder/conversion arm.
 
 ## Stateful sequence arm
 
@@ -167,8 +168,12 @@ reported without choosing a "correct" converter.
 calls `DecodeSample` for every archived packet in order, writing only the sampled
 frames. FFmpeg decodes the same multi-frame AVI and a `select` filter emits the
 same frame indices. The report records stateful and independent SDK hashes,
-FFmpeg hashes, reproducibility, and per-frame p10 statistics. Rate-control state
-that the sequence manifest does not model is not claimed.
+FFmpeg hashes, reproducibility, and per-frame p10 statistics. Every sampled frame
+from every repeat and each independent SDK control must have the expected p10
+byte length and zero upper six bits in every sample before its hash is recorded.
+Malformed output aborts without writing a new report; valid but differing
+repeats are reported as unstable. Rate-control state that the sequence manifest
+does not model is not claimed.
 
 Under the sequence work directory, `ffmpeg-selected-<repeat>.p10` retains the
 complete selected-frame stream from each repeat in decode order. Extracted
@@ -183,8 +188,10 @@ directory and copy any evidence you want to keep before reusing it.
 ## Output and failure behavior
 
 Binary buffers and AVI files stay in the ignored working directory. The public
-JSON contains hashes, settings and statistics, without corpus paths. A stability
-failure writes its measured hashes then exits nonzero; pixel differences alone
-are observations, not test failures or proof of a codec defect.
+JSON contains hashes, settings and statistics, without corpus paths. A completed
+comparison with unstable repeats writes its report then exits nonzero. This
+includes the SDK BGRA output and each FFmpeg BGRA conversion arm; the error
+identifies the case and unstable arm. Pixel differences alone are observations,
+not test failures or proof of a codec defect.
 
 See `docs/FFMPEG_VS_GOPRO_DECODER.md` for the measured scope and remaining controls.
