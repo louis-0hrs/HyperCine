@@ -230,7 +230,8 @@ class A2WrapperControlsTest(unittest.TestCase):
             wrapper.resolve_icd({wrapper.ICD_ENV: no_library})
         self.assertEqual(caught.exception.code, "ICD_NO_LIBRARY")
 
-        if os.geteuid() != 0:
+        # Permission-bit semantics are POSIX-only; Windows has no geteuid.
+        if hasattr(os, "geteuid") and os.geteuid() != 0:
             unreadable = os.path.join(self.tmp.name, "unreadable.json")
             with open(unreadable, "w", encoding="utf-8") as handle:
                 json.dump(VALID_ICD, handle)
@@ -298,6 +299,49 @@ class A2WrapperControlsTest(unittest.TestCase):
         self.assertNotIn("VK_LOADER_DRIVERS_SELECT", captured["env"])
 
     def test_child_is_started_with_require_a2_and_measure_wall(self):
+        binary = os.path.join(self.tmp.name, "fake_s25_child")
+        expected_env = {
+            wrapper.ICD_ENV: self.icd,
+            "PATH": "/sentinel/bin",
+        }
+        captured = {}
+
+        class FakeProc:
+            pid = 4242
+            returncode = 0
+
+            def communicate(self, timeout=None):
+                captured["timeout"] = timeout
+                return "S25 mock child output\n", None
+
+        def fake_popen(argv, **kwargs):
+            captured["argv"] = list(argv)
+            captured["kwargs"] = dict(kwargs)
+            captured["env"] = dict(kwargs.get("env") or {})
+            return FakeProc()
+
+        with patch.object(
+            wrapper.subprocess, "Popen", side_effect=fake_popen
+        ):
+            output, returncode, error = wrapper.run_s25(binary, expected_env)
+        self.assertIsNone(error)
+        self.assertEqual(returncode, 0, output)
+        self.assertEqual(output, "S25 mock child output\n")
+        self.assertEqual(
+            captured["argv"],
+            [binary, "--require-a2", "--measure-wall"],
+        )
+        self.assertEqual(captured["env"], expected_env)
+        self.assertEqual(captured["kwargs"]["stdout"], subprocess.PIPE)
+        self.assertEqual(captured["kwargs"]["stderr"], subprocess.STDOUT)
+        self.assertIs(captured["kwargs"]["start_new_session"], True)
+        self.assertEqual(captured["timeout"], wrapper.TIMEOUT_S)
+
+        if os.name != "posix":
+            # Windows CreateProcess cannot execute a shebang script directly;
+            # the mocked Popen assertions above cover the spawn contract.
+            return
+
         record = os.path.join(self.tmp.name, "argv.txt")
         script = os.path.join(self.tmp.name, "fake_s25.py")
         with open(script, "w", encoding="utf-8") as handle:
