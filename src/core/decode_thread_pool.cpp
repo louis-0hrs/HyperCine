@@ -85,18 +85,34 @@ struct DecoderWorkerPool::Impl {
     }
 
     void StopLocked() {
+        bool had_workers = false;
         {
             std::lock_guard<std::mutex> lock(mutex);
-            if (workers.empty()) return;
-            shutdown = true;
+            had_workers = !workers.empty();
+            if (had_workers) shutdown = true;
         }
-        cv_work.notify_all();
-        for (auto& w : workers) {
-            if (w.joinable()) w.join();
+        if (had_workers) {
+            cv_work.notify_all();
+            for (auto& w : workers) {
+                if (w.joinable()) w.join();
+            }
+            workers.clear();
+            num_workers = 0;
         }
-        workers.clear();
-        num_workers = 0;
+        // No worker is alive past this point. Clear every pending batch field
+        // so a respawned pool (restart, resize, partial-start recovery) starts
+        // with seen_batch == 0 matching current_batch_id == 0 and no stale
+        // task pointer.
+        std::lock_guard<std::mutex> lock(mutex);
         shutdown = false;
+        current_batch_id = 0;
+        num_tasks = 0;
+        workers_finished = 0;
+        current_task_fn = nullptr;
+        external_abort = nullptr;
+        next_task_idx.store(0, std::memory_order_relaxed);
+        internal_abort.store(false, std::memory_order_relaxed);
+        first_exception = nullptr;
     }
 };
 
@@ -107,7 +123,16 @@ DecoderWorkerPool::~DecoderWorkerPool() {
 }
 
 DecoderWorkerPool::DecoderWorkerPool(DecoderWorkerPool&&) noexcept = default;
-DecoderWorkerPool& DecoderWorkerPool::operator=(DecoderWorkerPool&&) noexcept = default;
+
+DecoderWorkerPool& DecoderWorkerPool::operator=(DecoderWorkerPool&& other) noexcept {
+    if (this != &other) {
+        // Stop this pool's workers before its Impl is replaced or destroyed;
+        // the defaulted assignment would delete a live Impl with joinable threads.
+        Shutdown();
+        impl_ = std::move(other.impl_);
+    }
+    return *this;
+}
 
 bool DecoderWorkerPool::Initialize(int num_workers) {
     if (!impl_) impl_ = std::make_unique<Impl>();
