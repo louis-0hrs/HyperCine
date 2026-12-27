@@ -18754,6 +18754,16 @@ class StandaloneGateTests(unittest.TestCase):
         self.assertIn('RUN_SERIAL TRUE', properties)
         self.assertNotIn('SKIP_RETURN_CODE', properties)
 
+    def test_cuda_native_planes_gate_is_gpu_required_and_guarded(self):
+        cmake = (Path(__file__).resolve().parent.parent / 'CMakeLists.txt').read_text()
+        block = cmake.split('# Issue #259 step 2: the same capability-gated session', 1)[1].split('endif()', 1)[0]
+        registration = 'add_test(NAME encoder_cuda_native_planes COMMAND test_encoder_cuda_native_planes)'
+        self.assertIn(registration, block)
+        properties = block.split('set_tests_properties(encoder_cuda_native_planes', 1)[1].split(')', 1)[0]
+        self.assertIn('gpu-required', properties)
+        self.assertIn('RUN_SERIAL TRUE', properties)
+        self.assertNotIn('SKIP_RETURN_CODE', properties)
+
     def test_cuda_backend_proof_is_gpu_required_and_guarded(self):
         # Issue #34 slice S5: the native CUDA backend proof must stay inside the
         # CUDA block, stay GPU-required and never turn a missing device into a
