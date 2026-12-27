@@ -121,6 +121,53 @@ EncoderSessionConfig BaseConfig(int width, int height, SessionBackend backend,
 }  // namespace
 
 int main() {
+    // Capability-only: a 4 MiB pitch exceeds Metal's uint32 indexing, but
+    // neither the host storage calculation nor CUDA has that address limit.
+    if (sizeof(std::size_t) > 4) {
+        constexpr std::uint64_t pitch = 4ull << 20;
+        constexpr std::uint64_t budget = 16ull << 30;
+        EncoderDevice device;
+        device.metal_available = true;
+        device.metal_max_buffer_length_bytes = budget;
+        device.metal_recommended_working_set_bytes = budget;
+        device.cuda_available = true;
+        device.cuda_total_global_memory_bytes = budget;
+        for (const auto& geometry : {FilmScan3Geometry{1920, 1080},
+                                     FilmScan3Geometry{3840, 2160}}) {
+            auto config = BaseConfig(geometry.width, geometry.height,
+                                     SessionBackend::CpuScalar, budget);
+            config.input_stride_bytes = pitch;
+            config.input_bytes = pitch * (geometry.height - 1) + 4u * geometry.width;
+            const auto admitted = [&](SessionBackend expected) {
+                const auto result = CheckEncoderCapability(config, device);
+                return result.allocation_permitted && result.effective_backend == expected &&
+                    result.fell_back_to_cpu_scalar == (config.backend != expected);
+            };
+            Check(admitted(SessionBackend::CpuScalar), "large pitch: CPU refused");
+            config.cpu_memory_budget_bytes = config.input_bytes - 1;
+            const auto low = CheckEncoderCapability(config, device);
+            Check(!low.allocation_permitted && low.primary == CapabilityReason::MemoryBudgetExceeded,
+                  "large pitch: true CPU budget refusal was lost");
+            config.cpu_memory_budget_bytes = budget;
+            config.backend = SessionBackend::Cuda;
+            Check(admitted(SessionBackend::Cuda), "large pitch: CUDA refused");
+            config.backend = SessionBackend::Metal;
+            config.allow_cpu_scalar_fallback = true;
+            const auto metal = CheckEncoderCapability(config, device);
+            Check(!metal.allocation_permitted && !metal.fell_back_to_cpu_scalar &&
+                      metal.primary == CapabilityReason::MemoryBudgetExceeded &&
+                      std::strstr(metal.detail, "GPU buffer/index limits") != nullptr,
+                  "large pitch: Metal index refusal lost or misreported");
+            device.metal_available = false;
+            Check(admitted(SessionBackend::CpuScalar), "large pitch: absent Metal fallback refused");
+            device.metal_available = true;
+            config.backend = SessionBackend::Cuda;
+            device.cuda_available = false;
+            Check(admitted(SessionBackend::CpuScalar), "large pitch: absent CUDA fallback refused");
+            device.cuda_available = true;
+        }
+    }
+
     BackendFactories factories;
     factories.scalar = CountScalar;
     factories.metal = CountMetal;

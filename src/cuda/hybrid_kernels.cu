@@ -7,6 +7,7 @@
 
 #include <cuda_runtime.h>
 #include <algorithm>
+#include <chrono>
 #include <cstring>
 #include <vector>
 
@@ -275,6 +276,7 @@ struct BandBuf {
     int16_t* device = nullptr;
     int16_t* host = nullptr;
     bool publish = false;
+    bool host_registered = false;
 };
 
 struct HyperCineGpuSlotImpl {
@@ -292,6 +294,7 @@ struct HyperCineGpuSlotImpl {
     int16_t* host_plane[kChannels] = {};
     int host_plane_elems[kChannels] = {};
     HyperCineGpuTiming timing{};
+    size_t vram_bytes = 0;
     int ready = 0;
 
     cudaStream_t copy_stream = nullptr;
@@ -397,6 +400,29 @@ using hybrid::kChannels;
 using hybrid::kLevels;
 using hybrid::kBands;
 
+namespace {
+
+// Registered host memory (cudaHostAlloc/cudaHostRegister) reports
+// cudaMemoryTypeHost; pageable memory reports unregistered. cudaMemcpyAsync
+// from pageable memory stages through an internal pinned buffer and forces a
+// host synchronization, so pinnedness is what separates explicit transfers
+// from implicit ones.
+bool IsRegisteredHostMemory(const void* pointer) {
+    if (!pointer) return false;
+    cudaPointerAttributes attributes{};
+    if (cudaPointerGetAttributes(&attributes, pointer) != cudaSuccess) {
+        (void)cudaGetLastError();
+        return false;
+    }
+    if (attributes.type == cudaMemoryTypeHost) return true;
+    unsigned int flags = 0;
+    if (cudaHostGetFlags(&flags, const_cast<void*>(pointer)) == cudaSuccess) return true;
+    (void)cudaGetLastError();
+    return false;
+}
+
+}  // namespace
+
 extern "C" HyperCineGpuSlot* HyperCine_GpuSlotCreate(int max_width, int max_height) {
     if (max_width < 16 || max_height < 16) return nullptr;
     HyperCineGpuSlot* slot = new HyperCineGpuSlot();
@@ -432,16 +458,32 @@ extern "C" HyperCineGpuSlot* HyperCine_GpuSlotCreate(int max_width, int max_heig
         for (int level = 0; level < kLevels; ++level) cudaEventCreate(&slot->level_done[c][level]);
     }
     slot->bgra_capacity = ElemCount(max_width, max_height) * 4u;
-    cudaMalloc(&slot->d_bgra, slot->bgra_capacity);
+    if (cudaMalloc(&slot->d_bgra, slot->bgra_capacity) == cudaSuccess) {
+        slot->vram_bytes += slot->bgra_capacity;
+    } else {
+        (void)cudaGetLastError();
+    }
 
     slot->horiz_elems = ElemCount(max_width / 2, max_height);
-    cudaMalloc(&slot->d_horiz_low, slot->horiz_elems * sizeof(int16_t));
-    cudaMalloc(&slot->d_horiz_high, slot->horiz_elems * sizeof(int16_t));
+    if (cudaMalloc(&slot->d_horiz_low, slot->horiz_elems * sizeof(int16_t)) == cudaSuccess) {
+        slot->vram_bytes += slot->horiz_elems * sizeof(int16_t);
+    } else {
+        (void)cudaGetLastError();
+    }
+    if (cudaMalloc(&slot->d_horiz_high, slot->horiz_elems * sizeof(int16_t)) == cudaSuccess) {
+        slot->vram_bytes += slot->horiz_elems * sizeof(int16_t);
+    } else {
+        (void)cudaGetLastError();
+    }
 
     for (int c = 0; c < kChannels; ++c) {
         const int cw = (c == 0) ? max_width : max_width / 2;
         const int ch = max_height;
-        cudaMalloc(&slot->source[c], ElemCount(cw, ch) * sizeof(int16_t));
+        if (cudaMalloc(&slot->source[c], ElemCount(cw, ch) * sizeof(int16_t)) == cudaSuccess) {
+            slot->vram_bytes += ElemCount(cw, ch) * sizeof(int16_t);
+        } else {
+            (void)cudaGetLastError();
+        }
         slot->host_plane_elems[c] = static_cast<int>(ElemCount(cw, ch));
         cudaHostAlloc(reinterpret_cast<void**>(&slot->host_plane[c]),
                       slot->host_plane_elems[c] * sizeof(int16_t), cudaHostAllocDefault);
@@ -460,9 +502,16 @@ extern "C" HyperCineGpuSlot* HyperCine_GpuSlotCreate(int max_width, int max_heig
                 buf.capacity_w = bw;
                 buf.capacity_h = bh;
                 buf.publish = (band != 0) || (level == kLevels - 1);
-                cudaMalloc(&buf.device, ElemCount(bw, bh) * sizeof(int16_t));
+                if (cudaMalloc(&buf.device, ElemCount(bw, bh) * sizeof(int16_t)) == cudaSuccess) {
+                    slot->vram_bytes += ElemCount(bw, bh) * sizeof(int16_t);
+                } else {
+                    (void)cudaGetLastError();
+                }
                 if (buf.publish) {
-                    cudaHostAlloc(reinterpret_cast<void**>(&buf.host), ElemCount(bw, bh) * sizeof(int16_t), cudaHostAllocDefault);
+                    if (cudaHostAlloc(reinterpret_cast<void**>(&buf.host), ElemCount(bw, bh) * sizeof(int16_t),
+                                      cudaHostAllocDefault) == cudaSuccess) {
+                        buf.host_registered = true;
+                    }
                 }
                 slot->bands.push_back(buf);
             }
@@ -476,10 +525,19 @@ extern "C" HyperCineGpuSlot* HyperCine_GpuSlotCreate(int max_width, int max_heig
         cudaEventCreate(&extra.device_ready);
         cudaEventCreate(&extra.d2h_begin);
         cudaEventCreate(&extra.d2h_end);
-        cudaMalloc(&extra.d_minmax, 3 * sizeof(int));
+        if (cudaMalloc(&extra.d_minmax, 3 * sizeof(int)) == cudaSuccess) {
+            slot->vram_bytes += 3 * sizeof(int);
+        } else {
+            (void)cudaGetLastError();
+        }
         cudaHostAlloc(reinterpret_cast<void**>(&extra.h_minmax), 3 * sizeof(int), cudaHostAllocDefault);
         if (slot->bands[i].publish) {
-            cudaMalloc(&extra.d_i8, ElemCount(slot->bands[i].capacity_w, slot->bands[i].capacity_h));
+            const size_t i8_bytes = ElemCount(slot->bands[i].capacity_w, slot->bands[i].capacity_h);
+            if (cudaMalloc(&extra.d_i8, i8_bytes) == cudaSuccess) {
+                slot->vram_bytes += i8_bytes;
+            } else {
+                (void)cudaGetLastError();
+            }
         }
     }
     return slot;
@@ -533,6 +591,7 @@ extern "C" HyperCineGpuSlot* HyperCine_GpuSlotCreateForPhase2C(int max_width, in
             HyperCine_GpuSlotDestroy(slot);
             return nullptr;
         }
+        slot->vram_bytes += slot->bgra_capacity;
     }
 
     slot->horiz_elems = ElemCount(max_width / 2, max_height);
@@ -541,6 +600,7 @@ extern "C" HyperCineGpuSlot* HyperCine_GpuSlotCreateForPhase2C(int max_width, in
         HyperCine_GpuSlotDestroy(slot);
         return nullptr;
     }
+    slot->vram_bytes += 2 * slot->horiz_elems * sizeof(int16_t);
 
     for (int c = 0; c < kChannels; ++c) {
         const int cw = (c == 0) ? max_width : max_width / 2;
@@ -549,6 +609,7 @@ extern "C" HyperCineGpuSlot* HyperCine_GpuSlotCreateForPhase2C(int max_width, in
             HyperCine_GpuSlotDestroy(slot);
             return nullptr;
         }
+        slot->vram_bytes += ElemCount(cw, ch) * sizeof(int16_t);
         slot->host_plane_elems[c] = 0;
         slot->host_plane[c] = nullptr;
         int w = cw;
@@ -570,6 +631,7 @@ extern "C" HyperCineGpuSlot* HyperCine_GpuSlotCreateForPhase2C(int max_width, in
                     HyperCine_GpuSlotDestroy(slot);
                     return nullptr;
                 }
+                slot->vram_bytes += ElemCount(bw, bh) * sizeof(int16_t);
                 const bool is_lowpass = (band == 0) && (level == kLevels - 1);
                 if (is_lowpass) {
                     if (cudaHostAlloc(reinterpret_cast<void**>(&buf.host), ElemCount(bw, bh) * sizeof(int16_t), cudaHostAllocDefault) != cudaSuccess) {
@@ -577,6 +639,7 @@ extern "C" HyperCineGpuSlot* HyperCine_GpuSlotCreateForPhase2C(int max_width, in
                         HyperCine_GpuSlotDestroy(slot);
                         return nullptr;
                     }
+                    buf.host_registered = true;
                 }
                 slot->bands.push_back(buf);
             }
@@ -650,11 +713,18 @@ extern "C" int HyperCine_GpuSlotLaunch(HyperCineGpuSlot* slot,
                                        int async_launch) {
     if (!slot || !planes || !widths || !heights || !prescale || !quant) return -1;
     slot->ready = 0;
+    slot->timing = HyperCineGpuTiming{};
     cudaEventRecord(slot->ev_h2d0, slot->stream);
     size_t h2d_bytes = 0;
     for (int c = 0; c < kChannels; ++c) {
         if (widths[c] > ((c == 0) ? slot->max_width : slot->max_width / 2) || heights[c] > slot->max_height) return -2;
         const size_t bytes = ElemCount(widths[c], heights[c]) * sizeof(int16_t);
+        if (!IsRegisteredHostMemory(planes[c])) {
+            // Pageable input: cudaMemcpyAsync stages through a driver buffer and
+            // synchronizes with the host before it returns.
+            slot->timing.h2d_staging_bytes += bytes;
+            ++slot->timing.implicit_sync_count;
+        }
         cudaMemcpyAsync(slot->source[c], planes[c], bytes, cudaMemcpyHostToDevice, slot->stream);
         h2d_bytes += bytes;
     }
@@ -685,6 +755,12 @@ extern "C" int HyperCine_GpuSlotLaunch(HyperCineGpuSlot* slot,
     for (BandBuf& band : slot->bands) {
         if (!band.publish || !band.host) continue;
         const size_t bytes = ElemCount(band.width, band.height) * sizeof(int16_t);
+        // Band hosts are slot-owned cudaHostAlloc memory; registration is the
+        // allocation fact recorded above, so no per-band driver probe is needed.
+        if (!band.host_registered) {
+            slot->timing.d2h_staging_bytes += bytes;
+            ++slot->timing.implicit_sync_count;
+        }
         cudaMemcpyAsync(band.host, band.device, bytes, cudaMemcpyDeviceToHost, slot->stream);
         d2h_bytes += bytes;
         ++published;
@@ -699,7 +775,10 @@ extern "C" int HyperCine_GpuSlotLaunch(HyperCineGpuSlot* slot,
 
 extern "C" int HyperCine_GpuSlotSync(HyperCineGpuSlot* slot, HyperCineGpuTiming* timing) {
     if (!slot) return -1;
+    const auto wait_start = std::chrono::steady_clock::now();
     cudaError_t err = cudaEventSynchronize(slot->ev_d1);
+    const double wait_ms = std::chrono::duration<double, std::milli>(
+        std::chrono::steady_clock::now() - wait_start).count();
     if (err != cudaSuccess) return -2;
     err = cudaGetLastError();
     if (err != cudaSuccess) return -3;
@@ -710,6 +789,9 @@ extern "C" int HyperCine_GpuSlotSync(HyperCineGpuSlot* slot, HyperCineGpuTiming*
     slot->timing.h2d_ms = h2d;
     slot->timing.compute_ms = comp;
     slot->timing.d2h_ms = d2h;
+    slot->timing.wait_ms = static_cast<float>(wait_ms);
+    slot->timing.vram_bytes = slot->vram_bytes;
+    slot->timing.host_sync_count = 1;
     slot->ready = 1;
     if (timing) *timing = slot->timing;
     return 0;

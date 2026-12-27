@@ -58,33 +58,38 @@ count and the magnitude.
 
 ## Current verdicts
 
-Measured 2026-11-13 on Linux x86-64 (glibc 2.41), FFmpeg `7.1.5-0+deb13u1`
-(local, binary digest `e8a8d46f…`), against the committed captures produced by
-FFmpeg `n8.0 140fd653` and the pristine GoPro SDK (`TAG_CPU_MAX=1`).
+Measured 2026-12-16 on Windows x86-64 (Windows 11 10.0.26100), FFmpeg
+`9.0.2-essentials_build-www.gyan.dev` (local, binary digest `3256173f…`),
+against the committed captures produced by FFmpeg `n8.0 140fd653` and the
+pristine GoPro SDK (`TAG_CPU_MAX=1`). These local measurements reproduced the
+earlier Linux FFmpeg `7.1.5-0+deb13u1` record to six decimal places (Draft
+#546); the matrix records the host and executable that generated this file.
 
 | Row | Decoder | Against | Verdict | Max err | Mismatches | PSNR dB |
 | :-- | :-- | :-- | :-- | --: | --: | --: |
 | `hypercine-packet-flat` | FFmpeg n8.0 | `flat.input-p10` | IDENTICAL | 0 | 0/32768 | exact |
 | `hypercine-packet-flat` | GoPro SDK | `flat.input-p10` | IDENTICAL | 0 | 0/32768 | exact |
-| `hypercine-packet-flat` | FFmpeg 7.1.5 | `flat.p10` (n8.0) | IDENTICAL | 0 | 0/32768 | exact |
-| `hypercine-packet-flat` | FFmpeg 7.1.5 | `flat.sdk-p10` | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-flat` | FFmpeg 9.0.2 | `flat.p10` (n8.0) | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-flat` | FFmpeg 9.0.2 | `flat.sdk-p10` | IDENTICAL | 0 | 0/32768 | exact |
 | `hypercine-packet-canonical` | FFmpeg n8.0 | `canonical.input-p10` | DIFFERENT | 4 | 18701/32768 | 61.2666 |
 | `hypercine-packet-canonical` | GoPro SDK | `canonical.input-p10` | DIFFERENT | 3 | 13040/32768 | 63.7153 |
-| `hypercine-packet-canonical` | FFmpeg 7.1.5 | `canonical.p10` (n8.0) | IDENTICAL | 0 | 0/32768 | exact |
-| `hypercine-packet-canonical` | FFmpeg 7.1.5 | `canonical.sdk-p10` | DIFFERENT | 3 | 16380/32768 | 62.8427 |
+| `hypercine-packet-canonical` | FFmpeg 9.0.2 | `canonical.p10` (n8.0) | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-canonical` | FFmpeg 9.0.2 | `canonical.sdk-p10` | DIFFERENT | 3 | 16380/32768 | 62.8427 |
 | `hypercine-packet-gradient` | FFmpeg n8.0 | `gradient.input-p10` | DIFFERENT | 5 | 19298/32768 | 60.7313 |
 | `hypercine-packet-gradient` | GoPro SDK | `gradient.input-p10` | DIFFERENT | 4 | 15350/32768 | 62.5922 |
-| `hypercine-packet-gradient` | FFmpeg 7.1.5 | `gradient.p10` (n8.0) | IDENTICAL | 0 | 0/32768 | exact |
-| `hypercine-packet-gradient` | FFmpeg 7.1.5 | `gradient.sdk-p10` | DIFFERENT | 3 | 16633/32768 | 62.7055 |
+| `hypercine-packet-gradient` | FFmpeg 9.0.2 | `gradient.p10` (n8.0) | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-gradient` | FFmpeg 9.0.2 | `gradient.sdk-p10` | DIFFERENT | 3 | 16633/32768 | 62.7055 |
 | `legacy-gopro-packet-control` | GoPro SDK | `canonical.input-p10` | DIFFERENT | 280 | 23143/32768 | 38.8927 |
-| `legacy-gopro-packet-control` | FFmpeg 7.1.5 | `control.sdk-p10` | DIFFERENT | 3 | 16821/32768 | 62.7518 |
+| `legacy-gopro-packet-control` | FFmpeg 9.0.2 | `control.sdk-p10` | DIFFERENT | 3 | 16821/32768 | 62.7518 |
+| `legacy-gopro-packet-ffmpeg-control` | FFmpeg 9.0.2 | `canonical.input-p10` | DIFFERENT | 279 | 24515/32768 | 38.8811 |
 | `hypercine-metal-filmscan3-packets` | — | — | NOT_OBSERVABLE | — | — | — |
 
 What these numbers do and do not say:
 
-- **Decoder-version stability.** FFmpeg 7.1.5 reproduces all three committed
-  n8.0 decodes byte-exactly (0/32768) at this geometry. That is a statement
-  about two FFmpeg builds on this format, not about any third decoder.
+- **Decoder-version stability.** FFmpeg 9.0.2 (like FFmpeg 7.1.5 before it)
+  reproduces all three committed n8.0 decodes byte-exactly (0/32768) at this
+  geometry. That is a statement about FFmpeg builds on this format, not about
+  any third decoder.
 - **Flat is the only bit-exact roundtrip** in both directions. It is a
   synthetic flat pattern, so it proves the pipeline can be transparent on a
   trivial input — not that the codec is lossless.
@@ -94,7 +99,12 @@ What these numbers do and do not say:
 - **The legacy control packet** reproduces the numbers already published for
   the frozen control (`38.8927 dB` / max 280 to source, `62.7518 dB` / max 3
   SDK-vs-FFmpeg) on a different host and a different FFmpeg major version.
-  Reproducing a claim is not new evidence about GoPro encoding quality.
+  The separate `legacy-gopro-packet-ffmpeg-control` row compares the local
+  FFmpeg decode with the packet's committed source instead: `38.8811 dB` /
+  max 279 / 24515 differing samples, close but not identical to the SDK
+  comparison. Reproducing a claim is not new evidence about GoPro encoding
+  quality.
+
 - **Metal packets** still have no committed decoded-pixel capture and no
   committed encoder input in Git, so the 1920x1080 row stays `NOT_OBSERVABLE`.
   What *has* been measured since: the committed packet decodes on Linux FFmpeg
@@ -143,11 +153,45 @@ version banner. The digest is recorded, not externally pinned: `--verify`
 checks the artifact's internal consistency, not the presence of that binary. It
 never writes into the fixture directories.
 
+## Fixed-function ASIC boundary
+
+`asic-boundary.json` is the machine-readable form of the negative boundary in
+`docs/architecture/MEDIA_ASIC_BOUNDARY.md` (issue #34 slice S6). It is not a
+row in `matrix.json`: NVENC, VCN/AMF, oneVPL/Quick Sync and VideoToolbox
+produce their own H.264/HEVC/AV1 bitstreams, cannot emit a CFHD packet and are
+not a compatibility direction of this matrix. The record declares the product
+and sample roots (`src/`, `include/`, `tools/`, `benchmarks/`) and the
+fixed-function encoder identifiers those roots must not reference. The
+`media_asic_boundary_contract` CTests (`tests/test_media_asic_boundary.py`)
+require the doc block and this record to agree, pin a mandatory identifier
+inventory per family independently in test code (additive identifiers are
+allowed when both sides agree), scan exactly the Git-tracked files under those
+roots as raw bytes, refuse absent, non-directory or symlink roots and symlinks
+beneath them, and fail if a declared family or mandatory identifier is removed.
+Frozen `upstream/` is never scanned. The scan is not narrowed by file type or
+directory: production and compiled inputs, executable benchmark and tool
+sources, Python files and build wiring under the four roots remain protected.
+The only allowance is the exact-text list in the record's
+`documentation_mentions` (the `asic-prose` block of the architecture page):
+the scanner independently pins all six rows. Each allows one exact case-sensitive
+occurrence in one named tracked file and
+masks only the declared identifier it contains; the string must still be
+present in that file (a stale mention fails), may not contain another declared
+identifier, and any other occurrence of the identifier — including an
+additional mention in an allowlisted file or a planted ASIC API use in a
+benchmark or tool source — remains a finding. The existing public benchmark
+wording is unchanged from `main`; it was not reworded to satisfy the scan.
+
 ## Rules for editing
 
 - Originals are never moved, renamed or rewritten. The runner opens each file
   once, bounded, and binds length and SHA-256 from the committed manifest.
 - A new row needs a real artifact plus a real comparison. Rows without evidence
   are `NOT_OBSERVABLE`, and features without a case go to `backlog`.
+- Row ID, direction and comparison set are bound together: each legacy row
+  keeps its own direction and comparison set, so the same legacy control
+  packet cannot present an SDK-direction comparison set as the
+  external-decoder row or the reverse. A `QUALIFIED_IDENTITY` status over
+  differing metrics is refused.
 - Do not widen `admitted_scope` to make a row qualify. The loader rejects an
   identity claim outside the admitted geometry, format, scan or GOP.

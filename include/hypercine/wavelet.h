@@ -315,8 +315,13 @@ bool HyperCine_IsNEONWaveletEnabled(void);
  * @brief ARM64 NEON 1-level 2-6 forward horizontal wavelet.
  *
  * Contract is identical to HyperCine_ForwardHorizontal26_CPU, including every
- * border tap and the rounding rule. Verified bit-exact against the scalar
- * kernel; returns HYPERCINE_STATUS_NOT_SUPPORTED when NEON is not compiled in.
+ * border tap, the rounding rule and the full plane-extent/stride preflight:
+ * the same overflowing source, lowpass and highpass geometry is rejected with
+ * HYPERCINE_STATUS_INVALID_ARGUMENT before arithmetic, allocation or any output
+ * store. The scratch allocation is contained: failure returns
+ * HYPERCINE_STATUS_OUT_OF_MEMORY with caller outputs untouched. Verified
+ * bit-exact against the scalar kernel; returns HYPERCINE_STATUS_NOT_SUPPORTED
+ * when NEON is not compiled in.
  */
 HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
     const int16_t* src, int width, int height, int src_stride,
@@ -327,12 +332,59 @@ HyperCineStatus HyperCine_ForwardHorizontal26_NEON(
 /**
  * @brief ARM64 NEON 1-level 2-6 forward vertical wavelet.
  *
- * Same contract as HyperCine_ForwardVertical26_CPU, verified bit-exact.
+ * Same contract as HyperCine_ForwardVertical26_CPU, including the full
+ * plane-extent/stride preflight: the same overflowing source, lowpass and
+ * highpass geometry is rejected with HYPERCINE_STATUS_INVALID_ARGUMENT before
+ * the loop or any output store. This pass allocates no scratch, so it makes no
+ * allocation-failure claim. Verified bit-exact against the scalar kernel.
  */
 HyperCineStatus HyperCine_ForwardVertical26_NEON(
     const int16_t* src, int width, int height, int src_stride,
     int16_t* lowpass, int low_stride,
     int16_t* highpass, int high_stride
+);
+
+/**
+ * @brief ARM64 NEON 1-level 2-6 inverse vertical wavelet.
+ *
+ * Explicit opt-in. Not selected by WaveletIsa::Auto, by the process-global
+ * forward switch, or by HyperCine_InverseVertical26_CPU, which stays scalar.
+ * Argument checks match the scalar inverse, including on builds without NEON.
+ * A valid request returns HYPERCINE_STATUS_NOT_SUPPORTED when NEON is not
+ * compiled in, and does not write the destination.
+ */
+HyperCineStatus HyperCine_InverseVertical26_NEON(
+    const int16_t* lowpass, int low_stride,
+    const int16_t* highpass, int high_stride,
+    int width, int height,
+    int16_t* dst, int dst_stride
+);
+
+/**
+ * @brief ARM64 NEON 1-level 2-6 inverse horizontal wavelet.
+ *
+ * Same opt-in contract as HyperCine_InverseVertical26_NEON.
+ */
+HyperCineStatus HyperCine_InverseHorizontal26_NEON(
+    const int16_t* lowpass, int low_stride,
+    const int16_t* highpass, int high_stride,
+    int width, int height,
+    int16_t* dst, int dst_stride
+);
+
+/**
+ * @brief ARM64 NEON 1-level 2-6 inverse spatial wavelet.
+ *
+ * Vertical then horizontal, same order as HyperCine_InverseSpatial2D_CPU.
+ * Same opt-in contract: the scalar spatial entry stays scalar.
+ */
+HyperCineStatus HyperCine_InverseSpatial2D_NEON(
+    const int16_t* ll, int ll_stride,
+    const int16_t* lh, int lh_stride,
+    const int16_t* hl, int hl_stride,
+    const int16_t* hh, int hh_stride,
+    int subband_width, int subband_height,
+    int16_t* dst, int dst_stride
 );
 
 /**

@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #pragma once
 #include "hypercine/filmscan3.h"
+#include "../cpu/quantize.h"
 #include <cstdint>
 #include <memory>
 #include <string>
@@ -46,6 +47,9 @@ struct Frontend {
     // The base implementation refuses, so a backend without a native planes
     // path cannot silently treat BGRA storage as 10-bit planes.
     virtual FrontendFrame TransformPlanes(const Planes&, bool audit=false);
+    // A session binds its host quantizer before any packet is prepared.
+    // The writer retrieves it once per frame, outside the band loop.
+    virtual BlockQuantizer Quantizer() const noexcept { return QuantizeFilmScan3Block; }
     virtual bool ProfileHost() const { return false; }
     virtual void RecordHostTiming(const HostTiming&) {}
 };
@@ -68,9 +72,18 @@ struct MetalTiming {
 };
 std::shared_ptr<Frontend> CpuFrontend();
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry);
-// Session-bound ISA policy: the requested value is resolved exactly once here, so
-// the session keeps its kernel even if the process-global NEON default changes.
+// Explicit wavelet choices are session-bound; Auto follows the global preference.
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry, WaveletIsa);
+// Independent, internal color-conversion opt-in. The existing overloads keep
+// scalar CG709, including when their wavelet policy is explicitly Neon.
+enum class Cg709Isa { Scalar, Neon };
+std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry, WaveletIsa, Cg709Isa);
+#if defined(__ARM_NEON)
+Planes ConvertFilmScan3BgraNeon(const uint8_t*, std::size_t, int, int, std::size_t);
+// Internal row kernel; callers supply one complete BGRA row of even width
+// and destination space for width Y and width/2 samples per chroma plane.
+void ConvertCg709NeonRow(const uint8_t*, int width, int16_t* y, int16_t* cr, int16_t* cb);
+#endif
 // Internal test modes exercise the parity gate itself; neither is a production
 // selection API and both must make the complete-sample comparison fail.
 enum class CudaTestMode { Normal, SkipKernel, AlterOutput };
@@ -143,16 +156,18 @@ const char* FilmScan3MemoryRefusalName(const FilmScan3MemoryAdmission&) noexcept
 // original frontend identity for native timing and fault-injection helpers.
 // Only the encoder's private shared_ptr holds this internal adapter; the adapter
 // needs no additional public fields. A later declaration change fails before Transform.
-std::shared_ptr<Frontend> BindFrontend(std::shared_ptr<Frontend>);
+std::shared_ptr<Frontend> BindFrontend(std::shared_ptr<Frontend>,
+    hypercine::detail::CpuIsa quantization = hypercine::detail::CpuIsa::Auto);
 struct FrontendAccess {
-    static void Use(FilmScan3Encoder& encoder, std::shared_ptr<Frontend> frontend) {
+    static void Use(FilmScan3Encoder& encoder, std::shared_ptr<Frontend> frontend,
+                    hypercine::detail::CpuIsa quantization = hypercine::detail::CpuIsa::Auto) {
         if (!encoder.active_) throw std::logic_error("moved-from FilmScan3 encoder is inactive");
         // Injecting is a session-binding operation, not a way to change the
         // session geometry. The declaration is validated on its own first, so a
         // frontend that answers with an impossible shape cannot be installed even
         // into a fresh encoder; then a width/height change against an already
         // bound session is refused while the original frontend stays in place.
-        auto candidate=BindFrontend(std::move(frontend));
+        auto candidate=BindFrontend(std::move(frontend),quantization);
         const FilmScan3Geometry declared=candidate->Geometry();
         if (encoder.frontend_) {
             const FilmScan3Geometry bound=encoder.frontend_->Geometry();

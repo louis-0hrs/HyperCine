@@ -364,10 +364,9 @@ EncoderCapabilityResult Evaluate(const EncoderSessionConfig& config, const Encod
 
     // Native planes on a GPU backend this revision cannot serve are refused here,
     // before the geometry validator, the profile matrix, any factory and any
-    // allocation. There is no Metal/CUDA/Vulkan planes frontend, and the base
-    // Frontend::TransformPlanes refuses: answering such a request with BGRA
-    // (reinterpreting plane storage) or with the CPU scalar frontend would change
-    // the source domain the caller asked for, so it is a typed refusal instead.
+    // allocation. A direct frontend experiment does not establish a native
+    // GPU session contract. Reinterpreting planes as BGRA or selecting CPU for
+    // a present GPU would bypass the requested source or backend policy.
     //
     // The refusal is unconditional: a GPU-native request never reads a geometry
     // that this revision cannot serve that way. Cheap pre-checks that already ran
@@ -386,7 +385,7 @@ EncoderCapabilityResult Evaluate(const EncoderSessionConfig& config, const Encod
         result.primary = CapabilityReason::ValidButNotImplemented;
         result.detail =
             "native YUV422p10 plane input is implemented for the CPU scalar session only; "
-            "this backend has no planes frontend and BGRA substitution is refused";
+            "this backend has no admitted native session and BGRA substitution is refused";
         result.allocation_permitted = false;
         return result;
     }
@@ -472,7 +471,8 @@ EncoderCapabilityResult Evaluate(const EncoderSessionConfig& config, const Encod
     // factory. Its axes keep 8K/12K/17K refusals separate (form, pixel-budget,
     // sample-cap, workspace-budget) without adding a capability enum. It never
     // widens admission: kMaxPlaneElements and the existing planning ceiling
-    // remain authoritative.
+    // remain authoritative. The Metal-only uint32 extent check stays below,
+    // after effective-backend selection and independent of host byte counting.
     detail::FilmScan3MemoryAdmission memory_admission{};
     const char* memory_admission_detail = nullptr;
     if (filmscan3 && FitsInt(config.width) && FitsInt(config.height) &&
