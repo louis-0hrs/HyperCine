@@ -76,6 +76,10 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/validation/ISSUE429_WINDOWS_LAUNCH_TIMING_20261212.md',
     'docs/validation/OUTPUT_OWNERSHIP_367_S5_20261216.md',
     'docs/validation/RGB444_SAMPLE_BOUNDS_364_20261211.md',
+    # S5 native qualification reports one 2026-12-16 Windows run at source
+    # 5778a97; the frozen tree it quotes (837528ef...) is the identity that
+    # run verified, not a restated current policy, so the value stays frozen.
+    'docs/validation/S5_NATIVE_QUALIFICATION_364_20261216.md',
     'docs/validation/SCALAR_INVERSE_WINDOWS_REVIEW_144.md',
     'docs/validation/SDK_GAP_CORPUS_SNAPSHOT_364_20261210.md',
     'docs/validation/WINDOWS_PROFILE_REFERENCE_PLAN_20261027.md',
