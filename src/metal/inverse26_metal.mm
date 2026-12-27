@@ -55,6 +55,7 @@ struct Pipelines {
     id<MTLCommandQueue> queue = nil;
     id<MTLComputePipelineState> vertical = nil;
     id<MTLComputePipelineState> horizontal = nil;
+    id<MTLComputePipelineState> scale4 = nil;
     std::string name;
     std::string error;
 };
@@ -102,7 +103,8 @@ Pipelines Compile() {
         };
         out.vertical = make(@"inverse_vertical26");
         out.horizontal = make(@"inverse_horizontal26");
-        if (!out.vertical || !out.horizontal) out.device = nil;
+        out.scale4 = make(@"scale_plane4");
+        if (!out.vertical || !out.horizontal || !out.scale4) out.device = nil;
     }
     return out;
 }
@@ -400,6 +402,10 @@ HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* leve
     for (int i = 0; i < count; ++i) {
         const MetalInverseChainLevel& level = levels[i];
         const bool host_ll = i == 0;
+        if (level.scale_after != 0 && level.scale_after != 2) {
+            SetError("invalid argument");
+            return HYPERCINE_STATUS_INVALID_ARGUMENT;
+        }
         if (level.width < 3 || level.height < 3 || level.width > (std::numeric_limits<int>::max)() / 2 ||
             level.height > (std::numeric_limits<int>::max)() / 2 || !level.lh || !level.hl || !level.hh) {
             SetError("invalid argument");
@@ -442,7 +448,7 @@ HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* leve
         return HYPERCINE_STATUS_NOT_SUPPORTED;
     }
     const Pipelines& gpu = Library();
-    if (!gpu.device || !gpu.queue || !gpu.vertical || !gpu.horizontal) {
+    if (!gpu.device || !gpu.queue || !gpu.vertical || !gpu.horizontal || !gpu.scale4) {
         SetError(gpu.error.empty() ? "No Metal device" : gpu.error.c_str());
         return HYPERCINE_STATUS_NOT_SUPPORTED;
     }
@@ -549,6 +555,23 @@ HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* leve
             [encoder dispatchThreads:MTLSizeMake(level.width, recon_h, 1)
                threadsPerThreadgroup:MTLSizeMake(tx, ty ? ty : 1, 1)];
             [encoder endEncoding];
+            if (level.scale_after == 2) {
+                id<MTLComputeCommandEncoder> scale = [command computeCommandEncoder];
+                if (!scale) {
+                    SetError("Metal scale encoder allocation failed");
+                    return HYPERCINE_STATUS_NOT_SUPPORTED;
+                }
+                Args scale_args{static_cast<uint32_t>(recon_w), static_cast<uint32_t>(recon_h), 0u, 0u,
+                                static_cast<uint32_t>(dst_stride)};
+                [scale setComputePipelineState:gpu.scale4];
+                [scale setBuffer:dst_buf offset:0 atIndex:0];
+                [scale setBytes:&scale_args length:sizeof(scale_args) atIndex:1];
+                const NSUInteger sx = std::min<NSUInteger>(gpu.scale4.threadExecutionWidth, 32);
+                const NSUInteger sy = std::min<NSUInteger>(8, gpu.scale4.maxTotalThreadsPerThreadgroup / sx);
+                [scale dispatchThreads:MTLSizeMake(recon_w, recon_h, 1)
+                   threadsPerThreadgroup:MTLSizeMake(sx, sy ? sy : 1, 1)];
+                [scale endEncoding];
+            }
             carried = dst_buf;
             carried_stride = dst_stride;
             dsts[i] = dst_buf;

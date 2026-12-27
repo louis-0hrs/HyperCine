@@ -30,6 +30,9 @@ struct MetalInverseChainLevel {
     int height;
     int16_t* snapshot;
     int snapshot_stride;
+    // 0 keeps the unscaled inverse. 2 multiplies the reconstructed plane by 4
+    // before it is carried to the next level. No other value is valid.
+    int scale_after;
 };
 
 HyperCineStatus MetalInverseExperimentalChain(const MetalInverseChainLevel* levels, int count);
