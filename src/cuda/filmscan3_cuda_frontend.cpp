@@ -96,6 +96,17 @@ private:
         // Color conversion remains the existing scalar FilmScan3 implementation.
         return ConvertFilmScan3Bgra(data, bytes, width, height, stride);
     }
+    FrontendFrame TransformPlanes(const Planes& planes, bool audit) override {
+        ValidateFilmScan3Planes(planes, geometry_);
+        // The shared pyramid copies the source planes. Bound that copy by the
+        // validated stride and height, as the native session input does.
+        for (const auto& plane : planes) {
+            const auto extent = static_cast<std::size_t>(plane.stride) * plane.height;
+            if (plane.pixels.size() != extent)
+                throw std::invalid_argument("CUDA FilmScan3 planes require exact storage extents");
+        }
+        return WaveletPyramid(*this, planes, audit);
+    }
     WaveletLevel Forward(const Plane& input, int prescale) override {
         ValidateWaveletInput(input, prescale);
         // The middle level has FilmScan3's special prescale-2 rounding semantics

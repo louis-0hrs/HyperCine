@@ -72,7 +72,8 @@ class Baseline(unittest.TestCase):
                 with self.subTest(event=event.label, path=path):
                     rows = wem.plan(BASE, wem.replace(event, changed=[path]))
                     self.assertEqual({'cuda-build', 'inventory-gate-selftest',
-                                      'cuda-build-sm52'},
+                                      'cuda-build-sm52',
+                                      'cuda-standalone-build'},
                                      {row.job_id for row in rows
                                       if row.workflow == 'ci-cuda-build.yml'})
 
@@ -91,7 +92,8 @@ class Baseline(unittest.TestCase):
                 with self.subTest(event=event.label, path=path):
                     rows = wem.plan(BASE, wem.replace(event, changed=[path]))
                     self.assertEqual({'cuda-build', 'inventory-gate-selftest',
-                                      'cuda-build-sm52'},
+                                      'cuda-build-sm52',
+                                      'cuda-standalone-build'},
                                      {row.job_id for row in rows
                                       if row.workflow == 'ci-cuda-build.yml'})
 
@@ -109,7 +111,8 @@ class Baseline(unittest.TestCase):
                      for label in labels
                      for path in ('upstream/CMakeLists.txt', 'upstream/Codec/allocator.c')
                      for job in ('cuda-build', 'inventory-gate-selftest',
-                                 'cuda-build-sm52')},
+                                 'cuda-build-sm52',
+                                 'cuda-standalone-build')},
                     {f.detail for f in wem.check_contract(mutant) if f.rule == 'R17'},
                 )
 
@@ -157,6 +160,7 @@ class NonMacDefaultRoutingPreserved(unittest.TestCase):
             "ci-cuda-build.yml:cuda-build": ["ubuntu-24.04"],
             "ci-cuda-build.yml:inventory-gate-selftest": ["ubuntu-24.04"],
             "ci-cuda-build.yml:cuda-build-sm52": ["ubuntu-24.04"],
+            "ci-cuda-build.yml:cuda-standalone-build": ["ubuntu-24.04"],
             "ci-standalone.yml:standalone [Windows MSVC x64 Release]": ["windows-2022"],
             "ci-standalone.yml:standalone [Linux x64 Release]": ["ubuntu-24.04"],
             "ci-standalone.yml:standalone [Linux x64 ASan UBSan]": ["ubuntu-24.04"],
