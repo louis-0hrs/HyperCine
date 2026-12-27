@@ -23,6 +23,10 @@ from unittest import mock
 SPEC = importlib.util.spec_from_file_location("control", Path(__file__).resolve().parents[1] / "tools/measure_cfhd_generations.py")
 m = importlib.util.module_from_spec(SPEC)
 SPEC.loader.exec_module(m)
+HC_SPEC = importlib.util.spec_from_file_location(
+    "hypercine_control", Path(__file__).resolve().parents[1] / "tools/measure_hypercine_generations.py")
+hc = importlib.util.module_from_spec(HC_SPEC)
+HC_SPEC.loader.exec_module(hc)
 
 # The shared supervisor is the production dependency of the command boundary;
 # the mutations below load disposable copies of these exact bytes.
@@ -2188,6 +2192,459 @@ class PublicationControls(unittest.TestCase):
                              [m.sha256(frame)] * 2)
             self.assertEqual(len(case["fresh_process_decoder_repeat_sha256"]), 5)
             self.assertEqual(report["cases"]["flat"]["generations"], 50)
+
+
+class HyperCineGenerationControls(unittest.TestCase):
+    """HyperCine encoder + pinned FFmpeg decoder control; synthetic children."""
+
+    PACKET = b"CFHD-synthetic-packet-bytes"
+
+    def temp_root(self):
+        directory = tempfile.TemporaryDirectory(prefix="hypercine-control-")
+        self.addCleanup(directory.cleanup)
+        return Path(directory.name)
+
+    def fixture(self, root):
+        encoder = root / "synthetic-hypercine-encoder.bin"
+        encoder.write_bytes(b"hypercine encoder identity fixture")
+        decoder = root / "synthetic-ffmpeg.bin"
+        decoder.write_bytes(b"ffmpeg decoder identity fixture")
+        return (encoder, hc.sha256(encoder.read_bytes()),
+                decoder, hc.sha256(decoder.read_bytes()))
+
+    def make_control(self, root, quality="film3", limit=None):
+        encoder, encoder_digest, decoder, decoder_digest = self.fixture(root)
+        scratch = root / "scratch"
+        scratch.mkdir()
+        control = hc.HyperCineFFmpegControl(
+            encoder, encoder_digest, decoder, decoder_digest, scratch,
+            quality=quality, scratch_limit=limit)
+        self.addCleanup(control.close)
+        return control, encoder, decoder, scratch
+
+    def trace(self, profile="filmscan3", **changes):
+        document = {
+            "profile": profile,
+            "frames": [{
+                "frame_index": 0, "fs_rate_limiter": 4,
+                "previous_sample_bytes": 0, "fs_overbitrate": 0,
+                "sample_bytes": len(self.PACKET),
+                "quant": list(range(1, 37)), "scale": [1] * 36,
+                "coefficient_hash": "diagnostic_off", "coefficient_fnv64": None,
+            }],
+        }
+        document["frames"][0].update(changes)
+        return document
+
+    def write_encoder_output(self, argv, packet=None, trace=None, trace_text=None,
+                             files=None, missing=None):
+        index = argv.index("--input-yuv422p10le")
+        output = Path(argv[index + 1])
+        if missing == "dir":
+            return
+        output.mkdir()
+        if trace_text is not None:
+            trace_bytes = (trace_text if isinstance(trace_text, bytes)
+                           else trace_text.encode("utf-8"))
+        else:
+            trace_bytes = json.dumps(self.trace() if trace is None else trace).encode("utf-8")
+        entries = {"frame_0000.cfhd": self.PACKET if packet is None else packet,
+                   "trace.json": trace_bytes}
+        if missing:
+            entries.pop(missing, None)
+        for name, data in (files if files is not None else entries.items()):
+            (output / name).write_bytes(data)
+
+    def fake_decoder(self, argv, frame=None, alter=None):
+        outputs = [Path(arg) for arg in argv if arg.endswith(".raw")]
+        for position, output in enumerate(outputs):
+            data = hc.cfhd.pattern("flat") if frame is None else frame
+            if alter is not None:
+                data = alter(position, output, data)
+            output.write_bytes(data)
+
+    def test_quality_mapping_and_encoder_arguments(self):
+        self.assertEqual(hc.HYPERCINE_QUALITY_OPTIONS, {
+            "film3": "filmscan3", "film2": "filmscan2", "film1": "filmscan1",
+            "high": "high", "medium": "medium", "low": "low"})
+        for quality, expected in hc.HYPERCINE_QUALITY_OPTIONS.items():
+            with self.subTest(quality=quality):
+                root = self.temp_root()
+                control, encoder, decoder, scratch = self.make_control(root, quality=quality)
+                seen = []
+
+                def process(argv, **kwargs):
+                    seen.append((argv, kwargs))
+                    self.write_encoder_output(argv, trace=self.trace(profile=expected))
+
+                with mock.patch.object(compat_process, "run_bounded", side_effect=process):
+                    control.encoder_command("g01.raw", "g01-encode")
+                argv, kwargs = seen[0]
+                self.assertEqual(Path(argv[0]), encoder.resolve())
+                self.assertEqual(argv[argv.index("--quality") + 1], expected)
+                self.assertEqual(argv[argv.index("--geometry") + 1], "128x64")
+                self.assertEqual(argv[argv.index("--coefficient-hash") + 1], "off")
+                self.assertIn("--input-yuv422p10le", argv)
+                self.assertEqual(Path(argv[-2]), scratch.resolve() / "g01-encode")
+                self.assertEqual(Path(argv[-1]), scratch.resolve() / "inputs" / "g01.raw")
+                self.assertEqual(kwargs, {"timeout": 30, "stdout_limit": 4096,
+                                          "discard_stdout": True,
+                                          "reject_any_stderr": True})
+
+    def test_unadmitted_quality_is_refused_before_process(self):
+        root = self.temp_root()
+        encoder, encoder_digest, decoder, decoder_digest = self.fixture(root)
+        for quality in ("film3+", "filmscan3", "FILM3", "", None, 3, True):
+            with self.subTest(quality=quality):
+                scratch = root / ("scratch-%s" % abs(hash(repr(quality))))
+                scratch.mkdir()
+                with mock.patch.object(compat_process, "run_bounded") as process:
+                    with self.assertRaisesRegex(ValueError, "unadmitted encoder quality"):
+                        control = hc.HyperCineFFmpegControl(
+                            encoder, encoder_digest, decoder, decoder_digest, scratch,
+                            quality=quality)
+                        control.close()
+                    process.assert_not_called()
+
+    def test_measured_trace_and_wrapped_decode(self):
+        root = self.temp_root()
+        control, encoder, decoder, scratch = self.make_control(root, quality="medium")
+        frame = hc.cfhd.pattern("ramp")
+        calls = []
+        trace = self.trace(profile="medium", sample_bytes=len(self.PACKET),
+                           quant=list(range(10, 46)), scale=[2] * 36,
+                           fs_rate_limiter=7, previous_sample_bytes=123,
+                           fs_overbitrate=1)
+
+        def process(argv, **kwargs):
+            calls.append(argv)
+            if "--input-yuv422p10le" in argv:
+                self.write_encoder_output(argv, trace=trace)
+            else:
+                self.fake_decoder(argv, frame=frame)
+
+        with mock.patch.object(compat_process, "run_bounded", side_effect=process):
+            output, evidence = control(frame, 1)
+        self.assertEqual(output, frame)
+        self.assertEqual(evidence["quant"], list(range(10, 46)))
+        self.assertEqual(evidence["scale"], [2] * 36)
+        self.assertEqual(evidence["encoder_state"], {
+            "frame_index": 0, "fs_rate_limiter": 7,
+            "previous_sample_bytes": 123, "fs_overbitrate": 1})
+        self.assertEqual(evidence["quant_prescale_state"], "MEASURED_TRACE")
+        self.assertEqual(evidence["coefficient_hashing"], "off")
+        self.assertEqual(evidence["encoder_quality_option"], "medium")
+        self.assertEqual(evidence["hypercine_quality_option"], "medium")
+        self.assertEqual(evidence["sdk_quality_level"], "MEDIUM")
+        self.assertEqual(evidence["packet_sha256"], hc.sha256(self.PACKET))
+        avi = (scratch / "g01.avi").read_bytes()
+        self.assertIn(self.PACKET, avi)
+        self.assertEqual(evidence["avi_sha256"], hc.sha256(avi))
+        self.assertEqual(evidence["avi_bytes"], len(avi))
+        self.assertEqual(len(calls), 7)
+        self.assertEqual(len(control.decoder_repeat_checks), 5)
+        self.assertEqual(control.same_process_repeat_checks,
+                         [hc.sha256(frame)] * 2)
+        self.assertEqual(evidence["worker_configuration"]["fresh_process_decoder_repeats"], 4)
+
+    def test_malformed_encoder_outputs_are_refused(self):
+        base = self.trace()
+        wrong_profile = self.trace(profile="filmscan2")
+        two_frames = self.trace()
+        two_frames["frames"].append(dict(two_frames["frames"][0]))
+        mismatched_length = self.trace(sample_bytes=len(self.PACKET) + 1)
+        short_quant = self.trace(quant=[1] * 35)
+        negative_scale = self.trace(scale=[-1] * 36)
+        full_hash = self.trace(coefficient_hash="full")
+        bool_state = self.trace(fs_rate_limiter=True)
+        missing_state = self.trace()
+        del missing_state["frames"][0]["fs_overbitrate"]
+        missing_fnv = self.trace()
+        del missing_fnv["frames"][0]["coefficient_fnv64"]
+        cases = {
+            "wrong profile": {"trace": wrong_profile},
+            "two frames": {"trace": two_frames},
+            "frame_index": {"trace": self.trace(frame_index=1)},
+            "sample_bytes": {"trace": mismatched_length},
+            "short quant": {"trace": short_quant},
+            "negative scale": {"trace": negative_scale},
+            "full coefficient hash": {"trace": full_hash},
+            "boolean state": {"trace": bool_state},
+            "missing state": {"trace": missing_state},
+            "missing coefficient digest key": {"trace": missing_fnv},
+            "oversized packet": {"packet": b"x" * (hc.MAX_PACKET_BYTES + 1)},
+            "oversized trace": {"trace_text": b" " * (hc.MAX_TRACE_BYTES + 1)},
+            "missing packet": {"missing": "frame_0000.cfhd"},
+            "missing trace": {"missing": "trace.json"},
+            "missing directory": {"missing": "dir"},
+            "extra file": {"files": [("frame_0000.cfhd", self.PACKET),
+                                     ("trace.json", json.dumps(base).encode()),
+                                     ("extra.bin", b"x")]},
+        }
+        for name, options in cases.items():
+            with self.subTest(case=name):
+                root = self.temp_root()
+                control, *_ = self.make_control(root)
+                frame = hc.cfhd.pattern("flat")
+
+                def process(argv, **kwargs):
+                    if "--input-yuv422p10le" in argv:
+                        self.write_encoder_output(argv, **options)
+                    else:
+                        self.fake_decoder(argv, frame=frame)
+
+                with mock.patch.object(compat_process, "run_bounded", side_effect=process):
+                    with self.assertRaisesRegex(RuntimeError,
+                                                "invalid encoder output; control refused"):
+                        control(frame, 1)
+
+    def test_decoder_repeat_mismatch_unqualifies_run(self):
+        frame = hc.cfhd.pattern("flat")
+        changed = bytearray(frame)
+        changed[0] ^= 1
+        changed = bytes(changed)
+        for name, target in (("fresh repeat", "repeat-0.raw"),
+                             ("same-process pair", "persistent-1.raw")):
+            with self.subTest(case=name):
+                root = self.temp_root()
+                control, *_ = self.make_control(root)
+
+                def process(argv, **kwargs):
+                    if "--input-yuv422p10le" in argv:
+                        self.write_encoder_output(argv)
+                    else:
+                        self.fake_decoder(
+                            argv, frame=frame,
+                            alter=lambda position, output, data:
+                                changed if output.name == target else data)
+
+                with mock.patch.object(compat_process, "run_bounded", side_effect=process):
+                    with self.assertRaisesRegex(RuntimeError,
+                                                "unstable decoder; control is unqualified"):
+                        control(frame, 1)
+
+    def test_scratch_ledger_counts_allowed_directories_and_refuses_entries(self):
+        root = self.temp_root()
+        scratch = root / "scratch"
+        scratch.mkdir()
+        ledger = hc.HyperCineScratchLedger(scratch, 100)
+        (scratch / "top.bin").write_bytes(b"x" * 10)
+        self.assertEqual(ledger.settle(), 10)
+        ledger.allow_directory("g01-encode")
+        encoded = scratch / "g01-encode"
+        encoded.mkdir()
+        (encoded / "frame_0000.cfhd").write_bytes(b"y" * 5)
+        (encoded / "trace.json").write_bytes(b"z" * 4)
+        self.assertEqual(ledger.settle(), 19)
+        (encoded / "nested").mkdir()
+        with self.assertRaisesRegex(RuntimeError, "unexpected scratch entry"):
+            ledger.settle()
+        with self.assertRaisesRegex(RuntimeError, "scratch budget would be exceeded"):
+            ledger.admit(82)
+        with self.assertRaisesRegex(ValueError, "invalid scratch directory name"):
+            ledger.allow_directory("../escape")
+
+        other = root / "other"
+        other.mkdir()
+        unowned = hc.HyperCineScratchLedger(other, 100)
+        (other / "unexpected").mkdir()
+        with self.assertRaisesRegex(RuntimeError, "unexpected scratch entry"):
+            unowned.settle()
+
+        over = root / "over"
+        over.mkdir()
+        bounded = hc.HyperCineScratchLedger(over, 3)
+        (over / "file").write_bytes(b"x" * 4)
+        with self.assertRaisesRegex(RuntimeError, "scratch budget exceeded"):
+            bounded.settle()
+
+    def test_scratch_plan_and_budget_are_pinned(self):
+        self.assertEqual(hc.FRAME_BYTES, 32768)
+        self.assertEqual(hc.scratch_generation_bytes(1), 1380361)
+        self.assertEqual(hc.scratch_generation_bytes(2), 1183747)
+        self.assertEqual(hc.scratch_budget_bytes(50), 59383964)
+        for generations in (0, 51, True, "50"):
+            with self.subTest(generations=generations), self.assertRaises(ValueError):
+                hc.scratch_budget_bytes(generations)
+
+    def test_executable_identity_and_change_detection(self):
+        root = self.temp_root()
+        encoder, encoder_digest, decoder, decoder_digest = self.fixture(root)
+        for bad in ("", "0" * 63, "A" * 64, None, 5):
+            with self.subTest(digest=bad):
+                scratch = root / ("scratch-%s" % abs(hash(repr(bad))))
+                scratch.mkdir()
+                with self.assertRaisesRegex(ValueError, "invalid executable digest"):
+                    hc.HyperCineFFmpegControl(encoder, bad, decoder, decoder_digest, scratch)
+                with self.assertRaisesRegex(ValueError, "invalid executable digest"):
+                    hc.HyperCineFFmpegControl(encoder, encoder_digest, decoder, bad, scratch)
+        wrong = ("0" if encoder_digest[0] != "0" else "1") + encoder_digest[1:]
+        scratch = root / "missing"
+        scratch.mkdir()
+        with self.assertRaises(FileNotFoundError):
+            hc.HyperCineFFmpegControl(root / "absent", encoder_digest,
+                                      decoder, decoder_digest, scratch)
+        with self.assertRaisesRegex(ValueError, "executable digest mismatch"):
+            hc.HyperCineFFmpegControl(encoder, wrong, decoder, decoder_digest, scratch)
+        control_heap = []
+        for name in ("encoder", "decoder"):
+            scratch = root / ("scratch-" + name)
+            scratch.mkdir()
+            control = hc.HyperCineFFmpegControl(
+                encoder, encoder_digest, decoder, decoder_digest, scratch)
+            control_heap.append(control)
+            control.verify_unchanged()
+            target = encoder if name == "encoder" else decoder
+            original = target.read_bytes()
+            target.write_bytes(b"changed identity fixture")
+            with self.assertRaisesRegex(RuntimeError, "%s changed during experiment"
+                                        % ("HyperCine encoder" if name == "encoder"
+                                           else "FFmpeg decoder")):
+                control.verify_unchanged()
+            target.write_bytes(original)
+            control.close()
+
+    def test_command_boundaries_keep_fixed_messages(self):
+        root = self.temp_root()
+        control, *_ = self.make_control(root)
+        with mock.patch.object(compat_process, "run_bounded",
+                               side_effect=compat_process.ToolFailure("private")) as invoked:
+            with self.assertRaisesRegex(RuntimeError,
+                                        "HyperCine encoder failed; raw diagnostics withheld"):
+                control.encoder_command("g01.raw", "g01-encode")
+        argv, = invoked.call_args.args
+        self.assertEqual(invoked.call_args.kwargs,
+                         {"timeout": 30, "stdout_limit": 4096,
+                          "discard_stdout": True, "reject_any_stderr": True})
+        self.assertNotIn("private", " ".join(argv))
+        with mock.patch.object(compat_process, "run_bounded",
+                               side_effect=compat_process.ToolFailure("private")) as invoked:
+            with self.assertRaisesRegex(RuntimeError,
+                                        "FFmpeg decoder failed; raw diagnostics withheld"):
+                control.decode("g01.avi", "g01-output.raw")
+        self.assertEqual(invoked.call_args.kwargs["timeout"], 8)
+        self.assertEqual(invoked.call_args.kwargs["stdout_limit"], 4096)
+
+    def test_real_cli_identity_refusals_are_sanitized(self):
+        root = self.temp_root()
+        encoder, encoder_digest, decoder, decoder_digest = self.fixture(root)
+        wrong = ("0" if encoder_digest[0] != "0" else "1") + encoder_digest[1:]
+        for name, selected, pin in (
+                ("missing-encoder", root / "missing.bin", encoder_digest),
+                ("wrong-encoder", encoder, wrong)):
+            with self.subTest(case=name):
+                receipt = root / (name + "-receipt.json")
+                args = [sys.executable, "-B"]
+                if sys.flags.optimize:
+                    args.append("-O")
+                args += [hc.__file__, "--ffmpeg", str(decoder),
+                         "--ffmpeg-sha256", decoder_digest,
+                         "--hypercine-encoder", str(selected),
+                         "--hypercine-encoder-sha256", pin,
+                         "--output", str(receipt)]
+                result = subprocess.run(args, stdout=subprocess.PIPE,
+                                        stderr=subprocess.PIPE, timeout=10)
+                self.assertNotEqual(result.returncode, 0)
+                self.assertEqual(result.stdout, b"")
+                self.assertEqual(result.stderr.strip(),
+                                 b"Control failed; no qualification result claimed.")
+                self.assertNotIn(str(root).encode("utf-8"), result.stderr)
+                self.assertFalse(receipt.exists())
+
+    def test_cli_synthetic_chain_publishes_measured_report(self):
+        root = self.temp_root()
+        encoder, encoder_digest, decoder, decoder_digest = self.fixture(root)
+        receipt = root / "receipt.json"
+        frame = hc.cfhd.pattern("flat")
+        argv = [hc.__file__, "--ffmpeg", str(decoder),
+                "--ffmpeg-sha256", decoder_digest,
+                "--hypercine-encoder", str(encoder),
+                "--hypercine-encoder-sha256", encoder_digest,
+                "--output", str(receipt), "--case", "flat"]
+        children = []
+
+        def process(command, **kwargs):
+            children.append(command)
+            if "--input-yuv422p10le" in command:
+                quality = command[command.index("--quality") + 1]
+                self.write_encoder_output(
+                    command, trace=self.trace(profile=quality,
+                                              sample_bytes=len(self.PACKET)))
+            else:
+                self.fake_decoder(command, frame=frame)
+
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with mock.patch.object(compat_process, "run_bounded", side_effect=process):
+            with mock.patch.object(sys, "argv", argv):
+                with contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+                    runpy.run_path(hc.__file__, run_name="__main__")
+        self.assertEqual(len(children), 105)
+        self.assertEqual(stderr.getvalue(), "")
+        self.assertEqual(stdout.getvalue(),
+                         "HyperCine encoder + FFmpeg decoder CFHD control completed; "
+                         "not a codec conformance verdict.\n")
+        report = json.loads(receipt.read_text(encoding="utf-8"))
+        self.assertEqual(report["schema"], "hypercine-cfhd-generation-control/v1")
+        self.assertEqual(report["status"], "CONTROL_ONLY")
+        self.assertEqual(report["pixel_format"], "yuv422p10le")
+        self.assertEqual(report["encoder_quality_option"], "film3")
+        self.assertEqual(report["hypercine_quality_option"], "filmscan3")
+        self.assertEqual(report["sdk_quality_level"], "FILMSCAN3")
+        self.assertEqual(report["quant_prescale_state"], "MEASURED_TRACE")
+        self.assertEqual(report["runner_sha256"], hc.sha256(Path(hc.__file__).read_bytes()))
+        self.assertEqual(report["hypercine_encoder_sha256"], encoder_digest)
+        self.assertEqual(report["ffmpeg_sha256"], decoder_digest)
+        self.assertNotIn(str(root), receipt.read_text(encoding="utf-8"))
+        case = report["cases"]["flat"]
+        self.assertEqual(case["generations"], 50)
+        self.assertTrue(case["initial_lossless"])
+        self.assertTrue(case["no_extra_loss_in_measured_generations"])
+        self.assertEqual(case["scratch_budget_bytes"], hc.scratch_budget_bytes(50))
+        self.assertLessEqual(case["scratch_peak_bytes"], case["scratch_budget_bytes"])
+        self.assertEqual(case["same_process_decoder_repeat_sha256"],
+                         [hc.sha256(frame)] * 2)
+        self.assertEqual(case["fresh_process_decoder_repeat_sha256"],
+                         [hc.sha256(frame)] * 5)
+        for row in case["rows"]:
+            evidence = row["step_evidence"]
+            self.assertEqual(len(evidence["quant"]), 36)
+            self.assertEqual(len(evidence["scale"]), 36)
+            self.assertEqual(evidence["encoder_state"]["frame_index"], 0)
+            self.assertEqual(evidence["quant_prescale_state"], "MEASURED_TRACE")
+            self.assertEqual(evidence["packet_sha256"], hc.sha256(self.PACKET))
+
+    def test_key_checks_are_load_bearing_mutants(self):
+        source = Path(hc.__file__).read_text(encoding="utf-8")
+        tools = str(Path(hc.__file__).resolve().parent)
+        sys.path.insert(0, tools)
+        self.addCleanup(lambda: sys.path.remove(tools) if tools in sys.path else None)
+        for name, old, new in (
+                ("sample_bytes", 'or frame["sample_bytes"] != packet_bytes\n            ', ""),
+                ("allowed directory", "and entry.name in self.allowed_directories\n                  ", "and True\n                  ")):
+            with self.subTest(mutant=name):
+                self.assertIn(old, source)
+                directory = self.temp_root()
+                mutant_path = directory / ("mutant_%s.py" % name.replace(" ", "_"))
+                mutant_path.write_text(source.replace(old, new), encoding="utf-8")
+                spec = importlib.util.spec_from_file_location(
+                    "hc_mutant_%s" % name.replace(" ", "_"), mutant_path)
+                mutant = importlib.util.module_from_spec(spec)
+                spec.loader.exec_module(mutant)
+                if name == "sample_bytes":
+                    bad = self.trace(sample_bytes=len(self.PACKET) + 1)
+                    with self.assertRaisesRegex(RuntimeError, "invalid encoder output"):
+                        hc._parse_trace(json.dumps(bad).encode(), "filmscan3",
+                                        len(self.PACKET))
+                    self.assertIsNotNone(mutant._parse_trace(
+                        json.dumps(bad).encode(), "filmscan3", len(self.PACKET)))
+                else:
+                    scratch = directory / "scratch"
+                    scratch.mkdir()
+                    ledger = hc.HyperCineScratchLedger(scratch, 100)
+                    (scratch / "unexpected").mkdir()
+                    with self.assertRaisesRegex(RuntimeError, "unexpected scratch entry"):
+                        ledger.settle()
+                    self.assertEqual(mutant.HyperCineScratchLedger(scratch, 100).settle(), 0)
 
 
 if __name__ == "__main__":
