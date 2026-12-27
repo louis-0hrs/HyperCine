@@ -23,6 +23,7 @@
 #include <iostream>
 #include <set>
 #include <string>
+#include <utility>
 
 using namespace hypercine::standalone;
 using namespace hypercine::standalone::detail;
@@ -155,6 +156,141 @@ void Run(int w, int h, unsigned frames, bool hashes, EncoderDevice device,
               << " hashes=" << hashes
               << " full-packet/state/tables/dispatch/rollback/Reset\n";
 }
+
+uint64_t DiagnosticIdentity(const FilmScan3Frame& frame) {
+    return (frame.coefficient_fnv64[0] >> 24) & 0xffffffu;
+}
+
+uint64_t DiagnosticSerial(const FilmScan3Frame& frame) {
+    return frame.coefficient_fnv64[0] & 0xffffffu;
+}
+
+bool InactiveEncodeRefused(EncoderSession& session,
+                           const AlignedVector<std::uint8_t>& input,
+                           const EncoderSessionConfig& c) {
+    bool refused = false;
+    try { (void)session.Encode(input.data(), input.size(), c.input_stride_bytes); }
+    catch (const std::logic_error& error) {
+        refused = std::string(error.what()).find("inactive") != std::string::npos;
+    }
+    return refused;
+}
+
+void CheckInactiveCudaSession(EncoderSession& session) {
+    Require(!session.active() && session.geometry().width == 0 &&
+            session.geometry().height == 0 &&
+            session.geometry().sample_capacity_bytes == 0 &&
+            session.selection().frontend == nullptr &&
+            session.selection().status == BackendSelectionStatus::CapabilityRefused &&
+            session.config().backend == SessionBackend::CpuScalar &&
+            session.config().width == 1920 && session.config().height == 1080 &&
+            session.config().input_stride_bytes == 0 &&
+            session.config().diagnostic == DiagnosticMode::CoefficientFnv64,
+            "moved-from CUDA session kept old policy, geometry or frontend");
+}
+
+void MoveSession(EncoderDevice device) {
+    constexpr int w = 128, h = 24;
+    auto c = Config(w, h, false);
+    EncoderSession original(c, device);
+    const auto frontend = original.selection().frontend;
+    const auto geometry = original.geometry();
+    Require(original.active() &&
+            original.selection().effective.effective_backend == SessionBackend::Cuda &&
+            original.selection().fallback == ScalarFallbackReason::None &&
+            frontend && frontend->Backend() == FrontendBackend::Cuda,
+            "move source did not hold a live CUDA session");
+    FilmScan3Encoder scalar({w, h, static_cast<std::size_t>(c.max_sample_bytes)},
+                            WaveletIsa::Scalar);
+    AlignedVector<std::uint8_t> input(static_cast<std::size_t>(c.input_bytes), 0xa5);
+    Fill(input, c, 0);
+    auto before = CudaSpatialDispatchCount(*frontend);
+    const auto first = original.Encode(input.data(), input.size(), c.input_stride_bytes);
+    Equal(first, scalar.Encode(input.data(), input.size(), c.input_stride_bytes), false);
+    Dispatch(before, CudaSpatialDispatchCount(*frontend), first);
+    Require(DiagnosticIdentity(first) != 0,
+            "diagnostic-off CUDA session did not stamp its identity");
+
+    EncoderSession moved(std::move(original));
+    CheckInactiveCudaSession(original);
+    Require(moved.active() && moved.selection().frontend == frontend &&
+            moved.selection().effective.effective_backend == SessionBackend::Cuda &&
+            moved.selection().fallback == ScalarFallbackReason::None &&
+            moved.config().backend == SessionBackend::Cuda &&
+            moved.config().diagnostic == DiagnosticMode::None &&
+            moved.config().quality == c.quality &&
+            moved.config().width == c.width && moved.config().height == c.height &&
+            moved.config().input_stride_bytes == c.input_stride_bytes &&
+            moved.config().input_bytes == c.input_bytes &&
+            moved.geometry().width == geometry.width &&
+            moved.geometry().height == geometry.height &&
+            moved.geometry().sample_capacity_bytes == geometry.sample_capacity_bytes,
+            "move construction lost the CUDA frontend, profile or geometry");
+    const auto refused_before = CudaSpatialDispatchCount(*frontend);
+    Require(InactiveEncodeRefused(original, input, c) &&
+            CudaSpatialDispatchCount(*frontend) == refused_before,
+            "moved-from CUDA source answered Encode or reached the GPU");
+    original.Reset();
+    CheckInactiveCudaSession(original);
+    Require(InactiveEncodeRefused(original, input, c) &&
+            CudaSpatialDispatchCount(*frontend) == refused_before,
+            "Reset reactivated a moved-from CUDA session");
+
+    Fill(input, c, 1);
+    before = CudaSpatialDispatchCount(*frontend);
+    const auto second = moved.Encode(input.data(), input.size(), c.input_stride_bytes);
+    Equal(second, scalar.Encode(input.data(), input.size(), c.input_stride_bytes), false);
+    Dispatch(before, CudaSpatialDispatchCount(*frontend), second);
+    Require(DiagnosticIdentity(second) == DiagnosticIdentity(first) &&
+            DiagnosticSerial(second) == DiagnosticSerial(first) + 1u,
+            "move construction changed the diagnostic session identity or serial");
+
+    EncoderSession target(Config(256, 256, true), device);
+    const auto replaced = target.selection().frontend;
+    Require(target.active() && replaced && replaced != frontend &&
+            target.config().diagnostic == DiagnosticMode::CoefficientFnv64,
+            "move-assignment target was not an independent live CUDA session");
+    target = std::move(moved);
+    CheckInactiveCudaSession(moved);
+    Require(InactiveEncodeRefused(moved, input, c),
+            "move-assigned CUDA source answered Encode");
+    Require(target.active() && target.selection().frontend == frontend &&
+            target.selection().effective.effective_backend == SessionBackend::Cuda &&
+            target.selection().fallback == ScalarFallbackReason::None &&
+            target.config().backend == SessionBackend::Cuda &&
+            target.config().diagnostic == DiagnosticMode::None &&
+            target.config().quality == c.quality &&
+            target.config().width == c.width && target.config().height == c.height &&
+            target.geometry().width == geometry.width &&
+            target.geometry().height == geometry.height &&
+            target.geometry().sample_capacity_bytes == geometry.sample_capacity_bytes,
+            "move assignment lost or mixed the CUDA frontend, profile or geometry");
+
+    Fill(input, c, 2);
+    before = CudaSpatialDispatchCount(*frontend);
+    const auto third = target.Encode(input.data(), input.size(), c.input_stride_bytes);
+    Equal(third, scalar.Encode(input.data(), input.size(), c.input_stride_bytes), false);
+    Dispatch(before, CudaSpatialDispatchCount(*frontend), third);
+    Require(DiagnosticIdentity(third) == DiagnosticIdentity(first) &&
+            DiagnosticSerial(third) == DiagnosticSerial(second) + 1u,
+            "move assignment changed the diagnostic session identity or serial");
+
+    auto& self = target;
+    target = std::move(self);
+    Require(target.active() && target.selection().frontend == frontend &&
+            target.config().diagnostic == DiagnosticMode::None &&
+            target.geometry().sample_capacity_bytes == geometry.sample_capacity_bytes,
+            "self-move deactivated or altered the CUDA session");
+    Fill(input, c, 3);
+    before = CudaSpatialDispatchCount(*frontend);
+    const auto fourth = target.Encode(input.data(), input.size(), c.input_stride_bytes);
+    Equal(fourth, scalar.Encode(input.data(), input.size(), c.input_stride_bytes), false);
+    Dispatch(before, CudaSpatialDispatchCount(*frontend), fourth);
+    Require(DiagnosticIdentity(fourth) == DiagnosticIdentity(first) &&
+            DiagnosticSerial(fourth) == DiagnosticSerial(third) + 1u,
+            "self-move changed the diagnostic session identity or serial");
+    std::cout << "PASS CUDA session move construction/assignment, moved-from refusal, Reset and self-move\n";
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -169,6 +305,7 @@ int main(int argc, char** argv) try {
     for (auto size : {std::pair<int, int>{128, 24}, {256, 256}, {1280, 720}, {1920, 1080},
                       {2048, 1080}, {3840, 2160}})
         Run(size.first, size.second, 1, true, device, {}, dump);
+    MoveSession(device);
     std::promise<void> start;
     const auto ready = start.get_future().share();
     std::promise<void> on_prepared, off_prepared;

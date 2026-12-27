@@ -138,6 +138,16 @@ bool TaskContext::input_published(std::size_t index) const {
     return graph_.input_published(node_, index);
 }
 BufferVersion TaskContext::input(std::size_t index) const { return graph_.input(node_, index); }
+void TaskContext::wait_for_input(std::size_t index, const TaskKey& expected,
+                                 std::chrono::milliseconds timeout) const {
+    graph_.wait_for_input(node_, index, expected, timeout);
+}
+bool TaskContext::input_published(std::size_t index, const TaskKey& expected) const {
+    return graph_.input_published(node_, index, expected);
+}
+BufferVersion TaskContext::input(std::size_t index, const TaskKey& expected) const {
+    return graph_.input(node_, index, expected);
+}
 bool DecodeTaskGraph::cancellation_requested() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return stop_;
@@ -359,6 +369,68 @@ BufferVersion DecodeTaskGraph::input(std::size_t node, std::size_t input) const 
     std::lock_guard<std::mutex> lock(mutex_);
     if (node >= nodes_.size() || input >= nodes_[node].sources.size()) return {};
     return admitted_input(nodes_[nodes_[node].sources[input]]);
+}
+// S1 (issue #195). One declared input, admitted by the producer relation
+// instead of by the declared position. The ordinal only bounds the request and
+// keeps the call shape; the key is the edge. `declared` and `sources` are built
+// together in the constructor and have one entry per declared input, so the same
+// index reads both.
+std::size_t DecodeTaskGraph::source_of_locked(std::size_t node, std::size_t input,
+                                             const TaskKey& expected) const {
+    if (node >= nodes_.size()) return no_node;
+    const Node& consumer = nodes_[node];
+    // Ordinal bound: a caller cannot probe an edge this consumer never declared.
+    if (input >= consumer.sources.size()) return no_node;
+    // Key relation: the declared key selects the producer. An ordinal that holds
+    // another key does not veto it -- the order of TaskSpec::inputs was the
+    // reported defect, not an admission rule.
+    const auto& declared = consumer.task.inputs;
+    for (std::size_t k = 0; k < declared.size(); ++k)
+        if (declared[k] == expected) return consumer.sources[k];
+    return no_node;
+}
+BufferVersion DecodeTaskGraph::input(std::size_t node, std::size_t input,
+                                     const TaskKey& expected) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::size_t source = source_of_locked(node, input, expected);
+    // Fail-closed: an undeclared key is not an edge of this consumer, so it
+    // has no payload to expose under that name.
+    if (source == no_node) return {};
+    return admitted_input(nodes_[source]);
+}
+// Bounded typed wait (S1). Same precedence as the untyped gate: stop or the
+// first error throws before any version is considered. A key that no declared
+// input names is not an edge and never becomes published for it, so it throws
+// without parking. A version that source_of_locked() admits but admitted_input()
+// refuses is not a readable input of this generation, so the caller keeps
+// waiting instead of receiving bytes the typed read would refuse.
+void DecodeTaskGraph::wait_for_input(std::size_t node, std::size_t input,
+                                    const TaskKey& expected,
+                                    std::chrono::milliseconds timeout) const {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (node >= nodes_.size() || input >= nodes_[node].sources.size())
+        throw std::out_of_range("no such input");
+    const std::size_t source_index = source_of_locked(node, input, expected);
+    if (source_index == no_node) throw PublicationTimeout();
+    const Node& source = nodes_[source_index];
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        // Precedence: stop or a recorded error is terminal even when this
+        // source already published a version. The caller has read no payload
+        // byte when this throws.
+        if (stop_ || error_ != GraphError::None) throw PublicationTimeout();
+        if (admitted_input(source).valid()) return;
+        if (std::chrono::steady_clock::now() >= deadline) throw PublicationTimeout();
+        // Releases the mutex; publish()/fail_locked() can then take it.
+        changed_.wait_until(lock, deadline);
+    }
+}
+bool DecodeTaskGraph::input_published(std::size_t node, std::size_t input,
+                                     const TaskKey& expected) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::size_t source = source_of_locked(node, input, expected);
+    if (source == no_node) return false;
+    return admitted_input(nodes_[source]).valid();
 }
 // Bounded consumer wait (T2/T4). One mutex, one condition variable, no spin and
 // no polling loop over the version word: every unproductive iteration is parked

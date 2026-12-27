@@ -70,9 +70,11 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/validation/ISSUE321_INDEPENDENT_RECHECK_20261031.md',
     'docs/validation/ISSUE363_DOCUMENTED_BASELINE_20261213.md',
     'docs/validation/ISSUE383_EDGES_CASE_20261211.md',
+    'docs/validation/ISSUE383_PERSISTENT_REPEAT_20261214.md',
     'docs/validation/ISSUE383_QUALITY_MATRIX_20261211.md',
     'docs/validation/ISSUE383_WINDOWS_NATIVE_20261211.md',
     'docs/validation/ISSUE429_WINDOWS_LAUNCH_TIMING_20261212.md',
+    'docs/validation/OUTPUT_OWNERSHIP_367_S5_20261216.md',
     'docs/validation/RGB444_SAMPLE_BOUNDS_364_20261211.md',
     # S5 native qualification reports one 2026-12-16 Windows run at source
     # 5778a97; the frozen tree it quotes (837528ef...) is the identity that

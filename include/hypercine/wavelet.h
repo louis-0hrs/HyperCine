@@ -336,6 +336,49 @@ HyperCineStatus HyperCine_ForwardVertical26_NEON(
 );
 
 /**
+ * @brief ARM64 NEON 1-level 2-6 inverse vertical wavelet.
+ *
+ * Explicit opt-in. Not selected by WaveletIsa::Auto, by the process-global
+ * forward switch, or by HyperCine_InverseVertical26_CPU, which stays scalar.
+ * Argument checks match the scalar inverse, including on builds without NEON.
+ * A valid request returns HYPERCINE_STATUS_NOT_SUPPORTED when NEON is not
+ * compiled in, and does not write the destination.
+ */
+HyperCineStatus HyperCine_InverseVertical26_NEON(
+    const int16_t* lowpass, int low_stride,
+    const int16_t* highpass, int high_stride,
+    int width, int height,
+    int16_t* dst, int dst_stride
+);
+
+/**
+ * @brief ARM64 NEON 1-level 2-6 inverse horizontal wavelet.
+ *
+ * Same opt-in contract as HyperCine_InverseVertical26_NEON.
+ */
+HyperCineStatus HyperCine_InverseHorizontal26_NEON(
+    const int16_t* lowpass, int low_stride,
+    const int16_t* highpass, int high_stride,
+    int width, int height,
+    int16_t* dst, int dst_stride
+);
+
+/**
+ * @brief ARM64 NEON 1-level 2-6 inverse spatial wavelet.
+ *
+ * Vertical then horizontal, same order as HyperCine_InverseSpatial2D_CPU.
+ * Same opt-in contract: the scalar spatial entry stays scalar.
+ */
+HyperCineStatus HyperCine_InverseSpatial2D_NEON(
+    const int16_t* ll, int ll_stride,
+    const int16_t* lh, int lh_stride,
+    const int16_t* hl, int hl_stride,
+    const int16_t* hh, int hh_stride,
+    int subband_width, int subband_height,
+    int16_t* dst, int dst_stride
+);
+
+/**
  * @brief CUDA 2D 1-Level 2-6 Spatial Inverse Wavelet Transform.
  */
 HyperCineStatus HyperCine_InverseSpatial2D_CUDA(

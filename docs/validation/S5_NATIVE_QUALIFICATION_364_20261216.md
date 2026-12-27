@@ -17,6 +17,25 @@ same path: the native Windows receipt (#611) and the native Linux receipt
 and tree; neither replaces the other's evidence. The tested source is
 historical and the receipt is not re-counted at later `main` commits.
 
+## Integration refresh — 2026-12-27
+
+The #611 branch incorporated `main` at
+`501704cfe2953b648f330ad751b3da2ca8eb5025` (tree
+`0203eadb567b6fa303a0375d151f78eb3eaad1ec`). At that revision, the
+receipt on `main` is still the Linux-only #628 version (blob
+`2de1a2af136c1df56366348de5b281b5a9b92138`). The merged receipt adds
+back the Windows evidence and keeps the Linux results. The accompanying
+upstream guard test classifies this document as a historical receipt, so
+its frozen-tree quote is not treated as a live policy literal.
+
+The integration tree is not the measured source. `CMakeLists.txt`,
+`ci/run_standalone.py`, and `ci/test_standalone_gate.py` have changed
+since the native runs. The native Windows 190, Linux CPU 190 and Linux
+Vulkan 191 counts below apply only to `5778a97` and are not current-head
+qualification. Fresh local checks for the refresh are reported on #611
+separately from the original runs. The S1 index is still absent at the
+`main` revision above (see #453).
+
 ## Identities
 
 - Tested source: `origin/main` read back before and after
@@ -196,9 +215,9 @@ FFmpeg 7.1.5-0+deb13u1.
 
 ## Negative control
 
-A disposable linked worktree at the exact SHA in `/tmp/hc364-s5-negctl`, one newline appended to
-`upstream/.github/workflows/cineform.yml`, then
-`python3 ci/check_upstream_immutable.py --repo /tmp/hc364-s5-negctl` gave exit 1 and
+In a disposable linked worktree at the exact SHA, one newline was appended to
+`upstream/.github/workflows/cineform.yml`; then
+`python3 ci/check_upstream_immutable.py --repo <disposable-worktree>` gave exit 1 and
 `FAIL: upstream worktree bytes differ from the frozen SDK`; the worktree was removed and the lane is
 clean. Suite mutation/negative tests also passed: `p6_sdk_gap_negative_controls`,
 `cuda_filmscan3_output_dir_negative`, `filmscan3_geometry_negative_gate`,

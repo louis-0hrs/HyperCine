@@ -10,6 +10,8 @@ import io
 import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -17,8 +19,10 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import p6_writer_parity as gate
 import p6_output_paths as paths
+import validate_p6_output_integration as integration
 from test_p6_profile_measure import P6ProfileReportSafety
 
 
@@ -730,6 +734,47 @@ class OutputOwnership(unittest.TestCase):
         finally:
             index.write_bytes(original)
         self.assertEqual(self.tree_snapshot(), before)
+
+
+class PeerPairLifecycle(unittest.TestCase):
+    """Bounded timeout/early-exit/partial-launch controls for the peer pair."""
+
+    def test_lifecycle_control_bounds_timeout_early_exit_and_partial_launch(self):
+        with tempfile.TemporaryDirectory(prefix="p6-pair-lifecycle-") as temporary:
+            root = Path(temporary).resolve()
+            timed_out, early, partial = integration.lifecycle_control(root)
+        self.assertGreaterEqual(timed_out, 1.5)
+        self.assertLess(timed_out, 20.0)
+        self.assertLess(early, 20.0)
+        self.assertLess(partial, 20.0)
+
+    def test_lifecycle_control_is_bound_to_process_tree_termination(self):
+        # Causal mutation: without tree termination the peer's inherited-pipe
+        # child survives and the control must go red.
+        if os.name == "nt":
+            mutation = mock.patch.object(integration, "_process_job", lambda: None)
+        else:
+            mutation = mock.patch.object(integration.os, "killpg", lambda *args: None)
+        with tempfile.TemporaryDirectory(prefix="p6-pair-mutant-") as temporary:
+            root = Path(temporary).resolve()
+            try:
+                with mutation, self.assertRaisesRegex(
+                        integration.IntegrationFailure, "left an owned child alive"):
+                    integration.lifecycle_control(root, cleanup_timeout=0.5)
+            finally:
+                for path in root.rglob("child-*.pid"):
+                    self._kill_orphan(int(path.read_text(encoding="ascii")))
+
+    @staticmethod
+    def _kill_orphan(pid):
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":
