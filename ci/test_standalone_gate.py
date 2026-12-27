@@ -715,6 +715,271 @@ class RequiredCommandBindingTests(unittest.TestCase):
             self.assertIn(key, segment)
 
 
+class ConditionalCommandBindingTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+    name = 'vulkan_packet_parity'
+
+    @staticmethod
+    def platforms():
+        return (
+            (PurePosixPath, PurePosixPath('/Work/Project'), '/test/python',
+             PurePosixPath('/Work/Build')),
+            (PureWindowsPath, PureWindowsPath('C:/Work/Project'), 'C:/Python/python.exe',
+             PureWindowsPath('C:/Work/Build')),
+        )
+
+    @classmethod
+    def canonical_document(cls, path_class, build):
+        executable = path_class(build) / (
+            'test_vulkan_packet_parity.exe' if path_class is PureWindowsPath
+            else 'test_vulkan_packet_parity')
+        return {'tests': [{
+            'name': cls.name,
+            'command': [str(executable)],
+            'properties': [
+                {'name': 'LABELS', 'value': ['vulkan', 'encoder']},
+                {'name': 'TIMEOUT', 'value': 1800},
+                {'name': 'SKIP_RETURN_CODE', 'value': 77}]}]}
+
+    def test_enabled_registration_is_bound_and_disabled_is_not_required(self):
+        for path_class, root, python, build in self.platforms():
+            document = self.canonical_document(path_class, build)
+            for value in ('ON', 'TRUE', 'YES', 'Y', '1', '2', 'custom', 'on', 'true'):
+                cache = {'HYPERCINE_ENABLE_VULKAN': value}
+                with self.subTest(path_class=path_class.__name__, enabled=value):
+                    self.assertIn(self.name, required_tests(cache))
+                    runner.validate_conditional_commands(
+                        document, cache, root, python, build, path_class)
+                    if path_class is PureWindowsPath:
+                        runner.validate_conditional_commands(
+                            document, cache, r'c:\work\PROJECT', r'c:\python\PYTHON.EXE',
+                            r'c:\work\build', path_class)
+                    with self.assertRaisesRegex(ValueError, self.name):
+                        runner.validate_conditional_commands(
+                            {'tests': []}, cache, root, python, build, path_class)
+            for value in ('', '0', 'OFF', 'NO', 'FALSE', 'N', 'IGNORE', 'NOTFOUND',
+                          'device-NOTFOUND', 'off', 'false'):
+                cache = {'HYPERCINE_ENABLE_VULKAN': value}
+                with self.subTest(path_class=path_class.__name__, disabled=value):
+                    self.assertNotIn(self.name, required_tests(cache))
+                    runner.validate_conditional_commands(
+                        {'tests': []}, cache, root, python, build, path_class)
+            self.assertEqual(required_tests({}), REQUIRED)
+
+    def test_conditional_registration_mutations_are_rejected(self):
+        for path_class, root, python, build in self.platforms():
+            cache = {'HYPERCINE_ENABLE_VULKAN': 'ON'}
+            document = self.canonical_document(path_class, build)
+            runner.validate_conditional_commands(
+                document, cache, root, python, build, path_class)
+            executable = 'test_vulkan_filmscan3.exe' if path_class is PureWindowsPath \
+                else 'test_vulkan_filmscan3'
+            other_real_test = str(path_class(build) / executable)
+            mutations = {
+                'missing': lambda tests: tests.clear(),
+                'duplicate': lambda tests: tests.append(copy.deepcopy(tests[0])),
+                'other-real-test': lambda tests: tests[0].__setitem__(
+                    'command', [other_real_test]),
+                'extra-gpu-required': lambda tests: tests[0]['command'].append(
+                    '--gpu-required'),
+                'renamed-target': lambda tests: tests[0]['command'].__setitem__(
+                    0, tests[0]['command'][0].replace('packet_parity', 'other')),
+                'labels-missing': lambda tests: tests[0]['properties'][0].__setitem__(
+                    'value', ['encoder']),
+                'labels-extra': lambda tests: tests[0]['properties'][0].__setitem__(
+                    'value', ['vulkan', 'encoder', 'extra']),
+                'labels-unknown': lambda tests: tests[0]['properties'][0].__setitem__(
+                    'value', ['vulkan', 'unknown-label']),
+                'labels-gpu-required': lambda tests: tests[0]['properties'][0].__setitem__(
+                    'value', ['vulkan', 'encoder', 'gpu-required']),
+                'timeout-int': lambda tests: tests[0]['properties'][1].__setitem__(
+                    'value', 1801),
+                'timeout-float': lambda tests: tests[0]['properties'][1].__setitem__(
+                    'value', 1800.5),
+                'timeout-bool': lambda tests: tests[0]['properties'][1].__setitem__(
+                    'value', True),
+                'timeout-string': lambda tests: tests[0]['properties'][1].__setitem__(
+                    'value', '1800'),
+                'timeout-missing': lambda tests: tests[0]['properties'].pop(1),
+                'skip-other': lambda tests: tests[0]['properties'][2].__setitem__(
+                    'value', 76),
+                'skip-bool': lambda tests: tests[0]['properties'][2].__setitem__(
+                    'value', True),
+                'skip-string': lambda tests: tests[0]['properties'][2].__setitem__(
+                    'value', '77'),
+                'skip-missing': lambda tests: tests[0]['properties'].pop(2),
+            }
+            for label, mutate in mutations.items():
+                changed = copy.deepcopy(document)
+                mutate(changed['tests'])
+                with self.subTest(path_class=path_class.__name__, label=label), \
+                     self.assertRaisesRegex(ValueError, self.name):
+                    runner.validate_conditional_commands(
+                        changed, cache, root, python, build, path_class)
+
+    def test_cmake_registration_and_runner_order_match_the_spec(self):
+        self.assertNotIn(self.name, REQUIRED)
+        self.assertEqual(set(runner.CONDITIONAL_COMMAND_SPECS), {self.name})
+        option, templates, labels, timeout, skip = \
+            runner.CONDITIONAL_COMMAND_SPECS[self.name]
+        self.assertEqual(option, 'HYPERCINE_ENABLE_VULKAN')
+        self.assertEqual(templates, ('{target:test_vulkan_packet_parity}',))
+        self.assertEqual(set(labels), {'encoder', 'vulkan'})
+        self.assertNotIn('gpu-required', labels)
+        cmake = (self.root / 'CMakeLists.txt').read_text(encoding='utf-8')
+        marker = ('if(HYPERCINE_ENABLE_VULKAN)\n'
+                  '            add_executable(test_vulkan_packet_parity')
+        self.assertIn(marker, cmake)
+        registration = cmake[cmake.index(marker):].split(
+            'add_test(NAME vulkan_packet_parity', 1)[1]
+        registration = registration.split(f'set_tests_properties({self.name}', 1)[0]
+        self.assertIn('COMMAND test_vulkan_packet_parity)', registration)
+        properties = cmake[cmake.index(marker):].split(
+            f'set_tests_properties({self.name}', 1)[1].split(')', 1)[0]
+        self.assertIn('LABELS "vulkan;encoder"', properties)
+        self.assertIn('SKIP_RETURN_CODE ' + str(skip), properties)
+        self.assertIn('TIMEOUT ' + str(timeout), properties)
+        self.assertNotIn('gpu-required', properties)
+        source = (self.root / 'ci' / 'run_standalone.py').read_text(encoding='utf-8')
+        call = source.index('validate_conditional_commands(document, cache, Path')
+        self.assertLess(source.index('validate_required_commands(document, Path'), call)
+        self.assertLess(call, source.index("(build / 'registered-tests.json').write_text"))
+        self.assertLess(call, source.index('ctest_execution_command(ctest, parallel_jobs, junit)'))
+        segment = source[call:source.index("if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT')", call)]
+        self.assertIn("cache['_Python3_EXECUTABLE']", segment)
+
+    @staticmethod
+    def runner_document(source, python, build, tools, vulkan_enabled):
+        source = Path(source)
+        tests = []
+        required = runner.required_expected_commands(source, python, build, Path, tools)
+        for name, spec in required.items():
+            tests.append({'name': name, 'command': list(spec['command']),
+                          'properties': [
+                              {'name': 'LABELS', 'value': list(spec['labels'])},
+                              {'name': 'TIMEOUT', 'value': float(spec['timeout'])}]})
+        for name, spec in runner.vc5_expected_commands(source, python, build, Path).items():
+            tests.append({'name': name, 'command': list(spec['command']),
+                          'properties': [
+                              {'name': 'LABELS', 'value': list(spec['labels'])},
+                              {'name': 'TIMEOUT', 'value': float(spec['timeout'])}]})
+        python_text = str(python)
+        compat = {
+            'compat_qualification_matrix': [
+                python_text, '-B', str(source / 'tests/test_compat_qualification.py')],
+            'compat_qualification_matrix_optimized': [
+                python_text, '-B', '-O', str(source / 'tests/test_compat_qualification.py')],
+            'compat_qualification_committed_matrix': [
+                python_text, '-B', str(source / 'tools/compat_qualification.py'),
+                '--verify', str(source / 'tests/compatibility/matrix.json'),
+                '--fixtures', str(source / 'tests/fixtures')],
+        }
+        for name, command in compat.items():
+            labels, timeout = runner.COMPAT_COMMAND_PROPERTIES[name]
+            tests.append({'name': name, 'command': command,
+                          'properties': [
+                              {'name': 'LABELS', 'value': list(labels)},
+                              {'name': 'TIMEOUT', 'value': float(timeout)}]})
+        tests.append({
+            'name': 'standalone_gate_guardrails',
+            'command': [python_text, '-B', str(source / 'ci/test_standalone_gate.py')],
+            'properties': [
+                {'name': 'LABELS', 'value': ['validation', 'gate-integrity']},
+                {'name': 'TIMEOUT', 'value': 180}]})
+        if vulkan_enabled:
+            suffix = '.exe' if bool(Path('C:/build').drive) else ''
+            tests.append({
+                'name': 'vulkan_packet_parity',
+                'command': [str(Path(build) / ('test_vulkan_packet_parity' + suffix))],
+                'properties': [
+                    {'name': 'LABELS', 'value': ['vulkan', 'encoder']},
+                    {'name': 'TIMEOUT', 'value': 1800},
+                    {'name': 'SKIP_RETURN_CODE', 'value': 77}]})
+        return {'tests': tests}
+
+    def test_runner_invocation_binds_and_rejects_the_vulkan_registration(self):
+        import xml.etree.ElementTree as ET
+        source = self.root
+        python = sys.executable
+        with tempfile.TemporaryDirectory() as directory:
+            directory = Path(directory)
+            build = directory / 'build'
+            build.mkdir()
+            tools = {
+                'ffmpeg': str(directory / 'ffmpeg'),
+                'ffprobe': str(directory / 'ffprobe'),
+                'cmake': str(directory / 'cmake')}
+            cache_lines = [
+                'HYPERCINE_BUILD_STANDALONE:BOOL=ON',
+                'HYPERCINE_BUILD_UPSTREAM:BOOL=OFF',
+                'HYPERCINE_ENABLE_CUDA:BOOL=OFF',
+                'HYPERCINE_BUILD_TESTS:BOOL=ON',
+                'HYPERCINE_REQUIRE_EXTERNAL_DECODE:BOOL=ON',
+                'HYPERCINE_ENABLE_VULKAN:BOOL=ON',
+                '_Python3_EXECUTABLE:FILEPATH=' + python,
+                'CMAKE_COMMAND:FILEPATH=' + tools['cmake'],
+                'HYPERCINE_FFMPEG_EXECUTABLE:FILEPATH=' + tools['ffmpeg'],
+                'HYPERCINE_FFPROBE_EXECUTABLE:FILEPATH=' + tools['ffprobe']]
+            (build / 'CMakeCache.txt').write_text('\n'.join(cache_lines) + '\n')
+            (build / 'compile_commands.json').write_text(
+                '[{"command": "cl /c src/core/x.cpp"}]\n')
+
+            def invoke(document):
+                names = [test['name'] for test in document['tests']]
+                state = {'ran': 0}
+
+                def run_command(command, check=False, **kwargs):
+                    if '--output-junit' in command:
+                        junit = Path(command[command.index('--output-junit') + 1])
+                        root = ET.Element('testsuite')
+                        for name in names:
+                            ET.SubElement(root, 'testcase', name=name, status='run')
+                        ET.ElementTree(root).write(junit, encoding='utf-8',
+                                                   xml_declaration=True)
+                        state['ran'] += 1
+                    return subprocess.CompletedProcess(command, 0)
+
+                closure = runner.vc5_contract_closure(
+                    runner.vc5_command_test_files(document, source, Path), source, Path)
+                with patch('sys.argv', ['run_standalone.py', '--build-dir', str(build),
+                                        '--system', 'Windows', '--machine', 'x86_64']), \
+                     patch.object(runner.platform, 'system', return_value='Windows'), \
+                     patch.object(runner.platform, 'machine', return_value='AMD64'), \
+                     patch.object(runner, 'verify_upstream'), \
+                     patch.object(runner, 'vc5_inventory_entries',
+                                  return_value=list(closure)), \
+                     patch.object(runner.subprocess, 'run', side_effect=run_command), \
+                     patch.object(runner.subprocess, 'check_output',
+                                  return_value=json.dumps(document)):
+                    main()
+                return state['ran']
+
+            document = self.runner_document(source, python, build, tools, True)
+            self.assertEqual(invoke(document), 1)
+            result = json.loads((build / 'standalone-gate.json').read_text())
+            self.assertEqual(result['status'], 'PASS')
+            self.assertEqual(result['registered_tests'], len(document['tests']))
+
+            mutant = copy.deepcopy(document)
+            for test in mutant['tests']:
+                if test['name'] == self.name:
+                    test['command'] = [str(build / (
+                        'test_vulkan_filmscan3.exe' if bool(Path('C:/build').drive)
+                        else 'test_vulkan_filmscan3'))]
+            with self.assertRaisesRegex(ValueError, self.name):
+                invoke(mutant)
+            self.assertFalse((build / 'standalone-gate.json').exists())
+
+            off_document = self.runner_document(source, python, build, tools, False)
+            cache = (build / 'CMakeCache.txt').read_text().replace(
+                'HYPERCINE_ENABLE_VULKAN:BOOL=ON', 'HYPERCINE_ENABLE_VULKAN:BOOL=OFF')
+            (build / 'CMakeCache.txt').write_text(cache)
+            self.assertEqual(invoke(off_document), 1)
+            result = json.loads((build / 'standalone-gate.json').read_text())
+            self.assertEqual(result['status'], 'PASS')
+            self.assertEqual(result['registered_tests'], len(off_document['tests']))
+
+
 class RequiredCommandFixtureSourceTests(unittest.TestCase):
     root = Path(__file__).resolve().parent.parent
     fixture_sources = {

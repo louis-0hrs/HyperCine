@@ -178,14 +178,34 @@ def cmake_enabled(value):
             and not value.endswith('-NOTFOUND'))
 
 
+# Backend-dependent registrations required only when their CMake cache option
+# is enabled. Each entry is (option, command templates, label set, timeout
+# seconds, skip return code). The ordinary registration is optional,
+# software-capable evidence: it may exit 77 when no device is present.
+# Explicit --gpu-required runs remain separate native evidence, so the label
+# set excludes gpu-required and the bound command is the bare target. The
+# 1800 s ceiling keeps software Vulkan (llvmpipe/lavapipe) bounded but viable.
+CONDITIONAL_COMMAND_SPECS = {
+    'vulkan_packet_parity': (
+        'HYPERCINE_ENABLE_VULKAN', ('{target:test_vulkan_packet_parity}',),
+        ('encoder', 'vulkan'), 1800, 77),
+}
+
+
+def conditional_tests(cache):
+    """Return the conditional CTest names enabled by the CMake cache."""
+    return {name for name, (option, _templates, _labels, _timeout, _skip)
+            in CONDITIONAL_COMMAND_SPECS.items()
+            if cmake_enabled(cache.get(option, ''))}
+
+
 def required_tests(cache):
     required = set(REQUIRED)
     if cache.get('HYPERCINE_REFERENCE_CORPUS_ROOT'):
         required |= {'windows_reference_binaries', 'filmscan3_actual_tier_a'}
     if cache.get('HYPERCINE_FS3_SEQUENCE_ROOT'):
         required.add('filmscan3_actual_sequence')
-    if cmake_enabled(cache.get('HYPERCINE_ENABLE_VULKAN', '')):
-        required.add('vulkan_packet_parity')
+    required |= conditional_tests(cache)
     if cmake_enabled(cache.get('HYPERCINE_ENABLE_METAL', '')):
         required |= {'filmscan3_metal_required', 'filmscan3_metal_4k_ffmpeg_gate',
                      'filmscan3_metal_4k_encoder', 'filmscan3_metal_multisession',
@@ -753,6 +773,45 @@ def validate_required_commands(document, source, python, build, path_class=Path,
         _validate_required_properties(name, matches[0], labels, timeout)
 
 
+def validate_conditional_commands(document, cache, source, python, build,
+                                  path_class=Path):
+    """Bind enabled conditional registrations to their canonical CTest entries."""
+    source, build = path_class(source), path_class(build)
+    for name, (option, templates, labels_expected, timeout_expected,
+               skip_expected) in CONDITIONAL_COMMAND_SPECS.items():
+        if not cmake_enabled(cache.get(option, '')):
+            continue
+        matches = [test for test in document['tests'] if test.get('name') == name]
+        if len(matches) != 1:
+            raise ValueError('missing/duplicate conditional CTest registration: ' + name)
+        expected = []
+        path_tokens = []
+        for template in templates:
+            expected.append(_required_token(template, source, python, build,
+                                            path_class, None))
+            path_tokens.append('{' in template)
+        actual = matches[0].get('command')
+        if not isinstance(actual, list) or len(actual) != len(expected):
+            raise ValueError('invalid conditional CTest command: ' + name)
+        for got, want, path_token in zip(actual, expected, path_tokens):
+            if not isinstance(got, str) or (path_class(got) != path_class(want)
+                                           if path_token else got != want):
+                raise ValueError('invalid conditional CTest command: ' + name)
+        properties = {prop.get('name'): prop.get('value')
+                      for prop in matches[0].get('properties', [])}
+        labels = properties.get('LABELS')
+        if (not isinstance(labels, list) or len(labels) != len(labels_expected)
+                or any(not isinstance(label, str) for label in labels)
+                or set(labels) != set(labels_expected)):
+            raise ValueError('invalid conditional CTest labels: ' + name)
+        value = properties.get('TIMEOUT')
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != timeout_expected:
+            raise ValueError('invalid conditional CTest timeout: ' + name)
+        value = properties.get('SKIP_RETURN_CODE')
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != skip_expected:
+            raise ValueError('invalid conditional CTest skip return code: ' + name)
+
+
 def completed_tests(path, registered):
     root = ET.parse(path).getroot()
     cases = list(root.iter('testcase'))
@@ -815,6 +874,8 @@ def main():
                               tools={'ffmpeg': cache['HYPERCINE_FFMPEG_EXECUTABLE'],
                                      'ffprobe': cache['HYPERCINE_FFPROBE_EXECUTABLE'],
                                      'cmake': cache.get('CMAKE_COMMAND', 'cmake')})
+    validate_conditional_commands(document, cache, Path(__file__).resolve().parents[1],
+                                  cache['_Python3_EXECUTABLE'], build)
     if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT') and 'scalar_inverse_original_six_pairs' not in registered:
         raise ValueError('requested original scalar replay not registered')
     (build / 'registered-tests.json').write_text(json.dumps(document, indent=2) + '\n')
