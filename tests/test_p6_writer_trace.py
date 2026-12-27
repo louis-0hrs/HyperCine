@@ -265,17 +265,30 @@ class StrictWriterPublication(unittest.TestCase):
         trace['frames'][11]['fs_rate_limiter'] = 19
         self.invoke(trace, mismatch=True)
 
+    def reject_trace(self, trace, diagnostic):
+        samples = mock.Mock(spec=gate.Directory)
+        samples.read.return_value = json.dumps(trace).encode('ascii')
+        sequence = {'band_hashes': [_HASHES] * len(self.trace['frames'])}
+        out, err = io.StringIO(), io.StringIO()
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            with self.assertRaisesRegex(SystemExit, diagnostic) as error:
+                gate._read_trace(samples, 'filmscan3', self.trace['frames'], sequence)
+        self.assertNotIn(_SENTINEL, out.getvalue())
+        self.assertNotIn(_SENTINEL, err.getvalue())
+        self.assertNotIn(_SENTINEL, str(error.exception))
+        samples.read.assert_called_once_with('trace.json', gate.MAX_TRACE_BYTES)
+
     def test_strict_malformed_and_missing_rate_fields(self):
         for field in ('fs_rate_limiter', 'previous_sample_bytes', 'fs_overbitrate'):
             for value in (_SENTINEL, {'value': _SENTINEL}, False, 0.0, None):
                 with self.subTest(field=field, kind=type(value).__name__):
                     trace = copy.deepcopy(self.trace)
                     trace['frames'][-1][field] = value
-                    self.invoke(trace, 'invalid encoder trace field ' + field)
+                    self.reject_trace(trace, 'invalid encoder trace field ' + field)
             with self.subTest(field=field, kind='missing'):
                 trace = copy.deepcopy(self.trace)
                 del trace['frames'][-1][field]
-                self.invoke(trace, 'invalid encoder trace field ' + field)
+                self.reject_trace(trace, 'invalid encoder trace field ' + field)
 
     def test_strict_malformed_quant_and_scale(self):
         for field in ('quant', 'scale'):
@@ -283,12 +296,23 @@ class StrictWriterPublication(unittest.TestCase):
                 with self.subTest(field=field, value=value):
                     trace = copy.deepcopy(self.trace)
                     trace['frames'][-1][field] = value
-                    self.invoke(trace, 'invalid encoder trace field ' + field)
+                    self.reject_trace(trace, 'invalid encoder trace field ' + field)
 
     def test_strict_malformed_audit_evidence(self):
         for field, value, diagnostic in (
                 ('sample_bytes', True, 'invalid encoder trace field sample_bytes'),
                 ('cuda_spatial_launches', 6.0, 'invalid encoder trace field cuda_spatial_launches'),
+                ('coefficient_fnv64', _HASHES[:-1] + [_SENTINEL], 'invalid encoder trace band hashes')):
+            with self.subTest(field=field):
+                trace = copy.deepcopy(self.trace)
+                trace['frames'][-1][field] = value
+                self.reject_trace(trace, diagnostic)
+        self.reject_trace(dict(self.trace, cuda_sm=86.0), 'requires an SM86 CUDA audit trace')
+
+    def test_strict_late_trace_and_envelope_refused_without_report(self):
+        for field, value, diagnostic in (
+                ('fs_rate_limiter', False, 'invalid encoder trace field fs_rate_limiter'),
+                ('quant', [1]*35, 'invalid encoder trace field quant'),
                 ('coefficient_fnv64', _HASHES[:-1] + [_SENTINEL], 'invalid encoder trace band hashes')):
             with self.subTest(field=field):
                 trace = copy.deepcopy(self.trace)

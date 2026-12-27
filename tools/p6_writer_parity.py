@@ -332,6 +332,28 @@ def _plan(root, index, profiles, geometry, maximum, stack, require_windows_cuda=
     return plans
 
 
+def _read_trace(samples, profile, chosen, sequence):
+    try:
+        document = json.loads(samples.read("trace.json", MAX_TRACE_BYTES), object_pairs_hook=_trace_object)
+    except (ValueError, RecursionError):
+        # Parser diagnostics are not a publication channel for encoder data.
+        raise SystemExit("invalid encoder trace JSON") from None
+    trace = document.get("frames") if isinstance(document, dict) else None
+    if not isinstance(trace, list) or any(
+            not isinstance(frame, dict) or type(frame.get("frame_index")) is not int
+            for frame in trace):
+        raise SystemExit("%s: trace frames (invalid shape/index type) do not match requested" % profile)
+    expected_indices = [f["frame_index"] for f in chosen]
+    actual_indices = [t.get("frame_index") for t in trace]
+    if actual_indices != expected_indices:
+        raise SystemExit("%s: trace frames (count/order) do not match requested" % profile)
+    if sequence and (document.get("profile") != "filmscan3" or not _int_is(document.get("cuda_sm"), 86)):
+        raise SystemExit("FilmScan3 sequence requires an SM86 CUDA audit trace")
+    for idx, actual in zip(expected_indices, trace):
+        _validate_trace_frame(actual, idx, strict=sequence is not None)
+    return trace
+
+
 def _measure(plan, work, encoder_path, stack):
     profile = plan["profile"]
     directory = stack.enter_context(work.child(profile, create=True))
@@ -363,25 +385,8 @@ def _measure(plan, work, encoder_path, stack):
     work.visible()
     directory.visible()
     samples = stack.enter_context(directory.child("samples"))
-    try:
-        document = json.loads(samples.read("trace.json", MAX_TRACE_BYTES), object_pairs_hook=_trace_object)
-    except (ValueError, RecursionError):
-        # Parser diagnostics are not a publication channel for encoder data.
-        raise SystemExit("invalid encoder trace JSON") from None
-    trace = document.get("frames") if isinstance(document, dict) else None
-    if not isinstance(trace, list) or any(
-            not isinstance(frame, dict) or type(frame.get("frame_index")) is not int
-            for frame in trace):
-        raise SystemExit("%s: trace frames (invalid shape/index type) do not match requested" % profile)
-    expected_indices = [f["frame_index"] for f in chosen]
-    actual_indices = [t.get("frame_index") for t in trace]
-    if actual_indices != expected_indices:
-        raise SystemExit("%s: trace frames (count/order) do not match requested" % profile)
     sequence = plan.get("sequence_oracle")
-    if sequence and (document.get("profile") != "filmscan3" or not _int_is(document.get("cuda_sm"), 86)):
-        raise SystemExit("FilmScan3 sequence requires an SM86 CUDA audit trace")
-    for idx, actual in zip(expected_indices, trace):
-        _validate_trace_frame(actual, idx, strict=sequence is not None)
+    trace = _read_trace(samples, profile, chosen, sequence)
     rows = []
     previous = 0
     for frame, actual, (_, sdk_pin) in zip(chosen, trace, plan["pins"]):
