@@ -427,7 +427,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 155)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 157)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
         self.assertEqual(len(paths), 69)
         self.assertEqual(len(set(paths)), 69)
@@ -654,6 +654,53 @@ class RequiredCommandBindingTests(unittest.TestCase):
                     changed['tests'].remove(self.entry(changed, name))
                 check(name, 'missing', missing)
 
+    def test_metal_workspace_commands_are_bound(self):
+        path_class, root, python, build, tools = self.platforms()[0]
+        document = self.required_document(path_class, root, python, build, tools)
+        variants = {'filmscan3_metal_workspace': [],
+                    'filmscan3_metal_workspace_peak': ['--peak']}
+        properties = [{'name': 'LABELS', 'value': ['metal', 'gpu-required', 'workspace', 'memory']},
+                      {'name': 'TIMEOUT', 'value': 1800}]
+        command = str(build / 'test_metal_filmscan3_workspace')
+        for name, args in variants.items():
+            props = list(properties)
+            if args:
+                props.append({'name': 'RUN_SERIAL', 'value': True})
+            document['tests'].append({'name': name, 'command': [command] + args,
+                                      'properties': props})
+        def validate():
+            runner.validate_required_commands(document, root, python, build, path_class, tools, metal=True)
+        validate()
+        for test in document['tests'][-2:]:
+            props = test['properties']
+            for key, value in (('WILL_FAIL', True), ('PASS_REGULAR_EXPRESSION', ['.']),
+                               ('ENVIRONMENT', ['MODE=mock']), ('DISABLED', True),
+                               ('SKIP_RETURN_CODE', 1), ('WORKING_DIRECTORY', str(build / 'other')),
+                               ('TIMEOUT', 1800), ('RUN_SERIAL', True)):
+                with self.subTest(name=test['name'], key=key):
+                    test['properties'] = props + [{'name': key, 'value': value}]
+                    with self.assertRaises(ValueError):
+                        validate()
+                    test['properties'] = props
+        peak = document['tests'][-1]
+        serial = peak['properties'].pop()
+        with self.assertRaises(ValueError):
+            validate()
+        peak['properties'].append(serial)
+        for invalid in (False, 1, 'TRUE'):
+            serial['value'] = invalid
+            with self.assertRaises(ValueError):
+                validate()
+        serial['value'] = True
+        validate()
+        peak['command'] = [command]
+        with self.assertRaisesRegex(ValueError, 'invalid required CTest command: filmscan3_metal_workspace_peak'):
+            runner.validate_required_commands(document, root, python, build, path_class, tools, metal=True)
+        document['tests'].pop()
+        with self.assertRaisesRegex(ValueError, 'missing/duplicate required CTest registration: filmscan3_metal_workspace_peak'):
+            runner.validate_required_commands(document, root, python, build, path_class, tools, metal=True)
+        runner.validate_required_commands(document, root, python, build, path_class, tools)
+
     def test_required_timeouts_match_cmake_registration(self):
         # The hosted standalone gate compares the registered CTest TIMEOUT with
         # REQUIRED_COMMAND_SPECS before any test runs; a one-sided CMake change
@@ -690,7 +737,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 155)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 157)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -1080,7 +1127,7 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         return bindings
 
     def test_six_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 155)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 157)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
         self.assertEqual(len(paths), 75)
@@ -1154,7 +1201,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         return paths
 
     def test_six_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 155)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 157)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -2274,7 +2321,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 155
+    specifications = 157
     fixture_files = 4
     fixture_directories = 2
     fixture_paths = 6
@@ -2482,7 +2529,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_107_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 155)
+        self.assertEqual(len(specs), 157)
         with_path, roots, other = self.source_token_bindings(specs)
         self.assertEqual((len(with_path), len(roots), other), (108, 2, 0))
         self.assertEqual(len(with_path) + len(roots) + other, 110)
@@ -2545,7 +2592,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (155, 110, 108, 2, 0, 75, 69, 64, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
+            (157, 110, 108, 2, 0, 75, 69, 64, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
             self.assertEqual((len(paths), len(files), len(directories)), (6, 4, 2))
@@ -19129,6 +19176,7 @@ class StandaloneGateTests(unittest.TestCase):
                  'filmscan3_metal_4k_ffmpeg_gate', 'filmscan3_metal_4k_encoder',
                  'filmscan3_metal_multisession', 'filmscan3_metal_geometry_matrix',
                  'encoder_metal_session_packets', 'encoder_metal_profile_matrix',
+                 'filmscan3_metal_workspace', 'filmscan3_metal_workspace_peak',
                  'metal_inverse26_scalar_parity'}
         self.assertEqual(required - REQUIRED, metal)
         for omitted in metal:
