@@ -254,17 +254,10 @@ class Metal final : public Frontend {
             timing_.replacement_device_delta_bytes=static_cast<std::size_t>(
                 device_during>device_before ? device_during-device_before : 0);
         }
-        // Peak across both live slots while the new workspace is still being
-        // installed; the existing slot workspaces remain resident until assignment.
-        std::size_t resident_peak=next->bytes;
-        for(const auto& existing:slots_) {
-            if(!existing) continue;
-            if(existing->bytes>std::numeric_limits<std::size_t>::max()-resident_peak)
-                resident_peak=std::numeric_limits<std::size_t>::max();
-            else
-                resident_peak+=existing->bytes;
-        }
-        timing_.peak_buffer_bytes=std::max(timing_.peak_buffer_bytes,resident_peak);
+        // #778 peak contract: report the new workspace only. The aggregated
+        // admission check above still counts every resident slot, including a
+        // borrowed #737 slot, as live budget until assignment.
+        timing_.peak_buffer_bytes=std::max(timing_.peak_buffer_bytes,next->bytes);
         workspace=std::move(next);
         timing_.post_switch_device_allocated_bytes=static_cast<std::size_t>(device_.currentAllocatedSize);
         timing_.workspace_generation=++workspace_generation_;
