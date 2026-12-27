@@ -17,8 +17,12 @@
 #     type_index=0 cached=1' and the same session line;
 #   * Exit 0, no "S29 RESULT: FAIL" line, exactly one "S29 device=" line and
 #     exactly one "S29 session device=" line, each exactly as expected.
-# Any error prints "S29 RESULT: FAIL (...)" and exits 1; there is no skip, so a
-# missing device, a missing binary or an Exit 77 is red, never green.
+# Any error prints one fixed, wrapper-owned diagnostic
+# "S29 RESULT: FAIL (lane=s29-devices stage=... code=...)"; no path, exception
+# text or child output is ever forwarded. Child output is used only for the
+# equality checks, and the four pinned device/session lines are printed after
+# both children validate. There is no skip, so a missing device, a missing
+# binary or an Exit 77 is red, never green.
 
 import json
 import os
@@ -51,9 +55,24 @@ VK_PINNED = ("VK_DRIVER_FILES", "VK_ICD_FILENAMES")
 class LaneError(Exception):
     """The explicit S29 two-device lane is missing or invalid."""
 
+    def __init__(self, code, env_name):
+        super().__init__(code)
+        self.code = code
+        self.env_name = env_name
 
-def fail(reason):
-    print("S29 RESULT: FAIL (%s)" % reason)
+
+def format_failure(stage, code, device=None, env=None):
+    """Return a fixed diagnostic built only from enumerated tokens."""
+    fields = ["lane=s29-devices", "stage=%s" % stage, "code=%s" % code]
+    if device is not None:
+        fields.append("device=%s" % device)
+    if env is not None:
+        fields.append("env=%s" % env)
+    return "S29 RESULT: FAIL (%s)" % " ".join(fields)
+
+
+def fail(stage, code, device=None, env=None):
+    print(format_failure(stage, code, device=device, env=env))
     return 1
 
 
@@ -63,24 +82,26 @@ def expected_session_line(device_line):
 
 def resolve_icd(environ, env_name):
     """Return the explicit ICD manifest path; fail closed when absent."""
-    icd = environ.get(env_name, "")
+    if env_name not in environ:
+        raise LaneError("ICD_ENV_UNSET", env_name)
+    icd = environ[env_name]
     if not icd:
-        raise LaneError(
-            "%s is not set; set it to the Vulkan ICD manifest to opt in" % env_name
-        )
+        raise LaneError("ICD_ENV_EMPTY", env_name)
     if not os.path.isfile(icd):
-        raise LaneError("%s is not a file: %r" % (env_name, icd))
+        raise LaneError("ICD_MISSING", env_name)
     if not os.access(icd, os.R_OK):
-        raise LaneError("%s is not readable: %r" % (env_name, icd))
+        raise LaneError("ICD_UNREADABLE", env_name)
     try:
         with open(icd, "r", encoding="utf-8") as handle:
             manifest = json.load(handle)
-    except (OSError, ValueError) as exc:
-        raise LaneError("%s is not a readable JSON manifest: %s" % (env_name, exc))
+    except OSError:
+        raise LaneError("ICD_UNREADABLE", env_name) from None
+    except ValueError:
+        raise LaneError("ICD_INVALID_JSON", env_name) from None
     if not isinstance(manifest, dict) or not isinstance(manifest.get("ICD"), dict):
-        raise LaneError("%s is not a Vulkan ICD manifest" % env_name)
+        raise LaneError("ICD_NOT_MANIFEST", env_name)
     if not isinstance(manifest["ICD"].get("library_path"), str):
-        raise LaneError("%s has no ICD library_path" % env_name)
+        raise LaneError("ICD_NO_LIBRARY", env_name)
     return icd
 
 
@@ -93,76 +114,86 @@ def build_child_env(base_environ, icd):
 
 
 def validate_child(name, returncode, output, expected):
-    """Check one child's output; return (device_line, None) or (None, reason)."""
+    """Check one child's output; return (expected, None) or (None, (stage, code))."""
     lines = (output or "").splitlines()
     if any(line.startswith("S29 RESULT: FAIL") for line in lines):
-        return None, "%s child reported FAIL" % name
+        return None, ("validate", "CHILD_REPORTED_FAIL")
     if returncode != 0:
-        return None, "%s child exit %d" % (name, returncode)
+        code = "CHILD_SIGNALED" if returncode < 0 else "CHILD_EXIT"
+        return None, ("validate", code)
     device_lines = [line for line in lines if line.startswith("S29 device=")]
-    if len(device_lines) != 1:
-        return None, "%s: expected one S29 device= line" % name
+    if not device_lines:
+        return None, ("validate", "DEVICE_MISSING")
+    if len(device_lines) > 1:
+        return None, ("validate", "DEVICE_DUPLICATE")
     if device_lines[0] != expected:
-        return None, (
-            "%s: device line %r, expected %r" % (name, device_lines[0], expected)
-        )
+        return None, ("validate", "DEVICE_MISMATCH")
     session_lines = [
         line for line in lines if line.startswith("S29 session device=")
     ]
-    if len(session_lines) != 1:
-        return None, "%s: expected one S29 session device= line" % name
-    expected_session = expected_session_line(expected)
-    if session_lines[0] != expected_session:
-        return None, (
-            "%s: session line %r, expected %r"
-            % (name, session_lines[0], expected_session)
-        )
-    return device_lines[0], None
+    if not session_lines:
+        return None, ("validate", "SESSION_MISSING")
+    if len(session_lines) > 1:
+        return None, ("validate", "SESSION_DUPLICATE")
+    if session_lines[0] != expected_session_line(expected):
+        return None, ("validate", "SESSION_MISMATCH")
+    return expected, None
+
+
+def kill_group(proc):
+    try:
+        os.killpg(proc.pid, signal.SIGKILL)
+    except OSError:
+        pass
+
+
+def reap_child(proc):
+    try:
+        proc.communicate(timeout=10)
+    except (subprocess.TimeoutExpired, OSError, ValueError):
+        pass
 
 
 def run_child(binary, base_env, name, icd, expected):
     if not os.path.isfile(icd):
-        return None, fail("%s ICD missing: %s" % (name, icd))
+        return None, ("preflight", "ICD_MISSING")
     env = build_child_env(base_env, icd)
-    proc = subprocess.Popen(
-        [binary],
-        env=env,
-        stdout=subprocess.PIPE,
-        stderr=subprocess.STDOUT,
-        text=True,
-        start_new_session=True,
-    )
     try:
-        output, _ = proc.communicate(timeout=TIMEOUT_S)
+        proc = subprocess.Popen(
+            [binary],
+            env=env,
+            stdout=subprocess.PIPE,
+            stderr=subprocess.STDOUT,
+            start_new_session=True,
+        )
+    except (OSError, ValueError):
+        return None, ("spawn", "SPAWN_FAILED")
+    try:
+        raw, _ = proc.communicate(timeout=TIMEOUT_S)
     except subprocess.TimeoutExpired:
-        try:
-            os.killpg(proc.pid, signal.SIGKILL)
-        except OSError:
-            pass
-        try:
-            output, _ = proc.communicate(timeout=10)
-        except (subprocess.TimeoutExpired, OSError):
-            output = ""
-        for line in (output or "").splitlines():
-            print(line)
-        return None, fail("%s child exceeded %d s" % (name, TIMEOUT_S))
-    except OSError as exc:
-        return None, fail("cannot start S29 binary: %s" % exc)
-
-    for line in (output or "").splitlines():
-        print(line)
-    device_line, reason = validate_child(name, proc.returncode, output, expected)
+        kill_group(proc)
+        reap_child(proc)
+        return None, ("timeout", "CHILD_TIMEOUT")
+    except (OSError, ValueError):
+        kill_group(proc)
+        reap_child(proc)
+        return None, ("read", "CHILD_READ_FAILED")
+    if isinstance(raw, bytes):
+        output = raw.decode("utf-8", "replace")
+    else:
+        output = raw or ""
+    _, reason = validate_child(name, proc.returncode, output, expected)
     if reason is not None:
-        return None, fail(reason)
-    return device_line, 0
+        return None, reason
+    return [expected, expected_session_line(expected)], None
 
 
 def main():
     if len(sys.argv) != 2:
-        return fail("usage: %s <test_vulkan_host_memory_type>" % sys.argv[0])
+        return fail("usage", "USAGE")
     binary = sys.argv[1]
     if not os.path.isfile(binary) or not os.access(binary, os.X_OK):
-        return fail("S29 binary missing")
+        return fail("preflight", "BINARY_MISSING")
 
     base_env = dict(os.environ)
     plan = []
@@ -170,13 +201,18 @@ def main():
         try:
             icd = resolve_icd(base_env, env_name)
         except LaneError as exc:
-            return fail(str(exc))
+            return fail("preflight", exc.code, env=exc.env_name)
         plan.append((name, icd, expected))
+    validated = []
     for name, icd, expected in plan:
-        _, rc = run_child(binary, base_env, name, icd, expected)
-        if rc:
-            return rc
+        lines, error = run_child(binary, base_env, name, icd, expected)
+        if error is not None:
+            stage, code = error
+            return fail(stage, code, device=name)
+        validated.extend(lines)
 
+    for line in validated:
+        print(line)
     print("S29 devices=2 a2_type=4 llvmpipe_type=0 cached=2")
     print(
         "S29 RESULT: PASS (device-bound HOST_CACHED type proof on A2 type 4 and "
