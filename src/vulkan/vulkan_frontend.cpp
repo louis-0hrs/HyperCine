@@ -351,18 +351,6 @@ bool open_instance(InstanceBundle& out, std::string& why) {
     return true;
 }
 
-uint32_t find_host_memory_type(const VkPhysicalDeviceMemoryProperties& mem) {
-    const VkMemoryPropertyFlags base = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
-    const VkMemoryPropertyFlags cached = base | VK_MEMORY_PROPERTY_HOST_CACHED_BIT;
-    for (uint32_t i = 0; i < mem.memoryTypeCount; ++i) {
-        if ((mem.memoryTypes[i].propertyFlags & cached) == cached) return i;
-    }
-    for (uint32_t i = 0; i < mem.memoryTypeCount; ++i) {
-        if ((mem.memoryTypes[i].propertyFlags & base) == base) return i;
-    }
-    return kInvalid;
-}
-
 // Per-buffer host-visible and host-coherent selection for P1. The buffer's own
 // memoryTypeBits decide which types are legal for it: choosing one global type
 // and hoping it is allowed for every buffer is the defect this replaced.
@@ -1341,7 +1329,7 @@ DeviceInfo DiscoverDevice() {
     std::string why;
     if (!open_instance(b, why)) { out.notes = why; return out; }
     out = device_info_from_properties(b.props, b.compute_family);
-    out.host_memory_type_index = find_host_memory_type(b.mem);
+    out.host_memory_type_index = pick_buffer_memory_type(b.mem, 0xFFFFFFFFu);
     out.host_memory_cached = out.host_memory_type_index != kInvalid &&
         (b.mem.memoryTypes[out.host_memory_type_index].propertyFlags &
          VK_MEMORY_PROPERTY_HOST_CACHED_BIT) != 0;
