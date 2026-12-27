@@ -32,6 +32,7 @@ HC_SPEC.loader.exec_module(hc)
 # the mutations below load disposable copies of these exact bytes.
 import compat_process  # noqa: E402
 import summarize_hypercine_generations as matrix  # noqa: E402
+import measure_hypercine_native_loop as native  # noqa: E402
 
 COUNTS = (4, 2, 2)
 RGB_COUNTS = (4, 4, 4)
@@ -2705,6 +2706,66 @@ class HyperCineQualityMatrix(unittest.TestCase):
             with mock.patch.object(sys, "argv", args), self.assertRaises(SystemExit):
                 matrix.main()
             self.assertFalse(output.exists())
+
+
+class NativeLoopControls(unittest.TestCase):
+    def flat_packet(self):
+        # Synthetic 30-band framing, no SDK or external decoder required.
+        def tag(code, value):
+            return struct.pack(">hH", code, value)
+
+        packet = bytearray(tag(1, 9))
+        for channel, width in enumerate((16, 8, 8)):
+            if channel:
+                packet.extend(tag(62, channel))
+            packet.extend(tag(4, 0x1a4a) + tag(25, 0) + tag(27, width) + tag(28, 8))
+            packet.extend(tag(34, 1) + tag(35, 16))
+            packet.extend(tag(-0x2000, width * 4 + 2) + tag(4, 0x0f0f))
+            packet.extend(struct.pack(">H", 8192) * (width * 8))
+            packet.extend(tag(4, 0x1b4b))
+            for subband in range(1, 10):
+                scale = 2 ** ((subband - 1) // 3)
+                w, h = width * scale, 8 * scale
+                bits = "0" * (w * h) + f"{0x3114ba3:026b}" + "0" * 6
+                payload = int(bits, 2).to_bytes(len(bits) // 8, "big")
+                packet.extend(tag(4, 0x0e0e) + tag(48, 1) + tag(49, w) + tag(50, h))
+                packet.extend(tag(51, subband) + tag(53, 1) + tag(54, 1))
+                packet.extend(tag(-0x2000, len(payload) // 4 + 2) + tag(55, 0))
+                packet.extend(payload + tag(56, 0))
+        return bytes(packet)
+
+    def test_pair_sum_and_middle_scale(self):
+        for scale in (1, 4):
+            low = [5, 6, 9, 2]
+            out = native.inverse_axis(low, [-2, 1, 0, 3], 4, scale)
+            self.assertEqual([sum(out[i:i+2]) for i in range(0, 8, 2)],
+                             [v * scale for v in low])
+
+    def test_zero_residual_and_exact_signed_correction(self):
+        packet = self.flat_packet()
+        source = m.pattern("flat")
+        self.assertEqual(native.decode_packet(packet), source)
+        self.assertEqual(native.encode_residual(packet, source), b"")
+        target = struct.pack("<HH", 0, 1023) + source[4:]
+        extra = native.encode_residual(packet, target)
+        self.assertEqual(native.decode_residual(packet, extra), target)
+        with self.assertRaises(ValueError):
+            native.decode_residual(packet[:-4], extra)
+        with self.assertRaises(ValueError):
+            native.decode_residual(packet, extra + b"trailing")
+        with self.assertRaises(ValueError):
+            native.decode_residual(packet, extra[:36] + bytes(32) + extra[68:])
+
+    def test_wrong_extent_and_expansion_limit(self):
+        packet = self.flat_packet()
+        with self.assertRaises(ValueError):
+            native.decode_packet(packet[:-4])
+        with self.assertRaises(ValueError):
+            native.encode_residual(packet, m.pattern("flat")[:-1])
+        header = native.HEADER.pack(b"HCR1", hashlib.sha256(packet).digest(), bytes(32))
+        oversized = native.zlib.compress(bytes(native.RESIDUAL.size + 1))
+        with self.assertRaisesRegex(ValueError, "invalid residual payload"):
+            native.decode_residual(packet, header + oversized)
 
 
 if __name__ == "__main__":
