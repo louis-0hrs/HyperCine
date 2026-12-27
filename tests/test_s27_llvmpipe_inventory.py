@@ -15,6 +15,7 @@
 #     fail closed with a clear message, never skip;
 #   * direct wrapper invocation with an unset/empty/malformed ICD also fails
 #     closed for S26 and S27 alike.
+import importlib.util
 import json
 import os
 import re
@@ -55,6 +56,33 @@ FAKE_ROWS = [
     "3 host-cached 4K wall ceilings, 12 negative controls; "
     "host-specific llvmpipe (LLVM 19.1.7, 256 bits))",
 ]
+
+VALID_MESA_DEVICE = "llvmpipe (LLVM 19.1.7, 256 bits)"
+MALFORMED_DEVICE = "llvmpipeNOT_A_DEVICE/WRAPPER_SENTINEL_XY"
+
+
+def _s27_output(device=VALID_MESA_DEVICE):
+    return "\n".join([
+        *FAKE_ROWS[:16],
+        FAKE_ROWS[17].replace(VALID_MESA_DEVICE, device),
+        'S26 device="%s" cases=3 samples=33177600 wall_checks=3' % device,
+        "S26 env=clean cleared=4 pinned=2",
+        "S26 RESULT: PASS (S25 4K copy-out on llvmpipe; 33177600 samples, "
+        "3 wall ceilings; not a six-profile or throughput-table qualification)",
+    ]) + "\n"
+
+
+def _load_s27_wrapper():
+    path = TESTS / "test_vulkan_host_cached_memory_4k_llvmpipe_ceilings.py"
+    spec = importlib.util.spec_from_file_location(
+        "hypercine_s27_wrapper_device_controls", path
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load the S27 wrapper")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(spec.name, module)
+    spec.loader.exec_module(module)
+    return module
 
 
 def _cmake_tool(name):
@@ -387,6 +415,61 @@ class InventoryTest(unittest.TestCase):
                 self.assertNotIn("S27 RESULT: PASS", s27.stdout)
                 self.assertNotIn(sentinel, s27.stdout)
                 self.assertNotIn("Traceback", s26.stdout + s27.stdout)
+
+
+class S27DeviceBoundaryControlsTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        cls.wrapper = _load_s27_wrapper()
+
+    def test_accepts_canonical_mesa_and_exact_llvmpipe_device(self):
+        for device in (VALID_MESA_DEVICE, "llvmpipe",
+                       "llvmpipe (LLVM 18.0.0, 128 bits)"):
+            with self.subTest(device=device):
+                validated, reason = self.wrapper.validate_child(0, _s27_output(device))
+                self.assertIsNone(reason)
+                self.assertEqual(
+                    validated[0][-3],
+                    'S26 device="%s" cases=3 samples=33177600 wall_checks=3'
+                    % device,
+                )
+
+    def test_rejects_malformed_device_suffix_and_path_or_control_chars(self):
+        for device in (
+            MALFORMED_DEVICE,
+            "llvmpipe (LLVM 19.1.7, 256 bits) extra",
+            "llvmpipe (LLVM 19.1.7, 256 bits",
+            "llvmpipe /usr/lib/llvmpipe",
+            "llvmpipe\\sentinel",
+            "llvmpipe\t",
+            "llvmpipe\x1b[31m",
+            "llvmpipe (LLVM 19.1.7, 0 bits)",
+            "llvmpipe (LLVM , 256 bits)",
+            "llvmpipe (LLVM 19..1, 256 bits)",
+            "llvmpipe ",
+        ):
+            with self.subTest(device=device):
+                validated, reason = self.wrapper.validate_child(
+                    0, _s27_output(device)
+                )
+                self.assertIsNone(validated)
+                self.assertEqual(
+                    reason, ("validate", "DEVICE_MISMATCH", None)
+                )
+
+    def test_rejects_malformed_s26_device_row(self):
+        for device in (MALFORMED_DEVICE, "llvmpipe /tmp/x",
+                       "llvmpipe\\sentinel", "llvmpipe\x01"):
+            with self.subTest(device=device):
+                output = _s27_output().replace(
+                    'S26 device="%s"' % VALID_MESA_DEVICE,
+                    'S26 device="%s"' % device,
+                )
+                validated, reason = self.wrapper.validate_child(0, output)
+                self.assertIsNone(validated)
+                self.assertEqual(
+                    reason, ("validate", "DEVICE_MISMATCH", None)
+                )
 
 
 if __name__ == "__main__":

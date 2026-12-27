@@ -25,10 +25,12 @@
 #   * the S25 measured_checks line must be the exact complete 8/8 pin and the
 #     S25 measured_samples line must be the exact #660 sample totals with
 #     poison=0x5A5A, so an unchecked or no-op repetition cannot pass;
-#   * the S25 RESULT line must be PASS and name a device that starts with
-#     "llvmpipe"; the S26 device line must start with llvmpipe too, the S26
-#     env line must be the exact clean-env line and the S26 result must be
-#     the exact S26 PASS line;
+#   * the S25 RESULT line must be PASS and name a canonical llvmpipe device:
+#     exact "llvmpipe" or the recognized Mesa form
+#     "llvmpipe (LLVM <version>, <bits> bits)" (no arbitrary suffix, path or
+#     control characters); the S26 device line must use the same canonical
+#     text, the S26 env line must be the exact clean-env line and the S26
+#     result must be the exact S26 PASS line;
 #   * no "MISMATCH", no "S25 RESULT: FAIL", no "NVIDIA A2" device.
 # Any error prints one fixed, wrapper-owned diagnostic
 # "S27 RESULT: FAIL (lane=s27-llvmpipe-ceilings stage=... code=...)"; no path,
@@ -101,6 +103,25 @@ ALLOWED_ICD_CODES = frozenset((
     "ICD_NOT_MANIFEST",
     "ICD_NO_LIBRARY",
 ))
+
+
+def _load_output_module():
+    path = os.path.join(
+        os.path.dirname(os.path.abspath(__file__)), "s26_s25_output.py"
+    )
+    spec = importlib.util.spec_from_file_location(
+        "hypercine_s27_s26_s25_output", path
+    )
+    if spec is None or spec.loader is None:
+        raise RuntimeError("cannot load the shared S25 output parser")
+    module = importlib.util.module_from_spec(spec)
+    sys.modules.setdefault(spec.name, module)
+    spec.loader.exec_module(module)
+    return module
+
+
+_output = _load_output_module()
+LLVMPIPE_DEVICE_RE = _output.LLVMPIPE_DEVICE_RE
 
 
 class LaneError(Exception):
@@ -302,9 +323,9 @@ def validate_child(returncode, output):
     s26_device = S26_DEVICE_RE.fullmatch(lines[base + 5])
     if s26_device is None:
         return None, ("validate", "DEVICE_MISMATCH", None)
-    if not s25_device.startswith(EXPECTED_DEVICE_PREFIX):
+    if LLVMPIPE_DEVICE_RE.fullmatch(s25_device) is None:
         return None, ("validate", "DEVICE_MISMATCH", None)
-    if not s26_device.group(1).startswith(EXPECTED_DEVICE_PREFIX):
+    if LLVMPIPE_DEVICE_RE.fullmatch(s26_device.group(1)) is None:
         return None, ("validate", "DEVICE_MISMATCH", None)
     if s26_device.group(1) != s25_device:
         return None, ("validate", "DEVICE_MISMATCH", None)

@@ -773,10 +773,43 @@ const char* a2_identity_refusal(const hypercine::vulkan::DeviceInfo& device) {
 
 // llvmpipe qualification is the S26 software lane. It uses the same timed
 // 4K calls and 260/150/170 ms ceilings, but accepts only a software device
-// whose reported name is llvmpipe (or starts with "llvmpipe "), never a
-// hardware GPU and never an arbitrary software rasterizer.
+// whose reported name is exactly canonical: "llvmpipe" or the recognized
+// Mesa form "llvmpipe (LLVM <version>, <bits> bits)". Any other suffix,
+// path character or control character is refused, and the accepted text is
+// the canonical device string that the S25 rows publish.
 bool llvmpipe_name_matches(const std::string& name) {
-    return name == "llvmpipe" || name.rfind("llvmpipe ", 0) == 0;
+    if (name == "llvmpipe") return true;
+    const std::string prefix = "llvmpipe (LLVM ";
+    const std::string suffix = " bits)";
+    if (name.size() < prefix.size() + suffix.size() + 4) return false;
+    if (name.compare(0, prefix.size(), prefix) != 0) return false;
+    if (name.compare(name.size() - suffix.size(), suffix.size(), suffix) != 0) {
+        return false;
+    }
+    const std::string body =
+        name.substr(prefix.size(), name.size() - prefix.size() - suffix.size());
+    const std::string separator = ", ";
+    const size_t comma = body.find(separator);
+    if (comma == std::string::npos) return false;
+    const std::string version = body.substr(0, comma);
+    const std::string bits = body.substr(comma + separator.size());
+    if (version.empty() || bits.empty()) return false;
+    bool prev_dot = true;
+    for (char ch : version) {
+        if (ch >= '0' && ch <= '9') {
+            prev_dot = false;
+        } else if (ch == '.' && !prev_dot) {
+            prev_dot = true;
+        } else {
+            return false;
+        }
+    }
+    if (prev_dot) return false;
+    for (char ch : bits) {
+        if (ch < '0' || ch > '9') return false;
+    }
+    if (bits.find_first_not_of('0') == std::string::npos) return false;
+    return true;
 }
 
 const char* llvmpipe_identity_refusal(const hypercine::vulkan::DeviceInfo& device) {
@@ -790,6 +823,40 @@ const char* llvmpipe_identity_refusal(const hypercine::vulkan::DeviceInfo& devic
 bool a2_ceilings_ok(double color_ms, double h_ms, double v_ms) {
     return color_ms <= kCeilingColorMs && h_ms <= kCeilingHMs &&
            v_ms <= kCeilingVMs;
+}
+
+// Synthetic decisions pin the C++ llvmpipe device boundary against the same
+// recognized Mesa format the Python parsers enforce. Success is silent so
+// the S26 row count is unchanged; a relaxed boundary prints a FAIL row.
+bool llvmpipe_synthetic_selftest() {
+    struct Case {
+        const char* name;
+        bool expect_accept;
+    };
+    const Case cases[] = {
+        {"llvmpipe", true},
+        {"llvmpipe (LLVM 19.1.7, 256 bits)", true},
+        {"llvmpipe (LLVM 18.0.0, 128 bits)", true},
+        {"llvmpipeNOT_A_DEVICE/WRAPPER_SENTINEL_XY", false},
+        {"llvmpipe (LLVM 19.1.7, 256 bits) extra", false},
+        {"llvmpipe (LLVM 19.1.7, 256 bits", false},
+        {"llvmpipe /usr/lib/llvmpipe", false},
+        {"llvmpipe\n", false},
+        {"llvmpipe (LLVM 19.1.7, 0 bits)", false},
+        {"llvmpipe (LLVM , 256 bits)", false},
+        {"llvmpipe (LLVM 19..1, 256 bits)", false},
+        {"llvmpipe (garbage)", false},
+    };
+    bool ok = true;
+    for (const Case& c : cases) {
+        if (llvmpipe_name_matches(c.name) != c.expect_accept) {
+            std::printf("S25 LLVMPIPE_SELFTEST FAIL: case %s accepted=%d expected=%d\n",
+                        c.name, llvmpipe_name_matches(c.name) ? 1 : 0,
+                        c.expect_accept ? 1 : 0);
+            ok = false;
+        }
+    }
+    return ok;
 }
 
 // Synthetic decisions pin every identity and ceiling branch without needing a
@@ -865,8 +932,8 @@ bool a2_synthetic_selftest() {
             ok = false;
         }
     }
-    std::printf("S25 A2_SELFTEST: %d synthetic identity/ceiling decisions %s\n",
-                decisions, ok ? "passed" : "FAILED");
+    std::fprintf(stderr, "S25 A2_SELFTEST: %d synthetic identity/ceiling decisions %s\n",
+                 decisions, ok ? "passed" : "FAILED");
     return ok;
 }
 
@@ -899,6 +966,11 @@ int main(int argc, char** argv) {
         std::printf("S25 RESULT: FAIL (A2 qualification self-test)\n");
         return 1;
     }
+    if (require_llvmpipe && !llvmpipe_synthetic_selftest()) {
+        std::printf("S25 LLVMPIPE_QUALIFICATION: FAIL (synthetic device boundary)\n");
+        std::printf("S25 RESULT: FAIL (llvmpipe device self-test)\n");
+        return 1;
+    }
 
     auto info = hypercine::vulkan::DiscoverDevice();
     if (!info.available) {
@@ -919,20 +991,24 @@ int main(int argc, char** argv) {
         return 1;
     }
 
+    // The identity check stays early, but the successful SESSION and
+    // IDENTITY rows are deferred until immediately before the summary so the
+    // merged stdout/stderr protocol is deterministic under every buffering
+    // mode: SELFTEST and the twelve NEGATIVE rows arrive on the unbuffered
+    // negative-control stream first, then the summary stream.
     if (require_a2) {
-        std::printf("S25 SESSION: device_name=\"%s\" vendor_id=0x%04x device_id=0x%04x "
-                    "device_type=%s software=%s api_version=0x%x driver_version=0x%x\n",
-                    session.device_name.c_str(), session.vendor_id, session.device_id,
-                    hypercine::vulkan::DeviceTypeName(session.device_type),
-                    session.software_device ? "true" : "false",
-                    session.api_version, session.driver_version);
         const char* refusal = a2_identity_refusal(session);
         if (refusal != nullptr) {
+            std::printf("S25 SESSION: device_name=\"%s\" vendor_id=0x%04x device_id=0x%04x "
+                        "device_type=%s software=%s api_version=0x%x driver_version=0x%x\n",
+                        session.device_name.c_str(), session.vendor_id, session.device_id,
+                        hypercine::vulkan::DeviceTypeName(session.device_type),
+                        session.software_device ? "true" : "false",
+                        session.api_version, session.driver_version);
             std::printf("S25 A2_QUALIFICATION: FAIL (refused: %s)\n", refusal);
             std::printf("S25 RESULT: FAIL (A2 qualification refused session)\n");
             return 1;
         }
-        std::printf("S25 A2_QUALIFICATION: IDENTITY PASS (exact NVIDIA A2, vendor=0x10de, device=0x25b6)\n");
     }
     if (require_llvmpipe) {
         const char* refusal = llvmpipe_identity_refusal(session);
@@ -997,6 +1073,15 @@ int main(int argc, char** argv) {
     const uint64_t cases = 3;
     const uint64_t wall_checks = measure ? 3u : 0u;
     const uint64_t checks = cases + wall_checks + negative_checks;
+    if (require_a2) {
+        std::printf("S25 SESSION: device_name=\"%s\" vendor_id=0x%04x device_id=0x%04x "
+                    "device_type=%s software=%s api_version=0x%x driver_version=0x%x\n",
+                    session.device_name.c_str(), session.vendor_id, session.device_id,
+                    hypercine::vulkan::DeviceTypeName(session.device_type),
+                    session.software_device ? "true" : "false",
+                    session.api_version, session.driver_version);
+        std::printf("S25 A2_QUALIFICATION: IDENTITY PASS (exact NVIDIA A2, vendor=0x10de, device=0x25b6)\n");
+    }
     std::printf("S25 cases=%llu samples=%llu wall_checks=%llu checks=%llu\n",
                 static_cast<unsigned long long>(cases),
                 static_cast<unsigned long long>(samples),

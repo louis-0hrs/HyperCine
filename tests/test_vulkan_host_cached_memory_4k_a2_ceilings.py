@@ -23,7 +23,12 @@
 #     synthetic self-test row, the twelve "S25 NEGATIVE: " rows from #660,
 #     the S25 SESSION identity row, the A2 IDENTITY PASS row, the five
 #     "S25 " summary lines, the A2 qualification PASS row, and the S25 RESULT
-#     row, nothing extra and nothing missing;
+#     row, nothing extra and nothing missing. The merged child stream is
+#     deterministic under default, line-buffered and unbuffered stdout: the
+#     S25 binary writes the self-test success row and the twelve NEGATIVE rows
+#     to stderr before the deferred SESSION/IDENTITY and summary rows on
+#     stdout, so the order does not depend on pipe buffering or a discovery
+#     flush;
 #   * the S25 SESSION row must name NVIDIA A2, vendor 0x10de, device 0x25b6,
 #     device_type discrete-gpu and software=false; the IDENTITY PASS row must
 #     be exact; no "llvmpipe" device is accepted;

@@ -37,6 +37,12 @@ EXPECTED_QUALIFICATION_LINE = (
     "3/3 timed calls within ceilings 260.0/150.0/170.0)"
 )
 EXPECTED_DEVICE_PREFIX = "llvmpipe"
+# Canonical llvmpipe device text: exact "llvmpipe" or the recognized Mesa
+# suffix "llvmpipe (LLVM <version>, <bits> bits)". Path, control and arbitrary
+# suffix characters are rejected; the accepted text is the canonical device.
+LLVMPIPE_DEVICE_RE = re.compile(
+    r"\Allvmpipe(?: \(LLVM [0-9]+(?:\.[0-9]+)*, [1-9][0-9]* bits\))?\Z"
+)
 EXPECTED_MEASURED_CHECKS = 8
 EXPECTED_POISON = 0x5A5A
 EXPECTED_POISON_TEXT = "0x5A5A"
@@ -453,7 +459,7 @@ def parse_s25_output(text, expected_device=None):
     device = result_match.group("device")
     if not device:
         raise OutputError("S25 PASS line has no device name")
-    if not device.startswith(EXPECTED_DEVICE_PREFIX):
+    if LLVMPIPE_DEVICE_RE.fullmatch(device) is None:
         raise OutputError("device is not llvmpipe: %r" % device)
     if r_cases != cases:
         raise OutputError(
@@ -526,7 +532,7 @@ def verify_s26_device_line(line, parsed):
     if match is None:
         raise OutputError("malformed S26 device line: %r" % line)
     device = match.group("device")
-    if not device.startswith(EXPECTED_DEVICE_PREFIX):
+    if LLVMPIPE_DEVICE_RE.fullmatch(device) is None:
         raise OutputError("device is not llvmpipe: %r" % device)
     if device != parsed.device:
         raise OutputError(

@@ -85,6 +85,10 @@ def text(lines):
     return "\n".join(lines) + "\n"
 
 
+MALFORMED_DEVICE = "llvmpipeNOT_A_DEVICE/WRAPPER_SENTINEL_XY"
+VALID_MESA_DEVICE = "llvmpipe (LLVM 19.1.7, 256 bits)"
+
+
 class StrictParserTest(unittest.TestCase):
     def assertRejected(self, lines, fragment=None):
         with self.assertRaises(parser.OutputError) as caught:
@@ -357,6 +361,60 @@ class StrictParserTest(unittest.TestCase):
             parser.parse_s25_output(text(VALID), expected_device="llvmpipe (other)")
         self.assertIn("mismatched device identity", str(caught.exception))
 
+    def test_accepts_canonical_llvmpipe_device_names(self):
+        for device in ("llvmpipe", VALID_MESA_DEVICE,
+                       "llvmpipe (LLVM 18.0.0, 128 bits)"):
+            with self.subTest(device=device):
+                lines = [
+                    RESULT_LINE.replace(VALID_MESA_DEVICE, device)
+                    if line == RESULT_LINE else line
+                    for line in VALID
+                ]
+                parsed = parser.parse_s25_output(text(lines))
+                self.assertEqual(parsed.device, device)
+                self.assertEqual(parser.s26_device_line(parsed).split('"')[1],
+                                 device)
+
+    def test_rejects_malformed_llvmpipe_device_suffix(self):
+        for device in (
+            MALFORMED_DEVICE,
+            "llvmpipe (LLVM 19.1.7, 256 bits) extra",
+            "llvmpipe (LLVM 19.1.7, 256 bits",
+            "llvmpipe /usr/lib/llvmpipe",
+            "llvmpipe\t",
+            "llvmpipe\x1b[31m",
+            "llvmpipe (LLVM 19.1.7, 0 bits)",
+            "llvmpipe (LLVM , 256 bits)",
+            "llvmpipe (LLVM 19..1, 256 bits)",
+        ):
+            with self.subTest(device=device):
+                self.assertRejected(
+                    [
+                        line.replace(VALID_MESA_DEVICE, device)
+                        if line == RESULT_LINE else line
+                        for line in VALID
+                    ],
+                    "device is not llvmpipe",
+                )
+
+    def test_rejects_malformed_s26_device_row(self):
+        parsed = parser.parse_s25_output(text(VALID))
+        for device in (MALFORMED_DEVICE, "llvmpipe /tmp/x",
+                       "llvmpipe\\sentinel", "llvmpipe\x01",
+                       "llvmpipe "):
+            with self.subTest(device=device):
+                row = 'S26 device="%s" cases=3 samples=33177600 wall_checks=3' % device
+                with self.assertRaises(parser.OutputError) as caught:
+                    parser.verify_s26_device_line(row, parsed)
+                self.assertIn("device is not llvmpipe", str(caught.exception))
+
+    def test_accepts_valid_mesa_s26_device_row(self):
+        parsed = parser.parse_s25_output(text(VALID))
+        row = ('S26 device="%s" cases=3 samples=33177600 wall_checks=3'
+               % VALID_MESA_DEVICE)
+        self.assertEqual(parser.verify_s26_device_line(row, parsed),
+                         VALID_MESA_DEVICE)
+
     def test_rejects_duplicate_result_line(self):
         self.assertRejected(
             [*NEGATIVE_LINES, CASES_LINE, WALL_LINE, RESULT_LINE, RESULT_LINE],
@@ -624,7 +682,8 @@ class StrictParserTest(unittest.TestCase):
 
     def test_rejects_s26_device_mismatch(self):
         parsed = parser.parse_s25_output(text(VALID))
-        row = 'S26 device="llvmpipe other" cases=3 samples=33177600 wall_checks=3'
+        row = ('S26 device="llvmpipe (LLVM 18.0.0, 128 bits)" '
+               "cases=3 samples=33177600 wall_checks=3")
         with self.assertRaises(parser.OutputError) as caught:
             parser.verify_s26_device_line(row, parsed)
         self.assertIn("mismatched device identity", str(caught.exception))
