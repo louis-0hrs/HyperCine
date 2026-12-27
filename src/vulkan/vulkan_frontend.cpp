@@ -372,17 +372,19 @@ bool open_instance(InstanceBundle& out, std::string& why, uint32_t index = kInva
     return true;
 }
 
-// Host-visible and host-coherent for P1. The buffer's own memoryTypeBits decide
-// which of those types are legal for it: choosing one global type and hoping it
-// is allowed for every buffer is the defect this replaced.
+// Per-buffer host-visible and host-coherent selection for P1. The buffer's own
+// memoryTypeBits decide which types are legal for it: choosing one global type
+// and hoping it is allowed for every buffer is the defect this replaced.
+// Prefer HOST_CACHED when the device offers an allowed cached type, and fall
+// back to plain HOST_VISIBLE|HOST_COHERENT when it does not.
 uint32_t pick_buffer_memory_type(const VkPhysicalDeviceMemoryProperties& mem,
                                 uint32_t memory_type_bits) {
     uint32_t flags[32];
     const uint32_t n = mem.memoryTypeCount > 32u ? 32u : mem.memoryTypeCount;
     for (uint32_t i = 0; i < n; ++i) flags[i] = mem.memoryTypes[i].propertyFlags;
-    const int32_t idx = admission::select_memory_type(
-        n, flags, memory_type_bits,
-        VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT, 0u);
+    const uint32_t base = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const int32_t idx = admission::select_preferred_memory_type(
+        n, flags, memory_type_bits, base, VK_MEMORY_PROPERTY_HOST_CACHED_BIT, 0u);
     return idx < 0 ? kInvalid : static_cast<uint32_t>(idx);
 }
 
@@ -1256,29 +1258,46 @@ void reset_counters() {
 
 } // namespace detail
 
-VulkanFrontend::VulkanFrontend() : VulkanFrontend(kInvalid) {}
+namespace {
 
-static DeviceInfo describe(const InstanceBundle& b) {
+// Build the public device report from the properties of one concrete physical
+// device. Discovery and the opened session both go through this, but a session
+// refreshes its report after the device has been reopened and the logical
+// device exists, so callers never see stale identities from a separate
+// discovery enumeration.
+DeviceInfo device_info_from_properties(const VkPhysicalDeviceProperties& props,
+                                       uint32_t compute_family) {
     DeviceInfo out;
     out.available = true;
-    out.device_name = b.props.deviceName;
-    out.vendor_id = b.props.vendorID;
-    out.device_id = b.props.deviceID;
-    out.device_type = static_cast<uint32_t>(b.props.deviceType);
-    out.software_device = (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ||
-                          (b.props.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER);
-    out.api_version = b.props.apiVersion;
-    out.driver_version = b.props.driverVersion;
-    out.compute_queue_family = b.compute_family;
-    out.max_storage_buffer_range = b.props.limits.maxStorageBufferRange;
-    out.max_compute_workgroup_invocations = b.props.limits.maxComputeWorkGroupInvocations;
-    out.max_compute_work_group_count[0] = b.props.limits.maxComputeWorkGroupCount[0];
-    out.max_compute_work_group_count[1] = b.props.limits.maxComputeWorkGroupCount[1];
-    out.max_compute_work_group_count[2] = b.props.limits.maxComputeWorkGroupCount[2];
+    out.device_name = props.deviceName;
+    out.vendor_id = props.vendorID;
+    out.device_id = props.deviceID;
+    out.device_type = static_cast<uint32_t>(props.deviceType);
+    out.software_device = (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_CPU) ||
+                          (props.deviceType == VK_PHYSICAL_DEVICE_TYPE_OTHER);
+    out.api_version = props.apiVersion;
+    out.driver_version = props.driverVersion;
+    out.compute_queue_family = compute_family;
+    out.max_storage_buffer_range = props.limits.maxStorageBufferRange;
+    out.max_compute_workgroup_invocations = props.limits.maxComputeWorkGroupInvocations;
+    out.max_compute_work_group_count[0] = props.limits.maxComputeWorkGroupCount[0];
+    out.max_compute_work_group_count[1] = props.limits.maxComputeWorkGroupCount[1];
+    out.max_compute_work_group_count[2] = props.limits.maxComputeWorkGroupCount[2];
     return out;
 }
 
+DeviceInfo describe(const InstanceBundle& b) {
+    return device_info_from_properties(b.props, b.compute_family);
+}
+
+} // namespace
+
+VulkanFrontend::VulkanFrontend() : VulkanFrontend(kInvalid) {}
+
 VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
+    // Probe first, as before, so an unavailable system fails before the session
+    // bundle is built. The report filled here is provisional and is replaced
+    // below from the physical device this session actually reopens.
     info_ = DiscoverDevice();
     if (!info_.available) return;
     InstanceBundle b;
@@ -1332,18 +1351,33 @@ VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
         impl_->limits.max_compute_work_group_count[0] = b.props.limits.maxComputeWorkGroupCount[0];
         impl_->limits.max_compute_work_group_count[1] = b.props.limits.maxComputeWorkGroupCount[1];
         impl_->limits.max_compute_work_group_count[2] = b.props.limits.maxComputeWorkGroupCount[2];
+        impl_->create_device(b);
+        // Confirm the identity of this actual session from the physical device
+        // that was just reopened and used to create the logical device. Do not
+        // reuse the separate discovery enumeration that ran before the reopen.
+        VkPhysicalDeviceProperties session_props{};
+        g_api.vkGetPhysicalDeviceProperties(impl_->physical, &session_props);
+        impl_->props = session_props;
+        // Re-derive the session limits and report from that same refreshed
+        // identity before any test-seam restriction is applied.
+        impl_->limits.max_storage_buffer_range = session_props.limits.maxStorageBufferRange;
+        impl_->limits.max_compute_workgroup_invocations =
+            session_props.limits.maxComputeWorkGroupInvocations;
+        impl_->limits.max_compute_work_group_count[0] = session_props.limits.maxComputeWorkGroupCount[0];
+        impl_->limits.max_compute_work_group_count[1] = session_props.limits.maxComputeWorkGroupCount[1];
+        impl_->limits.max_compute_work_group_count[2] = session_props.limits.maxComputeWorkGroupCount[2];
+        info_ = device_info_from_properties(session_props, impl_->queue_family);
+        // The test seam only ever lowers the limits; apply it after the refresh
+        // so the report and enforcement both see the effective session limits.
         uint64_t forced_limits[3] = {0, 0, 0};
         if (take_forced_dispatch_axis_limits(forced_limits)) {
             for (int axis = 0; axis < 3; ++axis) {
                 const uint64_t effective = admission::restrict_axis_limit(
                     impl_->limits.max_compute_work_group_count[axis], forced_limits[axis]);
                 impl_->limits.max_compute_work_group_count[axis] = effective;
-                // The test seam only ever lowers the limits; report the
-                // effective session limits so the seam tests can observe them.
                 info_.max_compute_work_group_count[axis] = effective;
             }
         }
-        impl_->create_device(b);
     } catch (const std::exception& e) {
         info_.available = false;
         info_.notes = e.what();

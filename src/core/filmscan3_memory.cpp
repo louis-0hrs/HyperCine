@@ -93,7 +93,6 @@ FilmScan3WorkspaceModel ModelFilmScan3Workspace(
         return model;
     model.input_index_fits_uint32 =
         model.input_index_product <= std::numeric_limits<std::uint32_t>::max();
-    if (!model.input_index_fits_uint32) return model;
     Size pixels = 0;
     Size eight_pixels = 0;
     if (!Mul(width, height, pixels) || !Mul(pixels, 8, eight_pixels) ||
