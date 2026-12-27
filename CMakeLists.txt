@@ -1246,8 +1246,10 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_executable(test_vulkan_packet_parity tests/test_vulkan_packet_parity.cpp)
             target_link_libraries(test_vulkan_packet_parity PRIVATE hypercine_standalone)
             add_test(NAME vulkan_packet_parity COMMAND test_vulkan_packet_parity)
+            # Ordinary optional registration: exits 77 without a device. Explicit
+            # --gpu-required runs remain separate native evidence.
             set_tests_properties(vulkan_packet_parity PROPERTIES
-                LABELS "vulkan;encoder" SKIP_RETURN_CODE 77)
+                LABELS "vulkan;encoder" SKIP_RETURN_CODE 77 TIMEOUT 1800)
 
             # CPU<->Vulkan parity. GPU-required run fails closed when no Vulkan
             # compute device is usable; the same binary is a skip when not required.

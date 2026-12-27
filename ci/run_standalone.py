@@ -157,7 +157,8 @@ REQUIRED |= {'standalone_external_' + size for size in
              ('256x256', '1920x1080', '128x24', '384x40', '4096x24', '128x4096', '2048x1024')}
 
 REQUIRED |= {'scalar_inverse_arithmetic', 'scalar_inverse_rejection', 'scalar_inverse_vectors',
-             'scalar_inverse_replay_contract', 'original_descale_review_contract'} | {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
+             'scalar_inverse_replay_contract', 'scalar_inverse_oracle_derivation_contract',
+             'original_descale_review_contract'} | {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
 
 
 def ctest_parallel_jobs(value):
@@ -181,14 +182,34 @@ def cmake_enabled(value):
             and not value.endswith('-NOTFOUND'))
 
 
+# Backend-dependent registrations required only when their CMake cache option
+# is enabled. Each entry is (option, command templates, label set, timeout
+# seconds, skip return code). The ordinary registration is optional,
+# software-capable evidence: it may exit 77 when no device is present.
+# Explicit --gpu-required runs remain separate native evidence, so the label
+# set excludes gpu-required and the bound command is the bare target. The
+# 1800 s ceiling keeps software Vulkan (llvmpipe/lavapipe) bounded but viable.
+CONDITIONAL_COMMAND_SPECS = {
+    'vulkan_packet_parity': (
+        'HYPERCINE_ENABLE_VULKAN', ('{target:test_vulkan_packet_parity}',),
+        ('encoder', 'vulkan'), 1800, 77),
+}
+
+
+def conditional_tests(cache):
+    """Return the conditional CTest names enabled by the CMake cache."""
+    return {name for name, (option, _templates, _labels, _timeout, _skip)
+            in CONDITIONAL_COMMAND_SPECS.items()
+            if cmake_enabled(cache.get(option, ''))}
+
+
 def required_tests(cache):
     required = set(REQUIRED)
     if cache.get('HYPERCINE_REFERENCE_CORPUS_ROOT'):
         required |= {'windows_reference_binaries', 'filmscan3_actual_tier_a'}
     if cache.get('HYPERCINE_FS3_SEQUENCE_ROOT'):
         required.add('filmscan3_actual_sequence')
-    if cmake_enabled(cache.get('HYPERCINE_ENABLE_VULKAN', '')):
-        required.add('vulkan_packet_parity')
+    required |= conditional_tests(cache)
     if cmake_enabled(cache.get('HYPERCINE_ENABLE_METAL', '')):
         required |= {'filmscan3_metal_required', 'filmscan3_metal_4k_ffmpeg_gate',
                      'filmscan3_metal_4k_encoder', 'filmscan3_metal_multisession',
@@ -513,7 +534,7 @@ def validate_gate_guardrails(document, source, python, path_class=Path):
         raise ValueError('invalid mandatory gate CTest timeout: ' + name)
 
 
-# #303 S10: the 136 mandatory names not bound by the VC-5, compatibility or
+# #303 S10: mandatory names outside the VC-5, compatibility and
 # gate validators. Each entry is (command template, label set, timeout seconds).
 # The map is explicit, not derived from REQUIRED: a new mandatory name must fail
 # validation until its command and properties are bound here.
@@ -647,6 +668,7 @@ REQUIRED_COMMAND_SPECS = {
     'scalar_inverse_graph_workers_16': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '16',), ('scheduler', 'validation',), 30),
     'scalar_inverse_graph_workers_2': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '2',), ('scheduler', 'validation',), 30),
     'scalar_inverse_graph_workers_4': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '4',), ('scheduler', 'validation',), 30),
+    'scalar_inverse_oracle_derivation_contract': (('{python}', '-B', '{source}/tests/test_issue542_scalar_oracle_derivation.py',), ('scheduler', 'validation',), 120),
     'scalar_inverse_rejection': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', 'rejection',), ('scheduler', 'validation',), 60),
     'scalar_inverse_replay_contract': (('{python}', '{source}/tests/test_scalar_inverse_replay.py', '--probe', '{target:tests/scalar_inverse_research/test_decode_spatial_scalar}',), ('scheduler', 'validation',), 120),
     'scalar_inverse_vectors': (('{python}', '{source}/tests/reference_scalar_inverse/generate_vectors.py', '--check',), ('scheduler', 'validation',), 120),
@@ -792,6 +814,61 @@ def validate_required_commands(document, source, python, build, path_class=Path,
         _validate_required_properties(name, matches[0], labels, timeout)
 
 
+def validate_conditional_commands(document, cache, source, python, build,
+                                  path_class=Path):
+    """Bind enabled conditional registrations to their canonical CTest entries."""
+    source, build = path_class(source), path_class(build)
+    for name, (option, templates, labels_expected, timeout_expected,
+               skip_expected) in CONDITIONAL_COMMAND_SPECS.items():
+        matches = [test for test in document['tests'] if test.get('name') == name]
+        if not cmake_enabled(cache.get(option, '')):
+            if matches:
+                raise ValueError('disabled backend has a conditional CTest registration: ' + name)
+            continue
+        if len(matches) != 1:
+            raise ValueError('missing/duplicate conditional CTest registration: ' + name)
+        expected = []
+        path_tokens = []
+        for template in templates:
+            expected.append(_required_token(template, source, python, build,
+                                            path_class, None))
+            path_tokens.append('{' in template)
+        actual = matches[0].get('command')
+        if not isinstance(actual, list) or len(actual) != len(expected):
+            raise ValueError('invalid conditional CTest command: ' + name)
+        for got, want, path_token in zip(actual, expected, path_tokens):
+            if not isinstance(got, str) or (path_class(got) != path_class(want)
+                                           if path_token else got != want):
+                raise ValueError('invalid conditional CTest command: ' + name)
+        # A failing child can produce passing JUnit via WILL_FAIL or a
+        # matching PASS_REGULAR_EXPRESSION. Bind the execution context too.
+        properties = {}
+        allowed = ('LABELS', 'TIMEOUT', 'SKIP_RETURN_CODE', 'WORKING_DIRECTORY')
+        entries = matches[0].get('properties')
+        if not isinstance(entries, list):
+            raise ValueError('missing conditional CTest properties: ' + name)
+        for prop in entries:
+            key = prop.get('name') if isinstance(prop, dict) else None
+            if key not in allowed or key in properties:
+                raise ValueError('unexpected or duplicate conditional CTest property: ' + name)
+            properties[key] = prop.get('value')
+        if 'WORKING_DIRECTORY' in properties:
+            directory = properties['WORKING_DIRECTORY']
+            if not isinstance(directory, str) or path_class(directory) != build:
+                raise ValueError('invalid conditional CTest working directory: ' + name)
+        labels = properties.get('LABELS')
+        if (not isinstance(labels, list) or len(labels) != len(labels_expected)
+                or any(not isinstance(label, str) for label in labels)
+                or set(labels) != set(labels_expected)):
+            raise ValueError('invalid conditional CTest labels: ' + name)
+        value = properties.get('TIMEOUT')
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != timeout_expected:
+            raise ValueError('invalid conditional CTest timeout: ' + name)
+        value = properties.get('SKIP_RETURN_CODE')
+        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != skip_expected:
+            raise ValueError('invalid conditional CTest skip return code: ' + name)
+
+
 def completed_tests(path, registered):
     root = ET.parse(path).getroot()
     cases = list(root.iter('testcase'))
@@ -856,6 +933,8 @@ def main():
                               tools={'ffmpeg': cache['HYPERCINE_FFMPEG_EXECUTABLE'],
                                      'ffprobe': cache['HYPERCINE_FFPROBE_EXECUTABLE'],
                                      'cmake': cache.get('CMAKE_COMMAND', 'cmake')})
+    validate_conditional_commands(document, cache, Path(__file__).resolve().parents[1],
+                                  cache['_Python3_EXECUTABLE'], build)
     if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT') and 'scalar_inverse_original_six_pairs' not in registered:
         raise ValueError('requested original scalar replay not registered')
     (build / 'registered-tests.json').write_text(json.dumps(document, indent=2) + '\n')
