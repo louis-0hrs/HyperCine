@@ -20,6 +20,8 @@
 #include <string>
 #include <vector>
 #include <sys/resource.h>
+#include <type_traits>
+#include <utility>
 
 using namespace hypercine::standalone;
 using namespace hypercine::standalone::detail;
@@ -56,6 +58,13 @@ template <class F> bool ThrowsLength(F fn) {
     catch (...) { return false; }
     return false;
 }
+template <class F> bool RefusedFor(F fn, const char* reason) {
+    try { fn(); }
+    catch (const std::length_error& e) {
+        return std::string(e.what()).find(reason) != std::string::npos;
+    }
+    return false;
+}
 template <class F> bool ThrowsBadAlloc(F fn) {
     try { fn(); }
     catch (const std::bad_alloc&) { return true; }
@@ -79,7 +88,7 @@ AlignedVector<uint8_t> MakeFrame(int w, int h, int frame,
 }
 
 void TransformFrame(Frontend& frontend, int w, int h, int frame,
-                     bool audit = false, std::uint32_t seed = 0x1337beefu) {
+                     bool audit = true, std::uint32_t seed = 0x1337beefu) {
     const auto input = MakeFrame(w, h, frame, seed);
     frontend.Transform(input.data(), input.size(), w, h,
                        static_cast<std::size_t>(w) * 4u, audit);
@@ -93,6 +102,29 @@ void EqualPyramid(const FrontendFrame& cpu, const FrontendFrame& metal) {
                 Equal(cpu.levels[c][l].bands[b], metal.levels[c][l].bands[b],
                       c, l + 1, b);
     }
+}
+
+bool SameState(const FilmScan3State& a, const FilmScan3State& b) {
+    return a.frame_index == b.frame_index && a.fs_rate_limiter == b.fs_rate_limiter &&
+           a.previous_sample_bytes == b.previous_sample_bytes &&
+           a.fs_overbitrate == b.fs_overbitrate;
+}
+
+void CheckNoAllocation(const MetalTiming& before, const MetalTiming& after) {
+    Check(after.buffer_allocations == before.buffer_allocations &&
+              after.peak_buffer_bytes == before.peak_buffer_bytes &&
+              after.peak_device_allocated_bytes == before.peak_device_allocated_bytes,
+          "refusal touched the allocation counters");
+    Check(after.workspace_generation == before.workspace_generation &&
+              after.replacement_overlap_bytes == before.replacement_overlap_bytes &&
+              after.peak_replacement_overlap_bytes == before.peak_replacement_overlap_bytes &&
+              after.replacement_device_allocated_bytes == before.replacement_device_allocated_bytes &&
+              after.replacement_device_delta_bytes == before.replacement_device_delta_bytes &&
+              after.post_switch_device_allocated_bytes == before.post_switch_device_allocated_bytes,
+          "refusal touched the workspace generation or replacement observation");
+    Check(after.upload_copies == before.upload_copies &&
+              after.command_buffers == before.command_buffers,
+          "refusal uploaded input or submitted GPU work");
 }
 
 void CompareFrame(const FilmScan3Frame& cpu, const FilmScan3Frame& metal,
@@ -114,6 +146,8 @@ void CompareFrame(const FilmScan3Frame& cpu, const FilmScan3Frame& metal,
           "frame " + std::to_string(frame) + " quant tables differ");
     Check(cpu.tables.scale == metal.tables.scale,
           "frame " + std::to_string(frame) + " scale tables differ");
+    Check(cpu.state.fs_overbitrate == metal.state.fs_overbitrate,
+          "frame " + std::to_string(frame) + " hysteresis differs");
     Check(cpu.state.fs_rate_limiter == metal.state.fs_rate_limiter,
           "frame " + std::to_string(frame) + " rate limiter differs");
     Check(cpu.state.frame_index == metal.state.frame_index,
@@ -336,6 +370,38 @@ void SharedMemoryRefusal() {
           "old 1080p workspace was not kept after the shared-memory refusal");
     std::printf("REFUSED shared-memory: injected available-1=%zu, "
                 "4K refused before the first allocation\n", kResident4K - 1u);
+}
+
+// Fail only the intended guard: the current device total includes memory
+// beyond this session's old slot. Caller and per-buffer caps cannot win.
+void DeviceLimitRefusal(bool physical) {
+    auto frontend = detail::MetalFrontend(G1080);
+    TransformFrame(*frontend, kW1080, kH1080, 0, true);
+    const auto before = detail::ReadMetalTiming(*frontend);
+    auto facts = detail::ReadMetalWorkspaceFacts(*frontend);
+    facts.current_allocated_bytes = 2 * kResident1080;
+    const auto limit = facts.current_allocated_bytes + kResident4K - 1u;
+    facts.recommended_working_set_bytes = physical ? kNoCallerCeiling : limit;
+    facts.physical_memory_bytes = physical ? limit : kNoCallerCeiling;
+    facts.process_available_bytes = physical ? 0 : kNoCallerCeiling;
+    detail::SetMetalWorkspaceLimitsForTests(*frontend, facts);
+    const auto* reason = physical ? "physical memory fallback" : "device-working-set";
+    Check(RefusedFor([&] { TransformFrame(*frontend, kW4K, kH4K, 0, true); }, reason),
+          std::string("missing independent refusal: ") + reason);
+    CheckNoAllocation(before, detail::ReadMetalTiming(*frontend));
+    detail::ClearMetalWorkspaceLimitsForTests(*frontend);
+    TransformFrame(*frontend, kW1080, kH1080, 1, true);
+    Check(detail::ReadMetalTiming(*frontend).workspace_generation == before.workspace_generation &&
+              detail::ReadMetalTiming(*frontend).buffer_allocations == before.buffer_allocations,
+          "old workspace was not reusable after device limit refusal");
+    TransformFrame(*frontend, kW4K, kH4K, 0, true);
+    const auto after = detail::ReadMetalTiming(*frontend);
+    Check(after.workspace_generation == before.workspace_generation + 1 &&
+              after.buffer_allocations == before.buffer_allocations + 42 &&
+              after.replacement_overlap_bytes == kOverlap1080To4K,
+          "replacement did not succeed after restoring real device limits");
+    std::printf("DEVICE LIMIT %s cap=%llu\n", reason,
+                static_cast<unsigned long long>(limit));
 }
 
 // ---- S3a 7: 8K/12K/17K with 0 Metal allocations ----------------------------
@@ -570,7 +636,148 @@ void EncodeState() {
                 m1.state.previous_sample_bytes);
 }
 
-void Run(const char* name, void (*fn)()) {
+// #737 adds explicit submit/complete to Frontend. Compile the same gate on
+// #719 alone (two resident frontends) and on the composed build (two occupied
+// slots in one frontend). The latter must exercise actual borrowed buffers.
+template <class T, class = void> struct HasOverlap : std::false_type {};
+template <class T> struct HasOverlap<T, std::void_t<
+    decltype(std::declval<T&>().OverlapsNextFrame())>> : std::true_type {};
+
+template <class T> void WorkspacePeak(bool require_overlap) {
+    constexpr std::size_t paddedStride = kStride1080 + 64u;
+    const auto input = MakeFrame(kW1080, kH1080, 0);
+    const auto second = MakeFrame(kW1080, kH1080, 1);
+    AlignedVector<uint8_t> padded(paddedStride * kH1080);
+    for (int row = 0; row < kH1080; ++row)
+        std::memcpy(padded.data() + row * paddedStride,
+                    second.data() + row * kStride1080, kStride1080);
+    const auto staged = ModelFilmScan3Workspace(kW1080, kH1080, paddedStride - kStride1080);
+    Check(staged.ok && staged.resident_bytes == kResident1080 + 64u * (kH1080 - 1),
+          "staged replacement model does not include padded input rows");
+
+    auto target = detail::MetalFrontend(G1080);
+    FilmScan3Encoder metal, cpu(G1080);
+    detail::FrontendAccess::Use(metal, target);
+    CompareFrame(cpu.Encode(input.data(), input.size(), kStride1080),
+                 metal.Encode(input.data(), input.size(), kStride1080), 0);
+    const auto state = metal.state();
+    const auto warm = detail::ReadMetalTiming(*target);
+    std::shared_ptr<T> slots = detail::MetalFrontend(G1080);
+    std::shared_ptr<T> separate;
+    const auto current = [&] { return detail::ReadMetalWorkspaceFacts(*target).current_allocated_bytes; };
+    const auto old = current();
+    std::uint64_t withOne = 0;
+    const auto tryPeak = [&] {
+        const auto withTwo = current();
+        Check(withOne >= old + kResident1080 && withTwo >= withOne + kResident1080,
+              "two occupied slots did not each add at least one modeled workspace");
+        const auto modeledPeak = 3u * kResident1080 + staged.resident_bytes;
+        Check(withTwo + staged.resident_bytes >= modeledPeak,
+              "peak did not include old workspace + replacement + both slots");
+        const auto cap = withOne + staged.resident_bytes;
+        for (const bool physical : {false, true}) {
+            auto facts = detail::ReadMetalWorkspaceFacts(*target);
+            facts.recommended_working_set_bytes = physical ? kNoCallerCeiling : cap;
+            facts.physical_memory_bytes = physical ? cap : kNoCallerCeiling;
+            facts.process_available_bytes = physical ? 0 : kNoCallerCeiling;
+            detail::SetMetalWorkspaceLimitsForTests(*target, facts);
+            const auto* reason = physical ? "physical memory fallback" : "device-working-set";
+            Check(RefusedFor([&] { metal.Encode(padded.data(), padded.size(), paddedStride); }, reason),
+                  std::string("peak with one-slot headroom did not refuse: ") + reason);
+            CheckNoAllocation(warm, detail::ReadMetalTiming(*target));
+            Check(SameState(state, metal.state()), "peak refusal advanced live encoder state");
+            detail::ClearMetalWorkspaceLimitsForTests(*target);
+            Check(current() == withTwo, "peak refusal changed device allocation");
+        }
+        std::printf("PEAK model=%zu old=%zu staged=%zu slots=2x%zu device=%llu cap=%llu\n",
+                    modeledPeak, kResident1080, staged.resident_bytes, kResident1080,
+                    static_cast<unsigned long long>(withTwo + staged.resident_bytes),
+                    static_cast<unsigned long long>(cap));
+        return cap;
+    };
+    std::uint64_t cap;
+    if constexpr (HasOverlap<T>::value) {
+        if (!slots->OverlapsNextFrame()) throw std::runtime_error("Metal overlap unavailable");
+        const auto submit = [&](const auto& frame) {
+            slots->SubmitTransform(frame.data(), frame.size(), kW1080, kH1080, kStride1080);
+        };
+        submit(input);
+        {
+            const auto first = slots->CompleteTransform();
+            const auto& band = first.levels[0][0].bands[1];
+            const auto* storage = band.samples();
+            if (!storage || band.sample_count() == 0 || !band.pixels.empty())
+                throw std::runtime_error("first slot did not return borrowed Metal storage");
+            const std::vector<int16_t> snapshot(storage, storage + band.sample_count());
+            const auto firstTiming = detail::ReadMetalTiming(*slots);
+            withOne = current();
+            detail::SetMetalWorkspaceBudget(*slots, kResident1080);
+            Check(RefusedFor([&] { submit(second); }, "aggregated-budget"),
+                  "one-slot caller budget admitted a second slot with the first borrowed");
+            CheckNoAllocation(firstTiming, detail::ReadMetalTiming(*slots));
+            Check(std::equal(snapshot.begin(), snapshot.end(), storage),
+                  "one-slot refusal changed borrowed coefficients");
+        }
+        slots->ReleaseBorrowedFrame();
+        submit(input);
+        {
+            const auto first = slots->CompleteTransform();
+            const auto& band = first.levels[0][0].bands[1];
+            const auto* storage = band.samples();
+            if (!storage || band.sample_count() == 0 || !band.pixels.empty())
+                throw std::runtime_error("retry did not return borrowed Metal storage");
+            Check(detail::ReadMetalTiming(*slots).buffer_allocations == 42,
+                  "retry after borrow release did not reuse the existing slot");
+            const std::vector<int16_t> snapshot(storage, storage + band.sample_count());
+            detail::SetMetalWorkspaceBudget(*slots, 2u * kResident1080);
+            submit(second); // slot 0 is borrowed, slot 1 is in flight
+            Check(detail::ReadMetalTiming(*slots).buffer_allocations == 84,
+                  "second occupied slot did not allocate exactly 42 new buffers");
+            cap = tryPeak();
+            const auto next = slots->CompleteTransform();
+            const auto& nextBand = next.levels[0][0].bands[1];
+            Check(nextBand.samples() != storage && nextBand.pixels.empty() &&
+                      nextBand.sample_count() == snapshot.size(),
+                  "second slot did not return distinct borrowed storage");
+            Check(std::equal(snapshot.begin(), snapshot.end(), storage),
+                  "overlap/refusal clobbered the first borrowed slot");
+        }
+        slots->ReleaseBorrowedFrame();
+        std::puts("SLOTS #737 borrowed + in-flight; one-slot refusal and release/reuse checked");
+    } else {
+        if (require_overlap) throw std::runtime_error("#737 overlap API missing from this build");
+        TransformFrame(*slots, kW1080, kH1080, 0);
+        separate = detail::MetalFrontend(G1080);
+        withOne = current();
+        TransformFrame(*separate, kW1080, kH1080, 1);
+        cap = tryPeak();
+        std::puts("SLOTS standalone: two resident Metal frontends (no #737 overlap API)");
+    }
+    // Dropping the borrow marker alone does not evict #737's cached buffers.
+    // Tear down the auxiliary owner(s); retry under the same numeric caps.
+    separate.reset();
+    slots.reset();
+    auto released = detail::ReadMetalWorkspaceFacts(*target);
+    Check(released.current_allocated_bytes + staged.resident_bytes <= cap,
+          "releasing both slots did not restore headroom at the same cap");
+    released.recommended_working_set_bytes = cap;
+    released.physical_memory_bytes = cap;
+    released.process_available_bytes = 0;
+    detail::SetMetalWorkspaceLimitsForTests(*target, released);
+    CompareFrame(cpu.Encode(padded.data(), padded.size(), paddedStride),
+                 metal.Encode(padded.data(), padded.size(), paddedStride), 1);
+    const auto retry = detail::ReadMetalTiming(*target);
+    Check(retry.buffer_allocations == warm.buffer_allocations + 42 &&
+              retry.workspace_generation == warm.workspace_generation + 1 &&
+              retry.replacement_overlap_bytes == kResident1080 + staged.resident_bytes,
+          "retry did not replace the target workspace exactly once");
+    Check(SameState(cpu.state(), metal.state()), "retry did not restore CPU-exact state");
+    std::printf("RETRY under unchanged cap: generation=%u allocations=%u overlap=%zu\n",
+                retry.workspace_generation, retry.buffer_allocations,
+                retry.replacement_overlap_bytes);
+}
+
+template <class F> void Run(const char* name, F fn) {
     try {
         fn();
     } catch (const std::exception& e) {
@@ -580,7 +787,16 @@ void Run(const char* name, void (*fn)()) {
 }
 }  // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc != 1) {
+        if (argc != 2 || (std::strcmp(argv[1], "--peak") != 0 &&
+                          std::strcmp(argv[1], "--require-overlap") != 0)) return 2;
+        Run("workspace-peak", [&] { WorkspacePeak<Frontend>(
+            std::strcmp(argv[1], "--require-overlap") == 0); });
+        std::printf("FILMSCAN3-METAL-WORKSPACE-PEAK %s checks=%d failures=%d\n",
+                    failures == 0 ? "PASS" : "FAIL", checks, failures);
+        return failures == 0 ? 0 : 1;
+    }
     struct rusage usage{};
     getrusage(RUSAGE_SELF, &usage);
     std::printf("Process peak RSS at start: %ld bytes\n", usage.ru_maxrss);
@@ -591,6 +807,8 @@ int main() {
     Run("budget-refusal", BudgetRefusal);
     Run("maxBufferLength-refusal", MaxBufferRefusal);
     Run("shared-memory-refusal", SharedMemoryRefusal);
+    Run("recommended-working-set-refusal", [] { DeviceLimitRefusal(false); });
+    Run("physical-memory-fallback-refusal", [] { DeviceLimitRefusal(true); });
     Run("large-geometry-refusal", LargeGeometryRefusal);
     Run("selection-binding", SelectionBinding);
     Run("refusal-preserves-state", RefusalPreservesState);

@@ -101,6 +101,7 @@ REQUIRED = {
     'filmscan3_planes_domain', 'filmscan3_cg709_simd',
     # #259: loss of the capability/budget/ISA gates must fail the CI inventory.
     'encoder_capability_contract', 'filmscan3_geometry_budget',
+    'filmscan3_memory', 'filmscan3_memory_admission',
     'wavelet_isa_session_policy', 'wavelet_isa_parallel_sessions',
     'neon_wavelet_bitexact', 'neon_inverse_wavelet_bitexact', 'neon_concurrency_contract',
     'wavelet_neon_bounds',
@@ -156,6 +157,14 @@ REQUIRED |= {'standalone_external_' + size for size in
 REQUIRED |= {'scalar_inverse_arithmetic', 'scalar_inverse_rejection', 'scalar_inverse_vectors',
              'scalar_inverse_replay_contract', 'original_descale_review_contract'} | {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
 
+# Mandatory only for a Metal build; checked as commands, not just names.
+METAL_WORKSPACE_COMMAND_SPECS = {
+    'filmscan3_metal_workspace': (('{target:test_metal_filmscan3_workspace}',),
+                                  ('metal', 'gpu-required', 'workspace', 'memory'), 1800),
+    'filmscan3_metal_workspace_peak': (('{target:test_metal_filmscan3_workspace}', '--peak'),
+                                       ('metal', 'gpu-required', 'workspace', 'memory'), 1800),
+}
+
 
 def ctest_parallel_jobs(value):
     """Conservative CI opt-in: one test normally, two only on the sanitizer lane."""
@@ -191,6 +200,7 @@ def required_tests(cache):
                      'filmscan3_metal_4k_encoder', 'filmscan3_metal_multisession',
                      'filmscan3_metal_geometry_matrix', 'encoder_metal_session_packets',
                      'encoder_metal_profile_matrix'}
+        required.update(METAL_WORKSPACE_COMMAND_SPECS)
         for gate in ('autonomous_manifest', 'sequence_manifest', 'external_decode',
                      'actual_tier_a', 'actual_sequence'):
             if 'filmscan3_' + gate in required:
@@ -553,6 +563,8 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_geometry_external_decode': (('{python}', '{source}/tests/validate_filmscan3_geometry.py', '--encoder', '{target:test_filmscan3_geometry}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--output-dir', '{build}/geometry-p4',), ('external-decode', 'filmscan3', 'geometry', 'validation',), 600),
     'filmscan3_geometry_reference_p10': (('{python}', '-O', '{source}/tests/test_geometry_reference_p10.py',), ('filmscan3', 'geometry', 'reference-oracle', 'validation',), 120),
     'filmscan3_geometry_validation': (('{python}', '{source}/tests/test_filmscan3_geometry_validation.py',), ('filmscan3', 'geometry', 'validation',), 120),
+    'filmscan3_memory': (('{target:test_filmscan3_memory}',), ('cpu', 'validation', 'memory'), 60),
+    'filmscan3_memory_admission': (('{target:test_filmscan3_memory_admission}',), ('cpu', 'validation', 'memory'), 60),
     'filmscan3_output_safety': (('{python}', '{source}/tests/test_filmscan3_output_safety.py', '--encoder', '{target:hypercine_encode_filmscan3}',), ('negative-control', 'output-safety',), 180),
     'filmscan3_output_transaction': (('{target:test_filmscan3_output_transaction}',), ('negative-control', 'output-safety',), 180),
     'filmscan3_planes_domain': (('{target:test_filmscan3_planes}',), ('cpu', 'filmscan3', 'planes',), 300),
@@ -696,9 +708,12 @@ def _required_token(template, source, python, build, path_class, tools):
     return re.sub(r'\{([a-z]+)(?::([^}]+))?\}', replace, template)
 
 
-def required_expected_commands(source, python, build, path_class=Path, tools=None):
+def required_expected_commands(source, python, build, path_class=Path, tools=None, *, metal=False):
     expected = {}
-    for name, (templates, labels, timeout) in REQUIRED_COMMAND_SPECS.items():
+    specs = dict(REQUIRED_COMMAND_SPECS)
+    if metal:
+        specs.update(METAL_WORKSPACE_COMMAND_SPECS)
+    for name, (templates, labels, timeout) in specs.items():
         command = []
         path_tokens = []
         for template in templates:
@@ -722,12 +737,14 @@ def _validate_required_properties(name, test, labels_expected, timeout_expected)
         raise ValueError('invalid required CTest timeout: ' + name)
 
 
-def validate_required_commands(document, source, python, build, path_class=Path, tools=None):
+def validate_required_commands(document, source, python, build, path_class=Path, tools=None, *, metal=False):
     """Bind the remaining mandatory names to their CTest commands and properties."""
     source, build = path_class(source), path_class(build)
-    expected = required_expected_commands(source, python, build, path_class, tools)
+    expected = required_expected_commands(source, python, build, path_class, tools, metal=metal)
     compat = set(COMPAT_COMMAND_PROPERTIES)
     remaining = set(REQUIRED) - set(VC5_TEST_SPECS) - {'standalone_gate_guardrails'} - compat
+    if metal:
+        remaining.update(METAL_WORKSPACE_COMMAND_SPECS)
     extra = sorted(remaining - set(expected))
     if extra:
         raise ValueError('unbound REQUIRED CTest registration: ' + ', '.join(extra))
@@ -812,6 +829,7 @@ def main():
     validate_gate_guardrails(document, Path(__file__).resolve().parents[1], cache['_Python3_EXECUTABLE'])
     validate_required_commands(document, Path(__file__).resolve().parents[1],
                               cache['_Python3_EXECUTABLE'], build,
+                              metal=cmake_enabled(cache.get('HYPERCINE_ENABLE_METAL', '')),
                               tools={'ffmpeg': cache['HYPERCINE_FFMPEG_EXECUTABLE'],
                                      'ffprobe': cache['HYPERCINE_FFPROBE_EXECUTABLE'],
                                      'cmake': cache.get('CMAKE_COMMAND', 'cmake')})
