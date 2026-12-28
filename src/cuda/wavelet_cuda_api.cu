@@ -63,6 +63,24 @@ bool HyperCine_IsCUDAAvailable(void) {
     return device_count > 0;
 }
 
+namespace {
+
+void FillCommonDeviceInfo(const cudaDeviceProp& prop, HyperCineCUDADeviceInfo* info) {
+    strncpy(info->device_name, prop.name, sizeof(info->device_name) - 1);
+    info->device_name[sizeof(info->device_name) - 1] = '\0';
+    info->major = prop.major;
+    info->minor = prop.minor;
+    info->multiprocessor_count = prop.multiProcessorCount;
+    info->total_global_mem = prop.totalGlobalMem;
+    int driver_version = 0, runtime_version = 0;
+    cudaDriverGetVersion(&driver_version);
+    cudaRuntimeGetVersion(&runtime_version);
+    info->cuda_driver_version = driver_version;
+    info->cuda_runtime_version = runtime_version;
+}
+
+}  // namespace
+
 HyperCineStatus HyperCine_GetCUDADeviceInfo(HyperCineCUDADeviceInfo* info) {
     if (!info) return HYPERCINE_STATUS_INVALID_ARGUMENT;
 
@@ -72,23 +90,26 @@ HyperCineStatus HyperCine_GetCUDADeviceInfo(HyperCineCUDADeviceInfo* info) {
     CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
 
     memset(info, 0, sizeof(*info));
-    strncpy(info->device_name, prop.name, sizeof(info->device_name) - 1);
-    info->device_name[sizeof(info->device_name) - 1] = '\0';
-    info->major = prop.major;
-    info->minor = prop.minor;
-    info->multiprocessor_count = prop.multiProcessorCount;
-    info->total_global_mem = prop.totalGlobalMem;
+    FillCommonDeviceInfo(prop, info);
+
+    return HYPERCINE_STATUS_SUCCESS;
+}
+
+HyperCineStatus HyperCine_GetCUDADeviceInfoEx(HyperCineCUDADeviceInfoEx* info) {
+    if (!info) return HYPERCINE_STATUS_INVALID_ARGUMENT;
+
+    int device = 0;
+    if (!HyperCineCudaActiveDevice(&device)) return HYPERCINE_STATUS_CUDA_ERROR;
+    cudaDeviceProp prop;
+    CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
+
+    memset(info, 0, sizeof(*info));
+    FillCommonDeviceInfo(prop, &info->base);
     memcpy(info->uuid, prop.uuid.bytes, sizeof(info->uuid));
     if (cudaDeviceGetPCIBusId(info->pci_bus_id, static_cast<int>(sizeof(info->pci_bus_id)), device) != cudaSuccess) {
         (void)cudaGetLastError();
         return HYPERCINE_STATUS_CUDA_ERROR;
     }
-
-    int driver_version = 0, runtime_version = 0;
-    cudaDriverGetVersion(&driver_version);
-    cudaRuntimeGetVersion(&runtime_version);
-    info->cuda_driver_version = driver_version;
-    info->cuda_runtime_version = runtime_version;
 
     return HYPERCINE_STATUS_SUCCESS;
 }

@@ -503,25 +503,36 @@ int main() {
                 if (!pci_ok) (void)cudaGetLastError();
                 check_api(pci_ok, "cudaDeviceGetPCIBusId succeeds for enumerated device");
                 HyperCineCUDADeviceInfo info{};
+                HyperCineCUDADeviceInfoEx info_ex{};
                 const HyperCineStatus st = HyperCine_GetCUDADeviceInfo(&info);
-                const bool name_match = std::string(info.device_name) == std::string(prop.name);
-                const bool cc_match = (info.major == prop.major && info.minor == prop.minor);
-                const bool sm_match = info.multiprocessor_count == prop.multiProcessorCount;
-                const bool mem_match = info.total_global_mem == prop.totalGlobalMem;
+                const HyperCineStatus st_ex = HyperCine_GetCUDADeviceInfoEx(&info_ex);
+                const bool base_match = st == HYPERCINE_STATUS_SUCCESS &&
+                    st_ex == HYPERCINE_STATUS_SUCCESS &&
+                    std::memcmp(&info, &info_ex.base, sizeof(info)) == 0;
+                const bool name_match = base_match &&
+                    std::string(info_ex.base.device_name) == std::string(prop.name);
+                const bool cc_match = base_match &&
+                    (info_ex.base.major == prop.major && info_ex.base.minor == prop.minor);
+                const bool sm_match = base_match &&
+                    info_ex.base.multiprocessor_count == prop.multiProcessorCount;
+                const bool mem_match = base_match &&
+                    info_ex.base.total_global_mem == prop.totalGlobalMem;
                 const bool pci_match = pci_ok &&
-                    std::string(info.pci_bus_id) == std::string(runtime_pci);
+                    std::string(info_ex.pci_bus_id) == std::string(runtime_pci);
                 const bool uuid_match =
-                    std::memcmp(info.uuid, prop.uuid.bytes, sizeof(info.uuid)) == 0;
-                check_api(st == HYPERCINE_STATUS_SUCCESS && name_match && cc_match &&
+                    std::memcmp(info_ex.uuid, prop.uuid.bytes, sizeof(info_ex.uuid)) == 0;
+                check_api(st == HYPERCINE_STATUS_SUCCESS && st_ex == HYPERCINE_STATUS_SUCCESS &&
+                              name_match && cc_match &&
                               sm_match && mem_match && pci_match && uuid_match,
                           "GetCUDADeviceInfo matches active cudaSetDevice");
-                if (st == HYPERCINE_STATUS_SUCCESS && name_match && cc_match &&
+                if (st == HYPERCINE_STATUS_SUCCESS && st_ex == HYPERCINE_STATUS_SUCCESS &&
+                    name_match && cc_match &&
                     sm_match && mem_match && pci_match && uuid_match) {
                     ++selected_devices;
                 }
-                std::cout << "  [+] Device " << dev << ": " << info.device_name
-                          << " (Compute " << info.major << "." << info.minor
-                          << ", PCI " << info.pci_bus_id << ") verified\n";
+                std::cout << "  [+] Device " << dev << ": " << info_ex.base.device_name
+                          << " (Compute " << info_ex.base.major << "." << info_ex.base.minor
+                          << ", PCI " << info_ex.pci_bus_id << ") verified\n";
             }
             const bool restored = cudaSetDevice(saved_dev) == cudaSuccess;
             if (!restored) (void)cudaGetLastError();

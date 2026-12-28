@@ -14,6 +14,7 @@
 
 namespace cuda_test = hypercine::cuda_test;
 
+#ifdef HYPERCINE_CUDA_TEST_FAULT_INJECTION
 extern "C" void HyperCine_CudaTestResetFaultInjection(void) {
     cuda_test::state = cuda_test::State{};
 }
@@ -48,6 +49,7 @@ extern "C" int HyperCine_CudaTestLiveEvents(void) {
 extern "C" int HyperCine_CudaTestUntrackedFrees(void) {
     return cuda_test::state.untracked_frees;
 }
+#endif  // HYPERCINE_CUDA_TEST_FAULT_INJECTION
 
 extern "C" int g_midpoint_prequant;
 

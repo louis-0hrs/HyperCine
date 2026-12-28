@@ -8,13 +8,19 @@
 #include <cuda_runtime.h>
 #include <stddef.h>
 
+// Test-only, thread-scoped deterministic failure injection for the CUDA
+// allocation / stream / event safety paths. 0 disables a category; n >= 1
+// fails the nth and every later creation call of that category until reset.
+//
+// The whole seam is opt-in via HYPERCINE_CUDA_TEST_FAULT_INJECTION. Without
+// that define every wrapper below is an inline pass-through to the CUDA
+// runtime: no thread-local state, no counters and no exported test symbols.
+#ifdef HYPERCINE_CUDA_TEST_FAULT_INJECTION
+
 #ifdef __cplusplus
 extern "C" {
 #endif
 
-// Test-only, thread-scoped deterministic failure injection for the CUDA
-// allocation / stream / event safety paths. 0 disables a category; n >= 1
-// fails the nth and every later creation call of that category until reset.
 void HyperCine_CudaTestResetFaultInjection(void);
 void HyperCine_CudaTestFailDeviceAllocFrom(int n);
 void HyperCine_CudaTestFailAsyncAllocFrom(int n);
@@ -216,6 +222,66 @@ inline cudaError_t EventDestroy(cudaEvent_t event) {
 
 }  // namespace cuda_test
 }  // namespace hypercine
-#endif
+#endif  // __cplusplus
+
+#else
+
+#ifdef __cplusplus
+// Production build: zero-overhead inline pass-through. Keeping the same names
+// lets the call sites be compiled identically in both configurations.
+namespace hypercine {
+namespace cuda_test {
+
+inline cudaError_t MallocRaw(void** ptr, size_t size) { return cudaMalloc(ptr, size); }
+
+template <typename T>
+inline cudaError_t Malloc(T** ptr, size_t size) {
+    return cudaMalloc(reinterpret_cast<void**>(ptr), size);
+}
+
+inline cudaError_t MallocAsyncRaw(void** ptr, size_t size, cudaStream_t stream) {
+    return cudaMallocAsync(ptr, size, stream);
+}
+
+template <typename T>
+inline cudaError_t MallocAsync(T** ptr, size_t size, cudaStream_t stream) {
+    return cudaMallocAsync(reinterpret_cast<void**>(ptr), size, stream);
+}
+
+inline cudaError_t HostAllocRaw(void** ptr, size_t size, unsigned int flags) {
+    return cudaHostAlloc(ptr, size, flags);
+}
+
+template <typename T>
+inline cudaError_t HostAlloc(T** ptr, size_t size, unsigned int flags) {
+    return cudaHostAlloc(reinterpret_cast<void**>(ptr), size, flags);
+}
+
+inline cudaError_t MallocHostRaw(void** ptr, size_t size) { return cudaMallocHost(ptr, size); }
+
+template <typename T>
+inline cudaError_t MallocHost(T** ptr, size_t size) {
+    return cudaMallocHost(reinterpret_cast<void**>(ptr), size);
+}
+
+inline cudaError_t Free(void* ptr) { return cudaFree(ptr); }
+inline cudaError_t FreeAsync(void* ptr, cudaStream_t stream) { return cudaFreeAsync(ptr, stream); }
+inline cudaError_t HostFree(void* ptr) { return cudaFreeHost(ptr); }
+inline cudaError_t StreamCreate(cudaStream_t* stream) { return cudaStreamCreate(stream); }
+inline cudaError_t StreamCreateWithPriority(cudaStream_t* stream, unsigned int flags, int priority) {
+    return cudaStreamCreateWithPriority(stream, flags, priority);
+}
+inline cudaError_t StreamDestroy(cudaStream_t stream) { return cudaStreamDestroy(stream); }
+inline cudaError_t EventCreate(cudaEvent_t* event) { return cudaEventCreate(event); }
+inline cudaError_t EventCreateWithFlags(cudaEvent_t* event, unsigned int flags) {
+    return cudaEventCreateWithFlags(event, flags);
+}
+inline cudaError_t EventDestroy(cudaEvent_t event) { return cudaEventDestroy(event); }
+
+}  // namespace cuda_test
+}  // namespace hypercine
+#endif  // __cplusplus
+
+#endif  // HYPERCINE_CUDA_TEST_FAULT_INJECTION
 
 #endif  // HYPERCINE_CUDA_FAULT_INJECTION_H

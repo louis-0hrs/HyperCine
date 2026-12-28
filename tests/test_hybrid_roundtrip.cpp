@@ -141,6 +141,8 @@ static bool RunColorPitchGuards() {
     return true;
 }
 
+#ifdef HYPERCINE_CUDA_TEST_FAULT_INJECTION
+
 static bool LiveResourcesZero(const char* label) {
     const int device = HyperCine_CudaTestLiveDeviceAllocs();
     const int pinned = HyperCine_CudaTestLivePinnedAllocs();
@@ -439,6 +441,8 @@ static bool RunSpatialAllocationInjectionSuite() {
     return true;
 }
 
+#endif  // HYPERCINE_CUDA_TEST_FAULT_INJECTION
+
 int main() {
     const int width = 128;
     const int height = 128;
@@ -535,10 +539,15 @@ int main() {
     }
     std::cout << "cuda color kernel " << timing.kernel_ms << " ms\n";
     if (!RunColorPitchGuards()) return 1;
+#ifdef HYPERCINE_CUDA_TEST_FAULT_INJECTION
     if (!RunSlotInjectionSuite(false)) return 1;
     if (!RunSlotInjectionSuite(true)) return 1;
     if (!RunColorInjectionSuite()) return 1;
     if (!RunSpatialAllocationInjectionSuite()) return 1;
+#else
+    std::cout << "cuda fault-injection suites skipped (build without "
+                 "HYPERCINE_CUDA_TEST_FAULT_INJECTION)\n";
+#endif
     CFHD_CloseEncoder(encoder_ref);
     std::cout << "hybrid roundtrip tests passed\n";
     return 0;

@@ -15,11 +15,48 @@
 
 #include <cuda_runtime.h>
 
+#include <cstddef>
 #include <cstdint>
 #include <cstring>
 #include <iostream>
 #include <string>
 #include <vector>
+
+// Public C ABI checks: the original HyperCineCUDADeviceInfo layout is
+// unchanged (6 fields, 288 bytes on LP64) and the extended record appends the
+// new identity fields after it rather than growing the old struct in place.
+static_assert(offsetof(HyperCineCUDADeviceInfo, device_name) == 0,
+              "device_name moved from the start of the original struct");
+static_assert(offsetof(HyperCineCUDADeviceInfo, major) == sizeof(((HyperCineCUDADeviceInfo*)0)->device_name),
+              "major moved out of the original layout");
+static_assert(offsetof(HyperCineCUDADeviceInfo, minor) == offsetof(HyperCineCUDADeviceInfo, major) + sizeof(int),
+              "minor moved out of the original layout");
+static_assert(offsetof(HyperCineCUDADeviceInfo, multiprocessor_count) == offsetof(HyperCineCUDADeviceInfo, minor) + sizeof(int),
+              "multiprocessor_count moved out of the original layout");
+static_assert(offsetof(HyperCineCUDADeviceInfo, total_global_mem) > offsetof(HyperCineCUDADeviceInfo, multiprocessor_count),
+              "total_global_mem moved out of the original layout");
+static_assert(offsetof(HyperCineCUDADeviceInfo, cuda_driver_version) == offsetof(HyperCineCUDADeviceInfo, total_global_mem) + sizeof(size_t),
+              "cuda_driver_version moved out of the original layout");
+static_assert(offsetof(HyperCineCUDADeviceInfo, cuda_runtime_version) == offsetof(HyperCineCUDADeviceInfo, cuda_driver_version) + sizeof(int),
+              "cuda_runtime_version moved out of the original layout");
+static_assert(sizeof(HyperCineCUDADeviceInfo) == offsetof(HyperCineCUDADeviceInfo, cuda_runtime_version) + sizeof(int),
+              "original struct has unexpected trailing padding");
+static_assert(offsetof(HyperCineCUDADeviceInfoEx, base) == 0,
+              "extended record does not start with the original struct");
+static_assert(offsetof(HyperCineCUDADeviceInfoEx, pci_bus_id) == sizeof(HyperCineCUDADeviceInfo),
+              "pci_bus_id is not appended after the original struct");
+static_assert(offsetof(HyperCineCUDADeviceInfoEx, uuid) ==
+                  offsetof(HyperCineCUDADeviceInfoEx, pci_bus_id) + sizeof(((HyperCineCUDADeviceInfoEx*)0)->pci_bus_id),
+              "uuid is not appended after pci_bus_id");
+static_assert(sizeof(HyperCineCUDADeviceInfoEx) ==
+                  sizeof(HyperCineCUDADeviceInfo) + 32 + 16,
+              "extended record has unexpected padding or fields");
+#if UINTPTR_MAX == 0xffffffffffffffffULL
+static_assert(sizeof(HyperCineCUDADeviceInfo) == 288,
+              "LP64 baseline HyperCineCUDADeviceInfo size changed from 288");
+static_assert(sizeof(HyperCineCUDADeviceInfoEx) == 336,
+              "LP64 HyperCineCUDADeviceInfoEx size is not 336");
+#endif
 
 namespace {
 
@@ -66,21 +103,27 @@ bool RunDevice(int dev, uint64_t* result_hash, std::string* identity) {
     }
 
     HyperCineCUDADeviceInfo info{};
+    HyperCineCUDADeviceInfoEx info_ex{};
     if (!Check(HyperCine_GetCUDADeviceInfo(&info) == HYPERCINE_STATUS_SUCCESS,
-               "HyperCine_GetCUDADeviceInfo failed for device " + std::to_string(dev))) {
+               "HyperCine_GetCUDADeviceInfo failed for device " + std::to_string(dev)) ||
+        !Check(HyperCine_GetCUDADeviceInfoEx(&info_ex) == HYPERCINE_STATUS_SUCCESS,
+               "HyperCine_GetCUDADeviceInfoEx failed for device " + std::to_string(dev)) ||
+        !Check(std::memcmp(&info, &info_ex.base, sizeof(info)) == 0,
+               "extended base differs from original device info on device " +
+                   std::to_string(dev))) {
         return false;
     }
-    if (!Check(std::string(info.device_name) == std::string(prop.name),
+    if (!Check(std::string(info_ex.base.device_name) == std::string(prop.name),
                "device name mismatch on device " + std::to_string(dev)) ||
-        !Check(info.major == prop.major && info.minor == prop.minor,
+        !Check(info_ex.base.major == prop.major && info_ex.base.minor == prop.minor,
                "compute capability mismatch on device " + std::to_string(dev)) ||
-        !Check(info.multiprocessor_count == prop.multiProcessorCount,
+        !Check(info_ex.base.multiprocessor_count == prop.multiProcessorCount,
                "multiprocessor count mismatch on device " + std::to_string(dev)) ||
-        !Check(info.total_global_mem == prop.totalGlobalMem,
+        !Check(info_ex.base.total_global_mem == prop.totalGlobalMem,
                "global memory mismatch on device " + std::to_string(dev)) ||
-        !Check(std::string(info.pci_bus_id) == std::string(pci),
+        !Check(std::string(info_ex.pci_bus_id) == std::string(pci),
                "PCI bus ID mismatch on device " + std::to_string(dev)) ||
-        !Check(std::memcmp(info.uuid, prop.uuid.bytes, sizeof(info.uuid)) == 0,
+        !Check(std::memcmp(info_ex.uuid, prop.uuid.bytes, sizeof(info_ex.uuid)) == 0,
                "UUID mismatch on device " + std::to_string(dev))) {
         return false;
     }
@@ -203,6 +246,10 @@ int main(int argc, char** argv) {
     bool require_two = false;
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--require-two-devices") require_two = true;
+    }
+    if (!Check(HyperCine_GetCUDADeviceInfoEx(nullptr) == HYPERCINE_STATUS_INVALID_ARGUMENT,
+               "HyperCine_GetCUDADeviceInfoEx(nullptr) did not return INVALID_ARGUMENT")) {
+        return 1;
     }
     if (!HyperCine_IsCUDAAvailable()) {
         std::cerr << "FAIL: CUDA is not available\n";

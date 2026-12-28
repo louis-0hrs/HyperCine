@@ -185,6 +185,9 @@ if(HYPERCINE_ENABLE_CUDA AND TARGET CFHDCodecStatic)
 
     add_executable(test_hybrid_roundtrip test_hybrid_roundtrip.cpp)
     target_link_libraries(test_hybrid_roundtrip PRIVATE hypercine_wavelet CFHDCodecStatic)
+    if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+        target_compile_definitions(test_hybrid_roundtrip PRIVATE HYPERCINE_CUDA_TEST_FAULT_INJECTION=1)
+    endif()
     add_test(NAME test_hybrid_roundtrip COMMAND test_hybrid_roundtrip)
 
     add_executable(test_phase2a test_phase2a.cpp)
