@@ -426,10 +426,29 @@ unchanged, and every sample is still compared with the SDK-free CPU reference.
   buffer), `host_transfer_bytes` (explicit host->device copies) and
   `host_read_bytes` (diagnostic read-back after the wait). `device_bytes` is the
   sum of the real `VkMemoryRequirements` sizes. `device_local` is true only when
-  the chosen memory type is `DEVICE_LOCAL` **and not** host-visible, so llvmpipe
-  reports false instead of claiming device-local storage.
+  every resident allocation actually used a `DEVICE_LOCAL`, non-host-visible
+  memory type allowed by that buffer's `memoryTypeBits`. llvmpipe reports false
+  instead of claiming device-local storage.
 - Diagnostic hashing (`download_color`, `download_bands`) is recorded in the same
   submission, so its cost appears in the batch timing instead of being hidden.
+- Resident seed and batch submissions share the ordinary frontend's completion
+  and ownership rules. A reported `VK_ERROR_DEVICE_LOST` disables new work,
+  staging access and cached read-back on the owner and all of its resident
+  sessions. The owner retains in-flight resources for ordered teardown. Other
+  frontends are independent; resident handles cannot continue work after their
+  owner is destroyed.
+
+### Validation modes
+
+`ctest --test-dir build -R '^vulkan_resident_parity$' --output-on-failure`
+can run on either a hardware or software ICD. For separate native evidence,
+select the hardware ICD and run `./build/test_vulkan_resident --gpu-required`
+(add `--bench` for the measurement rows). That mode reports the opened
+frontend's device name, vendor/device IDs and type, requires a discrete or
+integrated GPU and checks the actual device-local allocations in every row.
+With only a software ICD it must exit 1, not pass or skip.
+`vulkan_resource_faults` separately covers resident loss at submit, the initial
+wait, its retry, and seed completion.
 
 ### Measured results
 

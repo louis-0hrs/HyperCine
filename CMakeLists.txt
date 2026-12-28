@@ -1260,13 +1260,12 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_packet_parity PROPERTIES
                 LABELS "vulkan;encoder" SKIP_RETURN_CODE 77 TIMEOUT 1800)
 
-            # CPU<->Vulkan parity. GPU-required run fails closed when no Vulkan
-            # compute device is usable; the same binary is a skip when not required.
+            # CPU<->Vulkan parity can run on a software ICD. The separate
+            # explicit --gpu-required run needs actual GPU and device-local evidence.
             add_executable(test_vulkan_resident tests/test_vulkan_resident.cpp)
             target_link_libraries(test_vulkan_resident PRIVATE hypercine_standalone)
             add_test(NAME vulkan_resident_parity COMMAND test_vulkan_resident)
-            set_tests_properties(vulkan_resident_parity PROPERTIES
-                LABELS "vulkan;gpu-required")
+            set_tests_properties(vulkan_resident_parity PROPERTIES LABELS "vulkan;encoder")
             add_executable(test_vulkan_filmscan3 tests/test_vulkan_filmscan3.cpp)
             target_link_libraries(test_vulkan_filmscan3 PRIVATE hypercine_standalone)
             add_test(NAME vulkan_filmscan3_cpu_parity COMMAND test_vulkan_filmscan3)

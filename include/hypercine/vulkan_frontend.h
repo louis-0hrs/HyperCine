@@ -94,7 +94,7 @@ struct ResidentStats {
     uint64_t device_bytes = 0;
     uint64_t staging_bytes = 0;
     uint64_t diagnostic_bytes_staged = 0;  // recorded read-back copies
-    bool device_local = false;   // resident buffers use DEVICE_LOCAL memory
+    bool device_local = false;   // every resident buffer uses non-host-visible DEVICE_LOCAL memory
     double gpu_batch_ns = -1.0;  // timestamp window of the last batch
 };
 
@@ -179,7 +179,7 @@ private:
 
     friend standalone::Plane InverseSpatial26(VulkanFrontend&, const standalone::WaveletLevel&);
     struct Impl;
-    Impl* impl_;
+    std::shared_ptr<Impl> impl_;
     DeviceInfo info_;
 };
 
@@ -187,7 +187,9 @@ private:
 // geometry, every frame in one command buffer, one queue submit and one wait.
 // Buffers are device-local when the device exposes such a memory type; on a
 // host-visible-only device (e.g. a CPU Vulkan device) they are host memory and
-// stats().device_local reports false instead of claiming otherwise.
+// stats().device_local reports false instead of claiming otherwise. All work
+// and read-back require a live, usable owning frontend. A device loss on that
+// frontend also disables every resident session it owns.
 class VulkanFrontend::ResidentSession {
 public:
     ~ResidentSession();
@@ -198,8 +200,8 @@ public:
     const ResidentStats& stats() const noexcept;
 
     // Packs one BGRA8 frame (row stride `stride` bytes, `bytes` total) into the
-    // resident input plane. Only valid for InputDomain::HostUploaded; throws
-    // for a DeviceResident session, an out-of-range frame or a short input.
+    // staging plane (also used to seed DeviceResident input); throws for an
+    // out-of-range frame or a short input.
     void UploadColorFrame(int frame, const uint8_t* data, std::size_t bytes,
                           std::size_t stride);
 
@@ -223,7 +225,7 @@ public:
 
 private:
     friend class VulkanFrontend;
-    ResidentSession(VulkanFrontend::Impl* owner, const ResidentConfig& cfg);
+    ResidentSession(const std::shared_ptr<Impl>& owner, const ResidentConfig& cfg);
     struct State;
     State* st_ = nullptr;
 };

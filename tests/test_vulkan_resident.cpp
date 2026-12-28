@@ -49,6 +49,18 @@ void fail(const char* what) {
     ++g_failures;
 }
 
+bool check_allocations(const hypercine::vulkan::ResidentStats& stats, bool gpu_required) {
+    if (stats.device_bytes == 0 || stats.staging_bytes == 0) {
+        fail("resident allocation byte counts must be nonzero");
+        return false;
+    }
+    if (gpu_required && !stats.device_local) {
+        fail("GPU REQUIRED: every resident allocation must be DEVICE_LOCAL and not HOST_VISIBLE");
+        return false;
+    }
+    return true;
+}
+
 // Deterministic BGRA generator, same shapes as the P1 parity harness.
 std::vector<uint8_t> make_bgra(int w, int h, size_t stride, int pattern, uint32_t seed) {
     std::vector<uint8_t> buf(stride * static_cast<size_t>(h), 0);
@@ -117,7 +129,7 @@ struct CpuReference {
 // ---------------------------------------------------------------------------
 bool run_comparison(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
                     hypercine::vulkan::InputDomain domain, const char* label,
-                    bool* zero_upload_in_batch) {
+                    bool* zero_upload_in_batch, bool gpu_required) {
     const int patterns = 6;
     CpuReference refs;
     for (int i = 0; i < patterns; ++i)
@@ -165,7 +177,13 @@ bool run_comparison(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
     std::vector<int16_t> ll(static_cast<size_t>(band_stride) * hh), lh(static_cast<size_t>(band_stride) * hh),
         hl(static_cast<size_t>(band_stride) * hh), hhb(static_cast<size_t>(band_stride) * hh);
 
-    bool ok = true;
+    bool ok = check_allocations(before_all, gpu_required);
+    if (after_batch.dispatches - after_seed.dispatches != static_cast<uint64_t>(4 * patterns) ||
+        after_batch.submits - after_seed.submits != 1 ||
+        after_batch.queue_waits - after_seed.queue_waits != 1) {
+        fail("parity batch must record four stages per frame and complete one submit/wait");
+        ok = false;
+    }
     for (int i = 0; i < patterns; ++i) {
         s->DownloadColor(i, y.data(), y_stride, cr.data(), cb.data(), c_stride);
         s->DownloadBands(i, ll.data(), lh.data(), hl.data(), hhb.data(), band_stride);
@@ -218,8 +236,9 @@ bool run_comparison(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
             ++g_failures;
             ok = false;
         }
-        if (after_seed.submits != before_batch.submits + 1) {
-            fail("device-resident seed was not one submit");
+        if (after_seed.submits != before_batch.submits + 1 ||
+            after_seed.queue_waits != before_batch.queue_waits + 1) {
+            fail("device-resident seed was not one submit and one wait");
             ok = false;
         }
     }
@@ -227,17 +246,21 @@ bool run_comparison(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
 
     std::printf("%s %dx%d frames=%d domain=%s wall_ms=%.3f dispatches=%llu submits=%llu waits=%llu "
                 "host_writes=%llu host_transfers_in_batch=%llu reads_after_batch=%llu "
-                "diag_staged_bytes=%llu gpu_batch_ms=%.3f\n",
+                "diag_staged_bytes=%llu gpu_batch_ms=%.3f device_bytes=%llu staging_bytes=%llu "
+                "device_local=%s\n",
                 ok ? "resident PASS" : "resident FAIL", w, h, patterns,
                 domain == hypercine::vulkan::InputDomain::HostUploaded ? "host-uploaded" : "device-resident",
-                wall_ms, static_cast<unsigned long long>(after_batch.dispatches - before_batch.dispatches),
-                static_cast<unsigned long long>(after_batch.submits - before_batch.submits),
-                static_cast<unsigned long long>(after_batch.queue_waits - before_batch.queue_waits),
+                wall_ms, static_cast<unsigned long long>(after_batch.dispatches - after_seed.dispatches),
+                static_cast<unsigned long long>(after_batch.submits - after_seed.submits),
+                static_cast<unsigned long long>(after_batch.queue_waits - after_seed.queue_waits),
                 static_cast<unsigned long long>(writes),
                 static_cast<unsigned long long>(transfers),
                 static_cast<unsigned long long>(after_reads.host_read_bytes - before_all.host_read_bytes),
                 static_cast<unsigned long long>(after_batch.diagnostic_bytes_staged),
-                after_batch.gpu_batch_ns / 1e6);
+                after_batch.gpu_batch_ns / 1e6,
+                static_cast<unsigned long long>(after_batch.device_bytes),
+                static_cast<unsigned long long>(after_batch.staging_bytes),
+                after_batch.device_local ? "true" : "false");
     if (!ok) ++g_failures;
     return ok;
 }
@@ -292,7 +315,8 @@ void run_limit_checks(hypercine::vulkan::VulkanFrontend& vk, const hypercine::vu
 // ---------------------------------------------------------------------------
 // Measurement: the current P1 calls versus resident batching, hashing on/off.
 // ---------------------------------------------------------------------------
-void run_measurements(hypercine::vulkan::VulkanFrontend& vk, int w, int h, int frames) {
+void run_measurements(hypercine::vulkan::VulkanFrontend& vk, int w, int h, int frames,
+                      bool gpu_required) {
     const size_t stride = static_cast<size_t>(w) * 4u;
     const int hw = w / 2, hh = h / 2;
     const int y_stride = (w + 7) & ~7, c_stride = (hw + 7) & ~7;
@@ -350,6 +374,7 @@ void run_measurements(hypercine::vulkan::VulkanFrontend& vk, int w, int h, int f
                 continue;
             }
             const auto before_all = s->stats();
+            check_allocations(before_all, gpu_required);
             const int hw = w / 2, hh = h / 2;
             const int hy_stride = w, hc_stride = hw, hb_stride = hw;
             std::vector<int16_t> hy(static_cast<size_t>(hy_stride) * h),
@@ -455,42 +480,44 @@ void run_measurements(hypercine::vulkan::VulkanFrontend& vk, int w, int h, int f
 int main(int argc, char** argv) {
     bool gpu_required = false, do_bench = false;
     for (int i = 1; i < argc; ++i) {
-        if (std::strcmp(argv[i], "--gpu-required") == 0) gpu_required = true;
-        if (std::strcmp(argv[i], "--bench") == 0) do_bench = true;
-    }
-
-    const auto info = hypercine::vulkan::DiscoverDevice();
-    if (!info.available) {
-        std::printf("Vulkan device unavailable: %s\n", info.notes.c_str());
-        if (gpu_required) {
-            std::printf("GPU REQUIRED run: FAIL (no Vulkan device)\n");
+        if (std::strcmp(argv[i], "--gpu-required") == 0 && !gpu_required) gpu_required = true;
+        else if (std::strcmp(argv[i], "--bench") == 0 && !do_bench) do_bench = true;
+        else {
+            std::fprintf(stderr, "Usage: test_vulkan_resident [--gpu-required] [--bench]\n");
             return 1;
         }
-        std::printf("SKIP (no Vulkan device; not required)\n");
-        return 77;
     }
-    std::printf("Vulkan device: %s (api %u.%u.%u) maxStorageBufferRange=%llu\n",
-                info.device_name.c_str(), (info.api_version >> 22) & 0x7Fu,
-                (info.api_version >> 12) & 0x3FFu, info.api_version & 0xFFFu,
-                static_cast<unsigned long long>(info.max_storage_buffer_range));
 
     hypercine::vulkan::VulkanFrontend vk;
-    if (!vk.info().available) {
-        std::printf("Vulkan frontend init failed: %s\n", vk.info().notes.c_str());
-        if (gpu_required) return 1;
-        return 77;
+    const auto& info = vk.info();
+    if (!info.available) {
+        std::printf("%s (Vulkan frontend unavailable: %s)\n",
+                    gpu_required ? "GPU REQUIRED: FAIL" : "SKIP", info.notes.c_str());
+        return gpu_required ? 1 : 77;
+    }
+    const bool hardware = vk.is_hardware_gpu();
+    std::printf("Vulkan session: %s vendor=0x%04x device=0x%04x type=%s hardware=%s "
+                "api=%u.%u.%u driver=0x%08x queue_family=%u maxStorageBufferRange=%llu\n",
+                info.device_name.c_str(), info.vendor_id, info.device_id,
+                hypercine::vulkan::DeviceTypeName(info.device_type), hardware ? "true" : "false",
+                (info.api_version >> 22) & 0x7Fu, (info.api_version >> 12) & 0x3FFu,
+                info.api_version & 0xFFFu, info.driver_version, info.compute_queue_family,
+                static_cast<unsigned long long>(info.max_storage_buffer_range));
+    if (gpu_required && !hardware) {
+        std::printf("GPU REQUIRED: FAIL (opened session is not a discrete or integrated GPU)\n");
+        return 1;
     }
 
     bool zero_upload = false;
     run_comparison(vk, 1920, 1088, hypercine::vulkan::InputDomain::HostUploaded,
-                   "chain 1080p host-uploaded", nullptr);
+                   "chain 1080p host-uploaded", nullptr, gpu_required);
     run_comparison(vk, 1920, 1088, hypercine::vulkan::InputDomain::DeviceResident,
-                   "chain 1080p device-resident", &zero_upload);
+                   "chain 1080p device-resident", &zero_upload, gpu_required);
     if (!zero_upload) fail("device-resident batch uploaded from the host");
     run_comparison(vk, 256, 256, hypercine::vulkan::InputDomain::HostUploaded,
-                   "chain 256 host-uploaded", nullptr);
+                   "chain 256 host-uploaded", nullptr, gpu_required);
     run_comparison(vk, 256, 256, hypercine::vulkan::InputDomain::DeviceResident,
-                   "chain 256 device-resident", nullptr);
+                   "chain 256 device-resident", nullptr, gpu_required);
 
     run_limit_checks(vk, info);
 
@@ -505,13 +532,18 @@ int main(int argc, char** argv) {
             s->DownloadBands(0, dump, dump, dump, dump, 128);
             fail("read-back before RunBatch was accepted");
         } catch (const std::exception& e) {
-            std::printf("guard PASS read-back before batch: %s\n", e.what());
+            if (std::strstr(e.what(), "RunBatch has not completed"))
+                std::printf("guard PASS read-back before batch: %s\n", e.what());
+            else {
+                std::printf("guard FAIL unexpected refusal: %s\n", e.what());
+                ++g_failures;
+            }
         }
     }
 
     if (do_bench) {
         std::printf("--- measurement (real counters, no estimate) ---\n");
-        run_measurements(vk, 1920, 1088, 8);
+        run_measurements(vk, 1920, 1088, 8, gpu_required);
     }
 
     if (g_failures) {
