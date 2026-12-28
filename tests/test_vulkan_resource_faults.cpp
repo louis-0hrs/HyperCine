@@ -56,8 +56,10 @@ struct Request {
     int c_stride = 32;
 };
 
-Request make_request() {
+Request make_request(int width = 64, int height = 16) {
     Request r;
+    r.width = width;
+    r.height = height;
     r.bgra.assign(static_cast<size_t>(r.width) * 4u * static_cast<size_t>(r.height), 0x40);
     r.y.assign(static_cast<size_t>(r.width) * r.height, kSentinel);
     r.cr.assign(static_cast<size_t>(r.c_stride) * r.height, kSentinel);
@@ -368,6 +370,42 @@ void fake_limit_restriction_arm(const hypercine::vulkan::DeviceInfo& info) {
                   after.created == base.created && after.destroyed == base.destroyed,
                   balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
             check("mixed override refusal writes no output", outputs_untouched(r));
+
+            // The refusal is non-fatal: the same session still runs a request
+            // whose Y group count (1) fits the lowered ceiling.
+            Request fit = make_request(64, 8);
+            bool fit_ok = true;
+            std::string fit_why;
+            try {
+                run(vk, fit);
+            } catch (const std::exception& e) {
+                fit_ok = false;
+                fit_why = e.what();
+            }
+            check("mixed override retry fitting request in same session", fit_ok, fit_why.c_str());
+            check("mixed override retry writes output", !outputs_untouched(fit));
+        }
+    }
+
+    // Retry after reset: a fresh unforced session sees the real axis limits and
+    // accepts the same 64x16 request that the lowered Y ceiling refused.
+    {
+        VulkanFrontend restored;
+        if (!restored.info().available) {
+            check("reset retry has a device", false, restored.info().notes.c_str());
+        } else {
+            check("reset retry sees actual axis limits", axes_equal(restored, real));
+            Request r = make_request();
+            bool ok = true;
+            std::string why;
+            try {
+                run(restored, r);
+            } catch (const std::exception& e) {
+                ok = false;
+                why = e.what();
+            }
+            check("reset retry accepts the previously refused request", ok, why.c_str());
+            check("reset retry writes output", !outputs_untouched(r));
         }
     }
 
@@ -679,11 +717,16 @@ void reserve_failure_arm() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool gpu_required = argc == 2 && std::strcmp(argv[1], "--gpu-required") == 0;
+    if (argc > 2 || (argc == 2 && !gpu_required)) {
+        std::printf("invalid test argument\n");
+        return 1;
+    }
     const auto info = hypercine::vulkan::DiscoverDevice();
     if (!info.available) {
         std::printf("SKIP (no Vulkan device: %s)\n", info.notes.c_str());
-        return 77;
+        return gpu_required ? 1 : 77;
     }
     std::printf("device: %s (%s, software=%d)\n", info.device_name.c_str(),
                 hypercine::vulkan::DeviceTypeName(info.device_type),
