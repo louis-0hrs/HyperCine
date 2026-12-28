@@ -198,6 +198,13 @@ int main() {
         Image hd(1920, 1080, 48);
         FillNoise(hd, 0xD6CE0FABu);
         const auto default_frontend = CpuFrontend(hd.geometry);
+#if defined(__APPLE__) && defined(__ARM_NEON)
+        if (DefaultCpuCg709() != Cg709Isa::Neon)
+            throw std::runtime_error("Apple CPU CG709 default is not NEON");
+#else
+        if (DefaultCpuCg709() != Cg709Isa::Scalar)
+            throw std::runtime_error("non-Apple CG709 default is not scalar");
+#endif
         Compare(hd.reference(), hd.convert(*default_frontend), "1080p / default");
         CheckInputValidation(*default_frontend, hd);
 #if defined(__ARM_NEON)
