@@ -173,6 +173,20 @@ if(TARGET CFHDCodecStatic)
             "${CMAKE_SOURCE_DIR}/tests/fixtures/phase3b0"
             "${CMAKE_SOURCE_DIR}")
         set_tests_properties(test_decode_phase3b0 PROPERTIES TIMEOUT 1800)
+
+        # Issue #16 S4: Phase 3B-2R FIELDPLUS/GOP-2 reference model (research
+        # harness). Runs the temporal arithmetic vectors and compares the frozen
+        # upstream-CPU decoder frame hashes against pinned research fixtures.
+        # It enables no production format and makes no pixel-correctness claim.
+        # No non-Windows run has been measured, so it is registered on Windows
+        # only, as the S2 probe is.
+        add_executable(test_decode_phase3b2r test_decode_phase3b2r.cpp)
+        target_compile_definitions(test_decode_phase3b2r PRIVATE _ALLOCATOR=1)
+        target_link_libraries(test_decode_phase3b2r PRIVATE HyperCine::Decoder hypercine_wavelet CFHDCodecStatic psapi)
+        add_test(NAME test_decode_phase3b2r_math COMMAND test_decode_phase3b2r --math)
+        add_test(NAME test_decode_phase3b2r_reference COMMAND test_decode_phase3b2r --reference-smoke
+            "${CMAKE_SOURCE_DIR}")
+        set_tests_properties(test_decode_phase3b2r_reference PROPERTIES TIMEOUT 180)
     endif()
 else()
     # test_transform_wavelet above deliberately stays: it compiles the frozen
@@ -180,7 +194,7 @@ else()
     hypercine_test_needs_sdk(
         test_codec_roundtrip test_yuy2_stability test_avi_sample)
     if(WIN32)
-        hypercine_test_needs_sdk(test_decode_phase3b0)
+        hypercine_test_needs_sdk(test_decode_phase3b0 test_decode_phase3b2r)
     endif()
 endif()
 
