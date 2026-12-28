@@ -29,6 +29,7 @@
 #include "../src/vulkan/vulkan_test_seam.h"
 
 #include <algorithm>
+#include <atomic>
 #include <cstdint>
 #include <memory>
 #include <stdexcept>
@@ -36,6 +37,7 @@
 #include <cstring>
 #include <exception>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -46,6 +48,7 @@ using hypercine::vulkan::detail::counters;
 
 int g_failures = 0;
 int g_cases = 0;
+bool g_gpu_required = false;
 
 constexpr int16_t kSentinel = 0x5A5A;
 
@@ -57,8 +60,10 @@ struct Request {
     int c_stride = 32;
 };
 
-Request make_request() {
+Request make_request(int width = 64, int height = 16) {
     Request r;
+    r.width = width;
+    r.height = height;
     r.bgra.assign(static_cast<size_t>(r.width) * 4u * static_cast<size_t>(r.height), 0x40);
     r.y.assign(static_cast<size_t>(r.width) * r.height, kSentinel);
     r.cr.assign(static_cast<size_t>(r.c_stride) * r.height, kSentinel);
@@ -86,9 +91,432 @@ void check(const char* name, bool ok, const char* detail = nullptr) {
     ++g_failures;
 }
 
+// Discovery alone is not enough for a --gpu-required run: the session reports
+// the identity of the physical device it actually reopened. Software devices
+// (llvmpipe and friends) must not satisfy the GPU-required route.
+void check_hardware_session(const char* name, const VulkanFrontend& vk) {
+    if (!g_gpu_required) return;
+    const auto& identity = vk.info();
+    const bool hardware = vk.is_hardware_gpu() && !identity.software_device &&
+                          (identity.device_type == 1u || identity.device_type == 2u);
+    const std::string detail = std::string(identity.device_name) + " type=" +
+                               hypercine::vulkan::DeviceTypeName(identity.device_type) +
+                               " software=" + (identity.software_device ? "1" : "0");
+    check(name, hardware, detail.c_str());
+}
+
 std::string balance_text(uint64_t created, uint64_t destroyed) {
     return std::string("created=") + std::to_string(created) +
            " destroyed=" + std::to_string(destroyed);
+}
+
+bool plane_untouched(const std::vector<int16_t>& p) {
+    for (int16_t v : p) if (v != kSentinel) return false;
+    return true;
+}
+
+bool plane_written(const std::vector<int16_t>& p) {
+    for (int16_t v : p) if (v != kSentinel) return true;
+    return false;
+}
+
+// Fake per-axis device limits: exact-at-limit runs normally; one-beyond is
+// refused by admission before any buffer, pipeline or output write exists, so
+// no invalid native dispatch can ever be issued.
+void fake_limit_color_arm() {
+    using hypercine::vulkan::detail::force_next_dispatch_axis_limits;
+
+    {
+        force_next_dispatch_axis_limits(8, 2, 1); // 64x16 -> ceil(64/8)=8, ceil(16/8)=2
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check("fake-limit color exact has a device", false, vk.info().notes.c_str());
+            return;
+        }
+        check_hardware_session("fake-limit color exact reopened session is hardware", vk);
+        Request r = make_request();
+        const auto base = counters();
+        bool ok = true;
+        std::string why;
+        try {
+            run(vk, r);
+        } catch (const std::exception& e) {
+            ok = false;
+            why = e.what();
+        }
+        const auto after = counters();
+        check("fake-limit color exact 8x2x1 succeeds", ok, why.c_str());
+        check("fake-limit color exact writes output", !outputs_untouched(r));
+        check("fake-limit color exact balances",
+              after.created - base.created == after.destroyed - base.destroyed,
+              balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
+    }
+
+    struct Refusal {
+        const char* name;
+        uint64_t x, y, z;
+        const char* reason;
+    };
+    const Refusal refusals[] = {
+        {"fake-limit color X=7 refuses X=8", 7, 2, 1, "exceeds-max-compute-work-group-count-x"},
+        {"fake-limit color Y=1 refuses Y=2", 8, 1, 1, "exceeds-max-compute-work-group-count-y"},
+    };
+    for (const auto& c : refusals) {
+        force_next_dispatch_axis_limits(c.x, c.y, c.z);
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check(c.name, false, vk.info().notes.c_str());
+            continue;
+        }
+        check_hardware_session("fake-limit color refusal reopened session is hardware", vk);
+        Request r = make_request();
+        const auto base = counters();
+        bool threw = false;
+        std::string why;
+        try {
+            run(vk, r);
+        } catch (const std::exception& e) {
+            threw = true;
+            why = e.what();
+        }
+        const auto after = counters();
+        check(c.name, threw && why.find(c.reason) != std::string::npos, why.c_str());
+        check("fake-limit color refusal allocates nothing",
+              after.created == base.created && after.destroyed == base.destroyed,
+              balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
+        check("fake-limit color refusal writes no output", outputs_untouched(r));
+    }
+}
+
+void fake_limit_wavelet_success() {
+    using hypercine::vulkan::detail::force_next_dispatch_axis_limits;
+
+    {
+        force_next_dispatch_axis_limits(2, 2, 1); // 32x16 half width 16 -> 2x2x1
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check("fake-limit wavelet h exact has a device", false, vk.info().notes.c_str());
+            return;
+        }
+        check_hardware_session("fake-limit wavelet h reopened session is hardware", vk);
+        const int w = 32, h = 16;
+        std::vector<int16_t> src(static_cast<size_t>(w) * h, 0x11);
+        std::vector<int16_t> low(static_cast<size_t>(w / 2) * h, kSentinel);
+        std::vector<int16_t> high(static_cast<size_t>(w / 2) * h, kSentinel);
+        const auto base = counters();
+        bool ok = true;
+        std::string why;
+        try {
+            vk.ForwardHorizontal26(src.data(), w, h, w, low.data(), w / 2, high.data(), w / 2);
+        } catch (const std::exception& e) {
+            ok = false;
+            why = e.what();
+        }
+        const auto after = counters();
+        check("fake-limit wavelet h exact 2x2x1 succeeds", ok, why.c_str());
+        check("fake-limit wavelet h exact writes output", plane_written(low) && plane_written(high));
+        check("fake-limit wavelet h exact balances",
+              after.created - base.created == after.destroyed - base.destroyed,
+              balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
+    }
+    {
+        force_next_dispatch_axis_limits(2, 2, 1); // 16x32 half height 16 -> 2x2x1
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check("fake-limit wavelet v exact has a device", false, vk.info().notes.c_str());
+            return;
+        }
+        check_hardware_session("fake-limit wavelet v reopened session is hardware", vk);
+        const int w = 16, h = 32;
+        std::vector<int16_t> src(static_cast<size_t>(w) * h, 0x11);
+        std::vector<int16_t> low(static_cast<size_t>(w) * (h / 2), kSentinel);
+        std::vector<int16_t> high(static_cast<size_t>(w) * (h / 2), kSentinel);
+        const auto base = counters();
+        bool ok = true;
+        std::string why;
+        try {
+            vk.ForwardVertical26(src.data(), w, h, w, low.data(), w, high.data(), w);
+        } catch (const std::exception& e) {
+            ok = false;
+            why = e.what();
+        }
+        const auto after = counters();
+        check("fake-limit wavelet v exact 2x2x1 succeeds", ok, why.c_str());
+        check("fake-limit wavelet v exact writes output", plane_written(low) && plane_written(high));
+        check("fake-limit wavelet v exact balances",
+              after.created - base.created == after.destroyed - base.destroyed,
+              balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
+    }
+}
+
+void fake_limit_wavelet_refusal(const char* name, bool horizontal,
+                                uint64_t lx, uint64_t ly, uint64_t lz,
+                                const char* reason) {
+    using hypercine::vulkan::detail::force_next_dispatch_axis_limits;
+    force_next_dispatch_axis_limits(lx, ly, lz);
+    VulkanFrontend vk;
+    if (!vk.info().available) {
+        check(name, false, vk.info().notes.c_str());
+        return;
+    }
+    check_hardware_session("fake-limit wavelet refusal reopened session is hardware", vk);
+    const int w = horizontal ? 32 : 16;
+    const int h = horizontal ? 16 : 32;
+    std::vector<int16_t> src(static_cast<size_t>(w) * h, 0x11);
+    std::vector<int16_t> low(static_cast<size_t>(horizontal ? w / 2 : w) * (horizontal ? h : h / 2), kSentinel);
+    std::vector<int16_t> high(low.size(), kSentinel);
+    const auto base = counters();
+    bool threw = false;
+    std::string why;
+    try {
+        if (horizontal) {
+            vk.ForwardHorizontal26(src.data(), w, h, w, low.data(), w / 2, high.data(), w / 2);
+        } else {
+            vk.ForwardVertical26(src.data(), w, h, w, low.data(), w, high.data(), w);
+        }
+    } catch (const std::exception& e) {
+        threw = true;
+        why = e.what();
+    }
+    const auto after = counters();
+    check(name, threw && why.find(reason) != std::string::npos, why.c_str());
+    check("fake-limit wavelet refusal allocates nothing",
+          after.created == base.created && after.destroyed == base.destroyed,
+          balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
+    check("fake-limit wavelet refusal writes no output",
+          plane_untouched(low) && plane_untouched(high));
+}
+
+struct AxisLimits {
+    uint64_t v[3] = {0, 0, 0};
+};
+
+AxisLimits actual_axis_limits(const hypercine::vulkan::DeviceInfo& info) {
+    return AxisLimits{{info.max_compute_work_group_count[0],
+                       info.max_compute_work_group_count[1],
+                       info.max_compute_work_group_count[2]}};
+}
+
+bool axes_equal(const VulkanFrontend& vk, const AxisLimits& want) {
+    const auto& got = vk.info().max_compute_work_group_count;
+    return got[0] == want.v[0] && got[1] == want.v[1] && got[2] == want.v[2];
+}
+
+// Expected restriction-only policy, computed here independently of the seam call.
+uint64_t restricted(uint64_t actual, uint64_t ceiling) {
+    if (ceiling == 0) return actual;
+    if (actual == 0) return ceiling;
+    return ceiling < actual ? ceiling : actual;
+}
+
+// The override may only lower the actual device limits. Zero adds no
+// restriction; an above-real ceiling is clamped; a below-real ceiling refuses
+// before the driver without any invalid native dispatch.
+void fake_limit_restriction_arm(const hypercine::vulkan::DeviceInfo& info) {
+    using hypercine::vulkan::detail::force_next_dispatch_axis_limits;
+    const AxisLimits real = actual_axis_limits(info);
+
+    {
+        force_next_dispatch_axis_limits(0, 0, 0);
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check("zero override has a device", false, vk.info().notes.c_str());
+        } else {
+            check_hardware_session("zero override reopened session is hardware", vk);
+            check("zero override keeps actual X/Y/Z limits", axes_equal(vk, real));
+            Request r = make_request();
+            bool ok = true;
+            std::string why;
+            try {
+                run(vk, r);
+            } catch (const std::exception& e) {
+                ok = false;
+                why = e.what();
+            }
+            check("zero override runs a normal request", ok, why.c_str());
+            check("zero override normal request writes output", !outputs_untouched(r));
+        }
+    }
+
+    {
+        const auto above = [](uint64_t v) { return v == UINT64_MAX ? v : v + 1; };
+        force_next_dispatch_axis_limits(above(real.v[0]), above(real.v[1]), above(real.v[2]));
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check("above-real override has a device", false, vk.info().notes.c_str());
+        } else {
+            check_hardware_session("above-real override reopened session is hardware", vk);
+            check("above-real override clamps X to actual",
+                  vk.info().max_compute_work_group_count[0] == real.v[0]);
+            check("above-real override clamps Y to actual",
+                  vk.info().max_compute_work_group_count[1] == real.v[1]);
+            check("above-real override clamps Z to actual",
+                  vk.info().max_compute_work_group_count[2] == real.v[2]);
+            Request r = make_request();
+            bool ok = true;
+            std::string why;
+            try {
+                run(vk, r);
+            } catch (const std::exception& e) {
+                ok = false;
+                why = e.what();
+            }
+            check("above-real override runs normal request", ok, why.c_str());
+        }
+    }
+
+    {
+        force_next_dispatch_axis_limits(0, 1, 0);
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check("mixed override has a device", false, vk.info().notes.c_str());
+        } else {
+            check_hardware_session("mixed override reopened session is hardware", vk);
+            check("mixed override keeps X actual",
+                  vk.info().max_compute_work_group_count[0] == real.v[0]);
+            check("mixed override lowers Y to 1",
+                  vk.info().max_compute_work_group_count[1] == restricted(real.v[1], 1));
+            check("mixed override keeps Z actual",
+                  vk.info().max_compute_work_group_count[2] == real.v[2]);
+            Request r = make_request(); // 8x2x1 groups: Y is refused at 1
+            const auto base = counters();
+            bool threw = false;
+            std::string why;
+            try {
+                run(vk, r);
+            } catch (const std::exception& e) {
+                threw = true;
+                why = e.what();
+            }
+            const auto after = counters();
+            check("mixed override refuses restricted Y",
+                  threw && why.find("exceeds-max-compute-work-group-count-y") != std::string::npos,
+                  why.c_str());
+            check("mixed override refusal allocates nothing",
+                  after.created == base.created && after.destroyed == base.destroyed,
+                  balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
+            check("mixed override refusal writes no output", outputs_untouched(r));
+
+            // The refusal is non-fatal: the same session still runs a request
+            // whose Y group count (1) fits the lowered ceiling.
+            Request fit = make_request(64, 8);
+            bool fit_ok = true;
+            std::string fit_why;
+            try {
+                run(vk, fit);
+            } catch (const std::exception& e) {
+                fit_ok = false;
+                fit_why = e.what();
+            }
+            check("mixed override retry fitting request in same session", fit_ok, fit_why.c_str());
+            check("mixed override retry writes output", !outputs_untouched(fit));
+        }
+    }
+
+    // Retry after reset: a fresh unforced session sees the real axis limits and
+    // accepts the same 64x16 request that the lowered Y ceiling refused.
+    {
+        VulkanFrontend restored;
+        if (!restored.info().available) {
+            check("reset retry has a device", false, restored.info().notes.c_str());
+        } else {
+            check_hardware_session("reset retry reopened session is hardware", restored);
+            check("reset retry sees actual axis limits", axes_equal(restored, real));
+            Request r = make_request();
+            bool ok = true;
+            std::string why;
+            try {
+                run(restored, r);
+            } catch (const std::exception& e) {
+                ok = false;
+                why = e.what();
+            }
+            check("reset retry accepts the previously refused request", ok, why.c_str());
+            check("reset retry writes output", !outputs_untouched(r));
+        }
+    }
+
+    {
+        const AxisLimits ceiling{{restricted(real.v[0], 2), restricted(real.v[1], 3),
+                                  restricted(real.v[2], 1)}};
+        force_next_dispatch_axis_limits(2, 3, 1);
+        VulkanFrontend first;
+        VulkanFrontend second;
+        if (!first.info().available || !second.info().available) {
+            check("one-shot override has two devices", false,
+                  first.info().available ? second.info().notes.c_str() : first.info().notes.c_str());
+        } else {
+            check_hardware_session("one-shot first reopened session is hardware", first);
+            check_hardware_session("one-shot second reopened session is hardware", second);
+            check("one-shot first session sees ceiling", axes_equal(first, ceiling));
+            check("one-shot second session sees actual", axes_equal(second, real));
+        }
+    }
+}
+
+// The one-shot tuple is thread-local: two workers arm distinct tuples before
+// either consumes one; the main thread constructs while both are pending and
+// must still see the real limits. Each worker then consumes only its own tuple.
+void thread_axis_limit_contract(const hypercine::vulkan::DeviceInfo& info) {
+    using hypercine::vulkan::detail::force_next_dispatch_axis_limits;
+    const AxisLimits real = actual_axis_limits(info);
+    const uint64_t tuples[2][3] = {{2, 3, 1}, {3, 2, 1}};
+    AxisLimits expected[2];
+    for (int t = 0; t < 2; ++t) {
+        expected[t] = AxisLimits{{restricted(real.v[0], tuples[t][0]),
+                                  restricted(real.v[1], tuples[t][1]),
+                                  restricted(real.v[2], tuples[t][2])}};
+    }
+    std::atomic<int> forced{0};
+    std::atomic<int> release{0};
+    std::atomic<int> failures{0};
+    bool available[2] = {false, false};
+    std::string notes[2];
+    std::vector<std::thread> threads;
+    for (int t = 0; t < 2; ++t) {
+        threads.emplace_back([&, t] {
+            force_next_dispatch_axis_limits(tuples[t][0], tuples[t][1], tuples[t][2]);
+            forced.fetch_add(1);
+            while (release.load() == 0) std::this_thread::yield();
+            VulkanFrontend vk;
+            available[t] = vk.info().available;
+            if (!available[t]) {
+                notes[t] = vk.info().notes;
+                failures.fetch_add(1);
+                return;
+            }
+            if (g_gpu_required &&
+                (!vk.is_hardware_gpu() || vk.info().software_device)) {
+                notes[t] = "reopened worker session is not hardware";
+                failures.fetch_add(1);
+                return;
+            }
+            if (!axes_equal(vk, expected[t])) failures.fetch_add(1);
+        });
+    }
+    while (forced.load() != 2) std::this_thread::yield();
+    bool main_ok = true;
+    std::string main_why;
+    {
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            main_ok = false;
+            main_why = vk.info().notes;
+        } else {
+            if (g_gpu_required && (!vk.is_hardware_gpu() || vk.info().software_device)) {
+                main_ok = false;
+                main_why = "reopened main session is not hardware";
+            } else if (!axes_equal(vk, real)) {
+                main_ok = false;
+                main_why = "limits changed while tuples were pending";
+            }
+        }
+    }
+    check("thread force leaves main at actual limits", main_ok, main_why.c_str());
+    release.store(1);
+    for (auto& thread : threads) thread.join();
+    check("worker 0 consumes own tuple", available[0] && failures.load() == 0, notes[0].c_str());
+    check("worker 1 consumes own tuple", available[1] && failures.load() == 0, notes[1].c_str());
 }
 
 // One stage: install the fault, run, verify the three properties.
@@ -483,21 +911,64 @@ void reserve_failure_arm() {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    const bool gpu_required = argc == 2 && std::strcmp(argv[1], "--gpu-required") == 0;
+    if (argc > 2 || (argc == 2 && !gpu_required)) {
+        std::printf("invalid test argument\n");
+        return 1;
+    }
+    g_gpu_required = gpu_required;
     const auto info = hypercine::vulkan::DiscoverDevice();
     if (!info.available) {
         std::printf("SKIP (no Vulkan device: %s)\n", info.notes.c_str());
-        return 77;
+        return gpu_required ? 1 : 77;
     }
     std::printf("device: %s (%s, software=%d)\n", info.device_name.c_str(),
                 hypercine::vulkan::DeviceTypeName(info.device_type),
                 info.software_device ? 1 : 0);
-
+    std::printf("device axis limits: maxComputeWorkGroupCount=%llu,%llu,%llu\n",
+                static_cast<unsigned long long>(info.max_compute_work_group_count[0]),
+                static_cast<unsigned long long>(info.max_compute_work_group_count[1]),
+                static_cast<unsigned long long>(info.max_compute_work_group_count[2]));
+    check("discover reports non-zero X/Y/Z axis limits",
+          info.max_compute_work_group_count[0] != 0 &&
+              info.max_compute_work_group_count[1] != 0 &&
+              info.max_compute_work_group_count[2] != 0);
     VulkanFrontend vk;
     if (!vk.info().available) {
-        std::printf("SKIP (frontend unavailable: %s)\n", vk.info().notes.c_str());
-        return 77;
+        std::printf("%s (frontend unavailable: %s)\n",
+                    gpu_required ? "GPU REQUIRED: FAIL" : "SKIP",
+                    vk.info().notes.c_str());
+        return gpu_required ? 1 : 77;
     }
+    std::printf("session: %s (vendor=0x%04x device=0x%04x type=%s, software=%d, hardware=%d, "
+                "device_local_memory=%d)\n",
+                vk.info().device_name.c_str(), vk.info().vendor_id, vk.info().device_id,
+                hypercine::vulkan::DeviceTypeName(vk.info().device_type),
+                vk.info().software_device ? 1 : 0, vk.is_hardware_gpu() ? 1 : 0,
+                vk.info().device_local_memory ? 1 : 0);
+    check("opened session reports the discovered physical device",
+          !vk.info().device_name.empty() && vk.info().device_name == info.device_name &&
+              vk.info().vendor_id == info.vendor_id && vk.info().device_id == info.device_id);
+    if (gpu_required) {
+        check("opened session is a discrete or integrated GPU",
+              vk.is_hardware_gpu() && !vk.info().software_device &&
+                  (vk.info().device_type == 1u || vk.info().device_type == 2u),
+              (std::string("opened ") + vk.info().device_name + " type=" +
+               hypercine::vulkan::DeviceTypeName(vk.info().device_type) + " software=" +
+               (vk.info().software_device ? "1" : "0"))
+                  .c_str());
+        check("opened session reports device-local memory", vk.info().device_local_memory);
+        if (!vk.is_hardware_gpu() || vk.info().software_device ||
+            vk.info().device_type < 1u || vk.info().device_type > 2u) {
+            std::printf("GPU REQUIRED: FAIL (opened session is not a discrete or integrated GPU)\n");
+            return 1;
+        }
+    }
+    check("frontend reports the same X/Y/Z axis limits",
+          vk.info().max_compute_work_group_count[0] == info.max_compute_work_group_count[0] &&
+              vk.info().max_compute_work_group_count[1] == info.max_compute_work_group_count[1] &&
+              vk.info().max_compute_work_group_count[2] == info.max_compute_work_group_count[2]);
 
     // Positive control first: the same request must succeed with no fault, and
     // must leave the counters balanced.
@@ -538,6 +1009,21 @@ int main() {
               balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
         check("rejected request writes no output", outputs_untouched(r));
     }
+
+    // Fake per-axis limits: exact-at-limit and one-beyond X/Y for color and
+    // both wavelets, with no allocation, dispatch or output write on refusal.
+    fake_limit_color_arm();
+    fake_limit_wavelet_success();
+    fake_limit_wavelet_refusal("fake-limit wavelet h X=1 refuses X=2", true,
+                               1, 2, 1, "exceeds-max-compute-work-group-count-x");
+    fake_limit_wavelet_refusal("fake-limit wavelet h Y=1 refuses Y=2", true,
+                               2, 1, 1, "exceeds-max-compute-work-group-count-y");
+    fake_limit_wavelet_refusal("fake-limit wavelet v X=1 refuses X=2", false,
+                               1, 2, 1, "exceeds-max-compute-work-group-count-x");
+    fake_limit_wavelet_refusal("fake-limit wavelet v Y=1 refuses Y=2", false,
+                               2, 1, 1, "exceeds-max-compute-work-group-count-y");
+    fake_limit_restriction_arm(info);
+    thread_axis_limit_contract(info);
 
     // Every stage that can fail inside one conversion.
     const Stage stages[] = {

@@ -84,6 +84,18 @@ struct Counters {
 Counters counters();
 void reset_counters();
 
+// Restrict the next constructed frontend session's maxComputeWorkGroupCount
+// axes to at most these test values. The tuple is thread-local and one-shot:
+// the force and the consuming constructor must run on the same thread, and
+// another thread keeps its own tuple unchanged. Each axis is min(actual,
+// ceiling) for positive values; a zero ceiling adds no restriction and never
+// disables the actual device limit, and a ceiling above the actual device limit
+// is clamped to it. The consuming session's `info().max_compute_work_group_count`
+// reports those effective axes. Used to prove that an axis-limit refusal
+// allocates nothing, dispatches nothing and writes no output without ever
+// issuing an invalid native dispatch.
+void force_next_dispatch_axis_limits(uint64_t x, uint64_t y, uint64_t z);
+
 } // namespace detail
 } // namespace vulkan
 } // namespace hypercine

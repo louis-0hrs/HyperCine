@@ -40,11 +40,16 @@ struct DeviceInfo {
     // friends) rather than real GPU hardware. A GPU-required run must fail on
     // this, instead of reporting software execution as GPU parity.
     bool software_device = false;
+    // True when the selected physical device exposes at least one DEVICE_LOCAL
+    // memory type. Reported from the same physical device as the session.
+    bool device_local_memory = false;
     uint32_t api_version = 0;
     uint32_t driver_version = 0;
     uint32_t compute_queue_family = 0;
     uint64_t max_storage_buffer_range = 0;
     uint64_t max_compute_workgroup_invocations = 0;
+    // VkPhysicalDeviceLimits::maxComputeWorkGroupCount[0..2] (X, Y, Z).
+    uint64_t max_compute_work_group_count[3] = {0, 0, 0};
     std::string notes;            // e.g. why discovery failed
 };
 

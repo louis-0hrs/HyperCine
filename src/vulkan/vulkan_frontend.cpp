@@ -75,6 +75,23 @@ std::atomic<uint64_t> g_faults_fired{0};
 std::atomic<uint64_t> g_objects_abandoned{0};
 std::atomic<uint64_t> g_objects_lost{0};
 std::atomic<uint64_t> g_queue_idle_waits{0};
+// One-shot test-only ceiling for maxComputeWorkGroupCount[0..2]. The tuple is
+// thread-local, so a session construction consumes the complete tuple set by
+// the same thread and no other thread can observe or mix its axes.
+struct ForcedDispatchAxisLimits {
+    bool pending = false;
+    uint64_t values[3] = {0, 0, 0};
+};
+thread_local ForcedDispatchAxisLimits t_forced_dispatch_axis_limits;
+
+bool take_forced_dispatch_axis_limits(uint64_t out[3]) {
+    if (!t_forced_dispatch_axis_limits.pending) return false;
+    out[0] = t_forced_dispatch_axis_limits.values[0];
+    out[1] = t_forced_dispatch_axis_limits.values[1];
+    out[2] = t_forced_dispatch_axis_limits.values[2];
+    t_forced_dispatch_axis_limits.pending = false;
+    return true;
+}
 
 // Handles are opaque to the ledger. A dispatchable handle is a pointer, a
 // non-dispatchable one is an integer, so the conversion has to branch.
@@ -963,7 +980,8 @@ struct VulkanFrontend::Impl : lifetime::Sink {
                        std::vector<VkDeviceSize> sizes,
                        const std::vector<Buffer>& buffers,
                        const void* push, uint32_t push_bytes,
-                       uint32_t gx, uint32_t gy, uint32_t gz, bool host_readback = false) {
+                       const admission::DispatchGeometry& geometry,
+                       bool host_readback = false) {
         if (host_readback && !vkCmdPipelineBarrier)
             throw std::runtime_error("Vulkan inverse requires vkCmdPipelineBarrier");
         // descriptor set
@@ -1045,7 +1063,11 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe.pipeline);
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe.layout, 0, 1, &set, 0, nullptr);
         if (push_bytes) vkCmdPushConstants(cmd, pipe.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
-        vkCmdDispatch(cmd, gx, gy, gz);
+        // Record exactly the geometry admission accepted; never recompute or
+        // independently clamp the axis counts here.
+        vkCmdDispatch(cmd, static_cast<uint32_t>(geometry.x),
+                      static_cast<uint32_t>(geometry.y),
+                      static_cast<uint32_t>(geometry.z));
         ++counters.dispatches;
         if (timestamps)
             vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query_pool, 1);
@@ -1313,6 +1335,13 @@ void fail_retry_result(Stage s, int32_t result) {
     g_fail_retry_stage.store(static_cast<int>(s), std::memory_order_relaxed);
 }
 
+void force_next_dispatch_axis_limits(uint64_t x, uint64_t y, uint64_t z) {
+    t_forced_dispatch_axis_limits.values[0] = x;
+    t_forced_dispatch_axis_limits.values[1] = y;
+    t_forced_dispatch_axis_limits.values[2] = z;
+    t_forced_dispatch_axis_limits.pending = true;
+}
+
 Counters counters() {
     Counters c;
     c.created = g_objects_created.load(std::memory_order_relaxed);
@@ -1361,11 +1390,21 @@ DeviceInfo device_info_from_properties(const VkPhysicalDeviceProperties& props,
     out.compute_queue_family = compute_family;
     out.max_storage_buffer_range = props.limits.maxStorageBufferRange;
     out.max_compute_workgroup_invocations = props.limits.maxComputeWorkGroupInvocations;
+    out.max_compute_work_group_count[0] = props.limits.maxComputeWorkGroupCount[0];
+    out.max_compute_work_group_count[1] = props.limits.maxComputeWorkGroupCount[1];
+    out.max_compute_work_group_count[2] = props.limits.maxComputeWorkGroupCount[2];
     return out;
 }
 
 DeviceInfo describe(const InstanceBundle& b) {
-    return device_info_from_properties(b.props, b.compute_family);
+    DeviceInfo out = device_info_from_properties(b.props, b.compute_family);
+    for (uint32_t i = 0; i < b.mem.memoryTypeCount; ++i) {
+        if (b.mem.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+            out.device_local_memory = true;
+            break;
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -1426,6 +1465,9 @@ VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
         impl_->limits.max_storage_buffer_range = b.props.limits.maxStorageBufferRange;
         impl_->limits.max_compute_workgroup_invocations =
             b.props.limits.maxComputeWorkGroupInvocations;
+        impl_->limits.max_compute_work_group_count[0] = b.props.limits.maxComputeWorkGroupCount[0];
+        impl_->limits.max_compute_work_group_count[1] = b.props.limits.maxComputeWorkGroupCount[1];
+        impl_->limits.max_compute_work_group_count[2] = b.props.limits.maxComputeWorkGroupCount[2];
         impl_->create_device(b);
         // Confirm the identity of this actual session from the physical device
         // that was just reopened and used to create the logical device. Do not
@@ -1433,7 +1475,35 @@ VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
         VkPhysicalDeviceProperties session_props{};
         g_api.vkGetPhysicalDeviceProperties(impl_->physical, &session_props);
         impl_->props = session_props;
+        // Re-derive the session limits and report from that same refreshed
+        // identity before any test-seam restriction is applied.
+        impl_->limits.max_storage_buffer_range = session_props.limits.maxStorageBufferRange;
+        impl_->limits.max_compute_workgroup_invocations =
+            session_props.limits.maxComputeWorkGroupInvocations;
+        impl_->limits.max_compute_work_group_count[0] = session_props.limits.maxComputeWorkGroupCount[0];
+        impl_->limits.max_compute_work_group_count[1] = session_props.limits.maxComputeWorkGroupCount[1];
+        impl_->limits.max_compute_work_group_count[2] = session_props.limits.maxComputeWorkGroupCount[2];
         info_ = device_info_from_properties(session_props, impl_->queue_family);
+        // Report device-local capability from the reopened session's physical
+        // device, alongside its refreshed hardware identity.
+        for (uint32_t i = 0; i < impl_->mem.memoryTypeCount; ++i) {
+            if (impl_->mem.memoryTypes[i].propertyFlags &
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+                info_.device_local_memory = true;
+                break;
+            }
+        }
+        // The test seam only ever lowers the limits; apply it after the refresh
+        // so the report and enforcement both see the effective session limits.
+        uint64_t forced_limits[3] = {0, 0, 0};
+        if (take_forced_dispatch_axis_limits(forced_limits)) {
+            for (int axis = 0; axis < 3; ++axis) {
+                const uint64_t effective = admission::restrict_axis_limit(
+                    impl_->limits.max_compute_work_group_count[axis], forced_limits[axis]);
+                impl_->limits.max_compute_work_group_count[axis] = effective;
+                info_.max_compute_work_group_count[axis] = effective;
+            }
+        }
     } catch (const std::exception& e) {
         info_.available = false;
         info_.notes = e.what();
@@ -1559,7 +1629,8 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
     req.c_stride = c_stride;
     req.limits = impl_->limits;
     uint64_t peak = 0;
-    if (const char* why = admission::check_convert(req, &peak)) {
+    admission::DispatchGeometry geometry;
+    if (const char* why = admission::check_convert(req, &peak, &geometry)) {
         throw std::runtime_error(std::string("color request rejected: ") + why);
     }
 
@@ -1613,8 +1684,7 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
         ~PipeGuard() { self->destroy_pipeline(*p); }
     } pipe_guard{impl_.get(), &pipe};
 
-    impl_->run(pipe, 4, {}, bufs, &push, sizeof(Push),
-               (static_cast<uint32_t>(width) + 7u) / 8u, (static_cast<uint32_t>(height) + 7u) / 8u, 1u);
+    impl_->run(pipe, 4, {}, bufs, &push, sizeof(Push), geometry);
 
     // Download int16 planes from the int32 device planes.
     auto copy_out = [&](const Impl::Buffer& src, int16_t* dst, int dw, int dh, int dstride) {
@@ -1654,11 +1724,11 @@ void VulkanFrontend::forward_horizontal(const int16_t* src, int width, int heigh
     req.high_stride = high_stride;
     req.limits = impl_->limits;
     uint64_t peak = 0;
-    if (const char* why = admission::check_wavelet_horizontal(req, &peak)) {
+    admission::DispatchGeometry geometry;
+    if (const char* why = admission::check_wavelet_horizontal(req, &peak, &geometry)) {
         throw std::runtime_error(std::string("horizontal wavelet request rejected: ") + why);
     }
 
-    const uint32_t half_w = static_cast<uint32_t>(width / 2);
     const uint32_t src_str = static_cast<uint32_t>(src_stride);
     const uint32_t low_str = static_cast<uint32_t>(low_stride);
     const uint32_t high_str = static_cast<uint32_t>(high_stride);
@@ -1699,8 +1769,7 @@ void VulkanFrontend::forward_horizontal(const int16_t* src, int width, int heigh
         ~PipeGuard() { self->destroy_pipeline(*p); }
     } pipe_guard{impl_.get(), &pipe};
 
-    impl_->run(pipe, 3, {}, bufs, &push, sizeof(Push),
-               (half_w + 7u) / 8u, (static_cast<uint32_t>(height) + 7u) / 8u, 1u);
+    impl_->run(pipe, 3, {}, bufs, &push, sizeof(Push), geometry);
 
     auto download = [&](const Impl::Buffer& b, int16_t* dst, int dw, int dh, int dstride) {
         const int32_t* mp = static_cast<const int32_t*>(b.mapped);
@@ -1732,7 +1801,8 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
     req.high_stride = high_stride;
     req.limits = impl_->limits;
     uint64_t peak = 0;
-    if (const char* why = admission::check_wavelet_vertical(req, &peak)) {
+    admission::DispatchGeometry geometry;
+    if (const char* why = admission::check_wavelet_vertical(req, &peak, &geometry)) {
         throw std::runtime_error(std::string("vertical wavelet request rejected: ") + why);
     }
 
@@ -1776,8 +1846,7 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
         ~PipeGuard() { self->destroy_pipeline(*p); }
     } pipe_guard{impl_.get(), &pipe};
 
-    impl_->run(pipe, 3, {}, bufs, &push, sizeof(Push),
-               (static_cast<uint32_t>(width) + 7u) / 8u, (half_h + 7u) / 8u, 1u);
+    impl_->run(pipe, 3, {}, bufs, &push, sizeof(Push), geometry);
 
     auto download = [&](const Impl::Buffer& b, int16_t* dst, int dw, int dh, int dstride) {
         const int32_t* mp = static_cast<const int32_t*>(b.mapped);
@@ -2319,12 +2388,16 @@ standalone::Plane InverseSpatial26(VulkanFrontend& frontend, const standalone::W
 
     const std::size_t band_size = static_cast<std::size_t>(width) * height;
     const auto bytes = 4 * band_size * sizeof(int32_t); // identical upload and download sizes
-    const auto gx = (static_cast<uint32_t>(width) + 7) / 8;
-    const auto gy = (static_cast<uint32_t>(height) + 7) / 8;
     const auto& limits = impl->props.limits;
-    if (bytes > limits.maxStorageBufferRange || gx > limits.maxComputeWorkGroupCount[0] ||
-        gy > limits.maxComputeWorkGroupCount[1] || limits.maxComputeWorkGroupSize[0] < 8 ||
+    if (bytes > limits.maxStorageBufferRange || limits.maxComputeWorkGroupSize[0] < 8 ||
         limits.maxComputeWorkGroupSize[1] < 8 || limits.maxComputeWorkGroupInvocations < 64)
+        throw std::runtime_error("Vulkan inverse exceeds device dispatch limits");
+    // Admit the dispatch once against the session limits (including the
+    // restricted test seam) and record that exact geometry below.
+    admission::DispatchGeometry geometry;
+    if (admission::plan_dispatch(static_cast<uint64_t>(width),
+                                 static_cast<uint64_t>(height), 1u,
+                                 impl->limits, &geometry))
         throw std::runtime_error("Vulkan inverse exceeds device dispatch limits");
 
     // Each input is owning, aligned storage. Only compact active rows cross
@@ -2359,7 +2432,7 @@ standalone::Plane InverseSpatial26(VulkanFrontend& frontend, const standalone::W
     } pipe_guard{impl, &pipe};
 
     std::memcpy(input.mapped, packed.data(), bytes);
-    impl->run(pipe, 2, {}, {input, output}, &push, sizeof(Push), gx, gy, 1, true);
+    impl->run(pipe, 2, {}, {input, output}, &push, sizeof(Push), geometry, true);
     std::memcpy(packed.data(), output.mapped, bytes);
     for (int y = 0; y < result.height; ++y)
         for (int x = 0; x < result.width; ++x)

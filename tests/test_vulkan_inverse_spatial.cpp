@@ -255,6 +255,158 @@ void quarantine_controls() {
     quarantine_arm(true);
     quarantine_arm(false);
 }
+
+// Independent mirror of the seam's restriction policy: a positive ceiling may
+// only lower a known positive device limit.
+uint64_t lower_limit(uint64_t actual, uint64_t ceiling) {
+    if (ceiling == 0) return actual;
+    if (actual == 0) return ceiling;
+    return ceiling < actual ? ceiling : actual;
+}
+
+// Native A2 controls for the artificially lowered per-axis dispatch limits on
+// the inverse stage. A 16x16 inverse level dispatches ceil(16/8)=2 workgroups on
+// X and Y and 1 on Z, far inside the real A2 limits (2147483647, 65535, 65535).
+// The seam can only lower limits, so every refused geometry is also a legal
+// hardware geometry: the unforced retry below proves the refusal was caused by
+// the restriction, never by exceeding the real device limits.
+void forced_axis_controls(const VulkanFrontend& baseline) {
+    using hypercine::vulkan::detail::force_next_dispatch_axis_limits;
+    using hypercine::vulkan::detail::counters;
+    const auto& real = baseline.info().max_compute_work_group_count;
+    const uint64_t rx = real[0], ry = real[1], rz = real[2];
+    std::cout << "forced-axis real limits=" << rx << ',' << ry << ',' << rz << '\n';
+    const WaveletLevel level = fixture(16, 16, 0x1337beefu);
+    const Plane expected = scalar(level);
+
+    auto report_matches = [](const VulkanFrontend& s, uint64_t x, uint64_t y, uint64_t z) {
+        const auto& g = s.info().max_compute_work_group_count;
+        return g[0] == x && g[1] == y && g[2] == z;
+    };
+
+    // Refusal: the report must show the mixed override, the request must throw
+    // the limit refusal, and no driver object or dispatch may be recorded.
+    auto expect_refusal = [&](const char* name, uint64_t cx, uint64_t cy, uint64_t cz,
+                              uint64_t want_x, uint64_t want_y, uint64_t want_z) {
+        force_next_dispatch_axis_limits(cx, cy, cz);
+        VulkanFrontend s;
+        if (!s.info().available)
+            throw std::runtime_error(std::string(name) + ": session unavailable: " + s.info().notes);
+        if (!s.is_hardware_gpu() || s.info().software_device)
+            throw std::runtime_error(std::string(name) + ": reopened session is not hardware: " +
+                                     s.info().device_name);
+        if (!report_matches(s, want_x, want_y, want_z))
+            throw std::runtime_error(std::string(name) + ": report axis limits " +
+                                     std::to_string(s.info().max_compute_work_group_count[0]) + ',' +
+                                     std::to_string(s.info().max_compute_work_group_count[1]) + ',' +
+                                     std::to_string(s.info().max_compute_work_group_count[2]));
+        const auto base = counters();
+        const uint64_t d0 = s.completed_dispatches();
+        bool threw = false;
+        std::string why;
+        try {
+            (void)InverseSpatial26(s, level);
+        } catch (const std::exception& e) {
+            threw = true;
+            why = e.what();
+        }
+        if (!threw)
+            throw std::runtime_error(std::string(name) + ": inverse accepted an over-limit dispatch");
+        if (why.find("Vulkan inverse exceeds device dispatch limits") == std::string::npos)
+            throw std::runtime_error(std::string(name) + ": wrong refusal: " + why);
+        const auto after = counters();
+        if (after.created != base.created || after.destroyed != base.destroyed ||
+            after.faults != base.faults || after.abandoned != base.abandoned ||
+            after.lost != base.lost || after.idle_waits != base.idle_waits)
+            throw std::runtime_error(std::string(name) + ": refusal touched the driver: created " +
+                                     std::to_string(after.created - base.created) + " destroyed " +
+                                     std::to_string(after.destroyed - base.destroyed) + " idle_waits " +
+                                     std::to_string(after.idle_waits - base.idle_waits));
+        const uint64_t dispatched = s.completed_dispatches() - d0;
+        if (dispatched != 0)
+            throw std::runtime_error(std::string(name) + ": refusal dispatched " +
+                                     std::to_string(dispatched));
+        std::cout << "PASS " << name << " reported=" << want_x << ',' << want_y << ',' << want_z
+                  << " created=0 destroyed=0 dispatches=0\n";
+    };
+
+    // Exact-at-limit: 2x2x1 groups against the lowered ceiling 2x2x1 succeeds
+    // and records exactly one real dispatch with balanced resources.
+    auto expect_exact = [&](const char* name, uint64_t cx, uint64_t cy, uint64_t cz,
+                            uint64_t want_x, uint64_t want_y, uint64_t want_z) {
+        force_next_dispatch_axis_limits(cx, cy, cz);
+        VulkanFrontend s;
+        if (!s.info().available)
+            throw std::runtime_error(std::string(name) + ": session unavailable: " + s.info().notes);
+        if (!s.is_hardware_gpu() || s.info().software_device)
+            throw std::runtime_error(std::string(name) + ": reopened session is not hardware: " +
+                                     s.info().device_name);
+        if (!report_matches(s, want_x, want_y, want_z))
+            throw std::runtime_error(std::string(name) + ": report axis limits " +
+                                     std::to_string(s.info().max_compute_work_group_count[0]) + ',' +
+                                     std::to_string(s.info().max_compute_work_group_count[1]) + ',' +
+                                     std::to_string(s.info().max_compute_work_group_count[2]));
+        const auto base = counters();
+        const uint64_t d0 = s.completed_dispatches();
+        const Plane out = InverseSpatial26(s, level);
+        Coverage coverage;
+        coverage.compare(std::string(name) + " parity", expected, out);
+        if (s.completed_dispatches() != d0 + 1)
+            throw std::runtime_error(std::string(name) + ": dispatches " +
+                                     std::to_string(s.completed_dispatches() - d0));
+        const auto after = counters();
+        if (after.created - base.created != after.destroyed - base.destroyed ||
+            after.created == base.created)
+            throw std::runtime_error(std::string(name) + ": resources not balanced: created " +
+                                     std::to_string(after.created - base.created) + " destroyed " +
+                                     std::to_string(after.destroyed - base.destroyed));
+        std::cout << "PASS " << name << " reported=" << want_x << ',' << want_y << ',' << want_z
+                  << " created=" << (after.created - base.created)
+                  << " destroyed=" << (after.destroyed - base.destroyed) << " dispatches=1\n";
+    };
+
+    // Mixed-axis report: only Y and Z are lowered; X keeps the actual limit.
+    expect_refusal("inverse mixed X=actual Y=1 refuses Y=2", 0, 1, 1,
+                   rx, lower_limit(ry, 1), lower_limit(rz, 1));
+    // Exact at the lowered ceiling on all three axes.
+    expect_exact("inverse exact 2x2x1 at lowered ceiling", 2, 2, 1,
+                 lower_limit(rx, 2), lower_limit(ry, 2), lower_limit(rz, 1));
+    // One beyond on X with Y exact at its lowered ceiling.
+    expect_refusal("inverse X=1 refuses X=2", 1, 2, 1,
+                   lower_limit(rx, 1), lower_limit(ry, 2), lower_limit(rz, 1));
+    // One beyond on Y with X exact at its lowered ceiling.
+    expect_refusal("inverse Y=1 refuses Y=2", 2, 1, 1,
+                   lower_limit(rx, 2), lower_limit(ry, 1), lower_limit(rz, 1));
+
+    // Causal bypass control and retry after reset: a fresh unforced session
+    // reports the real hardware limits and dispatches the same 2x2x1 geometry
+    // that the restrictions above refused. The geometry is therefore within
+    // the real hardware limits; only the artificial ceiling caused the refusal.
+    {
+        VulkanFrontend s;
+        if (!s.info().available)
+            throw std::runtime_error("unforced retry session unavailable: " + s.info().notes);
+        if (!s.is_hardware_gpu() || s.info().software_device)
+            throw std::runtime_error("unforced retry reopened session is not hardware: " +
+                                     s.info().device_name);
+        if (!report_matches(s, rx, ry, rz))
+            throw std::runtime_error("unforced retry did not reset to real axis limits");
+        const auto base = counters();
+        const uint64_t d0 = s.completed_dispatches();
+        const Plane out = InverseSpatial26(s, level);
+        Coverage coverage;
+        coverage.compare("unforced retry parity", expected, out);
+        if (s.completed_dispatches() != d0 + 1)
+            throw std::runtime_error("unforced retry dispatches " +
+                                     std::to_string(s.completed_dispatches() - d0));
+        const auto after = counters();
+        if (after.created - base.created != after.destroyed - base.destroyed)
+            throw std::runtime_error("unforced retry resources not balanced");
+        std::cout << "PASS inverse unforced retry after reset reported=" << rx << ',' << ry << ',' << rz
+                  << " created=" << (after.created - base.created)
+                  << " destroyed=" << (after.destroyed - base.destroyed) << " dispatches=1\n";
+    }
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -266,6 +418,17 @@ int main(int argc, char** argv) {
     }
     try {
         VulkanFrontend gpu;
+        if (mode == "--gpu-required") {
+            if (!gpu.info().available)
+                throw std::runtime_error("GPU REQUIRED: opened session unavailable: " + gpu.info().notes);
+            if (!gpu.is_hardware_gpu() || gpu.info().software_device ||
+                gpu.info().device_type < 1u || gpu.info().device_type > 2u)
+                throw std::runtime_error("GPU REQUIRED: opened session is not a discrete or integrated GPU: " +
+                                         gpu.info().device_name + " type=" +
+                                         hypercine::vulkan::DeviceTypeName(gpu.info().device_type));
+            if (!gpu.info().device_local_memory)
+                throw std::runtime_error("GPU REQUIRED: opened session reports no device-local memory");
+        }
         if (mode == "--invalid-only") {
             invalid_inputs(gpu);
             return 0;
@@ -288,6 +451,9 @@ int main(int argc, char** argv) {
             return 0;
         }
         if (gpu.info().available) quarantine_controls();
+        if (gpu.info().available && !gpu.info().software_device &&
+            (gpu.info().device_type == 1 || gpu.info().device_type == 2))
+            forced_axis_controls(gpu);
         Coverage coverage;
         gpu_parity(gpu, coverage);
         if (!coverage.positive || !coverage.negative || !coverage.padding ||
