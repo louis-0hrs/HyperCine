@@ -57,28 +57,47 @@ def _linux_token(fields, boot):
     return 'linux:%s:%s' % (boot, ticks)
 
 
+_LINUX_STAT_STATES = frozenset('RSDZTtWXxKPI')
+_LINUX_SIGNED_STAT_FIELDS = frozenset((5, 13, 14, 15, 16))
+
+
+def _is_linux_stat_number(value, signed=False):
+    """Return whether ``value`` is an integer field of a procfs stat record."""
+    if value.startswith('-'):
+        if not signed:
+            return False
+        value = value[1:]
+    return value.isascii() and value.isdigit()
+
+
 def _linux_stat_fields(pid, record):
     """Return the fields after the command name of a complete stat record.
 
     A ``/proc/<pid>/stat`` record begins with the identifier it describes,
-    followed by the command name in parentheses and then the state and
-    remaining fields. A record for another identifier, one without a
-    complete command field, one whose state is malformed, or one too short
-    to carry a start time does not describe the expected process instance:
-    it must stay unresolved rather than prove anything about that instance.
+    followed by a space, the command name in parentheses, a space, the
+    state and the numeric fields through the start time. A record for
+    another identifier, one without those required delimiters or a complete
+    command field, one with an unknown state, a non-numeric field before
+    the start time, or one too short to carry a start time does not describe
+    the expected process instance: it must stay unresolved rather than
+    prove anything about that instance.
     """
-    opening = record.find('(')
+    prefix = '%s (' % pid
+    if not record.startswith(prefix):
+        return None
+    opening = len(prefix) - 1
     closing = record.rfind(')')
-    if opening <= 0 or closing <= opening:
+    if closing <= opening or closing + 1 >= len(record):
         return None
-    if record[:opening].strip() != str(pid):
+    if record[closing + 1] != ' ':
         return None
-    fields = record[closing + 1:].split()
-    if len(fields) < 20 or len(fields[0]) != 1:
+    fields = record[closing + 2:].split()
+    if len(fields) < 20 or fields[0] not in _LINUX_STAT_STATES:
         return None
-    ticks = fields[19]
-    if not (ticks.isascii() and ticks.isdigit()):
-        return None
+    for index in range(1, 20):
+        if not _is_linux_stat_number(
+                fields[index], index in _LINUX_SIGNED_STAT_FIELDS):
+            return None
     return fields
 
 

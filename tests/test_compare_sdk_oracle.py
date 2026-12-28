@@ -1036,7 +1036,8 @@ class SharedOracleSupervisor(unittest.TestCase):
         observation started inside the grace but completed late - is not an
         exit within it. A zombie or dead record is accepted only when it is
         complete, names the expected identifier and carries valid start
-        ticks.
+        ticks; a malformed state, missing PID/command delimiters or a
+        non-numeric field before the start time stay unresolved.
         """
         pid = 4242
         identity = (pid, 'linux:%s:%s' % (LinuxProcfs.BOOT, 54321))
@@ -1057,6 +1058,15 @@ class SharedOracleSupervisor(unittest.TestCase):
         other_pid_zombie = LinuxProcfs.stat(9999, 'Z', 54321)
         invalid_zombie_ticks = '4242 (oracle-child.py) ' + ' '.join(
             ['Z'] + ['0'] * 18 + ['noticks'] + ['0'] * 3) + '\n'
+        unknown_state = LinuxProcfs.stat(pid, '?', 99999)
+        missing_delimiter = zombie.replace('4242 (', '4242(', 1)
+        non_numeric_field = '4242 (oracle-child.py) ' + ' '.join(
+            ['Z', 'garbage'] + ['0'] * 17 + ['54321'] + ['0'] * 3) + '\n'
+        valid_comm = '4242 (oracle child (copy).py) ' + ' '.join(
+            ['Z'] + ['0'] * 18 + ['54321'] + ['0'] * 3) + '\n'
+        valid_signed = '4242 (oracle-child.py) ' + ' '.join(
+            ['Z', '0', '0', '0', '0', '-1', '0', '0', '0', '0', '0',
+             '0', '0', '-2', '-3', '-4', '-5', '1', '0', '54321']) + '\n'
         denials = [1]
 
         def denied_then_zombie(procfs):
@@ -1099,6 +1109,11 @@ class SharedOracleSupervisor(unittest.TestCase):
         run('malformed zombie prefix', malformed_prefix, False)
         run('zombie for another identifier', other_pid_zombie, False)
         run('zombie with invalid start ticks', invalid_zombie_ticks, False)
+        run('unknown state with changed ticks', unknown_state, False)
+        run('missing PID/command delimiter', missing_delimiter, False)
+        run('non-numeric field before start ticks', non_numeric_field, False)
+        run('valid command with spaces and parentheses', valid_comm, True)
+        run('valid signed fields through start ticks', valid_signed, True)
         run('unavailable boot token', live, False,
             boot=OSError(errno.EIO, 'boot identity unreadable'))
         run('invalid start ticks', invalid_ticks, False)
@@ -1134,7 +1149,12 @@ class SharedOracleSupervisor(unittest.TestCase):
                 ('truncated dead', truncated_dead, False),
                 ('malformed zombie prefix', malformed_prefix, False),
                 ('zombie for another identifier', other_pid_zombie, False),
-                ('zombie with invalid start ticks', invalid_zombie_ticks, False)):
+                ('zombie with invalid start ticks', invalid_zombie_ticks, False),
+                ('unknown state with changed ticks', unknown_state, False),
+                ('missing PID/command delimiter', missing_delimiter, False),
+                ('non-numeric field before start ticks', non_numeric_field, False),
+                ('valid command with spaces and parentheses', valid_comm, True),
+                ('valid signed fields through start ticks', valid_signed, True)):
             with self.subTest(observer=name):
                 procfs = LinuxProcfs(refused_at)
                 procfs.record(stat, stat_record)
