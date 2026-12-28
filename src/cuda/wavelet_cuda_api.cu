@@ -6,10 +6,13 @@
 #include "wavelet_cuda_internal.h"
 #include "wavelet_cuda_common.cuh"
 #include "cuda_device_query.cuh"
+#include "cuda_fault_injection.h"
 #include <cuda_runtime.h>
 #include <string.h>
 
 namespace {
+
+namespace cuda_test = hypercine::cuda_test;
 
 struct ScopedDeviceBuffer {
     int16_t* ptr = nullptr;
@@ -18,22 +21,23 @@ struct ScopedDeviceBuffer {
 
     ScopedDeviceBuffer(size_t elements, cudaStream_t s) : stream(s) {
         size_t bytes = elements * sizeof(int16_t);
-        cudaError_t err = cudaMallocAsync(&ptr, bytes, s);
+        cudaError_t err = cuda_test::MallocAsync(&ptr, bytes, s);
         if (err == cudaSuccess) {
             is_async = true;
         } else {
-            cudaGetLastError(); // clear error
-            err = cudaMalloc(&ptr, bytes);
+            (void)cudaGetLastError(); // clear error
+            err = cuda_test::Malloc(&ptr, bytes);
             is_async = false;
+            if (err != cudaSuccess) (void)cudaGetLastError();
         }
     }
 
     ~ScopedDeviceBuffer() {
         if (ptr) {
             if (is_async) {
-                cudaFreeAsync(ptr, stream);
+                (void)cuda_test::FreeAsync(ptr, stream);
             } else {
-                cudaFree(ptr);
+                (void)cuda_test::Free(ptr);
             }
         }
     }
@@ -67,12 +71,18 @@ HyperCineStatus HyperCine_GetCUDADeviceInfo(HyperCineCUDADeviceInfo* info) {
     cudaDeviceProp prop;
     CUDA_CHECK(cudaGetDeviceProperties(&prop, device));
 
+    memset(info, 0, sizeof(*info));
     strncpy(info->device_name, prop.name, sizeof(info->device_name) - 1);
     info->device_name[sizeof(info->device_name) - 1] = '\0';
     info->major = prop.major;
     info->minor = prop.minor;
     info->multiprocessor_count = prop.multiProcessorCount;
     info->total_global_mem = prop.totalGlobalMem;
+    memcpy(info->uuid, prop.uuid.bytes, sizeof(info->uuid));
+    if (cudaDeviceGetPCIBusId(info->pci_bus_id, static_cast<int>(sizeof(info->pci_bus_id)), device) != cudaSuccess) {
+        (void)cudaGetLastError();
+        return HYPERCINE_STATUS_CUDA_ERROR;
+    }
 
     int driver_version = 0, runtime_version = 0;
     cudaDriverGetVersion(&driver_version);

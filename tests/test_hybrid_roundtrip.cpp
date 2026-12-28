@@ -35,6 +35,9 @@ extern "C" {
 #include "hypercine/canonical.h"
 #include "hypercine/hybrid_encoder.h"
 #include "hypercine/gpu_pyramid.h"
+#include "hypercine/phase2a_gpu.h"
+#include "hypercine/wavelet.h"
+#include "cuda_fault_injection.h"
 
 #include <algorithm>
 #include <iostream>
@@ -138,6 +141,304 @@ static bool RunColorPitchGuards() {
     return true;
 }
 
+static bool LiveResourcesZero(const char* label) {
+    const int device = HyperCine_CudaTestLiveDeviceAllocs();
+    const int pinned = HyperCine_CudaTestLivePinnedAllocs();
+    const int streams = HyperCine_CudaTestLiveStreams();
+    const int events = HyperCine_CudaTestLiveEvents();
+    const int untracked = HyperCine_CudaTestUntrackedFrees();
+    if (device != 0 || pinned != 0 || streams != 0 || events != 0 || untracked != 0) {
+        std::cerr << label << ": resource leak after cleanup: device=" << device
+                  << " pinned=" << pinned << " streams=" << streams
+                  << " events=" << events << " untracked_frees=" << untracked << "\n";
+        return false;
+    }
+    return true;
+}
+
+static bool StickyCleared(const char* label) {
+    const cudaError_t err = cudaPeekAtLastError();
+    if (err != cudaSuccess) {
+        std::cerr << label << ": sticky CUDA error not cleared: "
+                  << cudaGetErrorString(err) << "\n";
+        (void)cudaGetLastError();
+        return false;
+    }
+    return true;
+}
+
+static bool RunSlotInjectionSuite(bool phase2c) {
+    const char* label = phase2c ? "phase2c slot" : "hybrid slot";
+    typedef void (*FailSetter)(int);
+    const FailSetter setters[] = {
+        HyperCine_CudaTestFailDeviceAllocFrom,
+        HyperCine_CudaTestFailPinnedAllocFrom,
+        HyperCine_CudaTestFailStreamFrom,
+        HyperCine_CudaTestFailEventFrom
+    };
+    const char* names[] = {"device alloc", "pinned alloc", "stream", "event"};
+    auto create = [&]() -> HyperCineGpuSlot* {
+        return phase2c ? HyperCine_GpuSlotCreateForPhase2C(16, 16, 1)
+                       : HyperCine_GpuSlotCreate(16, 16);
+    };
+
+    int failure_points = 0;
+    for (int kind = 0; kind < 4; ++kind) {
+        bool reached_success = false;
+        for (int n = 1; n <= 512; ++n) {
+            (void)cudaGetLastError();
+            HyperCine_CudaTestResetFaultInjection();
+            setters[kind](n);
+            HyperCineGpuSlot* slot = create();
+            if (slot) {
+                HyperCine_GpuSlotDestroy(slot);
+                if (!LiveResourcesZero(label)) return false;
+                if (!StickyCleared(label)) return false;
+                reached_success = true;
+                break;
+            }
+            ++failure_points;
+            if (!StickyCleared(label)) return false;
+            if (!LiveResourcesZero(label)) return false;
+        }
+        if (!reached_success) {
+            std::cerr << label << ": " << names[kind]
+                      << " failure injection did not reach success within bound\n";
+            return false;
+        }
+    }
+
+    (void)cudaGetLastError();
+    HyperCine_CudaTestResetFaultInjection();
+    HyperCineGpuSlot* slot = create();
+    if (!slot) {
+        std::cerr << label << ": injection-disarmed creation failed\n";
+        return false;
+    }
+    HyperCine_GpuSlotDestroy(slot);
+    if (!LiveResourcesZero(label)) return false;
+    if (!StickyCleared(label)) return false;
+    std::cout << label << " injected failure cleanup passed: "
+              << failure_points << " failure points\n";
+    return true;
+}
+
+static bool RunColorInjectionSuite() {
+    const int width = 64;
+    const int height = 16;
+    const int pitch = width * 4;
+    const int color_space = 2;
+    std::vector<uint8_t> frame(static_cast<size_t>(pitch) * height);
+    for (size_t i = 0; i < frame.size(); ++i)
+        frame[i] = static_cast<uint8_t>((i * 11u + 29u) & 0xffu);
+    std::vector<int16_t> y(static_cast<size_t>(width) * height);
+    std::vector<int16_t> u(static_cast<size_t>(width / 2) * height);
+    std::vector<int16_t> v(static_cast<size_t>(width / 2) * height);
+
+    typedef void (*FailSetter)(int);
+    const FailSetter setters[] = {
+        HyperCine_CudaTestFailDeviceAllocFrom,
+        HyperCine_CudaTestFailStreamFrom,
+        HyperCine_CudaTestFailEventFrom
+    };
+    const char* names[] = {"device alloc", "stream", "event"};
+    const int16_t sentinel = 0x5A5A;
+    auto fill_sentinel = [&]() {
+        std::fill(y.begin(), y.end(), sentinel);
+        std::fill(u.begin(), u.end(), sentinel);
+        std::fill(v.begin(), v.end(), sentinel);
+    };
+    auto all_sentinel = [&]() {
+        for (int16_t value : y) if (value != sentinel) return false;
+        for (int16_t value : u) if (value != sentinel) return false;
+        for (int16_t value : v) if (value != sentinel) return false;
+        return true;
+    };
+
+    int failure_points = 0;
+    for (int kind = 0; kind < 3; ++kind) {
+        bool reached_success = false;
+        for (int n = 1; n <= 64; ++n) {
+            (void)cudaGetLastError();
+            HyperCine_CudaTestResetFaultInjection();
+            setters[kind](n);
+            fill_sentinel();
+            HyperCineColorTiming timing{};
+            const int rc = HyperCine_BgraToYuv10_CUDA(
+                frame.data(), width, height, pitch, color_space,
+                y.data(), u.data(), v.data(), &timing);
+            if (rc == 0) {
+                if (!LiveResourcesZero("color")) return false;
+                if (!StickyCleared("color")) return false;
+                reached_success = true;
+                break;
+            }
+            if (rc != -2) {
+                std::cerr << "color injection " << names[kind] << " n=" << n
+                          << " returned " << rc << " instead of -2\n";
+                return false;
+            }
+            ++failure_points;
+            if (!all_sentinel()) {
+                std::cerr << "color injection " << names[kind] << " n=" << n
+                          << " modified output on failure\n";
+                return false;
+            }
+            if (!StickyCleared("color")) return false;
+            if (!LiveResourcesZero("color")) return false;
+        }
+        if (!reached_success) {
+            std::cerr << "color injection " << names[kind]
+                      << " did not reach success within bound\n";
+            return false;
+        }
+    }
+
+    (void)cudaGetLastError();
+    HyperCine_CudaTestResetFaultInjection();
+    fill_sentinel();
+    HyperCineColorTiming timing{};
+    if (HyperCine_BgraToYuv10_CUDA(frame.data(), width, height, pitch, color_space,
+                                   y.data(), u.data(), v.data(), &timing) != 0) {
+        std::cerr << "color injection-disarmed run failed\n";
+        return false;
+    }
+    if (!LiveResourcesZero("color")) return false;
+    if (!StickyCleared("color")) return false;
+    std::cout << "cuda color injected failure cleanup passed: "
+              << failure_points << " failure points\n";
+    return true;
+}
+
+static bool RunSpatialAllocationInjectionSuite() {
+    const int width = 64;
+    const int height = 32;
+    const int half_w = width / 2;
+    const int half_h = height / 2;
+    std::vector<int16_t> src(static_cast<size_t>(width) * height);
+    for (size_t i = 0; i < src.size(); ++i)
+        src[i] = static_cast<int16_t>((static_cast<int>(i % 251) - 125) * 37);
+    const int16_t sentinel = 0x5A5A;
+    std::vector<int16_t> host_ll(static_cast<size_t>(half_w) * half_h, sentinel);
+    std::vector<int16_t> host_lh(static_cast<size_t>(half_w) * half_h, sentinel);
+    std::vector<int16_t> host_hl(static_cast<size_t>(half_w) * half_h, sentinel);
+    std::vector<int16_t> host_hh(static_cast<size_t>(half_w) * half_h, sentinel);
+
+    int16_t *d_src = nullptr, *d_ll = nullptr, *d_lh = nullptr, *d_hl = nullptr, *d_hh = nullptr;
+    if (cudaMalloc(&d_src, src.size() * sizeof(int16_t)) != cudaSuccess ||
+        cudaMalloc(&d_ll, host_ll.size() * sizeof(int16_t)) != cudaSuccess ||
+        cudaMalloc(&d_lh, host_lh.size() * sizeof(int16_t)) != cudaSuccess ||
+        cudaMalloc(&d_hl, host_hl.size() * sizeof(int16_t)) != cudaSuccess ||
+        cudaMalloc(&d_hh, host_hh.size() * sizeof(int16_t)) != cudaSuccess) {
+        (void)cudaGetLastError();
+        if (d_src) cudaFree(d_src);
+        if (d_ll) cudaFree(d_ll);
+        if (d_lh) cudaFree(d_lh);
+        if (d_hl) cudaFree(d_hl);
+        if (d_hh) cudaFree(d_hh);
+        std::cerr << "spatial injection setup allocation failed\n";
+        return false;
+    }
+    auto upload_src = [&]() {
+        return cudaMemcpy(d_src, src.data(), src.size() * sizeof(int16_t),
+                          cudaMemcpyHostToDevice) == cudaSuccess;
+    };
+    auto fill_outputs = [&]() {
+        return cudaMemcpy(d_ll, host_ll.data(), host_ll.size() * sizeof(int16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
+               cudaMemcpy(d_lh, host_lh.data(), host_lh.size() * sizeof(int16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
+               cudaMemcpy(d_hl, host_hl.data(), host_hl.size() * sizeof(int16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
+               cudaMemcpy(d_hh, host_hh.data(), host_hh.size() * sizeof(int16_t), cudaMemcpyHostToDevice) == cudaSuccess;
+    };
+    auto outputs_untouched = [&]() {
+        std::vector<int16_t> ll(host_ll.size()), lh(host_lh.size()),
+                             hl(host_hl.size()), hh(host_hh.size());
+        if (cudaMemcpy(ll.data(), d_ll, ll.size() * sizeof(int16_t), cudaMemcpyDeviceToHost) != cudaSuccess ||
+            cudaMemcpy(lh.data(), d_lh, lh.size() * sizeof(int16_t), cudaMemcpyDeviceToHost) != cudaSuccess ||
+            cudaMemcpy(hl.data(), d_hl, hl.size() * sizeof(int16_t), cudaMemcpyDeviceToHost) != cudaSuccess ||
+            cudaMemcpy(hh.data(), d_hh, hh.size() * sizeof(int16_t), cudaMemcpyDeviceToHost) != cudaSuccess) {
+            return false;
+        }
+        for (int16_t value : ll) if (value != sentinel) return false;
+        for (int16_t value : lh) if (value != sentinel) return false;
+        for (int16_t value : hl) if (value != sentinel) return false;
+        for (int16_t value : hh) if (value != sentinel) return false;
+        return true;
+    };
+    auto run = [&]() {
+        return HyperCine_ForwardSpatial2D_CUDA(
+            HYPERCINE_BACKEND_CUDA_REFERENCE, d_src, width, height, width,
+            d_ll, half_w, d_lh, half_w, d_hl, half_w, d_hh, half_w, nullptr);
+    };
+    if (!upload_src()) {
+        std::cerr << "spatial injection upload failed\n";
+        cudaFree(d_src); cudaFree(d_ll); cudaFree(d_lh); cudaFree(d_hl); cudaFree(d_hh);
+        return false;
+    }
+
+    // Async failure with successful synchronous fallback.
+    (void)cudaGetLastError();
+    HyperCine_CudaTestResetFaultInjection();
+    HyperCine_CudaTestFailAsyncAllocFrom(1);
+    if (!fill_outputs()) { std::cerr << "spatial injection fill failed\n"; return false; }
+    HyperCineStatus status = run();
+    if (status != HYPERCINE_STATUS_SUCCESS) {
+        std::cerr << "spatial async fallback failed with status "
+                  << static_cast<int>(status) << "\n";
+        return false;
+    }
+    if (!LiveResourcesZero("spatial fallback")) return false;
+    if (!StickyCleared("spatial fallback")) return false;
+
+    // Fail both async and synchronous allocations from n onward.
+    bool reached_success = false;
+    int failure_points = 0;
+    for (int n = 1; n <= 16; ++n) {
+        (void)cudaGetLastError();
+        HyperCine_CudaTestResetFaultInjection();
+        HyperCine_CudaTestFailAsyncAllocFrom(n);
+        HyperCine_CudaTestFailDeviceAllocFrom(n);
+        if (!fill_outputs()) { std::cerr << "spatial injection fill failed\n"; return false; }
+        status = run();
+        if (status == HYPERCINE_STATUS_SUCCESS) {
+            if (!LiveResourcesZero("spatial")) return false;
+            if (!StickyCleared("spatial")) return false;
+            reached_success = true;
+            break;
+        }
+        if (status != HYPERCINE_STATUS_OUT_OF_MEMORY) {
+            std::cerr << "spatial injection n=" << n << " returned status "
+                      << static_cast<int>(status) << " instead of OUT_OF_MEMORY\n";
+            return false;
+        }
+        ++failure_points;
+        if (!outputs_untouched()) {
+            std::cerr << "spatial injection n=" << n
+                      << " modified outputs on allocation failure\n";
+            return false;
+        }
+        if (!StickyCleared("spatial")) return false;
+        if (!LiveResourcesZero("spatial")) return false;
+    }
+    if (!reached_success) {
+        std::cerr << "spatial allocation injection did not reach success within bound\n";
+        return false;
+    }
+
+    (void)cudaGetLastError();
+    HyperCine_CudaTestResetFaultInjection();
+    if (!fill_outputs()) { std::cerr << "spatial injection fill failed\n"; return false; }
+    if (run() != HYPERCINE_STATUS_SUCCESS) {
+        std::cerr << "spatial injection-disarmed run failed\n";
+        return false;
+    }
+    if (!LiveResourcesZero("spatial")) return false;
+    if (!StickyCleared("spatial")) return false;
+    cudaFree(d_src); cudaFree(d_ll); cudaFree(d_lh); cudaFree(d_hl); cudaFree(d_hh);
+    std::cout << "cuda spatial injected allocation cleanup passed: "
+              << failure_points << " failure points\n";
+    return true;
+}
+
 int main() {
     const int width = 128;
     const int height = 128;
@@ -234,6 +535,10 @@ int main() {
     }
     std::cout << "cuda color kernel " << timing.kernel_ms << " ms\n";
     if (!RunColorPitchGuards()) return 1;
+    if (!RunSlotInjectionSuite(false)) return 1;
+    if (!RunSlotInjectionSuite(true)) return 1;
+    if (!RunColorInjectionSuite()) return 1;
+    if (!RunSpatialAllocationInjectionSuite()) return 1;
     CFHD_CloseEncoder(encoder_ref);
     std::cout << "hybrid roundtrip tests passed\n";
     return 0;

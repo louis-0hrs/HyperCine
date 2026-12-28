@@ -162,6 +162,15 @@ if(HYPERCINE_ENABLE_CUDA)
     )
     target_link_libraries(test_cuda_wavelet PRIVATE hypercine_core)
     add_test(NAME test_cuda_wavelet COMMAND test_cuda_wavelet)
+
+    add_executable(test_cuda_device_selection
+        test_cuda_device_selection.cpp
+    )
+    target_link_libraries(test_cuda_device_selection PRIVATE hypercine_wavelet CFHDCodecStatic)
+    add_test(NAME test_cuda_device_selection COMMAND test_cuda_device_selection)
+    # Exit 77 is the explicit named single-device skip; a two-device host
+    # (or --require-two-devices) must select every enumerated device and pass.
+    set_tests_properties(test_cuda_device_selection PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 

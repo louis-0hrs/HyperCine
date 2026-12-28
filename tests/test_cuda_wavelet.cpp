@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <string>
+#include <cstring>
 #include <cuda_runtime.h>
 
 namespace {
@@ -477,20 +478,66 @@ int main() {
         if (cudaGetDeviceCount(&dev_count) == cudaSuccess && dev_count > 0) {
             int saved_dev = 0;
             cudaGetDevice(&saved_dev);
+            int selected_devices = 0;
             for (int dev = 0; dev < dev_count; ++dev) {
-                if (cudaSetDevice(dev) != cudaSuccess) continue;
+                const cudaError_t set_err = cudaSetDevice(dev);
+                check_api(set_err == cudaSuccess, "cudaSetDevice selects enumerated device");
+                if (set_err != cudaSuccess) {
+                    (void)cudaGetLastError();
+                    continue;
+                }
+                int active_dev = -1;
+                const bool active_ok = cudaGetDevice(&active_dev) == cudaSuccess &&
+                                       active_dev == dev;
+                if (!active_ok) (void)cudaGetLastError();
+                check_api(active_ok, "cudaGetDevice reports the selected device");
+                if (!active_ok) continue;
                 cudaDeviceProp prop{};
-                cudaGetDeviceProperties(&prop, dev);
+                const bool prop_ok = cudaGetDeviceProperties(&prop, dev) == cudaSuccess;
+                if (!prop_ok) (void)cudaGetLastError();
+                check_api(prop_ok, "cudaGetDeviceProperties succeeds for enumerated device");
+                if (!prop_ok) continue;
+                char runtime_pci[64] = {};
+                const bool pci_ok = cudaDeviceGetPCIBusId(
+                    runtime_pci, static_cast<int>(sizeof(runtime_pci)), dev) == cudaSuccess;
+                if (!pci_ok) (void)cudaGetLastError();
+                check_api(pci_ok, "cudaDeviceGetPCIBusId succeeds for enumerated device");
                 HyperCineCUDADeviceInfo info{};
                 const HyperCineStatus st = HyperCine_GetCUDADeviceInfo(&info);
                 const bool name_match = std::string(info.device_name) == std::string(prop.name);
                 const bool cc_match = (info.major == prop.major && info.minor == prop.minor);
-                check_api(st == HYPERCINE_STATUS_SUCCESS && name_match && cc_match,
+                const bool sm_match = info.multiprocessor_count == prop.multiProcessorCount;
+                const bool mem_match = info.total_global_mem == prop.totalGlobalMem;
+                const bool pci_match = pci_ok &&
+                    std::string(info.pci_bus_id) == std::string(runtime_pci);
+                const bool uuid_match =
+                    std::memcmp(info.uuid, prop.uuid.bytes, sizeof(info.uuid)) == 0;
+                check_api(st == HYPERCINE_STATUS_SUCCESS && name_match && cc_match &&
+                              sm_match && mem_match && pci_match && uuid_match,
                           "GetCUDADeviceInfo matches active cudaSetDevice");
+                if (st == HYPERCINE_STATUS_SUCCESS && name_match && cc_match &&
+                    sm_match && mem_match && pci_match && uuid_match) {
+                    ++selected_devices;
+                }
                 std::cout << "  [+] Device " << dev << ": " << info.device_name
-                          << " (Compute " << info.major << "." << info.minor << ") verified\n";
+                          << " (Compute " << info.major << "." << info.minor
+                          << ", PCI " << info.pci_bus_id << ") verified\n";
             }
-            cudaSetDevice(saved_dev);
+            const bool restored = cudaSetDevice(saved_dev) == cudaSuccess;
+            if (!restored) (void)cudaGetLastError();
+            check_api(restored, "cudaSetDevice restores the caller's device");
+            check_api(selected_devices == dev_count,
+                      "every enumerated CUDA device was selected and verified");
+            std::cout << "  [+] Selected and verified " << selected_devices << " / "
+                      << dev_count << " CUDA device(s)\n";
+            if (dev_count < 2) {
+                std::cout << "  [~] TWO_GPU_SELECTION: SKIP (named) selected="
+                          << selected_devices << " total=" << dev_count
+                          << "; second-device selection not natively exercised\n";
+            } else {
+                std::cout << "  [+] TWO_GPU_SELECTION: RAN selected=" << selected_devices
+                          << " total=" << dev_count << "\n";
+            }
         }
 
         int16_t* d_dummy = nullptr;

@@ -49,10 +49,12 @@ typedef struct {
     size_t total_global_mem;
     int cuda_driver_version;
     int cuda_runtime_version;
+    char pci_bus_id[32];
+    unsigned char uuid[16];
 } HyperCineCUDADeviceInfo;
 
 /**
- * @brief Get CUDA device information for device 0.
+ * @brief Get CUDA device information for the device bound to the calling thread.
  */
 HyperCineStatus HyperCine_GetCUDADeviceInfo(HyperCineCUDADeviceInfo* info);
 
