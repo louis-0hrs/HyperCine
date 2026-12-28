@@ -17,6 +17,14 @@ struct FilmScan3Geometry {
     // Zero selects the geometric bound; nonzero may only reduce that bound.
     std::size_t sample_capacity_bytes = 0;
 };
+// Geometric sample capacity: 8 bytes per pixel + 16384-byte header.
+// Precondition: `pixels` is an already-admitted width*height from
+// ValidateFilmScan3Geometry (bounded by the build's kMaxPlaneElements), so the
+// unchecked 8*pixels product and size_t conversion cannot wrap or truncate.
+// This is not a general unbounded-capacity API.
+constexpr std::size_t FilmScan3SampleCapacity(std::uint64_t pixels) {
+    return static_cast<std::size_t>(8 * pixels + 16384);
+}
 void ValidateFilmScan3Geometry(FilmScan3Geometry geometry);
 struct FilmScan3Tables { std::array<unsigned,36> quant{}, scale{}; };
 struct FilmScan3State {
