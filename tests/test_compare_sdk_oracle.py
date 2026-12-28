@@ -1034,7 +1034,9 @@ class SharedOracleSupervisor(unittest.TestCase):
         unavailable boot token or invalid start ticks stay unresolved and
         never become proof; an exit first seen after the cutoff - an
         observation started inside the grace but completed late - is not an
-        exit within it.
+        exit within it. A zombie or dead record is accepted only when it is
+        complete, names the expected identifier and carries valid start
+        ticks.
         """
         pid = 4242
         identity = (pid, 'linux:%s:%s' % (LinuxProcfs.BOOT, 54321))
@@ -1042,11 +1044,19 @@ class SharedOracleSupervisor(unittest.TestCase):
         stat = '/proc/%d/stat' % pid
         live = LinuxProcfs.stat(pid, 'S', 54321)
         zombie = LinuxProcfs.stat(pid, 'Z', 54321)
+        zombie_replacement = LinuxProcfs.stat(pid, 'Z', 99999)
         replacement = LinuxProcfs.stat(pid, 'S', 99999)
         short = '4242 (oracle-child.py) S 1 2 3 4\n'
         malformed = '4242 (oracle-child.py S 1 2 3 4\n'
         invalid_ticks = '4242 (oracle-child.py) ' + ' '.join(
             ['S'] + ['0'] * 18 + ['noticks'] + ['0'] * 3) + '\n'
+        truncated_zombie = '4242 (oracle-child.py) Z\n'
+        truncated_dead = '4242 (oracle-child.py) X\n'
+        malformed_prefix = 'garbage) ' + ' '.join(
+            ['Z'] + ['0'] * 18 + ['54321'] + ['0'] * 3) + '\n'
+        other_pid_zombie = LinuxProcfs.stat(9999, 'Z', 54321)
+        invalid_zombie_ticks = '4242 (oracle-child.py) ' + ' '.join(
+            ['Z'] + ['0'] * 18 + ['noticks'] + ['0'] * 3) + '\n'
         denials = [1]
 
         def denied_then_zombie(procfs):
@@ -1073,6 +1083,7 @@ class SharedOracleSupervisor(unittest.TestCase):
 
         run('missing entry inside the grace', FileNotFoundError(stat), True)
         run('valid instance replacement', replacement, True)
+        run('valid zombie replacement', zombie_replacement, True)
         run('zombie state', zombie, True)
         run('access denied then zombie', denied_then_zombie, True)
         run('live survivor', live, False)
@@ -1083,6 +1094,11 @@ class SharedOracleSupervisor(unittest.TestCase):
             PermissionError(errno.EACCES, 'synthetic access denial'), False)
         run('malformed record', malformed, False)
         run('short record', short, False)
+        run('truncated zombie record', truncated_zombie, False)
+        run('truncated dead record', truncated_dead, False)
+        run('malformed zombie prefix', malformed_prefix, False)
+        run('zombie for another identifier', other_pid_zombie, False)
+        run('zombie with invalid start ticks', invalid_zombie_ticks, False)
         run('unavailable boot token', live, False,
             boot=OSError(errno.EIO, 'boot identity unreadable'))
         run('invalid start ticks', invalid_ticks, False)
@@ -1104,6 +1120,28 @@ class SharedOracleSupervisor(unittest.TestCase):
                     self.assertEqual(
                         observe_process_exit(pid, window, identity=identity[1]),
                         expected)
+
+        # The inference bug itself: a truncated, malformed-prefix or
+        # foreign-identifier zombie/dead record used to satisfy the Z/X arm
+        # before structure and identity were checked. The exact observer
+        # call with the expected PID and a two-second window must accept a
+        # complete zombie or zombie replacement and leave every incomplete
+        # or foreign record unresolved until the window ends.
+        for name, stat_record, expected in (
+                ('complete zombie', zombie, True),
+                ('zombie replacement', zombie_replacement, True),
+                ('truncated zombie', truncated_zombie, False),
+                ('truncated dead', truncated_dead, False),
+                ('malformed zombie prefix', malformed_prefix, False),
+                ('zombie for another identifier', other_pid_zombie, False),
+                ('zombie with invalid start ticks', invalid_zombie_ticks, False)):
+            with self.subTest(observer=name):
+                procfs = LinuxProcfs(refused_at)
+                procfs.record(stat, stat_record)
+                with procfs:
+                    self.assertEqual(
+                        observe_process_exit(pid, 2, identity=identity[1]),
+                        expected, name)
 
     def test_cleanup_before_ready_stops_owned_grandchild(self):
         """Early-failure cleanup stops the child before killing the parent.

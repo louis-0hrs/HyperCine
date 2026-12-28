@@ -57,6 +57,31 @@ def _linux_token(fields, boot):
     return 'linux:%s:%s' % (boot, ticks)
 
 
+def _linux_stat_fields(pid, record):
+    """Return the fields after the command name of a complete stat record.
+
+    A ``/proc/<pid>/stat`` record begins with the identifier it describes,
+    followed by the command name in parentheses and then the state and
+    remaining fields. A record for another identifier, one without a
+    complete command field, one whose state is malformed, or one too short
+    to carry a start time does not describe the expected process instance:
+    it must stay unresolved rather than prove anything about that instance.
+    """
+    opening = record.find('(')
+    closing = record.rfind(')')
+    if opening <= 0 or closing <= opening:
+        return None
+    if record[:opening].strip() != str(pid):
+        return None
+    fields = record[closing + 1:].split()
+    if len(fields) < 20 or len(fields[0]) != 1:
+        return None
+    ticks = fields[19]
+    if not (ticks.isascii() and ticks.isdigit()):
+        return None
+    return fields
+
+
 def _windows_creation_token(kernel, handle):
     """Read the creation time of the process object ``handle`` names."""
     import ctypes
@@ -188,10 +213,12 @@ def instance_token(pid):
         return ''
     entry = Path('/proc') / str(pid) / 'stat'
     try:
-        fields = entry.read_text(encoding='utf-8', errors='replace').rsplit(
-            ')', 1)[1].split()
+        record = entry.read_text(encoding='utf-8', errors='replace')
     except FileNotFoundError:
         return None
+    fields = _linux_stat_fields(pid, record)
+    if fields is None:
+        return ''
     return _linux_token(fields, boot_token()) or ''
 
 
@@ -263,14 +290,20 @@ def observe_process_exit(pid, seconds, *, identity=None):
                 # Access denial or another refusal is not proof of exit.
                 exited = False
             else:
-                terminator = record.rsplit(')', 1)
-                fields = terminator[1].split() if len(terminator) == 2 else []
-                if fields and fields[0] in ('Z', 'X'):
+                fields = _linux_stat_fields(pid, record)
+                if fields is not None and fields[0] in ('Z', 'X'):
                     # An exited child can briefly remain an unreaped
-                    # zombie: that state is an exit even while its entry
-                    # is still listed.
-                    exited = True
-                elif fields and identity:
+                    # zombie: a complete record for the expected identifier
+                    # in that state is an exit even while its entry is still
+                    # listed. A truncated or malformed record stays
+                    # unresolved.
+                    if identity:
+                        # Without a buildable instance token the record does
+                        # not prove which instance it names.
+                        exited = _linux_token(fields, boot) is not None
+                    else:
+                        exited = True
+                elif fields is not None and identity:
                     # The entry is re-read every pass, so a valid token
                     # that changed proves the identifier was handed to
                     # another process: the started child owns the number
