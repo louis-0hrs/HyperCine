@@ -75,6 +75,36 @@ bool Check(bool ok, const std::string& message) {
     return ok;
 }
 
+bool CheckOldDeviceInfoGuardBytes(int dev) {
+    constexpr size_t kGuardBytes = 64;
+    constexpr unsigned char kCanary = 0xA5;
+    alignas(HyperCineCUDADeviceInfo)
+        unsigned char storage[kGuardBytes + sizeof(HyperCineCUDADeviceInfo) + kGuardBytes];
+    std::memset(storage, kCanary, sizeof(storage));
+    HyperCineCUDADeviceInfo* info =
+        reinterpret_cast<HyperCineCUDADeviceInfo*>(storage + kGuardBytes);
+    const HyperCineStatus st = HyperCine_GetCUDADeviceInfo(info);
+    if (!Check(st == HYPERCINE_STATUS_SUCCESS,
+               "HyperCine_GetCUDADeviceInfo failed inside guard buffer on device " +
+                   std::to_string(dev))) {
+        return false;
+    }
+    for (size_t i = 0; i < kGuardBytes; ++i) {
+        if (!Check(storage[i] == kCanary,
+                   "HyperCine_GetCUDADeviceInfo wrote before the original struct on device " +
+                       std::to_string(dev) + " at byte " + std::to_string(i))) {
+            return false;
+        }
+        const size_t back = kGuardBytes + sizeof(HyperCineCUDADeviceInfo) + i;
+        if (!Check(storage[back] == kCanary,
+                   "HyperCine_GetCUDADeviceInfo wrote past sizeof(original struct) on device " +
+                       std::to_string(dev) + " at offset " + std::to_string(i))) {
+            return false;
+        }
+    }
+    return true;
+}
+
 bool RunDevice(int dev, uint64_t* result_hash, std::string* identity) {
     cudaError_t err = cudaSetDevice(dev);
     if (!Check(err == cudaSuccess, "cudaSetDevice(" + std::to_string(dev) + ") failed: " +
@@ -127,6 +157,7 @@ bool RunDevice(int dev, uint64_t* result_hash, std::string* identity) {
                "UUID mismatch on device " + std::to_string(dev))) {
         return false;
     }
+    if (!CheckOldDeviceInfoGuardBytes(dev)) return false;
 
     HyperCineDeviceLink link{};
     if (!Check(HyperCine_QueryDeviceLink(&link) == 0,

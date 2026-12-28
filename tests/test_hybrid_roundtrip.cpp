@@ -43,6 +43,7 @@ extern "C" {
 #include <iostream>
 #include <vector>
 #include <cmath>
+#include <string>
 
 static bool Decode(const std::vector<uint8_t>& sample, int width, int height, std::vector<uint8_t>* image, int* pitch_out) {
     CFHD_DecoderRef decoder = nullptr;
@@ -443,7 +444,23 @@ static bool RunSpatialAllocationInjectionSuite() {
 
 #endif  // HYPERCINE_CUDA_TEST_FAULT_INJECTION
 
-int main() {
+int main(int argc, char** argv) {
+    bool require_fault_injection = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::string(argv[i]) == "--require-fault-injection") {
+            require_fault_injection = true;
+        } else {
+            std::cerr << "unknown argument: " << argv[i] << "\n";
+            return 1;
+        }
+    }
+#ifndef HYPERCINE_CUDA_TEST_FAULT_INJECTION
+    if (require_fault_injection) {
+        std::cerr << "FAIL: --require-fault-injection requested but test was built "
+                     "without HYPERCINE_CUDA_TEST_FAULT_INJECTION\n";
+        return 1;
+    }
+#endif
     const int width = 128;
     const int height = 128;
     auto frame = hypercine::MakeFrame(width, height, hypercine::CanonicalPattern::Canonical);
@@ -544,6 +561,7 @@ int main() {
     if (!RunSlotInjectionSuite(true)) return 1;
     if (!RunColorInjectionSuite()) return 1;
     if (!RunSpatialAllocationInjectionSuite()) return 1;
+    std::cout << "cuda fault-injection suites executed: slot(hybrid, phase2c), color, spatial\n";
 #else
     std::cout << "cuda fault-injection suites skipped (build without "
                  "HYPERCINE_CUDA_TEST_FAULT_INJECTION)\n";

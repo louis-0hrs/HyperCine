@@ -173,6 +173,34 @@ MismatchReport CompareBuffers(
     return r;
 }
 
+bool CheckOldDeviceInfoGuardBytes() {
+    constexpr size_t kGuardBytes = 64;
+    constexpr unsigned char kCanary = 0xA5;
+    alignas(HyperCineCUDADeviceInfo)
+        unsigned char storage[kGuardBytes + sizeof(HyperCineCUDADeviceInfo) + kGuardBytes];
+    std::memset(storage, kCanary, sizeof(storage));
+    HyperCineCUDADeviceInfo* info =
+        reinterpret_cast<HyperCineCUDADeviceInfo*>(storage + kGuardBytes);
+    if (HyperCine_GetCUDADeviceInfo(info) != HYPERCINE_STATUS_SUCCESS) {
+        std::cerr << "[-] FAIL: GetCUDADeviceInfo failed inside guard-byte buffer\n";
+        return false;
+    }
+    for (size_t i = 0; i < kGuardBytes; ++i) {
+        if (storage[i] != kCanary) {
+            std::cerr << "[-] FAIL: GetCUDADeviceInfo wrote before the original struct at byte "
+                      << i << "\n";
+            return false;
+        }
+        const size_t back = kGuardBytes + sizeof(HyperCineCUDADeviceInfo) + i;
+        if (storage[back] != kCanary) {
+            std::cerr << "[-] FAIL: GetCUDADeviceInfo wrote past sizeof(original struct) at "
+                      "offset " << i << "\n";
+            return false;
+        }
+    }
+    return true;
+}
+
 } // anonymous namespace
 
 int main() {
@@ -525,6 +553,8 @@ int main() {
                               name_match && cc_match &&
                               sm_match && mem_match && pci_match && uuid_match,
                           "GetCUDADeviceInfo matches active cudaSetDevice");
+                check_api(CheckOldDeviceInfoGuardBytes(),
+                          "GetCUDADeviceInfo leaves canary bytes around the original struct unchanged");
                 if (st == HYPERCINE_STATUS_SUCCESS && st_ex == HYPERCINE_STATUS_SUCCESS &&
                     name_match && cc_match &&
                     sm_match && mem_match && pci_match && uuid_match) {

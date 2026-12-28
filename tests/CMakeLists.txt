@@ -189,6 +189,23 @@ if(HYPERCINE_ENABLE_CUDA AND TARGET CFHDCodecStatic)
         target_compile_definitions(test_hybrid_roundtrip PRIVATE HYPERCINE_CUDA_TEST_FAULT_INJECTION=1)
     endif()
     add_test(NAME test_hybrid_roundtrip COMMAND test_hybrid_roundtrip)
+    if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+        # Required instrumented qualification entry: fails if the fault-injection
+        # suites are absent or skipped instead of passing as a generic roundtrip.
+        add_test(NAME cuda_fault_injection_qualification
+                 COMMAND test_hybrid_roundtrip --require-fault-injection)
+        set_tests_properties(cuda_fault_injection_qualification PROPERTIES
+            LABELS "cuda;fault-injection")
+    elseif(CMAKE_NM)
+        # Ordinary production archive: no test seam symbols may leak into it.
+        add_test(NAME cuda_production_library_no_test_symbols
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DNM=${CMAKE_NM}"
+                         "-DARCHIVE=$<TARGET_FILE:hypercine_wavelet>"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cuda_prod_symbols.cmake")
+        set_tests_properties(cuda_production_library_no_test_symbols PROPERTIES
+            LABELS "cuda;abi")
+    endif()
 
     add_executable(test_phase2a test_phase2a.cpp)
     target_link_libraries(test_phase2a PRIVATE hypercine_wavelet CFHDCodecStatic)
