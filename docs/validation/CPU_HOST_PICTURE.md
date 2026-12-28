@@ -6,8 +6,9 @@ The [historical tail diagnostic](INVERSE_PLANE_TAIL_47_20261227.md) intentionall
 replays packet LL words without the output-path-specific DC correction. This
 is not the same input that reaches the frozen SDK inverse for full YU64.
 `DecodeSampleLowPassBand` in the frozen SDK (`11574d0295771edccadd17af14af74a539f924c7`)
-adds **4** to each deepest raw signed LL word, in **all three channels**, for
-GOP1 p10 YU64 (saturating at signed 16-bit maximum). This happens during LL
+adds **4** to each deepest raw signed LL word in all three channels of the
+four historical GOP1 p10 YU64 pictures. Their LL widths are even. Odd widths
+use the [single-word rule](#odd-width-lowpass-bands) below. This happens during LL
 read, before the first inverse. It is not a correction to the packet or a lift
 of the finished pixel by one. For example, gradient's first Y LL word is
 2302 in the packet and 2306 entering inverse; the corresponding coarsest
@@ -92,6 +93,32 @@ bit padding. Raw LL still carries only active words. The SDK-free
 `cpu_host_picture` test includes literal table-17 codes, both gap boundaries,
 early and excessive runs, inconsistent descriptors and a tight LL control.
 
+### Odd-width lowpass bands
+
+The CPU decoder follows the pinned [YU64 read convention](../UPSTREAM.md#17-legacy-gop1-p10-yu64-lowpass-width).
+Width selects the DC calculation. Word count selects the framing.
+
+* At 720×480 the Y LL is 90×60 and each chroma LL is 45×60. The chroma
+  bands use unsigned 16-bit reads with **+5** and signed upper saturation.
+  Before this correction, using **+4** on all three channels produced
+  28,645 Cb and 23,162 Cr differences, with zero Y differences. At 720×576
+  the counts were 29,949 Cb and 6,236 Cr. Maximum error was two p10 codes.
+* At 720×488 each chroma LL has 45×61 active words. The 5,490 bytes are
+  followed by exactly two zero bytes before the trailer. The original
+  parser rejected the packet. The CPU parser checks the exact chunk length,
+  both fill bytes and the trailer. Only active bytes reach the LL decoder.
+  At 704×488 the chroma width is 44 and no fill is present.
+
+The SDK-free `cpu_host_picture` test constructs four independent flat
+pictures at widths 80 and 96 and heights 64 and 72. Each uses zero detail
+coefficients and DC words `16k - 5`. For this positive constant input
+the first inverse divides by four, the middle stage drops the low bit,
+and the final stage divides by four. The output is `k - 1` for the even
+width rule and `k` for the odd rule. All 47,872 active samples are checked.
+Six single-byte mutations of the fill and trailer fail while another ticket
+retains its exact pixels. Literal LL vectors separately cover saturation,
+signedness, offset, tight length and destination padding.
+
 ### Matched Windows packets
 
 On Windows x64 MSVC 19.44 Release, `cpu_host_geometry` generates one
@@ -108,12 +135,18 @@ YU64 and separately requires source PSNR above 35 dB on each plane.
 | --- | --- | ---: | ---: | --- |
 | 320×192 | `181eed256386f13d` | 122880 | 0 | 57.73 / 64.74 / 64.48 |
 | 352×192 | `7ed1e6c9eebe1473` | 135168 | 0 | 57.87 / 64.50 / 64.12 |
+| 336×192 | `741e47bf15e0f0e9` | 129024 | 0 | 57.78 / 64.48 / 65.03 |
+| 336×200 | `e8691231b96361bf` | 134400 | 0 | 57.78 / 64.75 / 64.93 |
+| 720×480 | `9c3bab7bbfb0707d` | 691200 | 0 | 57.79 / 64.80 / 65.05 |
+| 720×576 | `0c03b323327d8fb2` | 829440 | 0 | 57.80 / 64.96 / 65.11 |
+| 720×488 | `9493aa8f6e8b3b39` | 702720 | 0 | 57.79 / 64.82 / 65.04 |
+| 704×488 | `fa9666428074bc07` | 687104 | 0 | 57.78 / 64.90 / 65.11 |
 | 1280×720 | `f02eae48a88b15b1` | 1843200 | 0 | 57.88 / 65.60 / 65.28 |
 | 1920×1080 | `1cbecf19618fdadc` | 4147200 | 0 | 57.97 / 66.74 / 66.00 |
 | 1920×1088 | `1aa62a29d625e015` | 4177920 | 0 | 57.97 / 66.71 / 66.01 |
 
 The hashes identify this run. They do not determine the comparison result.
-These are five synthetic legacy compatibility observations. A separate
+The eleven legacy compatibility checks cover 13,600,256 active samples. A separate
 exploratory 64×64 source failed the per-plane quality threshold (30.83 /
 41.25 / 33.11 dB) despite matching a single SDK decode of the same packet.
 That size remains unqualified. See the [small-chroma reference limitations](../SMALL_CHROMA_ORACLE.md)

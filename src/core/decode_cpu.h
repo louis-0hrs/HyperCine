@@ -25,7 +25,9 @@ struct CpuDecodedFrame {
 };
 constexpr int CpuHostMaximumWidth = 1920;
 constexpr int CpuHostMaximumHeight = 1088;
-constexpr int CpuHostLowpassBias = 4; // Legacy p10 GOP1 YU64 code-value convention.
+// Legacy p10 GOP1 YU64 reads pairs on even LL widths and individual
+// words on odd widths. The DC correction follows the read path.
+constexpr int CpuHostLowpassBias(int width) { return (width & 1) ? 5 : 4; }
 
 // Internal stages, called only with checked profile geometry. Exposed here so
 // the SDK-free test can compare the same stages used by the production path.

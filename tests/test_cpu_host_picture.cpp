@@ -166,13 +166,48 @@ void CheckHighpassRowGaps() {
     // The corresponding raw LL stores exactly 32 big-endian active words.
     band = valid;
     band.method = BandEncodingMethod::LowPass16S;
-    band.channel_offset = CpuHostLowpassBias;
+    band.channel_offset = 4;
     alignas(16) uint8_t ll[64]{};
     ll[9] = 3;   // First sample in the second row.
     ll[63] = 7;  // Last active sample.
     Require(decode(ll) && plane.samples[8] == 7 && plane.samples[59] == 11 &&
             plane.samples[4] == 0 && plane.samples[63] == 0, "tight raw LL with padded destination");
 }
+
+// A 5x9 LL has 45 tightly packed words. Only the enclosing chunk
+// carries alignment. An odd *width* selects the legacy unsigned read,
+// even when an even height eliminates the alignment word.
+void CheckLowpassWords() {
+    GpuEntropyBandDescriptor band{};
+    band.method = BandEncodingMethod::LowPass16S;
+    band.width = 5;
+    band.height = 9;
+    band.channel_offset = 5;
+    alignas(16) uint8_t ll[96]{};
+    ll[1] = 9;
+    ll[2] = 0xff; ll[3] = 0xff;
+    ll[4] = 0x80;
+    ll[6] = 0x7f; ll[7] = 0xff;
+    ll[11] = 20;
+    ll[89] = 31;
+    CpuDecodePlane p;
+    const auto decode = [&](uint32_t bytes) {
+        band.payload_bytes = bytes;
+        return DecodeCpuHostBand(ll, sizeof(ll), band, p);
+    };
+    Require(decode(90) && p.stride == 8 && p.samples[0] == 14 && p.samples[1] == 32767 &&
+            p.samples[2] == 32767 && p.samples[3] == 32767 && p.samples[5] == 0 &&
+            p.samples[8] == 25 && p.samples[68] == 36 && p.samples[69] == 0, "odd LL words");
+    Require(!decode(88) && !decode(92), "LL payload excludes alignment");
+    band.channel_offset = 4;
+    Require(!decode(90), "wrong odd LL offset");
+    band.width = 4;
+    Require(decode(72) && p.samples[0] == 13 && p.samples[1] == 3 &&
+            p.samples[2] == -32764 && p.samples[3] == 32767, "signed even LL words");
+    band.channel_offset = 5;
+    Require(!decode(72), "wrong even LL offset");
+}
+
 Bytes Read(const std::filesystem::path& path, size_t max_size) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     const auto length = in.tellg();
@@ -286,6 +321,129 @@ void Failure(Decoder& d, const uint8_t* p, size_t n, DecodeError expected) {
     NoOutput(d, t);
     Require(d.ReleaseOutput(t) && !d.ReleaseOutput(t), "failed ticket release");
 }
+
+// Independent flat CFHD packets exercise the complete parser and CPU path.
+// Use literal table-17 zero bits and the 26-bit end code. Each LL word is
+// one below a +4 rounding boundary. With zero detail bands, the three
+// inverse stages give floor((word + bias) / 16) at every active sample.
+using DcPacket = hypercine::standalone::AlignedVector<uint8_t>;
+DcPacket FlatGeometry(int width, int height) {
+    DcPacket b;
+    const auto word = [&](int v) {
+        b.push_back(uint8_t(uint16_t(v) >> 8));
+        b.push_back(uint8_t(v));
+    };
+    const auto tag = [&](int t, int v) { word(t); word(v); };
+    const auto patch = [&](size_t at, size_t v) {
+        Require(v <= 65535 && at + 2 <= b.size(), "test field extent");
+        b[at] = uint8_t(v >> 8);
+        b[at + 1] = uint8_t(v);
+    };
+    const auto chunk = [&](int t) {
+        tag(t, 0);
+        return b.size();
+    };
+    const auto finish = [&](size_t start) {
+        Require((b.size() - start) % 4 == 0, "test chunk alignment");
+        patch(start - 2, (b.size() - start) / 4);
+    };
+    tag(1, 9); tag(2, 3); // group and three channel byte counts
+    const auto index = b.size();
+    b.resize(index + 12);
+    tag(10, 0); tag(11, 1); tag(12, 3); tag(84, 1);
+    tag(13, 3); tag(14, 10); tag(15, 2); tag(16, 3);
+    tag(20, width); tag(21, height); tag(70, 10); tag(83, 0x2000);
+    const auto sample = chunk(-0x2200);
+    tag(68, 1);
+    constexpr int dc[] = {384, 670, 297}; // wire Y, Cr, Cb
+    for (int c = 0; c < 3; ++c) {
+        if (c) { tag(1, 3); tag(62, c); }
+        const auto channel = b.size();
+        int w = width / (c ? 16 : 8), h = height / 8;
+        tag(25, 0); tag(26, 3); tag(27, w); tag(28, h);
+        for (int t = 29; t <= 33; ++t) tag(t, 0);
+        tag(34, 1); tag(35, 16);
+        const auto ll = chunk(-0x2000);
+        tag(4, 0x0f0f);
+        for (int i = 0; i < w * h; ++i) word(16 * dc[c] - 5);
+        if (w * h % 2) word(0);
+        tag(4, 0x1b4b);
+        finish(ll);
+
+        for (int level = 3; level >= 1; --level, w *= 2, h *= 2) {
+            tag(37, level == 1 ? 5 : 3); tag(38, level); tag(39, level);
+            tag(40, 4); tag(41, w); tag(42, h);
+            tag(43, 0); tag(44, 0); tag(45, 64); tag(46, 0);
+            const auto stage = chunk(-0x2100);
+            for (int band = 1; band <= 3; ++band) {
+                tag(48, band); tag(72, 1); tag(49, w); tag(50, h);
+                tag(51, 3 * (3 - level) + band); tag(52, 3); tag(53, 1);
+                const auto hp = chunk(-0x2000);
+                tag(55, 0);
+                b.resize(b.size() + size_t((w + 7) / 8) * h); // one zero bit per pitched position
+                word(0xc452); word(0xe8c0); // 0x03114ba3 << 6
+                while (b.size() % 4) b.push_back(0);
+                tag(56, 0);
+                finish(hp);
+            }
+            tag(4, 0x0c0c);
+            finish(stage);
+        }
+        patch(index + 4 * c + 2, b.size() - channel);
+    }
+    tag(24, 0);
+    finish(sample);
+    return b;
+}
+
+size_t CheckFlatGeometry(Decoder& d, int width, int height) {
+    const auto packet = FlatGeometry(width, height);
+    DecodeError e{};
+    const auto t = d.QueueDecode(packet.data(), packet.size(), Request(), &e);
+    Require(t && e == DecodeError::None && d.WaitForDecode(t).state == DecodeState::Ready,
+            "synthetic DC decode " + std::to_string(width) + "x" + std::to_string(height));
+    const bool odd = width == 80; // 5 chroma LL words per row, versus 6 at width 96
+    const int expected[] = {383, odd ? 297 : 296, odd ? 670 : 669};
+    const auto check = [&]() {
+        HostOutput out;
+        Require(d.GetHostOutput(t, &out) && out.width == width && out.height == height &&
+                out.plane_count == 3 && out.precision == 10, "synthetic DC geometry");
+        for (int c = 0; c < 3; ++c) {
+            const auto& p = out.planes[c];
+            Require(p.samples && p.width == (c ? width / 2 : width) && p.height == height &&
+                    p.pitch_bytes >= size_t(p.width) * 2 && p.pitch_bytes % 16 == 0, "DC geometry");
+            for (int y = 0; y < height; ++y) {
+                const auto* row = p.samples + size_t(y) * (p.pitch_bytes / 2);
+                for (int x = 0; x < p.width; ++x)
+                    if (row[x] != expected[c])
+                        throw std::runtime_error("DC mismatch at plane " + std::to_string(c) +
+                                                 " x=" + std::to_string(x) + " y=" + std::to_string(y));
+            }
+        }
+    };
+    check();
+    if (odd && height == 72) {
+        // One 16-bit zero fill after all 45 chroma words in each channel.
+        std::vector<GpuEntropyBandDescriptor> bands;
+        Require(ParseCineFormCpuHostSample(packet.data(), packet.size(), bands, &e), "odd LL parser");
+        Require(bands.size() == 30, "DC band count");
+        for (const int index : {10, 20}) {
+            const auto& ll = bands[index];
+            const size_t end = ll.payload_offset + ll.payload_bytes;
+            Require(ll.payload_bytes == 90 && ll.channel_offset == 5 && end + 6 <= packet.size() &&
+                    !packet[end] && !packet[end + 1], "odd LL payload boundary");
+            for (const size_t offset : {end, end + 1, end + 5}) {
+                auto bad = packet;
+                bad[offset] ^= 1;
+                Failure(d, bad.data(), bad.size(), DecodeError::InvalidSample);
+                check(); // another ticket still owns these pixels
+            }
+        }
+    }
+    Require(d.ReleaseOutput(t), "DC release");
+    return size_t(width) * height * 2;
+}
+
 void StructuralRejections(Decoder& d, const Bytes& gradient, const Bytes& gradient_pixels,
                           DecodeTicket retained, const Bytes& retained_pixels) {
     // Exact independent-review mutations of the committed 25604-byte gradient packet.
@@ -456,6 +614,12 @@ int main() try {
             !Decoder().Capabilities().host_yuv422_p10, "explicit capabilities");
     Require(d.Initialize() == DecodeError::None && d.IsInitialized() && d.SlotCount() == 2, "CPU init");
     CheckHighpassRowGaps();
+    CheckLowpassWords();
+    size_t dc_samples = 0;
+    for (int w : {80, 96})
+        for (int h : {64, 72}) dc_samples += CheckFlatGeometry(d, w, h);
+    std::cout << "CPU-HOST-DC: 4 synthetic pictures, " << dc_samples
+              << " exact samples and 6 LL framing refusals\n";
     const auto r = Request();
     std::array<DecodeTicket, 4> tickets{};
     std::array<Bytes, 4> golden{};

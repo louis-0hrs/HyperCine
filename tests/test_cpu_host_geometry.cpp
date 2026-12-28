@@ -147,10 +147,12 @@ bool Compare(int w, int h) {
 
 int main() try {
     // 320 exercises chroma gaps. 352 adds luma gaps and another chroma
-    // level. The HD and maximum-height controls have no highpass gaps.
+    // level. 336 and 720 have odd-width chroma LL, with and without a
+    // final alignment word. 704x488 isolates odd LL height at even width.
     bool stable = true;
-    for (const auto& size : {std::pair<int, int>{320, 192}, {352, 192}, {1280, 720},
-                             {1920, 1080}, {1920, 1088}})
+    for (const auto& size : {std::pair<int, int>{320, 192}, {352, 192}, {336, 192}, {336, 200},
+                             {720, 480}, {720, 576}, {720, 488}, {704, 488},
+                             {1280, 720}, {1920, 1080}, {1920, 1088}})
         if (!Compare(size.first, size.second)) stable = false;
     return stable ? 0 : 77;
 } catch (const std::exception& e) {
