@@ -96,6 +96,31 @@ contract to refuse it for its stated reason. 19 cases: 15 source mutations
 mutations (frozen reference-tree path, unsanitized host path, required marker
 dropped) and 1 machine-record mutation (frozen reference-tree path).
 
+## Current-base requalification (2026-12-28)
+
+Merged head `88edeeffba51aff1157fd63a1521ea51d26f3964` (tree
+`7acdfcf24db6bf5314fe99130bfd267643f1b2b1`), base `main`
+`a094c9fcd8021ab6e2e9d08288e60668ae948a34` (tree
+`b563a41cdd72d85df1d1564b9c0e61e5510d86e4`). The forward merge resolved the
+two standalone-gate conflicts against the live-main inventory (160 mandatory
+specs before the addition, 70 command sources) and re-derived the anchors
+above from the moved wrapper sources. Windows 11 Pro x86_64 CPU, CPython
+3.12.10, CMake 3.31.12, Ninja 1.13.2, MSVC 19.44; CUDA, Vulkan and Metal off.
+
+| Command | Result |
+| --- | --- |
+| `python -B tools/rca195_band0_relation_contract.py --check` | `CONTRACT_VALID` (560 examined / 30 admitted / 530 refused; 9 producer cases; 10 refused joint-admission variants), exit 0 |
+| `python -B tools/rca195_band0_relation_contract.py --self-test` | `RCA195-SELFTEST: PASS (19 cases refused for their stated reason)`, exit 0 |
+| `python -B -m unittest tests.test_rca195_band0_relation` | 14 tests, OK, 4.639 s, exit 0 |
+| `python -B -O -m unittest tests.test_rca195_band0_relation` | 14 tests, OK, 4.640 s, exit 0 |
+| `python -B ci/test_standalone_gate.py` normal | 152 tests, OK, 60.782 s, exit 0 |
+| `python -B -O ci/test_standalone_gate.py` | 152 tests, OK, 60.600 s, exit 0 |
+| `python -B ci/check_upstream_immutable.py --repo .` | PASS, exit 0 |
+| graph-only configure and build (`HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON`, tests ON, `HYPERCINE_BUILD_UPSTREAM=OFF`), then `ctest --output-on-failure` | 51/51 passed, 0 failed, 23.60 s, exit 0; `test_rca195_band0_relation_contract` is test 11 and passed in 3.57 s |
+
+The full serial standalone gate and hosted checks on this head are recorded on
+Draft #695; macOS native runs stay `NOT_RUN` here.
+
 ## Prior evidence (2026-12-26)
 
 Merged head `7ae3b3bce089b6b177d1fe293e10b2b960abc23e` (tree
