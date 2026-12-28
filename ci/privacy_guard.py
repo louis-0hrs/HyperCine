@@ -17,8 +17,10 @@ Sensitive path names are redacted in diagnostics. It does not validate binary
 blobs, issue text, GitHub artifacts or old history.
 
 The fixed account name of GitHub-hosted runners ("runner") under /home,
-/Users and drive:/Users is a public standard path, not a personal disclosure.
-Other account names remain personal.
+/Users, drive:/Users and MSYS /<drive>/Users is a public standard path, not a
+personal disclosure. Only that exact account is exempt so hosted-runner
+fixture paths in published commits stay usable; /root paths, ~/ paths and all
+other account names remain personal.
 """
 import argparse
 import ipaddress
