@@ -110,5 +110,75 @@ class BandContractTests(unittest.TestCase):
             self.assertEqual(len(channel['bands']), 9)
 
 
+class RGBA4444BandContractTests(unittest.TestCase):
+    def _rgba_sample(self, **overrides):
+        options = dict(channels=4, encoded_format=contract.ENCODED_FORMAT_RGBA_4444)
+        options.update(overrides)
+        return build_sample(**options)
+
+    def test_synthetic_rgba4444_is_four_full_resolution_planes(self):
+        # Tag 4 + four channels. Not an original GoPro packet and not a pixel
+        # decode: each of the four planes carries the same 10-band geometry,
+        # which is 4 * 10 = 40 bands at three wavelet levels.
+        measured = contract.measure_packet(self._rgba_sample())
+        self.assertEqual(measured['encoded_format'],
+                         contract.ENCODED_FORMAT_RGBA_4444)
+        self.assertEqual(measured['encoded_format_name'], 'RGBA_4444')
+        self.assertEqual(measured['family'], contract.FAMILY_RGBA_4444)
+        self.assertEqual(measured['num_channels'], 4)
+        self.assertEqual(measured['index_channels'], 4)
+        self.assertEqual(measured['num_subbands'], 10)
+        self.assertEqual(measured['measured_band_total'], 40)
+        self.assertEqual(measured['declared_band_total'], 40)
+        self.assertEqual([c['plane'] for c in measured['channels']],
+                         ['G', 'R', 'B', None])
+        self.assertEqual([c['plane_name_status'] for c in measured['channels']],
+                         ['source-derived', 'source-derived', 'source-derived',
+                          'unresolved'])
+        self.assertNotEqual(measured['channels'][3]['plane'], 'A')
+        for channel in measured['channels']:
+            self.assertEqual(len(channel['bands']), 9)
+            self.assertEqual({b['orientation'] for b in channel['bands']},
+                             {'LH', 'HL', 'HH'})
+            self.assertEqual({b['level'] for b in channel['bands']},
+                             {1, 2, 3})
+        table = contract.quant_table_from_contract(measured)
+        self.assertEqual(len(table), 48)
+        for channel in range(4):
+            self.assertIsNone(table[channel * 12])
+            for level in range(3):
+                for band in range(1, 4):
+                    self.assertIsNotNone(table[channel * 12 + level * 4 + band])
+
+    def test_header_four_channels_with_three_index_entries_is_refused(self):
+        # Header says four channels, index carries three sizes. The parser must
+        # refuse with the named declaration-mismatch error rather than index
+        # past the missing channel size or label the packet a family it is not.
+        sample = self._rgba_sample(index_channels=3)
+        with self.assertRaisesRegex(
+                contract.ContractError,
+                r'sample declares 4 channel\(s\) but its index carries 3'):
+            contract.measure_packet(sample)
+
+    def test_channel_group_beyond_header_declaration_is_refused(self):
+        # Three declared channels, but the stream carries a fourth channel
+        # group (index 3). The refusal is bound to the header declaration, not
+        # to a hardcoded three-plane domain, and it names both counts.
+        sample = build_sample(channels=4, declared_channels=3, index_channels=3)
+        with self.assertRaisesRegex(
+                contract.ContractError,
+                r'sample declares channel 3; header declares 3 channel\(s\)'):
+            contract.measure_packet(sample)
+
+    def test_rgba_tag_with_three_channels_is_refused_until_downgrade(self):
+        # The decoder's tag-4/three-channel downgrade belongs to the separate
+        # identity boundary; this four-plane measurement refuses the mismatch
+        # by name.
+        with self.assertRaisesRegex(
+                contract.ContractError,
+                r'RGBA_4444 requires exactly four channels, sample declares 3'):
+            contract.measure_packet(build_sample(encoded_format=4))
+
+
 if __name__ == '__main__':
     unittest.main()
