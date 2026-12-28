@@ -14,6 +14,7 @@ prove that the mapped control is what notices the missing check.
 """
 
 import csv
+import copy
 import io
 import hashlib
 import json
@@ -37,6 +38,7 @@ import validate as validator
 import generate_leaderboard as generate_tables
 import phase3a2c
 import research
+import studies
 
 
 def load_base():
@@ -601,13 +603,31 @@ class Database(RecordTest):
     def test_deterministic_outputs_and_separate_classes(self):
         first = generate_tables.outputs()
         self.assertEqual(first, generate_tables.outputs())
-        self.assertEqual(6, len(first))
+        self.assertEqual(12, len(first))
         rows = list(csv.DictReader(io.StringIO(first["windows.csv"])))
         self.assertEqual(12, len(rows))
         self.assertEqual(12, len({r["Class"] for r in rows}))
         self.assertEqual({"FilmScan3"}, {r["Quality"] for r in rows})
         self.assertNotIn("ProRes", first["windows.csv"])
         self.assertNotIn("BGRA", first["m2-speed.csv"])
+        metal = list(csv.DictReader(io.StringIO(first["metal-4k.csv"])))
+        self.assertEqual(8, len(metal))
+        self.assertEqual({"CPU NEON", "Metal"}, {r["Path"] for r in metal})
+        self.assertEqual(4, len({r["Class"] for r in metal}))
+        self.assertEqual([2] * 4, sorted(
+            sum(r["Class"] == label for r in metal) for label in {r["Class"] for r in metal}))
+        self.assertEqual({"3840"}, {r["Width"] for r in metal})
+        controls = list(csv.DictReader(io.StringIO(first["metal-4k-controls.csv"])))
+        self.assertEqual(8, len(controls))
+        self.assertEqual(8, len({r["Class"] for r in controls}))
+        self.assertEqual({"E2E serial, hash-off diagnostic",
+                          "Overlap pipeline slot (not E2E)"}, {r["Scope"] for r in controls})
+        kernel = list(csv.DictReader(io.StringIO(first["wavelet-kernel.csv"])))
+        self.assertEqual(12, len(kernel))
+        self.assertEqual({"host", "device"}, {r["Lane"] for r in kernel})
+        self.assertEqual({"pinned", "pageable", "host"}, {r["Input"] for r in kernel})
+        self.assertNotIn("Metal", first["wavelet-kernel.csv"])
+        self.assertNotIn("wavelet", first["metal-4k.csv"].lower())
         for name, body in first.items():
             self.assertEqual(body, (HERE / name).read_text(encoding="utf-8"))
 
@@ -623,6 +643,92 @@ class Database(RecordTest):
         data["speed_batches"].append(data["speed_batches"][0])
         with self.assertRaisesRegex(ValueError, "duplicate"):
             research.speed(data)
+
+
+class Studies(RecordTest):
+    def evidence(self, path):
+        data, _ = validator.artifact_snapshot(REPO_ROOT, path)
+        return data
+
+    def test_evidence_pins_and_merged_copy(self):
+        metal, metal_digest = validator.artifact_snapshot(REPO_ROOT, studies.METAL_PATH)
+        kernel, kernel_digest = validator.artifact_snapshot(REPO_ROOT, studies.KERNEL_PATH)
+        self.assertEqual(studies.METAL_DIGEST, metal_digest)
+        self.assertEqual(studies.KERNEL_DIGEST, kernel_digest)
+        self.assertEqual(studies.METAL_SOURCE_COMMIT, metal["commit"])
+        self.assertEqual(studies.METAL_SOURCE_TREE, metal["tree"])
+        self.assertEqual(studies.METAL_CPP_SHA256, metal["benchmark_cpp_sha256"])
+        self.assertTrue(studies.evidence_matches_merged_source())
+        rows, controls, kernel_rows = studies.tables()
+        self.assertEqual((8, 8, 12), (len(rows), len(controls), len(kernel_rows)))
+
+    def test_metal_projection_and_tamper_controls(self):
+        data = self.evidence(studies.METAL_PATH)
+        rows = studies.metal_rows(data)
+        self.assertEqual(8, len(rows))
+        flat = [r for r in rows if r[2] == "flat mid-gray"]
+        self.assertEqual({"CPU NEON", "Metal"}, {r[1] for r in flat})
+        self.assertEqual(flat[0][0], flat[1][0])
+        metal_row = next(r for r in flat if r[1] == "Metal")
+        self.assertAlmostEqual(25.82336, metal_row[7])
+        self.assertAlmostEqual(38.72462, metal_row[12])
+        controls = studies.metal_control_rows(data)
+        self.assertEqual(8, len(controls))
+        self.assertEqual(8, len({r[0] for r in controls}))
+
+        bad = copy.deepcopy(data)
+        bad["scenarios"][5]["metal"]["fps"] = 1.0
+        with self.assertRaisesRegex(ValueError, "rate disagrees"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["packet_equality"] = "FAIL"
+        with self.assertRaisesRegex(ValueError, "unreviewed Metal"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][1]["scenario"] = 0
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][5]["overlap_slots"]["warm_n"] = 0
+        with self.assertRaisesRegex(ValueError, "overlap-slot window"):
+            studies.metal_control_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][5]["metal_hash_off"]["fps"] = 1.0
+        with self.assertRaisesRegex(ValueError, "hash-off"):
+            studies.metal_control_rows(bad)
+
+    def test_kernel_projection_and_tamper_controls(self):
+        data = self.evidence(studies.KERNEL_PATH)
+        rows = studies.kernel_rows(data)
+        self.assertEqual(12, len(rows))
+        self.assertEqual(12, len({r[0] for r in rows}))
+        cpu = next(r for r in rows if r[3] == 128 and r[2] == "CPU scalar")
+        self.assertAlmostEqual(0.11655, cpu[7])
+        self.assertEqual("host", cpu[1])
+        self.assertEqual("", cpu[14])
+        self.assertEqual(4, len({r[3:5] for r in rows}))
+        self.assertEqual({"cpu_scalar", "cuda"}, {r[16] for r in rows})
+        self.assertEqual({"device", "host"}, {r[1] for r in rows})
+        self.assertNotEqual(
+            next(r for r in rows if r[3:5] == (128, 24) and r[2] == "CUDA pinned")[0],
+            next(r for r in rows if r[3:5] == (128, 24) and r[2] == "CUDA pageable")[0])
+
+        bad = copy.deepcopy(data)
+        bad["measurements"][1] = copy.deepcopy(bad["measurements"][0])
+        with self.assertRaisesRegex(ValueError, "duplicate kernel"):
+            studies.kernel_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["measurements"][0]["h2d_staging_bytes"] = 1
+        with self.assertRaisesRegex(ValueError, "pinned input has staging"):
+            studies.kernel_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["measurements"][0]["band_count"] = 29
+        with self.assertRaisesRegex(ValueError, "band count"):
+            studies.kernel_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["selection"][0]["milliseconds"] = 9.0
+        with self.assertRaisesRegex(ValueError, "selection value"):
+            studies.kernel_rows(bad)
 
 
 if __name__ == "__main__":
