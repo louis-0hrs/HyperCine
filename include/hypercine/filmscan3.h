@@ -5,6 +5,7 @@
 #include "hypercine/standalone.h"
 #include "hypercine/quality_state.h"
 #include <memory>
+#include <vector>
 
 namespace hypercine { namespace standalone {
 // Separate from the legacy fixed-Q2 profile. This initial profile is restricted
@@ -16,6 +17,14 @@ struct FilmScan3Geometry {
     // Zero selects the geometric bound; nonzero may only reduce that bound.
     std::size_t sample_capacity_bytes = 0;
 };
+// Geometric sample capacity: 8 bytes per pixel + 16384-byte header.
+// Precondition: `pixels` is an already-admitted width*height from
+// ValidateFilmScan3Geometry (bounded by the build's kMaxPlaneElements), so the
+// unchecked 8*pixels product and size_t conversion cannot wrap or truncate.
+// This is not a general unbounded-capacity API.
+constexpr std::size_t FilmScan3SampleCapacity(std::uint64_t pixels) {
+    return static_cast<std::size_t>(8 * pixels + 16384);
+}
 void ValidateFilmScan3Geometry(FilmScan3Geometry geometry);
 struct FilmScan3Tables { std::array<unsigned,36> quant{}, scale{}; };
 struct FilmScan3State {
@@ -132,6 +141,25 @@ public:
     // native planes never reinterprets BGRA storage as planes.
     FilmScan3Frame Encode(const Planes& planes);
     FilmScan3Frame Encode(const Planes& planes, const FilmScan3Metadata& metadata);
+    // Pulls frames in order. pull returns false at the end. The bytes it
+    // exposes must stay readable and unchanged after pull returns until the
+    // next pull or until EncodeSequence exits, whichever comes first. Metal
+    // copies them before the next pull. On failure, already packed frames
+    // have advanced session state even though no vector is returned. A
+    // prefetched frame may have been pulled but not packed. Each sample,
+    // limiter state and coefficient hash
+    // matches Encode() on the same bytes. On Metal, the wavelet command for
+    // frame N+1 is submitted before the CPU packs frame N. Other backends
+    // stay serial. on_slot may be null. It is called with frame < 0 and the
+    // fill time once the first wavelet has been read back, then once per
+    // packed frame with that frame's index. The per-frame time excludes pull
+    // and excludes the first frame's own GPU wait. The last frame has no
+    // following wavelet, so its time is the pack only.
+    std::vector<FilmScan3Frame> EncodeSequence(
+        bool (*pull)(void* context, const uint8_t*& data, std::size_t& bytes, std::size_t& stride),
+        void* context,
+        void (*on_slot)(void* context, int frame, double slot_ms) = nullptr,
+        void* slot_context = nullptr);
     // Session quality profile. Any of the six regular profiles is accepted; an
     // invalid enum throws std::invalid_argument.
     //

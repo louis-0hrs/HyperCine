@@ -63,7 +63,16 @@ void ValidateGeometry(int width, int height);
 struct Plane {
     int width, height, stride; // stride in int16 elements, padded to 16 bytes
     AlignedVector<int16_t> pixels;
+    // Non-owning view. When set, samples() addresses this and pixels stays empty.
+    // The owner must keep the memory alive through quantize and pack.
+    int16_t* borrowed = nullptr;
     Plane(int width, int height);
+    Plane(int width, int height, int stride, int16_t* external);
+    int16_t* samples() noexcept { return borrowed ? borrowed : pixels.data(); }
+    const int16_t* samples() const noexcept { return borrowed ? borrowed : pixels.data(); }
+    std::size_t sample_count() const noexcept {
+        return borrowed ? static_cast<std::size_t>(stride) * static_cast<std::size_t>(height) : pixels.size();
+    }
 };
 struct WaveletLevel { std::array<Plane, 4> bands; }; // LL, LH, HL, HH
 using Planes = std::array<Plane, 3>; // Y, Cr, Cb (CFHD channel order)

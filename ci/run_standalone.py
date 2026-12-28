@@ -41,6 +41,9 @@ REQUIRED = {
     'test_vc5_artifact_scan_encoder', 'test_vc5_artifact_scan_encoder_optimized',
     # Fail closed if the C0 geometry arithmetic or recorded-report gate disappears.
     'extreme_geometry_c0_arithmetic', 'extreme_geometry_c0_report',
+    # #48 S3: losing this registration would leave the real writer's sample
+    # chunk measured nowhere, while the C0 model above still looked green.
+    'filmscan3_writer_chunk_cap',
     # P0 RGB444 frame and RG48 importer must never disappear from standalone CI.
     'rgb444_frame_storage', 'rgb444_frame_rejection',
     'rgb444_rg48_import', 'rgb444_rg48_rejection',
@@ -69,7 +72,7 @@ REQUIRED = {
     'quality_state_unit', 'standalone_gate_guardrails',
     'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',
     'optimized_standalone_acceptance',
-    'filmscan3_backend_selection', 'entropy_bitexact',
+    'filmscan3_backend_selection', 'entropy_bitexact', 'launch_guard_and_cg709_compose',
     'encoder_backend_selection_contract', 'encoder_backend_session_packets',
     'encoder_wire_request_normal', 'encoder_wire_request_optimized',
     # #259: dropping the native YUV422p10 source-domain registrations would let
@@ -82,6 +85,9 @@ REQUIRED = {
     # #47: losing the scalar CPU arithmetic witness would let a pair-sum
     # rewrite silently change the middle-level rounding.
     'cpu_inverse_arithmetic_discriminator',
+    # #47: pin the actual-band p10 tail diagnostic so a conversion-path
+    # change cannot silently hide the remaining plane difference.
+    'cpu_inverse_plane_tail',
     'cpu_isa_selection', 'gop2_reference_inventory_integrity', 'gop2_original_stage_contract',
     'gop2_stage_seal_contract',
     'filmscan3_quantize_simd',
@@ -549,6 +555,8 @@ def validate_gate_guardrails(document, source, python, path_class=Path):
 # The map is explicit, not derived from REQUIRED: a new mandatory name must fail
 # validation until its command and properties are bound here.
 REQUIRED_COMMAND_SPECS = {
+    'launch_guard_and_cg709_compose': (('{target:test_launch_guard}',),
+                                       ('cpu', 'neon', 'concurrency'), 600),
     # #653: the capability gates run through the marker wrapper, so the bound
     # command is the wrapper invocation and not the bare test executable.
     'backend_capability_matrix': (('{cmake}',
@@ -619,6 +627,7 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_geometry_bounds': (('{python}', '-B', '{source}/tests/test_filmscan3_geometry_bounds.py',), ('bounded-read', 'cpu', 'validation',), 60),
     'filmscan3_geometry_bounds_optimized': (('{python}', '-B', '-O', '{source}/tests/test_filmscan3_geometry_bounds.py',), ('bounded-read', 'cpu', 'validation',), 60),
     'filmscan3_geometry_budget': (('{target:test_filmscan3_geometry_budget}',), ('cpu', 'filmscan3', 'geometry',), 120),
+    'filmscan3_writer_chunk_cap': (('{target:test_filmscan3_writer_chunk_cap}',), ('chunk-cap', 'geometry',), 300),
     'filmscan3_geometry_external_decode': (('{python}', '{source}/tests/validate_filmscan3_geometry.py', '--encoder', '{target:test_filmscan3_geometry}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--output-dir', '{build}/geometry-p4',), ('external-decode', 'filmscan3', 'geometry', 'validation',), 600),
     'filmscan3_geometry_reference_p10': (('{python}', '-O', '{source}/tests/test_geometry_reference_p10.py',), ('filmscan3', 'geometry', 'reference-oracle', 'validation',), 120),
     'filmscan3_geometry_validation': (('{python}', '{source}/tests/test_filmscan3_geometry_validation.py',), ('filmscan3', 'geometry', 'validation',), 120),
@@ -724,6 +733,7 @@ REQUIRED_COMMAND_SPECS = {
     'upstream_off_archive_scan': (('{python}', '-B', '{source}/tests/test_upstream_off_archive_scan.py',), ('bounded-read', 'validation',), 30),
     'upstream_off_archive_scan_optimized': (('{python}', '-B', '-O', '{source}/tests/test_upstream_off_archive_scan.py',), ('bounded-read', 'validation',), 30),
     'cpu_inverse_arithmetic_discriminator': (('{target:test_inverse_cpu_arithmetic}',), ('cpu', 'wavelet', 'arithmetic',), 60),
+    'cpu_inverse_plane_tail': (('{target:test_inverse_plane_tail}',), ('cpu', 'wavelet', 'arithmetic',), 60),
     'wavelet_cpu_bounds': (('{target:test_wavelet_cpu_bounds}',), ('api', 'cpu', 'memory-safety',), 300),
     'wavelet_isa_parallel_sessions': (('{target:test_wavelet_isa_parallel_sessions}',), ('concurrency', 'cpu', 'neon',), 900),
     'wavelet_isa_session_policy': (('{target:test_wavelet_isa_policy}',), ('concurrency', 'cpu', 'neon',), 600),

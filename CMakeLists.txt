@@ -22,6 +22,7 @@ option(HYPERCINE_BUILD_TESTS "Build HyperCine reference tests" ON)
 option(HYPERCINE_BUILD_BENCHMARKS "Build HyperCine benchmark tool" ON)
 option(HYPERCINE_ENABLE_CUDA "Enable CUDA acceleration backends" OFF)
 option(HYPERCINE_ENABLE_METAL "Enable experimental Apple Metal FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION "Register the named Linux NVIDIA A2/Mesa S23 test; requires HYPERCINE_S23_QUALIFIED_ENV=device=22 at test time" OFF)
 option(HYPERCINE_BUILD_QUALITY_STATE_ONLY "Build only the portable quality-state calculator and its tests" OFF)
 # Declared here, ahead of the CUDA configure block, so the policy guards below can
 # see it. The standalone path itself still lives further down; only the option
@@ -423,6 +424,18 @@ if(HYPERCINE_BUILD_TESTS)
     target_include_directories(test_inverse_cpu_arithmetic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
     add_test(NAME cpu_inverse_arithmetic_discriminator COMMAND test_inverse_cpu_arithmetic)
     set_tests_properties(cpu_inverse_arithmetic_discriminator PROPERTIES
+        LABELS "cpu;wavelet;arithmetic" TIMEOUT 60)
+
+    # Issue #47 diagnostic: replay the actual gradient/canonical fixture bands
+    # and pin the remaining p10-plane tail/border differences and intermediate
+    # values. This is a diagnostic witness, not an inverse change and not an
+    # Apple, wire-contract or qualified-picture claim.
+    add_executable(test_inverse_plane_tail tests/test_inverse_plane_tail.cpp src/cpu/wavelet_cpu.cpp)
+    target_include_directories(test_inverse_plane_tail PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_definitions(test_inverse_plane_tail PRIVATE
+        "HYPERCINE_INVERSE_TAIL_FIXTURES=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures\"")
+    add_test(NAME cpu_inverse_plane_tail COMMAND test_inverse_plane_tail)
+    set_tests_properties(cpu_inverse_plane_tail PROPERTIES
         LABELS "cpu;wavelet;arithmetic" TIMEOUT 60)
 
     # hypercine.h exposes upstream type definitions. Check it only in SDK mode;
@@ -846,6 +859,18 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_wavelet_isa_policy PRIVATE hypercine_standalone Threads::Threads)
         add_test(NAME wavelet_isa_session_policy COMMAND test_wavelet_isa_policy)
         set_tests_properties(wavelet_isa_session_policy PROPERTIES
+            LABELS "cpu;neon;concurrency" TIMEOUT 600)
+
+        # Issue #45: a constructor failure after one live worker must join and
+        # return through the existing error contract. Also the scalar-vs-NEON
+        # CG709 composition on one writer and one wavelet.
+        add_executable(test_launch_guard tests/test_launch_guard.cpp)
+        target_include_directories(test_launch_guard PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        target_link_libraries(test_launch_guard PRIVATE hypercine_standalone Threads::Threads)
+        add_test(NAME launch_guard_and_cg709_compose COMMAND test_launch_guard)
+        set_tests_properties(launch_guard_and_cg709_compose PROPERTIES
             LABELS "cpu;neon;concurrency" TIMEOUT 600)
         # Issue #70 / #259, M1 task C: the scenario is not "one session keeps its
         # kernel" but "two complete encoders run at the same time with different
@@ -1340,6 +1365,20 @@ if(HYPERCINE_BUILD_STANDALONE)
                             --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
                 set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
                     LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
+                # #420 S23: named NVIDIA A2 / Mesa loader qualification, not generic Vulkan.
+                # Opt in at configure time; the test itself still fails closed unless
+                # HYPERCINE_S23_QUALIFIED_ENV=device=22 and its pinned prerequisites hold.
+                # The wrapper invokes test_vulkan_filmscan3 with --gpu-required --require-a2
+                # so each row binds the reopened discrete A2 session, not only discovery,
+                # and accepts exactly one unambiguous stdout RESULT verdict.
+                if(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION)
+                    add_test(NAME vulkan_implicit_layer_enable_environment
+                        COMMAND "${Python3_EXECUTABLE}" -B
+                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_implicit_layer_enable_environment.py"
+                            "$<TARGET_FILE:test_vulkan_filmscan3>")
+                    set_tests_properties(vulkan_implicit_layer_enable_environment PROPERTIES
+                        LABELS "vulkan;linux;qualification" TIMEOUT 900 RUN_SERIAL TRUE)
+                endif()
                 # #420 S24: host-cached-memory gate. Test-only; Linux-only.
                 add_executable(test_vulkan_host_cached_memory tests/test_vulkan_host_cached_memory.cpp)
                 target_link_libraries(test_vulkan_host_cached_memory PRIVATE hypercine_standalone)
@@ -1598,6 +1637,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_filmscan3_geometry_budget tests/test_filmscan3_geometry_budget.cpp)
         target_link_libraries(test_filmscan3_geometry_budget PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_geometry_budget COMMAND test_filmscan3_geometry_budget)
+        # Issue #48 S3: the enclosing sample chunk of the real writer, read from
+        # the bytes it emits, not from a model of its size tag.
+        add_executable(test_filmscan3_writer_chunk_cap tests/test_filmscan3_writer_chunk_cap.cpp)
+        target_link_libraries(test_filmscan3_writer_chunk_cap PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_writer_chunk_cap COMMAND test_filmscan3_writer_chunk_cap)
+        set_tests_properties(filmscan3_writer_chunk_cap PROPERTIES
+            LABELS "geometry;chunk-cap" TIMEOUT 300)
         add_executable(test_filmscan3_memory tests/test_filmscan3_memory.cpp)
         target_link_libraries(test_filmscan3_memory PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_memory COMMAND test_filmscan3_memory)

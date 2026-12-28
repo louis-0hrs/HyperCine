@@ -4,6 +4,7 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <cstring>
 #include <stdexcept>
 #include <vector>
 namespace hypercine { namespace standalone { namespace detail {
@@ -27,6 +28,32 @@ public:
     void Append(const std::vector<uint8_t>& v) {
         Check(v.size());
         bytes.insert(bytes.end(),v.begin(),v.end());
+    }
+    // Grow once. reserve does not change a single output byte.
+    void Reserve(std::size_t extra) {
+        if(extra>capacity_ || bytes.size()>capacity_-extra) return;
+        const auto need=bytes.size()+extra;
+        if(bytes.capacity()<need) bytes.reserve(need);
+    }
+    // Prefix stays put. The adopted buffer must already be resident.
+    void AdoptWarm(std::vector<uint8_t> warm) {
+        const auto prefix=bytes.size();
+        if(warm.capacity()<prefix) return;
+        if(prefix) std::memcpy(warm.data(), bytes.data(), prefix);
+        warm.resize(prefix);
+        bytes.swap(warm);
+    }
+    void AppendRowU16(const int16_t* row,int width) {
+        const auto bytes_n=static_cast<std::size_t>(width)*2u;
+        Check(bytes_n);
+        const auto at=bytes.size();
+        bytes.resize(at+bytes_n);
+        auto* dst=bytes.data()+at;
+        for(int x=0;x<width;++x) {
+            const auto v=static_cast<uint16_t>(row[x]);
+            dst[2*x]=static_cast<uint8_t>(v>>8);
+            dst[2*x+1]=static_cast<uint8_t>(v);
+        }
     }
     std::size_t Begin(unsigned key) {auto n=bytes.size();Tag(key,0);return n;}
     void End(std::size_t at,unsigned key) {
