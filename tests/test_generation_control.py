@@ -2506,23 +2506,31 @@ class HyperCineGenerationControls(unittest.TestCase):
             control.close()
 
     def test_command_boundaries_keep_fixed_messages(self):
-        root = self.temp_root()
+        # A resolved system temporary directory can contain this component
+        # on macOS. Exercise it on every platform.
+        root = self.temp_root() / "private"
+        root.mkdir()
         control, *_ = self.make_control(root)
+        diagnostic = "SYNTHETIC_TOOL_DIAGNOSTIC"
         with mock.patch.object(compat_process, "run_bounded",
-                               side_effect=compat_process.ToolFailure("private")) as invoked:
-            with self.assertRaisesRegex(RuntimeError,
-                                        "HyperCine encoder failed; raw diagnostics withheld"):
+                               side_effect=compat_process.ToolFailure(diagnostic)) as invoked:
+            with self.assertRaises(RuntimeError) as failure:
                 control.encoder_command("g01.raw", "g01-encode")
+        self.assertEqual(str(failure.exception),
+                         "HyperCine encoder failed; raw diagnostics withheld")
         argv, = invoked.call_args.args
+        self.assertNotIn(diagnostic, " ".join(argv))
         self.assertEqual(invoked.call_args.kwargs,
                          {"timeout": 30, "stdout_limit": 4096,
                           "discard_stdout": True, "reject_any_stderr": True})
-        self.assertNotIn("private", " ".join(argv))
         with mock.patch.object(compat_process, "run_bounded",
-                               side_effect=compat_process.ToolFailure("private")) as invoked:
-            with self.assertRaisesRegex(RuntimeError,
-                                        "FFmpeg decoder failed; raw diagnostics withheld"):
+                               side_effect=compat_process.ToolFailure(diagnostic)) as invoked:
+            with self.assertRaises(RuntimeError) as failure:
                 control.decode("g01.avi", "g01-output.raw")
+        self.assertEqual(str(failure.exception),
+                         "FFmpeg decoder failed; raw diagnostics withheld")
+        argv, = invoked.call_args.args
+        self.assertNotIn(diagnostic, " ".join(argv))
         self.assertEqual(invoked.call_args.kwargs["timeout"], 8)
         self.assertEqual(invoked.call_args.kwargs["stdout_limit"], 4096)
 
