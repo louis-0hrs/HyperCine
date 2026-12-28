@@ -65,6 +65,9 @@ REQUIRED = {
     # packet be labelled RGBA_4444 from the tag alone, with the decoder's
     # downgrade untested.
     'rgba4444_family_identity',
+    # #18 S6: four-plane p12 source storage must keep its exact 16 MiB
+    # acceptance and its over-budget refusal in the standalone gate.
+    'rgba4444_frame_storage', 'rgba4444_frame_rejection',
     # #18 S4: the synthetic RGBA4444 p12 reference-model report must stay
     # byte-identical to its fixture regeneration and keep its exclusions named.
     'rgba4444_reference_report',
@@ -683,6 +686,8 @@ REQUIRED_COMMAND_SPECS = {
     'rgb444_rg48_rejection': (('{target:test_rgb444_rg48}', 'rejection',), ('cpu', 'negative-control', 'rg48', 'rgb444',), 60),
     'rgb444_rg48_replay_contract': (('{python}', '{source}/tests/test_rgb444_rg48_replay.py', '--probe', '{target:test_rgb444_rg48}',), ('rg48', 'rgb444', 'validation',), 120),
     'rgba4444_family_identity': (('{python}', '{source}/tests/reference_formats/test_rgba4444_identity.py',), ('rgba4444', 'validation',), 60),
+    'rgba4444_frame_rejection': (('{target:test_rgba4444_frame}', 'rejection',), ('cpu', 'negative-control', 'rgba4444',), 60),
+    'rgba4444_frame_storage': (('{target:test_rgba4444_frame}', 'storage',), ('cpu', 'rgba4444',), 60),
     'rgba4444_reference_report': (('{python}', '{source}/tests/reference_formats/test_rgba4444_reference.py',), ('rgba4444', 'validation',), 60),
     'scalar_inverse_arithmetic': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', 'arithmetic',), ('scheduler', 'validation',), 60),
     'scalar_inverse_graph_workers_1': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', '1',), ('scheduler', 'validation',), 30),
