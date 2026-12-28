@@ -119,6 +119,60 @@ constexpr uint64_t sdk_stage[4][3][14] = {
 void Require(bool ok, const std::string& context) {
     if (!ok) throw std::runtime_error(context);
 }
+// A 64x64 4:2:2 frame has 4x8 coarsest chroma bands. Each highpass
+// row codes four active positions followed by four implicit zero positions.
+// These literal table-17 vectors are independent of the production writer.
+void CheckHighpassRowGaps() {
+    GpuEntropyBandDescriptor band{};
+    band.width = 4;
+    band.height = 8;
+    band.pitch_samples = 8;
+    band.pitch_bytes = 16;
+    band.coefficient_count = 64;
+    band.codebook_id = 1;
+    band.quantization = 3;
+    CpuDecodePlane plane;
+    const auto decode = [&](const auto& payload) {
+        band.payload_bytes = uint32_t(sizeof(payload));
+        return DecodeCpuHostBand(payload, sizeof(payload), band, plane);
+    };
+    // +1, 15 zeros, -1, 42 zeros, +2, 4 zeros, end, word padding.
+    // The 12- and 32-zero codes cross row boundaries.
+    alignas(16) const uint8_t good[]{0x9a, 0x45, 0xc5, 0x00, 0x1c, 0x18, 0x8a, 0x5d, 0x18, 0x00, 0x00, 0x00};
+    Require(decode(good) && plane.stride == 8 && plane.samples.size() == 64, "padded highpass extent");
+    for (size_t i = 0; i < plane.samples.size(); ++i)
+        Require(plane.samples[i] == (i == 0 ? 3 : i == 16 ? -3 : i == 59 ? 6 : 0), "padded highpass value");
+
+    // All have a valid end code. Reject coefficients hidden in either gap,
+    // a tight 32-position stream, a missing final zero, and a run past 64.
+    alignas(16) const uint8_t first_gap[]{0x09, 0x8a, 0xd1, 0x01, 0x88, 0xa5, 0xd1, 0x80};
+    alignas(16) const uint8_t last_gap[]{0xc5, 0x68, 0x80, 0x0b, 0x88, 0xa5, 0xd1, 0x80};
+    alignas(16) const uint8_t tight[]{0xc5, 0x62, 0x29, 0x74, 0x60, 0x00, 0x00, 0x00};
+    alignas(16) const uint8_t short_run[]{0xc5, 0x68, 0x80, 0x0c, 0x45, 0x2e, 0x8c, 0x00};
+    alignas(16) const uint8_t long_run[]{0xc5, 0x68, 0xb4, 0xe2, 0x29, 0x74, 0x60, 0x00};
+    Require(!decode(first_gap) && !decode(last_gap), "nonzero in highpass row gap");
+    Require(!decode(tight) && !decode(short_run) && !decode(long_run), "highpass row gap length");
+
+    const auto valid = band;
+    band.pitch_samples = 4;
+    Require(!decode(good), "inconsistent highpass stride");
+    band = valid;
+    band.pitch_bytes = 8;
+    Require(!decode(good), "inconsistent highpass pitch");
+    band = valid;
+    band.coefficient_count = 32;
+    Require(!decode(tight), "inconsistent highpass count");
+
+    // The corresponding raw LL stores exactly 32 big-endian active words.
+    band = valid;
+    band.method = BandEncodingMethod::LowPass16S;
+    band.channel_offset = CpuHostLowpassBias;
+    alignas(16) uint8_t ll[64]{};
+    ll[9] = 3;   // First sample in the second row.
+    ll[63] = 7;  // Last active sample.
+    Require(decode(ll) && plane.samples[8] == 7 && plane.samples[59] == 11 &&
+            plane.samples[4] == 0 && plane.samples[63] == 0, "tight raw LL with padded destination");
+}
 Bytes Read(const std::filesystem::path& path, size_t max_size) {
     std::ifstream in(path, std::ios::binary | std::ios::ate);
     const auto length = in.tellg();
@@ -401,6 +455,7 @@ int main() try {
     Require(d.Capabilities().host_yuv422_p10 && !d.Capabilities().device_backend_available &&
             !Decoder().Capabilities().host_yuv422_p10, "explicit capabilities");
     Require(d.Initialize() == DecodeError::None && d.IsInitialized() && d.SlotCount() == 2, "CPU init");
+    CheckHighpassRowGaps();
     const auto r = Request();
     std::array<DecodeTicket, 4> tickets{};
     std::array<Bytes, 4> golden{};
@@ -442,7 +497,7 @@ int main() try {
     Require(small.Initialize() == DecodeError::None, "constrained CPU init");
     Failure(small, gradient.data(), gradient.size(), DecodeError::InvalidSample);
     std::cout << "CPU-HOST-PICTURE PASS: 120 band, 24 LL and 24 vertical pins; 131072 active primary samples exact; "
-                 "slot reuse, replay and fail-closed controls\n";
+                 "padded highpass, tight LL, slot reuse, replay and fail-closed controls\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "CPU-HOST-PICTURE FAIL: " << e.what() << '\n';

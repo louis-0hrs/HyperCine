@@ -75,6 +75,56 @@ deterministic replay, and explicit refusal of wrong requests, unsupported
 profile settings and malformed framing/VLC/quantization. A failure in the
 last band never publishes partial planes or damages another live output.
 
+## Windows GOP1 highpass row gaps
+
+The 320×192 control on #794 at `7ee7a126` parsed successfully but returned
+`InvalidSample` during entropy decoding. In each of six coarsest chroma
+highpasses, 20 active coefficients occupy a stride of 24 samples over
+24 rows. The stream covers 576 positions. The decoder expected the end
+marker after 480. The 352×192 packet also exercises gaps in luma and a
+second chroma level.
+
+For this profile, [highpass zero runs](../ENTROPY.md) include all positions
+up to the 16-byte row pitch, even after the last row. Runs may cross rows.
+The decoder checks the parser's pitch and count against its allocation,
+rejects nonzero gap coefficients, and requires the exact end code and zero
+bit padding. Raw LL still carries only active words. The SDK-free
+`cpu_host_picture` test includes literal table-17 codes, both gap boundaries,
+early and excessive runs, inconsistent descriptors and a tight LL control.
+
+### Matched Windows packets
+
+On Windows x64 MSVC 19.44 Release, `cpu_host_geometry` generates one
+deterministic asymmetric YU64 source at each size and obtains a FilmScan3
+packet from the frozen SDK. It masks volatile metadata only in the new
+in-memory packet. Both decoders receive the same bytes. The SDK peer uses
+the existing Phase 0 single-worker controls and ignores the external look
+database. Two decodes on one handle and one on a fresh handle must agree.
+A disagreement is UNQUALIFIED (CTest skip 77). The test checks the Full
+CPU host output against every active top-down Y/Cb/Cr value after unpacking
+YU64 and separately requires source PSNR above 35 dB on each plane.
+
+| Geometry | Normalized packet FNV-1a 64 | Active samples | SDK mismatches | Source PSNR Y / Cb / Cr (dB) |
+| --- | --- | ---: | ---: | --- |
+| 320×192 | `181eed256386f13d` | 122880 | 0 | 57.73 / 64.74 / 64.48 |
+| 352×192 | `7ed1e6c9eebe1473` | 135168 | 0 | 57.87 / 64.50 / 64.12 |
+| 1280×720 | `f02eae48a88b15b1` | 1843200 | 0 | 57.88 / 65.60 / 65.28 |
+| 1920×1080 | `1cbecf19618fdadc` | 4147200 | 0 | 57.97 / 66.74 / 66.00 |
+| 1920×1088 | `1aa62a29d625e015` | 4177920 | 0 | 57.97 / 66.71 / 66.01 |
+
+The hashes identify this run. They do not determine the comparison result.
+These are five synthetic legacy compatibility observations. A separate
+exploratory 64×64 source failed the per-plane quality threshold (30.83 /
+41.25 / 33.11 dB) despite matching a single SDK decode of the same packet.
+That size remains unqualified. See the [small-chroma reference limitations](../SMALL_CHROMA_ORACLE.md)
+before drawing conclusions about the source of the loss.
+
+```powershell
+cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DHYPERCINE_BUILD_UPSTREAM=ON -DHYPERCINE_BUILD_BENCHMARKS=OFF -DHYPERCINE_ENABLE_CUDA=OFF
+cmake --build build --config Release --target test_cpu_host_picture test_cpu_host_geometry
+ctest --test-dir build -C Release -R '^cpu_host_(picture|geometry)$' -V
+```
+
 ## Fail-closed packet structure
 
 The CPU parser requires the mandatory initial tag (`sample=1`, value `9`)
@@ -128,7 +178,7 @@ admits a 3-level, uncropped, wavelet-aligned progressive spatial GOP1 legacy
 CFHD profile, with codebook 17, raw LL, tag 83 `0x2000`, no difference/peak
 coding, width a multiple of 16 and height a multiple of 8. Input is bounded
 by the configured geometry, 1920×1088, and the facade's 32 MiB packet cap;
-these are resource ceilings, not verified interoperability at those sizes.
+these are resource ceilings. The Windows checks above cover only the named packets.
 Storage is bounded by the validated geometry and 1–4 slots. Signed
 coefficient or stage overflow is refused. No device view or event is
 produced, and no SDK, GPU, external decoder or resize fallback participates
