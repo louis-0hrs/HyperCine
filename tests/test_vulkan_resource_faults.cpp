@@ -909,13 +909,17 @@ void reserve_failure_arm() {
               .c_str());
 }
 
-// A failed submit must not leave the previous dispatch's GPU time readable as
-// if it belonged to the failed request. Seed one successful dispatch so the
-// accessor has a real value, then inject a submit fault and require the
-// failed request to invalidate it.
-void timestamp_invalidation_arm() {
+// A failed submission or completion wait must not leave the previous dispatch's
+// GPU time readable as if it belonged to the failed request. Seed one successful
+// dispatch so the accessor must have a real positive value, then inject the
+// selected fault and require the failed request to invalidate it. The seed
+// timestamp is required, not optional: devices without timestamps must fail
+// this arm rather than silently skipping the invalidation assertion.
+void timestamp_invalidation_case(Stage stage, const char* name) {
     const auto base = counters();
-    char label[160];
+    const bool wait_case = stage == Stage::QueueWaitIdle;
+    const uint64_t expected_faults = wait_case ? 2u : 1u;
+    char label[200];
     {
         VulkanFrontend vk;
         if (!vk.info().available) {
@@ -931,11 +935,24 @@ void timestamp_invalidation_arm() {
             seeded = false;
             why = e.what();
         }
-        check("timestamp-invalidation: seed dispatch succeeds", seeded, why.c_str());
+        const std::string seed_name = std::string(name) + ": seed dispatch succeeds";
+        check(seed_name.c_str(), seeded, why.c_str());
         const double before = vk.last_dispatch_gpu_ns();
+        std::snprintf(label, sizeof(label),
+                      "seed last_dispatch_gpu_ns=%.6f", before);
+        const std::string seed_ts_name =
+            std::string(name) + ": seed yields a positive GPU timestamp";
+        check(seed_ts_name.c_str(), before > 0.0, label);
 
         Request failed = make_request();
-        hypercine::vulkan::detail::fail_next(Stage::QueueSubmit);
+        if (wait_case) {
+            // A single wait failure is retried by design; fail both the wait
+            // and its retry (non-loss) so the wait path itself throws.
+            hypercine::vulkan::detail::fail_next_result(Stage::QueueWaitIdle, -1);
+            hypercine::vulkan::detail::fail_retry_result(Stage::QueueWaitIdle, -1);
+        } else {
+            hypercine::vulkan::detail::fail_next(stage);
+        }
         bool threw = false;
         std::string failed_why;
         try {
@@ -944,31 +961,44 @@ void timestamp_invalidation_arm() {
             threw = true;
             failed_why = e.what();
         }
-        check("timestamp-invalidation: failed submit throws", threw, failed_why.c_str());
-        check("timestamp-invalidation: failed submit writes no output", outputs_untouched(failed));
+        const std::string throws_name = std::string(name) + ": failed request throws";
+        check(throws_name.c_str(), threw, failed_why.c_str());
+        const std::string output_name =
+            std::string(name) + ": failed request writes no output";
+        check(output_name.c_str(), outputs_untouched(failed));
 
-        // Devices without timestamp support always report -1, so invalidation
-        // is unobservable there; on devices that support timestamps the
-        // seeded value must be positive and the failed submit must clear it.
-        if (before > 0.0) {
-            const double after = vk.last_dispatch_gpu_ns();
-            std::snprintf(label, sizeof(label),
-                          "timestamp-invalidation: failed submit clears last GPU time (%.6f)",
-                          after);
-            check("timestamp-invalidation: failed submit clears last GPU time",
-                  after == -1.0, label);
-        } else {
-            std::printf("timestamp-invalidation: device timestamps unavailable "
-                        "(seed last_dispatch_gpu_ns=%.6f)\n", before);
-        }
+        const double after = vk.last_dispatch_gpu_ns();
+        std::snprintf(label, sizeof(label), "after=%.6f", after);
+        const std::string clear_name =
+            std::string(name) + ": failed request clears last GPU time";
+        check(clear_name.c_str(), after == -1.0, label);
     }
     const auto after = counters();
-    check("timestamp-invalidation: teardown balances",
-          after.created - base.created == after.destroyed - base.destroyed,
-          balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
-    check("timestamp-invalidation: fault fired",
-          after.faults == base.faults + 1,
-          ("faults=" + std::to_string(after.faults - base.faults)).c_str());
+    const uint64_t created = after.created - base.created;
+    const uint64_t destroyed = after.destroyed - base.destroyed;
+    const uint64_t lost = after.lost - base.lost;
+    const uint64_t abandoned = after.abandoned - base.abandoned;
+    // A double non-loss wait failure is quarantined until teardown's real idle
+    // observation re-establishes completion, so both paths release normally.
+    const bool accounted =
+        created == destroyed + lost + abandoned && lost == 0 && abandoned == 0;
+    const std::string balance_name = std::string(name) + ": teardown balances";
+    check(balance_name.c_str(), accounted,
+          ("created=" + std::to_string(created) + " destroyed=" + std::to_string(destroyed) +
+           " lost=" + std::to_string(lost) + " abandoned=" + std::to_string(abandoned))
+              .c_str());
+    const std::string fault_name = std::string(name) + ": fault(s) fired";
+    check(fault_name.c_str(), after.faults == base.faults + expected_faults,
+          ("faults=" + std::to_string(after.faults - base.faults) +
+           " expected=" + std::to_string(expected_faults))
+              .c_str());
+}
+
+void timestamp_invalidation_arm() {
+    timestamp_invalidation_case(Stage::QueueSubmit,
+                                "timestamp-invalidation submit");
+    timestamp_invalidation_case(Stage::QueueWaitIdle,
+                                "timestamp-invalidation wait");
 }
 
 } // namespace
