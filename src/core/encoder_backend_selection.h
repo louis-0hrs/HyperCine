@@ -32,7 +32,9 @@ using MetalSessionFactory = std::shared_ptr<Frontend>(*)(FilmScan3Geometry);
 // test CUDA injection cannot reach a fault-injection mode through this table.
 using CudaSessionFactory = std::shared_ptr<Frontend>(*)(FilmScan3Geometry);
 struct BackendFactories {
-    ScalarFrontendFactory scalar = CpuFrontend;
+    ScalarFrontendFactory scalar = [](FilmScan3Geometry geometry, WaveletIsa isa) {
+        return CpuFrontend(geometry, isa, Cg709Isa::Scalar);
+    };
     MetalSessionFactory metal = MetalFrontend;
     CudaSessionFactory cuda = CudaSessionFrontend;
 };
