@@ -23,6 +23,8 @@
 // arm models [non-loss, DEVICE_LOST] at the first wait and its retry, and a
 // final arm models a failed ledger reservation during construction.
 //
+// --timestamp-required: additionally require working GPU timestamps on a
+// known-capable device. May be combined with --gpu-required for native runs.
 // Exit codes: 0 = PASS, 1 = failure, 77 = no Vulkan device (skipped).
 
 #include "hypercine/vulkan_frontend.h"
@@ -108,6 +110,29 @@ void check_hardware_session(const char* name, const VulkanFrontend& vk) {
 std::string balance_text(uint64_t created, uint64_t destroyed) {
     return std::string("created=") + std::to_string(created) +
            " destroyed=" + std::to_string(destroyed);
+}
+
+// Observe the optional query pool on this exact session, before any dispatch
+// can allocate objects. The constructor creates a discovery instance, the
+// session instance, device, command pool and descriptor pool. The only possible
+// extra object is the timestamp query pool: the frontend records it only when
+// the selected queue has valid timestamp bits, the query entry points exist,
+// and vkCreateQueryPool succeeds. Do not infer this from the accessor under
+// test or from some other device/queue. Fail on any unrecognized inventory.
+constexpr uint64_t kSessionCreatesWithoutTimestampPool = 5;
+// One BGRA dispatch creates 14 objects in addition to the session inventory.
+constexpr uint64_t kSessionAndDispatchCreatesWithoutTimestampPool =
+    kSessionCreatesWithoutTimestampPool + 14;
+
+bool opened_timestamp_pool(const hypercine::vulkan::detail::Counters& base,
+                           const char* name) {
+    const uint64_t created = counters().created - base.created;
+    if (created == kSessionCreatesWithoutTimestampPool + 1) return true;
+    if (created != kSessionCreatesWithoutTimestampPool) {
+        const std::string label = std::string(name) + ": recognized session inventory";
+        check(label.c_str(), false, ("created=" + std::to_string(created)).c_str());
+    }
+    return false;
 }
 
 bool plane_untouched(const std::vector<int16_t>& p) {
@@ -570,12 +595,14 @@ void device_lost_arm(Stage where, const char* name) {
     const auto base = counters();
     char label[160];
     uint64_t idle_waits_before_teardown = 0;
+    bool has_timestamp_pool;
     {
         VulkanFrontend vk;
         if (!vk.info().available) {
             check("device-loss arm has a device", false, vk.info().notes.c_str());
             return;
         }
+        has_timestamp_pool = opened_timestamp_pool(base, name);
 
         Request r = make_request();
         hypercine::vulkan::detail::fail_next_result(where, -4 /* VK_ERROR_DEVICE_LOST */);
@@ -635,15 +662,14 @@ void device_lost_arm(Stage where, const char* name) {
           ("created=" + std::to_string(created) + " destroyed=" + std::to_string(destroyed) +
            " lost=" + std::to_string(lost) + " abandoned=" + std::to_string(abandoned))
               .c_str());
-    // Construction probes the device once (DiscoverDevice) and destroys that
-    // probe instance; the lost session's teardown explicitly destroys all
-    // nineteen session objects in dependency order. Twenty disposals of twenty
-    // created objects is therefore the expected number, with no lost or
-    // abandoned objects when every entry point is available.
-    std::snprintf(label, sizeof(label), "%s: twenty disposals, nineteen session objects", name);
-    check(label, destroyed == 20 && lost == 0 && abandoned == 0,
-          ("destroyed=" + std::to_string(destroyed) + " lost=" + std::to_string(lost) +
-           " abandoned=" + std::to_string(abandoned)).c_str());
+    // The total includes the discovery instance disposed during construction
+    // as well as every session/dispatch object, including the pool if opened.
+    const uint64_t expected =
+        kSessionAndDispatchCreatesWithoutTimestampPool + (has_timestamp_pool ? 1u : 0u);
+    std::snprintf(label, sizeof(label), "%s: exact disposal count", name);
+    check(label, destroyed == expected && lost == 0 && abandoned == 0,
+          ("destroyed=" + std::to_string(destroyed) + " expected=" + std::to_string(expected) +
+           " lost=" + std::to_string(lost) + " abandoned=" + std::to_string(abandoned)).c_str());
 
     // The injected loss is a property of this session, not of the process: a
     // freshly constructed frontend must still do real work afterwards.
@@ -669,13 +695,14 @@ void device_lost_arm(Stage where, const char* name) {
 // the explicit ordered cleanup.
 void second_wait_loss_arm() {
     const auto base = counters();
-    char label[160];
+    bool has_timestamp_pool;
     {
         VulkanFrontend vk;
         if (!vk.info().available) {
             check("second-wait-loss arm has a device", false, vk.info().notes.c_str());
             return;
         }
+        has_timestamp_pool = opened_timestamp_pool(base, "second-wait-loss");
         Request r = make_request();
         hypercine::vulkan::detail::fail_next_result(Stage::QueueWaitIdle, -1 /* non-loss */);
         hypercine::vulkan::detail::fail_retry_result(Stage::QueueWaitIdle, -4 /* DEVICE_LOST */);
@@ -722,11 +749,16 @@ void second_wait_loss_arm() {
     const uint64_t destroyed = after.destroyed - base.destroyed;
     const uint64_t lost = after.lost - base.lost;
     const uint64_t abandoned = after.abandoned - base.abandoned;
+    // Keep the exact teardown expectation, excluding only the optional pool
+    // when construction did not create one.
+    const uint64_t expected =
+        kSessionAndDispatchCreatesWithoutTimestampPool + (has_timestamp_pool ? 1u : 0u);
     check("second-wait-loss: teardown accounts for every object",
-          created == destroyed + lost + abandoned && created == 20 && destroyed == 20 &&
+          created == destroyed + lost + abandoned && created == expected && destroyed == expected &&
               lost == 0 && abandoned == 0,
           ("created=" + std::to_string(created) + " destroyed=" + std::to_string(destroyed) +
-           " lost=" + std::to_string(lost) + " abandoned=" + std::to_string(abandoned))
+           " expected=" + std::to_string(expected) + " lost=" + std::to_string(lost) +
+           " abandoned=" + std::to_string(abandoned))
               .c_str());
 }
 
@@ -910,12 +942,10 @@ void reserve_failure_arm() {
 }
 
 // A failed submission or completion wait must not leave the previous dispatch's
-// GPU time readable as if it belonged to the failed request. Seed one successful
-// dispatch so the accessor must have a real positive value, then inject the
-// selected fault and require the failed request to invalidate it. The seed
-// timestamp is required, not optional: devices without timestamps must fail
-// this arm rather than silently skipping the invalidation assertion.
-void timestamp_invalidation_case(Stage stage, const char* name) {
+// GPU time readable as if it belonged to the failed request. If the opened
+// session supports timestamps, seed a positive value, then require the fault
+// to invalidate it. An untimed session still runs all non-timestamp checks.
+void timestamp_invalidation_case(Stage stage, const char* name, bool timestamp_required) {
     const auto base = counters();
     const bool wait_case = stage == Stage::QueueWaitIdle;
     const uint64_t expected_faults = wait_case ? 2u : 1u;
@@ -925,6 +955,12 @@ void timestamp_invalidation_case(Stage stage, const char* name) {
         if (!vk.info().available) {
             check("timestamp-invalidation arm has a device", false, vk.info().notes.c_str());
             return;
+        }
+        const bool has_timestamp_pool = opened_timestamp_pool(base, name);
+        const bool check_timestamp = has_timestamp_pool || timestamp_required;
+        if (!check_timestamp) {
+            std::printf("SKIP timestamp-only (%s): compute queue family %u has no usable "
+                        "timestamp query pool\n", name, vk.info().compute_queue_family);
         }
         Request seed = make_request();
         bool seeded = true;
@@ -937,12 +973,14 @@ void timestamp_invalidation_case(Stage stage, const char* name) {
         }
         const std::string seed_name = std::string(name) + ": seed dispatch succeeds";
         check(seed_name.c_str(), seeded, why.c_str());
-        const double before = vk.last_dispatch_gpu_ns();
-        std::snprintf(label, sizeof(label),
-                      "seed last_dispatch_gpu_ns=%.6f", before);
-        const std::string seed_ts_name =
-            std::string(name) + ": seed yields a positive GPU timestamp";
-        check(seed_ts_name.c_str(), before > 0.0, label);
+        if (check_timestamp) {
+            const double before = vk.last_dispatch_gpu_ns();
+            std::snprintf(label, sizeof(label), "queue family=%u timestamp pool=%s seed ns=%.6f",
+                          vk.info().compute_queue_family, has_timestamp_pool ? "yes" : "no", before);
+            const std::string seed_ts_name =
+                std::string(name) + ": seed yields a positive GPU timestamp";
+            check(seed_ts_name.c_str(), has_timestamp_pool && before > 0.0, label);
+        }
 
         Request failed = make_request();
         if (wait_case) {
@@ -967,11 +1005,13 @@ void timestamp_invalidation_case(Stage stage, const char* name) {
             std::string(name) + ": failed request writes no output";
         check(output_name.c_str(), outputs_untouched(failed));
 
-        const double after = vk.last_dispatch_gpu_ns();
-        std::snprintf(label, sizeof(label), "after=%.6f", after);
-        const std::string clear_name =
-            std::string(name) + ": failed request clears last GPU time";
-        check(clear_name.c_str(), after == -1.0, label);
+        if (check_timestamp) {
+            const double after = vk.last_dispatch_gpu_ns();
+            std::snprintf(label, sizeof(label), "after=%.6f", after);
+            const std::string clear_name =
+                std::string(name) + ": failed request clears last GPU time";
+            check(clear_name.c_str(), after == -1.0, label);
+        }
     }
     const auto after = counters();
     const uint64_t created = after.created - base.created;
@@ -994,26 +1034,35 @@ void timestamp_invalidation_case(Stage stage, const char* name) {
               .c_str());
 }
 
-void timestamp_invalidation_arm() {
+void timestamp_invalidation_arm(bool timestamp_required) {
     timestamp_invalidation_case(Stage::QueueSubmit,
-                                "timestamp-invalidation submit");
+                                "timestamp-invalidation submit", timestamp_required);
     timestamp_invalidation_case(Stage::QueueWaitIdle,
-                                "timestamp-invalidation wait");
+                                "timestamp-invalidation wait", timestamp_required);
 }
 
 } // namespace
 
 int main(int argc, char** argv) {
-    const bool gpu_required = argc == 2 && std::strcmp(argv[1], "--gpu-required") == 0;
-    if (argc > 2 || (argc == 2 && !gpu_required)) {
-        std::printf("invalid test argument\n");
-        return 1;
+    bool gpu_required = false;
+    bool timestamp_required = false;
+    for (int i = 1; i < argc; ++i) {
+        if (!gpu_required && std::strcmp(argv[i], "--gpu-required") == 0) {
+            gpu_required = true;
+        } else if (!timestamp_required && std::strcmp(argv[i], "--timestamp-required") == 0) {
+            timestamp_required = true;
+        } else {
+            std::printf("usage: test_vulkan_resource_faults [--gpu-required] [--timestamp-required]\n");
+            return 1;
+        }
     }
     g_gpu_required = gpu_required;
+    const bool device_required = gpu_required || timestamp_required;
     const auto info = hypercine::vulkan::DiscoverDevice();
     if (!info.available) {
-        std::printf("SKIP (no Vulkan device: %s)\n", info.notes.c_str());
-        return gpu_required ? 1 : 77;
+        std::printf("%s (no Vulkan device: %s)\n",
+                    device_required ? "FAIL" : "SKIP", info.notes.c_str());
+        return device_required ? 1 : 77;
     }
     std::printf("device: %s (%s, software=%d)\n", info.device_name.c_str(),
                 hypercine::vulkan::DeviceTypeName(info.device_type),
@@ -1029,9 +1078,9 @@ int main(int argc, char** argv) {
     VulkanFrontend vk;
     if (!vk.info().available) {
         std::printf("%s (frontend unavailable: %s)\n",
-                    gpu_required ? "GPU REQUIRED: FAIL" : "SKIP",
+                    device_required ? "FAIL" : "SKIP",
                     vk.info().notes.c_str());
-        return gpu_required ? 1 : 77;
+        return device_required ? 1 : 77;
     }
     std::printf("session: %s (vendor=0x%04x device=0x%04x type=%s, software=%d, hardware=%d, "
                 "device_local_memory=%d)\n",
@@ -1083,8 +1132,8 @@ int main(int argc, char** argv) {
               balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
     }
 
-    // A failed submit invalidates the last-dispatch timestamp.
-    timestamp_invalidation_arm();
+    // Failed submit and double non-loss wait invalidate the last GPU time.
+    timestamp_invalidation_arm(timestamp_required);
 
     // A rejected request must not reach the driver at all.
     {
