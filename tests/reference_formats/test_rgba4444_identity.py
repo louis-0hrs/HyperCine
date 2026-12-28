@@ -80,7 +80,9 @@ class FamilyIdentityTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('>hH', sample, after_index + 8), (12, 4))
         self.assertEqual(struct.unpack_from('>hH', sample, after_index + 16), (84, 4))
         self.assertEqual(contract.identify_family(4, 4), contract.FAMILY_RGBA_4444)
-        # Matching declarations do not turn the RGB-only probe into RGBA decode.
+        # Identity only. measure_packet() stays the RGB-only band contract and
+        # still refuses this fixture. The structural probe's four-plane parse
+        # is a separate test and is not an RGBA pixel decode.
         with self.assertRaisesRegex(contract.ContractError, 'RGB_444'):
             contract.measure_packet(sample)
 

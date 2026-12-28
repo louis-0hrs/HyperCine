@@ -167,6 +167,30 @@ class FrozenSampleTests(unittest.TestCase):
         packet = probe.parse_rgb444_sample(build_sample())
         self.assertEqual(packet['band_count'], 30)
 
+    def test_synthetic_rgba4444_is_four_full_resolution_channels(self):
+        # Tag 4 + four channels. Not an original GoPro packet and not a pixel
+        # decode: every plane must share the RGB444 full-resolution geometry,
+        # which is 4 * 10 = 40 bands at three wavelet levels.
+        packet = probe.parse_rgb444_sample(
+            build_sample(channels=4, encoded_format=probe.ENCODED_FORMAT_RGBA_4444))
+        self.assertEqual(packet['encoded_format'], probe.ENCODED_FORMAT_RGBA_4444)
+        self.assertEqual(packet['encoded_format_name'], 'RGBA_4444')
+        self.assertEqual(packet['num_channels'], 4)
+        self.assertEqual(packet['num_subbands'], 10)
+        self.assertEqual(packet['band_count'], 40)
+        self.assertEqual(len(packet['index_sizes']), 4)
+        self.assertEqual([channel['plane'] for channel in packet['channels']],
+                         ['G', 'R', 'B', None])
+        self.assertEqual([channel['plane_name_status'] for channel in packet['channels']],
+                         ['source-derived', 'source-derived', 'source-derived',
+                          'unresolved'])
+        self.assertNotEqual(packet['channels'][3]['plane'], 'A')
+        for channel in packet['channels']:
+            self.assertEqual(len(channel['highpass']), 9)
+            self.assertEqual(channel['lowpass_geometry'], (240, 135))
+            self.assertEqual(channel['level_geometry'],
+                             {'1': (960, 540), '2': (480, 270), '3': (240, 135)})
+
 
 class RejectionTests(unittest.TestCase):
     def test_rejects_yuv422(self):
@@ -179,8 +203,36 @@ class RejectionTests(unittest.TestCase):
             probe.parse_rgb444_sample(packets[0])
 
     def test_rejects_four_channels(self):
-        with self.assertRaises(ValueError):
+        # An RGB_444 tag with four planes is still refused. Accepting it would
+        # relabel the three-plane family instead of parsing RGBA_4444.
+        with self.assertRaisesRegex(ValueError, 'RGB_444 requires exactly three channels'):
             probe.parse_rgb444_sample(build_sample(channels=4))
+
+    def test_probe_does_not_downgrade_rgba_tag_with_three_channels(self):
+        with self.assertRaisesRegex(ValueError, 'does not apply the decoder downgrade'):
+            probe.parse_rgb444_sample(
+                build_sample(channels=3, encoded_format=probe.ENCODED_FORMAT_RGBA_4444))
+
+    def test_rejects_rgba_index_count_mismatch(self):
+        packet = build_sample(channels=4, encoded_format=probe.ENCODED_FORMAT_RGBA_4444,
+                              index_channels=3)
+        with self.assertRaisesRegex(ValueError, 'invalid channel index sizes'):
+            probe.parse_rgb444_sample(packet)
+
+    def test_rejects_five_channel_index(self):
+        with self.assertRaisesRegex(ValueError, 'invalid channel index count'):
+            probe.parse_rgb444_sample(
+                build_sample(channels=5, encoded_format=probe.ENCODED_FORMAT_RGBA_4444))
+
+    def test_rejects_half_resolution_fourth_plane(self):
+        packet = build_sample(
+            channels=4, encoded_format=probe.ENCODED_FORMAT_RGBA_4444,
+            channel_geometry={
+                3: {'lowpass': (120, 68), 'levels': {
+                    1: (960, 540), 2: (480, 270), 3: (240, 135)}},
+            })
+        with self.assertRaisesRegex(ValueError, 'not full-resolution 4:4:4'):
+            probe.parse_rgb444_sample(packet)
 
     def test_rejects_ten_bit(self):
         with self.assertRaises(ValueError):
