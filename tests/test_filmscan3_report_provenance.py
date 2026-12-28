@@ -65,7 +65,7 @@ class FilmScan3ReportProvenance(unittest.TestCase):
         result, compare_args = self.write_report(
             [*self.arguments, '--cpu-encoder', str(cpu_encoder), f'--corpus-root={corpus}',
              '--ffmpeg', str(ffmpeg), '--geometry=03840x02160', '--sequence', '--inject-metadata'],
-            f'AppleClang 21.0.0 ({self.root / "compiler"})',
+            f'AppleClang 21.0.0.21000101 ({self.root / "compiler"})',
         )
         self.assertEqual(result['command_template'], [
             'python3', 'tests/validate_filmscan3.py', '--probe', '${HYPERCINE_PROBE}',
@@ -74,7 +74,7 @@ class FilmScan3ReportProvenance(unittest.TestCase):
             '--corpus-root', '${HYPERCINE_GOLDEN_DIR}', '--ffmpeg', '${HYPERCINE_FFMPEG}',
             '--geometry', '3840x2160', '--sequence', '--inject-metadata',
         ])
-        self.assertEqual(result['compiler'], 'AppleClang 21.0.0')
+        self.assertEqual(result['compiler'], 'AppleClang 21.0.0.21000101')
         self.assertEqual(result['probe_sha256'], hashlib.sha256(self.probe.read_bytes()).hexdigest())
         self.assertEqual(result['ffmpeg_sha256'], hashlib.sha256(ffmpeg.read_bytes()).hexdigest())
         self.assertEqual(result['same_input_cpu_encoder_sha256'], hashlib.sha256(cpu_encoder.read_bytes()).hexdigest())
