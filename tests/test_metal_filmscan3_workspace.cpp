@@ -9,7 +9,7 @@
 #include "../src/core/encoder_backend_selection.h"
 #include "../src/core/filmscan3_memory.h"
 #include "metal_audit.h"
-#include "reference_frame_generator.h"
+#include "filmscan3_stride_source.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -131,6 +131,8 @@ void CheckNoAllocation(const MetalTiming& before, const MetalTiming& after) {
               after.post_switch_device_allocated_bytes == before.post_switch_device_allocated_bytes,
           "refusal touched the workspace generation or replacement observation");
     Check(after.upload_copies == before.upload_copies &&
+              after.overlapped_upload_copies == before.overlapped_upload_copies &&
+              after.uploaded_bytes == before.uploaded_bytes &&
               after.command_buffers == before.command_buffers,
           "refusal uploaded input or submitted GPU work");
 }
@@ -784,6 +786,166 @@ template <class T> void WorkspacePeak(bool require_overlap) {
                 retry.replacement_overlap_bytes);
 }
 
+// All input is overwritten on pull; each call also checks the actual Metal
+// uploads and submits, not just output parity with the serial scalar writer.
+std::vector<FilmScan3Frame> EncodeStrides(FilmScan3Encoder& encoder, stride_test::Source& source) {
+    return encoder.EncodeSequence(stride_test::Source::Pull, &source);
+}
+
+void CompareStrideSequence(FilmScan3Encoder& metal, FilmScan3Encoder& cpu,
+                           const Frontend& frontend, stride_test::Source source) {
+    const auto before = ReadMetalTiming(frontend);
+    stride_test::Source reference(source.geometry, source.pitches, source.first_frame);
+    const auto result = EncodeStrides(metal, source);
+    const auto after = ReadMetalTiming(frontend);
+    Check(result.size() == reference.pitches.size(), "Metal sequence lost a frame");
+    unsigned overlaps = 0;
+    std::size_t uploaded = 0;
+    for (std::size_t n = 0; n < reference.pitches.size(); ++n) {
+        const uint8_t* data;
+        std::size_t bytes, stride;
+        if (!stride_test::Source::Pull(&reference, data, bytes, stride))
+            throw std::logic_error("missing reference input");
+        uploaded += bytes;
+        overlaps += n >= 2 && reference.pitches[n] == reference.pitches[n - 2];
+        CompareFrame(cpu.Encode(data, bytes, stride), result.at(n), source.first_frame + static_cast<int>(n));
+    }
+    Check(SameState(metal.state(), cpu.state()), "Metal sequence state differs from serial scalar");
+    Check(after.command_buffers - before.command_buffers == result.size() &&
+              after.waits - before.waits == result.size() &&
+              after.upload_copies - before.upload_copies == result.size() &&
+              after.uploaded_bytes - before.uploaded_bytes == uploaded &&
+              after.readback_copies == before.readback_copies,
+          "Metal sequence did not consume exactly one upload and one GPU command per frame");
+    Check(after.overlapped_upload_copies - before.overlapped_upload_copies == overlaps,
+          "Metal sequence overlapped the wrong uploads");
+}
+
+void MixedStrideSequences() {
+    unsigned packets = 0;
+    for (std::string_view pitches : {"AAB", "BBA", "BB", "ABA"}) {
+        auto frontend = MetalFrontend(G1080);
+        FilmScan3Encoder metal, cpu;
+        FrontendAccess::Use(metal, frontend);
+        FrontendAccess::Use(cpu, CpuFrontend(G1080, WaveletIsa::Scalar, Cg709Isa::Scalar));
+        CompareStrideSequence(metal, cpu, *frontend, {G1080, pitches});
+        const auto timing = ReadMetalTiming(*frontend);
+        const unsigned workspaces = pitches == "AAB" || pitches == "BBA" ? 3 : 2;
+        Check(timing.workspace_generation == workspaces && timing.buffer_allocations == 42 * workspaces,
+              "mixed-stride sequence replaced the wrong slot");
+        packets += static_cast<unsigned>(pitches.size());
+    }
+    for (bool reset : {false, true}) {
+        auto frontend = MetalFrontend(G1080);
+        FilmScan3Encoder metal, cpu;
+        FrontendAccess::Use(metal, frontend);
+        FrontendAccess::Use(cpu, CpuFrontend(G1080, WaveletIsa::Scalar, Cg709Isa::Scalar));
+        CompareStrideSequence(metal, cpu, *frontend, {G1080, "AA"});
+        const auto first = ReadMetalTiming(*frontend);
+        Check(first.buffer_allocations == 84 && first.workspace_generation == 2,
+              "first constant-stride call did not warm two slots");
+        if (reset) { metal.Reset(); cpu.Reset(); }
+        CompareStrideSequence(metal, cpu, *frontend, {G1080, "BB", 2});
+        const auto second = ReadMetalTiming(*frontend);
+        Check(second.buffer_allocations == first.buffer_allocations + 84 &&
+                  second.workspace_generation == first.workspace_generation + 2,
+              "reused encoder did not replace both stride-incompatible slots");
+        CompareStrideSequence(metal, cpu, *frontend, {G1080, "BB", 4});
+        const auto warm = ReadMetalTiming(*frontend);
+        Check(warm.buffer_allocations == second.buffer_allocations &&
+                  warm.workspace_generation == second.workspace_generation,
+              "compatible slots were not reused after replacement");
+        packets += 6;
+    }
+    std::printf("STRIDE native: %u exact 1080p packets (four fresh sequences, reuse with/without Reset)\n", packets);
+}
+
+void MixedStrideBudgetRetry() {
+    const auto padded = ModelFilmScan3Workspace(kW1080, kH1080, 16);
+    Check(padded.ok && padded.resident_bytes == kResident1080 + 16 * (kH1080 - 1),
+          "padded workspace accounting drifted");
+    const auto peak = 2 * kResident1080 + padded.resident_bytes;
+    for (bool deferred : {false, true}) {
+        auto frontend = MetalFrontend(G1080);
+        FilmScan3Encoder metal, cpu;
+        FrontendAccess::Use(metal, frontend);
+        FrontendAccess::Use(cpu, CpuFrontend(G1080, WaveletIsa::Scalar, Cg709Isa::Scalar));
+        CompareStrideSequence(metal, cpu, *frontend, {G1080, "AA"});
+        auto warm = ReadMetalTiming(*frontend);
+        SetMetalWorkspaceBudget(*frontend, peak - 1);
+        stride_test::Source input(G1080, deferred ? "AAB" : "AB", 2);
+        Check(RefusedFor([&] { EncodeStrides(metal, input); }, "aggregated-budget"),
+              "stride replacement accepted a budget one byte below the two-slot peak");
+        // A warm A transform (two if deferred) is legitimate. The failed B
+        // replacement itself must not allocate, stage, upload or submit.
+        const unsigned accepted_a = deferred ? 2 : 1;
+        warm.upload_copies += accepted_a;
+        warm.command_buffers += accepted_a;
+        warm.uploaded_bytes += accepted_a * kLargest1080;
+        CheckNoAllocation(warm, ReadMetalTiming(*frontend));
+        if (deferred) {
+            // Late refusal follows one completed pack; only that frame's
+            // state is committed. Retry the uncommitted suffix, not frame 2.
+            const auto first = MakeFrame(kW1080, kH1080, 2);
+            cpu.Encode(first.data(), first.size(), kStride1080);
+        }
+        Check(SameState(cpu.state(), metal.state()), "stride refusal advanced uncommitted frame state");
+        SetMetalWorkspaceBudget(*frontend, peak);
+        CompareStrideSequence(metal, cpu, *frontend, {G1080, "AB", deferred ? 3 : 2});
+        const auto retry = ReadMetalTiming(*frontend);
+        Check(retry.buffer_allocations == warm.buffer_allocations + 42 &&
+                  retry.workspace_generation == warm.workspace_generation + 1 &&
+                  retry.replacement_overlap_bytes == kResident1080 + padded.resident_bytes,
+              "stride retry did not replace one slot at the exact cap");
+    }
+    std::printf("STRIDE budget: initial and deferred refusal at %zu B; exact-cap retries at %zu B\n",
+                peak - 1, peak);
+}
+
+void BorrowedStrideGuard() {
+    auto frontend = MetalFrontend(G1080);
+    const auto input = MakeFrame(kW1080, kH1080, 0);
+    frontend->SubmitTransform(input.data(), input.size(), kW1080, kH1080, kStride1080);
+    const auto first = frontend->CompleteTransform();
+    const auto& band = first.levels[0][0].bands[1];
+    const auto* samples = band.samples();
+    if (!samples || !band.sample_count() || !band.pixels.empty())
+        throw std::runtime_error("expected a live borrowed band");
+    const std::vector<int16_t> before(samples, samples + band.sample_count());
+    frontend->SubmitTransform(input.data(), input.size(), kW1080, kH1080, kStride1080);
+    const auto timing = ReadMetalTiming(*frontend);
+    stride_test::Source padded(G1080, "B");
+    const uint8_t* data;
+    std::size_t bytes, stride;
+    if (!stride_test::Source::Pull(&padded, data, bytes, stride)) throw std::logic_error("missing padded input");
+    const bool refused = ThrowsInvalid([&] { frontend->BeginInputStage(data, bytes, kW1080, kH1080, stride); });
+    Check(refused, "incompatible stage replaced a workspace while its bands were borrowed");
+    CheckNoAllocation(timing, ReadMetalTiming(*frontend));
+    if (refused) Check(std::equal(before.begin(), before.end(), samples), "refused stage damaged a borrowed band");
+    frontend->FinishInputStage();
+    frontend->AbandonTransform();
+}
+
+void ConstantStride4kOverlap() {
+    const FilmScan3Geometry geometry{kW4K, kH4K};
+    using Quality = hypercine::EncodingQuality;
+    auto frontend = MetalFrontend(geometry);
+    for (auto quality : {Quality::Low, Quality::Medium, Quality::High,
+                         Quality::FilmScan1, Quality::FilmScan2, Quality::FilmScan3}) {
+        FilmScan3Encoder metal, cpu;
+        FrontendAccess::Use(metal, frontend);
+        FrontendAccess::Use(cpu, CpuFrontend(geometry, WaveletIsa::Scalar, Cg709Isa::Scalar));
+        metal.SetSessionQuality(quality);
+        cpu.SetSessionQuality(quality);
+        CompareStrideSequence(metal, cpu, *frontend, {geometry, "AAAA"});
+    }
+    const auto timing = ReadMetalTiming(*frontend);
+    Check(timing.overlapped_upload_copies == 12 && timing.command_buffers == 24 &&
+              timing.buffer_allocations == 84 && timing.workspace_generation == 2,
+          "4K constant stride did not keep both slots warm and overlap 12 uploads");
+    std::puts("STRIDE 4K: 24 exact constant-stride packets, 12 overlapped uploads, two warm slots");
+}
+
 template <class F> void Run(const char* name, F fn) {
     try {
         fn();
@@ -821,6 +983,10 @@ int main(int argc, char** argv) {
     Run("refusal-preserves-state", RefusalPreservesState);
     Run("allocation-failure-mid-prepare", AllocationFailureMidPrepare);
     Run("encode-state", EncodeState);
+    Run("mixed-stride-sequences", MixedStrideSequences);
+    Run("mixed-stride-budget-retry", MixedStrideBudgetRetry);
+    Run("borrowed-stride-guard", BorrowedStrideGuard);
+    Run("constant-stride-4k-overlap", ConstantStride4kOverlap);
     getrusage(RUSAGE_SELF, &usage);
     std::printf("Process peak RSS at end: %ld bytes\n", usage.ru_maxrss);
     std::printf("FILMSCAN3-METAL-WORKSPACE %s checks=%d failures=%d\n",
