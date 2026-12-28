@@ -42,13 +42,15 @@ def build_sample(channels=3, wavelets=3, width=1920, height=1080,
                  precision=12, encoded_format=3, num_frames=1,
                  channel_geometry=None, channel_tag=None,
                  duplicate_subband=False, omit_lowpass_channel=None,
-                 bad_trailer=False, declared_channels=None, index_channels=None):
+                 bad_trailer=False, declared_channels=None, index_channels=None,
+                 prescale_table=None):
     """Build a source-shaped synthetic sample; never a real codec output.
 
     `declared_channels` and `index_channels` override their header declarations
     independently for mismatch controls. Both default to the number of planes,
     `channels`. The index precedes the encoded-format tag, as in canonical
-    encoder output.
+    encoder output. `prescale_table` optionally emits the raw tag-83 value; the
+    synthetic sample carries no prescale table unless asked for one.
     """
     subbands = 1 + 3*wavelets
     lowpass_width, lowpass_height = scaled(width, height, wavelets)
@@ -88,6 +90,8 @@ def build_sample(channels=3, wavelets=3, width=1920, height=1080,
     header += tag(71, 120)+tag(84, encoded_format)
     header += tag(13, wavelets)+tag(14, subbands)+tag(15, 2)+tag(16, 3)
     header += tag(20, width)+tag(21, height)+tag(70, precision)
+    if prescale_table is not None:
+        header += tag(83, prescale_table)
     return header + chunk(0x2200, bytes(body))
 
 

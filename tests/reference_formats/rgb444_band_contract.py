@@ -26,11 +26,22 @@ name is unresolved here: CHANNEL_ORDER holds only the source-derived G/R/B
 names, so an index outside that tuple is reported with plane `None` and
 `plane_name_status = 'unresolved'` instead of a guessed 'A'.
 
+A plane geometry that differs from the first plane's lowpass or per-level
+highpass geometry is refused by name: every plane is full-resolution 4:4:4.
+The declared channel count, not the three-plane RGB domain, bounds the channel
+groups. When the header carries the prescale table (tag 83), its decoded
+entries must equal the measured p12 spatial sequence `[0, 2, 2, 0, ...]`; a p10
+table or any other sequence is refused by name. Absence of tag 83 is not
+treated as p10 and is not claimed. Nothing here claims which prescale sequence
+a four-plane RGBA_4444 stream uses: the table is a header declaration, not an
+alpha-plane measurement.
+
 Source anchors are the frozen upstream tree (read-only):
   * upstream/Codec/codec.h            codec tag numbering
   * upstream/Codec/codec.h:465-489   internal ENCODED_FORMAT values
   * upstream/Codec/frame.c:6334-6337  planes 0/1/2 store G/R/B
   * upstream/Codec/wavelet.h:312-315  LH=1, HL=2, HH=3
+  * upstream/Codec/decoder.c:23935    tag 83 extraction value >> (14 - i*2) & 0x3
 """
 import argparse
 import hashlib
@@ -45,6 +56,10 @@ ENCODED_FORMAT_RGBA_4444 = 4
 ENCODED_FORMAT_NAMES = {1: 'YUV_422', 2: 'BAYER', 3: 'RGB_444', 4: 'RGBA_4444',
                         5: 'YUVA_4444'}
 PRECISION_P12 = 12
+PRESCALE_ENTRIES = 8
+# Measured p12 spatial table (docs/ISSUE37_PRESCALE_AUDIT.md); p10 is
+# (0, 2, 0, 0, 0, 0, 0, 0). Only the p12 sequence is accepted here.
+P12_SPATIAL_PRESCALE = (0, 2, 2, 0, 0, 0, 0, 0)
 
 FAMILY_RGB_444 = 'RGB_444'
 FAMILY_RGBA_4444 = 'RGBA_4444'
@@ -91,6 +106,11 @@ class ContractError(ValueError):
 
 def _pair(data, offset):
     return struct.unpack_from('>hH', data, offset)
+
+
+def decode_prescale_table(value):
+    """Decode tag 83 with the frozen decoder extraction (decoder.c:23935)."""
+    return tuple((value >> (14 - i * 2)) & 0x3 for i in range(PRESCALE_ENTRIES))
 
 
 def identify_family(encoded_format, channel_count):
@@ -327,6 +347,12 @@ def measure_packet(data):
     expected_channels = FAMILY_CHANNEL_COUNTS[family]
     if header['precision'] != PRECISION_P12:
         raise ContractError('not a p12 sample')
+    if 'prescale_table' in header:
+        prescale = decode_prescale_table(header['prescale_table'])
+        if prescale != P12_SPATIAL_PRESCALE:
+            raise ContractError(
+                'p12 header prescale table %s does not match the p12 spatial '
+                'sequence %s' % (list(prescale), list(P12_SPATIAL_PRESCALE)))
     if len(index_sizes) != expected_channels or min(index_sizes) <= 0:
         raise ContractError('sample index does not carry %d positive channel sizes'
                             % expected_channels)
@@ -336,6 +362,8 @@ def measure_packet(data):
     for band in bands:
         channels.setdefault(band['channel_index'], []).append(band)
     summary = []
+    reference_lowpass = None
+    reference_levels = {}
     for index in range(expected_channels):
         items = channels.get(index, [])
         low = [b for b in items if b['lowpass']]
@@ -359,6 +387,29 @@ def measure_packet(data):
             present = {o for (declared, o) in measured_levels if declared == level}
             if present != {'LH', 'HL', 'HH'}:
                 raise ContractError('channel %d level %d lacks LH/HL/HH' % (index, level))
+        low_geometry = (low[0]['width'], low[0]['height'])
+        if reference_lowpass is None:
+            reference_lowpass = low_geometry
+        elif low_geometry != reference_lowpass:
+            raise ContractError(
+                'channel %d lowpass geometry differs (not full-resolution 4:4:4)'
+                % index)
+        level_geometry = {}
+        for (declared_level, _orientation), band in measured_levels.items():
+            geometry = (band['width'], band['height'])
+            if (declared_level in level_geometry
+                    and level_geometry[declared_level] != geometry):
+                raise ContractError(
+                    'channel %d level %d highpass geometry differs between '
+                    'orientations' % (index, declared_level))
+            level_geometry[declared_level] = geometry
+        for declared_level, geometry in level_geometry.items():
+            if (declared_level in reference_levels
+                    and reference_levels[declared_level] != geometry):
+                raise ContractError(
+                    'channel %d level %d highpass geometry differs '
+                    '(not full-resolution 4:4:4)' % (index, declared_level))
+            reference_levels[declared_level] = geometry
         plane_name, plane_status = _plane_name(index)
         summary.append({
             'index': index,

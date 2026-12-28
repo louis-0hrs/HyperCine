@@ -18,6 +18,14 @@ import rgb444_band_contract as contract
 from test_rgb444_probe import build_sample, tag, chunk
 
 
+def encode_prescale(levels):
+    """Pack a spatial prescale sequence into a raw tag-83 value."""
+    value = 0
+    for index, level in enumerate(levels):
+        value |= (level & 0x3) << (14 - 2*index)
+    return value
+
+
 class BandContractTests(unittest.TestCase):
     def test_synthetic_sample_is_measured_not_rejected(self):
         measured = contract.measure_packet(build_sample())
@@ -174,6 +182,94 @@ class RGBA4444BandContractTests(unittest.TestCase):
         # The decoder's tag-4/three-channel downgrade belongs to the separate
         # identity boundary; this four-plane measurement refuses the mismatch
         # by name.
+        with self.assertRaisesRegex(
+                contract.ContractError,
+                r'RGBA_4444 requires exactly four channels, sample declares 3'):
+            contract.measure_packet(build_sample(encoded_format=4))
+
+
+class AlphaBoundaryTests(unittest.TestCase):
+    """S5 negative boundaries: named refusals, never an IndexError."""
+
+    def _rgba_sample(self, **overrides):
+        options = dict(channels=4, encoded_format=contract.ENCODED_FORMAT_RGBA_4444)
+        options.update(overrides)
+        return build_sample(**options)
+
+    def test_colour_plane_geometry_mismatch_is_refused(self):
+        # The full-resolution geometry invariant is family-wide, not only a
+        # four-channel rule: a differing RGB plane is refused by name too.
+        sample = build_sample(channel_geometry={
+            1: {'lowpass': (240, 135), 'levels': {
+                1: (960, 540), 2: (480, 270), 3: (120, 68)}}})
+        with self.assertRaisesRegex(
+                contract.ContractError,
+                r'channel 1 level 3 highpass geometry differs'):
+            contract.measure_packet(sample)
+
+    def test_fourth_plane_lowpass_geometry_mismatch_is_refused(self):
+        # Four channels, but the fourth plane's lowpass is half resolution.
+        # The stream is not a full-resolution RGBA_4444 layout.
+        sample = self._rgba_sample(channel_geometry={
+            3: {'lowpass': (120, 68), 'levels': {
+                1: (960, 540), 2: (480, 270), 3: (240, 135)}}})
+        with self.assertRaisesRegex(
+                contract.ContractError,
+                r'channel 3 lowpass geometry differs \(not full-resolution 4:4:4\)'):
+            contract.measure_packet(sample)
+
+    def test_fourth_plane_highpass_geometry_mismatch_is_refused(self):
+        # Fourth plane keeps the full-resolution lowpass but level 3 differs.
+        sample = self._rgba_sample(channel_geometry={
+            3: {'lowpass': (240, 135), 'levels': {
+                1: (960, 540), 2: (480, 270), 3: (120, 68)}}})
+        with self.assertRaisesRegex(
+                contract.ContractError,
+                r'channel 3 level 3 highpass geometry differs '
+                r'\(not full-resolution 4:4:4\)'):
+            contract.measure_packet(sample)
+
+    def test_p12_header_with_p10_prescale_table_is_refused(self):
+        # The p10 spatial table is [0, 2, 0, ...]; a p12 header carrying it
+        # would prescale only one level. Accepted only as the p12 sequence.
+        p10 = encode_prescale((0, 2, 0, 0, 0, 0, 0, 0))
+        self.assertEqual(contract.decode_prescale_table(p10),
+                         (0, 2, 0, 0, 0, 0, 0, 0))
+        with self.assertRaisesRegex(
+                contract.ContractError,
+                r'p12 header prescale table .* does not match the p12 spatial sequence'):
+            contract.measure_packet(build_sample(prescale_table=p10))
+
+    def test_p12_header_with_p12_prescale_table_is_accepted(self):
+        p12 = encode_prescale(contract.P12_SPATIAL_PRESCALE)
+        self.assertEqual(p12, 0x2800)
+        measured = contract.measure_packet(build_sample(prescale_table=p12))
+        self.assertEqual(measured['family'], contract.FAMILY_RGB_444)
+        self.assertEqual(measured['prescale_table'], p12)
+        self.assertEqual(contract.decode_prescale_table(p12),
+                         contract.P12_SPATIAL_PRESCALE)
+
+    def test_p12_header_with_nonstandard_prescale_table_is_refused(self):
+        # Exact-sequence binding: an extra nonzero trailing entry is not the
+        # measured p12 table even though its first three entries agree.
+        wrong = encode_prescale((0, 2, 2, 2, 0, 0, 0, 0))
+        with self.assertRaisesRegex(
+                contract.ContractError,
+                r'p12 header prescale table .* does not match the p12 spatial sequence'):
+            contract.measure_packet(build_sample(prescale_table=wrong))
+
+    def test_p12_header_without_prescale_table_is_not_treated_as_p10(self):
+        # Absence is not a p10 declaration: the synthetic sample carries no
+        # tag 83 and is still measured; this claims nothing about a real
+        # packet that omits the table.
+        measured = contract.measure_packet(build_sample())
+        self.assertIsNone(measured['prescale_table'])
+
+    def test_tag_four_three_channels_boundary_downgrades_in_identity_only(self):
+        # The decoder downgrade is the identity rule's answer; the four-plane
+        # measurement refuses the same declaration by name. The two layers
+        # stay separate instead of one silently masking the other.
+        self.assertEqual(contract.identify_family(4, 3), contract.FAMILY_RGB_444)
         with self.assertRaisesRegex(
                 contract.ContractError,
                 r'RGBA_4444 requires exactly four channels, sample declares 3'):
