@@ -7,6 +7,7 @@
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <iterator>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -150,7 +151,10 @@ void ObserveFinest(const CpuDecodePlane& rows, void* context) {
     for (size_t r = 0; r < 4; ++r)
         HashRow(hash[r / 2], rows.samples.data() + r * rows.stride, rows.width);
 }
-void CheckStages(const Bytes& packet, size_t i) {
+// Independently pinned buffers from the Full chain, in Half/Quarter/Eighth
+// order and packet channel order. The reduced facade is exercised separately.
+using ReducedOracle = std::array<std::array<CpuDecodePlane, 3>, 3>;
+void CheckStages(const Bytes& packet, size_t i, ReducedOracle* oracle = nullptr) {
     std::vector<GpuEntropyBandDescriptor> d;
     DecodeError e{};
     Require(ParseCineFormCpuHostSample(packet.data(), packet.size(), d, &e) &&
@@ -162,6 +166,7 @@ void CheckStages(const Bytes& packet, size_t i) {
             Require(DecodeCpuHostBand(packet.data(), packet.size(), d[ch * 10 + s], bands[s]), label + " entropy");
             Require(Hash(bands[s]) == sdk_stage[i][ch][s], label + " band " + std::to_string(s));
         }
+        if (oracle) (*oracle)[2][ch] = bands[0];
         auto ll = std::move(bands[0]);
         for (size_t s = 1; s < bands.size(); s += 3) {
             CpuDecodePlane next;
@@ -175,6 +180,7 @@ void CheckStages(const Bytes& packet, size_t i) {
                         label + " finest vertical strip");
             } else {
                 Require(Hash(next) == sdk_stage[i][ch][10 + s / 3], label + " inverse stage " + std::to_string(s / 3));
+                if (oracle) (*oracle)[1 - s / 3][ch] = next;
             }
             ll = std::move(next);
         }
@@ -191,7 +197,7 @@ void CheckPicture(Decoder& d, DecodeTicket t, size_t i, const Bytes& golden) {
     Require(d.PollDecode(t).state == DecodeState::Ready && d.WaitForDecode(t).error == DecodeError::None, "ready status");
     HostOutput out;
     Require(d.GetHostOutput(t, &out) && out.plane_count == 3 && out.precision == 10 &&
-            out.width == int(edge) && out.height == int(edge) &&
+            out.width == int(edge) && out.height == int(edge) && out.resolution == DecodeResolution::Full &&
             out.ticket.owner == t.owner && out.ticket.value == t.value, "host output descriptor");
     size_t index = 0;
     for (size_t ch = 0; ch < 3; ++ch) {
@@ -223,9 +229,10 @@ void NoOutput(Decoder& d, DecodeTicket t) {
     Require(!d.GetHostOutput(t, &view) && !view.width && !view.plane_count &&
             !view.planes[1].samples && !view.planes[1].height && !view.ticket, "absent host output is cleared");
 }
-void Failure(Decoder& d, const uint8_t* p, size_t n, DecodeError expected) {
+void Failure(Decoder& d, const uint8_t* p, size_t n, DecodeError expected,
+             const DecodeRequest& request = Request()) {
     DecodeError e{};
-    const auto t = d.QueueDecode(p, n, Request(), &e);
+    const auto t = d.QueueDecode(p, n, request, &e);
     Require(t && e == expected && d.PollDecode(t).state == DecodeState::Failed &&
             d.WaitForDecode(t).error == expected, "failed ticket: expected " + std::to_string(int(expected)) +
                                                 ", got " + std::to_string(int(e)));
@@ -296,9 +303,140 @@ void Rejections(Decoder& d, const Bytes& good, const Bytes& flat) {
     bad[end] |= 1;
     Failure(d, bad.data(), bad.size(), DecodeError::InvalidSample);
 }
+constexpr DecodeResolution reduced_levels[] = {DecodeResolution::Half, DecodeResolution::Quarter,
+                                                DecodeResolution::Eighth};
+size_t CheckReducedPixels(Decoder& decoder, DecodeTicket t, size_t level,
+                          const std::array<CpuDecodePlane, 3>& oracle) {
+    const int extent = int(edge) >> (level + 1);
+    HostOutput out;
+    Require(t && decoder.WaitForDecode(t).state == DecodeState::Ready && decoder.GetHostOutput(t, &out) &&
+            out.plane_count == 3 && out.precision == 10 && out.width == extent && out.height == extent &&
+            out.resolution == reduced_levels[level] && out.ticket.owner == t.owner && out.ticket.value == t.value,
+            "reduced output descriptor");
+    constexpr int packet_channel[] = {0, 2, 1};
+    size_t count = 0;
+    for (int plane = 0; plane < 3; ++plane) {
+        const auto& p = out.planes[plane];
+        const auto& ref = oracle[packet_channel[plane]];
+        const int width = plane == 0 ? extent : extent / 2;
+        Require(p.samples && reinterpret_cast<uintptr_t>(p.samples) % 16 == 0 && p.pitch_bytes == size_t(width) * 2 &&
+                p.width == width && p.height == extent && ref.width == width && ref.height == extent,
+                "reduced 4:2:2 plane geometry/alignment");
+        for (int y = 0; y < extent; ++y) {
+            for (int x = 0; x < width; ++x) {
+                const int raw = ref.samples[size_t(y) * ref.stride + x];
+                // Clipping negative words to zero makes truncating and floor
+                // division equivalent at the public p10 conversion boundary.
+                const int expected = std::min(1023, std::max(raw, 0) >> (level == 2 ? 4 : 2));
+                if (p.samples[size_t(y) * (p.pitch_bytes / 2) + x] != expected)
+                    throw std::runtime_error("reduced exact pixel mismatch: level=" + std::to_string(level) +
+                                             " plane=" + std::to_string(plane) + " x=" + std::to_string(x) +
+                                             " y=" + std::to_string(y));
+                ++count;
+            }
+        }
+    }
+    DeviceOutput device;
+    Require(!decoder.GetDeviceOutput(t, &device) && device.plane_count == 0, "reduced CPU has no device view");
+    return count;
+}
+int RunReduced() {
+    DecoderConfig c;
+    c.backend = DecodeBackend::CpuHost;
+    c.slot_count = 2;
+    Decoder decoder(c);
+    Require(decoder.Initialize() == DecodeError::None && decoder.Capabilities().host_reduced_resolution &&
+            !Decoder().Capabilities().host_reduced_resolution, "reduced CPU capability and setup");
+    size_t primary = 0, replay = 0;
+    // An independent Full p10 flat capture also pins the public code-value
+    // scale: a spatially constant input must not get brighter at Eighth.
+    const auto flat = Read(fixtures / "windows-oracle" / "flat.sdk-p10", edge * edge * 4);
+    Require(flat.size() == edge * edge * 4, "flat full capture extent");
+    constexpr unsigned entropy[] = {0x7f, 0x0f, 0x01};
+    constexpr unsigned inverse[] = {0b110, 0b100, 0};
+    for (size_t i = 0; i < std::size(names); ++i) {
+        const auto packet = Packet(i);
+        ReducedOracle oracle;
+        CheckStages(packet, i, &oracle);
+        std::vector<GpuEntropyBandDescriptor> bands;
+        Require(ParseCineFormCpuHostSample(packet.data(), packet.size(), bands, nullptr) && bands.size() == 30,
+                "reduced parser must index all 30 descriptors");
+        for (size_t level = 0; level < std::size(reduced_levels); ++level) {
+            auto r = Request();
+            r.resolution = reduced_levels[level];
+            CpuDecodedFrame direct;
+            CpuDecodeTrace trace;
+            Require(ReconstructCpuHostFrame(packet.data(), packet.size(), bands, r.resolution, direct, &trace),
+                    "native reduced reconstruction with trace");
+            for (size_t ch = 0; ch < 3; ++ch) {
+                Require(trace.entropy[ch] == entropy[level] && trace.inverse[ch] == inverse[level],
+                        "actual reduced entropy/inverse calls per channel");
+            }
+            // Make omitted bands unavailable *to the worker*, leaving the
+            // packet and its parsed framing unchanged. No valid skip can read
+            // one of these payloads or fall back to Full reconstruction.
+            auto omitted = bands;
+            const size_t first_skipped[] = {7, 4, 1};
+            for (size_t ch = 0; ch < 3; ++ch)
+                for (size_t sb = first_skipped[level]; sb < 10; ++sb)
+                    omitted[ch * 10 + sb].payload_bytes = 0;
+            CpuDecodedFrame skipped;
+            Require(ReconstructCpuHostFrame(packet.data(), packet.size(), omitted, r.resolution, skipped),
+                    "omitted payloads must not be required by the worker");
+            for (size_t plane = 0; plane < 3; ++plane)
+                Require(skipped.planes[plane].samples == direct.planes[plane].samples, "omitted payload isolation");
+            Require(!ReconstructCpuHostFrame(packet.data(), packet.size(), omitted, DecodeResolution::Full, skipped),
+                    "omission control must distinguish full reconstruction");
+
+            DecodeError e{};
+            auto caller_buffer = packet;
+            const auto t = decoder.QueueDecode(caller_buffer.data(), caller_buffer.size(), r, &e);
+            Require(t && e == DecodeError::None, "reduced queue");
+            std::fill(caller_buffer.begin(), caller_buffer.end(), 0);
+            primary += CheckReducedPixels(decoder, t, level, oracle[level]);
+            if (i == 0) {
+                HostOutput view;
+                Require(decoder.GetHostOutput(t, &view), "flat reduced view");
+                constexpr size_t full_plane_start[] = {0, 2 * edge * edge, 3 * edge * edge};
+                for (size_t plane = 0; plane < view.planes.size(); ++plane) {
+                    const size_t start = full_plane_start[plane];
+                    const unsigned code = flat[start] | (unsigned(flat[start + 1]) << 8);
+                    const auto& p = view.planes[plane];
+                    for (int y = 0; y < p.height; ++y)
+                        for (int x = 0; x < p.width; ++x)
+                            Require(p.samples[size_t(y) * (p.pitch_bytes / 2) + x] == code, "flat reduced DC p10 scale");
+                }
+            }
+            Failure(decoder, packet.data(), packet.size() - 1, DecodeError::InvalidSample, r);
+            const auto again = decoder.QueueDecode(packet.data(), packet.size(), r, &e);
+            Require(again && e == DecodeError::None, "reduced replay queue");
+            replay += CheckReducedPixels(decoder, again, level, oracle[level]);
+            CheckReducedPixels(decoder, t, level, oracle[level]); // unaffected by failure and later queue
+            Require(decoder.ReleaseOutput(t) && decoder.ReleaseOutput(again), "release reduced output");
+            NoOutput(decoder, t);
+        }
+    }
+    const auto gradient = Packet(1);
+    DecodeError e{};
+    auto r = Request();
+    r.resolution = static_cast<DecodeResolution>(255);
+    Require(!decoder.QueueDecode(gradient.data(), gradient.size(), r, &e) && e == DecodeError::InvalidRequest,
+            "out-of-range resolution must not fall through to Full");
+    c.maximum_width = 64;
+    Decoder constrained(c);
+    Require(constrained.Initialize() == DecodeError::None, "constrained reduced CPU init");
+    r.resolution = DecodeResolution::Eighth;
+    Failure(constrained, gradient.data(), gradient.size(), DecodeError::InvalidSample, r);
+    Require(primary == 43008 && replay == primary, "reduced comparison coverage");
+    std::cout << "CPU-HOST-REDUCED PASS: 4 packets x 3 levels; " << primary << " active primary + " << replay
+              << " replay samples exact; 21/12/3 entropy calls and 6/3/0 inverse calls per packet\n";
+    return 0;
+}
 } // namespace
 
-int main() try {
+int main(int argc, char** argv) try {
+    if (argc == 2 && std::string(argv[1]) == "reduced") return RunReduced();
+    Require(argc == 1, "expected no argument or reduced");
     DecoderConfig c;
     c.backend = DecodeBackend::CpuHost;
     c.slot_count = 2;

@@ -2,6 +2,7 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "../core/decode_cpu.h"
+#include "../core/decode_spatial_geometry.h"
 #include "../core/standalone_codebook.h"
 #include <algorithm>
 #include <limits>
@@ -117,7 +118,7 @@ Pair Predict(const int16_t* low, size_t step, int i, int length, int high) {
 void CpuDecodePlane::Allocate(int w, int h) {
     width = w;
     height = h;
-    stride = (size_t(w) + 7) & ~size_t(7);
+    stride = decode_spatial::PitchSamples(size_t(w));
     samples.assign(stride * size_t(h), 0);
 }
 
@@ -197,29 +198,54 @@ bool InverseCpuHostStage(const CpuDecodePlane& ll, const CpuDecodePlane& lh,
 }
 
 bool ReconstructCpuHostFrame(const uint8_t* packet, size_t size,
-                             const std::vector<GpuEntropyBandDescriptor>& bands, CpuDecodedFrame& out) {
-    if (bands.size() != 30) return false;
+                             const std::vector<GpuEntropyBandDescriptor>& bands,
+                             DecodeResolution resolution, CpuDecodedFrame& out, CpuDecodeTrace* trace) {
+    using namespace decode_spatial;
+    if (trace) *trace = {};
+    if (!ValidResolution(resolution) || bands.size() != ChannelCount * SubbandsPerChannel) return false;
+    // The strict parser has already validated framing and geometry for all 30
+    // descriptors, including bands whose compressed payload won't be read.
+    const auto& finest_y = bands[FirstHighpass(0)];
+    if (finest_y.width < 32 || finest_y.width > CpuHostMaximumWidth / 2 || finest_y.width % 8 ||
+        finest_y.height < 32 || finest_y.height > CpuHostMaximumHeight / 2 || finest_y.height % 4) return false;
+    const Plan plan{2 * finest_y.width, 2 * finest_y.height, resolution};
     CpuDecodedFrame frame;
-    constexpr int output_index[] = {0, 2, 1}; // CFHD Y/Cr/Cb -> public Y/Cb/Cr
-    for (size_t ch = 0; ch < 3; ++ch) {
-        const auto* d = bands.data() + ch * 10;
+    // Each omitted ordinary inverse supplies a net DC /4; the middle
+    // prescale-2 inverse is DC-neutral apart from its integer rounding.
+    const unsigned shift = resolution == DecodeResolution::Full ? 0u :
+                           resolution == DecodeResolution::Eighth ? 4u : 2u;
+    for (int ch = 0; ch < ChannelCount; ++ch) {
+        const auto* d = bands.data() + ch * SubbandsPerChannel;
+        const auto decode = [&](int sb, CpuDecodePlane& plane) {
+            const auto expected = plan.BandPlane(ch, sb);
+            if (d[sb].channel != ch || d[sb].subband != sb || d[sb].level != BandLevel(sb) ||
+                d[sb].band != BandIndex(sb) || d[sb].width != expected.width || d[sb].height != expected.height ||
+                !DecodeCpuHostBand(packet, size, d[sb], plane)) return false;
+            if (trace) trace->entropy[ch] |= 1u << sb;
+            return true;
+        };
         CpuDecodePlane ll;
-        if (!DecodeCpuHostBand(packet, size, d[0], ll)) return false;
-        for (int sb = 1; sb < 10; sb += 3) {
+        if (!decode(0, ll)) return false;
+        for (int sb = 1; sb < plan.BandCount(); sb += 3) {
             CpuDecodePlane lh, hl, hh, next;
-            if (!DecodeCpuHostBand(packet, size, d[sb], lh) ||
-                !DecodeCpuHostBand(packet, size, d[sb + 1], hl) ||
-                !DecodeCpuHostBand(packet, size, d[sb + 2], hh) ||
+            if (!decode(sb, lh) || !decode(sb + 1, hl) || !decode(sb + 2, hh) ||
                 !InverseCpuHostStage(ll, lh, hl, hh, d[sb].prescale == 2, next)) return false;
+            if (trace) trace->inverse[ch] |= 1u << BandLevel(sb);
             ll = std::move(next);
         }
-        auto& dst = frame.planes[output_index[ch]];
+        const auto expected = plan.Output(ch);
+        if (ll.width != expected.width || ll.height != expected.height) return false;
+        auto& dst = frame.planes[PublicPlaneIndex(ch)];
         dst.width = ll.width;
         dst.height = ll.height;
         dst.stride = ll.stride;
         dst.samples.resize(ll.samples.size());
         std::transform(ll.samples.begin(), ll.samples.end(), dst.samples.begin(),
-                       [](int16_t v) { return static_cast<uint16_t>(std::clamp(int(v), 0, 1023)); });
+                       [shift](int16_t v) {
+                           // Negative values end up at zero regardless of scale.
+                           const auto positive = static_cast<unsigned>(std::max(0, int(v)));
+                           return static_cast<uint16_t>(std::min(1023u, positive >> shift));
+                       });
     }
     out = std::move(frame);
     return true;
