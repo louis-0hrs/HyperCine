@@ -22,26 +22,28 @@ overload of Drafts #538/#578 is not part of this slice and is not claimed.
 
 ## Source anchors
 
-Source anchors revalidated against `main` `0212cedea51dd98b0049a1d8c3d1ebee6469cc15`
-(tree `79e970f987358cc216aec4a69868011aaf4ec69b`). The two wrapper files below
-match that base and are unchanged from the prior reviewed S4 head. No path
-in the frozen reference tree is cited.
+Source anchors revalidated against `main` `a094c9fcd8021ab6e2e9d08288e60668ae948a34`
+(tree `b563a41cdd72d85df1d1564b9c0e61e5510d86e4`). The two wrapper files below
+match that base. Main moved them since the prior reviewed S4 head: a test-hook
+wait wrapper and its header declaration sit before `validate()`, which shifts
+the anchors below without changing a guard. No path in the frozen reference
+tree is cited.
 
 | File | LF SHA-256 | Lines |
 | --- | --- | ---: |
-| `src/core/decode_task_graph.cpp` | `8f8e2efebcbd4a823e0120ac8fe0b2fcf1a8740d44a822dfea9d24493141aa99` | 619 |
-| `src/core/decode_task_graph.h` | `601b802b13c3e4bce7f5dcb2c040a8669d8e946d3daca625b09d9277eb2aad43` | 517 |
+| `src/core/decode_task_graph.cpp` | `dc4db2a0fdc17b923f366498a98a8cb8ae34d55ed10d6014091584168b8598b6` | 633 |
+| `src/core/decode_task_graph.h` | `521cf83510e7a89107fb4be62f6cb881642049eb8248830f2f658d8230294a62` | 523 |
 
 ## The relation derived from source
 
 | Rule id | Function | Signature line | Guard lines |
 | --- | --- | ---: | --- |
-| `producer-existence` | `DecodeTaskGraph::validate()` | 26 | duplicate key 38, duplicate edge 50, producer lookup 52, missing producer 53, cycle 65 |
-| `joint-admission` | `admitted_input()` | 334 | stop/error precedence 340, acquire-load 343, zero version 344, generation 347, joint admission 354 |
-| `plane-key` | `publish_plane()` | 231 | key guard 243, extent 254, budget 258, copy commit 262 |
-| `plane-publication` | `publish_plane()` | 231 | state 237, version 238, field checks 239, extent 254, budget 258, copy commit 262 |
-| `typed-plane` | `input_plane()` | 270 | generation 277, stop/error 278, key comparison 282, `admitted_input()` 286, extent 291 |
-| `producer-relation` | `TaskKey::operator==` | 43 | equality of channel, transform, level, frame and band |
+| `producer-existence` | `DecodeTaskGraph::validate()` | 40 | duplicate key 52, duplicate edge 64, producer lookup 66, missing producer 67, cycle 79 |
+| `joint-admission` | `admitted_input()` | 348 | stop/error precedence 354, acquire-load 357, zero version 358, generation 361, joint admission 368 |
+| `plane-key` | `publish_plane()` | 245 | key guard 257, extent 268, budget 272, copy commit 276 |
+| `plane-publication` | `publish_plane()` | 245 | state 251, version 252, field checks 253, extent 268, budget 272, copy commit 276 |
+| `typed-plane` | `input_plane()` | 284 | generation 291, stop/error 292, key comparison 296, `admitted_input()` 300, extent 305 |
+| `producer-relation` | `TaskKey::operator==` | 49 | equality of channel, transform, level, frame and band |
 
 What the graph admits today:
 
@@ -61,7 +63,7 @@ What the graph admits today:
 - **Typed read.** `input_plane()` binds generation, the full `TaskKey` tuple
   (channel, band, level, transform, frame), `admitted_input()` and the stored
   extent; another band's plane does not satisfy the edge. The untyped
-  `input(index)` declaration at header line 202 is positional and does not
+  `input(index)` declaration at header line 208 is positional and does not
   check channel, band or extent.
 
 ## Enumerated relation

@@ -381,6 +381,8 @@ class DescendantWitness:
     RUN_TIMEOUT = 5
     PARENT_GUARD = 2
     OBSERVATION_WINDOW = 10
+    PUBLICATION_DEADLINE = 10
+    ANNOUNCEMENT_DEADLINE = 10
     CLEANUP_POLL = .05
 
     def __init__(self, *, inherit_capture=False, answer_delay=0,
@@ -452,6 +454,22 @@ class DescendantWitness:
             if time.monotonic() >= deadline:
                 return False
             time.sleep(.01)
+        return True
+
+    @classmethod
+    def wait_for_event(cls, event, deadline):
+        """Wait bounded for a test-harness synchronization event.
+
+        This is only a test-harness ordering witness. It never replaces a
+        production timeout or containment assertion: its deadline is a
+        separate bound, so scheduling the fixture's writer thread is not
+        charged to the cleanup deadline under test. A writer that really
+        hangs still fails at this bound.
+        """
+        while not event.is_set():
+            if time.monotonic() >= deadline:
+                return False
+            time.sleep(cls.CLEANUP_POLL)
         return True
 
     @staticmethod
@@ -784,11 +802,12 @@ def _report(suffix):
                 break
         return False
 
-    def _accept_until_closing(self, listener):
+    def _accept_until_closing(self, listener, seconds=None):
         # Closing a listening socket from another thread need not interrupt
-        # accept() on every platform. Keep the original admission deadline,
-        # but observe cleanup's closing flag within its shorter join budget.
-        deadline = time.monotonic() + self.run_timeout
+        # accept() on every platform. Keep the admission deadline, but
+        # observe cleanup's closing flag within its shorter join budget.
+        limit = self.run_timeout if seconds is None else seconds
+        deadline = time.monotonic() + limit
         while not self.closing:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -961,17 +980,47 @@ sys.stdout.write('ready')
 
     def _accept_parent(self):
         try:
-            connection, _ = self._accept_until_closing(self.stop_listener)
+            connection, _ = self._accept_until_closing(
+                self.stop_listener, self.ANNOUNCEMENT_DEADLINE)
             with self.lock:
                 if self.closing:
                     connection.close()
                     return
                 self.parent_connection = connection
-                connection.settimeout(self.run_timeout)
+                connection.settimeout(self.ANNOUNCEMENT_DEADLINE)
             self.parent_alive = self.receive(
-                connection, 1, time.monotonic() + self.run_timeout) == b'P'
+                connection, 1,
+                time.monotonic() + self.ANNOUNCEMENT_DEADLINE) == b'P'
         except (OSError, AssertionError):
             pass
+
+    def wait_for_parent_announcement(self, test, process=None, seconds=None):
+        """Wait, bounded, for the synthetic parent to announce itself.
+
+        The announcement is a harness synchronization step, not a cleanup
+        deadline: a parent that is slow to start must not fail as though the
+        channel deadline or the production check had failed. Its bound is
+        ``ANNOUNCEMENT_DEADLINE`` unless ``seconds`` names another one, and
+        the fixture accepts the announcement within the same bound. A
+        ``process`` that already exited without announcing is an early
+        exit, named at once with its status, never reported as a slow
+        startup; a process still alive and silent at the bound fails as a
+        delayed startup. This wait decides no process-exit claim; where an
+        assertion promises the parent's exit, ``stop_parent`` observes that
+        exit directly.
+        """
+        bound = self.ANNOUNCEMENT_DEADLINE if seconds is None else seconds
+        deadline = time.monotonic() + bound
+        while not (self.parent_connection is not None and self.parent_alive):
+            if process is not None:
+                status = process.poll()
+                if status is not None:
+                    test.fail('synthetic parent exited before announcing itself '
+                              '(exit %s)' % status)
+            if time.monotonic() >= deadline:
+                test.fail('synthetic parent did not announce itself within %.2f s'
+                          % bound)
+            time.sleep(.01)
 
     def stop_parent(self, test):
         """Stop the synthetic parent through this fixture's own channel.
@@ -1139,9 +1188,13 @@ sys.stdout.write('ready')
             # it; the marker directory is then removed only after the
             # bounded wait for any synthetic process still starting and
             # after a bounded retry of the removal itself.
-            deadline = time.monotonic() + self.RUN_TIMEOUT
-            self.wait_for_started_processes(deadline)
-            self.remove_marker_directory(deadline)
+            wait_deadline = time.monotonic() + self.RUN_TIMEOUT
+            self.wait_for_started_processes(wait_deadline)
+            # The removal retry has its own bound: a process that consumed
+            # the wait above still releases the handles that make rmdir
+            # fail with a non-empty directory error (WinError 145) inside
+            # this window instead of leaving the first error unwrapped.
+            self.remove_marker_directory(time.monotonic() + self.RUN_TIMEOUT)
 
 
 class ProcessControls(unittest.TestCase):
@@ -1347,9 +1400,7 @@ class ProcessControls(unittest.TestCase):
         peer = socket.create_connection(witness.stop_listener.getsockname(), timeout=2)
         self.addCleanup(peer.close)
         peer.sendall(b'P')
-        self.assertTrue(DescendantWitness.wait_until(
-            lambda: witness.parent_connection is not None and witness.parent_alive),
-            'fixture did not accept the synthetic parent')
+        witness.wait_for_parent_announcement(self)
         return peer
 
     def start_running_parent(self, witness):
@@ -1365,6 +1416,30 @@ stop.sendall(b'P')
 stop.close()
 time.sleep(10)
 ''' % (witness.stop_listener.getsockname()[1],))
+        process = subprocess.Popen([sys.executable, '-c', script],
+                                   stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait, 10)
+        self.addCleanup(process.kill)
+        return process
+
+    def start_delayed_parent(self, witness, delay):
+        """A parent that announces itself only after ``delay``, then exits on STOP."""
+        script = witness.report_source() + ('''import socket, sys, time
+_report('.parent')
+time.sleep(%r)
+stop = socket.create_connection(('127.0.0.1', %d), timeout=5)
+stop.sendall(b'P')
+stop.settimeout(30)
+while True:
+    try:
+        message = stop.recv(1)
+    except OSError:
+        sys.exit(0)
+    if message in (b'S', b''):
+        sys.exit(0)
+''' % (delay, witness.stop_listener.getsockname()[1],))
         process = subprocess.Popen([sys.executable, '-c', script],
                                    stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL,
@@ -1424,15 +1499,73 @@ time.sleep(10)
         # a process exit and the direct exit observation has to fail it.
         with DescendantWitness() as witness:
             survivor = self.start_running_parent(witness)
-            self.assertTrue(DescendantWitness.wait_until(
-                lambda: witness.parent_connection is not None and witness.parent_alive),
-                'fixture did not accept the running parent')
+            witness.wait_for_parent_announcement(self, process=survivor)
             with self.assertRaisesRegex(AssertionError,
                                         'synthetic parent did not exit after STOP'):
                 witness.stop_parent(self)
             self.assertTrue(witness.parent_closed, 'endpoint close not witnessed')
             self.assertIsNotNone(witness.parent_pid, 'parent identity not reported')
             self.assertIsNone(survivor.poll(), 'the running parent exited on its own')
+
+    @requires_process_identity
+    def test_parent_announcement_accepts_delayed_startup(self):
+        # A parent that announces after more than the former 2 s poll, but
+        # inside the announcement bound, is a delayed startup and not a launch
+        # failure. The whole positive observation path must still accept:
+        # bounded wait, STOP, witnessed endpoint close and directly observed
+        # exit.
+        delay = 2.3
+        with DescendantWitness() as witness:
+            parent = self.start_delayed_parent(witness, delay)
+            started = time.monotonic()
+            witness.wait_for_parent_announcement(self, process=parent)
+            self.assertGreaterEqual(time.monotonic() - started, 2.0,
+                                    'the startup delay was not exercised')
+            self.assertTrue(witness.parent_alive, 'parent announcement not recorded')
+            witness.stop_parent(self)
+            self.assertTrue(witness.parent_closed, 'endpoint close not witnessed')
+            self.assertEqual(witness.close_evidence, 'EOF after STOP')
+            self.assertIsNotNone(witness.parent_pid, 'parent identity not reported')
+
+    def test_parent_announcement_reports_early_exit(self):
+        # A parent that exits before announcing is an early exit, not a slow
+        # startup: the wait names its status at once instead of consuming
+        # the bound.
+        with DescendantWitness() as witness:
+            process = subprocess.Popen(
+                [sys.executable, '-c', 'import sys; sys.exit(7)'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            self.addCleanup(process.wait, 10)
+            self.addCleanup(process.kill)
+            started = time.monotonic()
+            with self.assertRaisesRegex(
+                    AssertionError,
+                    r'synthetic parent exited before announcing itself \(exit 7\)'):
+                witness.wait_for_parent_announcement(self, process=process,
+                                                     seconds=30)
+            self.assertLess(time.monotonic() - started, 15,
+                            'early exit must not consume the bound')
+
+    def test_parent_announcement_bound_fails_silent_startup(self):
+        # A parent still alive and silent at the bound is a delayed startup
+        # that exceeded it, never reported as an early exit.
+        with DescendantWitness() as witness:
+            process = subprocess.Popen(
+                [sys.executable, '-c', 'import time; time.sleep(30)'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            self.addCleanup(process.wait, 10)
+            self.addCleanup(process.kill)
+            started = time.monotonic()
+            with self.assertRaisesRegex(
+                    AssertionError,
+                    r'synthetic parent did not announce itself within 0\.30 s'):
+                witness.wait_for_parent_announcement(self, process=process,
+                                                     seconds=0.3)
+            self.assertGreaterEqual(time.monotonic() - started, 0.3)
+            self.assertIsNone(process.poll(),
+                              'the silent parent exited before the bound')
 
     def start_witness_parent(self, witness, *, hold_after_ready=False,
                               hold_on_stop=False):
@@ -1586,6 +1719,55 @@ except OSError:
         self.assertEqual(injected, [True], 'cleanup never removed the marker directory')
         self.assertFalse(Path(witness.temp.name).exists(),
                          'late report kept the marker directory alive')
+
+    def test_cleanup_retries_windows_not_empty_error_with_its_own_bound(self):
+        # The hosted Windows teardown failure was OSError [WinError 145]
+        # "The directory is not empty" after the process wait. Simulate it
+        # on both platforms: the first removal fails with WinError 145,
+        # and the retry gets a fresh bounded window after the wait used
+        # its own deadline. The directory must still be gone on success.
+        witness = DescendantWitness()
+        self.addCleanup(shutil.rmtree, witness.temp.name, ignore_errors=True)
+        witness.RUN_TIMEOUT = .2
+        witness.commanded = True
+        waited = []
+        def slow_wait(deadline):
+            waited.append(True)
+            remaining = deadline - time.monotonic()
+            if remaining > 0:
+                time.sleep(remaining)
+        cleanup_attempts = []
+        retry_attempts = []
+        real_temp_rmtree = witness.temp._rmtree
+        def windows_first_rmtree(path, *args, **kwargs):
+            cleanup_attempts.append(path)
+            if len(cleanup_attempts) == 1:
+                error = OSError(145, 'The directory is not empty')
+                error.winerror = 145
+                raise error
+            return real_temp_rmtree(path, *args, **kwargs)
+        real_rmtree = shutil.rmtree
+        def windows_rmtree(path, *args, **kwargs):
+            retry_attempts.append(path)
+            if len(retry_attempts) == 1:
+                error = OSError(145, 'The directory is not empty')
+                error.winerror = 145
+                raise error
+            return real_rmtree(path, *args, **kwargs)
+        with mock.patch.object(witness, 'wait_for_started_processes',
+                               side_effect=slow_wait), \
+                mock.patch.object(witness.temp, '_rmtree',
+                                  side_effect=windows_first_rmtree), \
+                mock.patch('shutil.rmtree', side_effect=windows_rmtree):
+            with witness:
+                pass
+        self.assertTrue(waited, 'process wait did not run')
+        self.assertEqual(len(cleanup_attempts), 1,
+                         'temporary directory cleanup did not run')
+        self.assertEqual(len(retry_attempts), 2,
+                         'removal retry did not use a fresh bounded window')
+        self.assertFalse(Path(witness.temp.name).exists(),
+                         'marker directory survived a transient WinError 145')
 
     def test_cleanup_reports_failure_when_removal_keeps_racing(self):
         # A retry that cannot remove the marker directory before its
@@ -1849,11 +2031,16 @@ pathlib.Path(%r).write_text(
                 self.assertFalse(Path(witness.temp.name).exists(),
                                  'marker directory survived cleanup')
 
-    def assert_cleanup_observes_delayed_child(self, *, publish_spawn_record):
+    def assert_cleanup_observes_delayed_child(self, *, publish_spawn_record,
+                                              observation_budget=None,
+                                              publication_delay=0,
+                                              expect_child=True):
         # The writer may be scheduled before cleanup starts. It must not
         # publish until the actual parent observation, and the child's own
         # complete report must follow an observed missing child report.
         witness = DescendantWitness()
+        if observation_budget is None:
+            observation_budget = witness.PUBLICATION_DEADLINE
         self.addCleanup(witness.temp.cleanup)
         self.addCleanup(witness.listener.close)
         self.addCleanup(witness.stop_listener.close)
@@ -1877,14 +2064,20 @@ pathlib.Path(%r).write_text(
 
         def publish():
             try:
-                if not parent_observed.wait(2):
+                if not witness.wait_for_event(
+                        parent_observed,
+                        time.monotonic() + witness.PUBLICATION_DEADLINE):
                     raise AssertionError('writer never observed the parent observation')
+                if publication_delay:
+                    time.sleep(publication_delay)
                 if publish_spawn_record:
                     phase.write_text('spawning\n%s\n' % parent_token, encoding='utf-8')
                     Path(str(witness.marker) + '.child').write_text(
                         '%d\n%s\n' % (child_pid, parent_token), encoding='utf-8')
                 spawn_published.set()
-                if not release_child.wait(2):
+                if not witness.wait_for_event(
+                        release_child,
+                        time.monotonic() + witness.PUBLICATION_DEADLINE):
                     raise AssertionError('cleanup never read the pending child report')
                 if cancel_publication.is_set():
                     return
@@ -1899,8 +2092,12 @@ pathlib.Path(%r).write_text(
             if pid == parent_pid:
                 self.assertEqual(identity, parent_token)
                 parent_observed.set()
-                self.assertTrue(spawn_published.wait(max(0.0, seconds)),
-                                'writer did not publish the spawn phase')
+                self.assertTrue(
+                    witness.wait_for_event(
+                        spawn_published,
+                        time.monotonic() + witness.PUBLICATION_DEADLINE),
+                    'writer did not publish the spawn phase within %g s'
+                    % witness.PUBLICATION_DEADLINE)
                 return not publish_spawn_record
             return True
 
@@ -1915,23 +2112,31 @@ pathlib.Path(%r).write_text(
 
         writer = threading.Thread(target=publish, daemon=True)
         writer.start()
-        self.addCleanup(writer.join, 2)
+        self.addCleanup(writer.join, witness.PUBLICATION_DEADLINE)
         try:
             with mock.patch.object(sys.modules[__name__], 'observe_process_exit',
                                    side_effect=observe), \
                     mock.patch.object(witness, 'read_report', side_effect=observe_report):
-                witness.wait_for_started_processes(time.monotonic() + 2)
+                witness.wait_for_started_processes(
+                    time.monotonic() + observation_budget)
         finally:
             if not child_pending.is_set():
                 cancel_publication.set()
                 release_child.set()
-            writer.join(timeout=2)
+            writer.join(timeout=witness.PUBLICATION_DEADLINE)
         self.assertFalse(writer.is_alive(), 'publication thread did not finish')
-        self.assertEqual(calls, [(parent_pid, parent_token), (child_pid, child_token)],
-                         'the matching descendant report was never observed')
+        if expect_child:
+            self.assertEqual(
+                calls, [(parent_pid, parent_token), (child_pid, child_token)],
+                'the matching descendant report was never observed')
+        else:
+            self.assertIn((parent_pid, parent_token), calls,
+                          'the parent observation did not run')
         self.assertTrue(child_pending.is_set(), 'cleanup never observed a pending child')
         self.assertFalse(writer_errors, 'publication failed: %r' % writer_errors)
         self.assertTrue(writer_finished.is_set(), 'child report was not fully published')
+        self.assertTrue(spawn_published.is_set(),
+                        'writer did not publish the spawn phase')
 
     @requires_process_identity
     def test_cleanup_does_not_infer_no_child_from_a_missing_spawn_record(self):
@@ -1945,6 +2150,16 @@ pathlib.Path(%r).write_text(
         # Both the complete spawn record and descendant report appear only
         # after cleanup began observing the parent.
         self.assert_cleanup_observes_delayed_child(publish_spawn_record=True)
+
+    @requires_process_identity
+    def test_delayed_spawn_phase_publication_is_bounded_not_immediate(self):
+        # A writer that publishes after a short observation budget must
+        # not turn into an immediate assertion failure: the harness waits
+        # bounded for the publication, and an expired production deadline
+        # still ends the descendant wait without an unbounded pass.
+        self.assert_cleanup_observes_delayed_child(
+            publish_spawn_record=True, observation_budget=.01,
+            publication_delay=.15, expect_child=False)
 
     @requires_process_identity
     def test_instance_token_never_names_another_instance(self):

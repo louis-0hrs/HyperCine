@@ -82,14 +82,14 @@ class CommittedRecordTests(unittest.TestCase):
 
     def test_source_region_lines_match_the_documented_anchors(self):
         record = contract.validate()
-        self.assertEqual(record["validate"]["signature_line"], 26)
-        self.assertEqual(record["validate"]["missing_producer_line"], 53)
-        self.assertEqual(record["admitted_input"]["signature_line"], 334)
-        self.assertEqual(record["admitted_input"]["joint_admission_line"], 354)
-        self.assertEqual(record["publish_plane"]["signature_line"], 231)
-        self.assertEqual(record["publish_plane"]["key_guard_line"], 243)
-        self.assertEqual(record["input_plane"]["identity_line"], 282)
-        self.assertEqual(record["task_key"]["equality_line"], 43)
+        self.assertEqual(record["validate"]["signature_line"], 40)
+        self.assertEqual(record["validate"]["missing_producer_line"], 67)
+        self.assertEqual(record["admitted_input"]["signature_line"], 348)
+        self.assertEqual(record["admitted_input"]["joint_admission_line"], 368)
+        self.assertEqual(record["publish_plane"]["signature_line"], 245)
+        self.assertEqual(record["publish_plane"]["key_guard_line"], 257)
+        self.assertEqual(record["input_plane"]["identity_line"], 296)
+        self.assertEqual(record["task_key"]["equality_line"], 49)
 
 
 class RecordRefusalTests(unittest.TestCase):
@@ -167,8 +167,8 @@ class ScratchDriftTests(unittest.TestCase):
         self.assertEqual(text.count(marker), 1)
         write_lf(path, text.replace(marker, "// extra note\n" + marker, 1))
         record = contract.validate(self.root)
-        self.assertEqual(record["validate"]["signature_line"], 27)
-        self.assertEqual(record["publish_plane"]["key_guard_line"], 244)
+        self.assertEqual(record["validate"]["signature_line"], 41)
+        self.assertEqual(record["publish_plane"]["key_guard_line"], 258)
 
 
 class SelfTestTests(unittest.TestCase):
