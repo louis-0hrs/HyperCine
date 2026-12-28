@@ -1731,6 +1731,9 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(rgb444_rg48_f1_sources PROPERTIES TIMEOUT 300)
         endif()
         add_subdirectory(tests/scalar_inverse_research)
+        # Issue #782 first slice: test-only reduced-resolution geometry and CPU
+        # synthetic-band reference; registered in the strict standalone inventory.
+        add_subdirectory(tests/reduced_decode_reference)
         add_test(NAME original_descale_review_contract
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_original_descale_review.py")
         add_test(NAME gop2_original_stage_contract

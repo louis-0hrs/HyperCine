@@ -163,6 +163,9 @@ REQUIRED |= {'standalone_external_' + size for size in
 REQUIRED |= {'scalar_inverse_arithmetic', 'scalar_inverse_rejection', 'scalar_inverse_vectors',
              'scalar_inverse_replay_contract', 'scalar_inverse_oracle_derivation_contract',
              'original_descale_review_contract'} | {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #782: losing the reduced-resolution geometry and CPU band-plan contract would
+# let a reduced request silently fall back to full decode or mis-size its stages.
+REQUIRED |= {'reduced_decode_reference'}
 
 # Mandatory only for a Metal build; checked as commands, not just names.
 METAL_WORKSPACE_COMMAND_SPECS = {
@@ -667,6 +670,8 @@ REQUIRED_COMMAND_SPECS = {
     'quality_state_corpus_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_quality_state_corpus.py',), ('oracle-contract', 'quality',), 30),
     'quality_state_unit': (('{target:test_quality_state}',), ('cpu', 'quality',), 60),
     'reference_decode_contract': (('{python}', '-B', '{source}/tests/reference_decode/test_contract.py',), ('reference-decoder-contract', 'synthetic',), 120),
+    # #782: first reduced-resolution geometry and CPU synthetic-band reference.
+    'reduced_decode_reference': (('{target:tests/reduced_decode_reference/test_reduced_decode_reference}',), ('scheduler', 'validation',), 60),
     'rgb444_allocation_failure': (('{target:tests/rgb444_boundary/test_rgb444_allocation}',), ('cpu', 'negative-control', 'rgb444',), 20),
     'rgb444_frame_rejection': (('{target:test_rgb444_frame}', 'rejection',), ('cpu', 'negative-control', 'rgb444',), 60),
     'rgb444_frame_storage': (('{target:test_rgb444_frame}', 'storage',), ('cpu', 'rgb444',), 60),
