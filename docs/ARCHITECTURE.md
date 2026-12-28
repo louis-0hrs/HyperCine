@@ -186,7 +186,30 @@ The upstream reference code (`upstream/`) is organized as follows:
 
 **Separate SDK-free standalone (`src/cpu/`, `src/core/standalone_encoder.cpp`, `src/core/filmscan3_encoder.cpp`):** This encoder is independent of GoPro SDK linkage. Its scalar CPU routines perform format-specific conversion and wavelet processing. Optional `HYPERCINE_ENABLE_METAL=ON` adds the experimental macOS FilmScan 3 GPU frontend; quantization, stateful rate control, VLC/packet writing and metadata remain host-side. Its validation domain is narrower than the CUDA throughput matrix.
 
-**Decoder research:** The reference decoder uses the original GoPro SDK. A separate portable decode DAG models producer/consumer dependencies but does **not** yet parse, entropy-decode, reconstruct and output arbitrary CFHD frames. Draft decoder work should not be presented as a shipping backend. See [decoder scheduler design](WAVELET_DEPENDENCY_SCHEDULING_144.md) and [task graph](DECODE_TASK_GRAPH_147.md).
+### HyperCine decoder foundation (mainline, not a decoding backend)
+
+[Issue #16 S1](https://github.com/louis-0hrs/HyperCine/pull/758) landed the
+[`HyperCine::Decoder` facade](../include/hypercine/decoder.h), a CFHD sample
+parser, a host worker pool, and backend stubs. The in-tree CMake target
+`HyperCine::Decoder` is available in both the SDK and SDK-free standalone
+builds through [the decoder foundation module](../cmake/decoder_foundation.cmake).
+Linking the target or including the header does not make pixel decoding
+available. The current foundation links the stubs, not a CUDA reconstruction
+backend; enabling the CUDA encoder does not change that wiring.
+
+For a valid configuration in the CPU/CUDA-off build, `Initialize()` returns
+`DecodeError::BackendUnavailable`, `IsInitialized()` stays false, and
+`QueueDecode()` returns an empty ticket with `DecodeError::NotInitialized`.
+[`test_decoder_cpu`](../tests/test_decoder_cpu.cpp) checks these refusal
+semantics separately from worker-pool lifecycle behavior. There is no
+implicit software or GoPro SDK fallback behind the facade. None of these
+checks qualifies reconstructed pixels, interlaced/FIELDPLUS output, or a
+production decoder backend.
+
+The GoPro SDK decoder is a separate legacy CFHD interoperability peer. The
+portable decode DAG is also separate: it models producer/consumer dependencies,
+not packet-to-pixels decoding. See the [decoder scheduler design](WAVELET_DEPENDENCY_SCHEDULING_144.md),
+[task graph](DECODE_TASK_GRAPH_147.md), and [mainline decoder integration issue](https://github.com/louis-0hrs/HyperCine/issues/16).
 
 ### Concurrency and safety distinction
 
