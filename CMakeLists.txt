@@ -1806,6 +1806,11 @@ if(HYPERCINE_BUILD_STANDALONE)
         # must be a tested rule rather than an assumption in the probe.
         add_test(NAME rgba4444_family_identity COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_identity.py")
+        # Issue #18 S4: the synthetic RGBA4444 p12 reference-model report. The
+        # gate regenerates the committed report from the deterministic fixture;
+        # it is not an original-packet, alpha-pixel or production claim.
+        add_test(NAME rgba4444_reference_report COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_reference.py")
         # Issue #37: the format-specific p12 band table pinned from the corpus.
         # Synthetic cases always run; the corpus comparison runs when the private
         # F1 root is configured through HYPERCINE_RGB444_F1_ROOT.
@@ -2076,6 +2081,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(rgb444_rg48_replay_contract PROPERTIES LABELS "rg48;rgb444;validation" TIMEOUT 120)
         set_tests_properties(rgb444_packet_probe PROPERTIES LABELS "rgb444;validation" TIMEOUT 60)
         set_tests_properties(rgba4444_family_identity PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
+        set_tests_properties(rgba4444_reference_report PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
         set_tests_properties(original_descale_review_contract
             PROPERTIES LABELS "scheduler;validation" TIMEOUT 900)
         set_tests_properties(optimized_standalone_acceptance PROPERTIES LABELS "standalone;validation" TIMEOUT 120)
