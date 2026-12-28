@@ -417,6 +417,14 @@ if(HYPERCINE_BUILD_TESTS)
     add_test(NAME wavelet_cpu_bounds COMMAND test_wavelet_cpu_bounds)
     set_tests_properties(wavelet_cpu_bounds PROPERTIES LABELS "cpu;api;memory-safety")
 
+    # Issue #47: pin the scalar CPU arithmetic witness on a synthetic flat
+    # 4:2:2 fixture. No wire-contract or Metal claim.
+    add_executable(test_inverse_cpu_arithmetic tests/test_inverse_cpu_arithmetic.cpp src/cpu/wavelet_cpu.cpp)
+    target_include_directories(test_inverse_cpu_arithmetic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    add_test(NAME cpu_inverse_arithmetic_discriminator COMMAND test_inverse_cpu_arithmetic)
+    set_tests_properties(cpu_inverse_arithmetic_discriminator PROPERTIES
+        LABELS "cpu;wavelet;arithmetic" TIMEOUT 60)
+
     # hypercine.h exposes upstream type definitions. Check it only in SDK mode;
     # the strict standalone compile database must remain entirely SDK-free.
     if(HYPERCINE_BUILD_UPSTREAM AND NOT HYPERCINE_BUILD_STANDALONE AND NOT HYPERCINE_BUILD_QUALITY_STATE_ONLY)
@@ -437,6 +445,8 @@ if(HYPERCINE_BUILD_TESTS)
 endif()
 
 option(HYPERCINE_ENABLE_VULKAN "Enable experimental Vulkan compute FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION "Register the NVIDIA A2 S24 host-cached-memory qualification test" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION "Register the NVIDIA A2 S25 4K host-cached-memory qualification test" OFF)
 option(HYPERCINE_ENABLE_VULKAN_INVERSE "Enable internal Vulkan inverse 2-6 experiment" OFF)
 if(HYPERCINE_ENABLE_VULKAN_INVERSE AND (NOT HYPERCINE_ENABLE_VULKAN OR NOT HYPERCINE_BUILD_STANDALONE))
     message(FATAL_ERROR "Vulkan inverse requires HYPERCINE_ENABLE_VULKAN=ON and HYPERCINE_BUILD_STANDALONE=ON")
@@ -837,6 +847,18 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME wavelet_isa_session_policy COMMAND test_wavelet_isa_policy)
         set_tests_properties(wavelet_isa_session_policy PROPERTIES
             LABELS "cpu;neon;concurrency" TIMEOUT 600)
+
+        # Issue #45: a constructor failure after one live worker must join and
+        # return through the existing error contract. Also the scalar-vs-NEON
+        # CG709 composition on one writer and one wavelet.
+        add_executable(test_launch_guard tests/test_launch_guard.cpp)
+        target_include_directories(test_launch_guard PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        target_link_libraries(test_launch_guard PRIVATE hypercine_standalone Threads::Threads)
+        add_test(NAME launch_guard_and_cg709_compose COMMAND test_launch_guard)
+        set_tests_properties(launch_guard_and_cg709_compose PROPERTIES
+            LABELS "cpu;neon;concurrency" TIMEOUT 600)
         # Issue #70 / #259, M1 task C: the scenario is not "one session keeps its
         # kernel" but "two complete encoders run at the same time with different
         # ISAs". A per-call decision over shared state can pass the single-session
@@ -1195,6 +1217,15 @@ if(HYPERCINE_BUILD_STANDALONE)
             target_link_libraries(test_metal_filmscan3_4k PRIVATE hypercine_standalone)
             add_test(NAME filmscan3_metal_4k_encoder COMMAND test_metal_filmscan3_4k)
             set_tests_properties(filmscan3_metal_4k_encoder PROPERTIES LABELS "metal;gpu-required" TIMEOUT 1800)
+            # #45 S3: workspace admission before any allocation, replacement
+            # overlap and rollback observation, and warm-path reuse.
+            add_executable(test_metal_filmscan3_workspace tests/test_metal_filmscan3_workspace.cpp)
+            target_link_libraries(test_metal_filmscan3_workspace PRIVATE hypercine_standalone)
+            add_test(NAME filmscan3_metal_workspace COMMAND test_metal_filmscan3_workspace)
+            set_tests_properties(filmscan3_metal_workspace PROPERTIES LABELS "metal;gpu-required;workspace;memory" TIMEOUT 1800)
+            add_test(NAME filmscan3_metal_workspace_peak COMMAND test_metal_filmscan3_workspace --peak)
+            set_tests_properties(filmscan3_metal_workspace_peak PROPERTIES
+                LABELS "metal;gpu-required;workspace;memory" RUN_SERIAL TRUE TIMEOUT 1800)
             # Same host tool/writer, with mandatory Metal and per-stage scalar audit.
             add_executable(test_metal_inverse26 tests/test_metal_inverse26.cpp)
             target_include_directories(test_metal_inverse26 PRIVATE
@@ -1236,8 +1267,10 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_executable(test_vulkan_packet_parity tests/test_vulkan_packet_parity.cpp)
             target_link_libraries(test_vulkan_packet_parity PRIVATE hypercine_standalone)
             add_test(NAME vulkan_packet_parity COMMAND test_vulkan_packet_parity)
+            # Ordinary optional registration: exits 77 without a device. Explicit
+            # --gpu-required runs remain separate native evidence.
             set_tests_properties(vulkan_packet_parity PROPERTIES
-                LABELS "vulkan;encoder" SKIP_RETURN_CODE 77)
+                LABELS "vulkan;encoder" SKIP_RETURN_CODE 77 TIMEOUT 1800)
 
             # CPU<->Vulkan parity. GPU-required run fails closed when no Vulkan
             # compute device is usable; the same binary is a skip when not required.
@@ -1319,6 +1352,51 @@ if(HYPERCINE_BUILD_STANDALONE)
                             --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
                 set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
                     LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
+                # #420 S24: host-cached-memory gate. Test-only; Linux-only.
+                add_executable(test_vulkan_host_cached_memory tests/test_vulkan_host_cached_memory.cpp)
+                target_link_libraries(test_vulkan_host_cached_memory PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_host_cached_memory COMMAND test_vulkan_host_cached_memory)
+                set_tests_properties(vulkan_host_cached_memory PROPERTIES
+                    LABELS "vulkan;linux" TIMEOUT 300 RUN_SERIAL TRUE)
+                # #420 S24 optional NVIDIA A2 qualification entry. OFF keeps the
+                # default parity/controls inventory unchanged; ON adds a
+                # separate named test that refuses every non-A2 session and
+                # requires all three wall ceilings.
+                if(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION)
+                    add_test(NAME vulkan_host_cached_memory_a2
+                        COMMAND test_vulkan_host_cached_memory --require-a2)
+                    set_tests_properties(vulkan_host_cached_memory_a2 PROPERTIES
+                        LABELS "vulkan;a2-qualification;linux" TIMEOUT 300 RUN_SERIAL TRUE)
+                endif()
+                # #420 S24 selector gate: portable, no Vulkan loader or device.
+                # It calls the production admission helper used by
+                # pick_buffer_memory_type(), and is separate from the A2 timing
+                # gate above.
+                add_executable(test_vulkan_memory_selector tests/test_vulkan_memory_selector.cpp)
+                target_sources(test_vulkan_memory_selector PRIVATE src/vulkan/vulkan_admission.cpp)
+                target_include_directories(test_vulkan_memory_selector PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
+                target_link_libraries(test_vulkan_memory_selector PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_memory_selector_controls COMMAND test_vulkan_memory_selector)
+                set_tests_properties(vulkan_memory_selector_controls PROPERTIES
+                    LABELS "vulkan;memory-selector;linux" TIMEOUT 120)
+            endif()
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(test_vulkan_host_cached_memory_4k tests/test_vulkan_host_cached_memory_4k.cpp)
+                target_link_libraries(test_vulkan_host_cached_memory_4k PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_host_cached_memory_4k COMMAND test_vulkan_host_cached_memory_4k)
+                set_tests_properties(vulkan_host_cached_memory_4k PROPERTIES
+                    LABELS "vulkan;linux" TIMEOUT 600 RUN_SERIAL TRUE)
+                # #420 S25 optional NVIDIA A2 qualification entry. OFF keeps
+                # the default correctness inventory (parity/readback and
+                # negative controls) green on any Vulkan host; ON adds a
+                # separate named test that refuses every non-A2 session and
+                # enforces the calibrated 260/150/170 ms 4K ceilings.
+                if(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION)
+                    add_test(NAME vulkan_host_cached_memory_4k_a2
+                        COMMAND test_vulkan_host_cached_memory_4k --require-a2)
+                    set_tests_properties(vulkan_host_cached_memory_4k_a2 PROPERTIES
+                        LABELS "vulkan;a2-qualification;linux" TIMEOUT 600 RUN_SERIAL TRUE)
+                endif()
             endif()
             # #420 S5a: 1080p throughput table, test-only. S5b rollback
             # accounting is blocked on #423 and is not implemented here.
@@ -1535,6 +1613,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_filmscan3_memory tests/test_filmscan3_memory.cpp)
         target_link_libraries(test_filmscan3_memory PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_memory COMMAND test_filmscan3_memory)
+        set_tests_properties(filmscan3_memory PROPERTIES LABELS "cpu;validation;memory" TIMEOUT 60)
+        # #45 S2: S1 workspace admission before any factory/allocation.
+        add_executable(test_filmscan3_memory_admission tests/test_filmscan3_memory_admission.cpp)
+        target_link_libraries(test_filmscan3_memory_admission PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_memory_admission COMMAND test_filmscan3_memory_admission)
+        set_tests_properties(filmscan3_memory_admission PROPERTIES
+            LABELS "cpu;validation;memory" TIMEOUT 60)
 
         # #48 S2: the 12K/17K session answer and a refusal that allocates nothing.
         # Kept apart from the FFmpeg-gated capability matrix so this admission gate
