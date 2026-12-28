@@ -458,6 +458,18 @@ if(HYPERCINE_BUILD_TESTS)
     set_tests_properties(cpu_inverse_arithmetic_discriminator PROPERTIES
         LABELS "cpu;wavelet;arithmetic" TIMEOUT 60)
 
+    # Issue #47 diagnostic: replay the actual gradient/canonical fixture bands
+    # and pin the remaining p10-plane tail/border differences and intermediate
+    # values. This is a diagnostic witness, not an inverse change and not an
+    # Apple, wire-contract or qualified-picture claim.
+    add_executable(test_inverse_plane_tail tests/test_inverse_plane_tail.cpp src/cpu/wavelet_cpu.cpp)
+    target_include_directories(test_inverse_plane_tail PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_definitions(test_inverse_plane_tail PRIVATE
+        "HYPERCINE_INVERSE_TAIL_FIXTURES=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures\"")
+    add_test(NAME cpu_inverse_plane_tail COMMAND test_inverse_plane_tail)
+    set_tests_properties(cpu_inverse_plane_tail PROPERTIES
+        LABELS "cpu;wavelet;arithmetic" TIMEOUT 60)
+
     # hypercine.h exposes upstream type definitions. Check it only in SDK mode;
     # the strict standalone compile database must remain entirely SDK-free.
     if(HYPERCINE_BUILD_UPSTREAM AND NOT HYPERCINE_BUILD_STANDALONE AND NOT HYPERCINE_BUILD_QUALITY_STATE_ONLY)
@@ -903,6 +915,18 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_wavelet_isa_policy PRIVATE hypercine_standalone Threads::Threads)
         add_test(NAME wavelet_isa_session_policy COMMAND test_wavelet_isa_policy)
         set_tests_properties(wavelet_isa_session_policy PROPERTIES
+            LABELS "cpu;neon;concurrency" TIMEOUT 600)
+
+        # Issue #45: a constructor failure after one live worker must join and
+        # return through the existing error contract. Also the scalar-vs-NEON
+        # CG709 composition on one writer and one wavelet.
+        add_executable(test_launch_guard tests/test_launch_guard.cpp)
+        target_include_directories(test_launch_guard PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        target_link_libraries(test_launch_guard PRIVATE hypercine_standalone Threads::Threads)
+        add_test(NAME launch_guard_and_cg709_compose COMMAND test_launch_guard)
+        set_tests_properties(launch_guard_and_cg709_compose PROPERTIES
             LABELS "cpu;neon;concurrency" TIMEOUT 600)
         # Issue #70 / #259, M1 task C: the scenario is not "one session keeps its
         # kernel" but "two complete encoders run at the same time with different

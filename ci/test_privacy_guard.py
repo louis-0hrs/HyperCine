@@ -113,6 +113,32 @@ class RuleTests(unittest.TestCase):
             with self.subTest(value=value):
                 self.assertIn("PERSONAL_ABSOLUTE_PATH", self.codes(value))
 
+    def test_private_and_root_paths_remain_personal(self):
+        for value in ("/root/" + "private.txt",
+                      "/root/" + "runner/config.json",
+                      "~/" + "private/project",
+                      "/home/" + "private/work",
+                      "/Users/" + "private/work",
+                      "C:" + "\\Users\\" + "private\\work",
+                      "/c/Users/" + "private/work"):
+            with self.subTest(value=value):
+                self.assertIn("PERSONAL_ABSOLUTE_PATH", self.codes(value))
+
+    def test_runner_exception_does_not_suppress_other_rules(self):
+        cases = (
+            ("/home/" + "runner/10." + "1.2.3", "PRIVATE_IPV4"),
+            ("C:" + "\\Users\\" + "runner\\password" + "=BadSecret123",
+             "POSSIBLE_CREDENTIAL"),
+            ("/c/Users/" + "runner/\\\\" + "TESTNAS\\golden", "NETWORK_SHARE"),
+            ("/Users/" + "runner/node" + ".internal", "PRIVATE_HOSTNAME"),
+            ("/home/" + "runner/ghp_" + "A" * 24, "TOKEN_PATTERN"),
+        )
+        for value, rule in cases:
+            with self.subTest(value=value):
+                codes = self.codes(value)
+                self.assertNotIn("PERSONAL_ABSOLUTE_PATH", codes)
+                self.assertIn(rule, codes)
+
     def test_msys_path_in_added_diff_is_redacted(self):
         sample = "/" + "c/" + "Users/" + "synthetic-agent/build/run.sh"
         patch = "\n".join((
@@ -562,6 +588,96 @@ class GitIntegrationTests(unittest.TestCase):
             self.assertEqual(1, result.returncode)
             self.assertIn("PRIVATE_IPV4", result.stderr)
             self.assertNotIn(private_example, result.stderr)
+
+
+class PublicRunnerHomeIntegrationTests(unittest.TestCase):
+    def setUp(self):
+        self.work = tempfile.TemporaryDirectory()
+        self.addCleanup(self.work.cleanup)
+        self.cwd = Path(self.work.name)
+        self.env = os.environ.copy()
+        for key in tuple(self.env):
+            if key.startswith(("GIT_AUTHOR_", "GIT_COMMITTER_")):
+                del self.env[key]
+        self.env.update(GIT_CONFIG_GLOBAL=os.devnull, GIT_CONFIG_NOSYSTEM="1")
+        self.git("init", "-q")
+        self.git("config", "user.name", "Privacy Test")
+        self.git("config", "user.email", "privacy-test@example.invalid")
+        (self.cwd / "safe.txt").write_text("safe\n", encoding="utf-8")
+        self.git("add", "safe.txt")
+        self.git("commit", "-qm", "baseline")
+        self.base = self.git("rev-parse", "HEAD").strip()
+
+    def git(self, *args):
+        return subprocess.run(["git", *args], cwd=self.cwd, env=self.env,
+                              check=True, stdout=subprocess.PIPE,
+                              stderr=subprocess.PIPE, text=True).stdout
+
+    def scan(self, *args):
+        return subprocess.run([sys.executable, str(Path(guard.__file__).resolve()),
+                               *args], cwd=self.cwd, env=self.env, text=True,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE)
+
+    def test_public_runner_paths_pass_and_private_sentinels_are_redacted(self):
+        runner_lines = (
+            "home=/home/" + "runner/CI_HOME_SENTINEL",
+            "users=/Users/" + "runner/CI_USERS_SENTINEL",
+            "win=C:" + "\\Users\\" + "runner\\CI_WIN_SENTINEL",
+            "msys=/c/Users/" + "runner/CI_MSYS_SENTINEL",
+        )
+        (self.cwd / "runner.txt").write_text(
+            "\n".join(runner_lines) + "\n", encoding="utf-8")
+        self.git("add", "runner.txt")
+        result = self.scan("--staged")
+        self.assertEqual(0, result.returncode, result.stderr)
+        self.git("commit", "-qm", "public runner fixture paths")
+        runner_head = self.git("rev-parse", "HEAD").strip()
+        for mode in (("--commit", "HEAD"),
+                     ("--commits", self.base + "..HEAD")):
+            with self.subTest(mode=mode):
+                result = self.scan(*mode)
+                self.assertEqual(0, result.returncode, result.stderr)
+
+        private_lines = (
+            "home=/home/" + "worker/PRIV_HOME_SENTINEL",
+            "root=/root/" + "PRIV_ROOT_SENTINEL",
+            "users=/Users/" + "private/PRIV_USERS_SENTINEL",
+            "near=/home/" + "runner2/PRIV_NEAR_SENTINEL",
+            "win=C:" + "\\Users\\" + "worker\\PRIV_WIN_SENTINEL",
+            "msys=/c/Users/" + "worker/PRIV_MSYS_SENTINEL",
+            "tilde=~/" + "PRIV_TILDE_SENTINEL",
+        )
+        (self.cwd / "private.txt").write_text(
+            "\n".join(private_lines) + "\n", encoding="utf-8")
+        self.git("add", "private.txt")
+        result = self.scan("--staged")
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.git("commit", "-qm", "private fixture paths")
+        checks = [("--commit", "HEAD"),
+                  ("--commits", runner_head + "..HEAD")]
+        for mode in checks:
+            with self.subTest(mode=mode):
+                result = self.scan(*mode)
+                self.assertEqual(1, result.returncode, result.stdout)
+                self.assertEqual(
+                    len(private_lines),
+                    result.stderr.count("PERSONAL_ABSOLUTE_PATH"))
+                for sentinel in ("PRIV_HOME_SENTINEL", "PRIV_ROOT_SENTINEL",
+                                 "PRIV_USERS_SENTINEL", "PRIV_NEAR_SENTINEL",
+                                 "PRIV_WIN_SENTINEL", "PRIV_MSYS_SENTINEL",
+                                 "PRIV_TILDE_SENTINEL"):
+                    self.assertNotIn(sentinel, result.stdout + result.stderr)
+
+        (self.cwd / "runner_ip.txt").write_text(
+            "path=/home/" + "runner/RAW_IP_SENTINEL/10." + "3.4.5\n",
+            encoding="utf-8")
+        self.git("add", "runner_ip.txt")
+        result = self.scan("--staged")
+        self.assertEqual(1, result.returncode, result.stdout)
+        self.assertIn("PRIVATE_IPV4", result.stderr)
+        self.assertNotIn("PERSONAL_ABSOLUTE_PATH", result.stderr)
+        self.assertNotIn("RAW_IP_SENTINEL", result.stdout + result.stderr)
+        self.assertNotIn("10." + "3.4.5", result.stdout + result.stderr)
 
 
 class IdentityIntegrationTests(unittest.TestCase):

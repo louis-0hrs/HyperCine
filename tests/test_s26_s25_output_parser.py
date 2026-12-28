@@ -9,9 +9,11 @@
 # and no-op rows; every failure must raise or exit non-zero, never skip.
 
 import importlib.util
+import json
 import os
 import subprocess
 import sys
+import tempfile
 import unittest
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -81,6 +83,10 @@ VALID = [
 
 def text(lines):
     return "\n".join(lines) + "\n"
+
+
+MALFORMED_DEVICE = "llvmpipeNOT_A_DEVICE/WRAPPER_SENTINEL_XY"
+VALID_MESA_DEVICE = "llvmpipe (LLVM 19.1.7, 256 bits)"
 
 
 class StrictParserTest(unittest.TestCase):
@@ -355,6 +361,60 @@ class StrictParserTest(unittest.TestCase):
             parser.parse_s25_output(text(VALID), expected_device="llvmpipe (other)")
         self.assertIn("mismatched device identity", str(caught.exception))
 
+    def test_accepts_canonical_llvmpipe_device_names(self):
+        for device in ("llvmpipe", VALID_MESA_DEVICE,
+                       "llvmpipe (LLVM 18.0.0, 128 bits)"):
+            with self.subTest(device=device):
+                lines = [
+                    RESULT_LINE.replace(VALID_MESA_DEVICE, device)
+                    if line == RESULT_LINE else line
+                    for line in VALID
+                ]
+                parsed = parser.parse_s25_output(text(lines))
+                self.assertEqual(parsed.device, device)
+                self.assertEqual(parser.s26_device_line(parsed).split('"')[1],
+                                 device)
+
+    def test_rejects_malformed_llvmpipe_device_suffix(self):
+        for device in (
+            MALFORMED_DEVICE,
+            "llvmpipe (LLVM 19.1.7, 256 bits) extra",
+            "llvmpipe (LLVM 19.1.7, 256 bits",
+            "llvmpipe /usr/lib/llvmpipe",
+            "llvmpipe\t",
+            "llvmpipe\x1b[31m",
+            "llvmpipe (LLVM 19.1.7, 0 bits)",
+            "llvmpipe (LLVM , 256 bits)",
+            "llvmpipe (LLVM 19..1, 256 bits)",
+        ):
+            with self.subTest(device=device):
+                self.assertRejected(
+                    [
+                        line.replace(VALID_MESA_DEVICE, device)
+                        if line == RESULT_LINE else line
+                        for line in VALID
+                    ],
+                    "device is not llvmpipe",
+                )
+
+    def test_rejects_malformed_s26_device_row(self):
+        parsed = parser.parse_s25_output(text(VALID))
+        for device in (MALFORMED_DEVICE, "llvmpipe /tmp/x",
+                       "llvmpipe\\sentinel", "llvmpipe\x01",
+                       "llvmpipe "):
+            with self.subTest(device=device):
+                row = 'S26 device="%s" cases=3 samples=33177600 wall_checks=3' % device
+                with self.assertRaises(parser.OutputError) as caught:
+                    parser.verify_s26_device_line(row, parsed)
+                self.assertIn("device is not llvmpipe", str(caught.exception))
+
+    def test_accepts_valid_mesa_s26_device_row(self):
+        parsed = parser.parse_s25_output(text(VALID))
+        row = ('S26 device="%s" cases=3 samples=33177600 wall_checks=3'
+               % VALID_MESA_DEVICE)
+        self.assertEqual(parser.verify_s26_device_line(row, parsed),
+                         VALID_MESA_DEVICE)
+
     def test_rejects_duplicate_result_line(self):
         self.assertRejected(
             [*NEGATIVE_LINES, CASES_LINE, WALL_LINE, RESULT_LINE, RESULT_LINE],
@@ -622,7 +682,8 @@ class StrictParserTest(unittest.TestCase):
 
     def test_rejects_s26_device_mismatch(self):
         parsed = parser.parse_s25_output(text(VALID))
-        row = 'S26 device="llvmpipe other" cases=3 samples=33177600 wall_checks=3'
+        row = ('S26 device="llvmpipe (LLVM 18.0.0, 128 bits)" '
+               "cases=3 samples=33177600 wall_checks=3")
         with self.assertRaises(parser.OutputError) as caught:
             parser.verify_s26_device_line(row, parsed)
         self.assertIn("mismatched device identity", str(caught.exception))
@@ -639,7 +700,9 @@ class OptInLaneTest(unittest.TestCase):
     def test_missing_lane_is_fail_closed(self):
         with self.assertRaises(wrapper.LaneError) as caught:
             wrapper.resolve_icd({})
-        self.assertIn("HYPERCINE_LLVMPIPE_ICD is not set", str(caught.exception))
+        self.assertEqual(caught.exception.code, "ICD_ENV_UNSET")
+        self.assertEqual(caught.exception.env_name, wrapper.ICD_ENV)
+        self.assertEqual(str(caught.exception), "ICD_ENV_UNSET")
 
     def test_inherited_nvidia_vk_selectors_do_not_slip_through(self):
         icd = "/explicit/lane/lvp_icd.json"
@@ -669,7 +732,8 @@ class OptInLaneTest(unittest.TestCase):
         child_env["VK_LOADER_DRIVERS_SELECT"] = "nvidia*"
         with self.assertRaises(wrapper.LaneError) as caught:
             wrapper.verify_child_env(child_env, icd)
-        self.assertIn("VK_LOADER_DRIVERS_SELECT", str(caught.exception))
+        self.assertEqual(caught.exception.code, "ENV_UNCLEAN")
+        self.assertNotIn("nvidia", str(caught.exception))
 
     def test_wrapper_exits_one_without_explicit_lane(self):
         env = {
@@ -681,13 +745,117 @@ class OptInLaneTest(unittest.TestCase):
             [sys.executable, "-B", wrapper.__file__, sys.executable],
             env=env,
             stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
+            stderr=subprocess.PIPE,
             text=True,
             timeout=30,
         )
         self.assertEqual(proc.returncode, 1)
-        self.assertIn("HYPERCINE_LLVMPIPE_ICD is not set", proc.stdout)
+        self.assertEqual(proc.stderr, "")
+        self.assertEqual(
+            proc.stdout,
+            "S26 RESULT: FAIL (lane=s26-llvmpipe stage=preflight "
+            "code=ICD_ENV_UNSET env=HYPERCINE_LLVMPIPE_ICD)\n",
+        )
         self.assertNotIn("S26 RESULT: PASS", proc.stdout)
+        self.assertNotIn("/inherited/nvidia", proc.stdout)
+        self.assertNotIn("/inherited/nvidia", proc.stderr)
+        self.assertNotIn("Traceback", proc.stdout + proc.stderr)
+
+    @unittest.skipUnless(os.name == "posix", "sentinel controls require POSIX")
+    def test_missing_icd_path_sentinel_is_not_published(self):
+        sentinel = "HC_S26_SENTINEL_4b7e1c"
+        with tempfile.TemporaryDirectory() as tmp:
+            missing = os.path.join(tmp, sentinel + "_missing.json")
+            env = {
+                "PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                wrapper.ICD_ENV: missing,
+            }
+            proc = subprocess.run(
+                [sys.executable, "-B", wrapper.__file__, sys.executable],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=30,
+            )
+        self.assertEqual(proc.returncode, 1, proc.stdout)
+        self.assertEqual(proc.stderr, "")
+        self.assertEqual(
+            proc.stdout,
+            "S26 RESULT: FAIL (lane=s26-llvmpipe stage=preflight "
+            "code=ICD_MISSING env=HYPERCINE_LLVMPIPE_ICD)\n",
+        )
+        self.assertNotIn(sentinel, proc.stdout + proc.stderr)
+        self.assertNotIn("S26 RESULT: PASS", proc.stdout)
+
+    @unittest.skipUnless(os.name == "posix", "sentinel controls require POSIX")
+    def test_child_noise_and_failure_sentinels_are_not_published(self):
+        sentinel = "HC_S26_CHILD_SENTINEL_9d2a"
+        with tempfile.TemporaryDirectory() as tmp:
+            icd = os.path.join(tmp, "lvp_icd.json")
+            with open(icd, "w", encoding="utf-8") as handle:
+                json.dump({"ICD": {"library_path": "libvulkan_lvp.so"}}, handle)
+            valid = text([
+                *NEGATIVE_LINES, CASES_LINE, WALL_LINE,
+                MEASURED_CHECKS_LINE, MEASURED_SAMPLES_LINE,
+                QUALIFICATION_LINE, RESULT_LINE,
+            ])
+            script = os.path.join(tmp, "fake_s25.py")
+            with open(script, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "#!%s\n"
+                    "import sys\n"
+                    "SENTINEL = %r\n"
+                    "VALID = %r\n"
+                    "if sys.argv[1:] != ['--require-llvmpipe']:\n"
+                    "    sys.exit(9)\n"
+                    "mode = sys.argv[0]\n"
+                    "sys.stdout.write(VALID)\n"
+                    % (sys.executable, sentinel, valid)
+                )
+            os.chmod(script, 0o755)
+            env = {"PATH": os.environ.get("PATH", "/usr/bin:/bin"),
+                   wrapper.ICD_ENV: icd}
+            proc = subprocess.run(
+                [sys.executable, "-B", wrapper.__file__, script],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 0, proc.stdout + proc.stderr)
+            self.assertEqual(proc.stderr, "")
+            self.assertEqual(len(proc.stdout.splitlines()), 20, proc.stdout)
+            self.assertIn("S26 RESULT: PASS", proc.stdout)
+
+            with open(script, "w", encoding="utf-8") as handle:
+                handle.write(
+                    "#!%s\n"
+                    "import sys\n"
+                    "SENTINEL = %r\n"
+                    "sys.stdout.write('noise ' + SENTINEL + '\\n')\n"
+                    "sys.stderr.write(SENTINEL + ' stderr\\n')\n"
+                    "sys.exit(77)\n"
+                    % (sys.executable, sentinel)
+                )
+            os.chmod(script, 0o755)
+            proc = subprocess.run(
+                [sys.executable, "-B", wrapper.__file__, script],
+                env=env,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                text=True,
+                timeout=30,
+            )
+            self.assertEqual(proc.returncode, 1, proc.stdout)
+            self.assertEqual(proc.stderr, "")
+            self.assertEqual(
+                proc.stdout,
+                "S26 RESULT: FAIL (lane=s26-llvmpipe stage=validate "
+                "code=CHILD_EXIT)\n",
+            )
+            self.assertNotIn(sentinel, proc.stdout + proc.stderr)
 
 
 if __name__ == "__main__":

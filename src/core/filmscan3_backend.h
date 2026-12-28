@@ -47,6 +47,29 @@ struct Frontend {
     // The base implementation refuses, so a backend without a native planes
     // path cannot silently treat BGRA storage as 10-bit planes.
     virtual FrontendFrame TransformPlanes(const Planes&, bool audit=false);
+    // True only when a second frame's wavelet can run while the first is packed.
+    // Submit/Complete throw unless an implementation overrides both.
+    virtual bool OverlapsNextFrame() const noexcept { return false; }
+    virtual void SubmitTransform(const uint8_t*, std::size_t, int, int, std::size_t, bool audit=false) {
+        (void)audit;
+        throw std::logic_error("frontend cannot overlap a following frame");
+    }
+    virtual FrontendFrame CompleteTransform() {
+        throw std::logic_error("frontend cannot overlap a following frame");
+    }
+    // Waits out a submit and discards any staged input and borrowed frame.
+    // Safe after FinishInputStage, even when no command is in flight.
+    virtual void AbandonTransform() noexcept {}
+    // A new encode call may drop a completed borrow before its first submission.
+    // Do not release between overlapping submissions while the host packs it.
+    virtual void ReleaseBorrowedFrame() noexcept {}
+    // Copy the next input into the idle Metal buffer without committing it.
+    // The source must stay unchanged until FinishInputStage. A frontend that
+    // does not overlap throws. Finish is a no-op when nothing is staged.
+    virtual void BeginInputStage(const uint8_t*, std::size_t, int, int, std::size_t) {
+        throw std::logic_error("frontend cannot stage an input");
+    }
+    virtual void FinishInputStage() {}
     // A session binds its host quantizer before any packet is prepared.
     // The writer retrieves it once per frame, outside the band loop.
     virtual BlockQuantizer Quantizer() const noexcept { return QuantizeFilmScan3Block; }
@@ -59,6 +82,7 @@ struct MetalTiming {
     std::size_t peak_buffer_bytes=0, peak_device_allocated_bytes=0;
     unsigned color_dispatches=0, wavelet_dispatches=0;
     unsigned command_buffers=0, waits=0, buffer_allocations=0, upload_copies=0, readback_copies=0;
+    unsigned overlapped_upload_copies=0; // staged while the next command is in flight
     std::size_t uploaded_bytes=0, readback_bytes=0;
     double allocation_ms=0, batch_gpu_ms=0;
     // Internal workspace-replacement observation. Zero until the first
@@ -74,9 +98,17 @@ std::shared_ptr<Frontend> CpuFrontend();
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry);
 // Explicit wavelet choices are session-bound; Auto follows the global preference.
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry, WaveletIsa);
-// Independent, internal color-conversion opt-in. The existing overloads keep
-// scalar CG709, including when their wavelet policy is explicitly Neon.
+// Color conversion is independent of the wavelet policy. On an Apple CPU the
+// ordinary session uses the NEON kernel. Every other build stays scalar, and
+// an explicit Cg709Isa::Scalar still selects the scalar kernel.
 enum class Cg709Isa { Scalar, Neon };
+inline Cg709Isa DefaultCpuCg709() noexcept {
+#if defined(__APPLE__) && defined(__ARM_NEON)
+    return Cg709Isa::Neon;
+#else
+    return Cg709Isa::Scalar;
+#endif
+}
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry, WaveletIsa, Cg709Isa);
 #if defined(__ARM_NEON)
 Planes ConvertFilmScan3BgraNeon(const uint8_t*, std::size_t, int, int, std::size_t);
