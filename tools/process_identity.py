@@ -40,6 +40,23 @@ def boot_token():
     return identifier.split('-')[0] or 'unknown'
 
 
+def _linux_token(fields, boot):
+    """Name the instance a /proc/<pid>/stat record describes, or ``None``.
+
+    The fields after the command name start at field 3, so the start time
+    (field 22) is index 19. A short record, a start time that is not a
+    clock-tick count or an unavailable boot identity does not name an
+    instance: a comparison against a reported token then proves nothing and
+    must never be read as an exit.
+    """
+    if boot in ('', 'unknown') or len(fields) < 20:
+        return None
+    ticks = fields[19]
+    if not (ticks.isascii() and ticks.isdigit()):
+        return None
+    return 'linux:%s:%s' % (boot, ticks)
+
+
 def _windows_creation_token(kernel, handle):
     """Read the creation time of the process object ``handle`` names."""
     import ctypes
@@ -175,11 +192,7 @@ def instance_token(pid):
             ')', 1)[1].split()
     except FileNotFoundError:
         return None
-    # The fields after the command name start at field 3, so the start time
-    # (field 22) is index 19; a short entry is never read as a token.
-    if len(fields) < 20:
-        return ''
-    return 'linux:%s:%s' % (boot_token(), fields[19])
+    return _linux_token(fields, boot_token()) or ''
 
 
 def observe_process_exit(pid, seconds, *, identity=None):
@@ -197,6 +210,10 @@ def observe_process_exit(pid, seconds, *, identity=None):
     stranger's end. Without the token only the number is left, so every
     assertion that promises a process exit passes one. An expired window is
     never an exit, and losing the process object is the one observed exit.
+    Only an unambiguous observation made by the cutoff is an exit: a record
+    that could not be read, a short or malformed one, or one whose instance
+    token cannot be built is left unresolved, and an exit first observed
+    after the cutoff is not an exit within it.
     """
     deadline = time.monotonic() + seconds
     if sys.platform == 'win32':
@@ -217,7 +234,8 @@ def observe_process_exit(pid, seconds, *, identity=None):
                                     False, pid)
         if not handle:
             # 87: the process object is gone, so the process has exited.
-            return ctypes.get_last_error() == 87
+            gone = ctypes.get_last_error() == 87
+            return gone and time.monotonic() <= deadline
         try:
             # The handle names one process object, so its creation time
             # cannot change while the handle is held: another token means
@@ -225,30 +243,43 @@ def observe_process_exit(pid, seconds, *, identity=None):
             # child is gone. Waiting on the handle this check just
             # cleared is then a wait on that very child.
             if identity and _windows_creation_token(kernel, handle) != identity:
-                return True
+                return time.monotonic() <= deadline
             remaining = max(0, int((deadline - time.monotonic()) * 1000))
-            return kernel.WaitForSingleObject(handle, remaining) == 0
+            return (kernel.WaitForSingleObject(handle, remaining) == 0
+                    and time.monotonic() <= deadline)
         finally:
             kernel.CloseHandle(handle)
     if Path('/proc/self').is_dir():
         entry = Path('/proc') / str(pid) / 'stat'
+        boot = boot_token() if identity else ''
         while True:
+            exited = False
             try:
-                # An exited child can briefly remain an unreaped zombie:
-                # that state is an exit even while its entry is listed.
-                fields = entry.read_text(encoding='utf-8', errors='replace').rsplit(
-                    ')', 1)[1].split()
-                state = fields[0]
-            except (OSError, IndexError):
-                return True
-            # The entry is re-read every pass, so a token that changed
-            # proves the identifier was handed to another process: the
-            # started child owns the number no longer and has exited.
-            if identity and (len(fields) < 20 or
-                             'linux:%s:%s' % (boot_token(), fields[19]) != identity):
-                return True
-            if state in ('Z', 'X'):
-                return True
+                record = entry.read_text(encoding='utf-8', errors='replace')
+            except (FileNotFoundError, ProcessLookupError):
+                # No entry owns the identifier: the process is gone.
+                exited = True
+            except OSError:
+                # Access denial or another refusal is not proof of exit.
+                exited = False
+            else:
+                terminator = record.rsplit(')', 1)
+                fields = terminator[1].split() if len(terminator) == 2 else []
+                if fields and fields[0] in ('Z', 'X'):
+                    # An exited child can briefly remain an unreaped
+                    # zombie: that state is an exit even while its entry
+                    # is still listed.
+                    exited = True
+                elif fields and identity:
+                    # The entry is re-read every pass, so a valid token
+                    # that changed proves the identifier was handed to
+                    # another process: the started child owns the number
+                    # no longer and has exited. A record whose token
+                    # cannot be built stays unresolved.
+                    token = _linux_token(fields, boot)
+                    exited = token is not None and token != identity
+            if exited:
+                return time.monotonic() <= deadline
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.02)
@@ -260,9 +291,9 @@ def observe_process_exit(pid, seconds, *, identity=None):
             # that changed proves the identifier was handed to another
             # process: the started child owns the number no longer.
             if current is None:
-                return True
+                return time.monotonic() <= deadline
             if identity and current and current != identity:
-                return True
+                return time.monotonic() <= deadline
             if time.monotonic() >= deadline:
                 return False
             time.sleep(0.02)
@@ -271,13 +302,13 @@ def observe_process_exit(pid, seconds, *, identity=None):
         # only the number is left to read.
         if identity:
             current = instance_token(pid)
-            if current is not None and current != identity:
-                return True
+            if current and current != identity:
+                return time.monotonic() <= deadline
         try:
             # Signal 0 delivers nothing; it only proves the PID still exists.
             os.kill(pid, 0)
         except ProcessLookupError:
-            return True
+            return time.monotonic() <= deadline
         except OSError:
             return False
         if time.monotonic() >= deadline:

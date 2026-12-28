@@ -5,6 +5,7 @@
 
 """Regression coverage for the Windows SDK-oracle log replay filter."""
 import base64
+import errno
 import hashlib
 import importlib.util
 import inspect
@@ -15,6 +16,7 @@ import struct
 import sys
 import tempfile
 import time
+import types
 from unittest.mock import patch
 from pathlib import Path
 import unittest
@@ -447,6 +449,77 @@ class OraclePublicationPrivacy(unittest.TestCase):
 
 
 
+class LinuxProcfs:
+    """Controlled procfs, clock and sleep for the real observer's Linux arm.
+
+    ``observe_process_exit`` selects its arm from ``sys.platform`` and reads
+    process records and the boot token through the module's ``Path``. Patching
+    those names with this object drives the real observer from a scripted
+    table: a record is a string, an exception to raise, or a callable of the
+    current clock returning either.
+    """
+
+    BOOT_ID = '/proc/sys/kernel/random/boot_id'
+    BOOT = 'abcd1234'
+    BOOT_TEXT = 'abcd1234-0000-4000-8000-000000000000\n'
+
+    def __init__(self, now):
+        self.now = now
+        self.records = {self.BOOT_ID: self.BOOT_TEXT}
+        self.reads = []
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def record(self, path, value):
+        self.records[path] = value
+
+    def read(self, path):
+        self.reads.append((self.now, path))
+        value = self.records.get(path, FileNotFoundError(path))
+        if callable(value):
+            value = value(self)
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+    def __enter__(self):
+        procfs = self
+
+        class FakePath:
+            def __init__(self, value):
+                self.value = value
+
+            def __truediv__(self, part):
+                return FakePath(self.value.rstrip('/') + '/' + str(part))
+
+            def is_dir(self):
+                return self.value == '/proc/self'
+
+            def read_text(self, encoding=None, errors=None):
+                return procfs.read(self.value)
+
+        self._patch = patch.multiple(
+            process_identity, Path=FakePath,
+            sys=types.SimpleNamespace(platform='linux'), time=self)
+        self._patch.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self._patch.__exit__(*exc)
+
+    @staticmethod
+    def stat(pid, state, ticks=54321):
+        """A complete /proc/<pid>/stat record naming one instance."""
+        fields = [state] + ['0'] * 18 + [str(ticks)] + ['0'] * 3
+        return '%d (oracle-child.py) %s\n' % (pid, ' '.join(fields))
+
+
 class SharedOracleSupervisor(unittest.TestCase):
     """#379 clean forward-port: real synthetic children, no second process manager."""
 
@@ -582,14 +655,19 @@ class SharedOracleSupervisor(unittest.TestCase):
         instance itself (PID plus its self-reported identity token), so a
         recycled PID names the started child's exit while a still-running
         instance is never read as gone. A window already expired when the
-        observation starts is not an exit.
+        observation starts is not an exit, and an observation that completes
+        only after the original cutoff is checked against that cutoff once
+        more: a late verdict is not proof of an exit inside the grace.
         """
         if grace is None:
             grace = self.CONTAINMENT_GRACE
-        remaining = refused_at + grace - now()
+        cutoff = refused_at + grace
+        remaining = cutoff - now()
         if remaining <= 0:
             return False
-        return observe(identity[0], remaining, identity=identity[1])
+        if not observe(identity[0], remaining, identity=identity[1]):
+            return False
+        return now() <= cutoff
 
     def assert_contained(self, identity, refused_at, **options):
         """The containment decision the positive observation arm uses."""
@@ -745,6 +823,32 @@ class SharedOracleSupervisor(unittest.TestCase):
                         self.assert_contained(identity, refused_at, now=now, observe=observe)
                 self.assertEqual(seen, [(identity[0], seconds, identity[1])
                                         for seconds in windows])
+
+    def test_observation_completing_after_the_cutoff_is_not_contained(self):
+        """A verdict that arrives after the cutoff is checked against it again.
+
+        The observation starts inside the grace, but an exit reported only
+        after ``refused_at + grace`` is not an exit within it. The witness
+        rejects the late verdict even when the observer reports an exit, and
+        accepts a completion exactly at the cutoff.
+        """
+        refused_at = 100.0
+        identity = (4242, 'linux:boot:7')
+        for completes_at, contained in ((102.0, True), (102.001, False)):
+            with self.subTest(completes_at=completes_at):
+                clock = [refused_at + 0.011]
+
+                def observe(pid, seconds, identity=None):
+                    clock[0] = completes_at
+                    return True
+
+                if contained:
+                    self.assert_contained(identity, refused_at,
+                                          now=lambda: clock[0], observe=observe)
+                else:
+                    with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
+                        self.assert_contained(identity, refused_at,
+                                              now=lambda: clock[0], observe=observe)
 
     def test_fixture_cleanup_awaits_exit_ack_during_initial_delay(self):
         """STOP published before the heartbeat starts must not outlive cleanup.
@@ -919,6 +1023,87 @@ class SharedOracleSupervisor(unittest.TestCase):
                 if process.poll() is None:
                     process.kill()
                 process.wait(timeout=10)
+
+    def test_real_observer_requires_a_timely_unambiguous_exit(self):
+        """The real procfs observer proves an exit only when it is certain.
+
+        The witness decision and the real ``observe_process_exit`` run
+        against a controlled procfs and clock. A missing entry, a valid
+        instance replacement and a zombie state are exits observed by the
+        original cutoff. Access denial, a malformed or short record, an
+        unavailable boot token or invalid start ticks stay unresolved and
+        never become proof; an exit first seen after the cutoff - an
+        observation started inside the grace but completed late - is not an
+        exit within it.
+        """
+        pid = 4242
+        identity = (pid, 'linux:%s:%s' % (LinuxProcfs.BOOT, 54321))
+        refused_at = 1000.0
+        stat = '/proc/%d/stat' % pid
+        live = LinuxProcfs.stat(pid, 'S', 54321)
+        zombie = LinuxProcfs.stat(pid, 'Z', 54321)
+        replacement = LinuxProcfs.stat(pid, 'S', 99999)
+        short = '4242 (oracle-child.py) S 1 2 3 4\n'
+        malformed = '4242 (oracle-child.py S 1 2 3 4\n'
+        invalid_ticks = '4242 (oracle-child.py) ' + ' '.join(
+            ['S'] + ['0'] * 18 + ['noticks'] + ['0'] * 3) + '\n'
+        denials = [1]
+
+        def denied_then_zombie(procfs):
+            if denials[0]:
+                denials[0] -= 1
+                return PermissionError(errno.EACCES, 'synthetic access denial')
+            return zombie
+
+        def run(name, stat_record, contained, *,
+                boot=LinuxProcfs.BOOT_TEXT):
+            with self.subTest(name):
+                procfs = LinuxProcfs(refused_at + 0.011)
+                procfs.record(LinuxProcfs.BOOT_ID, boot)
+                procfs.record(stat, stat_record)
+                with procfs:
+                    if contained:
+                        self.assert_contained(identity, refused_at,
+                                              now=procfs.monotonic)
+                    else:
+                        with self.assertRaisesRegex(
+                                AssertionError, 'grandchild survived'):
+                            self.assert_contained(identity, refused_at,
+                                                  now=procfs.monotonic)
+
+        run('missing entry inside the grace', FileNotFoundError(stat), True)
+        run('valid instance replacement', replacement, True)
+        run('zombie state', zombie, True)
+        run('access denied then zombie', denied_then_zombie, True)
+        run('live survivor', live, False)
+        run('exit first seen after the cutoff',
+            lambda procfs: (live if procfs.now < refused_at + 2.0
+                            else FileNotFoundError(stat)), False)
+        run('access denied throughout',
+            PermissionError(errno.EACCES, 'synthetic access denial'), False)
+        run('malformed record', malformed, False)
+        run('short record', short, False)
+        run('unavailable boot token', live, False,
+            boot=OSError(errno.EIO, 'boot identity unreadable'))
+        run('invalid start ticks', invalid_ticks, False)
+
+        # The observer itself, not only the witness around it, rejects a
+        # proof that completes after the window it was given and keeps an
+        # unreadable record unresolved until the window ends.
+        for name, stat_record, window, expected in (
+                ('late completion', lambda procfs: (
+                    live if procfs.now < refused_at + 2.0
+                    else FileNotFoundError(stat)), 1.989, False),
+                ('access denied', PermissionError(errno.EACCES, 'denied'),
+                 0.1, False),
+                ('missing entry', FileNotFoundError(stat), 0.1, True)):
+            with self.subTest(observer=name):
+                procfs = LinuxProcfs(refused_at + 0.011)
+                procfs.record(stat, stat_record)
+                with procfs:
+                    self.assertEqual(
+                        observe_process_exit(pid, window, identity=identity[1]),
+                        expected)
 
     def test_cleanup_before_ready_stops_owned_grandchild(self):
         """Early-failure cleanup stops the child before killing the parent.
