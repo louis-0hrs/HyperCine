@@ -93,6 +93,51 @@ static double Psnr(const std::vector<uint8_t>& src, const std::vector<uint8_t>& 
     return 10.0 * std::log10((255.0 * 255.0) / mse);
 }
 
+static bool RunColorPitchGuards() {
+    const int width = 64;
+    const int height = 16;
+    const int tight_pitch = width * 4;
+    const int color_space = 2;
+    std::vector<uint8_t> frame(static_cast<size_t>(tight_pitch) * static_cast<size_t>(height));
+    for (size_t i = 0; i < frame.size(); ++i)
+        frame[i] = static_cast<uint8_t>((i * 7u + 13u) & 0xffu);
+    std::vector<int16_t> y(static_cast<size_t>(width) * height);
+    std::vector<int16_t> u(static_cast<size_t>(width / 2) * height);
+    std::vector<int16_t> v(static_cast<size_t>(width / 2) * height);
+    HyperCineColorTiming timing{};
+
+    // Positive control: a tight pitch must still pass through the CUDA path.
+    int rc = HyperCine_BgraToYuv10_CUDA(frame.data(), width, height, tight_pitch, color_space,
+                                        y.data(), u.data(), v.data(), &timing);
+    if (rc != 0) {
+        std::cerr << "cuda tight-pitch control failed: " << rc << "\n";
+        return false;
+    }
+
+    // A pitch shorter than one BGRA row must be rejected up front, before any
+    // device allocation or kernel launch.
+    rc = HyperCine_BgraToYuv10_CUDA(frame.data(), width, height, tight_pitch - 4, color_space,
+                                    y.data(), u.data(), v.data(), &timing);
+    if (rc != -1) {
+        std::cerr << "cuda short pitch was not rejected: " << rc << "\n";
+        return false;
+    }
+
+    // Negative pitches must take the same early rejection path rather than
+    // turning into an allocation failure.
+    for (int pitch : {-tight_pitch, -1}) {
+        rc = HyperCine_BgraToYuv10_CUDA(frame.data(), width, height, pitch, color_space,
+                                        y.data(), u.data(), v.data(), &timing);
+        if (rc != -1) {
+            std::cerr << "cuda negative pitch " << pitch << " was not rejected: " << rc << "\n";
+            return false;
+        }
+    }
+
+    std::cout << "cuda pitch guards passed\n";
+    return true;
+}
+
 int main() {
     const int width = 128;
     const int height = 128;
@@ -188,6 +233,7 @@ int main() {
         return 1;
     }
     std::cout << "cuda color kernel " << timing.kernel_ms << " ms\n";
+    if (!RunColorPitchGuards()) return 1;
     CFHD_CloseEncoder(encoder_ref);
     std::cout << "hybrid roundtrip tests passed\n";
     return 0;
