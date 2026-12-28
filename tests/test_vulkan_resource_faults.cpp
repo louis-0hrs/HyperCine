@@ -45,6 +45,7 @@ using hypercine::vulkan::detail::counters;
 
 int g_failures = 0;
 int g_cases = 0;
+bool g_gpu_required = false;
 
 constexpr int16_t kSentinel = 0x5A5A;
 
@@ -87,6 +88,20 @@ void check(const char* name, bool ok, const char* detail = nullptr) {
     ++g_failures;
 }
 
+// Discovery alone is not enough for a --gpu-required run: the session reports
+// the identity of the physical device it actually reopened. Software devices
+// (llvmpipe and friends) must not satisfy the GPU-required route.
+void check_hardware_session(const char* name, const VulkanFrontend& vk) {
+    if (!g_gpu_required) return;
+    const auto& identity = vk.info();
+    const bool hardware = vk.is_hardware_gpu() && !identity.software_device &&
+                          (identity.device_type == 1u || identity.device_type == 2u);
+    const std::string detail = std::string(identity.device_name) + " type=" +
+                               hypercine::vulkan::DeviceTypeName(identity.device_type) +
+                               " software=" + (identity.software_device ? "1" : "0");
+    check(name, hardware, detail.c_str());
+}
+
 std::string balance_text(uint64_t created, uint64_t destroyed) {
     return std::string("created=") + std::to_string(created) +
            " destroyed=" + std::to_string(destroyed);
@@ -115,6 +130,7 @@ void fake_limit_color_arm() {
             check("fake-limit color exact has a device", false, vk.info().notes.c_str());
             return;
         }
+        check_hardware_session("fake-limit color exact reopened session is hardware", vk);
         Request r = make_request();
         const auto base = counters();
         bool ok = true;
@@ -149,6 +165,7 @@ void fake_limit_color_arm() {
             check(c.name, false, vk.info().notes.c_str());
             continue;
         }
+        check_hardware_session("fake-limit color refusal reopened session is hardware", vk);
         Request r = make_request();
         const auto base = counters();
         bool threw = false;
@@ -178,6 +195,7 @@ void fake_limit_wavelet_success() {
             check("fake-limit wavelet h exact has a device", false, vk.info().notes.c_str());
             return;
         }
+        check_hardware_session("fake-limit wavelet h reopened session is hardware", vk);
         const int w = 32, h = 16;
         std::vector<int16_t> src(static_cast<size_t>(w) * h, 0x11);
         std::vector<int16_t> low(static_cast<size_t>(w / 2) * h, kSentinel);
@@ -205,6 +223,7 @@ void fake_limit_wavelet_success() {
             check("fake-limit wavelet v exact has a device", false, vk.info().notes.c_str());
             return;
         }
+        check_hardware_session("fake-limit wavelet v reopened session is hardware", vk);
         const int w = 16, h = 32;
         std::vector<int16_t> src(static_cast<size_t>(w) * h, 0x11);
         std::vector<int16_t> low(static_cast<size_t>(w) * (h / 2), kSentinel);
@@ -237,6 +256,7 @@ void fake_limit_wavelet_refusal(const char* name, bool horizontal,
         check(name, false, vk.info().notes.c_str());
         return;
     }
+    check_hardware_session("fake-limit wavelet refusal reopened session is hardware", vk);
     const int w = horizontal ? 32 : 16;
     const int h = horizontal ? 16 : 32;
     std::vector<int16_t> src(static_cast<size_t>(w) * h, 0x11);
@@ -299,6 +319,7 @@ void fake_limit_restriction_arm(const hypercine::vulkan::DeviceInfo& info) {
         if (!vk.info().available) {
             check("zero override has a device", false, vk.info().notes.c_str());
         } else {
+            check_hardware_session("zero override reopened session is hardware", vk);
             check("zero override keeps actual X/Y/Z limits", axes_equal(vk, real));
             Request r = make_request();
             bool ok = true;
@@ -321,6 +342,7 @@ void fake_limit_restriction_arm(const hypercine::vulkan::DeviceInfo& info) {
         if (!vk.info().available) {
             check("above-real override has a device", false, vk.info().notes.c_str());
         } else {
+            check_hardware_session("above-real override reopened session is hardware", vk);
             check("above-real override clamps X to actual",
                   vk.info().max_compute_work_group_count[0] == real.v[0]);
             check("above-real override clamps Y to actual",
@@ -346,6 +368,7 @@ void fake_limit_restriction_arm(const hypercine::vulkan::DeviceInfo& info) {
         if (!vk.info().available) {
             check("mixed override has a device", false, vk.info().notes.c_str());
         } else {
+            check_hardware_session("mixed override reopened session is hardware", vk);
             check("mixed override keeps X actual",
                   vk.info().max_compute_work_group_count[0] == real.v[0]);
             check("mixed override lowers Y to 1",
@@ -394,6 +417,7 @@ void fake_limit_restriction_arm(const hypercine::vulkan::DeviceInfo& info) {
         if (!restored.info().available) {
             check("reset retry has a device", false, restored.info().notes.c_str());
         } else {
+            check_hardware_session("reset retry reopened session is hardware", restored);
             check("reset retry sees actual axis limits", axes_equal(restored, real));
             Request r = make_request();
             bool ok = true;
@@ -419,6 +443,8 @@ void fake_limit_restriction_arm(const hypercine::vulkan::DeviceInfo& info) {
             check("one-shot override has two devices", false,
                   first.info().available ? second.info().notes.c_str() : first.info().notes.c_str());
         } else {
+            check_hardware_session("one-shot first reopened session is hardware", first);
+            check_hardware_session("one-shot second reopened session is hardware", second);
             check("one-shot first session sees ceiling", axes_equal(first, ceiling));
             check("one-shot second session sees actual", axes_equal(second, real));
         }
@@ -456,6 +482,12 @@ void thread_axis_limit_contract(const hypercine::vulkan::DeviceInfo& info) {
                 failures.fetch_add(1);
                 return;
             }
+            if (g_gpu_required &&
+                (!vk.is_hardware_gpu() || vk.info().software_device)) {
+                notes[t] = "reopened worker session is not hardware";
+                failures.fetch_add(1);
+                return;
+            }
             if (!axes_equal(vk, expected[t])) failures.fetch_add(1);
         });
     }
@@ -467,9 +499,14 @@ void thread_axis_limit_contract(const hypercine::vulkan::DeviceInfo& info) {
         if (!vk.info().available) {
             main_ok = false;
             main_why = vk.info().notes;
-        } else if (!axes_equal(vk, real)) {
-            main_ok = false;
-            main_why = "limits changed while tuples were pending";
+        } else {
+            if (g_gpu_required && (!vk.is_hardware_gpu() || vk.info().software_device)) {
+                main_ok = false;
+                main_why = "reopened main session is not hardware";
+            } else if (!axes_equal(vk, real)) {
+                main_ok = false;
+                main_why = "limits changed while tuples were pending";
+            }
         }
     }
     check("thread force leaves main at actual limits", main_ok, main_why.c_str());
@@ -723,6 +760,7 @@ int main(int argc, char** argv) {
         std::printf("invalid test argument\n");
         return 1;
     }
+    g_gpu_required = gpu_required;
     const auto info = hypercine::vulkan::DiscoverDevice();
     if (!info.available) {
         std::printf("SKIP (no Vulkan device: %s)\n", info.notes.c_str());
@@ -741,8 +779,34 @@ int main(int argc, char** argv) {
               info.max_compute_work_group_count[2] != 0);
     VulkanFrontend vk;
     if (!vk.info().available) {
-        std::printf("SKIP (frontend unavailable: %s)\n", vk.info().notes.c_str());
-        return 77;
+        std::printf("%s (frontend unavailable: %s)\n",
+                    gpu_required ? "GPU REQUIRED: FAIL" : "SKIP",
+                    vk.info().notes.c_str());
+        return gpu_required ? 1 : 77;
+    }
+    std::printf("session: %s (vendor=0x%04x device=0x%04x type=%s, software=%d, hardware=%d, "
+                "device_local_memory=%d)\n",
+                vk.info().device_name.c_str(), vk.info().vendor_id, vk.info().device_id,
+                hypercine::vulkan::DeviceTypeName(vk.info().device_type),
+                vk.info().software_device ? 1 : 0, vk.is_hardware_gpu() ? 1 : 0,
+                vk.info().device_local_memory ? 1 : 0);
+    check("opened session reports the discovered physical device",
+          !vk.info().device_name.empty() && vk.info().device_name == info.device_name &&
+              vk.info().vendor_id == info.vendor_id && vk.info().device_id == info.device_id);
+    if (gpu_required) {
+        check("opened session is a discrete or integrated GPU",
+              vk.is_hardware_gpu() && !vk.info().software_device &&
+                  (vk.info().device_type == 1u || vk.info().device_type == 2u),
+              (std::string("opened ") + vk.info().device_name + " type=" +
+               hypercine::vulkan::DeviceTypeName(vk.info().device_type) + " software=" +
+               (vk.info().software_device ? "1" : "0"))
+                  .c_str());
+        check("opened session reports device-local memory", vk.info().device_local_memory);
+        if (!vk.is_hardware_gpu() || vk.info().software_device ||
+            vk.info().device_type < 1u || vk.info().device_type > 2u) {
+            std::printf("GPU REQUIRED: FAIL (opened session is not a discrete or integrated GPU)\n");
+            return 1;
+        }
     }
     check("frontend reports the same X/Y/Z axis limits",
           vk.info().max_compute_work_group_count[0] == info.max_compute_work_group_count[0] &&

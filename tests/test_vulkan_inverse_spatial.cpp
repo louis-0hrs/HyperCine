@@ -292,6 +292,9 @@ void forced_axis_controls(const VulkanFrontend& baseline) {
         VulkanFrontend s;
         if (!s.info().available)
             throw std::runtime_error(std::string(name) + ": session unavailable: " + s.info().notes);
+        if (!s.is_hardware_gpu() || s.info().software_device)
+            throw std::runtime_error(std::string(name) + ": reopened session is not hardware: " +
+                                     s.info().device_name);
         if (!report_matches(s, want_x, want_y, want_z))
             throw std::runtime_error(std::string(name) + ": report axis limits " +
                                      std::to_string(s.info().max_compute_work_group_count[0]) + ',' +
@@ -335,6 +338,9 @@ void forced_axis_controls(const VulkanFrontend& baseline) {
         VulkanFrontend s;
         if (!s.info().available)
             throw std::runtime_error(std::string(name) + ": session unavailable: " + s.info().notes);
+        if (!s.is_hardware_gpu() || s.info().software_device)
+            throw std::runtime_error(std::string(name) + ": reopened session is not hardware: " +
+                                     s.info().device_name);
         if (!report_matches(s, want_x, want_y, want_z))
             throw std::runtime_error(std::string(name) + ": report axis limits " +
                                      std::to_string(s.info().max_compute_work_group_count[0]) + ',' +
@@ -380,6 +386,9 @@ void forced_axis_controls(const VulkanFrontend& baseline) {
         VulkanFrontend s;
         if (!s.info().available)
             throw std::runtime_error("unforced retry session unavailable: " + s.info().notes);
+        if (!s.is_hardware_gpu() || s.info().software_device)
+            throw std::runtime_error("unforced retry reopened session is not hardware: " +
+                                     s.info().device_name);
         if (!report_matches(s, rx, ry, rz))
             throw std::runtime_error("unforced retry did not reset to real axis limits");
         const auto base = counters();
@@ -409,6 +418,17 @@ int main(int argc, char** argv) {
     }
     try {
         VulkanFrontend gpu;
+        if (mode == "--gpu-required") {
+            if (!gpu.info().available)
+                throw std::runtime_error("GPU REQUIRED: opened session unavailable: " + gpu.info().notes);
+            if (!gpu.is_hardware_gpu() || gpu.info().software_device ||
+                gpu.info().device_type < 1u || gpu.info().device_type > 2u)
+                throw std::runtime_error("GPU REQUIRED: opened session is not a discrete or integrated GPU: " +
+                                         gpu.info().device_name + " type=" +
+                                         hypercine::vulkan::DeviceTypeName(gpu.info().device_type));
+            if (!gpu.info().device_local_memory)
+                throw std::runtime_error("GPU REQUIRED: opened session reports no device-local memory");
+        }
         if (mode == "--invalid-only") {
             invalid_inputs(gpu);
             return 0;

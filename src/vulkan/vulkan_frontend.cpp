@@ -1287,7 +1287,14 @@ DeviceInfo device_info_from_properties(const VkPhysicalDeviceProperties& props,
 }
 
 DeviceInfo describe(const InstanceBundle& b) {
-    return device_info_from_properties(b.props, b.compute_family);
+    DeviceInfo out = device_info_from_properties(b.props, b.compute_family);
+    for (uint32_t i = 0; i < b.mem.memoryTypeCount; ++i) {
+        if (b.mem.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+            out.device_local_memory = true;
+            break;
+        }
+    }
+    return out;
 }
 
 } // namespace
@@ -1367,6 +1374,15 @@ VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
         impl_->limits.max_compute_work_group_count[1] = session_props.limits.maxComputeWorkGroupCount[1];
         impl_->limits.max_compute_work_group_count[2] = session_props.limits.maxComputeWorkGroupCount[2];
         info_ = device_info_from_properties(session_props, impl_->queue_family);
+        // Report device-local capability from the reopened session's physical
+        // device, alongside its refreshed hardware identity.
+        for (uint32_t i = 0; i < impl_->mem.memoryTypeCount; ++i) {
+            if (impl_->mem.memoryTypes[i].propertyFlags &
+                VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
+                info_.device_local_memory = true;
+                break;
+            }
+        }
         // The test seam only ever lowers the limits; apply it after the refresh
         // so the report and enforcement both see the effective session limits.
         uint64_t forced_limits[3] = {0, 0, 0};
