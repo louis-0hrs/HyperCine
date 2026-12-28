@@ -1917,6 +1917,11 @@ if(HYPERCINE_BUILD_STANDALONE)
         # it is not an original-packet, alpha-pixel or production claim.
         add_test(NAME rgba4444_reference_report COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_reference.py")
+        # Issue #18/#36: three original FilmScan1 packets bound by hash.
+        # Corpus bytes stay outside git. The corpus re-measure runs only when
+        # HYPERCINE_RGBA4444_F1_ROOT or HYPERCINE_GOLDEN_DIR exposes format-f1.
+        add_test(NAME rgba4444_f1_alpha_binding COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_f1_alpha_binding.py")
         # Issue #37: the format-specific p12 band table pinned from the corpus.
         # Synthetic cases always run; the corpus comparison runs when the private
         # F1 root is configured through HYPERCINE_RGB444_F1_ROOT.
@@ -2188,6 +2193,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(rgb444_packet_probe PROPERTIES LABELS "rgb444;validation" TIMEOUT 60)
         set_tests_properties(rgba4444_family_identity PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
         set_tests_properties(rgba4444_reference_report PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
+        set_tests_properties(rgba4444_f1_alpha_binding PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
         set_tests_properties(original_descale_review_contract
             PROPERTIES LABELS "scheduler;validation" TIMEOUT 900)
         set_tests_properties(optimized_standalone_acceptance PROPERTIES LABELS "standalone;validation" TIMEOUT 120)
