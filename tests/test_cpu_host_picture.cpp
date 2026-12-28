@@ -232,6 +232,101 @@ void Failure(Decoder& d, const uint8_t* p, size_t n, DecodeError expected) {
     NoOutput(d, t);
     Require(d.ReleaseOutput(t) && !d.ReleaseOutput(t), "failed ticket release");
 }
+void StructuralRejections(Decoder& d, const Bytes& gradient, const Bytes& gradient_pixels,
+                          DecodeTicket retained, const Bytes& retained_pixels) {
+    // Exact independent-review mutations of the committed 25604-byte gradient packet.
+    const std::array<uint8_t, 12> index{0, 0, 0x30, 0xdc, 0, 0, 0x20, 0x98, 0, 0, 0x12, 0x1c};
+    Require(gradient.size() == 25604 && std::equal(index.begin(), index.end(), gradient.begin() + 8) &&
+            gradient[0] == 0 && gradient[1] == 1 && gradient[2] == 0 && gradient[3] == 9,
+            "gradient group/index anchors");
+    const auto anchor = [&](size_t offset, uint8_t tag, uint8_t value) {
+        Require(gradient[offset] == 0 && gradient[offset + 1] == tag &&
+                gradient[offset + 2] == 0 && gradient[offset + 3] == value, "gradient stage anchor");
+    };
+    anchor(672, 37, 3);
+    anchor(676, 38, 3);
+    anchor(684, 40, 4);
+    anchor(688, 41, 16);
+    const auto set_word = [](Bytes& bytes, size_t offset, uint16_t value) {
+        bytes[offset] = uint8_t(value >> 8);
+        bytes[offset + 1] = uint8_t(value);
+    };
+    std::string failures;
+    const auto reject = [&](const char* name, auto mutate, DecodeError expected = DecodeError::InvalidSample) {
+        auto bad = gradient;
+        mutate(bad);
+        Require(bad != gradient, "mutation must change packet");
+        DecodeError error{};
+        const auto ticket = d.QueueDecode(bad.data(), bad.size(), Request(), &error);
+        try {
+            Require(bool(ticket), "no ticket");
+            const auto waited = d.WaitForDecode(ticket);
+            Require(waited.state == DecodeState::Failed && waited.error == expected && error == expected &&
+                    d.PollDecode(ticket).state == DecodeState::Failed,
+                    "expected Failed ticket; got state=" + std::to_string(int(waited.state)) +
+                    " error=" + std::to_string(int(waited.error)));
+            NoOutput(d, ticket);
+            DeviceOutput device;
+            int sentinel = 0;
+            device.plane_count = 3;
+            device.planes[0].device_pointer = &sentinel;
+            device.native_ready_event = &sentinel;
+            Require(!d.GetDeviceOutput(ticket, &device) && !device.plane_count && !device.ticket &&
+                    !device.planes[0].device_pointer && !device.native_ready_event, "absent device output is cleared");
+        } catch (const std::exception& e) {
+            failures += std::string("\n  ") + name + ": " + e.what();
+        }
+        Require(ticket && d.ReleaseOutput(ticket) && !d.ReleaseOutput(ticket),
+                std::string(name) + ": release only once");
+        CheckPicture(d, retained, 3, retained_pixels);
+    };
+    reject("zero channel extents", [](Bytes& bad) { std::fill_n(bad.begin() + 8, 12, 0); });
+    reject("first channel extent 0xffffffff", [](Bytes& bad) { std::fill_n(bad.begin() + 8, 4, 0xff); });
+    reject("swapped first two channel extents", [](Bytes& bad) {
+        std::swap_ranges(bad.begin() + 8, bad.begin() + 12, bad.begin() + 12);
+    });
+    reject("deepest wavelet type 65535", [&](Bytes& bad) { set_word(bad, 674, 65535); });
+    reject("deepest band count zero", [&](Bytes& bad) { set_word(bad, 686, 0); });
+    reject("deepest wavelet number zero", [&](Bytes& bad) { set_word(bad, 678, 0); });
+    reject("deepest highpass width zero", [&](Bytes& bad) { set_word(bad, 690, 0); });
+    reject("optional initial group sample tag", [&](Bytes& bad) { set_word(bad, 0, 0xffff); },
+           DecodeError::UnsupportedEncodingMode);
+    Require(failures.empty(), "structural rejections:" + failures);
+    std::cout << "CPU-HOST-PICTURE: 8/8 reviewed packet mutations failed without output; retained pixels exact\n";
+
+    anchor(680, 39, 3);
+    anchor(692, 42, 16);
+    anchor(2176, 39, 2);
+    anchor(704, 45, 64);
+    anchor(748, 54, 32);
+    // Same total indexed bytes, individually wrong last two extents.
+    reject("compensating second and third extents", [&](Bytes& bad) {
+        set_word(bad, 14, 8348);
+        set_word(bad, 18, 4632);
+    });
+    reject("last channel extent too long", [&](Bytes& bad) { set_word(bad, 18, 4640); });
+    reject("optional mandatory stage level", [&](Bytes& bad) { set_word(bad, 680, uint16_t(-39)); });
+    reject("duplicate stage width and missing height", [&](Bytes& bad) { set_word(bad, 692, 41); });
+    reject("contradictory stage height", [&](Bytes& bad) { set_word(bad, 694, 17); });
+    reject("wrong middle stage level", [&](Bytes& bad) { set_word(bad, 2178, 3); });
+    // Replace the required stage width by a second, syntactically valid stage
+    // marker in its original slot, before any declarations have been read.
+    reject("missing stage width", [&](Bytes& bad) {
+        std::rotate(bad.begin() + 672, bad.begin() + 688, bad.begin() + 692);
+        set_word(bad, 672, 4);
+        set_word(bad, 674, 0x0d0d);
+    });
+    Require(failures.empty(), "additional structural rejections:" + failures);
+
+    auto advisory = gradient;
+    set_word(advisory, 706, 7); // Declared LL scale is not the prescale table.
+    set_word(advisory, 750, 9); // Declared band scale is not band quantization.
+    const auto advisory_ticket = d.QueueDecode(advisory.data(), advisory.size(), Request());
+    CheckPicture(d, advisory_ticket, 1, gradient_pixels);
+    Require(d.ReleaseOutput(advisory_ticket), "release advisory control");
+    CheckPicture(d, retained, 3, retained_pixels);
+    std::cout << "CPU-HOST-PICTURE: 7/7 additional structural refusals; advisory scales preserve exact pixels\n";
+}
 void Rejections(Decoder& d, const Bytes& good, const Bytes& flat) {
     auto r = Request();
     DecodeError e{};
@@ -335,6 +430,7 @@ int main() try {
     CheckPicture(d, replay, 1, golden[1]);
     Require(d.ReleaseOutput(replay), "release replay");
     Rejections(d, gradient, Packet(0));
+    StructuralRejections(d, gradient, golden[1], tickets[3], golden[3]);
     CheckPicture(d, tickets[3], 3, golden[3]); // failed tickets never damage unrelated ready output.
     d.Release();
     NoOutput(d, tickets[3]);

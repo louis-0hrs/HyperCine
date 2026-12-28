@@ -75,6 +75,52 @@ deterministic replay, and explicit refusal of wrong requests, unsupported
 profile settings and malformed framing/VLC/quantization. A failure in the
 last band never publishes partial planes or damages another live output.
 
+## Fail-closed packet structure
+
+The CPU parser requires the mandatory initial tag (`sample=1`, value `9`)
+and the mandatory unsigned three-entry channel index at the next word. The
+index stores big-endian byte lengths, not offsets or word counts. Each length
+covers the lowpass header (including its start marker if present) through the
+last level trailer, matching the upstream `channel_position + channel_size`
+skip target. The inter-channel `(sample=1, channel-sample=3)` and
+`(channel=62, n)` tags and final frame trailer are outside these extents. The
+declared ends must match boundaries reached by parsing the actual bands and
+level trailers; the last level extent must equal the channel extent.
+
+Each channel declares three stages whose number and level are `3, 2, 1` in
+order, with legacy wire types `3, 3, 5`, a band count of four, and highpass
+width/height derived from the coded frame and chroma subsampling. The ten
+mandatory stage fields must be present once at their stage; stage width/height
+must independently agree with the frame, separate band dimensions are also
+checked, and lowpass margins, stage borders and the LL divisor must be zero.
+Mandatory tags are unsigned; optional tag signs do not satisfy mandatory
+fields. The prescale table is required even in its legacy optional encoding,
+and optional display height and interlaced flags, when present, are checked
+rather than ignored.
+
+The deliberately ignored advisory values are:
+
+- legacy LL scale (45), required in each stage header but not the prescale;
+- legacy band scale (54), optional only inside a highpass band and not the
+  band quantization;
+- optional-signed pre-channel frame metadata: copy protection (64), picture
+  aspect (65/66), frame number (69), input format (71), encoder version (79),
+  requested quality (80/81) and encoded colorspace (91);
+- optional-signed opaque metadata chunks `0x4002` (16-bit size field in
+  4-byte word units) and `0x60xx` (24-bit size field in 4-byte word units);
+  their contents are skipped after bounds checking, and multiple chunks are
+  allowed before the channels.
+
+Unrecognized, unsigned-advisory or in-channel occurrences are rejected rather
+than treated as advisory.
+
+The facade regression mutates each of the eight fields from the independent
+HOLD review separately. Each yields a Failed ticket with neither host nor
+device output, releases successfully, and leaves a retained Ready ticket
+and all of its active samples unchanged. Additional controls cover the last
+channel, stage completeness, duplicates, sign and height disagreement, and
+exact pixels when only the advisory scales are changed.
+
 ## Deliberate limits
 
 Only explicitly selected full `CpuHost` output is implemented. The parser
