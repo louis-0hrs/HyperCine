@@ -24,9 +24,10 @@ inline constexpr std::size_t kFilmScan3WriterChunkByteLimit =
 inline constexpr std::size_t kFilmScan3SampleOverheadBytes = 16384u;
 struct FilmScan3WorkspaceModel {
     // ok is true only when every arithmetic step completed without overflow,
-    // the input stride is 16-byte aligned, the inventory is exactly 42 and
-    // the input index product fits uint32. sample_capacity_fits_writer stays
-    // separate so 8K/12K/17K rows remain printable without becoming admitted.
+    // the input stride is 16-byte aligned and the inventory is exactly 42.
+    // Metal's uint32 addressing limit is independent of valid host byte counts.
+    // The writer limit also stays separate so large rows can be modeled without
+    // becoming admitted.
     bool ok = false;
     std::size_t width = 0;
     std::size_t height = 0;
