@@ -24,6 +24,7 @@
 namespace hypercine {
 namespace standalone { struct Plane; struct WaveletLevel; }
 namespace vulkan {
+enum class InverseMode;
 
 // Human-readable report of the selected physical device and the runtime ICD.
 struct DeviceInfo {
@@ -186,6 +187,9 @@ private:
     struct Impl;
     std::shared_ptr<Impl> impl_;
     DeviceInfo info_;
+
+    friend standalone::Plane InverseSpatial26(VulkanFrontend&, const standalone::WaveletLevel&,
+                                               InverseMode);
 };
 
 // One resident session: color -> L1 horizontal -> L1 vertical for a fixed
