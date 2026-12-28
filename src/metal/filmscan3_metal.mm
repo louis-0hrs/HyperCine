@@ -9,11 +9,14 @@
 #import <Metal/Metal.h>
 #include <algorithm>
 #include <chrono>
+#include <condition_variable>
 #include <cstring>
 #include <dlfcn.h>
 #include <limits>
+#include <mutex>
 #include <new>
 #include <string>
+#include <thread>
 
 namespace hypercine { namespace standalone { namespace detail {
 namespace {
@@ -55,7 +58,75 @@ class Metal final : public Frontend {
         std::array<std::array<std::array<Surface,4>,3>,3> bands;
         Surface low,high;
     };
-    std::shared_ptr<Workspace> workspace_;
+    // Slot 0 is the serial workspace. Slot 1 exists only while a borrowed
+    // frame is still being packed and the next wavelet needs somewhere to land.
+    std::array<std::shared_ptr<Workspace>,2> slots_;
+    int held_=-1;
+    struct Inflight { bool active=false; bool audit=false; int slot=0; id<MTLCommandBuffer> command=nil; };
+    Inflight inflight_;
+    // One worker copies the frame after next into the input the GPU is not
+    // reading. The pack of the borrowed frame hides that copy.
+    struct InputUpload {
+        std::mutex mu;
+        std::condition_variable cv;
+        std::thread thread;
+        const uint8_t* src=nullptr;
+        void* dst=nullptr;
+        std::size_t bytes=0;
+        bool stop=false;
+        bool work=false;
+        bool busy=false;
+        double copy_ms=0;
+        InputUpload() { thread=std::thread([this]{ Run(); }); }
+        ~InputUpload() {
+            {
+                std::lock_guard<std::mutex> lock(mu);
+                stop=true;
+            }
+            cv.notify_all();
+            if(thread.joinable()) thread.join();
+        }
+        void Run() {
+            for(;;) {
+                const uint8_t* src_local=nullptr; void* dst_local=nullptr; std::size_t n=0;
+                {
+                    std::unique_lock<std::mutex> lock(mu);
+                    cv.wait(lock, [&]{ return work || stop; });
+                    if(stop && !work) return;
+                    src_local=src; dst_local=dst; n=bytes;
+                    work=false;
+                }
+                const auto start=Clock::now();
+                std::memcpy(dst_local, src_local, n);
+                const double ms=Milliseconds(start);
+                {
+                    std::lock_guard<std::mutex> lock(mu);
+                    copy_ms=ms;
+                    busy=false;
+                }
+                cv.notify_all();
+            }
+        }
+        void Start(void* dst_in, const uint8_t* src_in, std::size_t n) {
+            std::lock_guard<std::mutex> lock(mu);
+            dst=dst_in; src=src_in; bytes=n; copy_ms=0; busy=true; work=true;
+            cv.notify_all();
+        }
+        double Finish() {
+            std::unique_lock<std::mutex> lock(mu);
+            cv.wait(lock, [&]{ return !busy; });
+            return copy_ms;
+        }
+    };
+    InputUpload upload_;
+    int staging_slot_=-1;
+    int staged_slot_=-1;
+    bool stage_open_=false;
+    std::size_t staged_bytes_=0;
+    int PickSlot() const {
+        if(held_==0) return 1;
+        return 0;
+    }
     static bool AddFits(std::uint64_t a,std::uint64_t b,std::uint64_t& out) noexcept {
         if(a>std::numeric_limits<std::uint64_t>::max()-b)return false;
         out=a+b;return true;
@@ -80,8 +151,9 @@ class Metal final : public Frontend {
         Surface out;out.width=w;out.height=h;out.stride=(w+7)&~7;
         out.buffer=PrepareBuffer(out.Bytes());return out;
     }
-    void Prepare(int w,int h,std::size_t stride) {
-        if(workspace_ && workspace_->width==w && workspace_->height==h && workspace_->input_stride==stride)return;
+    void Prepare(int slot,int w,int h,std::size_t stride) {
+        auto& workspace=slots_[slot];
+        if(workspace && workspace->width==w && workspace->height==h && workspace->input_stride==stride)return;
         // Pre-allocation check. The warm path above keeps 0 new buffers.
         if(w<=0 || h<=0)
             throw std::invalid_argument("Metal workspace requires positive dimensions");
@@ -92,7 +164,7 @@ class Metal final : public Frontend {
             throw std::invalid_argument("Metal input stride is shorter than one row");
         const std::size_t padding=stride-row_bytes;
         // S1 model and S2 admission are consumed, not reimplemented. A refusal
-        // here happens before the first Buffer() and leaves workspace_ untouched.
+        // here happens before the first Buffer() and leaves slots_ untouched.
         const FilmScan3WorkspaceModel next_model=ModelFilmScan3Workspace(
             static_cast<std::size_t>(w),static_cast<std::size_t>(h),padding);
         if(!next_model.ok)
@@ -105,14 +177,22 @@ class Metal final : public Frontend {
             throw std::length_error(reason);
         }
         const MetalWorkspaceFacts facts=WorkspaceFacts();
-        const std::uint64_t old_resident=workspace_
-            ? static_cast<std::uint64_t>(workspace_->model.resident_bytes) : 0;
+        // #737 keeps two live slots, so the aggregated budget counts every
+        // resident slot plus the replacement workspace allocated next to them.
+        std::uint64_t old_resident=0;
+        bool old_sum_ok=true;
+        for(const auto& existing:slots_) {
+            if(!existing) continue;
+            if(!AddFits(old_resident,
+                        static_cast<std::uint64_t>(existing->model.resident_bytes),
+                        old_resident)) old_sum_ok=false;
+        }
         const std::uint64_t next_resident=static_cast<std::uint64_t>(next_model.resident_bytes);
         // The caller ceiling and the device recommendation both bound the
         // session; "no tighter caller ceiling" is not an unlimited budget.
         const std::uint64_t ceiling=std::min(workspace_budget_bytes_,facts.recommended_working_set_bytes);
         std::uint64_t combined=0;
-        if(!AddFits(old_resident,next_resident,combined) || combined>ceiling)
+        if(!old_sum_ok || !AddFits(old_resident,next_resident,combined) || combined>ceiling)
             throw std::length_error("Metal workspace refused: aggregated-budget (old "
                 +std::to_string(old_resident)+" + next "+std::to_string(next_resident)
                 +" > ceiling "+std::to_string(ceiling)+")");
@@ -141,7 +221,7 @@ class Metal final : public Frontend {
                 +std::to_string(next_resident)+" > "
                 +std::to_string(facts.physical_memory_bytes)+")");
         }
-        const std::uint64_t device_before=workspace_
+        const std::uint64_t device_before=workspace
             ? static_cast<std::uint64_t>(device_.currentAllocatedSize) : 0;
         auto next=std::make_shared<Workspace>();
         next->width=w;next->height=h;next->input_stride=stride;
@@ -160,11 +240,11 @@ class Metal final : public Frontend {
         // pass writes active samples; initially zero padding remains untouched.
         next->low=AllocateSurface(w/2,h);next->high=AllocateSurface(w/2,h);
         next->bytes+=next->low.Bytes()+next->high.Bytes();
-        // Replacement observation: the old workspace is still resident here.
-        // A refused replacement never reaches this point, so the last successful
-        // values and the generation stay untouched.
-        if(workspace_) {
-            const auto overlap=FilmScan3WorkspaceReplacementOverlap(workspace_->model,next->model);
+        // Replacement observation: the replaced slot's old workspace is still
+        // resident here. A refused replacement never reaches this point, so the
+        // last successful values and the generation stay untouched.
+        if(workspace) {
+            const auto overlap=FilmScan3WorkspaceReplacementOverlap(workspace->model,next->model);
             if(!overlap.ok)
                 throw std::length_error("Metal workspace refused: workspace-model (replacement overlap overflow)");
             const std::uint64_t device_during=static_cast<std::uint64_t>(device_.currentAllocatedSize);
@@ -174,8 +254,11 @@ class Metal final : public Frontend {
             timing_.replacement_device_delta_bytes=static_cast<std::size_t>(
                 device_during>device_before ? device_during-device_before : 0);
         }
+        // #778 peak contract: report the new workspace only. The aggregated
+        // admission check above still counts every resident slot, including a
+        // borrowed #737 slot, as live budget until assignment.
         timing_.peak_buffer_bytes=std::max(timing_.peak_buffer_bytes,next->bytes);
-        workspace_=std::move(next);
+        workspace=std::move(next);
         timing_.post_switch_device_allocated_bytes=static_cast<std::size_t>(device_.currentAllocatedSize);
         timing_.workspace_generation=++workspace_generation_;
     }
@@ -188,9 +271,13 @@ class Metal final : public Frontend {
         }
         return p;
     }
+    // Production pack quantizes these samples in place. Audit keeps the copy above.
+    Plane ViewBand(const Surface& s) {
+        return Plane(s.width,s.height,s.stride,static_cast<int16_t*>(s.buffer.contents));
+    }
     // Prepare-only allocation: the test seam counts only workspace buffers.
     // The next n Prepare allocations succeed; allocation n+1 throws bad_alloc
-    // before it is made, leaving workspace_ unswapped.
+    // before it is made, leaving slots_ unswapped.
     id<MTLBuffer> PrepareBuffer(std::size_t bytes) {
         if(fail_prepare_armed_) {
             if(fail_prepare_after_==0) {fail_prepare_armed_=false;throw std::bad_alloc();}
@@ -199,8 +286,6 @@ class Metal final : public Frontend {
         return Buffer(bytes);
     }
     id<MTLBuffer> Buffer(std::size_t bytes,const void* input=nullptr) {
-        // Second line of defence only; Prepare checks maxBufferLength before
-        // the first allocation of a new workspace.
         if(bytes>device_.maxBufferLength) throw std::length_error("Metal buffer capacity exceeded");
         const auto allocate=Clock::now();
         id<MTLBuffer> buffer=[device_ newBufferWithLength:bytes options:MTLResourceStorageModeShared];
@@ -266,17 +351,83 @@ public:
     void FailWorkspaceAllocationAfter(unsigned count) {
         fail_prepare_armed_=count!=0;fail_prepare_after_=count;
     }
-    FrontendFrame Transform(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride,bool audit) override {
+    ~Metal() override {
+        FinishInputStage();
+        AbandonTransform();
+        @autoreleasepool {
+            inflight_.command=nil;
+            for(auto& slot:slots_) slot.reset();
+        }
+    }
+    bool OverlapsNextFrame() const noexcept override { return true; }
+    void ReleaseBorrowedFrame() noexcept override { held_=-1; }
+    void AbandonTransform() noexcept override {
+        // StageGuard has joined the copy. Never consume a staged frame from a failed sequence.
+        staged_slot_=-1;
+        held_=-1;
+        if(!inflight_.active) return;
+        @autoreleasepool {
+            if(inflight_.command) [inflight_.command waitUntilCompleted];
+            inflight_.command=nil;inflight_.active=false;
+        }
+    }
+    void BeginInputStage(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride) override {
+        if(stage_open_ || staged_slot_>=0) throw std::logic_error("Metal input stage is already active");
+        ValidateFilmScan3Input(input,bytes,w,h,stride);
+        if(stride>UINT32_MAX || stride*static_cast<std::size_t>(h)>UINT32_MAX)
+            throw std::length_error("Metal input stride exceeds 32-bit indexing");
+        const int target=inflight_.active ? held_ : PickSlot();
+        if(target<0) throw std::logic_error("Metal input stage has no idle slot");
+        const auto& workspace=slots_[target];
+        // While a command uses the other slot, only the input buffer of the
+        // borrowed workspace may be reused. Replacing it would free the
+        // bands still being packed. Idle replacement goes through Prepare.
+        if(target==held_ && (!workspace || workspace->width!=w || workspace->height!=h || workspace->input_stride!=stride))
+            throw std::invalid_argument("staged frame geometry changed");
+        // Drain here. Submit's pool does not cover this call, and a buffer
+        // autoreleased onto the caller's pool would outlive the frontend.
+        void* contents=nullptr;
+        std::size_t input_bytes=0;
+        @autoreleasepool {
+            Prepare(target,w,h,stride);
+            input_bytes=stride*(static_cast<std::size_t>(h)-1)+static_cast<std::size_t>(w)*4;
+            contents=slots_[target]->input.contents;
+        }
+        staging_slot_=target;
+        staged_bytes_=input_bytes;
+        stage_open_=true;
+        upload_.Start(contents, input, input_bytes);
+    }
+    void FinishInputStage() override {
+        if(!stage_open_) return;
+        const double ms=upload_.Finish();
+        stage_open_=false;
+        staged_slot_=staging_slot_;
+        staging_slot_=-1;
+        ++timing_.upload_copies;
+        if(inflight_.active) ++timing_.overlapped_upload_copies;
+        timing_.uploaded_bytes+=staged_bytes_;
+        timing_.upload_ms+=ms;
+    }
+    void SubmitTransform(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride,bool audit) override {
+        if(inflight_.active) throw std::logic_error("Metal frame is already in flight");
+        if(stage_open_) throw std::logic_error("Metal input stage is still copying");
         ValidateFilmScan3Input(input,bytes,w,h,stride);
         if(stride>UINT32_MAX || stride*static_cast<std::size_t>(h)>UINT32_MAX)
             throw std::length_error("Metal input stride exceeds 32-bit indexing");
         @autoreleasepool {
-            Prepare(w,h,stride);auto& pool=*workspace_;
-            const auto upload=Clock::now();
+            const int slot=PickSlot();
+            Prepare(slot,w,h,stride);auto& pool=*slots_[slot];
             const auto input_bytes=stride*(h-1)+static_cast<std::size_t>(w)*4;
-            std::memcpy(pool.input.contents,input,input_bytes);
-            ++timing_.upload_copies;timing_.uploaded_bytes+=input_bytes;
-            timing_.upload_ms+=Milliseconds(upload);
+            if(staged_slot_==slot) {
+                staged_slot_=-1;
+            } else {
+                staged_slot_=-1;
+                const auto upload=Clock::now();
+                std::memcpy(pool.input.contents,input,input_bytes);
+                ++timing_.upload_copies;timing_.uploaded_bytes+=input_bytes;
+                timing_.upload_ms+=Milliseconds(upload);
+            }
             const auto submitted=Clock::now();
             id<MTLCommandBuffer> command=[queue_ commandBuffer];
             if(!command)throw Error("Metal pyramid command allocation failed");
@@ -310,19 +461,38 @@ public:
                 }
                 [encoder endEncoding];timing_.wavelet_dispatches+=3;
             }
+            inflight_.command=command;inflight_.audit=audit;inflight_.slot=slot;inflight_.active=true;
             [command commit];++timing_.command_buffers;timing_.submit_ms+=Milliseconds(submitted);
+        }
+    }
+    FrontendFrame CompleteTransform() override {
+        if(!inflight_.active || !inflight_.command) throw std::logic_error("No Metal frame is in flight");
+        @autoreleasepool {
+            id<MTLCommandBuffer> command=inflight_.command;
+            const bool audit=inflight_.audit;
             const auto wait=Clock::now();[command waitUntilCompleted];++timing_.waits;timing_.wait_ms+=Milliseconds(wait);
+            // Clear before any failure return so a later frame can reuse the workspace.
+            inflight_.command=nil;inflight_.active=false;
             if(command.status!=MTLCommandBufferStatusCompleted)throw Error("Metal pyramid command failed",command.error);
             timing_.batch_gpu_ms+=(command.GPUEndTime-command.GPUStartTime)*1000;
             if(fail_next_completion_) {fail_next_completion_=false;throw Error("Injected Metal completion failure after GPU completion");}
-            const auto read=Clock::now();FrontendFrame out;
+            const int slot=inflight_.slot;
+            const auto read=Clock::now();FrontendFrame out;auto& pool=*slots_[slot];
             for(int c=0;c<3;++c) {
                 if(audit)out.color[c]=Download(pool.color[c]);
-                for(int l=0;l<3;++l)for(int b=0;b<4;++b)
-                    out.levels[c][l].bands[b]=Download(pool.bands[c][l][b],audit || l==2 || b!=0);
+                for(int l=0;l<3;++l)for(int b=0;b<4;++b) {
+                    const bool keep=audit || l==2 || b!=0;
+                    if(keep && !audit) out.levels[c][l].bands[b]=ViewBand(pool.bands[c][l][b]);
+                    else out.levels[c][l].bands[b]=Download(pool.bands[c][l][b],keep);
+                }
             }
+            if(!audit) held_=slot;
             timing_.readback_ms+=Milliseconds(read);return out;
         }
+    }
+    FrontendFrame Transform(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride,bool audit) override {
+        SubmitTransform(input,bytes,w,h,stride,audit);
+        return CompleteTransform();
     }
     Planes Convert(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride) override {
         ValidateFilmScan3Input(input,bytes,w,h,stride);
@@ -431,3 +601,4 @@ void FailMetalWorkspaceAllocationAfter(Frontend& frontend,unsigned count) {
     if(!metal)throw std::invalid_argument("frontend is not Metal");metal->FailWorkspaceAllocationAfter(count);
 }
 }}}
+
