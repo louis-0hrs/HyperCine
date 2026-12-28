@@ -69,7 +69,7 @@ REQUIRED = {
     'quality_state_unit', 'standalone_gate_guardrails',
     'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',
     'optimized_standalone_acceptance',
-    'filmscan3_backend_selection', 'entropy_bitexact',
+    'filmscan3_backend_selection', 'entropy_bitexact', 'launch_guard_and_cg709_compose',
     'encoder_backend_selection_contract', 'encoder_backend_session_packets',
     'encoder_wire_request_normal', 'encoder_wire_request_optimized',
     # #259: dropping the native YUV422p10 source-domain registrations would let
@@ -549,6 +549,8 @@ def validate_gate_guardrails(document, source, python, path_class=Path):
 # The map is explicit, not derived from REQUIRED: a new mandatory name must fail
 # validation until its command and properties are bound here.
 REQUIRED_COMMAND_SPECS = {
+    'launch_guard_and_cg709_compose': (('{target:test_launch_guard}',),
+                                       ('cpu', 'neon', 'concurrency'), 600),
     # #653: the capability gates run through the marker wrapper, so the bound
     # command is the wrapper invocation and not the bare test executable.
     'backend_capability_matrix': (('{cmake}',

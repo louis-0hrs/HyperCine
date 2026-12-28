@@ -5,7 +5,7 @@
 #include "hypercine/wavelet.h"
 #include "scoped_launch.h"
 #include "filmscan3_backend.h"
-#include "reference_frame_generator.h"
+#include "filmscan3_stride_source.h"
 #include <atomic>
 #include <cstdint>
 #include <stdexcept>
@@ -172,10 +172,11 @@ void SameState(const FilmScan3State& a, const FilmScan3State& b, const char* wha
                 a.previous_sample_bytes == b.previous_sample_bytes && a.fs_overbitrate == b.fs_overbitrate,
             what);
 }
-// A one-slot model refuses a submission while its completed wavelet is still
-// borrowed, just like a backend that cannot afford an overlapping workspace.
+// A host model of the two-slot input protocol. One-slot capacity refuses a
+// submission while its completed wavelet is still borrowed.
 struct BorrowSlots final : detail::Frontend {
-    FilmScan3Geometry Geometry() const noexcept override { return {128, 24}; }
+    explicit BorrowSlots(FilmScan3Geometry g = {128, 24}) : geometry(g) {}
+    FilmScan3Geometry Geometry() const noexcept override { return geometry; }
     std::string DeviceName() const override { return "borrow slot model"; }
     Planes Convert(const uint8_t*, std::size_t, int, int, std::size_t) override {
         throw std::logic_error("unexpected slot conversion");
@@ -183,17 +184,34 @@ struct BorrowSlots final : detail::Frontend {
     WaveletLevel Forward(const Plane&, int) override { throw std::logic_error("unexpected slot transform"); }
     bool OverlapsNextFrame() const noexcept override { return true; }
     void ReleaseBorrowedFrame() noexcept override { held = -1; }
-    void AbandonTransform() noexcept override { pending = held = -1; staged = false; }
-    void BeginInputStage(const uint8_t*, std::size_t, int, int, std::size_t) override { staged = true; }
+    void AbandonTransform() noexcept override { pending = held = staged_slot = -1; }
+    void BeginInputStage(const uint8_t* data, std::size_t bytes, int w, int h, std::size_t stride) override {
+        Require(staged_slot < 0, "overwriting staged input");
+        detail::ValidateFilmScan3Input(data, bytes, w, h, stride);
+        const int slot = pending >= 0 ? held : PickSlot();
+        Require(slot >= 0 && slot != pending, "staging into the in-flight slot");
+        if (slot == held && strides[slot] != stride)
+            throw std::invalid_argument("staged frame geometry changed while borrowed");
+        strides[slot] = stride;
+        staged_input.assign(data, data + stride * (h - 1) + static_cast<std::size_t>(w) * 4);
+        staged_slot = slot;
+        overlapping_stages += pending >= 0;
+    }
     void SubmitTransform(const uint8_t* data, std::size_t bytes, int w, int h,
                          std::size_t stride, bool audit) override {
         Require(pending == -1, "two transforms in flight");
-        const int slot = held == 0 ? 1 : 0;
+        const int slot = PickSlot();
         if (slot >= capacity) throw std::length_error("one-slot budget refuses overlap");
+        if (staged_slot >= 0) {
+            Require(staged_slot == slot && strides[slot] == stride, "staged input did not match submit");
+            data = staged_input.data();
+            bytes = staged_input.size();
+        }
+        strides[slot] = stride;
         submitted.push_back(slot);
         frames[slot] = cpu->Transform(data, bytes, w, h, stride, audit);
         pending = slot;
-        staged = false;
+        staged_slot = -1;
     }
     detail::FrontendFrame CompleteTransform() override {
         Require(pending >= 0, "complete without submit");
@@ -206,8 +224,12 @@ struct BorrowSlots final : detail::Frontend {
         SubmitTransform(data, bytes, w, h, stride, audit);
         return CompleteTransform();
     }
-    int capacity = 1, pending = -1, held = -1;
-    bool staged = false;
+    int PickSlot() const { return held == 0 ? 1 : 0; }
+    FilmScan3Geometry geometry;
+    int capacity = 1, pending = -1, held = -1, staged_slot = -1;
+    std::size_t strides[2]{};
+    AlignedVector<uint8_t> staged_input;
+    unsigned overlapping_stages = 0;
     std::vector<int> submitted;
     detail::FrontendFrame frames[2];
     const std::shared_ptr<detail::Frontend> cpu = detail::CpuFrontend(Geometry(), WaveletIsa::Scalar,
@@ -256,7 +278,7 @@ void CompletedAndLiveBorrows() {
     bool refused = false;
     try { sequence(enc, 0, 2); } catch (const std::length_error&) { refused = true; }
     Require(refused && slots->submitted == std::vector<int>{0}, "one slot did not refuse live overlap");
-    Require(slots->held == -1 && slots->pending == -1 && !slots->staged, "refused overlap did not drain");
+    Require(slots->held == -1 && slots->pending == -1 && slots->staged_slot == -1, "refused overlap did not drain");
     SameState(enc.state(), before, "refused overlap advanced state");
     slots->capacity = 2;
     slots->submitted.clear();
@@ -267,6 +289,55 @@ void CompletedAndLiveBorrows() {
         SameFrame(retry[i], serial.Encode(in[i].data(), in[i].size(), 128 * 4));
     SameState(enc.state(), serial.state(), "overlap retry session state diverged");
     std::cout << "PASS borrow: 4/4 serial 0->0; one-slot overlap refused; retry 0->1\n";
+}
+
+void MixedStrideSlots() {
+    const auto geom = Hd();
+    unsigned packets = 0, compatible_stages = 0;
+    auto compare = [&](FilmScan3Encoder& overlap, FilmScan3Encoder& serial, const BorrowSlots& slots,
+                       std::string_view pitches, int first) {
+        const unsigned before = slots.overlapping_stages;
+        stride_test::Source source(geom, pitches, first);
+        const auto actual = overlap.EncodeSequence(stride_test::Source::Pull, &source);
+        Require(actual.size() == pitches.size(), "mixed-stride sequence lost a frame");
+        stride_test::Source reference(geom, pitches, first);
+        const uint8_t* data;
+        std::size_t bytes, stride;
+        unsigned expected_stages = 0;
+        for (std::size_t i = 0; i < actual.size(); ++i) {
+            Require(stride_test::Source::Pull(&reference, data, bytes, stride), "missing serial input");
+            SameFrame(actual[i], serial.Encode(data, bytes, stride));
+            ++packets;
+            expected_stages += i >= 2 && pitches[i] == pitches[i - 2];
+        }
+        Require(slots.overlapping_stages - before == expected_stages, "mixed-stride overlap decision diverged");
+        compatible_stages += expected_stages;
+        SameState(overlap.state(), serial.state(), "mixed-stride session state diverged");
+    };
+    for (unsigned mask = 0; mask < 16; ++mask) {
+        std::string pitches(4, 'A');
+        for (unsigned i = 0; i < 4; ++i) if (mask & (1u << i)) pitches[i] = 'B';
+        auto slots = std::make_shared<BorrowSlots>(geom);
+        slots->capacity = 2;
+        FilmScan3Encoder overlap, serial;
+        detail::FrontendAccess::Use(overlap, slots);
+        detail::FrontendAccess::Use(serial, slots->cpu);
+        compare(overlap, serial, *slots, pitches, 0);
+    }
+    for (bool reset : {false, true}) {
+        auto slots = std::make_shared<BorrowSlots>(geom);
+        slots->capacity = 2;
+        FilmScan3Encoder overlap, serial;
+        detail::FrontendAccess::Use(overlap, slots);
+        detail::FrontendAccess::Use(serial, slots->cpu);
+        compare(overlap, serial, *slots, "AA", 0);
+        if (reset) { overlap.Reset(); serial.Reset(); }
+        compare(overlap, serial, *slots, "BB", 2);
+        Require(slots->submitted == std::vector<int>{0, 1, 0, 1}, "mixed-stride reuse lost slot order");
+    }
+    Require(packets == 72 && compatible_stages == 16, "mixed-stride host coverage drift");
+    std::cout << "PASS mixed stride: " << packets << "/72 host packets, " << compatible_stages
+              << " compatible overlaps, 16 permutations and 2 reused sessions\n";
 }
 
 // Derive the two signed rounding rules independently, then run only the
@@ -514,6 +585,7 @@ int main() {
         }
         PrescaleDispatchAndTails();
         CompletedAndLiveBorrows();
+        MixedStrideSlots();
         EncoderFaultDoesNotAdvance();
         EncoderRetryMatchesClean();
         Cg709RequestMatchesBuild();

@@ -378,7 +378,11 @@ public:
             throw std::length_error("Metal input stride exceeds 32-bit indexing");
         const int target=inflight_.active ? held_ : PickSlot();
         if(target<0) throw std::logic_error("Metal input stage has no idle slot");
-        if(slots_[target] && (slots_[target]->width!=w || slots_[target]->height!=h || slots_[target]->input_stride!=stride))
+        const auto& workspace=slots_[target];
+        // While a command uses the other slot, only the input buffer of the
+        // borrowed workspace may be reused. Replacing it would free the
+        // bands still being packed. Idle replacement goes through Prepare.
+        if(target==held_ && (!workspace || workspace->width!=w || workspace->height!=h || workspace->input_stride!=stride))
             throw std::invalid_argument("staged frame geometry changed");
         // Drain here. Submit's pool does not cover this call, and a buffer
         // autoreleased onto the caller's pool would outlive the frontend.
@@ -401,6 +405,7 @@ public:
         staged_slot_=staging_slot_;
         staging_slot_=-1;
         ++timing_.upload_copies;
+        if(inflight_.active) ++timing_.overlapped_upload_copies;
         timing_.uploaded_bytes+=staged_bytes_;
         timing_.upload_ms+=ms;
     }

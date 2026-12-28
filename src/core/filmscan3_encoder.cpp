@@ -290,11 +290,13 @@ std::vector<FilmScan3Frame> FilmScan3Encoder::EncodeSequence(
     selected->ReleaseBorrowedFrame();
     submit(data,bytes,stride);
     auto prepared=selected->CompleteTransform();
+    std::size_t prepared_stride=stride;
     if(on_slot) on_slot(slot_context, -1, elapsed(fill));
     // The frame after the one about to be packed is copied before the steady
     // slots. Its replacement is then copied while that pack runs, into the
-    // input buffer the GPU is not reading. The caller's bytes may be one
-    // buffer, so the copy finishes before the next pull.
+    // input buffer the GPU is not reading when its stride matches. The
+    // caller's bytes may be one buffer, so each copy finishes before the
+    // next pull, including those deferred until after the pack.
     const uint8_t* upcoming=nullptr; std::size_t upcoming_bytes=0, upcoming_stride=0;
     bool have_upcoming=pull(context,upcoming,upcoming_bytes,upcoming_stride);
     if(have_upcoming) {
@@ -314,7 +316,8 @@ std::vector<FilmScan3Frame> FilmScan3Encoder::EncodeSequence(
         if(have_upcoming) {
             submit(upcoming,upcoming_bytes,upcoming_stride);
         }
-        if(have_after) {
+        const bool overlap_stage=have_after && after_stride==prepared_stride;
+        if(overlap_stage) {
             selected->BeginInputStage(after,after_bytes,geometry.width,geometry.height,after_stride);
             stage.armed=true;
         }
@@ -327,6 +330,14 @@ std::vector<FilmScan3Frame> FilmScan3Encoder::EncodeSequence(
         }
         if(have_upcoming) {
             prepared=selected->CompleteTransform();
+            prepared_stride=upcoming_stride;
+        }
+        if(have_after && !overlap_stage) {
+            // The slot whose bands we just packed is now idle. Replacing
+            // its workspace before CompleteTransform would invalidate the
+            // current borrow. Stage here, still before the next pull.
+            selected->BeginInputStage(after,after_bytes,geometry.width,geometry.height,after_stride);
+            selected->FinishInputStage();
         }
         if(on_slot) on_slot(slot_context, static_cast<int>(out.back().state.frame_index), elapsed(slot));
         if(!have_upcoming) {

@@ -82,6 +82,7 @@ struct MetalTiming {
     std::size_t peak_buffer_bytes=0, peak_device_allocated_bytes=0;
     unsigned color_dispatches=0, wavelet_dispatches=0;
     unsigned command_buffers=0, waits=0, buffer_allocations=0, upload_copies=0, readback_copies=0;
+    unsigned overlapped_upload_copies=0; // staged while the next command is in flight
     std::size_t uploaded_bytes=0, readback_bytes=0;
     double allocation_ms=0, batch_gpu_ms=0;
     // Internal workspace-replacement observation. Zero until the first
