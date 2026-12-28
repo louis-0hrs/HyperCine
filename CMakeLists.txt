@@ -22,6 +22,7 @@ option(HYPERCINE_BUILD_TESTS "Build HyperCine reference tests" ON)
 option(HYPERCINE_BUILD_BENCHMARKS "Build HyperCine benchmark tool" ON)
 option(HYPERCINE_ENABLE_CUDA "Enable CUDA acceleration backends" OFF)
 option(HYPERCINE_ENABLE_METAL "Enable experimental Apple Metal FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION "Register the named Linux NVIDIA A2/Mesa S23 test; requires HYPERCINE_S23_QUALIFIED_ENV=device=22 at test time" OFF)
 option(HYPERCINE_BUILD_QUALITY_STATE_ONLY "Build only the portable quality-state calculator and its tests" OFF)
 # Declared here, ahead of the CUDA configure block, so the policy guards below can
 # see it. The standalone path itself still lives further down; only the option
@@ -150,6 +151,30 @@ function(hypercine_register_sdk_free_contracts)
         PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
     set_tests_properties(test_vc5_artifact_scan_mutations
         test_vc5_artifact_scan_mutations_optimized PROPERTIES TIMEOUT 45)
+    add_test(NAME s26_s25_output_parser COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_s26_s25_output_parser.py")
+    add_test(NAME s26_s25_output_parser_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_s26_s25_output_parser.py")
+    set_tests_properties(s26_s25_output_parser s26_s25_output_parser_optimized
+        PROPERTIES LABELS "validation;s26-llvmpipe-parser" TIMEOUT 30)
+    # S27: the llvmpipe ceilings lane and its S26 predecessor share one
+    # explicit opt-in. Default configurations register neither; an explicit
+    # invalid/missing ICD stays registered and fails closed at run time.
+    add_test(NAME s27_llvmpipe_inventory COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_s27_llvmpipe_inventory.py")
+    add_test(NAME s27_llvmpipe_inventory_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_s27_llvmpipe_inventory.py")
+    set_tests_properties(s27_llvmpipe_inventory s27_llvmpipe_inventory_optimized
+        PROPERTIES LABELS "validation;s27-llvmpipe-inventory" TIMEOUT 120)
+    # S28: the A2 ceilings controls are pure-Python contract checks and stay
+    # registered unconditionally; the hardware ceiling test itself is gated
+    # on an explicit HYPERCINE_A2_ICD opt-in above.
+    add_test(NAME s28_a2_ceilings_controls COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_a2_ceilings_controls.py")
+    add_test(NAME s28_a2_ceilings_controls_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_a2_ceilings_controls.py")
+    set_tests_properties(s28_a2_ceilings_controls s28_a2_ceilings_controls_optimized
+        PROPERTIES LABELS "validation;s28-a2-controls" TIMEOUT 120)
     # #381: the oracle subprocess and privacy controls are mandatory in both
     # Python modes; actual Debian identity remains host-dependent, never fake PASS.
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/tests/test_ffmpeg_oracle_qualification.py" OR
@@ -459,6 +484,30 @@ endif()
 option(HYPERCINE_ENABLE_VULKAN "Enable experimental Vulkan compute FilmScan3 frontend" OFF)
 option(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION "Register the NVIDIA A2 S24 host-cached-memory qualification test" OFF)
 option(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION "Register the NVIDIA A2 S25 4K host-cached-memory qualification test" OFF)
+# S26 is an opt-in llvmpipe qualification lane, not a generic Linux test. The
+# manifest path comes only from an explicit cache value or environment variable;
+# when neither is set, the live test is not registered at all. The wrapper
+# still fails closed (Exit 1, never 77) if it is invoked without that variable.
+set(HYPERCINE_LLVMPIPE_ICD "" CACHE FILEPATH
+    "Explicit llvmpipe Vulkan ICD manifest for the opt-in S26 software gate")
+if(NOT HYPERCINE_LLVMPIPE_ICD AND DEFINED ENV{HYPERCINE_LLVMPIPE_ICD})
+    if(NOT "$ENV{HYPERCINE_LLVMPIPE_ICD}" STREQUAL "")
+        set(HYPERCINE_LLVMPIPE_ICD "$ENV{HYPERCINE_LLVMPIPE_ICD}" CACHE FILEPATH
+            "Explicit llvmpipe Vulkan ICD manifest for the opt-in S26 software gate" FORCE)
+    endif()
+endif()
+# S28 is an opt-in NVIDIA A2 qualification lane, not a generic Linux test. The
+# manifest path comes only from an explicit cache value or environment variable;
+# when neither is set, the A2 ceiling test is not registered at all. The wrapper
+# still fails closed (Exit 1, never 77) if it is invoked without that variable.
+set(HYPERCINE_A2_ICD "" CACHE FILEPATH
+    "Explicit NVIDIA A2 Vulkan ICD manifest for the opt-in S28 A2 ceiling gate")
+if(NOT HYPERCINE_A2_ICD AND DEFINED ENV{HYPERCINE_A2_ICD})
+    if(NOT "$ENV{HYPERCINE_A2_ICD}" STREQUAL "")
+        set(HYPERCINE_A2_ICD "$ENV{HYPERCINE_A2_ICD}" CACHE FILEPATH
+            "Explicit NVIDIA A2 Vulkan ICD manifest for the opt-in S28 A2 ceiling gate" FORCE)
+    endif()
+endif()
 option(HYPERCINE_ENABLE_VULKAN_INVERSE "Enable internal Vulkan inverse 2-6 experiment" OFF)
 if(HYPERCINE_ENABLE_VULKAN_INVERSE AND (NOT HYPERCINE_ENABLE_VULKAN OR NOT HYPERCINE_BUILD_STANDALONE))
     message(FATAL_ERROR "Vulkan inverse requires HYPERCINE_ENABLE_VULKAN=ON and HYPERCINE_BUILD_STANDALONE=ON")
@@ -1364,6 +1413,20 @@ if(HYPERCINE_BUILD_STANDALONE)
                             --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
                 set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
                     LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
+                # #420 S23: named NVIDIA A2 / Mesa loader qualification, not generic Vulkan.
+                # Opt in at configure time; the test itself still fails closed unless
+                # HYPERCINE_S23_QUALIFIED_ENV=device=22 and its pinned prerequisites hold.
+                # The wrapper invokes test_vulkan_filmscan3 with --gpu-required --require-a2
+                # so each row binds the reopened discrete A2 session, not only discovery,
+                # and accepts exactly one unambiguous stdout RESULT verdict.
+                if(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION)
+                    add_test(NAME vulkan_implicit_layer_enable_environment
+                        COMMAND "${Python3_EXECUTABLE}" -B
+                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_implicit_layer_enable_environment.py"
+                            "$<TARGET_FILE:test_vulkan_filmscan3>")
+                    set_tests_properties(vulkan_implicit_layer_enable_environment PROPERTIES
+                        LABELS "vulkan;linux;qualification" TIMEOUT 900 RUN_SERIAL TRUE)
+                endif()
                 # #420 S24: host-cached-memory gate. Test-only; Linux-only.
                 add_executable(test_vulkan_host_cached_memory tests/test_vulkan_host_cached_memory.cpp)
                 target_link_libraries(test_vulkan_host_cached_memory PRIVATE hypercine_standalone)
@@ -1409,6 +1472,49 @@ if(HYPERCINE_BUILD_STANDALONE)
                     set_tests_properties(vulkan_host_cached_memory_4k_a2 PROPERTIES
                         LABELS "vulkan;a2-qualification;linux" TIMEOUT 600 RUN_SERIAL TRUE)
                 endif()
+            endif()
+            # S26: opt-in llvmpipe qualification lane. On a host without an
+            # explicit HYPERCINE_LLVMPIPE_ICD the test is not registered, so
+            # it cannot pass for a generic Linux Vulkan test. There is no
+            # SKIP_RETURN_CODE: a missing lane or device is red, never skip.
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HYPERCINE_LLVMPIPE_ICD)
+                add_test(NAME vulkan_host_cached_memory_4k_llvmpipe
+                    COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_llvmpipe.py"
+                        "$<TARGET_FILE:test_vulkan_host_cached_memory_4k>")
+                set_tests_properties(vulkan_host_cached_memory_4k_llvmpipe PROPERTIES
+                    LABELS "vulkan;linux;software;llvmpipe-opt-in" TIMEOUT 600 RUN_SERIAL TRUE
+                    ENVIRONMENT "HYPERCINE_LLVMPIPE_ICD=${HYPERCINE_LLVMPIPE_ICD}")
+            endif()
+            # S27 shares S26's explicit opt-in: without HYPERCINE_LLVMPIPE_ICD
+            # the ceilings lane is not registered, so a supported default
+            # Vulkan configuration stays green instead of failing in the
+            # wrapper's mandatory ICD check. With the opt-in set (even to a
+            # missing/invalid path) both tests stay registered and fail closed
+            # at run time; there is no SKIP_RETURN_CODE.
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HYPERCINE_LLVMPIPE_ICD)
+                add_test(NAME vulkan_host_cached_memory_4k_llvmpipe_ceilings
+                    COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_llvmpipe_ceilings.py"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_llvmpipe.py"
+                        "$<TARGET_FILE:test_vulkan_host_cached_memory_4k>")
+                set_tests_properties(vulkan_host_cached_memory_4k_llvmpipe_ceilings PROPERTIES
+                    LABELS "vulkan;linux;software;llvmpipe-opt-in" TIMEOUT 660 RUN_SERIAL TRUE
+                    ENVIRONMENT "HYPERCINE_LLVMPIPE_ICD=${HYPERCINE_LLVMPIPE_ICD}")
+            endif()
+            # S28: opt-in NVIDIA A2 qualification lane. On a host without an
+            # explicit HYPERCINE_A2_ICD the test is not registered, so an
+            # unrelated AMD/NVIDIA/software host cannot turn the A2-calibrated
+            # ceilings red. There is no SKIP_RETURN_CODE: a requested lane with
+            # a missing device or manifest is red, never skip.
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HYPERCINE_A2_ICD)
+                add_test(NAME vulkan_host_cached_memory_4k_a2_ceilings
+                    COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_a2_ceilings.py"
+                        "$<TARGET_FILE:test_vulkan_host_cached_memory_4k>")
+                set_tests_properties(vulkan_host_cached_memory_4k_a2_ceilings PROPERTIES
+                    LABELS "vulkan;linux;nvidia-a2-opt-in" TIMEOUT 660 RUN_SERIAL TRUE
+                    ENVIRONMENT "HYPERCINE_A2_ICD=${HYPERCINE_A2_ICD}")
             endif()
             # #420 S5a: 1080p throughput table, test-only. S5b rollback
             # accounting is blocked on #423 and is not implemented here.
