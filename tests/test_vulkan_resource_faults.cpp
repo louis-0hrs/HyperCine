@@ -909,6 +909,68 @@ void reserve_failure_arm() {
               .c_str());
 }
 
+// A failed submit must not leave the previous dispatch's GPU time readable as
+// if it belonged to the failed request. Seed one successful dispatch so the
+// accessor has a real value, then inject a submit fault and require the
+// failed request to invalidate it.
+void timestamp_invalidation_arm() {
+    const auto base = counters();
+    char label[160];
+    {
+        VulkanFrontend vk;
+        if (!vk.info().available) {
+            check("timestamp-invalidation arm has a device", false, vk.info().notes.c_str());
+            return;
+        }
+        Request seed = make_request();
+        bool seeded = true;
+        std::string why;
+        try {
+            run(vk, seed);
+        } catch (const std::exception& e) {
+            seeded = false;
+            why = e.what();
+        }
+        check("timestamp-invalidation: seed dispatch succeeds", seeded, why.c_str());
+        const double before = vk.last_dispatch_gpu_ns();
+
+        Request failed = make_request();
+        hypercine::vulkan::detail::fail_next(Stage::QueueSubmit);
+        bool threw = false;
+        std::string failed_why;
+        try {
+            run(vk, failed);
+        } catch (const std::exception& e) {
+            threw = true;
+            failed_why = e.what();
+        }
+        check("timestamp-invalidation: failed submit throws", threw, failed_why.c_str());
+        check("timestamp-invalidation: failed submit writes no output", outputs_untouched(failed));
+
+        // Devices without timestamp support always report -1, so invalidation
+        // is unobservable there; on devices that support timestamps the
+        // seeded value must be positive and the failed submit must clear it.
+        if (before > 0.0) {
+            const double after = vk.last_dispatch_gpu_ns();
+            std::snprintf(label, sizeof(label),
+                          "timestamp-invalidation: failed submit clears last GPU time (%.6f)",
+                          after);
+            check("timestamp-invalidation: failed submit clears last GPU time",
+                  after == -1.0, label);
+        } else {
+            std::printf("timestamp-invalidation: device timestamps unavailable "
+                        "(seed last_dispatch_gpu_ns=%.6f)\n", before);
+        }
+    }
+    const auto after = counters();
+    check("timestamp-invalidation: teardown balances",
+          after.created - base.created == after.destroyed - base.destroyed,
+          balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
+    check("timestamp-invalidation: fault fired",
+          after.faults == base.faults + 1,
+          ("faults=" + std::to_string(after.faults - base.faults)).c_str());
+}
+
 } // namespace
 
 int main(int argc, char** argv) {
@@ -990,6 +1052,9 @@ int main(int argc, char** argv) {
               after.created - base.created == after.destroyed - base.destroyed,
               balance_text(after.created - base.created, after.destroyed - base.destroyed).c_str());
     }
+
+    // A failed submit invalidates the last-dispatch timestamp.
+    timestamp_invalidation_arm();
 
     // A rejected request must not reach the driver at all.
     {
