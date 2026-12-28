@@ -15,7 +15,7 @@ bool FilmScan3AdmissionFormOk(std::size_t width, std::size_t height) noexcept {
 }  // namespace
 FilmScan3MemoryAdmission CheckFilmScan3MemoryAdmission(
     FilmScan3Geometry geometry, std::size_t workspace_budget_bytes,
-    std::size_t input_padding_bytes) noexcept {
+    std::size_t input_padding_bytes, FilmScan3WorkspaceInput input) noexcept {
     FilmScan3MemoryAdmission admission;
     if (geometry.width <= 0 || geometry.height <= 0) {
         admission.form = true;
@@ -27,7 +27,7 @@ FilmScan3MemoryAdmission CheckFilmScan3MemoryAdmission(
         admission.form = true;
         return admission;
     }
-    const auto model = ModelFilmScan3Workspace(width, height, input_padding_bytes);
+    const auto model = ModelFilmScan3Workspace(width, height, input_padding_bytes, input);
     if (!model.ok) {
         // A size_t overflow is a resource refusal, never a shape claim.
         admission.arithmetic = true;
@@ -48,7 +48,7 @@ const char* FilmScan3MemoryRefusalName(
     if (admission.arithmetic)
         return "FilmScan3 refusal reason: workspace-budget (size_t arithmetic overflow)";
     if (admission.workspace_budget)
-        return "FilmScan3 refusal reason: workspace-budget (42-buffer resident total exceeds declared memory budget)";
+        return "FilmScan3 refusal reason: workspace-budget (resident total exceeds declared memory budget)";
     if (admission.sample_cap)
         return "FilmScan3 refusal reason: sample-cap (geometric sample capacity exceeds writer chunk limit)";
     if (admission.pixel_budget)
@@ -276,6 +276,7 @@ std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend backend, MetalFactory 
 EncoderDevice ProbeMetalEncoderDevice() { return {}; }
 std::shared_ptr<Frontend> MetalFrontend() { throw std::runtime_error("Metal backend not built"); }
 std::shared_ptr<Frontend> MetalFrontend(FilmScan3Geometry) { throw std::runtime_error("Metal backend not built"); }
+std::shared_ptr<Frontend> MetalNativePlaneFrontend(FilmScan3Geometry) { throw std::runtime_error("Metal backend not built"); }
 MetalTiming ReadMetalTiming(const Frontend&) { throw std::runtime_error("Metal backend not built"); }
 void FailNextMetalCompletion(Frontend&) { throw std::runtime_error("Metal backend not built"); }
 void SetMetalWorkspaceBudget(Frontend&, std::uint64_t) { throw std::runtime_error("Metal backend not built"); }
