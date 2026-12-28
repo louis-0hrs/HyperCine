@@ -1750,6 +1750,15 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME filmscan3_memory_admission COMMAND test_filmscan3_memory_admission)
         set_tests_properties(filmscan3_memory_admission PROPERTIES
             LABELS "cpu;validation;memory" TIMEOUT 60)
+        # #48 S4: bind the real FilmScan3 Writer to the 64-MiB chunk boundary.
+        add_executable(test_filmscan3_writer_overflow
+            tests/test_filmscan3_writer_overflow.cpp)
+        target_link_libraries(test_filmscan3_writer_overflow PRIVATE
+            hypercine_standalone)
+        add_test(NAME filmscan3_writer_overflow
+            COMMAND test_filmscan3_writer_overflow)
+        set_tests_properties(filmscan3_writer_overflow PROPERTIES
+            LABELS "geometry;chunk-cap" TIMEOUT 300)
 
         # #48 S2: the 12K/17K session answer and a refusal that allocates nothing.
         # Kept apart from the FFmpeg-gated capability matrix so this admission gate
