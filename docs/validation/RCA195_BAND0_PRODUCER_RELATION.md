@@ -22,8 +22,8 @@ overload of Drafts #538/#578 is not part of this slice and is not claimed.
 
 ## Source anchors
 
-Source anchors revalidated against `main` `59483d955c661ae38ab8c27debcce2a8a684b2fa`
-(tree `b1c9a237fc1fe4b4864fe53a024916feee98e2e6`). The two wrapper files below
+Source anchors revalidated against `main` `c40761c08c0f94d2ee0a9fa33b27e655fef0cec6`
+(tree `8ba3c8668e9ed4bdd2122a2f53067ac06395cec6`). The two wrapper files below
 match that base. Main moved them since the prior reviewed S4 head: a test-hook
 wait wrapper and its header declaration sit before `validate()`, which shifts
 the anchors below without changing a guard. No path in the frozen reference
@@ -98,10 +98,10 @@ dropped) and 1 machine-record mutation (frozen reference-tree path).
 
 ## Current-base requalification (2026-12-28)
 
-Merged head `450a8a16058a9ac5839fe4f448d6ec5104b50f3a` (tree
-`3cc224b6a0f093915c83c33ac0fb3b554f62806b`), base `main`
-`59483d955c661ae38ab8c27debcce2a8a684b2fa` (tree
-`b1c9a237fc1fe4b4864fe53a024916feee98e2e6`), as amended by this
+Merged head `0cfd74d73a918b87040d82f68f738d6eb8ba81c8` (tree
+`6f61379d8cedfeee617b01ed731f1ee1c9afbcbc`), base `main`
+`c40761c08c0f94d2ee0a9fa33b27e655fef0cec6` (tree
+`8ba3c8668e9ed4bdd2122a2f53067ac06395cec6`), as amended by this
 documentation-only receipt commit. The first forward merge onto `a094c9fc`
 (`88edeeff`, tree `7acdfcf2`) resolved the two standalone-gate conflicts
 against the then-live inventory (160 mandatory specs, 70 command sources) and
@@ -111,21 +111,25 @@ shifts the anchors by a constant without changing any guard. While that head
 was being pushed, `#790` merged as `59483d95` and added two target-bound
 rgba4444 frame specs, so the second forward merge resolved the single
 `ci/test_standalone_gate.py` conflict against the 162-spec inventory and kept
-the single new #195 S4 spec: 163 mandatory specs and 71 command sources. The
-task-graph sources are unchanged between `a094c9fc` and `59483d95`. Windows 11
-Pro x86_64 CPU, CPython 3.12.10, CMake 3.31.12, Ninja 1.13.2, MSVC 19.44;
-CUDA, Vulkan and Metal off.
+the single new #195 S4 spec: 163 mandatory specs and 71 command sources. Then
+`#565` merged as `c40761c0` and added the target-bound
+`filmscan3_writer_chunk_cap` spec, so the third forward merge resolved the
+single `ci/test_standalone_gate.py` tuple conflict against the 163-spec
+inventory and kept the single new #195 S4 spec: 164 mandatory specs and 71
+command sources. The task-graph sources are unchanged between `59483d95` and
+`c40761c0`. Windows 11 Pro x86_64 CPU, CPython 3.12.10, CMake 3.31.12, Ninja
+1.13.2, MSVC 19.44; CUDA, Vulkan and Metal off.
 
 | Command | Result |
 | --- | --- |
 | `python -B tools/rca195_band0_relation_contract.py --check` | `CONTRACT_VALID` (560 examined / 30 admitted / 530 refused; 9 producer cases; 10 refused joint-admission variants), exit 0 |
 | `python -B tools/rca195_band0_relation_contract.py --self-test` | `RCA195-SELFTEST: PASS (19 cases refused for their stated reason)`, exit 0 |
-| `python -B -m unittest tests.test_rca195_band0_relation` | 14 tests, OK, 4.476 s, exit 0 |
-| `python -B -O -m unittest tests.test_rca195_band0_relation` | 14 tests, OK, 4.485 s, exit 0 |
-| `python -B ci/test_standalone_gate.py` normal | 152 tests, OK, 58.567 s, exit 0 |
-| `python -B -O ci/test_standalone_gate.py` | 152 tests, OK, 57.241 s, exit 0 |
+| `python -B -m unittest tests.test_rca195_band0_relation` | 14 tests, OK, 4.394 s, exit 0 |
+| `python -B -O -m unittest tests.test_rca195_band0_relation` | 14 tests, OK, 4.777 s, exit 0 |
+| `python -B ci/test_standalone_gate.py` normal | 152 tests, OK, 69.076 s, exit 0 |
+| `python -B -O ci/test_standalone_gate.py` | 152 tests, OK, 63.218 s, exit 0 |
 | `python -B ci/check_upstream_immutable.py --repo .` | PASS, exit 0 |
-| graph-only configure and build (`HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON`, tests ON, `HYPERCINE_BUILD_UPSTREAM=OFF`), then `ctest --output-on-failure` | 51/51 passed, 0 failed, 22.99 s, exit 0; `test_rca195_band0_relation_contract` is test 11 and passed in 3.36 s |
+| graph-only configure and build (`HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON`, tests ON, `HYPERCINE_BUILD_UPSTREAM=OFF`), then `ctest --output-on-failure` | 51/51 passed, 0 failed, 23.58 s, exit 0; `test_rca195_band0_relation_contract` is test 11 and passed in 3.51 s |
 
 The full serial standalone gate and hosted checks on this head are recorded on
 Draft #695; macOS native runs stay `NOT_RUN` here.
