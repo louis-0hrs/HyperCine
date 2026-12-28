@@ -592,7 +592,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
             'filmscan3_autonomous_manifest', 'standalone_oracle_fixtures',
             'cpu_isa_selection', 'wavelet_neon_bounds', 'rgb444_rg48_allocation_failure',
             'windows_reference_report_artifact', 'qualification_report_contract',
-            'media_asic_boundary_contract_optimized',
+            'media_asic_boundary_contract_optimized', 'launch_guard_and_cg709_compose',
         ) + tuple(runner.COMPAT_COMMAND_PROPERTIES)
         for path_class, root, python, build, tools in self.platforms():
             document = self.required_document(path_class, root, python, build, tools)
