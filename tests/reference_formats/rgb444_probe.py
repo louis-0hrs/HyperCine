@@ -1,10 +1,14 @@
 # Copyright (c) 2026 HyperCine Contributors.
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
-"""Bounded structural probe for original CineForm RGB444 p12 samples.
+"""Bounded structural probe for CineForm RGB444 / RGBA4444 p12 samples.
 
 This is research code, not a decoder. It reads CFHD framing, validates the
-three-full-resolution-channel contract, and hashes the opaque band payloads.
+full-resolution-channel contract, and hashes the opaque band payloads.
+RGB_444 stays exactly three planes. A matching RGBA_4444 header (tag 4 and
+four channels) is accepted as the same geometry with one more full-resolution
+plane. That fourth plane's stream name is unresolved: this probe does not
+label it alpha and does not reconstruct pixels.
 No entropy decode, pixel reconstruction or production codec path is used.
 
 Source anchors (frozen upstream tree, read-only):
@@ -32,7 +36,11 @@ PRECISION_P12 = 12
 # Planes 0/1/2 are G/R/B in the original encoder (frame.c) and the original
 # decoder maps them back in the same order (convert.c). This ordering is
 # source-derived, not proven here by a pixel comparison.
+# codec.h and frame.c do not name the fourth RGBA plane or prove it is plane
+# 3. Leave it unresolved instead of inventing 'A'.
 CHANNEL_ORDER = ('G', 'R', 'B')
+PLANE_NAME_SOURCE_DERIVED = 'source-derived'
+PLANE_NAME_UNRESOLVED = 'unresolved'
 
 # Spatial wavelet orientations (wavelet.h).
 BAND_LH, BAND_HL, BAND_HH = 1, 2, 3
@@ -89,7 +97,7 @@ def avi_video_chunks(data):
 
 
 def parse_rgb444_sample(data):
-    """Validate one progressive intra RGB444 p12 sample and return its map."""
+    """Validate one progressive intra RGB444 or matching RGBA4444 p12 sample."""
     data = bytes(data)
     if len(data) % 4 or len(data) < 24 or data[:4] != b'\x00\x01\x00\x09':
         raise ValueError('unsupported/truncated RGB444 sample')
@@ -162,8 +170,11 @@ def parse_rgb444_sample(data):
                 continue
             if depth == 0 and tag == 2:
                 # Index entries are big-endian 32-bit compressed channel sizes.
-                if value != 3 or at + 4 + 4 * value > end:
-                    raise ValueError('invalid three-channel index')
+                # RGB_444 carries three. A matching RGBA_4444 header carries
+                # four. Any other count is refused here; the family check below
+                # still refuses a count that does not match the encoded format.
+                if value not in (3, 4) or at + 4 + 4 * value > end:
+                    raise ValueError('invalid channel index count')
                 index_sizes.extend(struct.unpack_from('>%dI' % value, data, at + 4))
                 at += 4 + 4 * value
                 continue
@@ -192,11 +203,24 @@ def parse_rgb444_sample(data):
         raise ValueError('not a progressive spatial transform')
     if header['num_frames'] != 1:
         raise ValueError('not a GOP1 sample')
-    if header['encoded_format'] != ENCODED_FORMAT_RGB_444:
-        raise ValueError('not internal RGB_444 (encoded_format=%d)' %
-                         header['encoded_format'])
-    if header['num_channels'] != 3:
-        raise ValueError('RGB_444 requires exactly three channels')
+    encoded_format = header['encoded_format']
+    channels_declared = header['num_channels']
+    if encoded_format == ENCODED_FORMAT_RGB_444:
+        if channels_declared != 3:
+            raise ValueError('RGB_444 requires exactly three channels')
+        encoded_format_name = 'RGB_444'
+    elif encoded_format == ENCODED_FORMAT_RGBA_4444:
+        # identify_family() downgrades tag 4 + 3 channels to RGB_444. This
+        # probe does not: a structural RGBA packet must declare four planes.
+        if channels_declared != 4:
+            raise ValueError(
+                'RGBA_4444 requires exactly four channels; this probe does '
+                'not apply the decoder downgrade (num_channels=%d)' %
+                channels_declared)
+        encoded_format_name = 'RGBA_4444'
+    else:
+        raise ValueError('not internal RGB_444 or RGBA_4444 (encoded_format=%d)' %
+                         encoded_format)
     if header['precision'] != PRECISION_P12:
         raise ValueError('not a p12 sample (precision=%d)' % header['precision'])
     if header['width'] <= 0 or header['height'] <= 0:
@@ -254,7 +278,7 @@ def parse_rgb444_sample(data):
         if reference_lowpass is None:
             reference_lowpass = low_geometry
         elif low_geometry != reference_lowpass:
-            raise ValueError('channel lowpass geometry differs (not RGB444)')
+            raise ValueError('channel lowpass geometry differs (not full-resolution 4:4:4)')
         level_geometry = {}
         for (level, _band), geometry_value in levels.items():
             if level in level_geometry and level_geometry[level] != geometry_value:
@@ -262,11 +286,18 @@ def parse_rgb444_sample(data):
             level_geometry[level] = geometry_value
         for level, geometry_value in level_geometry.items():
             if level in reference_levels and reference_levels[level] != geometry_value:
-                raise ValueError('channel highpass geometry differs (not RGB444)')
+                raise ValueError('channel highpass geometry differs (not full-resolution 4:4:4)')
             reference_levels[level] = geometry_value
+        if index < len(CHANNEL_ORDER):
+            plane = CHANNEL_ORDER[index]
+            plane_name_status = PLANE_NAME_SOURCE_DERIVED
+        else:
+            plane = None
+            plane_name_status = PLANE_NAME_UNRESOLVED
         channels.append({
             'index': index,
-            'plane': CHANNEL_ORDER[index],
+            'plane': plane,
+            'plane_name_status': plane_name_status,
             'lowpass': low[0],
             'highpass': sorted(high, key=lambda item: item['subband']),
             'lowpass_geometry': low_geometry,
@@ -274,12 +305,18 @@ def parse_rgb444_sample(data):
                                for level in sorted(level_geometry)},
         })
 
+    if len(channels) != header['num_channels']:
+        raise ValueError('parsed channel count does not match the declaration')
+    reported_bands = sum(1 + len(channel['highpass']) for channel in channels)
+    if reported_bands != len(chunks):
+        raise ValueError('band count does not match declared channels')
+
     return {
         'sample_type': header['sample_type'],
         'transform_type': header['transform_type'],
         'num_frames': header['num_frames'],
         'encoded_format': header['encoded_format'],
-        'encoded_format_name': 'RGB_444',
+        'encoded_format_name': encoded_format_name,
         'input_format': header.get('input_format'),
         'precision': header['precision'],
         'width': header['width'],
@@ -330,8 +367,10 @@ def main(argv=None):
         sys.stdout.write('\n')
     else:
         for packet in result['packets']:
-            print('%dx%d RGB444 p12 channels=%d bands=%d wavelets=%d subbands=%d' %
-                  (packet['width'], packet['height'], packet['num_channels'],
+            label = ('RGBA4444' if packet['encoded_format'] == ENCODED_FORMAT_RGBA_4444
+                     else 'RGB444')
+            print('%dx%d %s p12 channels=%d bands=%d wavelets=%d subbands=%d' %
+                  (packet['width'], packet['height'], label, packet['num_channels'],
                    packet['band_count'], packet['num_wavelets'],
                    packet['num_subbands']))
     return 0
