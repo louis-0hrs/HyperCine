@@ -186,30 +186,30 @@ The upstream reference code (`upstream/`) is organized as follows:
 
 **Separate SDK-free standalone (`src/cpu/`, `src/core/standalone_encoder.cpp`, `src/core/filmscan3_encoder.cpp`):** This encoder is independent of GoPro SDK linkage. Its scalar CPU routines perform format-specific conversion and wavelet processing. Optional `HYPERCINE_ENABLE_METAL=ON` adds the experimental macOS FilmScan 3 GPU frontend; quantization, stateful rate control, VLC/packet writing and metadata remain host-side. Its validation domain is narrower than the CUDA throughput matrix.
 
-### HyperCine decoder foundation (mainline, not a decoding backend)
+### HyperCine decoder: opt-in native CPU host output
 
-[Issue #16 S1](https://github.com/louis-0hrs/HyperCine/pull/758) landed the
-[`HyperCine::Decoder` facade](../include/hypercine/decoder.h), a CFHD sample
-parser, a host worker pool, and backend stubs. The in-tree CMake target
-`HyperCine::Decoder` is available in both the SDK and SDK-free standalone
-builds through [the decoder foundation module](../cmake/decoder_foundation.cmake).
-Linking the target or including the header does not make pixel decoding
-available. The current foundation links the stubs, not a CUDA reconstruction
-backend; enabling the CUDA encoder does not change that wiring.
+The in-tree [`HyperCine::Decoder` facade](../include/hypercine/decoder.h) is
+available in SDK and standalone builds. Select `DecoderConfig::backend =
+DecodeBackend::CpuHost` and request `HostYUV422P10`, `TopDown`, `BT709`,
+`VideoSystems`, and the default `Automatic` strategy. `QueueDecode()` then
+completes synchronously. A `Ready` ticket borrows three aligned native-endian
+unsigned-word planes via `GetHostOutput()`: Y, Cb, Cr, with p10 in bits 0..9
+and top-down rows. Width is in samples; pitch is in bytes. No matrix, range,
+chroma resampling or active-metadata conversion is performed. Release the
+ticket after reading the planes, including failed tickets that own no planes.
 
-For a valid configuration in the CPU/CUDA-off build, `Initialize()` returns
-`DecodeError::BackendUnavailable`, `IsInitialized()` stays false, and
-`QueueDecode()` returns an empty ticket with `DecodeError::NotInitialized`.
-[`test_decoder_cpu`](../tests/test_decoder_cpu.cpp) checks these refusal
-semantics separately from worker-pool lifecycle behavior. There is no
-implicit software or GoPro SDK fallback behind the facade. None of these
-checks qualifies reconstructed pixels, interlaced/FIELDPLUS output, or a
-production decoder backend.
+This path reconstructs full-resolution, progressive spatial GOP1 legacy
+CFHD YUV422 p10 within the checked table-17/raw-LL profile; it does not claim
+VC-5, interlaced/FIELDPLUS, RGB/RGBA, other codebooks or reduced resolution.
+The [CPU host picture evidence](validation/CPU_HOST_PICTURE.md) defines the
+bounded input and covers four 128×128 packets, including a GoPro control.
 
-The GoPro SDK decoder is a separate legacy CFHD interoperability peer. The
-portable decode DAG is also separate: it models producer/consumer dependencies,
-not packet-to-pixels decoding. See the [decoder scheduler design](WAVELET_DEPENDENCY_SCHEDULING_144.md),
-[task graph](DECODE_TASK_GRAPH_147.md), and [mainline decoder integration issue](https://github.com/louis-0hrs/HyperCine/issues/16).
+The default device path remains the [S1 foundation](https://github.com/louis-0hrs/HyperCine/pull/758):
+its CUDA stubs do not reconstruct a picture, and CUDA-encoder availability
+does not change this wiring. Without the device backend, the unchanged
+default `Initialize()` returns `BackendUnavailable`; no implicit CPU, GoPro
+SDK, or FFmpeg fallback runs. The portable [decode DAG](DECODE_TASK_GRAPH_147.md)
+is a separate producer/consumer model, not the synchronous CPU picture path.
 
 ### Concurrency and safety distinction
 

@@ -1,0 +1,227 @@
+// Copyright (c) 2026 HyperCine Contributors.
+// Dual-licensed under the MIT License or Apache License, Version 2.0.
+// See LICENSE-MIT and LICENSE-APACHE for details.
+#include "../core/decode_cpu.h"
+#include "../core/standalone_codebook.h"
+#include <algorithm>
+#include <limits>
+#include <utility>
+
+namespace HyperCine {
+namespace {
+namespace book = hypercine::standalone::detail;
+struct Symbol {
+    enum Kind { Invalid, ZeroRun, Coefficient, End } kind = Invalid;
+    int value = 0;
+};
+// Fixed binary prefix tree built from the same immutable table-17 data as the
+// encoder. No SDK code, generated FSM, or per-packet table allocation.
+struct Table17 {
+    struct Node { std::array<unsigned, 2> child{}; Symbol symbol; };
+    std::array<Node, 1037> nodes{};
+    unsigned next = 1;
+    bool valid = true;
+    constexpr void Add(uint32_t bits, unsigned count, Symbol sym) {
+        unsigned at = 0;
+        while (count) {
+            if (nodes[at].symbol.kind != Symbol::Invalid) { valid = false; return; }
+            auto& target = nodes[at].child[(bits >> --count) & 1u];
+            if (!target) {
+                if (next == nodes.size()) { valid = false; return; }
+                target = next++;
+            }
+            at = target;
+        }
+        if (nodes[at].symbol.kind != Symbol::Invalid || nodes[at].child[0] || nodes[at].child[1]) {
+            valid = false;
+            return;
+        }
+        nodes[at].symbol = sym;
+    }
+    constexpr Table17() {
+        for (auto r : book::runs17) Add(r.code.bits, r.code.size, {Symbol::ZeroRun, int(r.count)});
+        for (int m = 1; m < 256; ++m) {
+            const auto code = book::magnitude17[m];
+            const int expanded = m + (m * m * m * 3) / 65536; // floor(m^3 * 768 / 256^3)
+            Add(code.bits << 1, code.size + 1, {Symbol::Coefficient, expanded});
+            Add((code.bits << 1) | 1, code.size + 1, {Symbol::Coefficient, -expanded});
+        }
+        Add(book::band_end17.bits, book::band_end17.size, {Symbol::End, 0});
+    }
+};
+constexpr Table17 table;
+static_assert(table.valid && table.next == table.nodes.size(),
+              "unexpected table-17 prefix tree");
+
+struct BitReader {
+    const uint8_t* data;
+    size_t bytes;
+    size_t pos = 0;
+    unsigned Bit() {
+        const auto value = (data[pos / 8] >> (7 - pos % 8)) & 1u;
+        ++pos;
+        return value;
+    }
+    Symbol Read() {
+        unsigned node = 0;
+        while (pos / 8 < bytes) {
+            node = table.nodes[node].child[Bit()];
+            if (!node) break;
+            const auto symbol = table.nodes[node].symbol;
+            if (symbol.kind != Symbol::Invalid) return symbol;
+        }
+        return {};
+    }
+    bool EndAndPadding() {
+        if (Read().kind != Symbol::End || (pos + 31) / 32 != bytes / 4) return false;
+        while (pos / 8 < bytes) if (Bit()) return false;
+        return true;
+    }
+};
+
+bool StoreSigned(int value, int16_t& dst) {
+    if (value < -32768 || value > 32767) return false;
+    dst = static_cast<int16_t>(value);
+    return true;
+}
+
+// C++17 division truncates toward zero. The inverse needs arithmetic right
+// shifts (floor division) including for negative highpass predictor sums.
+int FloorDiv(int value, int divisor) {
+    return value / divisor - (value % divisor < 0 ? 1 : 0);
+}
+
+struct Pair { int even, odd; };
+// One inverse 2-6 prediction in either direction. Low-pass predicts the two
+// samples, with a different three-tap stencil at each edge; high-pass is then
+// added/subtracted before the final scale. Intermediate arithmetic is 32-bit.
+Pair Predict(const int16_t* low, size_t step, int i, int length, int high) {
+    const auto at = [=](int j) { return int(low[size_t(j) * step]); };
+    const int center = at(i);
+    if (i == 0) {
+        const int a = at(1), b = at(2);
+        return {FloorDiv(11 * center - 4 * a + b + 4, 8) + high,
+                FloorDiv(5 * center + 4 * a - b + 4, 8) - high};
+    }
+    if (i == length - 1) {
+        const int a = at(i - 1), b = at(i - 2);
+        return {FloorDiv(5 * center + 4 * a - b + 4, 8) + high,
+                FloorDiv(11 * center - 4 * a + b + 4, 8) - high};
+    }
+    const int slope = at(i - 1) - at(i + 1);
+    return {center + FloorDiv(slope + 4, 8) + high,
+            center + FloorDiv(4 - slope, 8) - high};
+}
+} // namespace
+
+void CpuDecodePlane::Allocate(int w, int h) {
+    width = w;
+    height = h;
+    stride = (size_t(w) + 7) & ~size_t(7);
+    samples.assign(stride * size_t(h), 0);
+}
+
+bool DecodeCpuHostBand(const uint8_t* packet, size_t size, const GpuEntropyBandDescriptor& d,
+                       CpuDecodePlane& output) {
+    if (!packet || d.payload_offset > size || d.payload_bytes > size - d.payload_offset ||
+        !d.payload_bytes || d.payload_bytes % 4 || d.width < 3 || d.height < 3 ||
+        d.width > CpuHostMaximumWidth / 2 || d.height > CpuHostMaximumHeight / 2) return false;
+    const auto* payload = packet + d.payload_offset;
+    const auto count = size_t(d.width) * size_t(d.height);
+    output.Allocate(d.width, d.height);
+    const auto at = [&](size_t i) -> int16_t& {
+        return output.samples[(i / size_t(d.width)) * output.stride + i % size_t(d.width)];
+    };
+    if (d.method == BandEncodingMethod::LowPass16S) {
+        if (d.payload_bytes != count * 2 || d.channel_offset != CpuHostLowpassBias) return false;
+        // Format-dependent GOP1 p10 YU64 offset applies to every channel once,
+        // before any inverse, not to the final pixel. Upper saturation matches
+        // that route; even the most negative signed word stays representable.
+        for (size_t i = 0; i < count; ++i) {
+            const int word = (int(payload[2 * i]) << 8) | payload[2 * i + 1];
+            const int value = word < 32768 ? word : word - 65536;
+            at(i) = static_cast<int16_t>(std::min(32767, value + CpuHostLowpassBias));
+        }
+        return true;
+    }
+    if (d.method != BandEncodingMethod::RunLengthVLC || d.codebook_id != 1 ||
+        d.difference_coding || d.has_peaks || d.quantization <= 0 || d.quantization > 65535) return false;
+    BitReader reader{payload, d.payload_bytes};
+    for (size_t i = 0; i < count;) {
+        const auto symbol = reader.Read();
+        if (symbol.kind == Symbol::ZeroRun) {
+            if (size_t(symbol.value) > count - i) return false;
+            i += size_t(symbol.value);
+        } else if (symbol.kind == Symbol::Coefficient) {
+            if (!StoreSigned(symbol.value * d.quantization, at(i++))) return false;
+        } else return false; // Invalid/truncated code or premature end.
+    }
+    return reader.EndAndPadding();
+}
+
+bool InverseCpuHostStage(const CpuDecodePlane& ll, const CpuDecodePlane& lh,
+                         const CpuDecodePlane& hl, const CpuDecodePlane& hh,
+                         bool descale, CpuDecodePlane& output, CpuVerticalObserver observe, void* context) {
+    const int w = ll.width, h = ll.height;
+    if (w < 3 || h < 3 || w > CpuHostMaximumWidth / 2 || h > CpuHostMaximumHeight / 2) return false;
+    for (const auto* p : {&ll, &lh, &hl, &hh})
+        if (p == &output || p->width != w || p->height != h || p->stride < size_t(w) ||
+            p->stride > p->samples.size() / size_t(h)) return false;
+    output.Allocate(2 * w, 2 * h);
+    CpuDecodePlane rows;
+    rows.Allocate(w, 4);
+    for (int y = 0; y < h; ++y) {
+        for (int x = 0; x < w; ++x) {
+            const auto low = Predict(ll.samples.data() + x, ll.stride, y, h, hl.samples[size_t(y) * hl.stride + x]);
+            const auto high = Predict(lh.samples.data() + x, lh.stride, y, h, hh.samples[size_t(y) * hh.stride + x]);
+            if (!StoreSigned(FloorDiv(low.even, 2), rows.samples[x]) ||
+                !StoreSigned(FloorDiv(low.odd, 2), rows.samples[rows.stride + x]) ||
+                !StoreSigned(FloorDiv(high.even, 2), rows.samples[2 * rows.stride + x]) ||
+                !StoreSigned(FloorDiv(high.odd, 2), rows.samples[3 * rows.stride + x])) return false;
+        }
+        if (observe) observe(rows, context);
+        for (int parity = 0; parity < 2; ++parity) {
+            const auto* low = rows.samples.data() + size_t(parity) * rows.stride;
+            const auto* high = low + 2 * rows.stride;
+            auto* dst = output.samples.data() + size_t(2 * y + parity) * output.stride;
+            for (int x = 0; x < w; ++x) {
+                const auto p = Predict(low, 1, x, w, high[x]);
+                // The middle stage substitutes *2 for the horizontal /2.
+                // A post-transform *4 would discard one bit before scaling.
+                if (!StoreSigned(descale ? p.even * 2 : FloorDiv(p.even, 2), dst[2 * x]) ||
+                    !StoreSigned(descale ? p.odd * 2 : FloorDiv(p.odd, 2), dst[2 * x + 1])) return false;
+            }
+        }
+    }
+    return true;
+}
+
+bool ReconstructCpuHostFrame(const uint8_t* packet, size_t size,
+                             const std::vector<GpuEntropyBandDescriptor>& bands, CpuDecodedFrame& out) {
+    if (bands.size() != 30) return false;
+    CpuDecodedFrame frame;
+    constexpr int output_index[] = {0, 2, 1}; // CFHD Y/Cr/Cb -> public Y/Cb/Cr
+    for (size_t ch = 0; ch < 3; ++ch) {
+        const auto* d = bands.data() + ch * 10;
+        CpuDecodePlane ll;
+        if (!DecodeCpuHostBand(packet, size, d[0], ll)) return false;
+        for (int sb = 1; sb < 10; sb += 3) {
+            CpuDecodePlane lh, hl, hh, next;
+            if (!DecodeCpuHostBand(packet, size, d[sb], lh) ||
+                !DecodeCpuHostBand(packet, size, d[sb + 1], hl) ||
+                !DecodeCpuHostBand(packet, size, d[sb + 2], hh) ||
+                !InverseCpuHostStage(ll, lh, hl, hh, d[sb].prescale == 2, next)) return false;
+            ll = std::move(next);
+        }
+        auto& dst = frame.planes[output_index[ch]];
+        dst.width = ll.width;
+        dst.height = ll.height;
+        dst.stride = ll.stride;
+        dst.samples.resize(ll.samples.size());
+        std::transform(ll.samples.begin(), ll.samples.end(), dst.samples.begin(),
+                       [](int16_t v) { return static_cast<uint16_t>(std::clamp(int(v), 0, 1023)); });
+    }
+    out = std::move(frame);
+    return true;
+}
+} // namespace HyperCine

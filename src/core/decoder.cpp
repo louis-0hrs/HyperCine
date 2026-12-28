@@ -4,10 +4,11 @@
 #include "hypercine/decoder.h"
 #include "hypercine/research/decoder_diagnostics.h"
 #include "hypercine/research/decode_phase2e.h"
-#include "decoder_backend.h"
+#include "decode_cpu.h"
 #include <atomic>
 #include <chrono>
 #include <mutex>
+#include <new>
 #include <vector>
 
 namespace HyperCine {
@@ -32,6 +33,7 @@ struct Decoder::Impl {
         DecodeFrameInfo info{};
         std::array<void*, 8> consumers{};
         size_t consumer_count = 0;
+        CpuDecodedFrame host_frame;
     };
     DecoderConfig config;
     uint64_t owner = next_owner.fetch_add(1);
@@ -47,9 +49,10 @@ struct Decoder::Impl {
         for (auto& s : slots) if (s.ticket.value == t.value) return &s;
         return nullptr;
     }
+    bool IsCpuHost() const { return config.backend == DecodeBackend::CpuHost; }
     void SelectDevice() const {
 #ifdef HYPERCINE_CUDA_AVAILABLE
-        cudaSetDevice(config.cuda_device);
+        if (!IsCpuHost()) cudaSetDevice(config.cuda_device);
 #endif
     }
     DecodeStatus Update(Slot* s, bool wait) {
@@ -72,6 +75,7 @@ struct Decoder::Impl {
         if (s.backend_ticket) backend.ReleaseOutput(s.backend_ticket);
         s.backend_ticket = 0;
         s.consumer_count = 0;
+        s.host_frame = {};
         s.status.state = DecodeState::Released;
         return true;
     }
@@ -85,12 +89,22 @@ DecodeError Decoder::Initialize() {
     if (c.maximum_width < 64 || c.maximum_height < 64 || c.maximum_width > 7680 || c.maximum_height > 4320 ||
         c.maximum_width % 16 || c.maximum_height % 8 || c.slot_count < 0 || c.slot_count > 4 ||
         c.host_worker_count < 0 || c.host_worker_count > 16 || c.cuda_device < 0 ||
-        unsigned(c.scheduling) > unsigned(DecodeSchedulingPolicy::HighThroughput)) return DecodeError::InvalidConfig;
+        unsigned(c.scheduling) > unsigned(DecodeSchedulingPolicy::HighThroughput) ||
+        (c.backend != DecodeBackend::CudaDevice && c.backend != DecodeBackend::CpuHost)) return DecodeError::InvalidConfig;
+    const int slots = c.slot_count ? c.slot_count : (c.scheduling == DecodeSchedulingPolicy::LowLatency ? 1 :
+        c.scheduling == DecodeSchedulingPolicy::HighThroughput ? 3 : 2);
+    if (impl_->IsCpuHost()) {
+        try {
+            impl_->slots.resize(size_t(slots));
+            impl_->initialized = true;
+            return DecodeError::None;
+        } catch (const std::bad_alloc&) {
+            return DecodeError::OutOfMemory;
+        }
+    }
 #ifndef HYPERCINE_CUDA_AVAILABLE
     return DecodeError::BackendUnavailable;
 #else
-    const int slots = c.slot_count ? c.slot_count : (c.scheduling == DecodeSchedulingPolicy::LowLatency ? 1 :
-        c.scheduling == DecodeSchedulingPolicy::HighThroughput ? 3 : 2);
     try {
         if (!impl_->backend.Initialize(c.maximum_width, c.maximum_height, slots, 10, c.host_worker_count, 4, c.cuda_device)) {
             impl_->backend.Release();
@@ -114,7 +128,7 @@ void Decoder::Release() {
     std::lock_guard<std::mutex> lock(impl_->mutex);
     impl_->SelectDevice();
     for (auto& s : impl_->slots) impl_->ReleaseSlot(s);
-    impl_->backend.Release();
+    if (!impl_->IsCpuHost()) impl_->backend.Release();
     impl_->slots.clear();
     impl_->initialized = false;
     impl_->owner = next_owner.fetch_add(1);
@@ -123,6 +137,10 @@ bool Decoder::IsInitialized() const { std::lock_guard<std::mutex> lock(impl_->mu
 int Decoder::SlotCount() const { std::lock_guard<std::mutex> lock(impl_->mutex); return int(impl_->slots.size()); }
 DecoderCapabilities Decoder::Capabilities() const {
     DecoderCapabilities out;
+    if (impl_->IsCpuHost()) {
+        out.host_yuv422_p10 = true;
+        return out;
+    }
 #ifdef HYPERCINE_CUDA_AVAILABLE
     int count = 0;
     out.device_backend_available = cudaGetDeviceCount(&count) == cudaSuccess && count > impl_->config.cuda_device;
@@ -134,7 +152,11 @@ DecodeTicket Decoder::QueueDecode(const uint8_t* sample, size_t size, const Deco
     std::lock_guard<std::mutex> lock(impl_->mutex);
     auto reject = [&](DecodeError e) { if (error) *error = e; return DecodeTicket{}; };
     if (!impl_->initialized) return reject(DecodeError::NotInitialized);
-    if (!ValidRequest(r)) return reject(DecodeError::InvalidRequest);
+    if (impl_->IsCpuHost()) {
+        if (r.format != DecodePixelFormat::HostYUV422P10 || r.orientation != DecodeOrientation::TopDown ||
+            r.matrix != DecodeMatrix::BT709 || r.range != DecodeRange::VideoSystems ||
+            r.diagnostic_strategy != DiagnosticDecodeStrategy::Automatic) return reject(DecodeError::InvalidRequest);
+    } else if (!ValidRequest(r)) return reject(DecodeError::InvalidRequest);
     Impl::Slot* slot = nullptr;
     for (auto& s : impl_->slots) if (s.status.state == DecodeState::Released) { slot = &s; break; }
     if (!slot) return reject(DecodeError::Busy);
@@ -155,6 +177,15 @@ DecodeTicket Decoder::QueueDecode(const uint8_t* sample, size_t size, const Deco
     std::string parse_error;
     DecodeError parse_status = DecodeError::InvalidSample;
     try {
+        if (impl_->IsCpuHost()) {
+            if (!ParseCineFormCpuHostSample(sample, size, impl_->parsed, &parse_status)) return fail(parse_status);
+            if (impl_->parsed[7].width * 2 > impl_->config.maximum_width ||
+                impl_->parsed[7].height * 2 > impl_->config.maximum_height) return fail(DecodeError::InvalidSample);
+            if (!ReconstructCpuHostFrame(sample, size, impl_->parsed, slot->host_frame)) return fail(DecodeError::InvalidSample);
+            slot->status = {DecodeState::Ready, DecodeError::None};
+            if (error) *error = DecodeError::None;
+            return slot->ticket;
+        }
         if (!ParseCineFormSampleValidated(sample, size, r.format == DecodePixelFormat::DeviceBGRA8 ? 24 : 4,
                                          impl_->parsed, &parse_error, &parse_status)) return fail(parse_status);
         if (impl_->parsed[7].width * 2 > impl_->config.maximum_width ||
@@ -178,6 +209,8 @@ DecodeTicket Decoder::QueueDecode(const uint8_t* sample, size_t size, const Deco
         slot->status = {DecodeState::Running, DecodeError::None};
         if (error) *error = DecodeError::None;
         return slot->ticket;
+    } catch (const std::bad_alloc&) {
+        return fail(impl_->IsCpuHost() ? DecodeError::OutOfMemory : DecodeError::InvalidSample);
     } catch (...) { return fail(DecodeError::InvalidSample); }
 }
 DecodeStatus Decoder::PollDecode(DecodeTicket t) {
@@ -194,6 +227,7 @@ bool Decoder::GetDeviceOutput(DecodeTicket t, DeviceOutput* out) {
     if (!out) return false;
     *out = {};
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->IsCpuHost()) return false;
     impl_->SelectDevice();
     auto* s = impl_->Find(t);
     if (impl_->Update(s, false).state != DecodeState::Ready) return false;
@@ -222,9 +256,28 @@ bool Decoder::GetDeviceOutput(DecodeTicket t, DeviceOutput* out) {
     *out = result;
     return true;
 }
+bool Decoder::GetHostOutput(DecodeTicket t, HostOutput* out) {
+    if (!out) return false;
+    *out = {};
+    std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (!impl_->IsCpuHost()) return false;
+    const auto* s = impl_->Find(t);
+    if (!s || s->status.state != DecodeState::Ready) return false;
+    for (size_t i = 0; i < out->planes.size(); ++i) {
+        const auto& p = s->host_frame.planes[i];
+        out->planes[i] = {p.samples.data(), p.stride * sizeof(uint16_t), p.width, p.height};
+    }
+    out->plane_count = 3;
+    out->width = out->planes[0].width;
+    out->height = out->planes[0].height;
+    out->precision = 10;
+    out->ticket = t;
+    return true;
+}
 bool Decoder::StreamWait(DecodeTicket t, DecodeConsumerStream consumer) {
     if (!consumer.native_handle) return false;
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->IsCpuHost()) return false;
     impl_->SelectDevice();
     auto* s = impl_->Find(t);
     if (!s || (s->status.state != DecodeState::Running && s->status.state != DecodeState::Ready)) return false;
@@ -244,6 +297,7 @@ bool Decoder::ReleaseOutput(DecodeTicket t) {
 bool Decoder::GetFrameInfo(DecodeTicket t, DecodeFrameInfo* info) {
     if (!info) return false;
     std::lock_guard<std::mutex> lock(impl_->mutex);
+    if (impl_->IsCpuHost()) return false;
     auto* s = impl_->Find(t);
     if (!s || (s->status.state != DecodeState::Running && s->status.state != DecodeState::Ready)) return false;
     *info = s->info;
@@ -251,7 +305,13 @@ bool Decoder::GetFrameInfo(DecodeTicket t, DecodeFrameInfo* info) {
 }
 DecoderMemoryStats Decoder::MemoryStats() const {
     std::lock_guard<std::mutex> lock(impl_->mutex);
-    auto out = impl_->backend.GetMemoryStats();
+    auto out = impl_->IsCpuHost() ? DecoderMemoryStats{} : impl_->backend.GetMemoryStats();
+    if (impl_->IsCpuHost()) {
+        out.slot_count = int(impl_->slots.size());
+        for (const auto& slot : impl_->slots)
+            for (const auto& plane : slot.host_frame.planes)
+                out.pageable_capacity_bytes += plane.samples.capacity() * sizeof(uint16_t);
+    }
     if (impl_->initialized) out.pageable_capacity_bytes += sizeof(Impl) +
         impl_->slots.capacity() * sizeof(Impl::Slot) + impl_->parsed.capacity() * sizeof(GpuEntropyBandDescriptor) +
         impl_->band_records.capacity() * sizeof(Phase2FCBandRecord);
@@ -261,6 +321,7 @@ bool DecoderInspector::BandDecisions(Decoder& decoder, DecodeTicket t, std::arra
     if (!out) return false;
     auto& d = *decoder.impl_;
     std::lock_guard<std::mutex> lock(d.mutex);
+    if (d.IsCpuHost()) return false;
     d.SelectDevice();
     auto* s = d.Find(t);
     if (d.Update(s, true).state != DecodeState::Ready) return false;
@@ -274,20 +335,26 @@ bool DecoderInspector::BandDecisions(Decoder& decoder, DecodeTicket t, std::arra
 }
 bool DecoderInspector::DownloadBand(Decoder& decoder, DecodeTicket t, int band, std::vector<int16_t>& out,
                                    int* width, int* height, int* pitch) {
-    auto& d = *decoder.impl_; std::lock_guard<std::mutex> lock(d.mutex); d.SelectDevice();
+    auto& d = *decoder.impl_; std::lock_guard<std::mutex> lock(d.mutex);
+    if (d.IsCpuHost()) return false;
+    d.SelectDevice();
     auto* s = d.Find(t);
     return d.Update(s, true).state == DecodeState::Ready &&
         d.backend.DownloadBandCoefficientsToHost(s->backend_ticket, band, out, width, height, pitch);
 }
 bool DecoderInspector::DownloadIntermediate(Decoder& decoder, DecodeTicket t, int channel, int level, std::vector<int16_t>& out) {
-    auto& d = *decoder.impl_; std::lock_guard<std::mutex> lock(d.mutex); d.SelectDevice();
+    auto& d = *decoder.impl_; std::lock_guard<std::mutex> lock(d.mutex);
+    if (d.IsCpuHost()) return false;
+    d.SelectDevice();
     auto* s = d.Find(t);
     return d.Update(s, true).state == DecodeState::Ready && d.backend.DownloadIntermediateLl(s->backend_ticket, channel, level, out);
 }
 bool DecoderInspector::Reconstruction(Decoder& decoder, DecodeTicket t, DecoderReconstruction* out) {
     if (!out) return false;
     *out = {};
-    auto& d = *decoder.impl_; std::lock_guard<std::mutex> lock(d.mutex); d.SelectDevice();
+    auto& d = *decoder.impl_; std::lock_guard<std::mutex> lock(d.mutex);
+    if (d.IsCpuHost()) return false;
+    d.SelectDevice();
     auto* s = d.Find(t);
     return d.Update(s, true).state == DecodeState::Ready && d.backend.InspectReconstruction(s->backend_ticket, out);
 }

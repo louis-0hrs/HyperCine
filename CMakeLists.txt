@@ -777,6 +777,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME test_decoder_cpu COMMAND test_decoder_cpu)
         set_tests_properties(test_decoder_cpu PROPERTIES
             LABELS "cpu;decoder" TIMEOUT 60)
+        hypercine_add_cpu_host_picture_test()
         # Issue #303 S4: bind the real standalone encoder artifact to the
         # real scanner. These two CTests live only in the standalone test
         # block; the regular build returns before add_subdirectory(tests).

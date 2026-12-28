@@ -8,7 +8,9 @@
 #include <memory>
 
 namespace HyperCine {
-enum class DecodePixelFormat { DeviceBGRA8, PlanarYUV422Signed16 };
+enum class DecodePixelFormat { DeviceBGRA8, PlanarYUV422Signed16, HostYUV422P10 };
+// Backend selection is explicit. Never falls back to another backend.
+enum class DecodeBackend { CudaDevice, CpuHost };
 enum class DecodeMatrix { BT709, BT601 };
 enum class DecodeRange { ComputerGraphics, VideoSystems };
 enum class DecodeOrientation { BottomUp, TopDown };
@@ -20,7 +22,7 @@ enum class DecodeState { Invalid, Queued, Running, Ready, Failed, Released };
 enum class DecodeError {
     None, Busy, NotInitialized, InvalidConfig, BackendUnavailable,
     InvalidRequest, InvalidSample, SampleTooLarge, DeviceFailure, InvalidTicket,
-    ConsumerLimit, UnsupportedEncodingMode
+    ConsumerLimit, UnsupportedEncodingMode, OutOfMemory
 };
 struct DecoderConfig {
     int maximum_width = 1920;
@@ -30,6 +32,7 @@ struct DecoderConfig {
     int host_worker_count = 8;
     int cuda_device = 0;
     DecodeSchedulingPolicy scheduling = DecodeSchedulingPolicy::Auto;
+    DecodeBackend backend = DecodeBackend::CudaDevice;
 };
 struct DecodeRequest {
     DecodePixelFormat format = DecodePixelFormat::DeviceBGRA8;
@@ -72,12 +75,31 @@ struct DeviceOutput {
     DecodeTicket ticket{};
     void* native_ready_event = nullptr;
 };
+struct HostOutputPlane {
+    const uint16_t* samples = nullptr;
+    size_t pitch_bytes = 0;
+    int width = 0;
+    int height = 0;
+};
+// Borrowed, immutable Y/Cb/Cr planes. Native-endian unsigned words, p10 in
+// bits 0..9, top-down, native 4:2:2 chroma grid, no color conversion or range remap.
+// Valid until ReleaseOutput(ticket), Release(), Initialize(), or destruction;
+// callers must synchronize reads with those operations.
+struct HostOutput {
+    std::array<HostOutputPlane, 3> planes{};
+    int plane_count = 0;
+    int width = 0;
+    int height = 0;
+    int precision = 0;
+    DecodeTicket ticket{};
+};
 struct DecoderCapabilities {
     bool device_backend_available = false;
     bool device_bgra8 = false;
     bool planar_yuv422_signed16 = false;
     bool interlaced_output = false;
     int maximum_slots = 4;
+    bool host_yuv422_p10 = false; // Full only, bounded progressive legacy CFHD GOP1.
 };
 struct DecodeFrameInfo {
     DecodeStrategy strategy = DecodeStrategy::Lightweight;
@@ -114,12 +136,15 @@ public:
     // Accepted malformed samples receive a Failed ticket requiring release.
     // Saturation returns an empty ticket and Busy, without consuming a slot.
     // Input bytes may be reused as soon as this call returns. Host indexing is
-    // synchronous; GPU reconstruction is asynchronous.
+    // synchronous; GPU reconstruction is asynchronous. CpuHost completes
+    // synchronously and accepts only HostYUV422P10, TopDown, BT709,
+    // VideoSystems and Automatic (coded values, no matrix or range conversion).
     DecodeTicket QueueDecode(const uint8_t* sample, size_t size,
                              const DecodeRequest& request = {}, DecodeError* error = nullptr);
     DecodeStatus PollDecode(DecodeTicket ticket);
     DecodeStatus WaitForDecode(DecodeTicket ticket);
     bool GetDeviceOutput(DecodeTicket ticket, DeviceOutput* output);
+    bool GetHostOutput(DecodeTicket ticket, HostOutput* output);
     // Register up to eight distinct consumer streams per ticket. Enqueue all
     // consumer work before ReleaseOutput, which drains registered streams.
     bool StreamWait(DecodeTicket ticket, DecodeConsumerStream consumer);

@@ -1,0 +1,354 @@
+// Copyright (c) 2026 HyperCine Contributors.
+// Dual-licensed under the MIT License or Apache License, Version 2.0.
+// See LICENSE-MIT and LICENSE-APACHE for details.
+#include "../src/core/decode_cpu.h"
+#include <algorithm>
+#include <cstdint>
+#include <filesystem>
+#include <fstream>
+#include <iostream>
+#include <stdexcept>
+#include <string>
+#include <utility>
+#include <vector>
+
+namespace {
+using namespace HyperCine;
+using Bytes = std::vector<uint8_t>;
+const std::filesystem::path fixtures = HYPERCINE_CPU_PICTURE_FIXTURES;
+constexpr size_t edge = 128;
+constexpr const char* names[] = {"flat", "gradient", "canonical", "control"};
+// FNV-1a over tight little-endian signed words, CFHD channel order Y/Cr/Cb.
+// Columns 0..9: SDK after entropy and dequant. 10..11: reconstructed LL
+// after inverse of wavelets 3 and 2. 12..13: finest vertical low/highpass
+// before the final horizontal inverse. See docs/validation/CPU_HOST_PICTURE.md.
+constexpr uint64_t sdk_stage[4][3][14] = {
+    {
+        {
+            0xf6854b7a5096bf25ULL, 0x7da144b97d054b25ULL, 0x7da144b97d054b25ULL,
+            0x7da144b97d054b25ULL, 0x28c31cf8df2ec325ULL, 0x28c31cf8df2ec325ULL,
+            0x28c31cf8df2ec325ULL, 0xb9d103fd6854a325ULL, 0xb9d103fd6854a325ULL,
+            0xb9d103fd6854a325ULL, 0x44149cea8fe5c325ULL, 0xf7d061bc54706325ULL,
+            0xe7705e97390ca325ULL, 0x9c1bda7f8c872325ULL,
+        },
+        {
+            0x3c0deb6cd11f8f25ULL, 0xd80ac658736bb725ULL, 0xd80ac658736bb725ULL,
+            0xd80ac658736bb725ULL, 0x51d88627df287325ULL, 0x51d88627df287325ULL,
+            0x51d88627df287325ULL, 0xb93a0c83ce3b6325ULL, 0xb93a0c83ce3b6325ULL,
+            0xb93a0c83ce3b6325ULL, 0xbe3507472a3e4b25ULL, 0xd2c53d2703bda325ULL,
+            0xf55c8128466da325ULL, 0xb9d103fd6854a325ULL,
+        },
+        {
+            0x3c0deb6cd11f8f25ULL, 0xd80ac658736bb725ULL, 0xd80ac658736bb725ULL,
+            0xd80ac658736bb725ULL, 0x51d88627df287325ULL, 0x51d88627df287325ULL,
+            0x51d88627df287325ULL, 0xb93a0c83ce3b6325ULL, 0xb93a0c83ce3b6325ULL,
+            0xb93a0c83ce3b6325ULL, 0xbe3507472a3e4b25ULL, 0xd2c53d2703bda325ULL,
+            0xf55c8128466da325ULL, 0xb9d103fd6854a325ULL,
+        },
+    },
+    {
+        {
+            0xc14214ee375b574dULL, 0xc6c9df10b41be44cULL, 0x3086c21fc6c8079cULL,
+            0x5833dc7a0acebdddULL, 0x1b41c43584ffd09eULL, 0xf563820420997c35ULL,
+            0xd7cda3fd57356a1dULL, 0x68d76d63a28d30cfULL, 0xf16ae0ce0c4cc68cULL,
+            0x0ebab3b1904be33bULL, 0x2a46185560c71475ULL, 0x4cabd6556ab63b4dULL,
+            0x53d0ceea9b50fa3fULL, 0x28aac09bb754f673ULL,
+        },
+        {
+            0x7236beb6235bfa3dULL, 0x0ee152abc5c7036aULL, 0xa7856e6420b0b06cULL,
+            0xec9a7e788f4bf4a3ULL, 0x4914c1e7e414d12dULL, 0xd88fcfb82d595b47ULL,
+            0xa738f2ad94e5d3cfULL, 0xc37370cc8dd7dfaaULL, 0x59573f2539a90cbbULL,
+            0x84aa4be4e1f1111aULL, 0x14642da40a731ee0ULL, 0x03e001ad8bde5cd8ULL,
+            0x1ebdfc30f2d643a7ULL, 0x7ce9b877193632a9ULL,
+        },
+        {
+            0xad071d41ec54e409ULL, 0x91d9046399bcf001ULL, 0xbbe7c1838a909c54ULL,
+            0xb64b7f43a7e5d5f8ULL, 0x0e7a49866580b8bbULL, 0x6ee3bd8a1b4090a8ULL,
+            0xf58cc0dfbacb27eaULL, 0xbce1f83257b53d6cULL, 0x70df341524229099ULL,
+            0x86cac1440c5204a2ULL, 0x497d68174030d7adULL, 0xdd3f94ce9bc8a5e2ULL,
+            0xcdff0baf182b35a6ULL, 0x4ef1d0a264cf5bb6ULL,
+        },
+    },
+    {
+        {
+            0x18bc810680ab34deULL, 0xf4eee46caf503e19ULL, 0x20f8ffe6a1a40d3bULL,
+            0xb48f036c83cd0c0bULL, 0x1094d31df28c4b29ULL, 0xd095c65b25f9df94ULL,
+            0xefb1aea13d7ad2aeULL, 0xb13caeaa3c69ef1fULL, 0x00730908efeffa06ULL,
+            0xd6d551023e060dc4ULL, 0x1292272af929f53aULL, 0x7ca97f88426f6e61ULL,
+            0x4b2b6f9adb3dda35ULL, 0xc89aa628d4096687ULL,
+        },
+        {
+            0x7661de4a3ad252e8ULL, 0x2d82c6794b296e7eULL, 0xf6c55066c078bb38ULL,
+            0x1bfc4e74326b730cULL, 0x60c81debdee1de8fULL, 0x6000868558870251ULL,
+            0x1a2a28acc4d64a50ULL, 0x4e5c6c77796a58c2ULL, 0x51efbb65be73dcdeULL,
+            0x7ecb4ec3db5239acULL, 0xf8e050cb4ca3dcf2ULL, 0x9b8c1fd3f6dbfc2aULL,
+            0x3afa171a7feddd21ULL, 0xf5edea9ad7b588d7ULL,
+        },
+        {
+            0xb4b6dd4f14ac948cULL, 0xbc56fcfe6c2faf83ULL, 0xd3a6b6adaf45662aULL,
+            0xbbac9f00c8d41249ULL, 0x327b3e6681f4f04bULL, 0xba2b47c867a7cd5aULL,
+            0x35defb1fd93df428ULL, 0xb163dd52c1a56ae3ULL, 0x00156e6883d1694aULL,
+            0xf223d351e6300cfbULL, 0x9f6f8fffd01f923cULL, 0x79ba92031c88d245ULL,
+            0xdee9cd7984b256daULL, 0x986cfa39839bf59dULL,
+        },
+    },
+    {
+        {
+            0x18bc810680ab34deULL, 0xf8a254d0a1ed92bdULL, 0x5e86288e7b401e70ULL,
+            0x2e43117a4146d5c5ULL, 0xe90433ce01eeec0dULL, 0x50e5b9e204478740ULL,
+            0xefb1aea13d7ad2aeULL, 0xe09a67ce3c0d8db1ULL, 0x1e32ef91f4d9089eULL,
+            0x272089262b2014aaULL, 0xfc25128153c320f9ULL, 0xd19c3e45616879caULL,
+            0x644b5bbaa9f0097eULL, 0x27f0ac7aed87fecbULL,
+        },
+        {
+            0x7661de4a3ad252e8ULL, 0xd105fd35efeaea22ULL, 0xe683697451df8acdULL,
+            0xa32e12a3f32884aaULL, 0x003e5ad191ea3ba1ULL, 0x6569d78c1909b690ULL,
+            0x1a2a28acc4d64a50ULL, 0x000768296e8be7ddULL, 0x759e6db1657531f6ULL,
+            0xb15a3c87565afcb9ULL, 0xf6aceb443f5e954bULL, 0x496f8aea55b4a54eULL,
+            0x17fe6cdadcfd6acfULL, 0xcd49a60bb04dade7ULL,
+        },
+        {
+            0xb4b6dd4f14ac948cULL, 0xc6e7622417f99c11ULL, 0xd80ac658736bb725ULL,
+            0x3e361bfa9e62e5f6ULL, 0x07047e946ab86584ULL, 0x9ee950a8ea1bcfa1ULL,
+            0x35defb1fd93df428ULL, 0x86afcde9908ae300ULL, 0x119701fed16d2ed0ULL,
+            0xb93a0c83ce3b6325ULL, 0x8d6e66132ab772daULL, 0x614cbc9025c7e0d7ULL,
+            0x5997f31f490eaae3ULL, 0x11014dca17b3af2bULL,
+        },
+    },
+};
+void Require(bool ok, const std::string& context) {
+    if (!ok) throw std::runtime_error(context);
+}
+Bytes Read(const std::filesystem::path& path, size_t max_size) {
+    std::ifstream in(path, std::ios::binary | std::ios::ate);
+    const auto length = in.tellg();
+    Require(length > 0 && length <= std::streamoff(max_size), "fixture size");
+    Bytes bytes(static_cast<size_t>(length));
+    in.seekg(0);
+    Require(bool(in.read(reinterpret_cast<char*>(bytes.data()), std::streamsize(bytes.size()))), "fixture read");
+    return bytes;
+}
+Bytes Packet(size_t i) {
+    return Read(fixtures / (i == 3 ? "windows-oracle" : "standalone") / (std::string(names[i]) + ".cfhd"), 65536);
+}
+constexpr uint64_t fnv_basis = 0xcbf29ce484222325ULL;
+void HashRow(uint64_t& hash, const int16_t* row, int width) {
+    for (int x = 0; x < width; ++x) {
+        const uint16_t word = static_cast<uint16_t>(row[x]);
+        hash = (hash ^ (word & 255u)) * 0x100000001b3ULL;
+        hash = (hash ^ (word >> 8)) * 0x100000001b3ULL;
+    }
+}
+uint64_t Hash(const CpuDecodePlane& plane) {
+    uint64_t hash = fnv_basis;
+    for (int y = 0; y < plane.height; ++y)
+        HashRow(hash, plane.samples.data() + size_t(y) * plane.stride, plane.width);
+    return hash;
+}
+void ObserveFinest(const CpuDecodePlane& rows, void* context) {
+    auto& hash = *static_cast<std::array<uint64_t, 2>*>(context);
+    for (size_t r = 0; r < 4; ++r)
+        HashRow(hash[r / 2], rows.samples.data() + r * rows.stride, rows.width);
+}
+void CheckStages(const Bytes& packet, size_t i) {
+    std::vector<GpuEntropyBandDescriptor> d;
+    DecodeError e{};
+    Require(ParseCineFormCpuHostSample(packet.data(), packet.size(), d, &e) &&
+            e == DecodeError::None && d.size() == 30, "stage parser admission");
+    for (size_t ch = 0; ch < 3; ++ch) {
+        const auto label = std::string(names[i]) + " channel " + std::to_string(ch);
+        std::array<CpuDecodePlane, 10> bands;
+        for (size_t s = 0; s < bands.size(); ++s) {
+            Require(DecodeCpuHostBand(packet.data(), packet.size(), d[ch * 10 + s], bands[s]), label + " entropy");
+            Require(Hash(bands[s]) == sdk_stage[i][ch][s], label + " band " + std::to_string(s));
+        }
+        auto ll = std::move(bands[0]);
+        for (size_t s = 1; s < bands.size(); s += 3) {
+            CpuDecodePlane next;
+            const bool finest = s == 7;
+            std::array<uint64_t, 2> rows{fnv_basis, fnv_basis};
+            Require(InverseCpuHostStage(ll, bands[s], bands[s + 1], bands[s + 2],
+                       d[ch * 10 + s].prescale == 2, next, finest ? ObserveFinest : nullptr, &rows),
+                    label + " inverse");
+            if (finest) {
+                Require(rows[0] == sdk_stage[i][ch][12] && rows[1] == sdk_stage[i][ch][13],
+                        label + " finest vertical strip");
+            } else {
+                Require(Hash(next) == sdk_stage[i][ch][10 + s / 3], label + " inverse stage " + std::to_string(s / 3));
+            }
+            ll = std::move(next);
+        }
+    }
+}
+DecodeRequest Request() {
+    DecodeRequest r;
+    r.format = DecodePixelFormat::HostYUV422P10;
+    r.orientation = DecodeOrientation::TopDown;
+    r.range = DecodeRange::VideoSystems;
+    return r;
+}
+void CheckPicture(Decoder& d, DecodeTicket t, size_t i, const Bytes& golden) {
+    Require(d.PollDecode(t).state == DecodeState::Ready && d.WaitForDecode(t).error == DecodeError::None, "ready status");
+    HostOutput out;
+    Require(d.GetHostOutput(t, &out) && out.plane_count == 3 && out.precision == 10 &&
+            out.width == int(edge) && out.height == int(edge) &&
+            out.ticket.owner == t.owner && out.ticket.value == t.value, "host output descriptor");
+    size_t index = 0;
+    for (size_t ch = 0; ch < 3; ++ch) {
+        const auto& p = out.planes[ch];
+        const size_t width = ch ? edge / 2 : edge;
+        Require(p.samples && reinterpret_cast<uintptr_t>(p.samples) % 16 == 0 &&
+                p.pitch_bytes == width * 2 && p.pitch_bytes % 16 == 0 &&
+                p.width == int(width) && p.height == int(edge), "plane geometry/alignment");
+        for (size_t y = 0; y < edge; ++y) {
+            for (size_t x = 0; x < width; ++x, index += 2) {
+                const unsigned expected = golden[index] | (unsigned(golden[index + 1]) << 8);
+                if (p.samples[y * (p.pitch_bytes / 2) + x] != expected)
+                    throw std::runtime_error(std::string(names[i]) + " pixel mismatch: plane=" + std::to_string(ch) +
+                                             " x=" + std::to_string(x) + " y=" + std::to_string(y));
+            }
+        }
+    }
+    Require(index == golden.size(), "pixel extent");
+    DeviceOutput device;
+    int fake_stream = 0;
+    Require(!d.GetDeviceOutput(t, &device) && device.plane_count == 0 &&
+            !d.StreamWait(t, {&fake_stream}), "no device view/fallback on CPU");
+}
+
+void NoOutput(Decoder& d, DecodeTicket t) {
+    HostOutput view;
+    view.width = 42;
+    view.planes[1].height = 42;
+    Require(!d.GetHostOutput(t, &view) && !view.width && !view.plane_count &&
+            !view.planes[1].samples && !view.planes[1].height && !view.ticket, "absent host output is cleared");
+}
+void Failure(Decoder& d, const uint8_t* p, size_t n, DecodeError expected) {
+    DecodeError e{};
+    const auto t = d.QueueDecode(p, n, Request(), &e);
+    Require(t && e == expected && d.PollDecode(t).state == DecodeState::Failed &&
+            d.WaitForDecode(t).error == expected, "failed ticket: expected " + std::to_string(int(expected)) +
+                                                ", got " + std::to_string(int(e)));
+    NoOutput(d, t);
+    Require(d.ReleaseOutput(t) && !d.ReleaseOutput(t), "failed ticket release");
+}
+void Rejections(Decoder& d, const Bytes& good, const Bytes& flat) {
+    auto r = Request();
+    DecodeError e{};
+    Require(!d.QueueDecode(good.data(), good.size(), {}, &e) && e == DecodeError::InvalidRequest, "device format on CPU");
+    r.orientation = DecodeOrientation::BottomUp;
+    Require(!d.QueueDecode(good.data(), good.size(), r, &e) && e == DecodeError::InvalidRequest, "orientation refusal");
+    r = Request(); r.range = DecodeRange::ComputerGraphics;
+    Require(!d.QueueDecode(good.data(), good.size(), r, &e) && e == DecodeError::InvalidRequest, "range refusal");
+    Failure(d, nullptr, 0, DecodeError::InvalidSample);
+    Failure(d, good.data(), 32u * 1024 * 1024 + 1, DecodeError::SampleTooLarge);
+    Failure(d, good.data(), good.size() - 1, DecodeError::InvalidSample);
+    const std::array<uint8_t, 4> prescale{0, 83, 0x20, 0};
+    const auto tag83 = std::search(good.begin(), good.begin() + 100, prescale.begin(), prescale.end());
+    Require(tag83 != good.begin() + 100, "prescale mutation anchor");
+    auto bad = good;
+    bad[size_t(tag83 - good.begin()) + 2] = 0;
+    Failure(d, bad.data(), bad.size(), DecodeError::UnsupportedEncodingMode);
+    const std::array<uint8_t, 4> flags{0, 68, 0, 1};
+    const auto flag = std::search(good.begin(), good.begin() + 100, flags.begin(), flags.end());
+    Require(flag != good.begin() + 100, "progressive mutation anchor");
+    bad = good;
+    bad[size_t(flag - good.begin()) + 3] = 0;
+    Failure(d, bad.data(), bad.size(), DecodeError::UnsupportedEncodingMode);
+    std::vector<GpuEntropyBandDescriptor> bands;
+    Require(ParseCineFormCpuHostSample(good.data(), good.size(), bands, &e), "negative-control parser");
+    bad = good;
+    bad[bands[0].payload_offset + bands[0].payload_bytes + 3] ^= 1;
+    Failure(d, bad.data(), bad.size(), DecodeError::InvalidSample);
+    const auto header_start = good.begin() + ptrdiff_t(bands[0].payload_offset + bands[0].payload_bytes + 4);
+    const auto header_end = good.begin() + ptrdiff_t(bands[1].payload_offset);
+    const std::array<uint8_t, 4> coding{0, 72, 0, 1};
+    const auto codebook = std::search(header_start, header_end, coding.begin(), coding.end());
+    Require(codebook != header_end, "codebook mutation anchor");
+    bad = good;
+    bad[size_t(codebook - good.begin()) + 3] = 2;
+    Failure(d, bad.data(), bad.size(), DecodeError::UnsupportedEncodingMode);
+    const size_t first_hp = bands[1].payload_offset;
+    const std::array<uint8_t, 4> quant{0, 53, 0, 2};
+    const auto q = std::search(good.begin() + ptrdiff_t(first_hp - 40), good.begin() + ptrdiff_t(first_hp),
+                               quant.begin(), quant.end());
+    Require(q != good.begin() + ptrdiff_t(first_hp), "quantization mutation anchor");
+    bad = good;
+    bad[size_t(q - good.begin()) + 2] = bad[size_t(q - good.begin()) + 3] = 0xff;
+    Require(ParseCineFormCpuHostSample(bad.data(), bad.size(), bands, &e), "overflow control must pass framing");
+    Failure(d, bad.data(), bad.size(), DecodeError::InvalidSample);
+    const std::array<uint8_t, 2> level_extent{0xdf, 0x00}; // optional signed tag -0x2100
+    const auto level = std::search(header_start, header_end, level_extent.begin(), level_extent.end());
+    Require(level != header_end, "level extent mutation anchor");
+    bad = good;
+    bad[size_t(level - good.begin()) + 3] ^= 1;
+    Failure(d, bad.data(), bad.size(), DecodeError::InvalidSample);
+    bad = good;
+    const auto& last = bands.back(); // Fail in the last channel; no partial output.
+    std::fill_n(bad.begin() + ptrdiff_t(last.payload_offset), last.payload_bytes, 0);
+    Require(ParseCineFormCpuHostSample(bad.data(), bad.size(), bands, &e), "VLC failure must pass framing");
+    Failure(d, bad.data(), bad.size(), DecodeError::InvalidSample);
+    Require(ParseCineFormCpuHostSample(flat.data(), flat.size(), bands, &e), "padding-control parser");
+    bad = flat;
+    const auto& band = bands[1];
+    const size_t end = band.payload_offset + band.payload_bytes - 1;
+    Require(!(bad[end] & 1), "zero padding mutation anchor");
+    bad[end] |= 1;
+    Failure(d, bad.data(), bad.size(), DecodeError::InvalidSample);
+}
+} // namespace
+
+int main() try {
+    DecoderConfig c;
+    c.backend = DecodeBackend::CpuHost;
+    c.slot_count = 2;
+    Decoder d(c);
+    Require(d.Capabilities().host_yuv422_p10 && !d.Capabilities().device_backend_available &&
+            !Decoder().Capabilities().host_yuv422_p10, "explicit capabilities");
+    Require(d.Initialize() == DecodeError::None && d.IsInitialized() && d.SlotCount() == 2, "CPU init");
+    const auto r = Request();
+    std::array<DecodeTicket, 4> tickets{};
+    std::array<Bytes, 4> golden{};
+    for (size_t i = 0; i < tickets.size(); ++i) {
+        auto packet = Packet(i);
+        golden[i] = Read(fixtures / "windows-oracle" / (std::string(names[i]) + ".sdk-p10"), edge * edge * 4);
+        Require(golden[i].size() == edge * edge * 4, "golden size");
+        CheckStages(packet, i);
+        if (i >= 2) {
+            Require(d.ReleaseOutput(tickets[i - 2]), "release earlier slot");
+            NoOutput(d, tickets[i - 2]);
+        }
+        DecodeError e{};
+        tickets[i] = d.QueueDecode(packet.data(), packet.size(), r, &e);
+        Require(tickets[i] && e == DecodeError::None, std::string(names[i]) + " queue");
+        std::fill(packet.begin(), packet.end(), 0); // caller storage may be reused immediately.
+        CheckPicture(d, tickets[i], i, golden[i]);
+        if (i) CheckPicture(d, tickets[i - 1], i - 1, golden[i - 1]);
+        if (i == 1) {
+            Require(!d.QueueDecode(packet.data(), packet.size(), r, &e) && e == DecodeError::Busy, "slot saturation");
+            NoOutput(d, {tickets[i].owner + 1, tickets[i].value});
+        }
+    }
+    const auto gradient = Packet(1);
+    Require(d.ReleaseOutput(tickets[2]), "release canonical");
+    const auto replay = d.QueueDecode(gradient.data(), gradient.size(), r);
+    CheckPicture(d, replay, 1, golden[1]);
+    Require(d.ReleaseOutput(replay), "release replay");
+    Rejections(d, gradient, Packet(0));
+    CheckPicture(d, tickets[3], 3, golden[3]); // failed tickets never damage unrelated ready output.
+    d.Release();
+    NoOutput(d, tickets[3]);
+    Require(d.Initialize() == DecodeError::None, "reinitialize");
+    NoOutput(d, tickets[3]);
+    DecoderConfig constrained = c;
+    constrained.maximum_width = 64;
+    Decoder small(constrained);
+    Require(small.Initialize() == DecodeError::None, "constrained CPU init");
+    Failure(small, gradient.data(), gradient.size(), DecodeError::InvalidSample);
+    std::cout << "CPU-HOST-PICTURE PASS: 120 band, 24 LL and 24 vertical pins; 131072 active primary samples exact; "
+                 "slot reuse, replay and fail-closed controls\n";
+    return 0;
+} catch (const std::exception& e) {
+    std::cerr << "CPU-HOST-PICTURE FAIL: " << e.what() << '\n';
+    return 1;
+}

@@ -1,0 +1,96 @@
+# Native CPU full picture: progressive legacy CFHD GOP1 p10 (#16, #47)
+
+## Root cause and independent controls
+
+The [historical tail diagnostic](INVERSE_PLANE_TAIL_47_20261227.md) intentionally
+replays packet LL words without the output-path-specific DC correction. This
+is not the same input that reaches the frozen SDK inverse for full YU64.
+`DecodeSampleLowPassBand` in the frozen SDK (`11574d0295771edccadd17af14af74a539f924c7`)
+adds **4** to each deepest raw signed LL word, in **all three channels**, for
+GOP1 p10 YU64 (saturating at signed 16-bit maximum). This happens during LL
+read, before the first inverse. It is not a correction to the packet or a lift
+of the finished pixel by one. For example, gradient's first Y LL word is
+2302 in the packet and 2306 entering inverse; the corresponding coarsest
+reconstructed LL is 543 without the offset and 544 with it. All 27 expanded
+highpass bands, including the GoPro control's nonuniform quantizers, already
+match per packet. There is no evidence for a highpass remap, alternate
+companding rule or new vertical rounding rule for these inputs.
+
+The middle prescale-2 inverse also needs the existing #780 **horizontal
+`*2` instead of floor `/2`**, not a `*4` after both divisions. The ordinary
+vertical floor `/2` remains unchanged. The two operations are independent;
+the `+4` fixes the residual in #780's middle-shift model. The earliest observed
+divergence was the LL input, propagated through the standard predictor and
+integer rounding, not a bug at the right image edge or a missing odd parent.
+Flat stays pixel-exact even with the missing offset and cannot distinguish it.
+
+| Packet | Without LL +4, with correct middle scale: mismatched Y / Cb / Cr | With LL +4 and correct scale |
+| --- | ---: | ---: |
+| flat | 0 / 0 / 0 | 0 / 0 / 0 |
+| gradient | 5074 / 2323 / 2602 | 0 / 0 / 0 |
+| canonical | 5104 / 2232 / 2461 | 0 / 0 / 0 |
+| GoPro control | 5116 / 2319 / 2608 | 0 / 0 / 0 |
+
+Each Y plane has 16,384 samples; each chroma plane has 8192. Without the LL
+bias, all 2048 deepest LL samples across the four packets differ by 4 and
+all 8192 coarsest reconstructed LL samples differ by 1. Adding only the
+observed bias to the middle-shift replay yields exact comparison of **120
+bands** (131,072 samples), **24 reconstructed LL buffers** (40,960 samples),
+and **12 final p10 planes** (131,072 active samples). A separate comparison
+at the finest boundary (after the vertical half, before horizontal) matches
+**24 signed low/high strip planes** (131,072 samples). The old diagnostic and
+its pinned discrepancy assertions have not been retuned.
+
+## Reproduction
+
+`tools/observe_cpu_host_picture_sdk.py` is an optional Linux x86_64 diagnostic.
+Only the existing repository fixtures are supplied to the SDK. It verifies
+the upstream tree and copies the two translation units to fresh scratch,
+adding read-only hooks after successful band decode, after each internal LL
+reconstruction and at the three finest vertical-to-horizontal strip sites.
+It uses the same one-worker/metadata settings and YU64-to-planar normalization
+as the Windows captures. With the original and observed Linux SDK both
+matching the fixed Windows bytes, the stage data are reported as FNV-1a over
+tight little-endian 16-bit words in CFHD order **Y/Cr/Cb**. The report also
+prints SHA-256 identities for the matched packet and p10 capture. These are
+bounded compatibility witnesses, not a normative CFHD or VC-5 oracle.
+
+```sh
+export TMPDIR=/tmp
+cmake -S . -B build-sdk -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_EXPORT_COMPILE_COMMANDS=ON -DHYPERCINE_ENABLE_CUDA=OFF \
+  -DHYPERCINE_ENABLE_METAL=OFF -DHYPERCINE_ENABLE_VULKAN=OFF \
+  -DHYPERCINE_BUILD_UPSTREAM=ON -DHYPERCINE_BUILD_STANDALONE=OFF \
+  -DHYPERCINE_BUILD_BENCHMARKS=OFF -DHYPERCINE_BUILD_TESTS=ON
+cmake --build build-sdk --target CFHDCodecStatic test_cpu_host_picture
+python3 -B tools/observe_cpu_host_picture_sdk.py build-sdk
+ctest --test-dir build-sdk -C Release -R '^(cpu_host_picture|cpu_inverse_plane_tail|test_decoder_cpu)$' --output-on-failure
+```
+
+The normal `cpu_host_picture` test is SDK-free. It pins 168 intermediate hashes
+from the observer and compares every delivered active pixel directly against
+`tests/fixtures/windows-oracle/*.sdk-p10`. It checks alignment, ownership,
+Y/Cb/Cr order, immediate caller-input reuse, retained output across slot reuse,
+deterministic replay, and explicit refusal of wrong requests, unsupported
+profile settings and malformed framing/VLC/quantization. A failure in the
+last band never publishes partial planes or damages another live output.
+
+## Deliberate limits
+
+Only explicitly selected full `CpuHost` output is implemented. The parser
+admits a 3-level, uncropped, wavelet-aligned progressive spatial GOP1 legacy
+CFHD profile, with codebook 17, raw LL, tag 83 `0x2000`, no difference/peak
+coding, width a multiple of 16 and height a multiple of 8. Input is bounded
+by the configured geometry, 1920×1088, and the facade's 32 MiB packet cap;
+these are resource ceilings, not verified interoperability at those sizes.
+Storage is bounded by the validated geometry and 1–4 slots. Signed
+coefficient or stage overflow is refused. No device view or event is
+produced, and no SDK, GPU, external decoder or resize fallback participates
+in reconstruction. The CPU implementation uses four aligned scratch rows
+per stage, not a full-height temporary strip. Active metadata is not applied;
+this is coded YUV, not a converted display color space.
+
+No product qualification for #13, #16, #47, #120, #383 or #782 follows from
+the four fixtures. Broader geometry and packet/overflow qualification,
+macOS/Windows native evidence, SIMD, 1080p matched captures, interlaced/GOP2,
+reduced resolution and generation-quality evaluation remain separate.
