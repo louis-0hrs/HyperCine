@@ -11,8 +11,8 @@
 //     reference, counting 8.630.272 compared samples;
 //   * 3 wall-time ceilings at 1920x1088 (1 warmup + 7 timings, median):
 //     color <= 100.0 ms, wavelet_h <= 60.0 ms, wavelet_v <= 60.0 ms.
-// The ceilings are host-specific (NVIDIA A2). Another host is red, never a
-// skip: a missing device is a failure with Exit 1, not 77.
+// Timing is opt-in and requires the exact NVIDIA A2 session. Default runs
+// exercise parity and dispatch controls. A missing device exits with failure.
 
 #include "hypercine/vulkan_frontend.h"
 #include "hypercine/standalone.h"
@@ -703,10 +703,8 @@ bool run_negative_controls(hypercine::vulkan::VulkanFrontend& vk,
 }
 
 // ---- NVIDIA A2 qualification contract -------------------------------------
-// The historical default entry keeps its substring trigger and NOT_RUN
-// behavior. The explicit --require-a2 entry must accept only a real NVIDIA A2
-// session (exact name, PCI id 10de:25b6, not software) and must run all three
-// timed calls within these ceilings.
+// The explicit --require-a2 entry accepts only a real NVIDIA A2 session
+// (exact name, PCI id 10de:25b6, not software) and requires all three ceilings.
 constexpr const char* kA2DeviceName = "NVIDIA A2";
 constexpr uint32_t kA2VendorId = 0x10de;
 constexpr uint32_t kA2DeviceId = 0x25b6;
@@ -727,12 +725,23 @@ const char* a2_identity_refusal(const hypercine::vulkan::DeviceInfo& device) {
     return nullptr;
 }
 
+struct A2TimingPlan {
+    bool run_wall;
+    const char* refusal;
+};
+
+A2TimingPlan a2_timing_plan(bool require_a2, const hypercine::vulkan::DeviceInfo& device) {
+    if (!require_a2) return {false, nullptr};
+    const char* refusal = a2_identity_refusal(device);
+    return {refusal == nullptr, refusal};
+}
+
 bool a2_ceilings_ok(double color_ms, double h_ms, double v_ms) {
     return color_ms <= kCeilingColorMs && h_ms <= kCeilingHMs && v_ms <= kCeilingVMs;
 }
 
-// Synthetic decisions pin every identity and ceiling branch without needing a
-// second physical GPU. They are evaluated only for --require-a2.
+// The same timing plan is exercised here and used for the live session.
+// This also runs without device discovery via --a2-self-test.
 bool a2_synthetic_selftest() {
     using hypercine::vulkan::DeviceInfo;
     auto make = []() {
@@ -764,11 +773,17 @@ bool a2_synthetic_selftest() {
     bool ok = true;
     int decisions = 0;
     for (const IdentityCase& c : identity_cases) {
-        const bool accepted = a2_identity_refusal(c.device) == nullptr;
+        const A2TimingPlan parity = a2_timing_plan(false, c.device);
         ++decisions;
-        if (accepted != c.expect_accept) {
-            std::printf("S24 A2_SELFTEST FAIL: identity case %s accepted=%d expected=%d\n",
-                        c.name, accepted ? 1 : 0, c.expect_accept ? 1 : 0);
+        if (parity.run_wall || parity.refusal != nullptr) {
+            std::printf("S24 A2_SELFTEST FAIL: default timing plan for %s\n", c.name);
+            ok = false;
+        }
+        const A2TimingPlan qualified = a2_timing_plan(true, c.device);
+        ++decisions;
+        if (qualified.run_wall != c.expect_accept ||
+            (qualified.refusal == nullptr) != c.expect_accept) {
+            std::printf("S24 A2_SELFTEST FAIL: explicit timing plan for %s\n", c.name);
             ok = false;
         }
     }
@@ -796,7 +811,7 @@ bool a2_synthetic_selftest() {
             ok = false;
         }
     }
-    std::printf("S24 A2_SELFTEST: %d synthetic identity/ceiling decisions %s\n",
+    std::printf("S24 A2_SELFTEST: %d synthetic timing/identity/ceiling decisions %s\n",
                 decisions, ok ? "passed" : "FAILED");
     return ok;
 }
@@ -804,12 +819,15 @@ bool a2_synthetic_selftest() {
 } // namespace
 
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--a2-self-test") == 0) {
+        return a2_synthetic_selftest() ? 0 : 1;
+    }
     bool require_a2 = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--require-a2") == 0) {
             require_a2 = true;
         } else {
-            std::printf("S24 USAGE: %s [--require-a2]\n", argv[0]);
+            std::printf("S24 USAGE: test_vulkan_host_cached_memory [--require-a2 | --a2-self-test]\n");
             return 2;
         }
     }
@@ -822,6 +840,7 @@ int main(int argc, char** argv) {
 
     hypercine::vulkan::VulkanFrontend vk;
     const hypercine::vulkan::DeviceInfo& session = vk.info();
+    const A2TimingPlan timing = a2_timing_plan(require_a2, session);
     if (!session.available) {
         std::printf("S24 RESULT: FAIL (no Vulkan device)\n");
         if (!session.notes.empty()) {
@@ -843,23 +862,15 @@ int main(int argc, char** argv) {
                 session.software_device ? "true" : "false",
                 session.api_version, session.driver_version);
 
-    if (require_a2) {
-        const char* refusal = a2_identity_refusal(session);
-        if (refusal != nullptr) {
-            std::printf("S24 A2_QUALIFICATION: FAIL (refused: %s)\n", refusal);
-            std::printf("S24 RESULT: FAIL (A2 qualification refused session)\n");
-            return 1;
-        }
+    if (timing.refusal != nullptr) {
+        std::printf("S24 A2_QUALIFICATION: FAIL (refused: %s)\n", timing.refusal);
+        std::printf("S24 RESULT: FAIL (A2 qualification refused session)\n");
+        return 1;
+    }
+    const bool run_wall = timing.run_wall;
+    if (run_wall) {
         std::printf("S24 A2_QUALIFICATION: IDENTITY PASS (exact NVIDIA A2, vendor=0x10de, device=0x25b6)\n");
     }
-
-    // Parity is portable across a real device (llvmpipe included). The wall
-    // ceilings below are an explicit NVIDIA A2 measurement; another host gets
-    // NOT_RUN for that section, never a timing claim or a fabricated pass.
-    // The default entry keeps the historical substring trigger. Qualification
-    // mode has already enforced exact identity and always runs all three calls.
-    const bool default_substring_a2 = std::strstr(session.device_name.c_str(), "NVIDIA A2") != nullptr;
-    const bool run_wall = require_a2 || default_substring_a2;
 
     const int geometries[3][2] = {{128, 24}, {256, 256}, {1920, 1088}};
     uint64_t samples = 0;
@@ -898,8 +909,7 @@ int main(int argc, char** argv) {
         }
         std::printf("S24 A2_PERF: RUN (device=%s)\n", session.device_name.c_str());
     } else {
-        std::printf("S24 A2_PERF: NOT_RUN (device=%s is not the requested NVIDIA A2; "
-                    "no timing claim, parity only)\n", session.device_name.c_str());
+        std::printf("S24 A2_PERF: NOT_RUN (default parity lane)\n");
     }
 
     // Negative controls run on every device (they need a real dispatch, not a
@@ -944,11 +954,6 @@ int main(int argc, char** argv) {
                     static_cast<unsigned long long>(negative_checks),
                     static_cast<unsigned long long>(wall_checks),
                     session.device_name.c_str(), session.vendor_id, session.device_id);
-    } else if (default_substring_a2) {
-        std::printf("S24 RESULT: PASS (9 parity cases, %llu negative controls, 8630272 samples, %llu poisoned-output A2 wall ceilings; host-specific %s)\n",
-                    static_cast<unsigned long long>(negative_checks),
-                    static_cast<unsigned long long>(wall_checks),
-                    session.device_name.c_str());
     } else {
         std::printf("S24 RESULT: PASS (9 parity cases, %llu negative controls, 8630272 samples; A2 performance NOT_RUN on %s)\n",
                     static_cast<unsigned long long>(negative_checks),
