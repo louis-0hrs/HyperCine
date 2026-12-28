@@ -27,6 +27,7 @@
 #include "vulkan_lifetime.h"
 #include "vulkan_test_seam.h"
 
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstring>
@@ -34,6 +35,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <utility>
 #include <vector>
 
 #if defined(_WIN32)
@@ -371,6 +373,33 @@ uint32_t pick_buffer_memory_type(const VkPhysicalDeviceMemoryProperties& mem,
     return idx < 0 ? kInvalid : static_cast<uint32_t>(idx);
 }
 
+// A resident buffer counts as device-local only when the memory type is
+// DEVICE_LOCAL and not host-visible. A CPU Vulkan device (e.g. llvmpipe) exposes
+// its storage as DEVICE_LOCAL|HOST_VISIBLE; calling that device-local would be
+// false, so it falls back to host memory and reports `device_local = false`.
+uint32_t find_device_memory_type(const VkPhysicalDeviceMemoryProperties& mem) {
+    const VkMemoryPropertyFlags local = VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT;
+    const VkMemoryPropertyFlags host = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT;
+    for (uint32_t i = 0; i < mem.memoryTypeCount; ++i) {
+        if ((mem.memoryTypes[i].propertyFlags & local) &&
+            !(mem.memoryTypes[i].propertyFlags & host)) return i;
+    }
+    return kInvalid;
+}
+
+// Device-local and not host-visible, but per THIS buffer's memoryTypeBits.
+// Mirrors find_device_memory_type() while obeying the per-buffer mask (#419).
+uint32_t pick_device_memory_type(const VkPhysicalDeviceMemoryProperties& mem,
+                                 uint32_t memory_type_bits) {
+    uint32_t flags[32];
+    const uint32_t n = mem.memoryTypeCount > 32u ? 32u : mem.memoryTypeCount;
+    for (uint32_t i = 0; i < n; ++i) flags[i] = mem.memoryTypes[i].propertyFlags;
+    const int32_t idx = admission::select_memory_type(
+        n, flags, memory_type_bits,
+        VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT, VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
+    return idx < 0 ? kInvalid : static_cast<uint32_t>(idx);
+}
+
 } // namespace
 
 struct VulkanFrontend::Impl : lifetime::Sink {
@@ -384,6 +413,18 @@ struct VulkanFrontend::Impl : lifetime::Sink {
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties mem{};
     admission::Limits limits{};
+    uint64_t device_heap_bytes = 0;      // heap of that memory type
+    uint64_t host_heap_bytes = 0;
+    HostDeviceCounters counters;
+
+    void count_write(uint64_t bytes) {
+        ++counters.host_copy_calls;
+        counters.host_write_bytes += bytes;
+    }
+    void count_read(uint64_t bytes) {
+        ++counters.host_copy_calls;
+        counters.host_read_bytes += bytes;
+    }
 
     VkCommandPool cmd_pool = VK_NULL_HANDLE;
     VkDescriptorPool desc_pool = VK_NULL_HANDLE;
@@ -402,7 +443,6 @@ struct VulkanFrontend::Impl : lifetime::Sink {
 
     // First error observed by this session, preserved across the teardown path.
     int32_t first_error = 0;
-    bool device_lost_reported = false;
     std::uint64_t reported_abandoned = 0;
     std::uint64_t reported_lost = 0;
 
@@ -467,6 +507,7 @@ struct VulkanFrontend::Impl : lifetime::Sink {
     PFN_vkDestroyPipeline vkDestroyPipeline = nullptr;
     PFN_vkCreateDescriptorPool vkCreateDescriptorPool = nullptr;
     PFN_vkDestroyDescriptorPool vkDestroyDescriptorPool = nullptr;
+    PFN_vkResetDescriptorPool vkResetDescriptorPool = nullptr;
     PFN_vkAllocateDescriptorSets vkAllocateDescriptorSets = nullptr;
     PFN_vkFreeDescriptorSets vkFreeDescriptorSets = nullptr;
     PFN_vkUpdateDescriptorSets vkUpdateDescriptorSets = nullptr;
@@ -480,6 +521,7 @@ struct VulkanFrontend::Impl : lifetime::Sink {
     PFN_vkCmdPushConstants vkCmdPushConstants = nullptr;
     PFN_vkCmdDispatch vkCmdDispatch = nullptr;
     PFN_vkCmdPipelineBarrier vkCmdPipelineBarrier = nullptr;
+    PFN_vkCmdCopyBuffer vkCmdCopyBuffer = nullptr;
     PFN_vkEndCommandBuffer vkEndCommandBuffer = nullptr;
     PFN_vkQueueSubmit vkQueueSubmit = nullptr;
     PFN_vkQueueWaitIdle vkQueueWaitIdle = nullptr;
@@ -583,10 +625,14 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         VkDeviceMemory memory = VK_NULL_HANDLE;
         void* mapped = nullptr;
         VkDeviceSize size = 0;
+        VkDeviceSize alloc_bytes = 0;   // real VkMemoryRequirements::size
+        bool device_only = false;       // selected type is local and not host-visible
     };
 
-    Buffer make_buffer(VkDeviceSize bytes, VkBufferUsageFlags usage) {
-        if (!bytes || bytes > props.limits.maxStorageBufferRange)
+    Buffer make_buffer(VkDeviceSize bytes, VkBufferUsageFlags usage, bool want_device = false) {
+        if (!bytes ||
+            ((usage & VK_BUFFER_USAGE_STORAGE_BUFFER_BIT) &&
+             bytes > props.limits.maxStorageBufferRange))
             throw std::length_error("unsupported storage buffer size");
         Buffer b;
         b.size = bytes;
@@ -610,7 +656,13 @@ struct VulkanFrontend::Impl : lifetime::Sink {
             destroy(b);
             throw std::runtime_error("vkGetBufferMemoryRequirements returned size 0");
         }
-        const uint32_t type_index = pick_buffer_memory_type(mem, req.memoryTypeBits);
+        // A resident buffer asks for DEVICE_LOCAL (not host-visible) memory
+        // that this particular buffer is allowed to use. If the device exposes
+        // none, it falls back to the host-visible coherent type; the resident
+        // stats then report device_local=false instead of claiming otherwise.
+        uint32_t type_index = kInvalid;
+        if (want_device) type_index = pick_device_memory_type(mem, req.memoryTypeBits);
+        if (type_index == kInvalid) type_index = pick_buffer_memory_type(mem, req.memoryTypeBits);
         if (type_index == kInvalid) {
             destroy(b);
             throw std::runtime_error("no host-visible coherent memory type allowed for this buffer");
@@ -627,6 +679,10 @@ struct VulkanFrontend::Impl : lifetime::Sink {
             destroy(b);
             throw std::runtime_error("vkAllocateMemory failed");
         }
+        b.alloc_bytes = req.size;
+        const auto flags = mem.memoryTypes[ai.memoryTypeIndex].propertyFlags;
+        b.device_only = (flags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) &&
+                        !(flags & VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT);
         record_new(lifetime::Kind::DeviceMemory, handle_bits(b.memory));
 
         if (take_fault(detail::Stage::BindBufferMemory)) {
@@ -637,18 +693,41 @@ struct VulkanFrontend::Impl : lifetime::Sink {
             destroy(b);
             throw std::runtime_error("vkBindBufferMemory failed");
         }
-        if (take_fault(detail::Stage::MapMemory)) {
-            destroy(b);
-            throw std::runtime_error("vkMapMemory failed (injected)");
+        // Device-local memory stays unmapped: transfers go through staging.
+        if (!want_device) {
+            if (take_fault(detail::Stage::MapMemory)) {
+                destroy(b);
+                throw std::runtime_error("vkMapMemory failed (injected)");
+            }
+            if (vkMapMemory(device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped) != VK_SUCCESS) {
+                destroy(b);
+                throw std::runtime_error("vkMapMemory failed");
+            }
+            // The mapping belongs to the memory and is now tracked by the ledger.
+            // Release and drain remove it exactly once before buffer/memory release.
+            ledger.map_memory(handle_bits(b.memory));
         }
-        if (vkMapMemory(device, b.memory, 0, VK_WHOLE_SIZE, 0, &b.mapped) != VK_SUCCESS) {
-            destroy(b);
-            throw std::runtime_error("vkMapMemory failed");
-        }
-        // The mapping belongs to the memory and is now tracked by the ledger.
-        // Release and drain remove it exactly once before buffer/memory release.
-        ledger.map_memory(handle_bits(b.memory));
         return b;
+    }
+
+    void barrier(VkCommandBuffer cmd, VkAccessFlags src, VkAccessFlags dst) {
+        if (!vkCmdPipelineBarrier) throw std::runtime_error("vkCmdPipelineBarrier unavailable");
+        VkMemoryBarrier mb{};
+        mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
+        mb.srcAccessMask = src;
+        mb.dstAccessMask = dst;
+        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
+                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+                             1, &mb, 0, nullptr, 0, nullptr);
+    }
+
+    void copy(VkCommandBuffer cmd, const Buffer& src, VkDeviceSize src_off,
+              const Buffer& dst, VkDeviceSize dst_off, VkDeviceSize bytes) {
+        VkBufferCopy r{};
+        r.srcOffset = src_off;
+        r.dstOffset = dst_off;
+        r.size = bytes;
+        vkCmdCopyBuffer(cmd, src.buffer, dst.buffer, 1, &r);
     }
 
     void destroy(Buffer& b) {
@@ -766,7 +845,6 @@ struct VulkanFrontend::Impl : lifetime::Sink {
     }
 
     [[noreturn]] void throw_device_lost() {
-        device_lost_reported = true;
         throw std::runtime_error(
             "vkQueueWaitIdle reported VK_ERROR_DEVICE_LOST; the device is lost, the session "
             "cannot be reused, and teardown performs an explicit dependency-ordered child-first "
@@ -787,6 +865,98 @@ struct VulkanFrontend::Impl : lifetime::Sink {
             vk_result_text(second) +
             "; completion is unknown, so the session is quarantined: nothing is freed, no further "
             "dispatch is admitted, and the device-level bundle is retained. Construct a new frontend.");
+    }
+
+    void check_result(VkResult result, const char* operation) {
+        if (result == VK_SUCCESS) return;
+        note_error(static_cast<int32_t>(result));
+        if (result == VK_ERROR_DEVICE_LOST)
+            observe_completion_result(static_cast<int32_t>(result));
+        throw std::runtime_error(std::string(operation) + " failed: " +
+                                 vk_result_text(static_cast<int32_t>(result)));
+    }
+
+    void submit(VkCommandBuffer cmd) {
+        VkSubmitInfo si{};
+        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
+        si.commandBufferCount = 1;
+        si.pCommandBuffers = &cmd;
+        // An injected result models the driver's answer; an injected fault with no
+        // result models a call that never reached the driver at all.
+        int32_t injected_submit = 0;
+        const bool submit_injected = take_fault(detail::Stage::QueueSubmit, &injected_submit);
+        if (submit_injected && injected_submit == 0)
+            throw std::runtime_error("vkQueueSubmit failed (injected)");
+        const VkResult submit = submit_injected
+                                    ? static_cast<VkResult>(injected_submit)
+                                    : vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
+        // A failed submit may still report a lost device. In that case the
+        // ledger retains all children for ordered teardown.
+        check_result(submit, "vkQueueSubmit");
+    }
+
+    void wait_for_queue() {
+        // An injected fault here models "the wait reported failure", not "the
+        // call was skipped": the retry below performs the real wait unless a
+        // retry fault is armed. An injected result reports that failure with
+        // the driver's own answer, which is how a real VK_ERROR_DEVICE_LOST is
+        // modelled; zero keeps the old behaviour.
+        int32_t injected_wait = 0;
+        bool wait_reported_failure = take_fault(detail::Stage::QueueWaitIdle, &injected_wait);
+        VkResult wait_result = VK_SUCCESS;
+        if (wait_reported_failure) {
+            wait_result = static_cast<VkResult>(injected_wait);
+        } else {
+            g_queue_idle_waits.fetch_add(1, std::memory_order_relaxed);
+            wait_result = vkQueueWaitIdle(queue);
+            wait_reported_failure = wait_result != VK_SUCCESS;
+        }
+        if (wait_reported_failure) {
+            note_error(static_cast<int32_t>(wait_result));
+            // Device loss is permanent: a subsequent "success" must not be read
+            // as the work having completed.
+            if (wait_result == VK_ERROR_DEVICE_LOST) {
+                observe_completion_result(static_cast<int32_t>(wait_result));
+                throw_device_lost();
+            }
+            // One reported failure is not proof that the work is still running,
+            // so it is retried once before the session is declared unusable.
+            int32_t injected_retry = 0;
+            VkResult second = VK_SUCCESS;
+            if (take_retry_fault(detail::Stage::QueueWaitIdle, &injected_retry)) {
+                second = static_cast<VkResult>(injected_retry);
+            } else {
+                g_queue_idle_waits.fetch_add(1, std::memory_order_relaxed);
+                second = vkQueueWaitIdle(queue);
+            }
+            if (second != VK_SUCCESS) {
+                note_error(static_cast<int32_t>(second));
+                // Both wait results feed the completion observer: a non-loss
+                // first failure followed by VK_ERROR_DEVICE_LOST is DeviceLost,
+                // and the first diagnosis stays in first_error.
+                throw_after_failed_completion(static_cast<int32_t>(wait_result),
+                                               static_cast<int32_t>(second));
+            }
+        }
+    }
+
+    double timestamp_elapsed_ns() {
+        if (timestamps) {
+            uint64_t ts[2] = {0, 0};
+            const VkResult result = vkGetQueryPoolResults(
+                device, query_pool, 0, 2, sizeof(ts), ts, sizeof(uint64_t),
+                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
+            if (result == VK_ERROR_DEVICE_LOST) {
+                note_error(static_cast<int32_t>(result));
+                observe_completion_result(static_cast<int32_t>(result));
+                throw std::runtime_error("device lost during Vulkan timestamp readback");
+            }
+            if (result == VK_SUCCESS) {
+                const double period = static_cast<double>(props.limits.timestampPeriod);
+                return static_cast<double>(ts[1] - ts[0]) * period;
+            }
+        }
+        return -1.0;
     }
 
     DispatchResult run(Pipeline& pipe, uint32_t binding_count,
@@ -876,6 +1046,7 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, pipe.layout, 0, 1, &set, 0, nullptr);
         if (push_bytes) vkCmdPushConstants(cmd, pipe.layout, VK_SHADER_STAGE_COMPUTE_BIT, 0, push_bytes, push);
         vkCmdDispatch(cmd, gx, gy, gz);
+        ++counters.dispatches;
         if (timestamps)
             vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, query_pool, 1);
         if (host_readback) {
@@ -891,89 +1062,12 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         if (vkEndCommandBuffer(cmd) != VK_SUCCESS)
             throw std::runtime_error("vkEndCommandBuffer failed");
 
-        VkSubmitInfo si{};
-        si.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO;
-        si.commandBufferCount = 1;
-        si.pCommandBuffers = &cmd;
-        // An injected result models the driver's answer; an injected fault with no
-        // result models a call that never reached the driver at all.
-        int32_t injected_submit = 0;
-        const bool submit_injected = take_fault(detail::Stage::QueueSubmit, &injected_submit);
-        if (submit_injected && injected_submit == 0)
-            throw std::runtime_error("vkQueueSubmit failed (injected)");
-        const VkResult submit = submit_injected
-                                    ? static_cast<VkResult>(injected_submit)
-                                    : vkQueueSubmit(queue, 1, &si, VK_NULL_HANDLE);
-        if (submit != VK_SUCCESS) {
-            note_error(static_cast<int32_t>(submit));
-            if (submit == VK_ERROR_DEVICE_LOST) {
-                // Nothing is known to be in flight after a failed submit, but a
-                // lost device invalidates every child object with it.
-                observe_completion_result(static_cast<int32_t>(submit));
-                device_lost_reported = true;
-            }
-            throw std::runtime_error("vkQueueSubmit failed: " + vk_result_text(static_cast<int32_t>(submit)));
-        }
+        submit(cmd);
+        ++counters.submits;
+        wait_for_queue();
+        ++counters.queue_waits;
 
-        // An injected fault here models "the wait reported failure", not "the
-        // call was skipped": the retry below performs the real wait unless a
-        // retry fault is armed. An injected result reports that failure with
-        // the driver's own answer, which is how a real VK_ERROR_DEVICE_LOST is
-        // modelled; zero keeps the old behaviour.
-        int32_t injected_wait = 0;
-        bool wait_reported_failure = take_fault(detail::Stage::QueueWaitIdle, &injected_wait);
-        VkResult wait_result = VK_SUCCESS;
-        if (wait_reported_failure) {
-            wait_result = static_cast<VkResult>(injected_wait);
-        } else {
-            g_queue_idle_waits.fetch_add(1, std::memory_order_relaxed);
-            wait_result = vkQueueWaitIdle(queue);
-            wait_reported_failure = wait_result != VK_SUCCESS;
-        }
-        if (wait_reported_failure) {
-            note_error(static_cast<int32_t>(wait_result));
-            // Device loss is permanent: a subsequent "success" must not be read
-            // as the work having completed.
-            if (wait_result == VK_ERROR_DEVICE_LOST) {
-                observe_completion_result(static_cast<int32_t>(wait_result));
-                throw_device_lost();
-            }
-            // One reported failure is not proof that the work is still running,
-            // so it is retried once before the session is declared unusable.
-            int32_t injected_retry = 0;
-            VkResult second = VK_SUCCESS;
-            if (take_retry_fault(detail::Stage::QueueWaitIdle, &injected_retry)) {
-                second = static_cast<VkResult>(injected_retry);
-            } else {
-                g_queue_idle_waits.fetch_add(1, std::memory_order_relaxed);
-                second = vkQueueWaitIdle(queue);
-            }
-            if (second != VK_SUCCESS) {
-                note_error(static_cast<int32_t>(second));
-                // Both wait results feed the completion observer: a non-loss
-                // first failure followed by VK_ERROR_DEVICE_LOST is DeviceLost,
-                // and the first diagnosis stays in first_error.
-                throw_after_failed_completion(static_cast<int32_t>(wait_result),
-                                               static_cast<int32_t>(second));
-            }
-        }
-
-        DispatchResult res;
-        if (timestamps) {
-            uint64_t ts[2] = {0, 0};
-            const VkResult result = vkGetQueryPoolResults(
-                device, query_pool, 0, 2, sizeof(ts), ts, sizeof(uint64_t),
-                VK_QUERY_RESULT_64_BIT | VK_QUERY_RESULT_WAIT_BIT);
-            if (result == VK_ERROR_DEVICE_LOST) {
-                note_error(static_cast<int32_t>(result));
-                observe_completion_result(static_cast<int32_t>(result));
-                throw std::runtime_error("device lost during Vulkan timestamp readback");
-            }
-            if (result == VK_SUCCESS) {
-                const double period = static_cast<double>(props.limits.timestampPeriod);
-                res.gpu_ns = static_cast<double>(ts[1] - ts[0]) * period;
-            }
-        }
+        DispatchResult res{timestamp_elapsed_ns()};
         last_gpu_ns = res.gpu_ns;
         ++dispatches;
         return res;
@@ -1049,6 +1143,8 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         vkCmdWriteTimestamp = reinterpret_cast<PFN_vkCmdWriteTimestamp>(load_dev("vkCmdWriteTimestamp"));
         vkGetQueryPoolResults = reinterpret_cast<PFN_vkGetQueryPoolResults>(load_dev("vkGetQueryPoolResults"));
         vkCmdResetQueryPool = reinterpret_cast<PFN_vkCmdResetQueryPool>(load_dev("vkCmdResetQueryPool"));
+        vkCmdCopyBuffer = reinterpret_cast<PFN_vkCmdCopyBuffer>(load_dev("vkCmdCopyBuffer"));
+        vkResetDescriptorPool = reinterpret_cast<PFN_vkResetDescriptorPool>(load_dev("vkResetDescriptorPool"));
         vkDestroyQueryPool = reinterpret_cast<PFN_vkDestroyQueryPool>(load_dev("vkDestroyQueryPool"));
 
         vkGetDeviceQueue(device, b.compute_family, 0, &queue);
@@ -1060,6 +1156,18 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         if (vkCreateCommandPool(device, &cp, nullptr, &cmd_pool) != VK_SUCCESS)
             throw std::runtime_error("vkCreateCommandPool failed");
         record_new(lifetime::Kind::CommandPool, handle_bits(cmd_pool));
+
+        // Resident buffers prefer real device-local memory; a host-visible-only
+        // device (e.g. a CPU Vulkan implementation) is reported honestly.
+        const uint32_t dev_type = find_device_memory_type(mem);
+        const uint32_t host_type = pick_buffer_memory_type(mem, 0xFFFFFFFFu);
+        const uint32_t device_memory = dev_type != kInvalid ? dev_type : host_type;
+        device_heap_bytes =
+            device_memory == kInvalid
+                ? 0
+                : mem.memoryHeaps[mem.memoryTypes[device_memory].heapIndex].size;
+        host_heap_bytes =
+            host_type == kInvalid ? 0 : mem.memoryHeaps[mem.memoryTypes[host_type].heapIndex].size;
 
         VkDescriptorPoolSize size{};
         size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
@@ -1107,6 +1215,8 @@ struct VulkanFrontend::Impl : lifetime::Sink {
             reported_lost = t.lost;
         }
     }
+
+    ~Impl() override { teardown(); }
 
     // Single teardown path for both the destructor and a failed constructor.
     // Idempotent: every handle is nulled and the ledger ends empty.
@@ -1295,7 +1405,7 @@ VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
         // below still intersects the buffer's own memoryTypeBits.
         if (pick_buffer_memory_type(b.mem, 0xFFFFFFFFu) == kInvalid)
             throw std::runtime_error("no host-visible memory type");
-        impl_ = new Impl();
+        impl_ = std::make_shared<Impl>();
         impl_->instance = b.instance;
         // Reserve ledger capacity before the first session child exists, so no
         // successfully created handle can be lost to a later allocation. If the
@@ -1330,21 +1440,12 @@ VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
         // A half-built session used to be deleted without its device, pools and
         // instance: every failed construction leaked a live VkDevice. The
         // teardown is the same one the destructor runs, and it is idempotent.
-        if (impl_) {
-            impl_->teardown();
-            delete impl_;
-            impl_ = nullptr;
-        }
-        // If `new Impl()` itself threw, the instance guard above still owns it.
+        impl_.reset();
+        // If allocating the implementation itself threw, the instance guard above still owns it.
     }
 }
 
-VulkanFrontend::~VulkanFrontend() {
-    if (!impl_) return;
-    impl_->teardown();
-    delete impl_;
-    impl_ = nullptr;
-}
+VulkanFrontend::~VulkanFrontend() = default;
 
 DeviceInfo DiscoverDevice() {
     InstanceBundle b;
@@ -1379,6 +1480,21 @@ bool IsAvailable() { return DiscoverDevice().available; }
 
 double VulkanFrontend::last_dispatch_gpu_ns() const {
     return impl_ ? impl_->last_gpu_ns : -1.0;
+}
+
+const HostDeviceCounters& VulkanFrontend::counters() const {
+    static const HostDeviceCounters empty;
+    return impl_ ? impl_->counters : empty;
+}
+
+void VulkanFrontend::ResetCounters() {
+    if (impl_) impl_->counters = HostDeviceCounters{};
+}
+
+std::unique_ptr<VulkanFrontend::ResidentSession>
+VulkanFrontend::CreateResidentSession(const ResidentConfig& cfg) {
+    if (!impl_) throw std::runtime_error("Vulkan frontend not available: " + info_.notes);
+    return std::unique_ptr<ResidentSession>(new ResidentSession(impl_, cfg));
 }
 
 standalone::WaveletLevel ForwardLevel26(VulkanFrontend& gpu, const standalone::Plane& src,
@@ -1469,7 +1585,7 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
         Impl* self;
         std::vector<Impl::Buffer> items;
         ~Buffers() { for (auto& b : items) self->destroy(b); }
-    } owned{impl_, {}};
+    } owned{impl_.get(), {}};
     owned.items.reserve(4);
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(in_stride) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(y_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
@@ -1480,6 +1596,7 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
     auto& cr_buf = owned.items[2];
     auto& cb_buf = owned.items[3];
     std::memcpy(in_buf.mapped, packed.data(), packed.size() * 4u);
+    impl_->count_write(static_cast<uint64_t>(packed.size()) * 4u);
 
     struct Push { uint32_t width, height, in_stride, y_stride, c_stride; } push{};
     push.width = static_cast<uint32_t>(width);
@@ -1494,7 +1611,7 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
         Impl* self;
         Impl::Pipeline* p;
         ~PipeGuard() { self->destroy_pipeline(*p); }
-    } pipe_guard{impl_, &pipe};
+    } pipe_guard{impl_.get(), &pipe};
 
     impl_->run(pipe, 4, {}, bufs, &push, sizeof(Push),
                (static_cast<uint32_t>(width) + 7u) / 8u, (static_cast<uint32_t>(height) + 7u) / 8u, 1u);
@@ -1507,6 +1624,7 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
             for (int x = 0; x < dw; ++x)
                 dst[static_cast<size_t>(row) * dstride + x] =
                     static_cast<int16_t>(mp[static_cast<size_t>(row) * row_elems + x]);
+        impl_->count_read(static_cast<uint64_t>(dw) * static_cast<uint64_t>(dh) * sizeof(int16_t));
     };
     copy_out(y_buf, y, width, height, y_stride);
     copy_out(cr_buf, cr, width / 2, height, c_stride);
@@ -1554,7 +1672,7 @@ void VulkanFrontend::forward_horizontal(const int16_t* src, int width, int heigh
         Impl* self;
         std::vector<Impl::Buffer> items;
         ~Buffers() { for (auto& b : items) self->destroy(b); }
-    } owned{impl_, {}};
+    } owned{impl_.get(), {}};
     owned.items.reserve(3);
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(in.size()) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(low_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
@@ -1563,6 +1681,7 @@ void VulkanFrontend::forward_horizontal(const int16_t* src, int width, int heigh
     auto& low_buf = owned.items[1];
     auto& high_buf = owned.items[2];
     std::memcpy(in_buf.mapped, in.data(), in.size() * 4u);
+    impl_->count_write(static_cast<uint64_t>(in.size()) * 4u);
 
     struct Push { uint32_t width, height, src_stride, low_stride, high_stride, prescale; } push{};
     push.prescale = static_cast<uint32_t>(prescale);
@@ -1578,7 +1697,7 @@ void VulkanFrontend::forward_horizontal(const int16_t* src, int width, int heigh
         Impl* self;
         Impl::Pipeline* p;
         ~PipeGuard() { self->destroy_pipeline(*p); }
-    } pipe_guard{impl_, &pipe};
+    } pipe_guard{impl_.get(), &pipe};
 
     impl_->run(pipe, 3, {}, bufs, &push, sizeof(Push),
                (half_w + 7u) / 8u, (static_cast<uint32_t>(height) + 7u) / 8u, 1u);
@@ -1590,6 +1709,7 @@ void VulkanFrontend::forward_horizontal(const int16_t* src, int width, int heigh
             for (int x = 0; x < dw; ++x)
                 dst[static_cast<size_t>(row) * dstride + x] =
                     static_cast<int16_t>(mp[static_cast<size_t>(row) * row_elems + x]);
+        impl_->count_read(static_cast<uint64_t>(dw) * static_cast<uint64_t>(dh) * sizeof(int16_t));
     };
     download(low_buf, low, width / 2, height, low_stride);
     download(high_buf, high, width / 2, height, high_stride);
@@ -1630,7 +1750,7 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
         Impl* self;
         std::vector<Impl::Buffer> items;
         ~Buffers() { for (auto& b : items) self->destroy(b); }
-    } owned{impl_, {}};
+    } owned{impl_.get(), {}};
     owned.items.reserve(3);
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(in.size()) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(low_str) * half_h * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
@@ -1639,6 +1759,7 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
     auto& low_buf = owned.items[1];
     auto& high_buf = owned.items[2];
     std::memcpy(in_buf.mapped, in.data(), in.size() * 4u);
+    impl_->count_write(static_cast<uint64_t>(in.size()) * 4u);
 
     struct Push { uint32_t width, height, src_stride, low_stride, high_stride, pad0; } push{};
     push.width = static_cast<uint32_t>(width);
@@ -1653,7 +1774,7 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
         Impl* self;
         Impl::Pipeline* p;
         ~PipeGuard() { self->destroy_pipeline(*p); }
-    } pipe_guard{impl_, &pipe};
+    } pipe_guard{impl_.get(), &pipe};
 
     impl_->run(pipe, 3, {}, bufs, &push, sizeof(Push),
                (static_cast<uint32_t>(width) + 7u) / 8u, (half_h + 7u) / 8u, 1u);
@@ -1665,11 +1786,511 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
             for (int x = 0; x < dw; ++x)
                 dst[static_cast<size_t>(row) * dstride + x] =
                     static_cast<int16_t>(mp[static_cast<size_t>(row) * row_elems + x]);
+        impl_->count_read(static_cast<uint64_t>(dw) * static_cast<uint64_t>(dh) * sizeof(int16_t));
     };
     download(low_buf, low, width, height / 2, low_stride);
     download(high_buf, high, width, height / 2, high_stride);
 }
 
+
+// ---------------------------------------------------------------------------
+// Resident buffers and batching (issue #420 milestone after #545)
+// ---------------------------------------------------------------------------
+//
+// The P1 entry points above allocate, upload, dispatch, wait and download per
+// call. This session allocates device-local storage once for a fixed geometry and
+// records the whole color -> L1 horizontal -> L1 vertical chain for every frame
+// into a single command buffer, with one queue submit and one queue wait.
+//
+// Honest accounting:
+//   * every counter in ResidentStats comes from a real allocation, a real copy or
+//     a real submitted command buffer - no value is estimated;
+//   * InputDomain::HostUploaded copies each frame from the staging buffer into
+//     device-local memory inside the batch, and those bytes are counted;
+//   * InputDomain::DeviceResident performs no upload in the batch. The one-time
+//     SeedResidentInput() copy is counted, and the batch delta is reported
+//     separately, so "no zero-copy claim without measurement" holds;
+//   * diagnostic read-back (download_color/download_bands) is part of the same
+//     submission, so its cost is visible when hashing is on;
+//   * device_bytes is the sum of the real VkMemoryRequirements sizes.
+
+namespace {
+
+constexpr int kResidentMaxFrames = 64;
+
+} // namespace
+
+struct VulkanFrontend::ResidentSession::State {
+    std::weak_ptr<Impl> owner;
+
+    std::shared_ptr<Impl> require_owner() const {
+        auto im = owner.lock();
+        if (!im) throw std::runtime_error("resident: owning Vulkan frontend was destroyed");
+        im->require_usable();
+        return im;
+    }
+
+    struct Command {
+        Impl& im;
+        VkCommandBuffer cmd = VK_NULL_HANDLE;
+
+        explicit Command(Impl& im) : im(im) {
+            VkCommandBufferAllocateInfo ai{};
+            ai.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_ALLOCATE_INFO;
+            ai.commandPool = im.cmd_pool;
+            ai.level = VK_COMMAND_BUFFER_LEVEL_PRIMARY;
+            ai.commandBufferCount = 1;
+            im.check_result(im.vkAllocateCommandBuffers(im.device, &ai, &cmd),
+                            "resident: vkAllocateCommandBuffers");
+            im.record_new(lifetime::Kind::CommandBuffer, handle_bits(cmd));
+        }
+        Command(const Command&) = delete;
+        Command& operator=(const Command&) = delete;
+        ~Command() { im.ledger.release(im, lifetime::Kind::CommandBuffer, handle_bits(cmd)); }
+
+        void begin() {
+            VkCommandBufferBeginInfo bi{};
+            bi.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_BEGIN_INFO;
+            bi.flags = VK_COMMAND_BUFFER_USAGE_ONE_TIME_SUBMIT_BIT;
+            im.check_result(im.vkBeginCommandBuffer(cmd, &bi), "resident: vkBeginCommandBuffer");
+        }
+
+        void submit_and_wait(ResidentStats& stats) {
+            im.check_result(im.vkEndCommandBuffer(cmd), "resident: vkEndCommandBuffer");
+            im.submit(cmd);
+            ++stats.submits;
+            im.wait_for_queue();
+            ++stats.queue_waits;
+        }
+    };
+    ResidentConfig cfg{};
+    ResidentStats stats{};
+
+    // Per-frame byte sizes (dense, no row padding inside a resident plane).
+    VkDeviceSize in_frame = 0;    // BGRA packed to uint
+    VkDeviceSize y_frame = 0;
+    VkDeviceSize c_frame = 0;
+    VkDeviceSize low_frame = 0;   // low/high of the horizontal pass
+    VkDeviceSize band_frame = 0;  // one L1 band
+    VkDeviceSize stage_frame = 0; // per-frame staging span
+
+    Impl::Buffer in, y, cr, cb, low, high, ll, lh, hl, hh, stage;
+    Impl::Pipeline color, wh, wv;
+    VkDescriptorPool set_pool = VK_NULL_HANDLE;
+    std::vector<uint8_t> uploaded;
+    bool seeded = false;
+    bool ran = false;
+
+    void dispatch(Impl& im, VkCommandBuffer cmd, Impl::Pipeline& p, uint32_t n,
+                  const VkDescriptorBufferInfo* infos,
+                  const void* push, uint32_t push_bytes, uint32_t gx, uint32_t gy) {
+        VkDescriptorSetAllocateInfo ai{};
+        ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
+        ai.descriptorPool = set_pool;
+        ai.descriptorSetCount = 1;
+        ai.pSetLayouts = &p.dsl;
+        VkDescriptorSet set = VK_NULL_HANDLE;
+        // The sets are owned implicitly by the ledger-tracked pool. Reset or
+        // destroy that pool only once completion is known.
+        im.check_result(im.vkAllocateDescriptorSets(im.device, &ai, &set),
+                        "resident: vkAllocateDescriptorSets");
+
+        std::vector<VkDescriptorBufferInfo> copy(n);
+        std::vector<VkWriteDescriptorSet> writes(n);
+        for (uint32_t i = 0; i < n; ++i) {
+            copy[i] = infos[i];
+            writes[i].sType = VK_STRUCTURE_TYPE_WRITE_DESCRIPTOR_SET;
+            writes[i].dstSet = set;
+            writes[i].dstBinding = i;
+            writes[i].descriptorCount = 1;
+            writes[i].descriptorType = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+            writes[i].pBufferInfo = &copy[i];
+        }
+        im.vkUpdateDescriptorSets(im.device, n, writes.data(), 0, nullptr);
+        im.vkCmdBindPipeline(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.pipeline);
+        im.vkCmdBindDescriptorSets(cmd, VK_PIPELINE_BIND_POINT_COMPUTE, p.layout,
+                                       0, 1, &set, 0, nullptr);
+        if (push_bytes)
+            im.vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT,
+                                      0, push_bytes, push);
+        im.vkCmdDispatch(cmd, gx, gy, 1);
+        ++stats.dispatches;
+    }
+
+    void destroy(Impl& im) {
+        if (set_pool) {
+            im.ledger.release(im, lifetime::Kind::DescriptorPool, handle_bits(set_pool));
+            set_pool = VK_NULL_HANDLE;
+        }
+        for (Impl::Buffer* b : {&in, &y, &cr, &cb, &low, &high, &ll, &lh, &hl, &hh, &stage})
+            im.destroy(*b);
+        im.destroy_pipeline(color);
+        im.destroy_pipeline(wh);
+        im.destroy_pipeline(wv);
+    }
+};
+
+VulkanFrontend::ResidentSession::ResidentSession(const std::shared_ptr<Impl>& owner,
+                                                 const ResidentConfig& cfg) {
+    if (!owner || !owner->device)
+        throw std::runtime_error("resident: Vulkan frontend is not available");
+    owner->require_usable();
+    if (!owner->vkCmdCopyBuffer || !owner->vkCmdPipelineBarrier || !owner->vkResetDescriptorPool)
+        throw std::runtime_error("resident: missing Vulkan copy, barrier, or descriptor-pool reset");
+    if (cfg.width < 128 || (cfg.width % 2) != 0)
+        throw std::runtime_error("resident: width must be even and >= 128");
+    if (cfg.height < 24 || (cfg.height % 8) != 0)
+        throw std::runtime_error("resident: height must be a multiple of 8 and >= 24");
+    if (cfg.frames < 1 || cfg.frames > kResidentMaxFrames)
+        throw std::runtime_error("resident: frames must be 1.." +
+                                 std::to_string(kResidentMaxFrames));
+
+    st_ = new State();
+    st_->owner = owner;
+    st_->cfg = cfg;
+    try {
+        State& st = *st_;
+        const uint64_t w = static_cast<uint64_t>(cfg.width);
+        const uint64_t h = static_cast<uint64_t>(cfg.height);
+        if (w * h > 8294400ull)
+            throw std::runtime_error("resident: geometry exceeds 8294400 pixels");
+        const uint64_t frames = static_cast<uint64_t>(cfg.frames);
+
+        st.in_frame = 4ull * w * h;
+        st.y_frame = 4ull * w * h;
+        st.c_frame = 4ull * (w / 2ull) * h;
+        st.low_frame = st.c_frame;
+        st.band_frame = 4ull * (w / 2ull) * (h / 2ull);
+        st.stage_frame = st.in_frame + st.y_frame + 2ull * st.c_frame + 4ull * st.band_frame;
+
+        const uint64_t total = frames * (st.in_frame + st.y_frame + 2ull * st.c_frame +
+                                        2ull * st.low_frame + 4ull * st.band_frame);
+        const uint64_t staged = frames * st.stage_frame;
+        const uint64_t widest = std::max({frames * st.in_frame, frames * st.y_frame,
+                                         frames * st.c_frame, frames * st.band_frame});
+        const uint64_t wire = static_cast<uint64_t>(owner->props.limits.maxStorageBufferRange);
+        if (widest > wire)
+            throw std::runtime_error("resident: buffer exceeds maxStorageBufferRange (" +
+                                     std::to_string(wire) + " bytes)");
+        if (total > owner->device_heap_bytes)
+            throw std::runtime_error("resident: total device bytes exceed the heap (" +
+                                     std::to_string(owner->device_heap_bytes) + " bytes)");
+        if (staged > owner->host_heap_bytes)
+            throw std::runtime_error("resident: staging exceeds the host heap (" +
+                                     std::to_string(owner->host_heap_bytes) + " bytes)");
+
+        // Reserve before allocating any resource so recording ownership cannot
+        // throw after creation. Keep room for ordinary dispatches on this owner.
+        constexpr size_t resident_entries = 2 * 11 + 4 * 3 + 1; // buffers/memory, pipelines, pool
+        if (!owner->ledger.reserve(owner->ledger.live() + resident_entries +
+                                   lifetime::kSessionCapacity))
+            throw std::runtime_error("resident: ledger capacity unavailable");
+
+        const VkBufferUsageFlags usage = VK_BUFFER_USAGE_STORAGE_BUFFER_BIT |
+                                         VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                         VK_BUFFER_USAGE_TRANSFER_DST_BIT;
+        st.in = owner->make_buffer(frames * st.in_frame, usage, true);
+        st.y = owner->make_buffer(frames * st.y_frame, usage, true);
+        st.cr = owner->make_buffer(frames * st.c_frame, usage, true);
+        st.cb = owner->make_buffer(frames * st.c_frame, usage, true);
+        st.low = owner->make_buffer(frames * st.low_frame, usage, true);
+        st.high = owner->make_buffer(frames * st.low_frame, usage, true);
+        st.ll = owner->make_buffer(frames * st.band_frame, usage, true);
+        st.lh = owner->make_buffer(frames * st.band_frame, usage, true);
+        st.hl = owner->make_buffer(frames * st.band_frame, usage, true);
+        st.hh = owner->make_buffer(frames * st.band_frame, usage, true);
+        st.stage = owner->make_buffer(frames * st.stage_frame,
+                                      VK_BUFFER_USAGE_TRANSFER_SRC_BIT |
+                                      VK_BUFFER_USAGE_TRANSFER_DST_BIT, false);
+
+        st.stats.device_local = true;
+        for (const Impl::Buffer* b : {&st.in, &st.y, &st.cr, &st.cb, &st.low, &st.high,
+                                     &st.ll, &st.lh, &st.hl, &st.hh}) {
+            st.stats.device_local &= b->device_only;
+            st.stats.device_bytes += b->alloc_bytes;
+        }
+        st.stats.staging_bytes = st.stage.alloc_bytes;
+
+        st.color = owner->make_pipeline(color_cg709_spv, color_cg709_spv_words, 4, 20);
+        st.wh = owner->make_pipeline(wavelet_h26_spv, wavelet_h26_spv_words, 3, 24);
+        st.wv = owner->make_pipeline(wavelet_v26_spv, wavelet_v26_spv_words, 3, 24);
+
+        const uint32_t max_sets = 5u * static_cast<uint32_t>(cfg.frames) + 8u;
+        VkDescriptorPoolSize size{};
+        size.type = VK_DESCRIPTOR_TYPE_STORAGE_BUFFER;
+        size.descriptorCount = 4u * max_sets;
+        VkDescriptorPoolCreateInfo dp{};
+        dp.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_POOL_CREATE_INFO;
+        dp.maxSets = max_sets;
+        dp.poolSizeCount = 1;
+        dp.pPoolSizes = &size;
+        owner->check_result(owner->vkCreateDescriptorPool(owner->device, &dp, nullptr, &st.set_pool),
+                            "resident: vkCreateDescriptorPool");
+        owner->record_new(lifetime::Kind::DescriptorPool, handle_bits(st.set_pool));
+
+        st.uploaded.assign(static_cast<size_t>(cfg.frames), 0);
+    } catch (...) {
+        st_->destroy(*owner);
+        delete st_;
+        st_ = nullptr;
+        throw;
+    }
+}
+
+VulkanFrontend::ResidentSession::~ResidentSession() {
+    if (!st_) return;
+    if (auto owner = st_->owner.lock()) st_->destroy(*owner);
+    delete st_;
+    st_ = nullptr;
+}
+
+const ResidentConfig& VulkanFrontend::ResidentSession::config() const noexcept {
+    return st_->cfg;
+}
+
+const ResidentStats& VulkanFrontend::ResidentSession::stats() const noexcept {
+    static const ResidentStats empty;
+    return st_ ? st_->stats : empty;
+}
+
+void VulkanFrontend::ResidentSession::UploadColorFrame(int frame, const uint8_t* data,
+                                                      std::size_t bytes, std::size_t stride) {
+    State& st = *st_;
+    const auto owner = st.require_owner();
+    if (frame < 0 || frame >= st.cfg.frames)
+        throw std::runtime_error("resident: frame out of range");
+    if (!data) throw std::runtime_error("resident: null input");
+    const std::size_t row = static_cast<std::size_t>(st.cfg.width) * 4u;
+    if (stride < row) throw std::runtime_error("resident: input stride too small");
+    if (bytes < stride * (static_cast<std::size_t>(st.cfg.height) - 1u) + row)
+        throw std::runtime_error("resident: input bytes too small");
+
+    auto* dst = static_cast<uint8_t*>(st.stage.mapped) +
+                static_cast<std::size_t>(frame) * st.stage_frame;
+    auto* packed = reinterpret_cast<uint32_t*>(dst);
+    for (int y = 0; y < st.cfg.height; ++y) {
+        const uint8_t* src = data + static_cast<std::size_t>(y) * stride;
+        for (int x = 0; x < st.cfg.width; ++x) {
+            const uint8_t* p = src + static_cast<std::size_t>(x) * 4u;
+            packed[static_cast<size_t>(y) * st.cfg.width + x] =
+                static_cast<uint32_t>(p[0]) |
+                (static_cast<uint32_t>(p[1]) << 8) |
+                (static_cast<uint32_t>(p[2]) << 16);
+        }
+    }
+    // One host write for the packed input plane of this frame.
+    ++st.stats.host_copy_calls;
+    st.stats.host_write_bytes += static_cast<uint64_t>(st.in_frame);
+    st.uploaded[static_cast<size_t>(frame)] = 1;
+}
+
+void VulkanFrontend::ResidentSession::SeedResidentInput() {
+    State& st = *st_;
+    const auto im = st.require_owner();
+    if (st.cfg.input != InputDomain::DeviceResident)
+        throw std::runtime_error("resident: seeding requires DeviceResident input");
+    for (int f = 0; f < st.cfg.frames; ++f)
+        if (!st.uploaded[static_cast<size_t>(f)])
+            throw std::runtime_error("resident: frame not uploaded before seeding");
+
+    st.ran = false;
+    st.seeded = false;
+    State::Command work(*im);
+    work.begin();
+    const VkCommandBuffer cmd = work.cmd;
+    im->barrier(cmd, VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    for (int f = 0; f < st.cfg.frames; ++f)
+        im->copy(cmd, st.stage, static_cast<VkDeviceSize>(f) * st.stage_frame,
+                 st.in, static_cast<VkDeviceSize>(f) * st.in_frame, st.in_frame);
+    st.stats.host_transfer_bytes +=
+        static_cast<uint64_t>(st.cfg.frames) * st.in_frame;
+    st.stats.host_copy_calls += static_cast<uint64_t>(st.cfg.frames);
+    im->barrier(cmd, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    work.submit_and_wait(st.stats);
+    st.seeded = true;
+}
+
+void VulkanFrontend::ResidentSession::RunBatch() {
+    State& st = *st_;
+    const auto im = st.require_owner();
+    st.ran = false;
+    st.stats.gpu_batch_ns = -1.0;
+    const int frames = st.cfg.frames;
+    if (st.cfg.input == InputDomain::HostUploaded) {
+        for (int f = 0; f < frames; ++f)
+            if (!st.uploaded[static_cast<size_t>(f)])
+                throw std::runtime_error("resident: frame not uploaded: " + std::to_string(f));
+    } else if (!st.seeded) {
+        throw std::runtime_error("resident: device input was not seeded");
+    }
+
+    const uint32_t w = static_cast<uint32_t>(st.cfg.width);
+    const uint32_t h = static_cast<uint32_t>(st.cfg.height);
+    const uint32_t hw = w / 2u;
+    const uint32_t hh = h / 2u;
+
+    // A previous batch may have allocated sets, even if its submit failed.
+    // require_owner() ensured no earlier submission can still be pending.
+    im->check_result(im->vkResetDescriptorPool(im->device, st.set_pool, 0),
+                     "resident: vkResetDescriptorPool");
+    State::Command work(*im);
+    work.begin();
+    const VkCommandBuffer cmd = work.cmd;
+    if (im->timestamps) {
+        im->vkCmdResetQueryPool(cmd, im->query_pool, 0, 2);
+        im->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_TOP_OF_PIPE_BIT, im->query_pool, 0);
+    }
+
+    // Staging writes from the host are visible to the transfer stage.
+    im->barrier(cmd, VK_ACCESS_HOST_WRITE_BIT,
+                VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
+    if (st.cfg.input == InputDomain::HostUploaded) {
+        for (int f = 0; f < frames; ++f)
+            im->copy(cmd, st.stage, static_cast<VkDeviceSize>(f) * st.stage_frame,
+                     st.in, static_cast<VkDeviceSize>(f) * st.in_frame, st.in_frame);
+        st.stats.host_transfer_bytes += static_cast<uint64_t>(frames) * st.in_frame;
+        st.stats.host_copy_calls += static_cast<uint64_t>(frames);
+        im->barrier(cmd, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    }
+
+    const VkDeviceSize y_off = st.in_frame;
+    const VkDeviceSize cr_off = st.in_frame + st.y_frame;
+    const VkDeviceSize cb_off = cr_off + st.c_frame;
+    const VkDeviceSize band_off = st.in_frame + st.y_frame + 2u * st.c_frame;
+
+    const uint64_t dispatches_before = st.stats.dispatches;
+    struct ColorPush { uint32_t width, height, in_stride, y_stride, c_stride; };
+    struct WavePush { uint32_t width, height, src_stride, low_stride, high_stride, pad0; };
+
+    for (int f = 0; f < frames; ++f) {
+        const VkDeviceSize foff = static_cast<VkDeviceSize>(f) * st.stage_frame;
+        VkDescriptorBufferInfo ci[4];
+        ci[0] = {st.in.buffer, static_cast<VkDeviceSize>(f) * st.in_frame, st.in_frame};
+        ci[1] = {st.y.buffer, static_cast<VkDeviceSize>(f) * st.y_frame, st.y_frame};
+        ci[2] = {st.cr.buffer, static_cast<VkDeviceSize>(f) * st.c_frame, st.c_frame};
+        ci[3] = {st.cb.buffer, static_cast<VkDeviceSize>(f) * st.c_frame, st.c_frame};
+        ColorPush cp{w, h, w, w, hw};
+        st.dispatch(*im, cmd, st.color, 4, ci, &cp, sizeof(cp), (w + 7u) / 8u, (h + 7u) / 8u);
+        im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+
+        VkDescriptorBufferInfo hi[3];
+        hi[0] = {st.y.buffer, static_cast<VkDeviceSize>(f) * st.y_frame, st.y_frame};
+        hi[1] = {st.low.buffer, static_cast<VkDeviceSize>(f) * st.low_frame, st.low_frame};
+        hi[2] = {st.high.buffer, static_cast<VkDeviceSize>(f) * st.low_frame, st.low_frame};
+        WavePush hp{w, h, w, hw, hw, 0};
+        st.dispatch(*im, cmd, st.wh, 3, hi, &hp, sizeof(hp), (hw + 7u) / 8u, (h + 7u) / 8u);
+        im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+
+        VkDescriptorBufferInfo vi[3];
+        vi[0] = {st.low.buffer, static_cast<VkDeviceSize>(f) * st.low_frame, st.low_frame};
+        vi[1] = {st.ll.buffer, static_cast<VkDeviceSize>(f) * st.band_frame, st.band_frame};
+        vi[2] = {st.hl.buffer, static_cast<VkDeviceSize>(f) * st.band_frame, st.band_frame};
+        WavePush vp{hw, h, hw, hw, hw, 0};
+        st.dispatch(*im, cmd, st.wv, 3, vi, &vp, sizeof(vp), (hw + 7u) / 8u, (hh + 7u) / 8u);
+        im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+
+        vi[0] = {st.high.buffer, static_cast<VkDeviceSize>(f) * st.low_frame, st.low_frame};
+        vi[1] = {st.lh.buffer, static_cast<VkDeviceSize>(f) * st.band_frame, st.band_frame};
+        vi[2] = {st.hh.buffer, static_cast<VkDeviceSize>(f) * st.band_frame, st.band_frame};
+        st.dispatch(*im, cmd, st.wv, 3, vi, &vp, sizeof(vp), (hw + 7u) / 8u, (hh + 7u) / 8u);
+        im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+
+        // Diagnostic read-back inside the same submission: it is measured, not free.
+        if (st.cfg.download_color) {
+            st.stats.diagnostic_bytes_staged += st.y_frame + 2u * st.c_frame;
+            im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            im->copy(cmd, st.y, static_cast<VkDeviceSize>(f) * st.y_frame,
+                     st.stage, foff + y_off, st.y_frame);
+            im->copy(cmd, st.cr, static_cast<VkDeviceSize>(f) * st.c_frame,
+                     st.stage, foff + cr_off, st.c_frame);
+            im->copy(cmd, st.cb, static_cast<VkDeviceSize>(f) * st.c_frame,
+                     st.stage, foff + cb_off, st.c_frame);
+        }
+        if (st.cfg.download_bands) {
+            st.stats.diagnostic_bytes_staged += 4u * st.band_frame;
+            im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            im->copy(cmd, st.ll, static_cast<VkDeviceSize>(f) * st.band_frame,
+                     st.stage, foff + band_off + 0u * st.band_frame, st.band_frame);
+            im->copy(cmd, st.lh, static_cast<VkDeviceSize>(f) * st.band_frame,
+                     st.stage, foff + band_off + 1u * st.band_frame, st.band_frame);
+            im->copy(cmd, st.hl, static_cast<VkDeviceSize>(f) * st.band_frame,
+                     st.stage, foff + band_off + 2u * st.band_frame, st.band_frame);
+            im->copy(cmd, st.hh, static_cast<VkDeviceSize>(f) * st.band_frame,
+                     st.stage, foff + band_off + 3u * st.band_frame, st.band_frame);
+        }
+    }
+    im->barrier(cmd, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+    if (im->timestamps)
+        im->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, im->query_pool, 1);
+    work.submit_and_wait(st.stats);
+
+    st.stats.gpu_batch_ns = im->timestamp_elapsed_ns();
+    im->dispatches += st.stats.dispatches - dispatches_before;
+    st.ran = true;
+}
+
+void VulkanFrontend::ResidentSession::DownloadColor(int frame, int16_t* y, int y_stride,
+                                                   int16_t* cr, int16_t* cb, int c_stride) {
+    State& st = *st_;
+    const auto owner = st.require_owner();
+    if (!st.ran) throw std::runtime_error("resident: RunBatch has not completed");
+    if (!st.cfg.download_color)
+        throw std::runtime_error("resident: download_color is not enabled");
+    if (frame < 0 || frame >= st.cfg.frames)
+        throw std::runtime_error("resident: frame out of range");
+    if (!y || !cr || !cb) throw std::runtime_error("resident: null output");
+
+    const int w = st.cfg.width, h = st.cfg.height, hw = w / 2;
+    const uint8_t* base = static_cast<const uint8_t*>(st.stage.mapped) +
+                          static_cast<size_t>(frame) * st.stage_frame;
+    const auto* yp = reinterpret_cast<const int32_t*>(base + st.in_frame);
+    const auto* crp = yp + static_cast<size_t>(h) * static_cast<size_t>(w);
+    const auto* cbp = crp + static_cast<size_t>(h) * static_cast<size_t>(hw);
+    for (int row = 0; row < h; ++row) {
+        for (int x = 0; x < w; ++x)
+            y[static_cast<size_t>(row) * y_stride + x] =
+                static_cast<int16_t>(yp[static_cast<size_t>(row) * w + x]);
+        for (int x = 0; x < hw; ++x) {
+            cr[static_cast<size_t>(row) * c_stride + x] =
+                static_cast<int16_t>(crp[static_cast<size_t>(row) * hw + x]);
+            cb[static_cast<size_t>(row) * c_stride + x] =
+                static_cast<int16_t>(cbp[static_cast<size_t>(row) * hw + x]);
+        }
+    }
+    st.stats.host_copy_calls += 3;
+    st.stats.host_read_bytes +=
+        static_cast<uint64_t>(h) * static_cast<uint64_t>(w + 2 * hw) * sizeof(int16_t);
+}
+
+void VulkanFrontend::ResidentSession::DownloadBands(int frame, int16_t* ll, int16_t* lh,
+                                                   int16_t* hl, int16_t* hh, int band_stride) {
+    State& st = *st_;
+    const auto owner = st.require_owner();
+    if (!st.ran) throw std::runtime_error("resident: RunBatch has not completed");
+    if (!st.cfg.download_bands)
+        throw std::runtime_error("resident: download_bands is not enabled");
+    if (frame < 0 || frame >= st.cfg.frames)
+        throw std::runtime_error("resident: frame out of range");
+    if (!ll || !lh || !hl || !hh) throw std::runtime_error("resident: null output");
+
+    const int hw = st.cfg.width / 2, hh_rows = st.cfg.height / 2;
+    const size_t band_off = static_cast<size_t>(st.in_frame) + st.y_frame + 2u * st.c_frame;
+    const uint8_t* base = static_cast<const uint8_t*>(st.stage.mapped) +
+                          static_cast<size_t>(frame) * st.stage_frame + band_off;
+    int16_t* dst[4] = {ll, lh, hl, hh};
+    for (int b = 0; b < 4; ++b) {
+        const auto* p = reinterpret_cast<const int32_t*>(
+            base + static_cast<size_t>(b) * st.band_frame);
+        for (int row = 0; row < hh_rows; ++row)
+            for (int x = 0; x < hw; ++x)
+                dst[b][static_cast<size_t>(row) * band_stride + x] =
+                    static_cast<int16_t>(p[static_cast<size_t>(row) * hw + x]);
+    }
+    st.stats.host_copy_calls += 4;
+    st.stats.host_read_bytes +=
+        static_cast<uint64_t>(4) * static_cast<uint64_t>(hh_rows) *
+        static_cast<uint64_t>(hw) * sizeof(int16_t);
+}
 #ifdef HYPERCINE_VULKAN_INVERSE_AVAILABLE
 standalone::Plane InverseSpatial26(VulkanFrontend& frontend, const standalone::WaveletLevel& level) {
     const int width = level.bands[0].width;
@@ -1687,7 +2308,7 @@ standalone::Plane InverseSpatial26(VulkanFrontend& frontend, const standalone::W
             throw std::invalid_argument("Vulkan inverse subband storage is truncated");
     }
 
-    auto* impl = frontend.impl_;
+    auto* impl = frontend.impl_.get();
     if (!impl)
         throw InverseSpatial26Unavailable("Vulkan inverse has no usable device: " + frontend.info().notes);
     impl->require_usable();

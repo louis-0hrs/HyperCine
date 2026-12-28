@@ -28,7 +28,10 @@
 #include "hypercine/vulkan_frontend.h"
 #include "../src/vulkan/vulkan_test_seam.h"
 
+#include <algorithm>
 #include <cstdint>
+#include <memory>
+#include <stdexcept>
 #include <cstdio>
 #include <cstring>
 #include <exception>
@@ -299,6 +302,160 @@ void second_wait_loss_arm() {
               .c_str());
 }
 
+// Each arm first produces readable output in two resident sessions sharing
+// one frontend. Inject into the selected submission, then require both sessions
+// (and the ordinary P1 path on that frontend) to reject work before any driver
+// calls. A separately opened frontend must continue to work.
+void resident_loss_arm(const char* label, Stage stage, bool retry, bool seed) {
+    using hypercine::vulkan::InputDomain;
+    using hypercine::vulkan::ResidentConfig;
+    using hypercine::vulkan::detail::fail_next_result;
+    using hypercine::vulkan::detail::fail_retry_result;
+    constexpr int32_t kDeviceLost = -4;
+    constexpr int32_t kOutOfHostMemory = -1;
+    const auto base = counters();
+    const int failures_before = g_failures;
+    const auto verify = [&](const char* description, bool ok, const char* detail = nullptr) {
+        const std::string name = std::string(label) + ": " + description;
+        check(name.c_str(), ok, detail);
+    };
+    const auto refused_as_lost = [&](const char* description, auto&& operation) {
+        try {
+            operation();
+            verify(description, false, "operation succeeded");
+        } catch (const std::exception& e) {
+            verify(description, std::strstr(e.what(), "VK_ERROR_DEVICE_LOST") != nullptr, e.what());
+        }
+    };
+    {
+        auto owner = std::make_unique<VulkanFrontend>();
+        VulkanFrontend independent;
+        if (!owner->info().available || !independent.info().available) {
+            verify("both frontends open", false);
+            return;
+        }
+        ResidentConfig cfg{};
+        cfg.width = 128;
+        cfg.height = 24;
+        cfg.frames = 1;
+        cfg.download_color = cfg.download_bands = true;
+        cfg.input = seed ? InputDomain::DeviceResident : InputDomain::HostUploaded;
+        auto batch = owner->CreateResidentSession(cfg);
+        auto sibling = owner->CreateResidentSession(cfg);
+        std::vector<uint8_t> bgra(cfg.width * cfg.height * 4, 0x40);
+        const auto upload = [&](auto& resident) {
+            resident.UploadColorFrame(0, bgra.data(), bgra.size(), cfg.width * 4);
+        };
+        const auto download_color = [&](auto& resident, Request& r) {
+            resident.DownloadColor(0, r.y.data(), cfg.width, r.cr.data(), r.cb.data(), cfg.width / 2);
+        };
+        for (auto* resident : {batch.get(), sibling.get()}) {
+            upload(*resident);
+            if (seed) resident->SeedResidentInput();
+            resident->RunBatch();
+            Request r;
+            r.y.assign(cfg.width * cfg.height, kSentinel);
+            r.cr.assign(cfg.width * cfg.height / 2, kSentinel);
+            r.cb = r.cr;
+            download_color(*resident, r);
+            verify("warmup produces readable data", !outputs_untouched(r));
+            const auto stats = resident->stats();
+            verify("warmup completes four dispatches in one batch submit/wait",
+                   stats.dispatches == 4 && stats.submits == (seed ? 2u : 1u) &&
+                   stats.queue_waits == stats.submits);
+        }
+        auto control = make_request();
+        run(independent, control);
+        const auto before_fault = counters();
+        const auto before_batch = batch->stats();
+        const auto completed_before = owner->completed_dispatches();
+        verify("owner records both successful batches", completed_before == 8);
+        fail_next_result(stage, retry ? kOutOfHostMemory : kDeviceLost);
+        if (retry) fail_retry_result(stage, kDeviceLost);
+        refused_as_lost("injected driver loss propagates", [&] {
+            if (seed) batch->SeedResidentInput();
+            else batch->RunBatch();
+        });
+        const auto after_fault = counters();
+        verify("exact fault(s) fired", after_fault.faults == before_fault.faults + (retry ? 2 : 1));
+        verify("one command retained; no premature driver frees or real waits",
+               after_fault.created == before_fault.created + 1 &&
+               after_fault.destroyed == before_fault.destroyed &&
+               after_fault.idle_waits == before_fault.idle_waits);
+        verify("failed operation publishes no completion",
+               owner->completed_dispatches() == completed_before &&
+               batch->stats().queue_waits == before_batch.queue_waits &&
+               batch->stats().submits == before_batch.submits + (stage == Stage::QueueWaitIdle ? 1 : 0));
+
+        for (auto* resident : {batch.get(), sibling.get()}) {
+            const auto stats = resident->stats();
+            Request r;
+            r.y.assign(cfg.width * cfg.height, kSentinel);
+            r.cr.assign(cfg.width * cfg.height / 2, kSentinel);
+            r.cb = r.cr;
+            std::vector<int16_t> band(cfg.width * cfg.height / 4, kSentinel);
+            refused_as_lost("refuses stale color", [&] { download_color(*resident, r); });
+            refused_as_lost("refuses stale bands", [&] {
+                resident->DownloadBands(0, band.data(), band.data(), band.data(), band.data(), cfg.width / 2);
+            });
+            refused_as_lost("refuses later batch", [&] { resident->RunBatch(); });
+            refused_as_lost("refuses later staging upload", [&] { upload(*resident); });
+            refused_as_lost("refuses later seed", [&] { resident->SeedResidentInput(); });
+            verify("refusals leave outputs and counters untouched",
+                   outputs_untouched(r) &&
+                   std::all_of(band.begin(), band.end(), [](int16_t v) { return v == kSentinel; }) &&
+                   resident->stats().dispatches == stats.dispatches &&
+                   resident->stats().host_copy_calls == stats.host_copy_calls);
+        }
+        refused_as_lost("refuses new resident session", [&] { owner->CreateResidentSession(cfg); });
+        auto ordinary = make_request();
+        refused_as_lost("ordinary dispatch shares the sticky loss", [&] { run(*owner, ordinary); });
+        verify("ordinary refusal leaves output untouched", outputs_untouched(ordinary));
+        const auto after_refusals = counters();
+        verify("refusals precede any driver allocation, free or wait",
+               after_refusals.created == after_fault.created && after_refusals.destroyed == after_fault.destroyed &&
+               after_refusals.faults == after_fault.faults && after_refusals.idle_waits == after_fault.idle_waits);
+        verify("no further completed dispatch", owner->completed_dispatches() == completed_before);
+
+        batch.reset();
+        const auto before_teardown = counters();
+        verify("child teardown leaves all pending resources in owner's ledger",
+               before_teardown.destroyed == after_fault.destroyed);
+        owner.reset(); // sibling survives the frontend object, not its device
+        const auto after_teardown = counters();
+        verify("owner observes idleness once and cleans retained resources",
+               after_teardown.idle_waits == before_teardown.idle_waits + 1 &&
+               after_teardown.destroyed > before_teardown.destroyed);
+        try {
+            sibling->RunBatch();
+            verify("orphaned resident refuses work", false);
+        } catch (const std::runtime_error& e) {
+            verify("orphaned resident refuses work", std::strstr(e.what(), "frontend was destroyed"), e.what());
+        }
+        sibling.reset();
+        verify("orphan destruction does not call the driver again",
+               counters().destroyed == after_teardown.destroyed);
+        auto after_loss = make_request();
+        run(independent, after_loss);
+        verify("other frontend still returns the same output",
+               independent.completed_dispatches() == 2 && !outputs_untouched(after_loss) &&
+               after_loss.y == control.y &&
+               after_loss.cr == control.cr && after_loss.cb == control.cb);
+    }
+    const auto after = counters();
+    const uint64_t created = after.created - base.created;
+    const uint64_t destroyed = after.destroyed - base.destroyed;
+    const uint64_t lost = after.lost - base.lost;
+    const uint64_t abandoned = after.abandoned - base.abandoned;
+    verify("all resources destroyed, none lost or abandoned",
+           created == destroyed && lost == 0 && abandoned == 0);
+    std::printf("%s: %s faults=%llu created=%llu destroyed=%llu lost=%llu abandoned=%llu\n",
+                label, g_failures == failures_before ? "PASS" : "FAIL",
+                static_cast<unsigned long long>(after.faults - base.faults),
+                static_cast<unsigned long long>(created), static_cast<unsigned long long>(destroyed),
+                static_cast<unsigned long long>(lost), static_cast<unsigned long long>(abandoned));
+}
+
 // A failed ledger reservation during construction must create no device child
 // and release the already created probe instance through the instance guard.
 void reserve_failure_arm() {
@@ -406,6 +563,14 @@ int main() {
     device_lost_arm(Stage::QueueWaitIdle, "device-lost-at-wait");
     second_wait_loss_arm();
     reserve_failure_arm();
+    try {
+        resident_loss_arm("resident-loss-at-submit", Stage::QueueSubmit, false, false);
+        resident_loss_arm("resident-loss-at-wait", Stage::QueueWaitIdle, false, false);
+        resident_loss_arm("resident-loss-at-retry", Stage::QueueWaitIdle, true, false);
+        resident_loss_arm("resident-seed-loss-at-wait", Stage::QueueWaitIdle, false, true);
+    } catch (const std::exception& e) {
+        check("unexpected resident fault test exception", false, e.what());
+    }
 
     // After everything has been released, tearing the session down must not
     // leave an object behind either.
