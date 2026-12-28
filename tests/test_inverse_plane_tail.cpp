@@ -32,6 +32,36 @@ namespace detail = hypercine::standalone::detail;
 
 namespace {
 
+constexpr std::size_t kMaxFixtureBytes = 1u << 20;
+constexpr std::size_t kP10Bytes = 65536;
+constexpr std::size_t kP10Samples = 32768;
+constexpr unsigned kP10Max = 1023;
+
+enum class FixtureId {
+    kGradientPacket,
+    kCanonicalPacket,
+    kFlatPacket,
+    kGradientP10,
+    kCanonicalP10,
+    kFlatP10,
+};
+
+const char* FixtureName(FixtureId id) {
+    switch (id) {
+        case FixtureId::kGradientPacket: return "gradient.cfhd";
+        case FixtureId::kCanonicalPacket: return "canonical.cfhd";
+        case FixtureId::kFlatPacket: return "flat.cfhd";
+        case FixtureId::kGradientP10: return "gradient.sdk-p10";
+        case FixtureId::kCanonicalP10: return "canonical.sdk-p10";
+        case FixtureId::kFlatP10: return "flat.sdk-p10";
+    }
+    return "fixture";
+}
+
+std::string FixtureDiagnostic(const char* code, FixtureId id) {
+    return std::string(code) + ":" + FixtureName(id);
+}
+
 void Require(bool ok, const std::string& message) {
     if (!ok) {
         std::fprintf(stderr, "FAIL: %s\n", message.c_str());
@@ -263,24 +293,40 @@ std::vector<int16_t> ReadLowpass(const uint8_t* bytes, std::size_t size, int cou
     return out;
 }
 
-std::vector<uint8_t> ReadFile(const std::string& path, std::size_t expected = 0) {
+std::vector<uint8_t> ReadFile(const std::string& path, FixtureId id,
+                              std::size_t expected_size, std::size_t max_size) {
     std::ifstream file(path, std::ios::binary);
-    Require(bool(file), "cannot open " + path);
+    Require(bool(file), FixtureDiagnostic("fixture-open", id));
     file.seekg(0, std::ios::end);
-    const auto size = static_cast<std::size_t>(file.tellg());
-    file.seekg(0);
-    if (expected) Require(size == expected, "unexpected file size: " + path);
+    Require(bool(file), FixtureDiagnostic("fixture-seek", id));
+    const std::streampos end = file.tellg();
+    Require(end != std::streampos(-1), FixtureDiagnostic("fixture-tell", id));
+    const std::streamoff length = static_cast<std::streamoff>(end);
+    Require(length >= 0, FixtureDiagnostic("fixture-tell", id));
+    const std::uintmax_t bounded_length = static_cast<std::uintmax_t>(length);
+    Require(bounded_length <= max_size, FixtureDiagnostic("fixture-size-limit", id));
+    const std::size_t size = static_cast<std::size_t>(length);
+    if (expected_size) {
+        Require(size == expected_size, FixtureDiagnostic("fixture-size", id));
+    }
+    file.seekg(0, std::ios::beg);
+    Require(bool(file), FixtureDiagnostic("fixture-seek", id));
     std::vector<uint8_t> out(size);
     file.read(reinterpret_cast<char*>(out.data()), static_cast<std::streamsize>(size));
-    Require(bool(file), "cannot read " + path);
+    Require(bool(file) && file.gcount() == static_cast<std::streamsize>(size),
+            FixtureDiagnostic("fixture-read", id));
     return out;
 }
 
-std::vector<uint16_t> ReadP10(const std::string& path) {
-    const auto bytes = ReadFile(path, 65536);
-    std::vector<uint16_t> out(32768);
-    for (std::size_t i = 0; i < out.size(); ++i)
-        out[i] = uint16_t{bytes[2 * i]} | (uint16_t{bytes[2 * i + 1]} << 8);
+std::vector<uint16_t> ReadP10(const std::string& path, FixtureId id) {
+    const auto bytes = ReadFile(path, id, kP10Bytes, kMaxFixtureBytes);
+    std::vector<uint16_t> out(kP10Samples);
+    for (std::size_t i = 0; i < out.size(); ++i) {
+        const uint16_t sample =
+            uint16_t{bytes[2 * i]} | (uint16_t{bytes[2 * i + 1]} << 8);
+        Require(sample <= kP10Max, FixtureDiagnostic("p10-range", id));
+        out[i] = sample;
+    }
     return out;
 }
 
@@ -463,8 +509,22 @@ struct ChannelBands {
     std::array<Plane, 9> highpass;
 };
 
-std::vector<ChannelBands> DecodeFixtureBands(const std::string& packet_path) {
-    const auto sample = ReadFile(packet_path);
+struct Shape {
+    int width;
+    int height;
+};
+
+int BandSampleCount(int width, int height, FixtureId id) {
+    Require(width >= 1 && height >= 1, FixtureDiagnostic("band-sample-count", id));
+    const uint64_t count = static_cast<uint64_t>(static_cast<unsigned>(width)) *
+                           static_cast<uint64_t>(static_cast<unsigned>(height));
+    Require(count <= 4096u, FixtureDiagnostic("band-sample-count", id));
+    return static_cast<int>(count);
+}
+
+std::vector<ChannelBands> DecodeFixtureBands(const std::string& packet_path,
+                                             FixtureId id) {
+    const auto sample = ReadFile(packet_path, id, 0, kMaxFixtureBytes);
     const auto bands = ReadSampleBands(sample);
     // Fixture binding: each packet must declare the 10-bit prescale table as
     // one tag 83 with value 0x2000. The frozen SDK reads that word as
@@ -472,28 +532,53 @@ std::vector<ChannelBands> DecodeFixtureBands(const std::string& packet_path) {
     // The replay below hard-codes the resulting middle-level prescale, so a
     // drift in this packet field must fail here before any band is replayed.
     Require(bands.prescale_count == 1,
-            packet_path + ": expected exactly one prescale tag 83");
+            FixtureDiagnostic("prescale-tag83-count", id));
     Require(bands.prescale_value == 0x2000u,
-            packet_path + ": expected prescale tag 83 value 0x2000");
+            FixtureDiagnostic("prescale-tag83-value", id));
     for (int level = 0; level < 3; ++level) {
         const unsigned shift = (bands.prescale_value >> (14 - 2 * level)) & 3u;
         Require(shift == (level == 1 ? 2u : 0u),
-                packet_path + ": expected 10-bit prescale shifts {0,2,0}");
+                FixtureDiagnostic("prescale-tag83-shifts", id));
     }
     Require(bands.lowpass.size() == 3 && bands.highpass.size() == 27,
-            "expected 3 lowpass and 27 highpass bands");
+            FixtureDiagnostic("band-count", id));
+
+    // Check the complete packet geometry before any dimension is multiplied
+    // or used to allocate storage. Dimensions are 16-bit packet fields, so a
+    // malformed 0xffff x 0xffff pair must fail before signed overflow can
+    // occur. Both dimensions of every sibling band/channel are pinned.
+    constexpr Shape kLowpassShape[3] = {{16, 16}, {8, 16}, {8, 16}};
+    constexpr Shape kHighpassShape[3][3] = {
+        {{16, 16}, {32, 32}, {64, 64}},
+        {{8, 16}, {16, 32}, {32, 64}},
+        {{8, 16}, {16, 32}, {32, 64}},
+    };
+    for (int ch = 0; ch < 3; ++ch) {
+        const auto& lp = bands.lowpass[ch];
+        Require(lp.quant == 1 && lp.width == kLowpassShape[ch].width &&
+                    lp.height == kLowpassShape[ch].height,
+                FixtureDiagnostic("lowpass-geometry", id));
+        for (int level = 0; level < 3; ++level) {
+            for (int sibling = 0; sibling < 3; ++sibling) {
+                const auto& hp = bands.highpass[ch * 9 + level * 3 + sibling];
+                Require(hp.quant == 2 && hp.width == kHighpassShape[ch][level].width &&
+                            hp.height == kHighpassShape[ch][level].height,
+                        FixtureDiagnostic("highpass-geometry", id));
+            }
+        }
+    }
+
     std::vector<ChannelBands> channels(3);
     for (int ch = 0; ch < 3; ++ch) {
         const auto& lp = bands.lowpass[ch];
         channels[ch].lowpass_width = lp.width;
         channels[ch].lowpass_height = lp.height;
         channels[ch].lowpass = ReadLowpass(lp.bytes.data(), lp.bytes.size(),
-                                           lp.width * lp.height);
+                                           BandSampleCount(lp.width, lp.height, id));
         for (int hb = 0; hb < 9; ++hb) {
             const auto& hp = bands.highpass[ch * 9 + hb];
-            Require(hp.quant == 2, "fixture highpass quant must be 2");
             auto values = ReadPackedBand(hp.bytes.data(), hp.bytes.size(),
-                                         hp.width * hp.height);
+                                         BandSampleCount(hp.width, hp.height, id));
             for (int16_t& value : values)
                 value = static_cast<int16_t>(static_cast<int>(value) *
                                              static_cast<int>(hp.quant));
@@ -540,16 +625,33 @@ int ClampP10(int value) {
     return value;
 }
 
+void RequireP10Access(const std::vector<uint16_t>& sdk, int plane_offset,
+                      int width, int height) {
+    Require(plane_offset >= 0 && width >= 1 && height >= 1, "p10 extent");
+    const uint64_t offset = static_cast<uint64_t>(static_cast<unsigned>(plane_offset));
+    const uint64_t count = static_cast<uint64_t>(static_cast<unsigned>(width)) *
+                           static_cast<uint64_t>(static_cast<unsigned>(height));
+    const uint64_t available = static_cast<uint64_t>(sdk.size());
+    Require(offset <= available && count <= available - offset, "p10 extent");
+}
+
+int ExpectedP10(const std::vector<uint16_t>& sdk, std::size_t index) {
+    Require(index < sdk.size(), "p10 extent");
+    return sdk[index];
+}
+
 Stats ComparePlane(const Plane& plane, const std::vector<uint16_t>& sdk,
                    int plane_offset) {
+    RequireP10Access(sdk, plane_offset, plane.width, plane.height);
     Stats stats;
     const int width = plane.width;
     const int height = plane.height;
     for (int y = 0; y < height; ++y) {
         for (int x = 0; x < width; ++x) {
             const int actual = ClampP10(plane.At(x, y));
-            const int expected = sdk[static_cast<std::size_t>(plane_offset) +
-                                     static_cast<std::size_t>(y) * width + x];
+            const int expected = ExpectedP10(
+                sdk, static_cast<std::size_t>(plane_offset) +
+                         static_cast<std::size_t>(y) * width + x);
             const int diff = actual - expected;
             ++stats.samples;
             if (diff == 0) continue;
@@ -566,9 +668,13 @@ Stats ComparePlane(const Plane& plane, const std::vector<uint16_t>& sdk,
 
 int PixelDiff(const Plane& plane, const std::vector<uint16_t>& sdk,
               int plane_offset, int x, int y) {
+    RequireP10Access(sdk, plane_offset, plane.width, plane.height);
+    Require(x >= 0 && x < plane.width && y >= 0 && y < plane.height,
+            "pixel extent");
     const int actual = ClampP10(plane.At(x, y));
-    const int expected = sdk[static_cast<std::size_t>(plane_offset) +
-                            static_cast<std::size_t>(y) * plane.width + x];
+    const int expected = ExpectedP10(
+        sdk, static_cast<std::size_t>(plane_offset) +
+                 static_cast<std::size_t>(y) * plane.width + x);
     return actual - expected;
 }
 
@@ -592,8 +698,10 @@ int main(int argc, char** argv) {
     const std::string fixtures = root + "/standalone";
     const std::string oracle = root + "/windows-oracle";
 
-    const auto gradient_sdk = ReadP10(oracle + "/gradient.sdk-p10");
-    const auto gradient_bands = DecodeFixtureBands(fixtures + "/gradient.cfhd");
+    const auto gradient_sdk =
+        ReadP10(oracle + "/gradient.sdk-p10", FixtureId::kGradientP10);
+    const auto gradient_bands =
+        DecodeFixtureBands(fixtures + "/gradient.cfhd", FixtureId::kGradientPacket);
     // The fixture's actual lowpass and band geometry, not a synthetic stand-in.
     Require(gradient_bands[0].lowpass_width == 16 && gradient_bands[0].lowpass_height == 16,
             "gradient Y lowpass geometry");
@@ -796,13 +904,15 @@ int main(int argc, char** argv) {
             "tail pixel (72,127) middle-shift absolute value");
     Require(ClampP10(gradient_round.final_plane.At(127, 72)) == 624,
             "tail pixel (72,127) vertical-round absolute value");
-    Require(gradient_sdk[static_cast<std::size_t>(72) * 128 + 127] == 624,
+    Require(ExpectedP10(gradient_sdk, static_cast<std::size_t>(72) * 128 + 127) == 624,
             "tail pixel (72,127) SDK absolute value");
 
     // Canonical Y shows the same shape, and the same diagnostic rounding moves
     // it much closer. Chroma is included as a second-plane sanity check.
-    const auto canonical_sdk = ReadP10(oracle + "/canonical.sdk-p10");
-    const auto canonical_bands = DecodeFixtureBands(fixtures + "/canonical.cfhd");
+    const auto canonical_sdk =
+        ReadP10(oracle + "/canonical.sdk-p10", FixtureId::kCanonicalP10);
+    const auto canonical_bands =
+        DecodeFixtureBands(fixtures + "/canonical.cfhd", FixtureId::kCanonicalPacket);
     const auto canonical_base = ReconstructChannel(canonical_bands[0], Model::kPostMultiply);
     const auto canonical_shift = ReconstructChannel(canonical_bands[0], Model::kMiddleShift);
     const auto canonical_round =
@@ -834,8 +944,9 @@ int main(int argc, char** argv) {
             "canonical Cb middle shift + vertical round");
 
     // Flat stays exact for every model (its highpass bands are zero).
-    const auto flat_sdk = ReadP10(oracle + "/flat.sdk-p10");
-    const auto flat_bands = DecodeFixtureBands(fixtures + "/flat.cfhd");
+    const auto flat_sdk = ReadP10(oracle + "/flat.sdk-p10", FixtureId::kFlatP10);
+    const auto flat_bands =
+        DecodeFixtureBands(fixtures + "/flat.cfhd", FixtureId::kFlatPacket);
     for (int ch = 0; ch < 3; ++ch) {
         const auto flat_base = ReconstructChannel(flat_bands[ch], Model::kPostMultiply);
         const auto flat_shift = ReconstructChannel(flat_bands[ch], Model::kMiddleShift);
