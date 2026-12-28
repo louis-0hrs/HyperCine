@@ -10,6 +10,7 @@ original packet (a corpus test). Nothing here encodes, transforms or decodes.
 """
 import os
 from pathlib import Path
+import struct
 import sys
 import unittest
 
@@ -24,6 +25,57 @@ def encode_prescale(levels):
     for index, level in enumerate(levels):
         value |= (level & 0x3) << (14 - 2*index)
     return value
+
+
+def build_orientation_geometry_sample(overrides):
+    """Build a three-plane p12 sample with per-orientation band geometry.
+
+    `overrides` maps (channel, level, orientation) to (width, height); every
+    other band keeps the full-resolution geometry for its level. Only the
+    geometry tags differ from `build_sample`, so the packet stays a valid
+    synthetic RGB_444/p12 sample apart from the geometry under test.
+    """
+    channels, wavelets = 3, 3
+    width, height = 1920, 1080
+    low_w, low_h = 240, 135
+
+    def level_size(level):
+        w, h = width, height
+        for _ in range(level):
+            w, h = (w + 1) // 2, (h + 1) // 2
+        return w, h
+
+    body = bytearray()
+    for channel in range(channels):
+        if channel:
+            body += tag(62, channel)
+        payload = bytes([0x10 + channel]) * (low_w * low_h * 2)
+        body += tag(4, 0x1a4a) + tag(25, 0) + tag(26, wavelets)
+        body += tag(27, low_w) + tag(28, low_h)
+        body += chunk(0x2000, tag(4, 0x0f0f) + payload + tag(4, 0x1b4b))
+        for level in range(wavelets, 0, -1):
+            for band in (1, 2, 3):
+                high_w, high_h = overrides.get((channel, level, band),
+                                               level_size(level))
+                subband = band + 3 * (wavelets - level)
+                body += tag(4, 0x0e0e)
+                body += tag(37, 3) + tag(38, band) + tag(39, level) + tag(40, 4)
+                body += tag(41, high_w) + tag(42, high_h)
+                body += tag(48, band) + tag(49, high_w) + tag(50, high_h)
+                body += tag(51, subband)
+                body += tag(52, 3) + tag(53, 48) + tag(54, 32) + tag(72, 0)
+                payload = struct.pack('>I',
+                                      0x01020304 + channel*16 + level*4 + band)
+                body += chunk(0x2000, tag(55, 0) + payload + tag(56, 0))
+    index_entries = b''.join(struct.pack('>I', 1000 + 200*channel)
+                             for channel in range(channels))
+    header = tag(1, 9) + tag(2, channels) + index_entries
+    header += tag(10, 0) + tag(11, 1) + tag(12, channels)
+    header += tag(71, 120) + tag(84, contract.ENCODED_FORMAT_RGB_444)
+    header += tag(13, wavelets) + tag(14, 1 + 3*wavelets)
+    header += tag(15, 2) + tag(16, 3)
+    header += tag(20, width) + tag(21, height) + tag(70, contract.PRECISION_P12)
+    return header + chunk(0x2200, bytes(body))
 
 
 class BandContractTests(unittest.TestCase):
@@ -205,6 +257,19 @@ class AlphaBoundaryTests(unittest.TestCase):
         with self.assertRaisesRegex(
                 contract.ContractError,
                 r'channel 1 level 3 highpass geometry differs'):
+            contract.measure_packet(sample)
+
+    def test_highpass_geometry_mismatch_between_orientations_is_refused(self):
+        # Within one channel and level, HL is half-resolution while LH/HH stay
+        # full-resolution. The orientations must agree, and the refusal names
+        # the channel and level instead of accepting the level's first band.
+        sample = build_orientation_geometry_sample({
+            (0, 1, contract.BAND_HL): (480, 270),
+        })
+        with self.assertRaisesRegex(
+                contract.ContractError,
+                r'channel 0 level 1 highpass geometry differs between '
+                r'orientations'):
             contract.measure_packet(sample)
 
     def test_fourth_plane_lowpass_geometry_mismatch_is_refused(self):
