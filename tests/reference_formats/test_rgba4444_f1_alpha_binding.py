@@ -27,6 +27,24 @@ ROOT = Path(__file__).resolve().parents[2]
 PIN_PATH = ROOT / 'tests' / 'reference_formats' / 'rgba4444_f1_alpha_pins.json'
 CLI = ROOT / 'tests' / 'reference_formats' / 'rgba4444_f1_alpha_binding.py'
 
+# Test-only offline anchor for the three committed sdk.cfhd pin digests and
+# sizes. validate_pin checks digest shape and cross-sample relations only;
+# this map fails if a committed sdk.cfhd pin is silently altered.
+EXPECTED_SDK_CFHD_PINS = {
+    'alpha_zero': (
+        5976,
+        '89d1188c0163533bad164b8e4721409140da9e79ba1e0ed54099188a8d64769c',
+    ),
+    'alpha_full': (
+        5976,
+        'ef7e84780f9a9a6d93ea8de86fdcd9964700ae285f0c1772d80c834fabd54856',
+    ),
+    'alpha_ramp': (
+        6304,
+        '232031b2054ecaed41896d04a97c6cbe062885bcc6e1a4a30cb304f0217af0ad',
+    ),
+}
+
 
 def canonical(value):
     return json.dumps(value, indent=2, sort_keys=True) + '\n'
@@ -56,6 +74,17 @@ class F1AlphaBindingTests(unittest.TestCase):
             self.assertEqual(packet['planes'][3]['plane_name_status'], 'unresolved')
             self.assertNotEqual(packet['planes'][3]['plane'], 'A')
             self.assertEqual(len(packet['channel_payload_sha256'][3]), 10)
+
+    def test_committed_sdk_cfhd_pin_digests_and_sizes_are_anchored(self):
+        pin = binding.load_pin()
+        observed = {
+            sample['pattern']: (
+                sample['artifacts']['sdk.cfhd']['byte_length'],
+                sample['artifacts']['sdk.cfhd']['sha256'],
+            )
+            for sample in pin['samples']
+        }
+        self.assertEqual(observed, EXPECTED_SDK_CFHD_PINS)
 
     def test_stage_geometry_and_prescale_are_qualified_separately(self):
         pin = binding.load_pin()
