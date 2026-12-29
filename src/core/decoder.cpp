@@ -5,6 +5,7 @@
 #include "hypercine/research/decoder_diagnostics.h"
 #include "hypercine/research/decode_phase2e.h"
 #include "decode_cpu.h"
+#include "decode_spatial_geometry.h"
 #include <atomic>
 #include <chrono>
 #include <mutex>
@@ -16,7 +17,8 @@ namespace {
 std::atomic<uint64_t> next_owner{1};
 using Clock = std::chrono::steady_clock;
 bool ValidRequest(const DecodeRequest& r) {
-    return (r.format == DecodePixelFormat::DeviceBGRA8 || r.format == DecodePixelFormat::PlanarYUV422Signed16) &&
+    return r.resolution == DecodeResolution::Full &&
+        (r.format == DecodePixelFormat::DeviceBGRA8 || r.format == DecodePixelFormat::PlanarYUV422Signed16) &&
         (r.matrix == DecodeMatrix::BT709 || r.matrix == DecodeMatrix::BT601) &&
         (r.range == DecodeRange::ComputerGraphics || r.range == DecodeRange::VideoSystems) &&
         (r.orientation == DecodeOrientation::BottomUp || r.orientation == DecodeOrientation::TopDown) &&
@@ -139,6 +141,7 @@ DecoderCapabilities Decoder::Capabilities() const {
     DecoderCapabilities out;
     if (impl_->IsCpuHost()) {
         out.host_yuv422_p10 = true;
+        out.host_reduced_resolution = true;
         return out;
     }
 #ifdef HYPERCINE_CUDA_AVAILABLE
@@ -155,7 +158,8 @@ DecodeTicket Decoder::QueueDecode(const uint8_t* sample, size_t size, const Deco
     if (impl_->IsCpuHost()) {
         if (r.format != DecodePixelFormat::HostYUV422P10 || r.orientation != DecodeOrientation::TopDown ||
             r.matrix != DecodeMatrix::BT709 || r.range != DecodeRange::VideoSystems ||
-            r.diagnostic_strategy != DiagnosticDecodeStrategy::Automatic) return reject(DecodeError::InvalidRequest);
+            r.diagnostic_strategy != DiagnosticDecodeStrategy::Automatic || !decode_spatial::ValidResolution(r.resolution))
+            return reject(DecodeError::InvalidRequest);
     } else if (!ValidRequest(r)) return reject(DecodeError::InvalidRequest);
     Impl::Slot* slot = nullptr;
     for (auto& s : impl_->slots) if (s.status.state == DecodeState::Released) { slot = &s; break; }
@@ -181,7 +185,7 @@ DecodeTicket Decoder::QueueDecode(const uint8_t* sample, size_t size, const Deco
             if (!ParseCineFormCpuHostSample(sample, size, impl_->parsed, &parse_status)) return fail(parse_status);
             if (impl_->parsed[7].width * 2 > impl_->config.maximum_width ||
                 impl_->parsed[7].height * 2 > impl_->config.maximum_height) return fail(DecodeError::InvalidSample);
-            if (!ReconstructCpuHostFrame(sample, size, impl_->parsed, slot->host_frame)) return fail(DecodeError::InvalidSample);
+            if (!ReconstructCpuHostFrame(sample, size, impl_->parsed, r.resolution, slot->host_frame)) return fail(DecodeError::InvalidSample);
             slot->status = {DecodeState::Ready, DecodeError::None};
             if (error) *error = DecodeError::None;
             return slot->ticket;
@@ -272,6 +276,7 @@ bool Decoder::GetHostOutput(DecodeTicket t, HostOutput* out) {
     out->height = out->planes[0].height;
     out->precision = 10;
     out->ticket = t;
+    out->resolution = s->request.resolution;
     return true;
 }
 bool Decoder::StreamWait(DecodeTicket t, DecodeConsumerStream consumer) {

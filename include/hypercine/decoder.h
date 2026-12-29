@@ -11,6 +11,8 @@ namespace HyperCine {
 enum class DecodePixelFormat { DeviceBGRA8, PlanarYUV422Signed16, HostYUV422P10 };
 // Backend selection is explicit. Never falls back to another backend.
 enum class DecodeBackend { CudaDevice, CpuHost };
+// Native wavelet levels, not a resize. Reduced requests require CpuHost.
+enum class DecodeResolution : uint8_t { Full, Half, Quarter, Eighth };
 enum class DecodeMatrix { BT709, BT601 };
 enum class DecodeRange { ComputerGraphics, VideoSystems };
 enum class DecodeOrientation { BottomUp, TopDown };
@@ -40,6 +42,7 @@ struct DecodeRequest {
     DecodeRange range = DecodeRange::ComputerGraphics;
     DecodeOrientation orientation = DecodeOrientation::BottomUp;
     DiagnosticDecodeStrategy diagnostic_strategy = DiagnosticDecodeStrategy::Automatic;
+    DecodeResolution resolution = DecodeResolution::Full;
 };
 struct DecodeTicket {
     uint64_t owner = 0;
@@ -92,6 +95,7 @@ struct HostOutput {
     int height = 0;
     int precision = 0;
     DecodeTicket ticket{};
+    DecodeResolution resolution = DecodeResolution::Full;
 };
 struct DecoderCapabilities {
     bool device_backend_available = false;
@@ -99,7 +103,8 @@ struct DecoderCapabilities {
     bool planar_yuv422_signed16 = false;
     bool interlaced_output = false;
     int maximum_slots = 4;
-    bool host_yuv422_p10 = false; // Full only, bounded progressive legacy CFHD GOP1.
+    bool host_yuv422_p10 = false; // Bounded progressive legacy CFHD GOP1.
+    bool host_reduced_resolution = false;
 };
 struct DecodeFrameInfo {
     DecodeStrategy strategy = DecodeStrategy::Lightweight;
@@ -139,6 +144,8 @@ public:
     // synchronous; GPU reconstruction is asynchronous. CpuHost completes
     // synchronously and accepts only HostYUV422P10, TopDown, BT709,
     // VideoSystems and Automatic (coded values, no matrix or range conversion).
+    // CpuHost can stop at Half, Quarter or Eighth; maximum dimensions still
+    // apply to the coded frame. CudaDevice accepts only Full.
     DecodeTicket QueueDecode(const uint8_t* sample, size_t size,
                              const DecodeRequest& request = {}, DecodeError* error = nullptr);
     DecodeStatus PollDecode(DecodeTicket ticket);

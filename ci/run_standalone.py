@@ -143,7 +143,7 @@ REQUIRED = {
     'media_measurement_schema_contract_optimized',
     # #16 S1: losing the decoder facade's CPU/CUDA-off contract would let the
     # BackendUnavailable stub disappear without the gate noticing.
-    'test_decoder_cpu', 'cpu_host_picture',
+    'test_decoder_cpu', 'cpu_host_picture', 'cpu_host_picture_reduced',
     # SDK-free Python contracts shared with the regular test tree; they are
     # registered by hypercine_register_sdk_free_contracts(), so their absence
     # from this inventory would let a dropped registration stay green.
@@ -176,6 +176,9 @@ REQUIRED |= {'standalone_external_' + size for size in
 REQUIRED |= {'scalar_inverse_arithmetic', 'scalar_inverse_rejection', 'scalar_inverse_vectors',
              'scalar_inverse_replay_contract', 'scalar_inverse_oracle_derivation_contract',
              'original_descale_review_contract'} | {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #782: losing the reduced-resolution geometry and CPU band-plan contract would
+# let a reduced request silently fall back to full decode or mis-size its stages.
+REQUIRED |= {'reduced_decode_reference'}
 
 # Mandatory only for a Metal build; checked as commands, not just names.
 METAL_WORKSPACE_COMMAND_SPECS = {
@@ -608,6 +611,7 @@ REQUIRED_COMMAND_SPECS = {
     'media_measurement_schema_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
     'cpu_isa_selection': (('{target:test_cpu_isa}',), ('cpu', 'isa',), 60),
     'cpu_host_picture': (('{target:test_cpu_host_picture}',), ('cpu', 'decoder',), 60),
+    'cpu_host_picture_reduced': (('{target:test_cpu_host_picture}', 'reduced'), ('cpu', 'decoder',), 60),
     'test_decoder_cpu': (('{target:test_decoder_cpu}',), ('cpu', 'decoder',), 60),
     'cuda_output_dir_platform_contract': (('{python}', '-B', '{source}/tests/test_cuda_output_dir_platform.py',), ('cuda', 'no-gpu', 'output-dir', 'platform-required',), 120),
     'dialect_capability_proof': (('{target:test_dialect_capability_proof}',), ('api', 'cpu',), 60),
@@ -683,6 +687,8 @@ REQUIRED_COMMAND_SPECS = {
     'quality_state_corpus_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_quality_state_corpus.py',), ('oracle-contract', 'quality',), 30),
     'quality_state_unit': (('{target:test_quality_state}',), ('cpu', 'quality',), 60),
     'reference_decode_contract': (('{python}', '-B', '{source}/tests/reference_decode/test_contract.py',), ('reference-decoder-contract', 'synthetic',), 120),
+    # #782: first reduced-resolution geometry and CPU synthetic-band reference.
+    'reduced_decode_reference': (('{target:tests/reduced_decode_reference/test_reduced_decode_reference}',), ('scheduler', 'validation',), 60),
     'rgb444_allocation_failure': (('{target:tests/rgb444_boundary/test_rgb444_allocation}',), ('cpu', 'negative-control', 'rgb444',), 20),
     'rgb444_frame_rejection': (('{target:test_rgb444_frame}', 'rejection',), ('cpu', 'negative-control', 'rgb444',), 60),
     'rgb444_frame_storage': (('{target:test_rgb444_frame}', 'storage',), ('cpu', 'rgb444',), 60),
