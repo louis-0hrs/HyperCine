@@ -1739,6 +1739,16 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_filmscan3_planes tests/test_filmscan3_planes.cpp)
         target_link_libraries(test_filmscan3_planes PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_planes_domain COMMAND test_filmscan3_planes)
+        # #383: CPU-only measurement on synthetic native planes. Keep the
+        # measurement probe out of the public encoder and decoder libraries.
+        add_executable(cpu_generation_probe tests/cpu_generation_probe.cpp)
+        target_link_libraries(cpu_generation_probe PRIVATE HyperCine::Decoder hypercine_standalone)
+        add_test(NAME cpu_generation_contract COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_cpu_generation_control.py" $<TARGET_FILE:cpu_generation_probe>)
+        add_test(NAME cpu_generation_contract_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_cpu_generation_control.py" $<TARGET_FILE:cpu_generation_probe>)
+        set_tests_properties(cpu_generation_contract cpu_generation_contract_optimized
+            PROPERTIES LABELS "cpu;quality-control" TIMEOUT 120)
         # Separate current wavelet shape from the bounded FilmScan3 pixel budget.
         add_executable(test_filmscan3_geometry_budget tests/test_filmscan3_geometry_budget.cpp)
         target_link_libraries(test_filmscan3_geometry_budget PRIVATE hypercine_standalone)
