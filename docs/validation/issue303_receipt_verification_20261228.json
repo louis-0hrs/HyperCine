@@ -1,0 +1,94 @@
+{
+  "issue": 303,
+  "scope": "consolidated receipt and identity verification from #456, #459 and #462 on current main",
+  "base_head": "d97fb04c2716221387b9a83358077e777574a808",
+  "change": {
+    "files": [
+      "tools/vc5_synthetic_packet.py",
+      "tools/vc5_inspect.py",
+      "tests/test_vc5_synthetic_ledger.py",
+      "tests/test_vc5_inspect.py",
+      "tests/test_vc5_inspect_mutations.py",
+      "docs/validation/VC5_INSPECTOR_303.md"
+    ],
+    "identity_budget_seconds": 12,
+    "identity_probes_per_emission": 2,
+    "ledger_cli_outer_allowance_seconds": 30,
+    "packet_and_inspector_cli_timeout_seconds": 8,
+    "registered_ledger_ctest_timeout_seconds": 120,
+    "unchanged": [
+      "ledger schema hypercine.vc5-synthetic-ledger/1 and the emitted receipt key sets",
+      "source and manifest verification",
+      "CI workflows and the frozen upstream/ tree",
+      "CTest names, count and timeout properties"
+    ]
+  },
+  "controls": {
+    "ledger_suite_tests": 28,
+    "inspect_contract_tests": 48,
+    "inspect_mutations": 75,
+    "inspect_refusal_sites": {"total": 46, "require": 42, "raise": 4},
+    "ledger_strict_json_cases": [
+      "boolean for integer part",
+      "float for integer bytes",
+      "float for expectation tag",
+      "float in nested prescale list"
+    ],
+    "inspect_strict_json_cases": [
+      "source.dirty true to integer",
+      "decoder.qualified true to integer",
+      "decoder.warnings zero to false",
+      "input.bytes integer to float",
+      "coverage part one to true",
+      "coverage requested true to one"
+    ],
+    "delayed_git_fixture_sleep_seconds": 8.5,
+    "delayed_git_old_outer_cap_seconds": 8.0,
+    "hung_probe_aggregate_timeout_seconds": 0.5
+  },
+  "causal": {
+    "outer_budget_restored_to_8_seconds": {"normal": "RED", "optimized": "RED"},
+    "python_equality_restored_in_ledger": {"normal": "RED", "optimized": "RED"},
+    "inspect_equality_mutant": {"normal": "CAUGHT", "optimized": "CAUGHT"},
+    "restored_sources_green": {"normal": "GREEN", "optimized": "GREEN"}
+  },
+  "qualification": {
+    "lane": "Windows x86_64 CPU/Python, isolated current-main worktree",
+    "build_type": "Release",
+    "generator": "Ninja",
+    "standalone": true,
+    "upstream_build": false,
+    "cuda": false,
+    "vulkan": false,
+    "metal": false,
+    "external_decode_required": true,
+    "registered_tests": 255,
+    "passed_tests": 255,
+    "failed_tests": 0,
+    "skipped_tests": 0,
+    "ctest_parallel_jobs": 1,
+    "ctest_real_seconds": 3360.19,
+    "exit_code": 0,
+    "vc5_test_seconds": {
+      "test_vc5_inspect": 9.48,
+      "test_vc5_inspect_optimized": 9.12,
+      "test_vc5_inspect_mutations": 3.73,
+      "test_vc5_inspect_mutations_optimized": 4.0,
+      "test_vc5_synthetic_ledger": 95.73,
+      "test_vc5_synthetic_ledger_optimized": 93.06,
+      "test_vc5_artifact_scan": 2.51,
+      "test_vc5_artifact_scan_optimized": 2.35,
+      "test_vc5_artifact_scan_mutations": 2.95,
+      "test_vc5_artifact_scan_mutations_optimized": 3.08,
+      "test_vc5_artifact_scan_encoder": 0.8,
+      "test_vc5_artifact_scan_encoder_optimized": 0.69
+    },
+    "scalar_original_stage_replay": "NOT_RUN"
+  },
+  "not_claimed": [
+    "no conformance, decoder, GoPro or pixel result; a verified receipt proves identity only",
+    "no native CUDA, Vulkan or Metal evidence",
+    "no real corpus or external reference qualification",
+    "no change to the registered ledger CTest timeout 120 seconds"
+  ]
+}
