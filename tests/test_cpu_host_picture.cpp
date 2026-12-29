@@ -678,7 +678,9 @@ void CheckReducedGeometry(Decoder& decoder) {
     };
     std::array<size_t, 3> samples{};
     size_t refusals = 0;
-    for (const auto& [width, height, ramp] : cases) {
+    for (const Case& geometry : cases) {
+        const int width = geometry.width, height = geometry.height;
+        const bool ramp = geometry.ramp;
         const auto packet = SyntheticGeometry(width, height, ramp);
         std::vector<GpuEntropyBandDescriptor> bands;
         Require(ParseCineFormCpuHostSample(packet.data(), packet.size(), bands, nullptr) && bands.size() == 30,
