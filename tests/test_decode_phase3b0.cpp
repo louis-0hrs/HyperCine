@@ -24,14 +24,20 @@
 #include "../src/core/decoder_backend.h"
 #include "mp4reader.h"
 
+#include <windows.h>
 #include <algorithm>
+#include <cstdlib>
+#include <cstring>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
 #include <map>
+#include <memory>
 #include <set>
 #include <sstream>
+
+extern "C" int HyperCineSehCall(void (*fn)(void*), void* arg, unsigned long* code);
 
 namespace {
 
@@ -788,7 +794,27 @@ bool DecodeOne(const uint8_t* data, size_t size, CFHD_PixelFormat requested, Att
     return true;
 }
 
-Attempt Run(const Attempt& request) {
+// Only the twelve pinned conversions run behind the C SEH boundary, in a
+// separate process. A fault during setup, decode or teardown is never evidence
+// of an encoder outcome.
+struct EncodeCall {
+    void* encoder;
+    uint8_t* pixels;
+    int pitch;
+};
+void EncodeThunk(void* opaque) {
+    auto& call = *static_cast<EncodeCall*>(opaque);
+    CFHD_EncodeSample(call.encoder, call.pixels, call.pitch);
+}
+
+// This is an explicit child report, distinct from both success and a raw
+// Windows exception exit. Only a caught access violation in EncodeThunk counts.
+constexpr int kObservedEncodeFault = 73;
+int WorkerStatus(int caught, unsigned long code) {
+    return caught == 1 && code == EXCEPTION_ACCESS_VIOLATION ? kObservedEncodeFault : 4;
+}
+
+Attempt Run(const Attempt& request, bool isolated = false) {
     Attempt a = request;
     if (a.input == CFHD_PIXEL_FORMAT_RG30 || a.input == CFHD_PIXEL_FORMAT_R210 ||
         a.input == CFHD_PIXEL_FORMAT_DPX0 || a.input == CFHD_PIXEL_FORMAT_AR10 ||
@@ -821,6 +847,19 @@ Attempt Run(const Attempt& request) {
         }
         source_hash ^= ComputeFNV1a64(packed.bytes.data(), packed.bytes.size());
         source_hash *= 1099511628211ULL;
+        if (isolated) {
+            EncodeCall call{raw, packed.bytes.data(), packed.pitch};
+            unsigned long code = 0;
+            const int caught = HyperCineSehCall(&EncodeThunk, &call, &code);
+            if (caught) {
+                // Only this disposable child can reach here. Even ordinary CRT
+                // exit can run DLL teardown after a native fault. Have Windows
+                // reclaim the child without re-entering the SDK or unwinding.
+                TerminateProcess(GetCurrentProcess(), static_cast<UINT>(WorkerStatus(caught, code)));
+                std::_Exit(4);  // Failure to terminate cannot report the expected fault.
+            }
+            return a;
+        }
         a.encode = int(CFHD_EncodeSample(raw, packed.bytes.data(), packed.pitch));
         if (a.encode != CFHD_ERROR_OKAY) return a;
     }
@@ -1141,24 +1180,7 @@ std::string GpuReconfirm(const std::vector<uint8_t>& sample) {
     return o.str();
 }
 
-struct RunPack { const Attempt* in; Attempt* out; };
-void RunThunk(void* opaque) {
-    auto* pack = static_cast<RunPack*>(opaque);
-    *pack->out = Run(*pack->in);
-}
-
-}  // namespace
-
-extern "C" int HyperCineSehCall(void (*fn)(void*), void* arg, unsigned long* code);
-
-int main(int argc, char** argv) {
-    const std::filesystem::path results = argc > 1 ? argv[1] : "benchmarks/results";
-    const std::filesystem::path fixtures = argc > 2 ? argv[2] : "tests/fixtures/phase3b0";
-    const std::filesystem::path root = argc > 3 ? argv[3] : ".";
-    std::filesystem::create_directories(results);
-    if (!CheckHandleLifecycle()) return 3;
-    if (!CheckPinnedFixtures(fixtures)) return 2;
-    bool pinned_ok = true;
+std::vector<Attempt> Plan() {
     struct Axis { const char* name; CFHD_PixelFormat input; CFHD_EncodedFormat encoded; uint32_t flags; int frames; bool safe; };
     const Axis axes[] = {
         {"yuy2_yuv_prog", CFHD_PIXEL_FORMAT_YUY2, CFHD_ENCODED_FORMAT_YUV_422, CFHD_ENCODING_FLAGS_NONE, 1, true},
@@ -1323,6 +1345,156 @@ int main(int argc, char** argv) {
         add(item);
     }
 
+    return planned;
+}
+
+enum class Outcome { Sample, Skip, EncodeFault };
+
+// Independent of Run's unsupported-input filter. Swapping two outcomes
+// must fail even when the completion counters are unchanged.
+struct Conversion {
+    const char* axis;
+    CFHD_PixelFormat input;
+    CFHD_EncodedFormat encoded;
+    Outcome outcome;
+    bool all_qualities;
+};
+
+const Conversion* PinnedConversion(const std::string& id) {
+    static const Conversion conversions[] = {
+        {"rg24_rgba", CFHD_PIXEL_FORMAT_RG24, CFHD_ENCODED_FORMAT_RGBA_4444, Outcome::EncodeFault, true},
+        {"bgra_bayer", CFHD_PIXEL_FORMAT_BGRA, CFHD_ENCODED_FORMAT_BAYER, Outcome::EncodeFault, true},
+        {"bgra_yuva", CFHD_PIXEL_FORMAT_BGRA, CFHD_ENCODED_FORMAT_YUVA_4444, Outcome::Skip, true},
+        {"nv12_yuv_prog", CFHD_PIXEL_FORMAT_NV12, CFHD_ENCODED_FORMAT_YUV_422, Outcome::Skip, false},
+        {"yv12_yuv_prog", CFHD_PIXEL_FORMAT_YV12, CFHD_ENCODED_FORMAT_YUV_422, Outcome::Skip, false},
+        {"rg30_rgb_skipped", CFHD_PIXEL_FORMAT_RG30, CFHD_ENCODED_FORMAT_RGB_444, Outcome::Skip, false},
+        {"r210_rgb_skipped", CFHD_PIXEL_FORMAT_R210, CFHD_ENCODED_FORMAT_RGB_444, Outcome::Skip, false},
+        {"rg64_rgba_skipped", CFHD_PIXEL_FORMAT_RG64, CFHD_ENCODED_FORMAT_RGBA_4444, Outcome::Skip, false},
+    };
+    for (const auto& c : conversions) {
+        if (id.compare(0, std::strlen(c.axis), c.axis) != 0) continue;
+        for (const char* q : {"low", "medium", "high", "filmscan1", "filmscan2", "filmscan3"}) {
+            if (!c.all_qualities && std::strcmp(q, "filmscan1") != 0) continue;
+            if (id == std::string(c.axis) + "_64_" + q + "_gradient") return &c;
+        }
+    }
+    return nullptr;
+}
+
+Outcome Expected(const std::string& id) {
+    const auto* pin = PinnedConversion(id);
+    return pin ? pin->outcome : Outcome::Sample;
+}
+
+bool ValidPlan(const std::vector<Attempt>& planned) {
+    std::set<std::string> ids;
+    int faults = 0, skips = 0;
+    for (const auto& a : planned) {
+        if (a.id.empty() || !ids.insert(a.id).second) return false;
+        const auto* pin = PinnedConversion(a.id);
+        if (!pin) continue;
+        if (a.w != 64 || a.h != 64 || a.pattern != 1 || a.frames != 1 || a.flags != 0 ||
+            a.input != pin->input || a.encoded != pin->encoded ||
+            a.id != std::string(pin->axis) + "_64_" + QualityName(a.quality) + "_gradient")
+            return false;
+        if (pin->outcome == Outcome::Skip) ++skips;
+        else ++faults;
+    }
+    return ids.size() == 297 && faults == 12 && skips == 11;
+}
+
+bool MatchesOutcome(const Attempt& a, unsigned long fault) {
+    const bool empty = a.sample_bytes == 0 && a.sample.empty() && !a.upstream_ok;
+    switch (Expected(a.id)) {
+        case Outcome::Sample:
+            return !fault && a.prepare == 0 && a.encode == 0 && a.sample_bytes > 0;
+        case Outcome::Skip:
+            return !fault && empty && a.prepare == -2 && a.encode == -1;
+        case Outcome::EncodeFault:
+            return fault == EXCEPTION_ACCESS_VIOLATION && empty && a.prepare == -3 && a.encode == -3;
+    }
+    return false;
+}
+
+int ProbeOne(const std::vector<Attempt>& planned, const std::string& id) {
+    for (const auto& a : planned) {
+        if (a.id != id || Expected(id) != Outcome::EncodeFault) continue;
+        Run(a, true);
+        return 4;  // A normal return cannot witness the expected fault.
+    }
+    return 4;
+}
+
+bool IsolatedEncodeFault(const std::string& id) {
+    if (Expected(id) != Outcome::EncodeFault) return false;
+    std::wstring exe(32768, L'\0');
+    const DWORD n = GetModuleFileNameW(nullptr, exe.data(), static_cast<DWORD>(exe.size()));
+    if (!n || n >= exe.size()) return false;
+    exe.resize(n);
+    std::wstring command = L"\"" + exe + L"\" --probe-encode-row " + std::wstring(id.begin(), id.end());
+    STARTUPINFOW startup{};
+    startup.cb = sizeof(startup);
+    PROCESS_INFORMATION process{};
+    if (!CreateProcessW(exe.c_str(), command.data(), nullptr, nullptr, FALSE,
+                        CREATE_NO_WINDOW, nullptr, nullptr, &startup, &process)) return false;
+    auto close = [](void* handle) { CloseHandle(handle); };
+    auto child = AdoptHandle(process.hProcess, close);
+    auto thread = AdoptHandle(process.hThread, close);
+    if (WaitForSingleObject(child.get(), 30000) != WAIT_OBJECT_0) {
+        const bool terminated = TerminateProcess(child.get(), 5) != FALSE;
+        const bool stopped = WaitForSingleObject(child.get(), 5000) == WAIT_OBJECT_0;
+        std::cerr << "worker wait failed for " << id << " terminated=" << terminated
+                  << " stopped=" << stopped << "\n";
+        return false;
+    }
+    DWORD status = 0;
+    if (!GetExitCodeProcess(child.get(), &status)) return false;
+    if (status != kObservedEncodeFault)
+        std::cerr << "unexpected worker status 0x" << Hex64(status) << " for " << id << "\n";
+    return status == kObservedEncodeFault;
+}
+
+bool CheckOutcomeControls(const std::vector<Attempt>& planned) {
+    if (WorkerStatus(1, EXCEPTION_ACCESS_VIOLATION) != kObservedEncodeFault ||
+        WorkerStatus(0, EXCEPTION_ACCESS_VIOLATION) == kObservedEncodeFault ||
+        WorkerStatus(1, EXCEPTION_ILLEGAL_INSTRUCTION) == kObservedEncodeFault) return false;
+    Attempt fault;
+    fault.id = "rg24_rgba_64_low_gradient";
+    fault.prepare = fault.encode = -3;
+    Attempt skip;
+    skip.id = "nv12_yuv_prog_64_filmscan1_gradient";
+    skip.prepare = -2;
+    if (!MatchesOutcome(fault, EXCEPTION_ACCESS_VIOLATION) || !MatchesOutcome(skip, 0) ||
+        MatchesOutcome(fault, 0) || MatchesOutcome(fault, EXCEPTION_ILLEGAL_INSTRUCTION)) return false;
+    std::swap(fault.id, skip.id);
+    if (MatchesOutcome(fault, EXCEPTION_ACCESS_VIOLATION) || MatchesOutcome(skip, 0)) return false;
+    auto altered = planned;
+    altered.back().id = altered.front().id;
+    if (ValidPlan(altered)) return false;
+    altered.back().id = planned.back().id;
+    for (auto& a : altered)
+        if (a.id == "nv12_yuv_prog_64_filmscan1_gradient") a.input = CFHD_PIXEL_FORMAT_YV12;
+    return !ValidPlan(altered);
+}
+
+int RunProbe(int argc, char** argv) {
+    const auto planned = Plan();
+    if (!ValidPlan(planned)) {
+        std::cerr << "FAIL: Phase3B0 request inventory\n";
+        return 3;
+    }
+    if (argc > 1 && std::string(argv[1]) == "--probe-encode-row")
+        return argc == 3 ? ProbeOne(planned, argv[2]) : 4;
+    const std::filesystem::path results = argc > 1 ? argv[1] : "benchmarks/results";
+    const std::filesystem::path fixtures = argc > 2 ? argv[2] : "tests/fixtures/phase3b0";
+    const std::filesystem::path root = argc > 3 ? argv[3] : ".";
+    std::filesystem::create_directories(results);
+    if (!CheckHandleLifecycle() || !CheckOutcomeControls(planned)) {
+        std::cerr << "FAIL: lifecycle or outcome control\n";
+        return 3;
+    }
+    if (!CheckPinnedFixtures(fixtures)) return 2;
+    bool pinned_ok = true;
     std::vector<Attempt> done;
     done.reserve(planned.size());
     std::set<std::string> written;
@@ -1331,13 +1503,22 @@ int main(int argc, char** argv) {
         std::cout << "begin " << request.id << "\n" << std::flush;
         Attempt result = request;
         unsigned long exception_code = 0;
-        RunPack pack{&request, &result};
-        if (HyperCineSehCall(&RunThunk, &pack, &exception_code)) {
-            result = request;
+        if (Expected(request.id) == Outcome::EncodeFault) {
+            if (!IsolatedEncodeFault(request.id)) {
+                std::cerr << "FAIL: isolated conversion " << request.id << "\n";
+                return 4;
+            }
+            exception_code = EXCEPTION_ACCESS_VIOLATION;
             result.note += " access violation 0x" + Hex64(exception_code);
             result.encode = -3;
             result.prepare = -3;
             std::cout << "seh " << request.id << " code=0x" << Hex64(exception_code) << "\n" << std::flush;
+        } else {
+            result = Run(request);
+        }
+        if (!MatchesOutcome(result, exception_code)) {
+            std::cerr << "FAIL: unexpected outcome " << request.id << "\n";
+            return 4;
         }
         std::cout << "end " << request.id << " encode=" << result.encode
                   << " bytes=" << result.sample_bytes << "\n" << std::flush;
@@ -1626,9 +1807,24 @@ int main(int argc, char** argv) {
             pinned_ok = false;
         }
     }
+    std::cout << "stage completion close\n" << std::flush;
+    completion.close();
+    if (!completion) {
+        std::cerr << "FAIL: completion report write or close failed\n";
+        return 1;
+    }
     std::cout << "stage completion end\n" << std::flush;
     std::cout << "attempts " << done.size() << " encoded " << success << " profiles " << profiles.size()
               << " fixtures " << fixtures_json.size() << " yuv10 " << yuv10 << " interlaced " << yuv_i
-              << " pinned " << (pinned_ok ? "pass" : "FAIL") << "\n";
-    return yuv10 && yuv_i && pinned_ok ? 0 : 1;
+              << " pinned " << (pinned_ok ? "pass" : "FAIL") << "\n" << std::flush;
+    return yuv10 && yuv_i && pinned_ok && std::cout ? 0 : 1;
+}
+
+}  // namespace
+
+int main(int argc, char** argv) {
+    const int status = RunProbe(argc, argv);
+    if (argc <= 1 || std::string(argv[1]) != "--probe-encode-row")
+        std::cout << "stage probe returned status=" << status << "\n" << std::flush;
+    return status;
 }
