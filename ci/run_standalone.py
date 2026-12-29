@@ -141,6 +141,11 @@ REQUIRED = {
     'measured_backend_selection_contract',
     'media_measurement_schema_contract',
     'media_measurement_schema_contract_optimized',
+    # #34 S3: the CPU-only bit-exactness oracle gate (30-band FNV-64, fully
+    # normalized CFHD SHA-256, committed Tier A/Tier C/six-profile evidence)
+    # must stay in the strict standalone inventory in both Python modes, so no
+    # GPU slice can bypass it by dropping its registration.
+    'bitexact_oracle_gate', 'bitexact_oracle_gate_optimized',
     # #16 S1: losing the decoder facade's CPU/CUDA-off contract would let the
     # BackendUnavailable stub disappear without the gate noticing.
     'test_decoder_cpu',
@@ -694,6 +699,8 @@ REQUIRED_COMMAND_SPECS = {
     'rgb444_rg48_import': (('{target:test_rgb444_rg48}', 'import',), ('cpu', 'rg48', 'rgb444',), 60),
     'rgb444_rg48_rejection': (('{target:test_rgb444_rg48}', 'rejection',), ('cpu', 'negative-control', 'rg48', 'rgb444',), 60),
     'rgb444_rg48_replay_contract': (('{python}', '{source}/tests/test_rgb444_rg48_replay.py', '--probe', '{target:test_rgb444_rg48}',), ('rg48', 'rgb444', 'validation',), 120),
+    'bitexact_oracle_gate': (('{python}', '-B', '{source}/tests/test_bitexact_oracle_gate.py', '--probe', '{target:test_bitexact_oracle_probe}',), ('bit-exact', 'reference-oracle', 'validation',), 300),
+    'bitexact_oracle_gate_optimized': (('{python}', '-B', '-O', '{source}/tests/test_bitexact_oracle_gate.py', '--probe', '{target:test_bitexact_oracle_probe}',), ('bit-exact', 'reference-oracle', 'validation',), 300),
     'rgba4444_family_identity': (('{python}', '{source}/tests/reference_formats/test_rgba4444_identity.py',), ('rgba4444', 'validation',), 60),
     'rgba4444_f1_alpha_binding': (('{python}', '{source}/tests/reference_formats/test_rgba4444_f1_alpha_binding.py',), ('rgba4444', 'validation',), 60),
     'rgba4444_frame_rejection': (('{target:test_rgba4444_frame}', 'rejection',), ('cpu', 'negative-control', 'rgba4444',), 60),

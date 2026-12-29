@@ -427,12 +427,12 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 165)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 167)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
-        self.assertEqual(len(paths), 71)
-        self.assertEqual(len(set(paths)), 71)
+        self.assertEqual(len(paths), 72)
+        self.assertEqual(len(set(paths)), 72)
         self.assertEqual(paths, tuple(sorted(paths)))
-        self.assertEqual(sum(path.endswith('.py') for path in paths), 66)
+        self.assertEqual(sum(path.endswith('.py') for path in paths), 67)
         self.assertEqual(sum(path.endswith('.json') for path in paths), 5)
         self.assertNotIn('..', paths)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in paths))
@@ -446,25 +446,25 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
         guarded = set(self.legacy_guarded_sources)
         self.assertEqual(len(guarded), 6)
         self.assertTrue(guarded <= set(paths))
-        self.assertEqual(len(set(paths) - guarded), 65)
+        self.assertEqual(len(set(paths) - guarded), 66)
         for path_class in (PurePosixPath, PureWindowsPath):
             with self.subTest(path_class=path_class.__name__):
                 self.assertEqual(
                     source_guard.required_command_source_paths(
                         runner.REQUIRED_COMMAND_SPECS, path_class),
                     paths)
-        self.assertEqual(source_guard.check_required_command_sources(self.root), 71)
+        self.assertEqual(source_guard.check_required_command_sources(self.root), 72)
         result = subprocess.run(
             [sys.executable, '-B',
              str(self.root / 'ci' / 'check_required_command_sources.py'), str(self.root)],
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), 'Required standalone command sources: 71')
+        self.assertEqual(result.stdout.strip(), 'Required standalone command sources: 72')
         self.assertEqual(result.stderr, '')
 
     def test_missing_or_directory_command_source_is_refused(self):
         paths = source_guard.required_command_source_paths()
-        self.assertEqual(len(paths), 71)
+        self.assertEqual(len(paths), 72)
         for relative in self.representative_sources:
             self.assertIn(relative, paths)
         helper = self.root / 'ci' / 'check_required_command_sources.py'
@@ -474,7 +474,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
                 target = tree.joinpath(*relative.split('/'))
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text('placeholder\n', encoding='utf-8')
-            self.assertEqual(source_guard.check_required_command_sources(tree), 71)
+            self.assertEqual(source_guard.check_required_command_sources(tree), 72)
             for relative in paths:
                 target = tree.joinpath(*relative.split('/'))
                 expected = 'Required standalone command source missing: ' + relative
@@ -737,7 +737,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 165)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 167)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -1127,15 +1127,15 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         return bindings
 
     def test_six_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 165)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 167)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
-        self.assertEqual(len(paths), 77)
+        self.assertEqual(len(paths), 78)
         self.assertNotIn('..', paths)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in paths))
         py_json = tuple(path for path in paths if path.endswith(('.py', '.json')))
-        self.assertEqual(len(py_json), 71)
-        self.assertEqual(sum(path.endswith('.py') for path in py_json), 66)
+        self.assertEqual(len(py_json), 72)
+        self.assertEqual(sum(path.endswith('.py') for path in py_json), 67)
         self.assertEqual(sum(path.endswith('.json') for path in py_json), 5)
         self.assertEqual(
             py_json, source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS))
@@ -1201,7 +1201,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         return paths
 
     def test_six_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 165)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 167)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -1210,12 +1210,12 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
                         with_path += 1
                     else:
                         root_tokens += 1
-        self.assertEqual((with_path, root_tokens), (110, 2))
+        self.assertEqual((with_path, root_tokens), (112, 2))
         source_paths = self.all_source_paths()
-        self.assertEqual(len(source_paths), 77)
+        self.assertEqual(len(source_paths), 78)
         py_json = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
-        self.assertEqual(len(py_json), 71)
-        self.assertEqual(sum(path.endswith('.py') for path in py_json), 66)
+        self.assertEqual(len(py_json), 72)
+        self.assertEqual(sum(path.endswith('.py') for path in py_json), 67)
         self.assertEqual(sum(path.endswith('.json') for path in py_json), 5)
         remaining = source_paths - set(py_json)
         expected = set(self.fixture_files) | set(self.fixture_directories)
@@ -1247,7 +1247,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         self.assertEqual(occurrences, 11)
         self.assertEqual(sum(len(names) for names in bindings.values()), 11)
         self.assertFalse(remaining & set(py_json))
-        self.assertEqual(len(remaining | set(py_json)), 77)
+        self.assertEqual(len(remaining | set(py_json)), 78)
         self.assertNotIn('..', remaining)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in remaining))
         self.assertFalse(any(':' in path for path in remaining))
@@ -1272,7 +1272,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
     def test_missing_or_wrong_type_fixture_source_is_refused(self):
         py_json = source_guard.required_command_source_paths()
         entries = fixture_guard.required_command_fixture_source_paths()
-        self.assertEqual(len(py_json), 71)
+        self.assertEqual(len(py_json), 72)
         self.assertEqual(len(entries), 6)
         helper = self.root / 'ci' / 'check_required_command_fixture_sources.py'
         with tempfile.TemporaryDirectory() as directory:
@@ -2321,7 +2321,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 165
+    specifications = 167
     fixture_files = 4
     fixture_directories = 2
     fixture_paths = 6
@@ -2330,13 +2330,13 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     file_literals = 16
     directory_literals = 8
     pairwise_comparisons = 6
-    source_tokens = 112
-    path_tokens = 110
+    source_tokens = 114
+    path_tokens = 112
     root_token_count = 2
-    py_json_paths = 71
-    py_paths = 66
+    py_json_paths = 72
+    py_paths = 67
     json_paths = 5
-    unique_paths = 77
+    unique_paths = 78
 
     @classmethod
     def source_token_bindings(cls, specs=None):
@@ -2529,20 +2529,20 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_107_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 165)
+        self.assertEqual(len(specs), 167)
         with_path, roots, other = self.source_token_bindings(specs)
-        self.assertEqual((len(with_path), len(roots), other), (110, 2, 0))
-        self.assertEqual(len(with_path) + len(roots) + other, 112)
+        self.assertEqual((len(with_path), len(roots), other), (112, 2, 0))
+        self.assertEqual(len(with_path) + len(roots) + other, 114)
         self.assertEqual(with_path.count('tests/test_media_asic_boundary.py'), 2)
         self.assertEqual(with_path.count('tests/test_media_surface_include_boundary.py'), 2)
         self.assertEqual(with_path.count('tests/test_measurement_artifact_contract.py'), 2)
         unique = tuple(sorted(set(with_path)))
         py_json = tuple(path for path in unique if path.endswith(('.py', '.json')))
         fixture = tuple(path for path in unique if path not in set(py_json))
-        self.assertEqual((len(unique), len(py_json), len(fixture)), (77, 71, 6))
+        self.assertEqual((len(unique), len(py_json), len(fixture)), (78, 72, 6))
         self.assertEqual(len(unique), len(py_json) + len(fixture))
         self.assertEqual((sum(path.endswith('.py') for path in py_json),
-                          sum(path.endswith('.json') for path in py_json)), (66, 5))
+                          sum(path.endswith('.json') for path in py_json)), (67, 5))
         entries = fixture_guard.required_command_fixture_source_paths(specs)
         files = tuple(path for path, directory in entries if not directory)
         directories = tuple(path for path, directory in entries if directory)
@@ -2592,7 +2592,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (165, 112, 110, 2, 0, 77, 71, 66, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
+            (167, 114, 112, 2, 0, 78, 72, 67, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
             self.assertEqual((len(paths), len(files), len(directories)), (6, 4, 2))
@@ -2623,7 +2623,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         self.assertEqual(len(entries), 6)
         self.assertEqual(sum(directory for _path, directory in entries), 2)
         self.assertEqual(sum(not directory for _path, directory in entries), 4)
-        self.assertEqual(len(source.command_source_bindings()), 77)
+        self.assertEqual(len(source.command_source_bindings()), 78)
 
     def test_derivation_and_root_token_drift_is_refused(self):
         specs = runner.REQUIRED_COMMAND_SPECS
@@ -2719,7 +2719,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         derived = self.source_token_bindings(specs)
         counts = self.check_derivation_sync(derived, literals, roots, specs)
         self.assertEqual((counts['source_tokens'], counts['literal_sets'],
-                          counts['path_literals']), (112, 4, 24))
+                          counts['path_literals']), (114, 4, 24))
 
 
 class RequiredCommandFixtureAttributeBindingTests(unittest.TestCase):
@@ -19025,6 +19025,56 @@ class StandaloneGateTests(unittest.TestCase):
                 self.assertIn('RUN_SERIAL TRUE', properties)
                 self.assertNotIn('SKIP_RETURN_CODE', properties)
                 self.assertNotIn(name, REQUIRED)
+
+    def test_bitexact_oracle_gate_registrations_are_required(self):
+        # #34 S3: losing either Python-mode registration of the CPU-only
+        # bit-exactness oracle gate would let a GPU slice bypass it silently.
+        for name in ('bitexact_oracle_gate', 'bitexact_oracle_gate_optimized'):
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_bitexact_oracle_gate_specs_bind_probe_and_timeout(self):
+        # #34 S3: both modes run the gate through --probe bound to the built
+        # probe executable, with the declared labels and timeout ceiling.
+        for name, flags in (('bitexact_oracle_gate', ('-B',)),
+                            ('bitexact_oracle_gate_optimized', ('-B', '-O'))):
+            templates, labels, timeout = runner.REQUIRED_COMMAND_SPECS[name]
+            with self.subTest(name=name):
+                self.assertEqual(templates[0], '{python}')
+                self.assertEqual(templates[1:1 + len(flags)], flags)
+                self.assertEqual(templates[1 + len(flags)],
+                                 '{source}/tests/test_bitexact_oracle_gate.py')
+                self.assertEqual(templates[1 + len(flags) + 1:],
+                                 ('--probe', '{target:test_bitexact_oracle_probe}'))
+                self.assertEqual(set(labels), {'bit-exact', 'reference-oracle', 'validation'})
+                self.assertEqual(timeout, 300)
+                self.assertNotIn(name, runner.COMPAT_COMMAND_PROPERTIES)
+
+    def test_bitexact_oracle_gate_registration_in_cmake(self):
+        # #34 S3: the standalone CMake registration must run the same command
+        # tokens in both Python modes against the probe target.
+        root = Path(__file__).resolve().parent.parent
+        cmake = (root / 'CMakeLists.txt').read_text(encoding='utf-8')
+        self.assertIn('add_executable(test_bitexact_oracle_probe tests/test_bitexact_oracle_probe.cpp)',
+                      cmake)
+        self.assertIn('target_link_libraries(test_bitexact_oracle_probe PRIVATE hypercine_standalone)',
+                      cmake)
+        for name, flags in (('bitexact_oracle_gate', '-B'),
+                            ('bitexact_oracle_gate_optimized', '-B -O')):
+            with self.subTest(name=name):
+                block = cmake.split(f'add_test(NAME {name}\n', 1)[1]
+                block = block.split('set_tests_properties', 1)[0]
+                self.assertIn(f'COMMAND "${{Python3_EXECUTABLE}}" {flags}', block)
+                self.assertIn('tests/test_bitexact_oracle_gate.py', block)
+                self.assertIn('--probe $<TARGET_FILE:test_bitexact_oracle_probe>', block)
+        properties = cmake.split(
+            'set_tests_properties(bitexact_oracle_gate bitexact_oracle_gate_optimized', 1)[1]
+        properties = properties.split(')', 1)[0]
+        for label in ('bit-exact', 'reference-oracle', 'validation'):
+            self.assertIn(label, properties)
+        self.assertIn('TIMEOUT 300', properties)
 
     def test_backend_capability_gates_require_exit_zero_and_marker(self):
         # #653: PASS_REGULAR_EXPRESSION alone makes CTest ignore a failing exit
