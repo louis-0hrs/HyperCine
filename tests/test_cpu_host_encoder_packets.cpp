@@ -8,6 +8,7 @@
 #include "../src/core/decoder_backend.h"
 #include "../src/core/standalone_codebook.h"
 #include "hypercine/filmscan3.h"
+#include "hypercine/quality_state.h"
 
 #include <algorithm>
 #include <array>
@@ -189,12 +190,53 @@ void Compare(const HostOutput& out, const hc::Planes& reference, const hc::Plane
     ++counts.outputs;
 }
 
+// The pixel reference follows the packet's quantizers. Also bind this writer's
+// first-frame packet to the requested quality before either reader uses them.
+void CheckProfile(const Bytes& packet, const std::vector<GpuEntropyBandDescriptor>& bands,
+                  int width, int height, EncodingQuality quality) {
+    // The strict parse checked the group, index and three channel lengths.
+    // Read only the header before the first sized chunk, never the coefficients.
+    int stamps = 0, frames = 0;
+    for (size_t i = (2 + 3) * 4; i + 4 <= packet.size(); i += 4) {
+        int tag = (packet[i] << 8) | packet[i + 1];
+        if (tag >= 0x8000) tag -= 0x10000;
+        if (tag <= -0x2000) break;
+        const int value = (packet[i + 2] << 8) | packet[i + 3];
+        if (tag == -80) {
+            Require(value == int(quality), "packet quality stamp");
+            ++stamps;
+        }
+        if (tag == -69) {
+            Require(value == 1, "first packet frame number");
+            ++frames;
+        }
+    }
+    Require(stamps == 1 && frames == 1, "missing or duplicate packet stamp");
+
+    hypercine::QualityStateInput fresh;
+    fresh.quality = quality;
+    fresh.coding_width = width;
+    fresh.coding_height = height;
+    fresh.previous_fs_rate_limiter = hc::FilmScan3State{}.fs_rate_limiter;
+    const auto expected = hypercine::CalculateQualityState(fresh);
+    Require(expected.ok, "frame-zero quality state");
+    // Wire order is coarsest first. The calculator stores finest first.
+    for (int c = 0; c < 3; ++c) {
+        for (int i = 0; i < 9; ++i) {
+            const int slot = 12 * c + 4 * (2 - i / 3) + 1 + i % 3;
+            Require(bands[10 * c + 1 + i].quantization == expected.quant[slot],
+                    "packet quantizer differs from requested profile");
+        }
+    }
+}
+
 void CheckPacket(const Bytes& packet, const hc::Planes& input, EncodingQuality quality, Counts& counts) {
     std::vector<GpuEntropyBandDescriptor> bands;
     DecodeError err{};
     Require(ParseCineFormCpuHostSample(packet.data(), packet.size(), bands, &err) && bands.size() == 30,
             "strict CPU packet parse");
     const int width = input[0].width, height = input[0].height;
+    CheckProfile(packet, bands, width, height, quality);
     auto ll = [&](int c) {
         return ReadBand(packet, bands[10 * c], input[c].width / 8, height / 8, 0, counts.nonzero);
     };
@@ -259,7 +301,8 @@ int main() try {
             hc::FilmScan3Encoder encoder(size, hc::WaveletIsa::Scalar);
             encoder.SetSessionQuality(quality);
             const auto frame = encoder.Encode(input);
-            Require(encoder.session_quality() == quality && frame.state.frame_index == 0, "fresh quality session");
+            Require(encoder.session_quality() == quality && encoder.wavelet_isa() == hc::WaveletIsa::Scalar &&
+                    frame.state.frame_index == 0 && frame.state.previous_sample_bytes == 0, "fresh quality session");
             CheckPacket(Bytes(frame.sample.begin(), frame.sample.end()), input, quality, counts);
         }
     }
