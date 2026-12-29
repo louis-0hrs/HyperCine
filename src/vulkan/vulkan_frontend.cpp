@@ -2058,8 +2058,8 @@ VulkanFrontend::ResidentSession::ResidentSession(const std::shared_ptr<Impl>& ow
         const uint64_t total = frames * (st.in_frame + st.y_frame + 2ull * st.c_frame +
                                         2ull * st.low_frame + 4ull * st.band_frame);
         const uint64_t staged = frames * st.stage_frame;
-        const uint64_t widest = std::max({frames * st.in_frame, frames * st.y_frame,
-                                         frames * st.c_frame, frames * st.band_frame});
+        const uint64_t widest = (std::max)({frames * st.in_frame, frames * st.y_frame,
+                                           frames * st.c_frame, frames * st.band_frame});
         const uint64_t wire = static_cast<uint64_t>(owner->props.limits.maxStorageBufferRange);
         if (widest > wire)
             throw std::runtime_error("resident: buffer exceeds maxStorageBufferRange (" +
