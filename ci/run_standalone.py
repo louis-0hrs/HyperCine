@@ -150,6 +150,9 @@ REQUIRED = {
     'test_reference_release_inventory', 'test_compare_sdk_oracle',
     'test_compare_sdk_oracle_optimized',
     'test_generation_control', 'test_generation_control_optimized',
+    # #383: the native CPU generation contract drives the probe binary, so
+    # losing either Python-mode registration must leave the gate red.
+    'cpu_generation_contract', 'cpu_generation_contract_optimized',
     'test_rca159_witness_contract', 'test_rca160_all_channel_contract',
     'test_rca160_ledger_audit',
     'qualification_report_contract', 'cuda_output_dir_platform_contract',
@@ -739,6 +742,10 @@ REQUIRED_COMMAND_SPECS = {
     # registered ceiling is 300 s, not the 120 s static tier.
     'test_generation_control': (('{python}', '-B', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 300),
     'test_generation_control_optimized': (('{python}', '-B', '-O', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 300),
+    # #383: the native CPU generation contract binds both Python modes to the
+    # built probe executable; the registered ceiling is 120 s.
+    'cpu_generation_contract': (('{python}', '-B', '{source}/tests/test_cpu_generation_control.py', '{target:cpu_generation_probe}',), ('cpu', 'quality-control',), 120),
+    'cpu_generation_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_cpu_generation_control.py', '{target:cpu_generation_probe}',), ('cpu', 'quality-control',), 120),
     'test_rca159_witness_contract': (('{python}', '{source}/tests/test_rca159_witness.py',), ('validation',), 60),
     'test_rca160_all_channel_contract': (('{python}', '-B', '{source}/tests/test_rca160_all_channel_contract.py',), ('validation',), 900),
     'test_rca160_ledger_audit': (('{python}', '-B', '{source}/tests/test_rca160_ledger_audit.py',), ('recorded-ledger', 'validation',), 60),

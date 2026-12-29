@@ -3,6 +3,7 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Real encoder -> CpuHost contract for the small #383 generation experiment."""
 import copy
+import hashlib
 import json
 from pathlib import Path
 import subprocess
@@ -24,6 +25,21 @@ class CpuGenerationTests(unittest.TestCase):
 
     def verify(self, rows, replay):
         return native.analyze(self.source, "filmscan3", 3, rows, replay)
+
+    @staticmethod
+    def trace_digest(rows):
+        # Documented summary index: ordered compact JSON arrays of the input,
+        # packet and output SHA-256 digests plus the 30 per-generation band
+        # fingerprints. Recomputed from the rows, not from compact().
+        trace = []
+        for row in rows:
+            evidence = row["step_evidence"]
+            if len(evidence["coefficient_fnv64"]) != 30:
+                raise ValueError("expected 30 band fingerprints per generation")
+            trace.append([row["input_sha256"], evidence["packet_sha256"],
+                          row["output_sha256"], evidence["coefficient_fnv64"]])
+        return hashlib.sha256(
+            json.dumps(trace, separators=(",", ":")).encode()).hexdigest()
 
     def test_native_chain_and_fresh_process(self):
         report = self.verify(self.rows, self.replay)
@@ -91,6 +107,7 @@ class CpuGenerationTests(unittest.TestCase):
         self.assertEqual(entry["period"], 4)
         self.assertEqual(len(entry["trace_sha256"]), 64)
         self.assertEqual(len(entry["y_vs_source_psnr_db"]), 4)
+        self.assertEqual(entry["trace_sha256"], self.trace_digest(report["rows"]))
         # Both transcripts agree on this false outcome after a valid first cycle.
         bad = copy.deepcopy(rows)
         bad[-1]["output"] = self.source.hex()
