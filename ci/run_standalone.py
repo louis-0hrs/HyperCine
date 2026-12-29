@@ -209,15 +209,28 @@ def cmake_enabled(value):
 
 # Backend-dependent registrations required only when their CMake cache option
 # is enabled. Each entry is (option, command templates, label set, timeout
-# seconds, skip return code). The ordinary registration is optional,
+# seconds, skip return code). The Vulkan registration is optional,
 # software-capable evidence: it may exit 77 when no device is present.
-# Explicit --gpu-required runs remain separate native evidence, so the label
+# Explicit --gpu-required runs remain separate native evidence, so its label
 # set excludes gpu-required and the bound command is the bare target. The
 # 1800 s ceiling keeps software Vulkan (llvmpipe/lavapipe) bounded but viable.
+# The OpenCL entries use skip=None: no SKIP_RETURN_CODE or other disable/skip
+# escape is allowed, because the registered command already passes
+# --gpu-required and must fail closed when no OpenCL GPU is usable.
 CONDITIONAL_COMMAND_SPECS = {
     'vulkan_packet_parity': (
         'HYPERCINE_ENABLE_VULKAN', ('{target:test_vulkan_packet_parity}',),
         ('encoder', 'vulkan'), 1800, 77),
+    'opencl_filmscan3_gpu_parity': (
+        'HYPERCINE_ENABLE_OPENCL',
+        ('{target:test_opencl_filmscan3}', '--gpu-required'),
+        ('opencl', 'gpu-required'), 1800, None),
+    'opencl_sdk_free_contract': (
+        'HYPERCINE_ENABLE_OPENCL',
+        ('{python}', '-B', '{source}/tests/test_opencl_sdk_free.py',
+         '--binary', '{target:test_opencl_filmscan3}',
+         '--source-root', '{source}'),
+        ('opencl', 'packaging'), 120, None),
 }
 
 
@@ -910,7 +923,8 @@ def validate_conditional_commands(document, cache, source, python, build,
             if not isinstance(got, str) or (path_class(got) != path_class(want)
                                            if path_token else got != want):
                 raise ValueError('invalid conditional CTest command: ' + name)
-        properties = _backend_properties(name, matches[0], build, path_class, ('SKIP_RETURN_CODE',))
+        extra = () if skip_expected is None else ('SKIP_RETURN_CODE',)
+        properties = _backend_properties(name, matches[0], build, path_class, extra)
         labels = properties.get('LABELS')
         if (not isinstance(labels, list) or len(labels) != len(labels_expected)
                 or any(not isinstance(label, str) for label in labels)
@@ -919,9 +933,13 @@ def validate_conditional_commands(document, cache, source, python, build,
         value = properties.get('TIMEOUT')
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value != timeout_expected:
             raise ValueError('invalid conditional CTest timeout: ' + name)
-        value = properties.get('SKIP_RETURN_CODE')
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != skip_expected:
-            raise ValueError('invalid conditional CTest skip return code: ' + name)
+        if skip_expected is None:
+            if 'SKIP_RETURN_CODE' in properties:
+                raise ValueError('unexpected conditional CTest skip return code: ' + name)
+        else:
+            value = properties.get('SKIP_RETURN_CODE')
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value != skip_expected:
+                raise ValueError('invalid conditional CTest skip return code: ' + name)
 
 
 def completed_tests(path, registered):

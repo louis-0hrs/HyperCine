@@ -22,6 +22,7 @@ option(HYPERCINE_BUILD_TESTS "Build HyperCine reference tests" ON)
 option(HYPERCINE_BUILD_BENCHMARKS "Build HyperCine benchmark tool" ON)
 option(HYPERCINE_ENABLE_CUDA "Enable CUDA acceleration backends" OFF)
 option(HYPERCINE_ENABLE_METAL "Enable experimental Apple Metal FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_OPENCL "Enable experimental OpenCL stage frontend" OFF)
 option(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION "Register the named Linux NVIDIA A2/Mesa S23 test; requires HYPERCINE_S23_QUALIFIED_ENV=device=22 at test time" OFF)
 option(HYPERCINE_BUILD_QUALITY_STATE_ONLY "Build only the portable quality-state calculator and its tests" OFF)
 # Declared here, ahead of the CUDA configure block, so the policy guards below can
@@ -36,9 +37,9 @@ option(HYPERCINE_BUILD_STANDALONE "Build experimental SDK-free fixed-profile enc
 # one that surfaces.
 if(HYPERCINE_BUILD_QUALITY_STATE_ONLY AND
    (HYPERCINE_BUILD_STANDALONE OR HYPERCINE_ENABLE_CUDA OR HYPERCINE_ENABLE_METAL OR
-    HYPERCINE_ENABLE_VULKAN OR HYPERCINE_REQUIRE_EXTERNAL_DECODE))
+    HYPERCINE_ENABLE_VULKAN OR HYPERCINE_ENABLE_OPENCL OR HYPERCINE_REQUIRE_EXTERNAL_DECODE))
     message(FATAL_ERROR
-        "Quality-state-only cannot satisfy standalone, CUDA, Metal, Vulkan or external decode requests")
+        "Quality-state-only cannot satisfy standalone, CUDA, Metal, Vulkan, OpenCL or external decode requests")
 endif()
 if(HYPERCINE_ENABLE_CUDA AND NOT HYPERCINE_BUILD_UPSTREAM AND NOT HYPERCINE_BUILD_STANDALONE)
     message(FATAL_ERROR
@@ -397,7 +398,7 @@ endif()
 if(HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY)
     # Keep the regular SDK/CPU tests on the project's advertised CMake range.
     cmake_minimum_required(VERSION 3.25)
-    if(HYPERCINE_BUILD_UPSTREAM OR HYPERCINE_ENABLE_CUDA OR HYPERCINE_ENABLE_METAL OR
+    if(HYPERCINE_BUILD_UPSTREAM OR HYPERCINE_ENABLE_CUDA OR HYPERCINE_ENABLE_METAL OR HYPERCINE_ENABLE_OPENCL OR
        HYPERCINE_BUILD_STANDALONE OR HYPERCINE_BUILD_QUALITY_STATE_ONLY OR HYPERCINE_REQUIRE_EXTERNAL_DECODE)
         message(FATAL_ERROR "Task graph only mode requires SDK/GPU/other standalone modes OFF")
     endif()
@@ -612,6 +613,9 @@ endif()
 if(HYPERCINE_ENABLE_VULKAN AND NOT HYPERCINE_BUILD_STANDALONE)
     message(FATAL_ERROR "The Vulkan FilmScan3 frontend requires the SDK-free standalone build")
 endif()
+if(HYPERCINE_ENABLE_OPENCL AND NOT HYPERCINE_BUILD_STANDALONE)
+    message(FATAL_ERROR "The OpenCL stage frontend requires the SDK-free standalone build")
+endif()
 if(HYPERCINE_BUILD_STANDALONE)
     cmake_minimum_required(VERSION 3.25)
     if(HYPERCINE_BUILD_UPSTREAM)
@@ -768,6 +772,15 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_compile_definitions(hypercine_standalone PRIVATE
             HYPERCINE_VULKAN_AVAILABLE=1 VK_NO_PROTOTYPES)
         set_property(GLOBAL PROPERTY HYPERCINE_HAS_VULKAN TRUE)
+    endif()
+    if(HYPERCINE_ENABLE_OPENCL)
+        # No OpenCL SDK is required: no Khronos header is included (the stable
+        # ABI subset is private to src/opencl) and no library is linked. The ICD
+        # loader is resolved at runtime; tests/test_opencl_sdk_free.py checks
+        # that the produced binary really has no link-time OpenCL dependency.
+        target_sources(hypercine_standalone PRIVATE src/opencl/opencl_frontend.cpp)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_OPENCL_AVAILABLE=1)
+        target_link_libraries(hypercine_standalone PRIVATE ${CMAKE_DL_LIBS})
     endif()
     if(HYPERCINE_ENABLE_METAL)
         enable_language(OBJCXX)
@@ -1338,6 +1351,24 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_executable(hypercine_encode_filmscan3_metal tools/hypercine_encode_filmscan3.cpp)
             target_compile_definitions(hypercine_encode_filmscan3_metal PRIVATE HYPERCINE_METAL_AUDIT=1)
             target_link_libraries(hypercine_encode_filmscan3_metal PRIVATE hypercine_standalone)
+        endif()
+        if(HYPERCINE_ENABLE_OPENCL)
+            # GPU-required stage parity (no SKIP_RETURN_CODE: a missing GPU is red).
+            add_executable(test_opencl_filmscan3 tests/test_opencl_filmscan3.cpp)
+            target_link_libraries(test_opencl_filmscan3 PRIVATE hypercine_standalone)
+            add_test(NAME opencl_filmscan3_gpu_parity COMMAND test_opencl_filmscan3 --gpu-required)
+            set_tests_properties(opencl_filmscan3_gpu_parity PROPERTIES
+                LABELS "opencl;gpu-required" TIMEOUT 1800)
+            # The SDK-free claim is tested, not just documented: no Khronos header
+            # in the tree and no OpenCL library in the binary's import table.
+            find_package(Python3 COMPONENTS Interpreter REQUIRED)
+            add_test(NAME opencl_sdk_free_contract
+                     COMMAND "${Python3_EXECUTABLE}" -B
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_opencl_sdk_free.py"
+                     --binary $<TARGET_FILE:test_opencl_filmscan3>
+                     --source-root "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties(opencl_sdk_free_contract PROPERTIES
+                LABELS "opencl;packaging" TIMEOUT 120)
         endif()
         if(HYPERCINE_ENABLE_VULKAN)
             add_executable(test_vulkan_packet_parity tests/test_vulkan_packet_parity.cpp)
