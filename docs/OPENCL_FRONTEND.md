@@ -117,4 +117,3 @@ contract test rejected a planted `#include <CL/cl.h>` header and a binary copy
 whose import name was changed to `OPENCL64.dll`. Other vendors, drivers, native
 plane sessions and quality profiles remain NOT_RUN. The full standalone gate
 result is recorded in the Draft PR receipt.
-
