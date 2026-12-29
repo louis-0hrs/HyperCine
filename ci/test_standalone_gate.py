@@ -930,13 +930,30 @@ class ConditionalCommandBindingTests(unittest.TestCase):
 
     def test_cmake_registration_and_runner_order_match_the_spec(self):
         self.assertNotIn(self.name, REQUIRED)
-        self.assertEqual(set(runner.CONDITIONAL_COMMAND_SPECS), {self.name})
+        self.assertEqual(set(runner.CONDITIONAL_COMMAND_SPECS),
+                         {self.name, 'opencl_filmscan3_gpu_parity',
+                          'opencl_sdk_free_contract'})
         option, templates, labels, timeout, skip = \
             runner.CONDITIONAL_COMMAND_SPECS[self.name]
         self.assertEqual(option, 'HYPERCINE_ENABLE_VULKAN')
         self.assertEqual(templates, ('{target:test_vulkan_packet_parity}',))
         self.assertEqual(set(labels), {'encoder', 'vulkan'})
         self.assertNotIn('gpu-required', labels)
+        self.assertEqual(skip, 77)
+        opencl_parity = runner.CONDITIONAL_COMMAND_SPECS['opencl_filmscan3_gpu_parity']
+        self.assertEqual(opencl_parity, (
+            'HYPERCINE_ENABLE_OPENCL',
+            ('{target:test_opencl_filmscan3}', '--gpu-required'),
+            ('opencl', 'gpu-required'), 1800, None))
+        opencl_sdk = runner.CONDITIONAL_COMMAND_SPECS['opencl_sdk_free_contract']
+        self.assertEqual(opencl_sdk[0], 'HYPERCINE_ENABLE_OPENCL')
+        self.assertEqual(opencl_sdk[1], (
+            '{python}', '-B', '{source}/tests/test_opencl_sdk_free.py',
+            '--binary', '{target:test_opencl_filmscan3}',
+            '--source-root', '{source}'))
+        self.assertEqual(set(opencl_sdk[2]), {'opencl', 'packaging'})
+        self.assertEqual(opencl_sdk[3], 120)
+        self.assertIsNone(opencl_sdk[4])
         cmake = (self.root / 'CMakeLists.txt').read_text(encoding='utf-8')
         marker = ('if(HYPERCINE_ENABLE_VULKAN)\n'
                   '            add_executable(test_vulkan_packet_parity')
@@ -951,6 +968,29 @@ class ConditionalCommandBindingTests(unittest.TestCase):
         self.assertIn('SKIP_RETURN_CODE ' + str(skip), properties)
         self.assertIn('TIMEOUT ' + str(timeout), properties)
         self.assertNotIn('gpu-required', properties)
+        opencl_marker = ('if(HYPERCINE_ENABLE_OPENCL)\n'
+                         '            # GPU-required stage parity')
+        self.assertIn(opencl_marker, cmake)
+        opencl_block = cmake[cmake.index(opencl_marker):].split(
+            'if(HYPERCINE_ENABLE_VULKAN)', 1)[0]
+        self.assertIn('add_executable(test_opencl_filmscan3 '
+                      'tests/test_opencl_filmscan3.cpp)', opencl_block)
+        self.assertIn('add_test(NAME opencl_filmscan3_gpu_parity '
+                      'COMMAND test_opencl_filmscan3 --gpu-required)', opencl_block)
+        parity_properties = opencl_block.split(
+            'set_tests_properties(opencl_filmscan3_gpu_parity', 1)[1].split(')', 1)[0]
+        self.assertIn('LABELS "opencl;gpu-required"', parity_properties)
+        self.assertIn('TIMEOUT 1800', parity_properties)
+        self.assertNotIn('SKIP_RETURN_CODE', parity_properties)
+        self.assertNotIn('DISABLED', parity_properties)
+        sdk_properties = opencl_block.split(
+            'set_tests_properties(opencl_sdk_free_contract', 1)[1].split(')', 1)[0]
+        self.assertIn('LABELS "opencl;packaging"', sdk_properties)
+        self.assertIn('TIMEOUT 120', sdk_properties)
+        self.assertNotIn('SKIP_RETURN_CODE', sdk_properties)
+        self.assertNotIn('DISABLED', sdk_properties)
+        self.assertNotIn('find_package(OpenCL', cmake)
+        self.assertIn('src/opencl/opencl_frontend.cpp', cmake)
         source = (self.root / 'ci' / 'run_standalone.py').read_text(encoding='utf-8')
         call = source.index('validate_conditional_commands(document, cache, Path')
         self.assertLess(source.index('validate_required_commands(document, Path'), call)
@@ -1092,6 +1132,173 @@ class ConditionalCommandBindingTests(unittest.TestCase):
             result = json.loads((build / 'standalone-gate.json').read_text())
             self.assertEqual(result['status'], 'PASS')
             self.assertEqual(result['registered_tests'], len(off_document['tests']))
+
+
+class OpenClConditionalBindingTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+    gpu = 'opencl_filmscan3_gpu_parity'
+    sdk = 'opencl_sdk_free_contract'
+
+    @staticmethod
+    def platforms():
+        return (
+            (PurePosixPath, PurePosixPath('/Work/Project'), '/test/python',
+             PurePosixPath('/Work/Build')),
+            (PureWindowsPath, PureWindowsPath('C:/Work/Project'), 'C:/Python/python.exe',
+             PureWindowsPath('C:/Work/Build')),
+        )
+
+    @classmethod
+    def canonical_document(cls, path_class, root, python, build):
+        build_p, root_p = path_class(build), path_class(root)
+        binary = str(build_p / (
+            'test_opencl_filmscan3.exe' if path_class is PureWindowsPath
+            else 'test_opencl_filmscan3'))
+        return {'tests': [
+            {'name': cls.gpu,
+             'command': [binary, '--gpu-required'],
+             'properties': [{'name': 'LABELS', 'value': ['opencl', 'gpu-required']},
+                            {'name': 'TIMEOUT', 'value': 1800}]},
+            {'name': cls.sdk,
+             'command': [str(python), '-B',
+                         str(root_p / 'tests' / 'test_opencl_sdk_free.py'),
+                         '--binary', binary, '--source-root', str(root_p)],
+             'properties': [{'name': 'LABELS', 'value': ['opencl', 'packaging']},
+                            {'name': 'TIMEOUT', 'value': 120}]}]}
+
+    def test_enabled_registration_is_bound_and_disabled_is_not_required(self):
+        for path_class, root, python, build in self.platforms():
+            document = self.canonical_document(path_class, root, python, build)
+            for value in ('ON', 'TRUE', 'YES', 'Y', '1', '2', 'custom', 'on', 'true'):
+                cache = {'HYPERCINE_ENABLE_OPENCL': value}
+                with self.subTest(path_class=path_class.__name__, enabled=value):
+                    required = required_tests(cache)
+                    self.assertIn(self.gpu, required)
+                    self.assertIn(self.sdk, required)
+                    runner.validate_conditional_commands(
+                        document, cache, root, python, build, path_class)
+                    if path_class is PureWindowsPath:
+                        runner.validate_conditional_commands(
+                            document, cache, r'c:\work\PROJECT', r'c:\python\PYTHON.EXE',
+                            r'c:\work\build', path_class)
+                    for drop in (self.gpu, self.sdk):
+                        changed = copy.deepcopy(document)
+                        changed['tests'] = [test for test in changed['tests']
+                                            if test['name'] != drop]
+                        with self.assertRaisesRegex(ValueError, drop):
+                            runner.validate_conditional_commands(
+                                changed, cache, root, python, build, path_class)
+            for value in ('', '0', 'OFF', 'NO', 'FALSE', 'N', 'IGNORE', 'NOTFOUND',
+                          'device-NOTFOUND', 'off', 'false'):
+                cache = {'HYPERCINE_ENABLE_OPENCL': value}
+                with self.subTest(path_class=path_class.__name__, disabled=value):
+                    required = required_tests(cache)
+                    self.assertNotIn(self.gpu, required)
+                    self.assertNotIn(self.sdk, required)
+                    runner.validate_conditional_commands(
+                        {'tests': []}, cache, root, python, build, path_class)
+                    for name in (self.gpu, self.sdk):
+                        changed = copy.deepcopy(document)
+                        changed['tests'] = [test for test in changed['tests']
+                                            if test['name'] == name]
+                        with self.assertRaisesRegex(ValueError, name):
+                            runner.validate_conditional_commands(
+                                changed, cache, root, python, build, path_class)
+            self.assertEqual(required_tests({}), REQUIRED)
+
+    def test_opencl_registration_mutations_are_rejected(self):
+        for path_class, root, python, build in self.platforms():
+            cache = {'HYPERCINE_ENABLE_OPENCL': 'ON'}
+            document = self.canonical_document(path_class, root, python, build)
+            runner.validate_conditional_commands(
+                document, cache, root, python, build, path_class)
+            other_binary = str(path_class(build) / (
+                'test_vulkan_filmscan3.exe' if path_class is PureWindowsPath
+                else 'test_vulkan_filmscan3'))
+
+            def find(tests, name):
+                return next(test for test in tests if test['name'] == name)
+
+            def prop(tests, name, key, value):
+                find(tests, name)['properties'].append({'name': key, 'value': value})
+
+            mutations = {
+                'gpu-missing': (self.gpu, lambda tests: tests.remove(find(tests, self.gpu))),
+                'sdk-missing': (self.sdk, lambda tests: tests.remove(find(tests, self.sdk))),
+                'gpu-duplicate': (self.gpu, lambda tests: tests.append(
+                    copy.deepcopy(find(tests, self.gpu)))),
+                'gpu-no-flag': (self.gpu, lambda tests: find(tests, self.gpu)['command'].pop(1)),
+                'gpu-extra-arg': (self.gpu, lambda tests: find(tests, self.gpu)['command'].append(
+                    '--verbose')),
+                'gpu-other-target': (self.gpu, lambda tests: find(tests, self.gpu)['command'].__setitem__(
+                    0, other_binary)),
+                'gpu-renamed-target': (self.gpu, lambda tests: find(tests, self.gpu)['command'].__setitem__(
+                    0, find(tests, self.gpu)['command'][0].replace('filmscan3', 'other'))),
+                'gpu-labels-missing': (self.gpu, lambda tests: find(tests, self.gpu)['properties'].pop(0)),
+                'gpu-labels-subset': (self.gpu, lambda tests: find(tests, self.gpu)['properties'][0].__setitem__(
+                    'value', ['opencl'])),
+                'gpu-labels-extra': (self.gpu, lambda tests: find(tests, self.gpu)['properties'][0].__setitem__(
+                    'value', ['opencl', 'gpu-required', 'extra'])),
+                'gpu-labels-other': (self.gpu, lambda tests: find(tests, self.gpu)['properties'][0].__setitem__(
+                    'value', ['opencl', 'encoder'])),
+                'gpu-timeout': (self.gpu, lambda tests: find(tests, self.gpu)['properties'][1].__setitem__(
+                    'value', 1801)),
+                'gpu-timeout-float': (self.gpu, lambda tests: find(tests, self.gpu)['properties'][1].__setitem__(
+                    'value', 1800.5)),
+                'gpu-timeout-bool': (self.gpu, lambda tests: find(tests, self.gpu)['properties'][1].__setitem__(
+                    'value', True)),
+                'gpu-timeout-string': (self.gpu, lambda tests: find(tests, self.gpu)['properties'][1].__setitem__(
+                    'value', '1800')),
+                'gpu-timeout-missing': (self.gpu, lambda tests: find(tests, self.gpu)['properties'].pop(1)),
+                'gpu-skip-return-code': (self.gpu, lambda tests: prop(
+                    tests, self.gpu, 'SKIP_RETURN_CODE', 77)),
+                'gpu-disabled': (self.gpu, lambda tests: prop(tests, self.gpu, 'DISABLED', True)),
+                'gpu-will-fail': (self.gpu, lambda tests: prop(tests, self.gpu, 'WILL_FAIL', True)),
+                'gpu-pass-regex': (self.gpu, lambda tests: prop(
+                    tests, self.gpu, 'PASS_REGULAR_EXPRESSION', ['PASS'])),
+                'gpu-skip-regex': (self.gpu, lambda tests: prop(
+                    tests, self.gpu, 'SKIP_REGULAR_EXPRESSION', ['SKIP'])),
+                'gpu-fail-regex': (self.gpu, lambda tests: prop(
+                    tests, self.gpu, 'FAIL_REGULAR_EXPRESSION', ['FAIL'])),
+                'gpu-environment': (self.gpu, lambda tests: prop(
+                    tests, self.gpu, 'ENVIRONMENT', ['X=1'])),
+                'gpu-run-serial': (self.gpu, lambda tests: prop(
+                    tests, self.gpu, 'RUN_SERIAL', True)),
+                'gpu-wrong-directory': (self.gpu, lambda tests: prop(
+                    tests, self.gpu, 'WORKING_DIRECTORY', str(root))),
+                'gpu-duplicate-labels': (self.gpu, lambda tests: prop(
+                    tests, self.gpu, 'LABELS', ['opencl', 'gpu-required'])),
+                'sdk-other-binary': (self.sdk, lambda tests: find(tests, self.sdk)['command'].__setitem__(
+                    4, other_binary)),
+                'sdk-missing-source-root': (self.sdk, lambda tests: find(tests, self.sdk)['command'].pop(5)),
+                'sdk-source-root-other': (self.sdk, lambda tests: find(tests, self.sdk)['command'].__setitem__(
+                    6, str(path_class(root).parent / 'other'))),
+                'sdk-other-script': (self.sdk, lambda tests: find(tests, self.sdk)['command'].__setitem__(
+                    2, str(path_class(root) / 'tests' / 'other.py'))),
+                'sdk-optimized-flag': (self.sdk, lambda tests: find(tests, self.sdk)['command'].insert(
+                    2, '-O')),
+                'sdk-labels-missing': (self.sdk, lambda tests: find(tests, self.sdk)['properties'].pop(0)),
+                'sdk-labels-subset': (self.sdk, lambda tests: find(tests, self.sdk)['properties'][0].__setitem__(
+                    'value', ['opencl'])),
+                'sdk-labels-extra': (self.sdk, lambda tests: find(tests, self.sdk)['properties'][0].__setitem__(
+                    'value', ['opencl', 'packaging', 'extra'])),
+                'sdk-timeout': (self.sdk, lambda tests: find(tests, self.sdk)['properties'][1].__setitem__(
+                    'value', 121)),
+                'sdk-timeout-bool': (self.sdk, lambda tests: find(tests, self.sdk)['properties'][1].__setitem__(
+                    'value', True)),
+                'sdk-timeout-missing': (self.sdk, lambda tests: find(tests, self.sdk)['properties'].pop(1)),
+                'sdk-skip-return-code': (self.sdk, lambda tests: prop(
+                    tests, self.sdk, 'SKIP_RETURN_CODE', 77)),
+                'sdk-disabled': (self.sdk, lambda tests: prop(tests, self.sdk, 'DISABLED', True)),
+                'sdk-will-fail': (self.sdk, lambda tests: prop(tests, self.sdk, 'WILL_FAIL', True)),
+            }
+            for label, (name, mutate) in mutations.items():
+                changed = copy.deepcopy(document)
+                mutate(changed['tests'])
+                with self.subTest(path_class=path_class.__name__, label=label), \
+                     self.assertRaisesRegex(ValueError, name):
+                    runner.validate_conditional_commands(
+                        changed, cache, root, python, build, path_class)
 
 
 class RequiredCommandFixtureSourceTests(unittest.TestCase):
