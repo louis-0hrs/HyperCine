@@ -138,7 +138,8 @@ def _synthetic_project(initial_calls, binding_block):
 
 
 class CudaMultigeometryToolsRegistrationTests(unittest.TestCase):
-    def configure(self, root, tools, register_test=True, define_target=True):
+    def configure(self, root, tools, register_test=True, define_target=True,
+                  reject_semicolon=False):
         source = _source()
         initial, binding_block, _, _ = _extract_registration(source)
         project = root / "project"
@@ -154,6 +155,12 @@ class CudaMultigeometryToolsRegistrationTests(unittest.TestCase):
             "-DHYPERCINE_FFPROBE_EXECUTABLE=" + tools[1],
         ]
         completed = subprocess.run(command, capture_output=True, text=True, timeout=60)
+        if reject_semicolon:
+            self.assertNotEqual(completed.returncode, 0)
+            self.assertIn("CUDA multigeometry tool paths cannot contain semicolons",
+                          " ".join(completed.stderr.split()))
+            self.assertNotIn("private-sentinel", completed.stderr)
+            return
         self.assertEqual(completed.returncode, 0, completed.stderr)
         return subprocess.check_output(
             ["ctest", "--test-dir", str(build), "-C", "Release", "--show-only=json-v1"],
@@ -172,15 +179,36 @@ class CudaMultigeometryToolsRegistrationTests(unittest.TestCase):
         self.assertIsNotNone(
             environment,
             "registration has no ENVIRONMENT; configured FFmpeg/ffprobe paths are not passed")
-        self.assertEqual(set(environment), {
+        self.assertCountEqual(environment, [
             FFMPEG_ENV + "=" + FFMPEG_VALUE,
             FFPROBE_ENV + "=" + FFPROBE_VALUE,
-        })
+        ])
         self.assertEqual(set(properties.get("LABELS", [])), {"cuda", "gpu-required"})
         self.assertEqual(properties.get("TIMEOUT"), 1800.0)
         for forbidden in ("SKIP_RETURN_CODE", "SKIP_REGULAR_EXPRESSION",
                           "PASS_REGULAR_EXPRESSION", "WILL_FAIL", "DISABLED"):
             self.assertNotIn(forbidden, properties)
+
+    def test_spaces_survive_in_both_paths(self):
+        tools = ("media tools/ffmpeg", "other tools/ffprobe")
+        with tempfile.TemporaryDirectory(prefix="cuda-tools-spaces-") as temporary:
+            document = self.configure(Path(temporary), tools)
+        self.assertCountEqual(self.registration_properties(document)["ENVIRONMENT"], [
+            FFMPEG_ENV + "=" + tools[0], FFPROBE_ENV + "=" + tools[1]])
+
+    def test_semicolon_in_either_path_is_rejected_without_printing_it(self):
+        for tools in (("private-sentinel;sub/ffmpeg", FFPROBE_VALUE),
+                      (FFMPEG_VALUE, "private-sentinel;sub/ffprobe")):
+            with self.subTest(tools=tools), \
+                    tempfile.TemporaryDirectory(prefix="cuda-tools-list-") as temporary:
+                self.configure(Path(temporary), tools, reject_semicolon=True)
+
+    def test_one_tool_does_not_export_a_partial_environment(self):
+        for tools in ((FFMPEG_VALUE, ""), ("", FFPROBE_VALUE)):
+            with self.subTest(tools=tools), \
+                    tempfile.TemporaryDirectory(prefix="cuda-tools-partial-") as temporary:
+                document = self.configure(Path(temporary), tools)
+                self.assertNotIn("ENVIRONMENT", self.registration_properties(document))
 
     def test_registration_is_guarded_when_cuda_is_off(self):
         source = _source()

@@ -1992,6 +1992,11 @@ if(HYPERCINE_BUILD_STANDALONE)
             # through its own CTest environment, not through shell overrides.
             # Guard the target: CPU-only builds do not register this test.
             if(TARGET test_cuda_multigeometry AND TEST cuda_filmscan3_multigeometry_sequence)
+                # CTest splits ENVIRONMENT at semicolons, even inside tool paths.
+                if(HYPERCINE_FFMPEG_EXECUTABLE MATCHES ";" OR
+                   HYPERCINE_FFPROBE_EXECUTABLE MATCHES ";")
+                    message(FATAL_ERROR "CUDA multigeometry tool paths cannot contain semicolons")
+                endif()
                 set_tests_properties(cuda_filmscan3_multigeometry_sequence PROPERTIES
                     ENVIRONMENT "HYPERCINE_FFMPEG_EXECUTABLE=${HYPERCINE_FFMPEG_EXECUTABLE};HYPERCINE_FFPROBE_EXECUTABLE=${HYPERCINE_FFPROBE_EXECUTABLE}")
             endif()
