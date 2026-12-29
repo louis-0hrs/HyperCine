@@ -162,15 +162,20 @@ def documented_baseline_mismatches(docstring, expected):
     return [] if tokens == [expected] else tokens or ['no documented commit']
 
 
+def tracked_names(root):
+    # Rebuilding the native Windows environment with putenv can drop empty
+    # GIT_CONFIG_VALUE_n entries. Pass the complete Python mapping to Git,
+    # including the index selected by temporary fixtures.
+    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
+                             capture_output=True, check=True, env=os.environ.copy(),
+                             timeout=30).stdout
+    return (raw.decode('utf-8') for raw in listing.split(b'\0') if raw)
+
+
 def unregistered_carriers(root):
     """Markdown that quotes a reference pin without being classified above."""
-    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
-                             capture_output=True, check=True).stdout
     carriers = []
-    for raw in listing.split(b'\0'):
-        if not raw:
-            continue
-        name = raw.decode('utf-8')
+    for name in tracked_names(root):
         if (not name.endswith('.md') or name.startswith('upstream/')
                 or name in DOCUMENTED_PINS or name in RECEIPT_DOCUMENTS):
             continue
@@ -182,13 +187,8 @@ def unregistered_carriers(root):
 
 def unregistered_compiled_carriers(root):
     """C/C++ sources that quote a reference pin without being classified above."""
-    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
-                             capture_output=True, check=True).stdout
     carriers = []
-    for raw in listing.split(b'\0'):
-        if not raw:
-            continue
-        name = raw.decode('utf-8')
+    for name in tracked_names(root):
         if (not name.endswith(COMPILED_PIN_EXTENSIONS)
                 or name.startswith('upstream/') or name in COMPILED_PIN_CARRIERS):
             continue
@@ -200,13 +200,8 @@ def unregistered_compiled_carriers(root):
 
 def unregistered_python_carriers(root):
     """Python sources that quote a reference pin without being classified above."""
-    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
-                             capture_output=True, check=True).stdout
     carriers = []
-    for raw in listing.split(b'\0'):
-        if not raw:
-            continue
-        name = raw.decode('utf-8')
+    for name in tracked_names(root):
         if (not name.endswith('.py') or name.startswith('upstream/')
                 or name in PYTHON_PIN_CARRIERS or name in PYTHON_PIN_SOURCES):
             continue
@@ -269,7 +264,7 @@ class FrozenUpstreamTests(unittest.TestCase):
         return result.stdout
 
     def verify(self, repo=None):
-        with patch.dict(os.environ, self.env, clear=True):
+        with patch.object(os, 'environ', self.env):
             return verify_upstream(repo or self.repo, expected_tree=self.tree)
 
     def test_fixture_copy_cannot_mutate_seed_bytes_or_index(self):
@@ -283,6 +278,28 @@ class FrozenUpstreamTests(unittest.TestCase):
         self.assertEqual(seed_index.read_bytes(), original_index)
         with self.assertRaisesRegex(ValueError, 'upstream index'):
             self.verify()
+
+    def test_carrier_scans_use_fixture_index_with_empty_git_config(self):
+        # Only the explicit child environment selects this second, real index.
+        # An inherited process environment would scan the original index instead.
+        env = self.env.copy()
+        env['GIT_INDEX_FILE'] = str(self.repo / '.git' / 'alternate-index')
+        slot = int(env.get('GIT_CONFIG_COUNT', '0'))
+        env['GIT_CONFIG_COUNT'] = str(slot + 1)
+        env[f'GIT_CONFIG_KEY_{slot}'] = 'hypercine.empty'
+        env[f'GIT_CONFIG_VALUE_{slot}'] = ''
+        cases = [('policy.md', unregistered_carriers),
+                 ('policy.cpp', unregistered_compiled_carriers),
+                 ('policy.py', unregistered_python_carriers)]
+        for name, _ in cases:
+            (self.repo / name).write_text(FROZEN_UPSTREAM_BASELINE + '\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(self.repo), 'add', '--', *(name for name, _ in cases)],
+                       capture_output=True, check=True, env=env, timeout=30)
+        with patch.object(os, 'environ', env):
+            for name, scan in cases:
+                with self.subTest(name=name):
+                    self.assertEqual(scan(self.repo), [name])
+        self.assertEqual(self.git('ls-files', '-z'), b'upstream/reference.txt\0')
 
     def test_clean_reference_passes(self):
         self.assertEqual(self.verify(), self.tree)
@@ -562,7 +579,7 @@ class DocumentedPinTests(unittest.TestCase):
             subprocess.run(['git', '-C', str(root), 'add', '--',
                             historical_name, *policy_names], capture_output=True,
                            check=True, env=environment, timeout=30)
-            with patch.dict(os.environ, environment, clear=True):
+            with patch.object(os, 'environ', environment):
                 self.assertEqual(unregistered_carriers(root), policy_names)
                 # Classifying a current carrier means naming its expected pin.
                 with patch.dict(DOCUMENTED_PINS,
