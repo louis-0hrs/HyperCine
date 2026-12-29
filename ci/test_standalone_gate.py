@@ -701,11 +701,13 @@ class RequiredCommandBindingTests(unittest.TestCase):
             runner.validate_required_commands(document, root, python, build, path_class, tools, metal=True)
         runner.validate_required_commands(document, root, python, build, path_class, tools)
 
-    def test_reduced_decode_preserves_exit_status_and_registration_directory(self):
+    def test_cpu_decode_preserves_exit_status_and_registration_directory(self):
         for path_class, root, python, build, tools in self.platforms():
             ext = '.exe' if path_class is PureWindowsPath else ''
             nested = build / 'tests' / 'reduced_decode_reference'
             for name, directory, executable, args in (
+                    ('test_decoder_cpu', build, 'test_decoder_cpu', []),
+                    ('cpu_host_picture', build, 'test_cpu_host_picture', []),
                     ('cpu_host_picture_reduced', build, 'test_cpu_host_picture', ['reduced']),
                     ('reduced_decode_reference', nested, 'test_reduced_decode_reference', [])):
                 doc = self.required_document(path_class, root, python, build, tools)
