@@ -5,6 +5,7 @@
 """Run the complete standalone gate; missing or skipped tests are failures."""
 import argparse
 import ast
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -265,11 +266,13 @@ def invalidate_results(build):
 
 
 def registered_tests(document, required=None):
-    names = [test['name'] for test in document['tests']]
-    missing = (REQUIRED if required is None else required) - set(names)
-    if missing or len(names) != len(set(names)):
-        raise ValueError('missing/duplicate CTest registrations: ' + str(sorted(missing)))
-    return set(names)
+    counts = Counter(test['name'] for test in document['tests'])
+    names = set(counts)
+    missing = (REQUIRED if required is None else required) - names
+    duplicates = {name for name, count in counts.items() if count > 1}
+    if missing or duplicates:
+        raise ValueError('missing/duplicate CTest registrations: ' + str(sorted(missing | duplicates)))
+    return names
 
 
 def validate_compat_commands(document, source, python, path_class=Path):
@@ -869,6 +872,9 @@ def validate_required_commands(document, source, python, build, path_class=Path,
         matches = [test for test in document['tests'] if test.get('name') == name]
         if len(matches) != 1:
             raise ValueError('missing/duplicate required CTest registration: ' + name)
+        if name in ('cpu_generation_contract', 'cpu_generation_contract_optimized'):
+            # Both trace checks must propagate a failed Python assertion to CTest.
+            _backend_properties(name, matches[0], build, path_class, ())
         actual = matches[0].get('command')
         if not isinstance(actual, list) or len(actual) != len(spec['command']):
             raise ValueError('invalid required CTest command: ' + name)

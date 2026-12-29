@@ -583,6 +583,23 @@ class RequiredCommandBindingTests(unittest.TestCase):
                         runner.validate_required_commands(document, PurePosixPath('/work/project'),
                                                           python, build, path_class, tools)
 
+    def test_cpu_generation_controls_preserve_child_failures(self):
+        for path_class, root, python, build, tools in self.platforms():
+            doc = self.required_document(path_class, root, python, build, tools)
+            for name in ('cpu_generation_contract', 'cpu_generation_contract_optimized'):
+                entry = self.entry(doc, name)
+                props = entry['properties']
+                entry['properties'] = props + [{'name': 'WORKING_DIRECTORY', 'value': str(build)}]
+                runner.validate_required_commands(doc, root, python, build, path_class, tools)
+                for key, value in (('DISABLED', True), ('WILL_FAIL', True), ('SKIP_RETURN_CODE', 1),
+                                   ('PASS_REGULAR_EXPRESSION', ['.']), ('SKIP_REGULAR_EXPRESSION', ['.']),
+                                   ('WORKING_DIRECTORY', str(root)), ('TIMEOUT', 120)):
+                    with self.subTest(platform=path_class.__name__, name=name, key=key):
+                        entry['properties'] = props + [{'name': key, 'value': value}]
+                        with self.assertRaisesRegex(ValueError, name):
+                            runner.validate_required_commands(doc, root, python, build, path_class, tools)
+                entry['properties'] = props
+
     def test_required_command_binding_mutations_are_rejected(self):
         # Representative names cover every mutation class and each command
         # shape (Python options, source files, build targets, embedded
@@ -19451,6 +19468,19 @@ class StandaloneGateTests(unittest.TestCase):
                 with self.assertRaisesRegex(ValueError, name):
                     registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
 
+    def test_cpu_generation_duplicate_reports_all_affected_names(self):
+        names = ('cpu_generation_contract', 'cpu_generation_contract_optimized')
+        for duplicate, other in (names, names[::-1]):
+            for missing in (None, other):
+                with self.subTest(duplicate=duplicate, missing=missing):
+                    tests = [{'name': name} for name in REQUIRED if name != missing]
+                    tests.append({'name': duplicate})
+                    with self.assertRaises(ValueError) as caught:
+                        registered_tests({'tests': tests})
+                    affected = [duplicate] if missing is None else sorted(names)
+                    self.assertEqual(str(caught.exception),
+                                     f'missing/duplicate CTest registrations: {affected}')
+
     def test_cpu_generation_contract_specs_bind_probe_and_timeout(self):
         for name, flags in (('cpu_generation_contract', ('-B',)),
                             ('cpu_generation_contract_optimized', ('-B', '-O'))):
@@ -19473,20 +19503,23 @@ class StandaloneGateTests(unittest.TestCase):
                       cmake)
         self.assertIn('target_link_libraries(cpu_generation_probe PRIVATE HyperCine::Decoder hypercine_standalone)',
                       cmake)
+
+        # Check each invocation separately so arguments from the optimized
+        # command cannot mask a missing argument in the ordinary command.
+        def arguments(prefix):
+            matches = re.findall(r'^[ \t]*' + re.escape(prefix) + r'\s+([^)]*)\)', cmake, re.MULTILINE)
+            self.assertEqual(len(matches), 1, f'expected one CMake registration for {prefix}')
+            return ' '.join(matches[0].split())
+
         for name, flags in (('cpu_generation_contract', '-B'),
                             ('cpu_generation_contract_optimized', '-B -O')):
             with self.subTest(name=name):
-                block = cmake.split(f'add_test(NAME {name} COMMAND ', 1)[1]
-                block = block.split('set_tests_properties', 1)[0]
-                self.assertIn(f'"${{Python3_EXECUTABLE}}" {flags}', block)
-                self.assertIn('tests/test_cpu_generation_control.py', block)
-                self.assertIn('$<TARGET_FILE:cpu_generation_probe>', block)
-        properties = cmake.split(
-            'set_tests_properties(cpu_generation_contract cpu_generation_contract_optimized', 1)[1]
-        properties = properties.split(')', 1)[0]
-        for label in ('cpu', 'quality-control'):
-            self.assertIn(label, properties)
-        self.assertIn('TIMEOUT 120', properties)
+                self.assertEqual(arguments(f'add_test(NAME {name} COMMAND'),
+                                 f'"${{Python3_EXECUTABLE}}" {flags} '
+                                 '"${PROJECT_SOURCE_DIR}/tests/test_cpu_generation_control.py" '
+                                 '$<TARGET_FILE:cpu_generation_probe>')
+        self.assertEqual(arguments('set_tests_properties(cpu_generation_contract cpu_generation_contract_optimized'),
+                         'PROPERTIES LABELS "cpu;quality-control" TIMEOUT 120')
 
     def check_xml(self, xml, names, expect_error):
         with tempfile.TemporaryDirectory() as directory:
