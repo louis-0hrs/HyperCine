@@ -32,6 +32,7 @@ FROZEN_UPSTREAM_BASELINE = '11574d0295771edccadd17af14af74a539f924c7'
 # project context. A rotation cannot be found by scanning for the right value,
 # so each carrier is named here and checked for the pins it quotes.
 DOCUMENTED_PINS = {
+    "docs/validation/CPU_HOST_PICTURE.md": (FROZEN_UPSTREAM_BASELINE,),
     'README.md': (FROZEN_UPSTREAM_BASELINE,),
     'AGENTS.md': (FROZEN_UPSTREAM_BASELINE,),
     'THIRD_PARTY_NOTICES.md': (FROZEN_UPSTREAM_BASELINE,),
@@ -111,6 +112,7 @@ COMPILED_PIN_EXTENSIONS = ('.c', '.cc', '.cpp', '.cxx', '.cu', '.cuh',
 # generated evidence, a stale value is wrong, so each must state the current
 # pins it is registered with; a newly quoted pin must be classified too.
 PYTHON_PIN_CARRIERS = {
+    "tools/observe_cpu_host_picture_sdk.py": (FROZEN_UPSTREAM_TREE,),
     'ci/build_rca159_evidence.py': (FROZEN_UPSTREAM_BASELINE,),
     'tests/decoder_differential/compare.py': (FROZEN_UPSTREAM_BASELINE,),
     'tests/test_windows_reference_process.py': (FROZEN_UPSTREAM_BASELINE,),
