@@ -103,6 +103,28 @@ remain exact and the next finer level must fail. Damaging that band's
 trailer must fail even at the reduced level. Counts exclude these repeated
 reads. No external image files are needed for the synthetic controls.
 
+### Fresh native packets
+
+The standalone test `cpu_host_encoder_packets` feeds padded, asymmetric
+Y/Cr/Cb ramps and edges to a fresh scalar encoder session at each of Low,
+Medium, High, FilmScan 1, 2 and 3. It covers 128×72, 128×128, 384×216,
+1280×720, 1920×1080 and 1920×1088. All 36 packets must contain nonzero
+detail at every inverse level. The public single-slot decoder supplies
+144 pictures in Y/Cb/Cr order.
+
+The test shares the strict packet parser and codebook literals with the
+implementation. It reads the VLC bits separately, reconstructs the signed
+coefficients and gathers each inverse sample with a floating-point
+calculation on exact binary fractions. It compares all active p10 values
+at the corresponding wavelet level. Full, Half, Quarter and Eighth cover
+62,312,448, 15,578,112, 3,894,528 and 973,632 values respectively.
+The FilmScan 3 Full pictures also have to exceed 35 dB against the source
+on each of 18 planes. That separate lossy comparison uses a peak of 1023.
+
+These encoder sizes have aligned band widths. The synthetic packets above
+cover odd LL widths and row gaps. This test needs no SDK or private media
+and provides no independent parser or external compatibility qualification.
+
 ### Reproduce
 
 ```sh
@@ -112,7 +134,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DHYPERCINE_BUILD_TESTS=ON -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=ON
 cmake --build build --parallel 2
 ctest --test-dir build -C Release --output-on-failure \
-  -R '^(test_decoder_cpu|cpu_host_picture(_reduced)?|reduced_decode_reference)$'
+  -R '^(test_decoder_cpu|cpu_host_picture(_reduced)?|cpu_host_encoder_packets|reduced_decode_reference)$'
 ```
 
 The strict standalone suite separately runs external interoperability

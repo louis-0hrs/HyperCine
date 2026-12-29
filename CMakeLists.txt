@@ -826,6 +826,11 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(test_decoder_cpu PROPERTIES
             LABELS "cpu;decoder" TIMEOUT 60)
         hypercine_add_cpu_host_picture_test()
+        # #782: compare all four CPU output levels with fresh scalar CFHD packets.
+        add_executable(test_cpu_host_encoder_packets tests/test_cpu_host_encoder_packets.cpp)
+        target_link_libraries(test_cpu_host_encoder_packets PRIVATE HyperCine::Decoder hypercine_standalone)
+        add_test(NAME cpu_host_encoder_packets COMMAND test_cpu_host_encoder_packets)
+        set_tests_properties(cpu_host_encoder_packets PROPERTIES LABELS "cpu;decoder" TIMEOUT 180)
         # Issue #303 S4: bind the real standalone encoder artifact to the
         # real scanner. These two CTests live only in the standalone test
         # block; the regular build returns before add_subdirectory(tests).

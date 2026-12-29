@@ -427,7 +427,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 168)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 169)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
         self.assertEqual(len(paths), 71)
         self.assertEqual(len(set(paths)), 71)
@@ -590,7 +590,8 @@ class RequiredCommandBindingTests(unittest.TestCase):
             'cuda_output_dir_platform_contract', 'test_compare_sdk_oracle_optimized',
             'filmscan3_geometry_reference_p10', 'filmscan3_fixture_integrity',
             'filmscan3_autonomous_manifest', 'standalone_oracle_fixtures',
-            'cpu_isa_selection', 'wavelet_neon_bounds', 'rgb444_rg48_allocation_failure',
+            'cpu_host_encoder_packets', 'cpu_isa_selection', 'wavelet_neon_bounds',
+            'rgb444_rg48_allocation_failure',
             'windows_reference_report_artifact', 'qualification_report_contract',
             'media_asic_boundary_contract_optimized', 'launch_guard_and_cg709_compose',
         ) + tuple(runner.COMPAT_COMMAND_PROPERTIES)
@@ -653,6 +654,24 @@ class RequiredCommandBindingTests(unittest.TestCase):
                 def missing(changed, name=name):
                     changed['tests'].remove(self.entry(changed, name))
                 check(name, 'missing', missing)
+
+    def test_cpu_host_encoder_packets_requires_an_ordinary_exit_status(self):
+        name = 'cpu_host_encoder_packets'
+        for path_class, root, python, build, tools in self.platforms():
+            doc = self.required_document(path_class, root, python, build, tools)
+            entry = self.entry(doc, name)
+            target = 'test_cpu_host_encoder_packets' + ('.exe' if path_class is PureWindowsPath else '')
+            self.assertEqual(entry['command'], [str(build / target)])
+            props = entry['properties']
+            entry['properties'] = props + [{'name': 'WORKING_DIRECTORY', 'value': str(build)}]
+            runner.validate_required_commands(doc, root, python, build, path_class, tools)
+            for key, value in (('DISABLED', True), ('WILL_FAIL', True), ('SKIP_RETURN_CODE', 1),
+                               ('PASS_REGULAR_EXPRESSION', ['.']), ('SKIP_REGULAR_EXPRESSION', ['.']),
+                               ('WORKING_DIRECTORY', str(build / 'other')), ('TIMEOUT', 180)):
+                with self.subTest(platform=path_class.__name__, key=key):
+                    entry['properties'] = props + [{'name': key, 'value': value}]
+                    with self.assertRaisesRegex(ValueError, name):
+                        runner.validate_required_commands(doc, root, python, build, path_class, tools)
 
     def test_metal_workspace_commands_are_bound(self):
         path_class, root, python, build, tools = self.platforms()[0]
@@ -737,7 +756,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 168)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 169)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -1127,7 +1146,7 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         return bindings
 
     def test_six_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 168)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 169)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
         self.assertEqual(len(paths), 77)
@@ -1201,7 +1220,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         return paths
 
     def test_six_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 168)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 169)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -2321,7 +2340,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 168
+    specifications = 169
     fixture_files = 4
     fixture_directories = 2
     fixture_paths = 6
@@ -2529,7 +2548,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_107_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 168)
+        self.assertEqual(len(specs), 169)
         with_path, roots, other = self.source_token_bindings(specs)
         self.assertEqual((len(with_path), len(roots), other), (110, 2, 0))
         self.assertEqual(len(with_path) + len(roots) + other, 112)
@@ -2592,7 +2611,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (168, 112, 110, 2, 0, 77, 71, 66, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
+            (169, 112, 110, 2, 0, 77, 71, 66, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
             self.assertEqual((len(paths), len(files), len(directories)), (6, 4, 2))

@@ -144,6 +144,7 @@ REQUIRED = {
     # #16 S1: losing the decoder facade's CPU/CUDA-off contract would let the
     # BackendUnavailable stub disappear without the gate noticing.
     'test_decoder_cpu', 'cpu_host_picture', 'cpu_host_picture_reduced',
+    'cpu_host_encoder_packets',
     # SDK-free Python contracts shared with the regular test tree; they are
     # registered by hypercine_register_sdk_free_contracts(), so their absence
     # from this inventory would let a dropped registration stay green.
@@ -612,6 +613,7 @@ REQUIRED_COMMAND_SPECS = {
     'cpu_isa_selection': (('{target:test_cpu_isa}',), ('cpu', 'isa',), 60),
     'cpu_host_picture': (('{target:test_cpu_host_picture}',), ('cpu', 'decoder',), 60),
     'cpu_host_picture_reduced': (('{target:test_cpu_host_picture}', 'reduced'), ('cpu', 'decoder',), 60),
+    'cpu_host_encoder_packets': (('{target:test_cpu_host_encoder_packets}',), ('cpu', 'decoder',), 180),
     'test_decoder_cpu': (('{target:test_decoder_cpu}',), ('cpu', 'decoder',), 60),
     'cuda_output_dir_platform_contract': (('{python}', '-B', '{source}/tests/test_cuda_output_dir_platform.py',), ('cuda', 'no-gpu', 'output-dir', 'platform-required',), 120),
     'dialect_capability_proof': (('{target:test_dialect_capability_proof}',), ('api', 'cpu',), 60),
@@ -875,6 +877,9 @@ def validate_required_commands(document, source, python, build, path_class=Path,
             if not isinstance(got, str) or (path_class(got) != path_class(want)
                                            if path_token else got != want):
                 raise ValueError('invalid required CTest command: ' + name)
+        if name == 'cpu_host_encoder_packets':
+            # A pixel mismatch must fail even when the executable and labels are correct.
+            _backend_properties(name, matches[0], build, path_class, ())
         if name in METAL_WORKSPACE_COMMAND_SPECS:
             # The peak probe measures shared device allocation in isolation.
             peak = name == 'filmscan3_metal_workspace_peak'
