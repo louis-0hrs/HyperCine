@@ -662,6 +662,27 @@ class Studies(RecordTest):
         rows, controls, kernel_rows = studies.tables()
         self.assertEqual((8, 8, 12), (len(rows), len(controls), len(kernel_rows)))
 
+    def test_kernel_pin_is_documented(self):
+        notes = (HERE / "RESEARCH.md").read_text(encoding="utf-8")
+        self.assertIn(studies.KERNEL_CODE_COMMIT, notes)
+        self.assertIn(studies.KERNEL_CODE_TREE, notes)
+
+    def test_merged_copy_identity_is_line_ending_independent(self):
+        body = b'{"a": 1}\n'
+        for source_eol, copy_eol in ((b"\n", b"\n"), (b"\n", b"\r\n"),
+                                     (b"\r\n", b"\n"), (b"\r\n", b"\r\n")):
+            with self.subTest(source=source_eol, copy=copy_eol):
+                root = self.root / ("eol-%d-%d" % (len(source_eol), len(copy_eol)))
+                source = root / studies.KERNEL_SOURCE_PATH
+                copy = root / studies.KERNEL_PATH
+                source.parent.mkdir(parents=True)
+                copy.parent.mkdir(parents=True)
+                source.write_bytes(body.replace(b"\n", source_eol))
+                copy.write_bytes(body.replace(b"\n", copy_eol))
+                self.assertTrue(studies.evidence_matches_merged_source(root))
+                copy.write_bytes(body.replace(b"\n", copy_eol).replace(b"1", b"2"))
+                self.assertFalse(studies.evidence_matches_merged_source(root))
+
     def test_metal_projection_and_tamper_controls(self):
         data = self.evidence(studies.METAL_PATH)
         rows = studies.metal_rows(data)
@@ -687,6 +708,38 @@ class Studies(RecordTest):
         bad = copy.deepcopy(data)
         bad["scenarios"][1]["scenario"] = 0
         with self.assertRaisesRegex(ValueError, "duplicate"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][0]["width"] = 1280
+        with self.assertRaisesRegex(ValueError, "scenario 0 shape"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][3]["frames_per_trial"] = 32
+        with self.assertRaisesRegex(ValueError, "scenario 3 window"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][2]["warm_n"] = 85
+        with self.assertRaisesRegex(ValueError, "scenario 2 window"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][2]["warm_n"] = 84.0
+        with self.assertRaisesRegex(ValueError, "scenario 2 window"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][1]["metal"]["fps"] = 1.0
+        with self.assertRaisesRegex(ValueError, "scenario 1 metal rate disagrees"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][4]["cpu"]["min_ms"] = 999.0
+        with self.assertRaisesRegex(ValueError, "latency order"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][2]["ordered_input_sha256"] = "abc"
+        with self.assertRaisesRegex(ValueError, "scenario 2 input digest"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][0]["metal"]["first_frame_mean_ms"] = 0
+        with self.assertRaisesRegex(ValueError, "first_frame_mean_ms"):
             studies.metal_rows(bad)
         bad = copy.deepcopy(data)
         bad["scenarios"][5]["overlap_slots"]["warm_n"] = 0

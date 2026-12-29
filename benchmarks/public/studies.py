@@ -24,15 +24,26 @@ METAL_SOURCE_TREE = "8ba3c8668e9ed4bdd2122a2f53067ac06395cec6"
 METAL_CPP_SHA256 = "59047654fd60e9810b7e3cfdfef2e3ae20a62f960a914736433762d96d13abf9"
 
 KERNEL_PATH = "benchmarks/public/evidence/tesla-m4-20261225.json"
+KERNEL_SOURCE_PATH = "docs/validation/ISSUE34_S7_MEDIA_MEASUREMENT_20261225.json"
 KERNEL_DIGEST = "b6da900896977d7b629485e7a589ba387277348b70ab9cdd9424eee2183fa861"
 KERNEL_CODE_COMMIT = "2eb642b5b3181f2a78bab681e08b8b7683fa9c8f"
+KERNEL_CODE_TREE = "f85484f3f442a7842730ad46ba4f58285c68afb2"
 
-UHD_SCENARIOS = (
-    (5, "flat mid-gray"),
-    (6, "horizontal gradient"),
-    (7, "deterministic noise"),
-    (8, "11-pattern cycle"),
+# (scenario id, width, height, pattern, frames per trial) from the pinned
+# benchmark_metal_p2.cpp at METAL_SOURCE_COMMIT.
+METAL_SCENARIOS = (
+    (0, 1920, 1080, "flat mid-gray", 32),
+    (1, 1920, 1080, "horizontal gradient", 32),
+    (2, 1920, 1080, "deterministic noise", 32),
+    (3, 1920, 1080, "11-pattern cycle", 16),
+    (4, 1920, 1080, "11-pattern cycle", 120),
+    (5, 3840, 2160, "flat mid-gray", 32),
+    (6, 3840, 2160, "horizontal gradient", 32),
+    (7, 3840, 2160, "deterministic noise", 32),
+    (8, 3840, 2160, "11-pattern cycle", 16),
 )
+UHD_SCENARIOS = tuple((sid, pattern) for sid, _, _, pattern, _ in METAL_SCENARIOS if sid >= 5)
+UHD_IDS = frozenset(sid for sid, _ in UHD_SCENARIOS)
 KERNEL_GEOMETRIES = ((128, 24), (1280, 720), (1920, 1080), (3840, 2160))
 KERNEL_BANDS = 30
 
@@ -57,6 +68,13 @@ def _positive(value, name):
 def _nonnegative(value, name):
     value = _number(value, name)
     require(value >= 0, name + " must be nonnegative")
+    return value
+
+
+def _digest(value, name):
+    require(isinstance(value, str) and len(value) == 64 and
+            all(c in "0123456789abcdef" for c in value),
+            name + " must be a lowercase SHA-256")
     return value
 
 
@@ -96,22 +114,41 @@ def metal_rows(data):
                 isinstance(run.get("sha256"), str) and len(run["sha256"]) == 64,
                 "invalid Metal run receipt")
     scenarios = data.get("scenarios")
-    require(isinstance(scenarios, list) and len(scenarios) == 9, "expected nine Metal scenarios")
+    require(isinstance(scenarios, list) and len(scenarios) == len(METAL_SCENARIOS),
+            "expected nine Metal scenarios")
     by_id = {}
     for scenario in scenarios:
         require(isinstance(scenario, dict) and isinstance(scenario.get("scenario"), int) and
+                not isinstance(scenario.get("scenario"), bool) and
                 scenario["scenario"] not in by_id, "duplicate or invalid Metal scenario")
         by_id[scenario["scenario"]] = scenario
-    require(set(by_id) == set(range(9)), "unexpected Metal scenario ids")
+    require(set(by_id) == set(range(len(METAL_SCENARIOS))), "unexpected Metal scenario ids")
+    trials = data["trials_per_mode"]
+    warmup = data["warmup_frames_per_scenario"]
     rows = []
-    for scenario_id, pattern in UHD_SCENARIOS:
+    for scenario_id, width, height, pattern, frames in METAL_SCENARIOS:
         scenario = by_id[scenario_id]
-        width, height = scenario.get("width"), scenario.get("height")
-        require((width, height) == (3840, 2160) and scenario.get("pattern") == pattern,
-                "unexpected UHD scenario shape or pattern")
-        require(isinstance(scenario.get("warm_n"), int) and scenario["warm_n"] > 0 and
-                isinstance(scenario.get("frames_per_trial"), int) and
-                scenario["frames_per_trial"] > 0, "invalid UHD window")
+        require((scenario.get("width"), scenario.get("height")) == (width, height) and
+                scenario.get("pattern") == pattern,
+                "unexpected Metal scenario %d shape or pattern" % scenario_id)
+        frames_per_trial = scenario.get("frames_per_trial")
+        warm_n = scenario.get("warm_n")
+        require(isinstance(frames_per_trial, int) and not isinstance(frames_per_trial, bool) and
+                frames_per_trial == frames and
+                isinstance(warm_n, int) and not isinstance(warm_n, bool) and
+                warm_n == trials * (frames - warmup),
+                "unexpected Metal scenario %d window" % scenario_id)
+        _digest(scenario.get("ordered_input_sha256"), "scenario %d input digest" % scenario_id)
+        _digest(scenario.get("ordered_packet_sha256"), "scenario %d packet digest" % scenario_id)
+        rates = {}
+        for key in ("cpu", "metal"):
+            record = scenario.get(key)
+            require(isinstance(record, dict), "scenario %d %s record missing" % (scenario_id, key))
+            rates[key] = _check_rate(record, width, height, "scenario %d %s" % (scenario_id, key))
+            _positive(record.get("first_frame_mean_ms"),
+                      "scenario %d %s first_frame_mean_ms" % (scenario_id, key))
+        if scenario_id not in UHD_IDS:
+            continue
         contract = {
             "scope": "e2e-encode",
             "operation": "encode",
@@ -127,10 +164,8 @@ def metal_rows(data):
         }
         label = class_id("encode", contract)
         for path, key in (("CPU NEON", "cpu"), ("Metal", "metal")):
-            fields = _check_rate(scenario.get(key) or {}, width, height,
-                                 "scenario %d %s" % (scenario_id, key))
-            low, p50, p95, high, mean, fps, mp = fields
-            rows.append((label, path, pattern, width, height, scenario["frames_per_trial"],
+            low, p50, p95, high, mean, fps, mp = rates[key]
+            rows.append((label, path, pattern, width, height, frames,
                          scenario["warm_n"], mean, p50, p95, low, high, fps, mp))
     return rows
 
@@ -305,9 +340,11 @@ def tables():
     return metal_rows(metal), metal_control_rows(metal), kernel_rows(kernel)
 
 
-def evidence_matches_merged_source():
-    """The S7 receipt copy must remain byte-identical to its merged source."""
-    source = Path(REPO_ROOT) / "docs/validation/ISSUE34_S7_MEDIA_MEASUREMENT_20261225.json"
-    raw = source.read_bytes().replace(b"\r\n", b"\n")
-    copy = (Path(REPO_ROOT) / KERNEL_PATH).read_bytes()
-    return raw == copy
+def _lf(raw):
+    return raw.replace(b"\r\n", b"\n")
+
+
+def evidence_matches_merged_source(repo_root=REPO_ROOT):
+    """The S7 receipt copy must match its merged source after LF normalisation."""
+    root = Path(repo_root)
+    return _lf((root / KERNEL_SOURCE_PATH).read_bytes()) == _lf((root / KERNEL_PATH).read_bytes())
