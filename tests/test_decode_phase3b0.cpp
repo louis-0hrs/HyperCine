@@ -52,6 +52,86 @@ std::string Hex64(uint64_t v) {
 }
 std::string HashBytes(const void* p, size_t n) { return Hex64(ComputeFNV1a64(p, n)); }
 
+// Uniform owner for raw SDK/AVI handles. The closer is injected so the
+// lifecycle controls can observe cleanup without calling the SDK.
+struct HandleCloser {
+    void (*close)(void*) = nullptr;
+    void operator()(void* p) const { if (p && close) close(p); }
+};
+using ScopedHandle = std::unique_ptr<void, HandleCloser>;
+inline ScopedHandle AdoptHandle(void* p, void (*close)(void*)) {
+    return ScopedHandle(p, HandleCloser{close});
+}
+
+struct CloseLog {
+    int count = 0;
+    void* last = nullptr;
+};
+CloseLog g_close_log;
+void RecordClose(void* p) {
+    ++g_close_log.count;
+    g_close_log.last = p;
+}
+
+// Successful scope exit, early return, C++ exception, null handle and move must
+// each close an owned handle exactly once and never a null or moved-from handle.
+bool CheckHandleLifecycle() {
+    bool ok = true;
+    auto expect = [&](bool condition, const char* what) {
+        if (!condition) {
+            std::cerr << "FAIL: lifecycle " << what << "\n";
+            ok = false;
+        }
+    };
+    int first = 0, second = 0, third = 0, fourth = 0;
+    {
+        g_close_log = {};
+        {
+            ScopedHandle handle = AdoptHandle(&first, &RecordClose);
+        }
+        expect(g_close_log.count == 1 && g_close_log.last == &first, "successful cleanup");
+    }
+    {
+        g_close_log = {};
+        auto early = [](void* p) -> int {
+            ScopedHandle handle = AdoptHandle(p, &RecordClose);
+            return 7;
+        };
+        expect(early(&second) == 7 && g_close_log.count == 1 && g_close_log.last == &second,
+               "early-return cleanup");
+    }
+    {
+        g_close_log = {};
+        bool threw = false;
+        try {
+            ScopedHandle handle = AdoptHandle(&third, &RecordClose);
+            throw std::runtime_error("synthetic early error");
+        } catch (const std::runtime_error&) {
+            threw = true;
+        }
+        expect(threw && g_close_log.count == 1 && g_close_log.last == &third, "exception cleanup");
+    }
+    {
+        g_close_log = {};
+        {
+            ScopedHandle handle = AdoptHandle(nullptr, &RecordClose);
+        }
+        HandleCloser closer{&RecordClose};
+        closer(nullptr);
+        expect(g_close_log.count == 0, "null handle is not closed");
+    }
+    {
+        g_close_log = {};
+        ScopedHandle inner = AdoptHandle(&fourth, &RecordClose);
+        ScopedHandle outer;
+        outer = std::move(inner);
+        expect(g_close_log.count == 0, "moved-from handle is not closed early");
+        outer.reset();
+        expect(g_close_log.count == 1 && g_close_log.last == &fourth, "moved handle closed once");
+    }
+    return ok;
+}
+
 // Pinned committed fixtures, docs/DECODE_PHASE3B0.md section 26: one
 // Filmscan-1 sample per emitted profile, bytes and FNV-1a of the sample data.
 struct PinnedFixture { const char* name; size_t bytes; const char* hash; };
@@ -805,9 +885,10 @@ Attempt Run(const Attempt& request) {
     a.production_status = ErrorName(a.production_ok ? HyperCine::DecodeError::None : status);
     CFHD_PixelFormat outputs[32]{};
     int output_count = 0;
-    void* listing = nullptr;
-    if (CFHD_OpenDecoder(&listing, nullptr) == CFHD_ERROR_OKAY) {
-        CFHD_GetOutputFormats(listing, a.sample.data(), a.sample.size(), outputs, 32, &output_count);
+    void* raw_listing = nullptr;
+    if (CFHD_OpenDecoder(&raw_listing, nullptr) == CFHD_ERROR_OKAY) {
+        ScopedHandle listing = AdoptHandle(raw_listing, [](void* p) { CFHD_CloseDecoder(p); });
+        CFHD_GetOutputFormats(listing.get(), a.sample.data(), a.sample.size(), outputs, 32, &output_count);
         if (output_count < 0) output_count = 0;
         if (output_count > 32) output_count = 32;
         std::ostringstream names;
@@ -816,7 +897,6 @@ Attempt Run(const Attempt& request) {
             names << PixelName(outputs[i]);
         }
         a.output_formats = names.str();
-        CFHD_CloseDecoder(listing);
     }
     const CFHD_PixelFormat prefer[] = {
         CFHD_PIXEL_FORMAT_BGRA, CFHD_PIXEL_FORMAT_YU64, CFHD_PIXEL_FORMAT_RG48,
@@ -1076,6 +1156,7 @@ int main(int argc, char** argv) {
     const std::filesystem::path fixtures = argc > 2 ? argv[2] : "tests/fixtures/phase3b0";
     const std::filesystem::path root = argc > 3 ? argv[3] : ".";
     std::filesystem::create_directories(results);
+    if (!CheckHandleLifecycle()) return 3;
     if (!CheckPinnedFixtures(fixtures)) return 2;
     bool pinned_ok = true;
     struct Axis { const char* name; CFHD_PixelFormat input; CFHD_EncodedFormat encoded; uint32_t flags; int frames; bool safe; };
@@ -1256,6 +1337,7 @@ int main(int argc, char** argv) {
             result.note += " access violation 0x" + Hex64(exception_code);
             result.encode = -3;
             result.prepare = -3;
+            std::cout << "seh " << request.id << " code=0x" << Hex64(exception_code) << "\n" << std::flush;
         }
         std::cout << "end " << request.id << " encode=" << result.encode
                   << " bytes=" << result.sample_bytes << "\n" << std::flush;
@@ -1279,7 +1361,9 @@ int main(int argc, char** argv) {
         if ((++index % 25) == 0) std::cout << "probed " << index << "/" << planned.size() << "\n" << std::flush;
         if (!result.keep) result.sample.clear();
         done.push_back(std::move(result));
+        std::cout << "stored " << request.id << "\n" << std::flush;
     }
+    std::cout << "stage post-loop begin rows=" << done.size() << "\n" << std::flush;
 
     std::vector<std::string> rows, profiles, fixtures_json, matrix;
     std::map<std::string, int> profile_index;
@@ -1362,7 +1446,9 @@ int main(int argc, char** argv) {
     WriteArray(results / "decode_phase3b0_profiles.json", profiles);
     WriteArray(results / "decode_phase3b0_fixture_inventory.json", fixtures_json);
     WriteArray(results / "decode_phase3b0_capability_matrix.json", matrix);
+    std::cout << "stage post-loop end\n" << std::flush;
 
+    std::cout << "stage parser-matrix begin\n" << std::flush;
     std::vector<std::string> parsers;
     std::map<std::string, int> parser_counts;
     for (const auto& item : done) {
@@ -1406,7 +1492,9 @@ int main(int argc, char** argv) {
         pinned_ok = false;
     }
     WriteArray(results / "decode_phase3b0_parser_matrix.json", parsers);
+    std::cout << "stage parser-matrix end\n" << std::flush;
 
+    std::cout << "stage yu64 begin\n" << std::flush;
     const Attempt* yu64 = nullptr;
     const Attempt* interlaced = nullptr;
     for (const auto& item : done) {
@@ -1429,6 +1517,8 @@ int main(int argc, char** argv) {
             pinned_ok = false;
         }
     }
+    std::cout << "stage yu64 end\n" << std::flush;
+    std::cout << "stage interlaced-map begin\n" << std::flush;
     const std::string gpu = GpuReconfirm(interlaced ? interlaced->sample : std::vector<uint8_t>{});
     {
         std::ofstream out(results / "decode_phase3b0_interlaced_map.json");
@@ -1448,18 +1538,21 @@ int main(int argc, char** argv) {
             pinned_ok = false;
         }
     }
+    std::cout << "stage interlaced-map end\n" << std::flush;
 
+    std::cout << "stage external begin\n" << std::flush;
     std::vector<std::string> external;
     for (const char* name : {"upstream/Example/videos/CFHDsample422.AVI", "upstream/Example/videos/CFHDsample444.AVI"}) {
         const auto path = root / name;
         std::ostringstream row;
         row << "{\"path\":" << Q(name);
-        void* handle = std::filesystem::exists(path) ? OpenAVISource(const_cast<char*>(path.string().c_str()), AVI_TRAK_TYPE, AVI_TRAK_SUBTYPE) : nullptr;
-        if (!handle) { row << ",\"status\":\"absent\"}"; external.push_back(row.str()); continue; }
-        const uint32_t frames = GetNumberPayloads(handle);
+        void* raw_handle = std::filesystem::exists(path) ? OpenAVISource(const_cast<char*>(path.string().c_str()), AVI_TRAK_TYPE, AVI_TRAK_SUBTYPE) : nullptr;
+        if (!raw_handle) { row << ",\"status\":\"absent\"}"; external.push_back(row.str()); continue; }
+        ScopedHandle handle = AdoptHandle(raw_handle, [](void* p) { CloseSource(p); });
+        const uint32_t frames = GetNumberPayloads(handle.get());
         uint32_t* payload = nullptr;
-        const uint32_t bytes = frames ? GetPayloadSize(handle, 0) : 0;
-        payload = frames ? GetPayload(handle, payload, 0) : nullptr;
+        const uint32_t bytes = frames ? GetPayloadSize(handle.get(), 0) : 0;
+        payload = frames ? GetPayload(handle.get(), payload, 0) : nullptr;
         row << ",\"frames\":" << frames << ",\"first_bytes\":" << bytes;
         if (payload && bytes) {
             Attempt inspected;
@@ -1484,7 +1577,6 @@ int main(int argc, char** argv) {
             inspected.production_error = error;
             row << ",\"first\":" << inspected.Json();
         }
-        CloseSource(handle);
         row << "}";
         external.push_back(row.str());
     }
@@ -1502,7 +1594,9 @@ int main(int argc, char** argv) {
             }
         }
     }
+    std::cout << "stage external end\n" << std::flush;
 
+    std::cout << "stage completion begin\n" << std::flush;
     const bool yuv10 = std::any_of(done.begin(), done.end(), [](const Attempt& item) {
         return item.codec_encoded == ENCODED_FORMAT_YUV_422 && item.codec_precision == 10 &&
                item.codec_progressive == 1 && item.production_ok && item.upstream_ok;
@@ -1532,6 +1626,7 @@ int main(int argc, char** argv) {
             pinned_ok = false;
         }
     }
+    std::cout << "stage completion end\n" << std::flush;
     std::cout << "attempts " << done.size() << " encoded " << success << " profiles " << profiles.size()
               << " fixtures " << fixtures_json.size() << " yuv10 " << yuv10 << " interlaced " << yuv_i
               << " pinned " << (pinned_ok ? "pass" : "FAIL") << "\n";
