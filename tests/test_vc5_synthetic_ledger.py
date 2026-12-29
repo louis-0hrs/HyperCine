@@ -10,6 +10,7 @@ import json
 import os
 from pathlib import Path
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -104,6 +105,23 @@ def isolated_root(temp):
         target.parent.mkdir(parents=True, exist_ok=True)
         shutil.copyfile(ROOT / name, target)
     return root
+
+
+def remove_tree(path):
+    """Remove a temporary tree, clearing Windows read-only bits and retrying."""
+    def make_writable(function, name, error):
+        os.chmod(name, stat.S_IWRITE | stat.S_IREAD)
+        function(name)
+    for attempt in range(100):
+        if not Path(path).exists():
+            return
+        try:
+            shutil.rmtree(path, onexc=make_writable)
+            return
+        except OSError:
+            if attempt == 99:
+                raise
+            time.sleep(0.05)
 
 
 def clean_root(temp):
@@ -391,15 +409,7 @@ class SyntheticLedgerTests(unittest.TestCase):
             self.assertTrue(marker.exists(),
                             "the killed probe's hook child did not exit")
         finally:
-            for _ in range(100):
-                if not Path(holder).exists():
-                    break
-                try:
-                    shutil.rmtree(holder)
-                except OSError:
-                    time.sleep(0.05)
-            if Path(holder).exists():
-                shutil.rmtree(holder)
+            remove_tree(holder)
 
     def test_manifest_changes_with_working_source_bytes(self):
         self.assertEqual(len(generator.SOURCE_FILES), len(PINNED_SOURCE_FILES))
