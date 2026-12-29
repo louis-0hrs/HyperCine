@@ -97,6 +97,27 @@ repository.
     duplicated rows, one changed mask range, changed pins) and requires a
     `ValueError` for each.
 
+## Strict standalone gate and hosted receipt
+
+- Tested code commit: `78ac7480851b52b567cecc902f0f64e44948d94f`, tree
+  `7de9bb9feb72a5ab285349afa34c81b1a0d36e4d`; base `main`
+  `9714ea8d2947422561dd3d2769c112b2f2b282ed`. Working tree clean, frozen
+  `upstream/` unchanged.
+- Local strict standalone gate (`ci/run_standalone.py`, Windows x86_64,
+  `ctest_parallel_jobs` 1): **PASS, 258 registered / 258 passed, 0 failed,
+  0 skipped, exit 0, Total Test time 3340.21 s**; `scalar_original_stage_replay`
+  NOT_RUN; `windows_binaries` NOT REQUIRED. New gate registrations:
+  `bitexact_oracle_gate` passed in 68.06 s and `bitexact_oracle_gate_optimized`
+  in 69.61 s (both labels `bit-exact;reference-oracle;validation`, TIMEOUT 300).
+- The S3-listed oracle gates passed in the same run: `reference_decode_contract`
+  4.51 s, `dialect_capability_proof` 0.23 s,
+  `test_rca160_all_channel_contract` 103.49 s, `test_rca160_ledger_audit`
+  9.96 s, `filmscan3_api` 20.62 s, `gop2_original_stage_contract` 3.41 s,
+  `gop2_reference_inventory_integrity` 103.17 s.
+- Hosted checks on the same head: 15 pass, 1 expected push-privacy skip, 0
+  fail; the standalone workflow tested tree `7de9bb9f` (identical to the head
+  tree, parent `9714ea8d`). This receipt is a docs-only follow-up commit.
+
 ## Boundaries and next action
 
 "Green" means the committed corpus evidence validates and the current
