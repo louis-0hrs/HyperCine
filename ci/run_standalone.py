@@ -74,6 +74,10 @@ REQUIRED = {
     # #18 S4: the synthetic RGBA4444 p12 reference-model report must stay
     # byte-identical to its fixture regeneration and keep its exclusions named.
     'rgba4444_reference_report',
+    # #18/#36: the three-sample F1 hash binding. Losing it would drop the
+    # only check that channel 3 stays present and the prescale word stays
+    # unqualified on the bound original packets.
+    'rgba4444_f1_alpha_binding',
     'reference_decode_contract',
     'quality_state_unit', 'standalone_gate_guardrails',
     'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',
@@ -691,6 +695,7 @@ REQUIRED_COMMAND_SPECS = {
     'rgb444_rg48_rejection': (('{target:test_rgb444_rg48}', 'rejection',), ('cpu', 'negative-control', 'rg48', 'rgb444',), 60),
     'rgb444_rg48_replay_contract': (('{python}', '{source}/tests/test_rgb444_rg48_replay.py', '--probe', '{target:test_rgb444_rg48}',), ('rg48', 'rgb444', 'validation',), 120),
     'rgba4444_family_identity': (('{python}', '{source}/tests/reference_formats/test_rgba4444_identity.py',), ('rgba4444', 'validation',), 60),
+    'rgba4444_f1_alpha_binding': (('{python}', '{source}/tests/reference_formats/test_rgba4444_f1_alpha_binding.py',), ('rgba4444', 'validation',), 60),
     'rgba4444_frame_rejection': (('{target:test_rgba4444_frame}', 'rejection',), ('cpu', 'negative-control', 'rgba4444',), 60),
     'rgba4444_frame_storage': (('{target:test_rgba4444_frame}', 'storage',), ('cpu', 'rgba4444',), 60),
     'rgba4444_reference_report': (('{python}', '{source}/tests/reference_formats/test_rgba4444_reference.py',), ('rgba4444', 'validation',), 60),
