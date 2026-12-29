@@ -25,6 +25,16 @@ add_test(NAME test_decoder_cpu COMMAND test_decoder_cpu)
 set_tests_properties(test_decoder_cpu PROPERTIES LABELS "cpu;decoder" TIMEOUT 60)
 hypercine_add_cpu_host_picture_test()
 
+# Issue #16: fresh GOP1 packets, separate from the SDK-free CPU test.
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND TARGET CFHDCodecStatic)
+    add_executable(test_cpu_host_geometry test_cpu_host_geometry.cpp)
+    target_compile_definitions(test_cpu_host_geometry PRIVATE _ALLOCATOR=1)
+    target_link_libraries(test_cpu_host_geometry PRIVATE HyperCine::Decoder CFHDCodecStatic)
+    add_test(NAME cpu_host_geometry COMMAND test_cpu_host_geometry)
+    set_tests_properties(cpu_host_geometry PROPERTIES LABELS "cpu;decoder;compatibility"
+        TIMEOUT 120 SKIP_RETURN_CODE 77)
+endif()
+
 # Issue #46. Also registered in the quality-only and standalone blocks, which
 # return before this file is included.
 add_executable(test_overbitrate_hysteresis test_overbitrate_hysteresis.cpp)

@@ -124,28 +124,31 @@ void CpuDecodePlane::Allocate(int w, int h) {
 bool DecodeCpuHostBand(const uint8_t* packet, size_t size, const GpuEntropyBandDescriptor& d,
                        CpuDecodePlane& output) {
     if (!packet || d.payload_offset > size || d.payload_bytes > size - d.payload_offset ||
-        !d.payload_bytes || d.payload_bytes % 4 || d.width < 3 || d.height < 3 ||
+        !d.payload_bytes || d.width < 3 || d.height < 3 ||
         d.width > CpuHostMaximumWidth / 2 || d.height > CpuHostMaximumHeight / 2) return false;
     const auto* payload = packet + d.payload_offset;
-    const auto count = size_t(d.width) * size_t(d.height);
     output.Allocate(d.width, d.height);
-    const auto at = [&](size_t i) -> int16_t& {
-        return output.samples[(i / size_t(d.width)) * output.stride + i % size_t(d.width)];
-    };
     if (d.method == BandEncodingMethod::LowPass16S) {
-        if (d.payload_bytes != count * 2 || d.channel_offset != CpuHostLowpassBias) return false;
-        // Format-dependent GOP1 p10 YU64 offset applies to every channel once,
-        // before any inverse, not to the final pixel. Upper saturation matches
-        // that route; even the most negative signed word stays representable.
+        const auto count = size_t(d.width) * size_t(d.height);
+        if (d.payload_bytes != count * 2 || d.channel_offset != CpuHostLowpassBias(d.width)) return false;
+        // Legacy YU64 reads odd-width LL as unsigned single words, even
+        // widths as signed pairs. Apply the offset once before any inverse.
+        const bool odd_width = (d.width & 1) != 0;
         for (size_t i = 0; i < count; ++i) {
             const int word = (int(payload[2 * i]) << 8) | payload[2 * i + 1];
-            const int value = word < 32768 ? word : word - 65536;
-            at(i) = static_cast<int16_t>(std::min(32767, value + CpuHostLowpassBias));
+            const int value = (odd_width || word < 32768) ? word : word - 65536;
+            const auto dst = (i / size_t(d.width)) * output.stride + i % size_t(d.width);
+            output.samples[dst] = static_cast<int16_t>(std::min(32767, value + d.channel_offset));
         }
         return true;
     }
-    if (d.method != BandEncodingMethod::RunLengthVLC || d.codebook_id != 1 ||
+    if (d.method != BandEncodingMethod::RunLengthVLC || d.payload_bytes % 4 || d.codebook_id != 1 ||
         d.difference_coding || d.has_peaks || d.quantization <= 0 || d.quantization > 65535) return false;
+    // Legacy GOP1 highpass runs include the zero gap after every row,
+    // including the last (docs/ENTROPY.md). Raw LL above is tightly packed.
+    if (d.pitch_samples != output.stride || d.pitch_bytes != output.stride * sizeof(int16_t) ||
+        d.coefficient_count != output.samples.size()) return false;
+    const auto count = d.coefficient_count;
     BitReader reader{payload, d.payload_bytes};
     for (size_t i = 0; i < count;) {
         const auto symbol = reader.Read();
@@ -153,7 +156,9 @@ bool DecodeCpuHostBand(const uint8_t* packet, size_t size, const GpuEntropyBandD
             if (size_t(symbol.value) > count - i) return false;
             i += size_t(symbol.value);
         } else if (symbol.kind == Symbol::Coefficient) {
-            if (!StoreSigned(symbol.value * d.quantization, at(i++))) return false;
+            if (i % d.pitch_samples >= size_t(d.width) ||
+                !StoreSigned(symbol.value * d.quantization, output.samples[i])) return false;
+            ++i;
         } else return false; // Invalid/truncated code or premature end.
     }
     return reader.EndAndPadding();

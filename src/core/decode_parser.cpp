@@ -465,18 +465,24 @@ static bool ParseSample(
                     if (out_error) *out_error = "lowpass dimensions exceed declared chunk";
                     return false;
                 }
-                if (cpu_host && (lowpass_fields != CPU_LOWPASS_FIELDS || out_bands.size() % 10 ||
-                                 cpu_level_end || highpass_fields || sub_raw_tag != TAG_MARKER ||
-                                 expected_ll_bytes + 8 != chunk_bytes ||
-                                 ReadLE32(compressed_data + pos + expected_ll_bytes) != LOWPASS_TRAILER_WORD))
-                    return reject("invalid CPU lowpass framing");
+                if (cpu_host) {
+                    // Tightly packed words, then one zero word only for an
+                    // odd sample count. Keep it outside the LL descriptor.
+                    const size_t padded = (expected_ll_bytes + 3) & ~size_t(3);
+                    if (lowpass_fields != CPU_LOWPASS_FIELDS || out_bands.size() % 10 ||
+                        cpu_level_end || highpass_fields || sub_raw_tag != TAG_MARKER ||
+                        padded + 8 != chunk_bytes ||
+                        (padded != expected_ll_bytes && ReadBE16(compressed_data + pos + expected_ll_bytes) != 0) ||
+                        ReadLE32(compressed_data + pos + padded) != LOWPASS_TRAILER_WORD)
+                        return reject("invalid CPU lowpass framing");
+                }
                 lowpass_fields = 0;
                 desc.payload_bytes = static_cast<uint32_t>(expected_ll_bytes);
                 desc.safe_upper_bound = static_cast<uint32_t>(chunk_bytes - 4);
                 desc.method = BandEncodingMethod::LowPass16S;
                 desc.precision = precision;
                 desc.prescale = 0;
-                desc.channel_offset = pixel_format_channeloffset;
+                desc.channel_offset = cpu_host ? CpuHostLowpassBias(lowpass_width) : pixel_format_channeloffset;
                 desc.quantization = 1;
 
                 if (pos + desc.payload_bytes > compressed_size) {
@@ -821,7 +827,8 @@ bool ParseCineFormSampleValidated(const uint8_t* p, size_t n, int offset,
 
 bool ParseCineFormCpuHostSample(const uint8_t* p, size_t n,
     std::vector<GpuEntropyBandDescriptor>& bands, DecodeError* status) {
-    return ParseSample(p, n, CpuHostLowpassBias, bands, nullptr, true, status, true);
+    // The CPU picture profile derives the offset per LL band.
+    return ParseSample(p, n, 0, bands, nullptr, true, status, true);
 }
 
 } // namespace HyperCine
