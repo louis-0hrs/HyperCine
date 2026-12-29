@@ -143,7 +143,7 @@ REQUIRED = {
     'media_measurement_schema_contract_optimized',
     # #16 S1: losing the decoder facade's CPU/CUDA-off contract would let the
     # BackendUnavailable stub disappear without the gate noticing.
-    'test_decoder_cpu',
+    'test_decoder_cpu', 'cpu_host_picture',
     # SDK-free Python contracts shared with the regular test tree; they are
     # registered by hypercine_register_sdk_free_contracts(), so their absence
     # from this inventory would let a dropped registration stay green.
@@ -620,6 +620,7 @@ REQUIRED_COMMAND_SPECS = {
     'media_measurement_schema_contract': (('{python}', '-B', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
     'media_measurement_schema_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
     'cpu_isa_selection': (('{target:test_cpu_isa}',), ('cpu', 'isa',), 60),
+    'cpu_host_picture': (('{target:test_cpu_host_picture}',), ('cpu', 'decoder',), 60),
     'test_decoder_cpu': (('{target:test_decoder_cpu}',), ('cpu', 'decoder',), 60),
     'cuda_output_dir_platform_contract': (('{python}', '-B', '{source}/tests/test_cuda_output_dir_platform.py',), ('cuda', 'no-gpu', 'output-dir', 'platform-required',), 120),
     'dialect_capability_proof': (('{target:test_dialect_capability_proof}',), ('api', 'cpu',), 60),

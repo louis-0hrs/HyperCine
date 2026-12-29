@@ -176,6 +176,15 @@ function(hypercine_register_sdk_free_contracts)
         "${PROJECT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_a2_ceilings_controls.py")
     set_tests_properties(s28_a2_ceilings_controls s28_a2_ceilings_controls_optimized
         PROPERTIES LABELS "validation;s28-a2-controls" TIMEOUT 120)
+    # #259: the CUDA multigeometry test reads the two tool paths from its
+    # environment. Pin the actual registration contract without CUDA or a GPU.
+    add_test(NAME cuda_multigeometry_tools_registration COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_cuda_multigeometry_tools_registration.py")
+    add_test(NAME cuda_multigeometry_tools_registration_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_cuda_multigeometry_tools_registration.py")
+    set_tests_properties(cuda_multigeometry_tools_registration
+        cuda_multigeometry_tools_registration_optimized
+        PROPERTIES LABELS "validation;cuda;registration-contract" TIMEOUT 120)
     # #381: the oracle subprocess and privacy controls are mandatory in both
     # Python modes; actual Debian identity remains host-dependent, never fake PASS.
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/tests/test_ffmpeg_oracle_qualification.py" OR
@@ -838,6 +847,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME test_decoder_cpu COMMAND test_decoder_cpu)
         set_tests_properties(test_decoder_cpu PROPERTIES
             LABELS "cpu;decoder" TIMEOUT 60)
+        hypercine_add_cpu_host_picture_test()
         # Issue #303 S4: bind the real standalone encoder artifact to the
         # real scanner. These two CTests live only in the standalone test
         # block; the regular build returns before add_subdirectory(tests).
@@ -2015,6 +2025,18 @@ if(HYPERCINE_BUILD_STANDALONE)
         endif()
         if(HYPERCINE_FFMPEG_EXECUTABLE AND HYPERCINE_FFPROBE_EXECUTABLE)
             find_package(Python3 COMPONENTS Interpreter REQUIRED)
+            # #259: pass the configured tools to the CUDA multigeometry CTest
+            # through its own CTest environment, not through shell overrides.
+            # Guard the target: CPU-only builds do not register this test.
+            if(TARGET test_cuda_multigeometry AND TEST cuda_filmscan3_multigeometry_sequence)
+                # CTest splits ENVIRONMENT at semicolons, even inside tool paths.
+                if(HYPERCINE_FFMPEG_EXECUTABLE MATCHES ";" OR
+                   HYPERCINE_FFPROBE_EXECUTABLE MATCHES ";")
+                    message(FATAL_ERROR "CUDA multigeometry tool paths cannot contain semicolons")
+                endif()
+                set_tests_properties(cuda_filmscan3_multigeometry_sequence PROPERTIES
+                    ENVIRONMENT "HYPERCINE_FFMPEG_EXECUTABLE=${HYPERCINE_FFMPEG_EXECUTABLE};HYPERCINE_FFPROBE_EXECUTABLE=${HYPERCINE_FFPROBE_EXECUTABLE}")
+            endif()
             # P7 public independent 24-packet FFmpeg audit; not a matched SDK oracle.
             add_subdirectory(tests/macos_decode_portability)
             if(HYPERCINE_ENABLE_CUDA)
