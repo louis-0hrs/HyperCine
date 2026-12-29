@@ -103,6 +103,35 @@ remain exact and the next finer level must fail. Damaging that band's
 trailer must fail even at the reduced level. Counts exclude these repeated
 reads. No external image files are needed for the synthetic controls.
 
+### Active detail in pitched bands
+
+The scalar packet writer admits widths divisible by 128. Its active bands
+therefore cannot expose a reader that uses active width as the row stride.
+Three separate in-memory 80×72 packets exercise that distinction through
+the public output. Their deepest Y band is 10×9 with stride 16 and each
+chroma band is 5×9 with stride 8, including an odd raw LL word count.
+Every packet uses the flat LL construction above.
+
+Each packet activates exactly one level. Its LH, HL and HH bands carry
+the literal table-17 codes for +1, −1 and +1 respectively, followed on
+each row by zero bits up to the aligned pitch. Quantizers 16, 32 and 64
+give constant signed detail planes. The remaining levels have zero detail.
+A constant predictor has zero slope, so the active result alternates by
+`(16 sx − 32 sy + 64 sx sy) / divisor` around Y/Cb/Cr = 383/297/670.
+Here `sx` and `sy` are +1 at even coordinates and −1 at odd coordinates.
+The divisor is 4 for Full and Half and 16 for Quarter. The next coarser
+request must omit all three active bands and match the flat result exactly.
+
+| Active stage | Active output | Coarser control | Combined active samples |
+|---|---|---|---:|
+| Finest | Full | Half | 14,400 |
+| Middle | Half | Quarter | 3,600 |
+| Deepest | Quarter | Eighth | 900 |
+
+The six pictures add 18,900 exact component checks to
+`cpu_host_picture_reduced`. These checks are separate from the 36 native
+encoder packets and the earlier flat, affine and skipped-payload cases.
+
 ### Fresh native packets
 
 The standalone test `cpu_host_encoder_packets` feeds padded, asymmetric
@@ -111,6 +140,13 @@ Medium, High, FilmScan 1, 2 and 3. It covers 128×72, 128×128, 384×216,
 1280×720, 1920×1080 and 1920×1088. All 36 packets must contain nonzero
 detail at every inverse level. The public single-slot decoder supplies
 144 pictures in Y/Cb/Cr order.
+
+For this particular writer, the test also requires exactly one quality
+stamp (tag −80) and first-frame ordinal (tag −69, value 1). It compares
+all 27 highpass quantizers in each parsed packet with the requested
+frame-zero profile from the shared quality calculator. It checks the
+writer's use of the calculator. The calculator has separate tests. Other
+decoder inputs retain their original admission rules.
 
 The test shares the strict packet parser and codebook literals with the
 implementation. It reads the VLC bits separately, reconstructs the signed

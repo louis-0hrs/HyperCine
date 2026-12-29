@@ -329,12 +329,30 @@ void Failure(Decoder& d, const uint8_t* p, size_t n, DecodeError expected,
     Require(d.ReleaseOutput(t) && !d.ReleaseOutput(t), "failed ticket release");
 }
 
-// Independent flat and affine CFHD packets exercise the complete parser and CPU path.
+// Independent flat, affine and detail packets exercise the complete parser and CPU path.
 // Use literal table-17 zero bits and the 26-bit end code. Each LL word is
 // one below a +4 rounding boundary. For a flat LL the three inverse
 // stages give floor((word + bias) / 16) at every active sample.
 using DcPacket = hypercine::standalone::AlignedVector<uint8_t>;
-DcPacket SyntheticGeometry(int width, int height, bool ramp = false) {
+// Magnitude one uses table-17 bits 10 followed by sign. Keep all active
+// coefficients nonzero, including the first after each run of row padding.
+void DetailPayload(DcPacket& b, int width, int height, bool negative) {
+    unsigned used = 0;
+    const auto put = [&](unsigned value, int bits) {
+        while (bits > 0) {
+            if (!used) b.push_back(0);
+            --bits;
+            b.back() |= uint8_t(((value >> bits) & 1u) << (7 - used));
+            used = (used + 1) % 8;
+        }
+    };
+    for (int y = 0; y < height; ++y) {
+        for (int x = 0; x < width; ++x) put(negative ? 5 : 4, 3);
+        put(0, (8 - width % 8) % 8);
+    }
+    put(0x03114ba3u, 26);
+}
+DcPacket SyntheticGeometry(int width, int height, bool ramp = false, int detail_level = 0) {
     DcPacket b;
     const auto word = [&](int v) {
         b.push_back(uint8_t(uint16_t(v) >> 8));
@@ -386,11 +404,16 @@ DcPacket SyntheticGeometry(int width, int height, bool ramp = false) {
             const auto stage = chunk(-0x2100);
             for (int band = 1; band <= 3; ++band) {
                 tag(48, band); tag(72, 1); tag(49, w); tag(50, h);
-                tag(51, 3 * (3 - level) + band); tag(52, 3); tag(53, 1);
+                const bool active = level == detail_level;
+                tag(51, 3 * (3 - level) + band); tag(52, 3); tag(53, active ? 8 << band : 1);
                 const auto hp = chunk(-0x2000);
                 tag(55, 0);
-                b.resize(b.size() + size_t((w + 7) / 8) * h); // one zero bit per pitched position
-                word(0xc452); word(0xe8c0); // 0x03114ba3 << 6
+                if (active) {
+                    DetailPayload(b, w, h, band == 2);
+                } else {
+                    b.resize(b.size() + size_t((w + 7) / 8) * h); // one zero bit per pitched position
+                    word(0xc452); word(0xe8c0); // 0x03114ba3 << 6
+                }
                 while (b.size() % 4) b.push_back(0);
                 tag(56, 0);
                 finish(hp);
@@ -615,27 +638,26 @@ void Rejections(Decoder& d, const Bytes& good, const Bytes& flat) {
 constexpr DecodeResolution reduced_levels[] = {DecodeResolution::Half, DecodeResolution::Quarter,
                                                 DecodeResolution::Eighth};
 template <class Expected>
-size_t CheckReducedOutput(Decoder& decoder, DecodeTicket t, size_t level, int coded_width, int coded_height,
-                          Expected expected) {
-    const int width = coded_width >> (level + 1), height = coded_height >> (level + 1);
+size_t CheckNativeOutput(Decoder& decoder, DecodeTicket t, DecodeResolution resolution,
+                         int width, int height, Expected expected) {
     HostOutput out;
     Require(t && decoder.WaitForDecode(t).state == DecodeState::Ready && decoder.GetHostOutput(t, &out) &&
             out.plane_count == 3 && out.precision == 10 && out.width == width && out.height == height &&
-            out.resolution == reduced_levels[level] && out.ticket.owner == t.owner && out.ticket.value == t.value,
-            "reduced output descriptor");
+            out.resolution == resolution && out.ticket.owner == t.owner && out.ticket.value == t.value,
+            "native output descriptor");
     size_t count = 0;
     for (int plane = 0; plane < 3; ++plane) {
         const auto& p = out.planes[plane];
         const int active = plane == 0 ? width : width / 2;
         const size_t pitch = (size_t(active) * 2 + 15) / 16 * 16;
         Require(p.samples && reinterpret_cast<uintptr_t>(p.samples) % 16 == 0 && p.pitch_bytes == pitch &&
-                p.width == active && p.height == height, "reduced 4:2:2 plane geometry/alignment: width=" +
+                p.width == active && p.height == height, "native 4:2:2 plane geometry/alignment: width=" +
                 std::to_string(active) + " pitch=" + std::to_string(p.pitch_bytes) + " expected=" + std::to_string(pitch));
         for (int y = 0; y < height; ++y) {
             const auto* row = p.samples + size_t(y) * (p.pitch_bytes / 2);
             for (int x = 0; x < active; ++x) {
                 if (row[x] != expected(plane, x, y))
-                    throw std::runtime_error("reduced exact pixel mismatch: level=" + std::to_string(level) +
+                    throw std::runtime_error("native exact pixel mismatch: resolution=" + std::to_string(int(resolution)) +
                                              " plane=" + std::to_string(plane) + " x=" + std::to_string(x) +
                                              " y=" + std::to_string(y));
                 ++count;
@@ -643,8 +665,14 @@ size_t CheckReducedOutput(Decoder& decoder, DecodeTicket t, size_t level, int co
         }
     }
     DeviceOutput device;
-    Require(!decoder.GetDeviceOutput(t, &device) && device.plane_count == 0, "reduced CPU has no device view");
+    Require(!decoder.GetDeviceOutput(t, &device) && device.plane_count == 0, "CPU has no device view");
     return count;
+}
+template <class Expected>
+size_t CheckReducedOutput(Decoder& decoder, DecodeTicket t, size_t level, int coded_width, int coded_height,
+                          Expected expected) {
+    return CheckNativeOutput(decoder, t, reduced_levels[level], coded_width >> (level + 1),
+                             coded_height >> (level + 1), expected);
 }
 size_t CheckReducedPixels(Decoder& decoder, DecodeTicket t, size_t level,
                           const std::array<CpuDecodePlane, 3>& oracle) {
@@ -758,6 +786,37 @@ void CheckReducedGeometry(Decoder& decoder) {
               << samples[0] << "/" << samples[1] << "/" << samples[2] << " exact Half/Quarter/Eighth samples, "
               << refusals << " LL framing refusals, 3 skipped body/trailer controls\n";
 }
+// A constant lowpass and constant signed LH, HL and HH give zero
+// predictor slopes. The three detail terms alternate in x, y and both.
+// Check the first resolution using those bands and its coarser neighbour.
+void CheckPitchedDetails(Decoder& decoder) {
+    constexpr int width = 80, height = 72;
+    constexpr DecodeResolution levels[] = {DecodeResolution::Full, DecodeResolution::Half,
+                                            DecodeResolution::Quarter, DecodeResolution::Eighth};
+    std::array<size_t, 4> count{};
+    for (int stop = 0; stop < 3; ++stop) {
+        const auto packet = SyntheticGeometry(width, height, false, stop + 1);
+        for (int shift : {stop, stop + 1}) {
+            auto r = Request();
+            r.resolution = levels[shift];
+            DecodeError e{};
+            const auto t = decoder.QueueDecode(packet.data(), packet.size(), r, &e);
+            Require(t && e == DecodeError::None, "pitched detail queue");
+            count[shift] += CheckNativeOutput(decoder, t, r.resolution, width >> shift, height >> shift,
+                [&](int plane, int x, int y) {
+                    // Y has even LL width 10 and bias +4. Chroma has width 5 and bias +5.
+                    constexpr int dc[] = {383, 297, 670};
+                    if (shift != stop) return dc[plane];
+                    const int sx = (x & 1) ? -1 : 1, sy = (y & 1) ? -1 : 1;
+                    const int detail = 16 * sx - 32 * sy + 64 * sx * sy;
+                    return dc[plane] + detail / (stop == 2 ? 16 : 4);
+                });
+            Require(decoder.ReleaseOutput(t), "pitched detail release");
+        }
+    }
+    Require(count == std::array<size_t, 4>{11520, 5760, 1440, 180}, "pitched detail coverage");
+    std::cout << "CPU-HOST-PITCHED-DETAIL: 3 packets, 6 pictures, 18900 exact active samples\n";
+}
 int RunReduced() {
     DecoderConfig c;
     c.backend = DecodeBackend::CpuHost;
@@ -771,6 +830,7 @@ int RunReduced() {
     const auto flat = Read(fixtures / "windows-oracle" / "flat.sdk-p10", edge * edge * 4);
     Require(flat.size() == edge * edge * 4, "flat full capture extent");
     CheckReducedGeometry(decoder);
+    CheckPitchedDetails(decoder);
     for (size_t i = 0; i < std::size(names); ++i) {
         const auto packet = Packet(i);
         ReducedOracle oracle;
