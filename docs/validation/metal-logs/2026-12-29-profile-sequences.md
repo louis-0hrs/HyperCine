@@ -5,7 +5,7 @@
 
 The [#46](https://github.com/louis-0hrs/HyperCine/issues/46) stress test
 compared **2,002 complete 1080p packets** on an Apple M2 Pro. Each profile
-kept its own scalar and Metal encoder for 1,001 frames. Every packet,
+kept its own CPU and Metal encoder for 1,001 frames. Every packet,
 36 quantizers, 36 scales, 30 coefficient fingerprints, frame index,
 preceding packet length and rate state matched. Both encoders committed
 the expected state after each success.
@@ -17,7 +17,7 @@ the expected state after each success.
 
 Each failed attempt completed real GPU work before the test injected an
 exception. State stayed unchanged. Retrying the same input produced the
-scalar packet. Counts include those attempts. Each Metal encoder retained
+CPU packet. Counts include those attempts. Each Metal encoder retained
 one workspace with 42 buffer allocations and a peak of 31,691,456 buffer
 bytes. The process reached 214,532,096 bytes peak RSS. The test discards
 each packet pair before processing the next one.
@@ -25,8 +25,12 @@ each packet pair before processing the next one.
 The input uses a 7,744-byte BGRA pitch. Each 32-frame period starts with
 20 deterministic noise frames and ends with 12 mid-gray frames. The
 generator stamps the index in active pixels and uses seed `0x1337BEEF`.
-This is a synthetic scalar comparison with the internal Metal frontend
-and shared host writer. The test leaves public profile admission unchanged.
+The CPU reference explicitly selects scalar CG709 and wavelet kernels.
+Both paths use the same host writer and block quantizer. On arm64,
+`SelectQuantizer(CpuIsa::Scalar)` binds `QuantizeFilmScan3Block`, which
+uses NEON for groups of eight. The separate `neon_wavelet_bitexact` test
+compares that block operation against per-sample `QuantizeFilmScan3`.
+The sequence test leaves public profile admission unchanged.
 It supplies no Windows SDK, application, decoder or VC-5 qualification.
 
 ## Reproduce
@@ -44,6 +48,7 @@ cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
   -DHYPERCINE_BUILD_TESTS=ON -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=ON
 cmake --build build --parallel 3
 ctest --test-dir build -C Release --no-tests=error -V -R '^filmscan3_metal_multisession$'
+ctest --test-dir build -C Release --no-tests=error -V -R '^neon_wavelet_bitexact$'
 /usr/bin/time -l build/test_metal_multisession --profile-stress
 ```
 
@@ -61,6 +66,6 @@ replaced the quiet interval with more noise.
 
 | Local evidence | SHA-256 |
 |---|---|
-| Test source | `9bf48e31122e248f01569d1affbdec6c0baf9850453d7758974670d17262f482` |
+| Test source | `9919876b42dc9e99cdda15a25cee02bf59532bfead412dfc267b759e36cfdb6c` |
 | Release test binary | `d8629e48de62c56888c88e8d0dd31363e2d395c029cfddf6eb287be5639b3d9b` |
 | Long run with process statistics | `3a14a7b51d082856c58974525229fb07c8d1751a7dd15c2ddcb99ae7958c8170` |

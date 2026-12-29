@@ -18,16 +18,21 @@
 //   - a Metal session contaminating a scalar session's output
 //   - a failed frame in one session corrupting another
 //
-// Every scenario runs the sessions in separate threads and compares each session
+// The concurrency scenarios run the sessions in separate threads and compare each session
 // against a *sequential reference run of the same session*, not against the other
 // session. Comparing the two sessions against each other would pass even if both
 // were wrong in the same way.
+// The #46 profile test interleaves sessions on one thread so that the failure
+// and retry points are deterministic.
 #include "metal_audit.h"
 #include "reference_frame_generator.h"
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -237,7 +242,8 @@ struct ProfileSequence {
     ProfileSequence(FilmScan3Geometry geometry, EncodingQuality profile)
         : quality(profile), gpu(detail::MetalFrontend(geometry)),
           cpu(geometry, WaveletIsa::Scalar), metal(geometry, WaveletIsa::Scalar) {
-        // Explicit scalar color, wavelets and quantization for the reference.
+        // Scalar color and wavelets. Both paths use the shared block quantizer,
+        // which includes NEON on arm64 even for the Scalar quantizer selection.
         // The Metal frontend is for internal qualification only. In particular
         // this does not change public FilmScan 2 session admission.
         detail::FrontendAccess::Use(cpu, detail::CpuFrontend(
