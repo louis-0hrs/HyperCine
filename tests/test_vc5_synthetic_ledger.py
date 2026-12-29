@@ -339,14 +339,17 @@ class SyntheticLedgerTests(unittest.TestCase):
                          {"error": "LEDGER_REFUSED", "reason": "GIT_IDENTITY_TIMEOUT"})
 
     @staticmethod
-    def delayed_git_root(temp, delay):
+    def delayed_git_root(temp, delay, marker=False):
         root = isolated_root(temp)
         hook = Path(temp) / "vc5-fsmonitor-hook.sh"
-        hook.write_text(
+        script = (
             "#!/bin/sh\n"
             'if [ "$1" = "version" ]; then echo 1; exit 0; fi\n'
-            "sleep %s\n" % delay +
-            'printf "%s\\0" "$2"\n', encoding="utf-8", newline="\n")
+            "sleep %s\n" % delay)
+        if marker:
+            script += 'printf done > "vc5-hook-finished"\n'
+        script += 'printf "%s\\0" "$2"\n'
+        hook.write_text(script, encoding="utf-8", newline="\n")
         os.chmod(hook, 0o755)
         subprocess.run(["git", "-C", str(root), "config", "--local",
                         "core.fsmonitor", hook.as_posix()],
@@ -370,14 +373,33 @@ class SyntheticLedgerTests(unittest.TestCase):
         self.assertIsInstance(ledger["source"]["dirty"], bool)
 
     def test_hung_git_probe_is_killed_at_the_aggregate_deadline(self):
-        with tempfile.TemporaryDirectory() as temp:
-            root = self.delayed_git_root(temp, 5.0)
+        holder = tempfile.mkdtemp(prefix="vc5-hung-git-")
+        try:
+            # The hook must start before the aggregate deadline expires so that
+            # the orphan child is real, while its sleep still exceeds the bound.
+            root = self.delayed_git_root(holder, 3.0, marker=True)
+            marker = root / "vc5-hook-finished"
             started = time.monotonic()
             with self.assertRaises(subprocess.TimeoutExpired):
-                generator.repository_identity(root, timeout=0.5)
+                generator.repository_identity(root, timeout=1.8)
             elapsed = time.monotonic() - started
-        self.assertGreaterEqual(elapsed, 0.4)
-        self.assertLess(elapsed, 4.0)
+            self.assertGreaterEqual(elapsed, 1.7)
+            self.assertLess(elapsed, 2.6)
+            deadline = time.monotonic() + 5.0
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(marker.exists(),
+                            "the killed probe's hook child did not exit")
+        finally:
+            for _ in range(100):
+                if not Path(holder).exists():
+                    break
+                try:
+                    shutil.rmtree(holder)
+                except OSError:
+                    time.sleep(0.05)
+            if Path(holder).exists():
+                shutil.rmtree(holder)
 
     def test_manifest_changes_with_working_source_bytes(self):
         self.assertEqual(len(generator.SOURCE_FILES), len(PINNED_SOURCE_FILES))
