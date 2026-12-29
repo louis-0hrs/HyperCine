@@ -365,8 +365,11 @@ class SyntheticLedgerTests(unittest.TestCase):
             'if [ "$1" = "version" ]; then echo 1; exit 0; fi\n'
             "sleep %s\n" % delay)
         if marker:
+            # The probe is killed before this hook finishes, so nothing reads
+            # its output; writing the marker and exiting avoids a broken pipe.
             script += 'printf done > "vc5-hook-finished"\n'
-        script += 'printf "%s\\0" "$2"\n'
+        else:
+            script += 'printf "%s\\0" "$2"\n'
         hook.write_text(script, encoding="utf-8", newline="\n")
         os.chmod(hook, 0o755)
         subprocess.run(["git", "-C", str(root), "config", "--local",
