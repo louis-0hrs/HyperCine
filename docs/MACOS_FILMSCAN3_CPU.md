@@ -19,9 +19,11 @@ arm64, AppleClang 21.0.0, CMake 3.31.5 and Ninja 1.13.2.
 | Packet length and complete normalized bytes | 16/16 | 120/120 |
 | Raw bytes with explicit variable metadata, separate replay | Outside scope | 120/120 |
 
-Only the parsed GUID, date, time and timecode values (16, 10, 8 and 11 bytes)
-were masked for the normalized comparisons. The raw comparison supplied
-those 45 bytes to a separate encoder run. The 16 Tier A input hashes match
+For each normalized comparison the parser zeroed 48 bytes in a copy of
+the packet. The GUID, DATE, TIME and TIMC ranges span 16, 12, 8 and 12
+bytes, including two padding bytes after DATE and one after TIMC. The
+separate raw replay supplied only the 45 value bytes (16, 10, 8 and 11).
+The encoder generated the padding. The 16 Tier A input hashes match
 the first 16 in the sequence. The two normalized runs therefore cover 136
 cases and 120 distinct input hashes. The limiter reached both 0 and 20.
 
@@ -145,8 +147,8 @@ verify_fs3 compatibility "$HYPERCINE_TIER_A" --ffmpeg "$(command -v ffmpeg)"
 CMake reports an eight-digit fourth AppleClang field on this machine.
 The pinned validator drops that field and returns `NOT_RECORDED` for the
 whole label. The CLI runs used the verified compiler's three-field version.
-Both series agreed on all other report fields. The separate provenance
-fix is [#801](https://github.com/louis-0hrs/HyperCine/pull/801).
+The three linked reports record that shorter label. The separate
+provenance fix is [#801](https://github.com/louis-0hrs/HyperCine/pull/801).
 Each CLI run checked the encoder and probe file hashes before and after
 execution. These are file identities, not executable snapshots.
 

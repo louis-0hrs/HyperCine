@@ -48,14 +48,19 @@ expected measurement of the compatibility gap, separate from passing CTests.
 
 ## Input provenance and exact generator semantics
 
-`tests/reference_corpus/{manifest.json,manifest.schema.json,
-phase3a_1080p_120_manifest.json}` are byte-for-byte read-only imports from Windows
-branch commit `addd8f46ca78a968b9c235baf3f7e3d53d8238f7`. Their SHA-256 values,
-the complete imported source hash, and the portable helper hash are pinned in
-`tests/reference_corpus/import_provenance.json`. The validator refuses changed
-manifest/helper bytes. Original Windows generator/build provenance, including the
-dirty-tree capture flag and captured source file hashes, stays intact. Imported
-source bytes and captured build hashes are separate provenance facts.
+The two manifests in `tests/reference_corpus/` originate from Windows commit
+`addd8f46ca78a968b9c235baf3f7e3d53d8238f7`. Commit `0ef31af2` changed
+`profile.quality` from `FilmScan3` to `filmscan3` and added
+`profile.quality_sdk_enum = 6`. The frame records, artifact hashes and
+original generator and build provenance stayed unchanged.
+
+`import_provenance.json` pins the updated `manifest.json` and
+`phase3a_1080p_120_manifest.json` and the portable generator. The validator
+checks those hashes before using either manifest. The schema digest in
+that file identifies the **original** `manifest.schema.json`. The checked-in
+schema gained quality constraints in `26ee3e1a`. The separate
+`tests/test_reference_corpus_manifest.py` gate checks the manifests against
+that updated schema.
 
 `tests/reference_frame_generator.h` isolates the real integer generator and
 stamps without SDK/CUDA declarations. Negative arithmetic shifts in the
@@ -159,9 +164,11 @@ files remain BLOCKED, corrupt files fail. File verification alone does not
 change the Mac production gate.
 
 `tests/reference_sample.py` now parses size-bounded sample/level/subband chunks,
-raw channel indices and typed metadata records. It normalizes copies of only
-parsed GUID/DATE/TIME/TIMECODE values, checks the exact mask ranges against the
-original manifest, and validates normalized sample SHA-256. Arbitrary mask
+raw channel indices and typed metadata records. It checks the parsed ranges
+against the manifest, zeros 48 bytes in a copy of each sample and validates
+the normalized SHA-256. The four ranges include 45 GUID/DATE/TIME/TIMC value
+bytes and three padding bytes (two for DATE and one for TIMC). The separate
+raw replay injects only the 45 value bytes. Arbitrary mask
 ranges, unexpected types/sizes, truncated records/chunks, malformed band
 trailers and excessive nesting are rejected. Untouched original SHA-256 values
 are verified first. All 16 actual Windows SDK/CUDA normalized samples and all
