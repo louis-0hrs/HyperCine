@@ -223,6 +223,48 @@ def tier_c_expectations(document):
     return expected
 
 
+def validate_corpus_pin(sample, entry, quality, suffix, width, height, frames):
+    """Match one matrix sample to its complete run in the shared receipt."""
+    where = "six-profile %s/%s" % (quality, suffix)
+
+    def check_int(obj, field, expected):
+        value = obj.get(field)
+        require(is_int(value) and value == expected, where + ": invalid " + field)
+
+    require(isinstance(sample, dict) and sample.get("status") == "complete",
+            where + ": missing or incomplete matrix sample")
+    check_int(sample, "matched_frames", frames)
+    # The matrix records geometry and requested count only for the short runs.
+    if suffix != "sequence-120f":
+        check_int(sample, "width", width)
+        check_int(sample, "height", height)
+        check_int(sample, "requested_frames", frames)
+    digest = sample.get("manifest_sha256")
+    require(valid_sha256(digest) and digest != ZERO_SHA256, where + ": invalid matrix pin")
+    require(isinstance(entry, dict) and entry.get("manifest_sha256") == digest,
+            where + ": missing or inconsistent shared pin")
+
+    # Five artifacts per frame. The shared count includes the manifest itself.
+    check_int(sample, "artifact_files", 5 * frames)
+    check_int(entry, "files", 5 * frames + 1)
+    check_int(entry, "frame_count", frames)
+    profile = entry.get("profile")
+    require(isinstance(profile, dict) and profile.get("quality") == quality,
+            where + ": inconsistent shared profile")
+    check_int(profile, "quality_sdk_enum", QUALITY_ENUM[quality])
+    runs = entry.get("runs")
+    require(isinstance(runs, list) and len(runs) == 1 and isinstance(runs[0], dict),
+            where + ": expected one shared run")
+    run = runs[0]
+    require(run.get("status") == "complete" and run.get("error") == "",
+            where + ": incomplete shared run")
+    check_int(run, "width", width)
+    check_int(run, "height", height)
+    for field in ("requested_frames", "matched_frames", "exported_frames"):
+        check_int(run, field, frames)
+    return digest
+
+
 def six_profile_pins(matrix, shared):
     """Cross-check the six-profile corpus pins; return {quality: pins}."""
     profiles = matrix.get("profiles")
@@ -231,7 +273,7 @@ def six_profile_pins(matrix, shared):
     require([p.get("quality") for p in profiles if isinstance(p, dict)] == list(PROFILE_ORDER),
             "six-profile matrix: profile order drifted")
     require(shared.get("status") == "PASS", "six-profile shared evidence: status is not PASS")
-    require(shared.get("files_verified") == 1760,
+    require(is_int(shared.get("files_verified")) and shared["files_verified"] == 1760,
             "six-profile shared evidence: files_verified drifted")
     corpora_list = shared.get("corpora")
     require(isinstance(corpora_list, list), "six-profile shared evidence: missing corpora")
@@ -244,49 +286,24 @@ def six_profile_pins(matrix, shared):
     require(len(corpora) == 6 * 3 + 2, "six-profile shared evidence: expected 20 corpora")
 
     pins = {}
-    geometry = (("1080p", "1080p-16f", 1920, 1080, 16, 81),
-                ("4k", "3840x2160-1f", 3840, 2160, 1, 6),
-                ("8k", "7680x4320-1f", 7680, 4320, 1, 6))
+    geometry = (("1080p", "1080p-16f", 1920, 1080, 16),
+                ("4k", "3840x2160-1f", 3840, 2160, 1),
+                ("8k", "7680x4320-1f", 7680, 4320, 1))
     for profile in profiles:
         quality = profile["quality"]
-        require(profile.get("sdk_enum") == QUALITY_ENUM[quality],
+        require(is_int(profile.get("sdk_enum")) and profile["sdk_enum"] == QUALITY_ENUM[quality],
                 "six-profile matrix: sdk_enum mismatch for " + quality)
         samples = profile.get("samples")
         require(isinstance(samples, dict), "six-profile matrix: missing samples for " + quality)
         profile_pins = {}
-        for key, corpus_name, width, height, frames, shared_files in geometry:
-            sample = samples.get(key)
-            require(isinstance(sample, dict), "six-profile matrix: missing %s for %s"
-                    % (key, quality))
-            require(sample.get("width") == width and sample.get("height") == height
-                    and sample.get("requested_frames") == frames
-                    and sample.get("matched_frames") == frames
-                    and sample.get("status") == "complete",
-                    "six-profile matrix: incomplete %s %s sample" % (quality, key))
-            digest = sample.get("manifest_sha256")
-            require(valid_sha256(digest), "six-profile matrix: invalid %s %s pin"
-                    % (quality, key))
-            entry = corpora.get(quality + "/" + corpus_name)
-            require(isinstance(entry, dict), "six-profile shared evidence: missing "
-                    + quality + "/" + corpus_name)
-            require(entry.get("manifest_sha256") == digest,
-                    "six-profile shared evidence: pin differs for %s/%s" % (quality, corpus_name))
-            require(entry.get("files") == shared_files,
-                    "six-profile shared evidence: file count drifted for %s/%s"
-                    % (quality, corpus_name))
-            profile_pins[corpus_name] = digest
+        for key, suffix, width, height, frames in geometry:
+            profile_pins[suffix] = validate_corpus_pin(
+                samples.get(key), corpora.get(quality + "/" + suffix),
+                quality, suffix, width, height, frames)
         if quality in ("filmscan2", "filmscan3"):
-            sequence = profile.get("sequence_120")
-            require(isinstance(sequence, dict) and sequence.get("status") == "complete"
-                    and sequence.get("matched_frames") == 120,
-                    "six-profile matrix: incomplete %s sequence_120" % quality)
-            digest = sequence.get("manifest_sha256")
-            require(valid_sha256(digest),
-                    "six-profile matrix: invalid %s sequence_120 pin" % quality)
-            entry = corpora.get(quality + "/sequence-120f")
-            require(isinstance(entry, dict) and entry.get("manifest_sha256") == digest,
-                    "six-profile shared evidence: pin differs for %s/sequence-120f" % quality)
-            profile_pins["sequence-120f"] = digest
+            profile_pins["sequence-120f"] = validate_corpus_pin(
+                profile.get("sequence_120"), corpora.get(quality + "/sequence-120f"),
+                quality, "sequence-120f", 1920, 1080, 120)
         pins[quality] = profile_pins
     return pins
 
@@ -599,6 +616,43 @@ class BitexactOracleGate(unittest.TestCase):
             mutate(document)
             with self.assertRaises(ValueError):
                 tier_c_expectations(document)
+
+    def test_six_profile_rows_require_consistent_evidence(self):
+        for quality, key, suffix in (("low", "1080p", "1080p-16f"),
+                                     ("high", "4k", "3840x2160-1f"),
+                                     ("filmscan2", "sequence_120", "sequence-120f"),
+                                     ("filmscan3", "sequence_120", "sequence-120f")):
+            corpus = quality + "/" + suffix
+            matrix, shared = copy.deepcopy((self.matrix, self.shared))
+            profile = next(p for p in matrix["profiles"] if p["quality"] == quality)
+            sample = (profile[key] if key == "sequence_120" else profile["samples"][key])
+            entry = next(row for row in shared["corpora"] if row["corpus"] == corpus)
+            run = entry["runs"][0]
+            for obj, field, value in (
+                    (sample, "artifact_files", 0),
+                    (entry, "files", 0),
+                    (entry, "frame_count", 0),
+                    (entry["profile"], "quality", "wrong"),
+                    (entry["profile"], "quality_sdk_enum", 0),
+                    (entry, "runs", []),
+                    (run, "status", "mismatch"),
+                    (run, "width", 128),
+                    (run, "matched_frames", 0),
+                    (run, "exported_frames", 0),
+                    (run, "error", "incomplete"),
+                    (sample, "matched_frames", float(sample["matched_frames"]))):
+                with self.subTest(corpus=corpus, field=field):
+                    original = obj[field]
+                    obj[field] = value
+                    try:
+                        with self.assertRaises(ValueError):
+                            six_profile_pins(matrix, shared)
+                    finally:
+                        obj[field] = original
+            with self.subTest(corpus=corpus, field="both pins"):
+                sample["manifest_sha256"] = entry["manifest_sha256"] = ZERO_SHA256
+                with self.assertRaises(ValueError):
+                    six_profile_pins(matrix, shared)
 
     def test_six_profile_evidence_rejects_mutated_pins(self):
         mutations = (
