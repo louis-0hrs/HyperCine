@@ -701,6 +701,28 @@ class RequiredCommandBindingTests(unittest.TestCase):
             runner.validate_required_commands(document, root, python, build, path_class, tools, metal=True)
         runner.validate_required_commands(document, root, python, build, path_class, tools)
 
+    def test_reduced_decode_preserves_exit_status_and_registration_directory(self):
+        for path_class, root, python, build, tools in self.platforms():
+            ext = '.exe' if path_class is PureWindowsPath else ''
+            nested = build / 'tests' / 'reduced_decode_reference'
+            for name, directory, executable, args in (
+                    ('cpu_host_picture_reduced', build, 'test_cpu_host_picture', ['reduced']),
+                    ('reduced_decode_reference', nested, 'test_reduced_decode_reference', [])):
+                doc = self.required_document(path_class, root, python, build, tools)
+                entry = self.entry(doc, name)
+                self.assertEqual(entry['command'], [str(directory / (executable + ext))] + args)
+                props = entry['properties']
+                entry['properties'] = props + [{'name': 'WORKING_DIRECTORY', 'value': str(directory)}]
+                runner.validate_required_commands(doc, root, python, build, path_class, tools)
+                other = nested if directory == build else build
+                for key, value in (('DISABLED', True), ('WILL_FAIL', True), ('SKIP_RETURN_CODE', 1),
+                                   ('PASS_REGULAR_EXPRESSION', ['.']), ('SKIP_REGULAR_EXPRESSION', ['.']),
+                                   ('WORKING_DIRECTORY', str(other)), ('TIMEOUT', 60)):
+                    with self.subTest(platform=path_class.__name__, name=name, key=key):
+                        entry['properties'] = props + [{'name': key, 'value': value}]
+                        with self.assertRaisesRegex(ValueError, name):
+                            runner.validate_required_commands(doc, root, python, build, path_class, tools)
+
     def test_required_timeouts_match_cmake_registration(self):
         # The hosted standalone gate compares the registered CTest TIMEOUT with
         # REQUIRED_COMMAND_SPECS before any test runs; a one-sided CMake change

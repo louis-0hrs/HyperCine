@@ -882,6 +882,11 @@ def validate_required_commands(document, source, python, build, path_class=Path,
                                         ('RUN_SERIAL',) if peak else ())
             if peak and props.get('RUN_SERIAL') is not True:
                 raise ValueError('Metal workspace peak must run serially: ' + name)
+        if name in ('cpu_host_picture_reduced', 'reduced_decode_reference'):
+            # Both tests must propagate pixel failures. The reference is
+            # registered in its own build subdirectory beside its executable.
+            directory = path_class(spec['command'][0]).parent
+            _backend_properties(name, matches[0], directory, path_class, ())
         _validate_required_properties(name, matches[0], spec['labels'], spec['timeout'])
     for name, (labels, timeout) in COMPAT_COMMAND_PROPERTIES.items():
         matches = [test for test in document['tests'] if test.get('name') == name]
