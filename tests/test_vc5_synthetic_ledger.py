@@ -281,9 +281,10 @@ class SyntheticLedgerTests(unittest.TestCase):
 
         def record(argv, **kwargs):
             calls.append((list(argv), kwargs))
-            return "fixture-commit\nfixture-tree\n"
+            kwargs["stdout"].write(b"fixture-commit\nfixture-tree\n")
+            return subprocess.CompletedProcess(argv, 0)
 
-        with patch.object(subprocess, "check_output", record), \
+        with patch.object(subprocess, "run", record), \
                 patch.object(generator.time, "monotonic", lambda: next(clock)):
             commit, tree, dirty = generator.repository_identity()
         self.assertEqual((commit, tree, dirty), ("fixture-commit", "fixture-tree", True))
@@ -291,6 +292,8 @@ class SyntheticLedgerTests(unittest.TestCase):
         self.assertGreaterEqual(generator.IDENTITY_TIMEOUT_S, 10)
         self.assertEqual([kwargs.get("timeout") for _, kwargs in calls],
                          [generator.IDENTITY_TIMEOUT_S, generator.IDENTITY_TIMEOUT_S - 3.5])
+        self.assertTrue(all(kwargs.get("stdout") is not None for _, kwargs in calls),
+                        "probe output must not use a pipe that a child can hold open")
         rev_parse = [argv for argv, _ in calls if "rev-parse" in argv]
         self.assertEqual(len(rev_parse), 1, rev_parse)
         self.assertEqual(rev_parse[0][-2:], ["HEAD", "HEAD^{tree}"], rev_parse)
@@ -305,9 +308,10 @@ class SyntheticLedgerTests(unittest.TestCase):
 
         def record(argv, **kwargs):
             calls.append(list(argv))
-            return "fixture-commit\nfixture-tree\n"
+            kwargs["stdout"].write(b"fixture-commit\nfixture-tree\n")
+            return subprocess.CompletedProcess(argv, 0)
 
-        with patch.object(subprocess, "check_output", record), \
+        with patch.object(subprocess, "run", record), \
                 patch.object(generator.time, "monotonic", lambda: next(clock)):
             with self.assertRaises(subprocess.TimeoutExpired):
                 generator.repository_identity()
@@ -317,7 +321,7 @@ class SyntheticLedgerTests(unittest.TestCase):
         def hung(argv, **kwargs):
             raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
 
-        with patch.object(subprocess, "check_output", hung):
+        with patch.object(subprocess, "run", hung):
             with self.assertRaises(subprocess.TimeoutExpired):
                 generator.repository_identity()
 
@@ -327,7 +331,7 @@ class SyntheticLedgerTests(unittest.TestCase):
                 raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
 
         output = io.StringIO()
-        with patch.object(subprocess, "check_output", Hung()), \
+        with patch.object(subprocess, "run", Hung()), \
                 contextlib.redirect_stdout(output):
             code = generator.main([])
         self.assertEqual(code, 1)

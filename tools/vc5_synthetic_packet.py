@@ -15,6 +15,7 @@ import re
 import stat
 import subprocess
 import sys
+import tempfile
 import time
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -66,7 +67,20 @@ def repository_identity(root=ROOT, timeout=IDENTITY_TIMEOUT_S):
         remaining = deadline - time.monotonic()
         if remaining <= 0:
             raise subprocess.TimeoutExpired(command, timeout)
-        return subprocess.check_output(command, text=True, timeout=remaining).strip()
+        # A regular-file stdout keeps the timeout bounded: a child that
+        # inherits the handle (for example an fsmonitor hook) cannot hold a
+        # pipe open and delay the kill past the aggregate deadline.
+        with tempfile.TemporaryFile() as output:
+            try:
+                completed = subprocess.run(command, stdout=output, timeout=remaining)
+            except subprocess.TimeoutExpired:
+                raise subprocess.TimeoutExpired(command, timeout) from None
+            output.seek(0)
+            text = output.read().decode("utf-8")
+        if completed.returncode != 0:
+            raise subprocess.CalledProcessError(completed.returncode, command,
+                                                output=text)
+        return text.strip()
     commit, tree = git("rev-parse", "HEAD", "HEAD^{tree}").splitlines()
     # Include non-ignored untracked files even if local status output hides them.
     # Skip the optional index write: after a fresh clone it costs seconds and

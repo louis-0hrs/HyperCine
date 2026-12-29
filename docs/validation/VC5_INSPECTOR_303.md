@@ -186,7 +186,10 @@ only that it emitted an artifact; it has not decoded any pixels.
 `--no-optional-locks` before the subcommand) one shared aggregate wall-clock
 deadline of `IDENTITY_TIMEOUT_S` = 12 s. The two probes together measured at most
 0.78 s + 1.89 s cold on an 8-vCPU guest, leaving headroom; a hung probe is
-killed at the aggregate deadline instead of stalling the ledger. This is a
+killed at the aggregate deadline instead of stalling the ledger. Probe output
+goes to a temporary regular file rather than a pipe, so a child that inherits
+the handle (for example an fsmonitor hook) cannot hold the timeout open past
+the aggregate deadline. This is a
 wall-clock bound, not a semantic gate: a valid emission can take more than the
 former fixed 8 s test cap, so ledger CLI callers get an outer allowance of the
 aggregate deadline plus startup, hashing and output, while packet-only and
