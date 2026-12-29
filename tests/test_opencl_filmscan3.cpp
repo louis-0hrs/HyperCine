@@ -5,7 +5,8 @@
 // Consolidated #421 OpenCL stage parity harness: #426's strict validation,
 // guard-zone checks and injected failed-final-read/poison controls plus #442's
 // broader pixel corpus, exception-type-specific negatives, resource accounting
-// and three-way device policy checks.
+// and three-way device policy checks. Also compare the full three-level
+// pyramid and six quality profiles through the shared writer.
 //
 // Exit codes: 0 = PASS, 1 = mismatch/failure (required run with no GPU included),
 // 77 = no device on an optional run (.exe --gpu-required is the registered gate).
@@ -16,6 +17,7 @@
 #include "hypercine/wavelet.h"
 #include <vector>
 #include "test_vectors.h"
+#include "opencl_pyramid.h"
 
 #include <array>
 #include <cstdint>
@@ -245,6 +247,7 @@ void invalid_cases(OpenCLFrontend& cl) {
     bad("short luma output stride", [&] { cl.ConvertBgra(bgra.data(), bgra.size(), w, h, w * 4, out.data(), w - 1, other.data(), third.data(), w / 2); });
     bad("short chroma stride", [&] { cl.ConvertBgra(bgra.data(), bgra.size(), w, h, w * 4, out.data(), w, other.data(), third.data(), w / 2 - 1); });
     bad("null wavelet input", [&] { cl.ForwardHorizontal26(nullptr, w, h, w, out.data(), w / 2, other.data(), w / 2); });
+    bad("unsupported prescale", [&] { cl.ForwardHorizontal26(src.data(), w, h, w, out.data(), w / 2, other.data(), w / 2, 1); });
     bad("short horizontal source stride", [&] { cl.ForwardHorizontal26(src.data(), w, h, w - 1, out.data(), w / 2, other.data(), w / 2); });
     bad("short horizontal output stride", [&] { cl.ForwardHorizontal26(src.data(), w, h, w, out.data(), w / 2 - 1, other.data(), w / 2); });
     bad("short horizontal high stride", [&] { cl.ForwardHorizontal26(src.data(), w, h, w, out.data(), w / 2, other.data(), w / 2 - 1); });
@@ -275,9 +278,9 @@ void invalid_cases(OpenCLFrontend& cl) {
     if (cl.dispatch_count() != before) { std::printf("FAIL invalid input dispatched a kernel\n"); ++failures; }
 }
 
-// The injected failure occurs immediately before the final blocking read,
-// after earlier reads succeeded. No caller buffer may be partially published.
-void final_read_failure_case(DevicePolicy policy, int mode) {
+// Fail either before the final read or after copying its map to staging.
+// No caller buffer may be partially published in either case.
+void final_read_failure_case(DevicePolicy policy, int mode, void (OpenCLFrontend::*inject)()) {
     constexpr int width = 128, height = 24, stride = 136;
     const size_t bgra_stride = static_cast<size_t>(width) * 4 + 16;
     AlignedVector<uint8_t> bgra(bgra_stride * height, 0xA5);
@@ -307,7 +310,7 @@ void final_read_failure_case(DevicePolicy policy, int mode) {
     const auto reads = cl.successful_read_count();
     const auto injections = cl.injected_failure_count();
     if (cl.poisoned()) { std::printf("FAIL %s fresh instance poisoned\n", name); ++failures; }
-    cl.fail_next_final_read_for_testing();
+    (cl.*inject)();
     bool threw = false;
     try { call(); } catch (const std::runtime_error&) { threw = true; }
     if (!threw || !cl.poisoned() || cl.dispatch_count() != dispatches + 1 ||
@@ -356,8 +359,15 @@ void policy_control(const OpenCLFrontend& cl, bool gpu_required) {
 } // namespace
 
 int main(int argc, char** argv) {
-    bool required = false;
-    for (int i = 1; i < argc; ++i) if (std::strcmp(argv[i], "--gpu-required") == 0) required = true;
+    bool required = false, uhd = false;
+    for (int i = 1; i < argc; ++i) {
+        if (std::strcmp(argv[i], "--gpu-required") == 0) required = true;
+        else if (std::strcmp(argv[i], "--uhd") == 0) uhd = required = true;
+        else {
+            std::fprintf(stderr, "usage: test_opencl_filmscan3 [--gpu-required] [--uhd]\n");
+            return 1;
+        }
+    }
     const DevicePolicy policy = required ? DevicePolicy::GpuOnly : DevicePolicy::PreferGpu;
     try {
         const auto device = hypercine::opencl::DiscoverDevice(policy);
@@ -370,10 +380,22 @@ int main(int argc, char** argv) {
                     cl.info().platform_name.c_str(), cl.info().device_name.c_str(),
                     cl.info().device_type.c_str(), cl.info().driver_version.c_str(),
                     cl.info().is_gpu ? 1 : 0);
+        const auto& info = cl.info();
+        std::printf("OpenCL vendor=%s version=%s compiler=%s compute_units=%u "
+                    "global_bytes=%llu max_alloc_bytes=%llu\n",
+                    info.device_vendor.c_str(), info.device_version.c_str(),
+                    info.opencl_c_version.c_str(), info.max_compute_units,
+                    static_cast<unsigned long long>(info.global_mem_bytes),
+                    static_cast<unsigned long long>(info.max_alloc_bytes));
         std::printf("%s\n", cl.KernelFingerprint().c_str());
         if (!cl.BuildLog().empty()) std::printf("build log:\n%s\n", cl.BuildLog().c_str());
         invalid_cases(cl);
-        for (int mode = 0; mode < 3; ++mode) final_read_failure_case(policy, mode);
+        for (int mode = 0; mode < 3; ++mode) {
+            final_read_failure_case(policy, mode, &OpenCLFrontend::fail_next_final_read_for_testing);
+#if defined(__APPLE__)
+            final_read_failure_case(policy, mode, &OpenCLFrontend::fail_next_final_unmap_for_testing);
+#endif
+        }
         for (const auto geometry : {std::pair<int,int>{128, 24}, {256, 256}, {1920, 1080},
                                     {1920, 1088}, {130, 26}, {6, 6}}) {
             for (bool padded : {false, true}) for (int pattern = 0; pattern != 6; ++pattern) {
@@ -388,6 +410,7 @@ int main(int argc, char** argv) {
             }
         }
         policy_control(cl, required);
+        opencl_test::run(policy, required, uhd);
         const auto resources = cl.resources();
         if (resources.buffers_live != 0 || resources.bytes_live != 0 ||
             resources.buffers_created == 0 || resources.peak_bytes == 0 ||
@@ -407,6 +430,6 @@ int main(int argc, char** argv) {
         }
     } catch (const std::exception& e) { std::printf("FAIL: %s\n", e.what()); return 1; }
     if (failures) { std::printf("FAIL: %d mismatches\n", failures); return 1; }
-    std::printf("PASS: OpenCL color and wavelet active pixels and padding\n");
+    std::printf("PASS: OpenCL color, wavelets, padding and six-profile packet parity\n");
     return 0;
 }

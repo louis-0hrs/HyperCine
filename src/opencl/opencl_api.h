@@ -63,6 +63,7 @@ using cl_bool = cl_uint;
 using cl_bitfield = cl_ulong;
 using cl_device_type = cl_bitfield;
 using cl_mem_flags = cl_bitfield;
+using cl_map_flags = cl_bitfield;
 using cl_context_properties = std::intptr_t;
 using cl_queue_properties = std::intptr_t;
 using cl_device_info = cl_uint;
@@ -79,6 +80,7 @@ constexpr cl_int CL_MEM_OBJECT_ALLOCATION_FAILURE = -4;
 constexpr cl_int CL_OUT_OF_RESOURCES = -5;
 constexpr cl_int CL_OUT_OF_HOST_MEMORY = -6;
 constexpr cl_int CL_BUILD_PROGRAM_FAILURE = -11;
+constexpr cl_int CL_MAP_FAILURE = -12;
 constexpr cl_int CL_INVALID_VALUE = -30;
 constexpr cl_int CL_INVALID_DEVICE_TYPE = -31;
 constexpr cl_int CL_INVALID_DEVICE = -33;
@@ -109,6 +111,7 @@ constexpr cl_mem_flags CL_MEM_READ_WRITE = 1u << 0;
 constexpr cl_mem_flags CL_MEM_WRITE_ONLY = 1u << 1;
 constexpr cl_mem_flags CL_MEM_READ_ONLY = 1u << 2;
 constexpr cl_mem_flags CL_MEM_COPY_HOST_PTR = 1u << 5;
+constexpr cl_map_flags CL_MAP_READ = 1u << 0;
 
 constexpr cl_bool CL_FALSE = 0;
 constexpr cl_bool CL_TRUE = 1;
@@ -179,6 +182,12 @@ struct Api {
                                      const cl_event*, cl_event*) = nullptr;
     cl_int (HYPERCINE_CL_CALL *clEnqueueReadBuffer)(cl_command_queue, cl_mem, cl_bool, std::size_t, std::size_t,
                                   void*, cl_uint, const cl_event*, cl_event*) = nullptr;
+#if defined(__APPLE__)
+    void* (HYPERCINE_CL_CALL *clEnqueueMapBuffer)(cl_command_queue, cl_mem, cl_bool, cl_map_flags,
+                                  std::size_t, std::size_t, cl_uint, const cl_event*, cl_event*, cl_int*) = nullptr;
+    cl_int (HYPERCINE_CL_CALL *clEnqueueUnmapMemObject)(cl_command_queue, cl_mem, void*,
+                                  cl_uint, const cl_event*, cl_event*) = nullptr;
+#endif
 };
 
 // Runtime ICD-loader resolution, once per process.
