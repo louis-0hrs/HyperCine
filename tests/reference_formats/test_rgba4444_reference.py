@@ -143,6 +143,36 @@ class ReferenceReportGateTests(unittest.TestCase):
                                     'fresh fixture measurement'):
             reference.validate_report(mutant)
 
+    def test_mismatched_packet_sha256_in_the_report_fails_the_gate(self):
+        report = json.loads(REPORT_PATH.read_text(encoding='utf-8'))
+        mutant = copy.deepcopy(report)
+        original = mutant['measurement']['packet_sha256']
+        mutant['measurement']['packet_sha256'] = (
+            '0' * 64 if original != '0' * 64 else '1' * 64)
+        self.assertNotEqual(mutant['measurement']['packet_sha256'], original)
+        self.assertEqual(mutant['measurement']['packet'],
+                         report['measurement']['packet'])
+        with self.assertRaisesRegex(reference.ReferenceReportError,
+                                    'packet_sha256'):
+            reference.validate_report(mutant)
+
+    def test_cli_check_refuses_a_report_with_a_mismatched_packet_sha256(self):
+        report = json.loads(REPORT_PATH.read_text(encoding='utf-8'))
+        mutant = copy.deepcopy(report)
+        original = mutant['measurement']['packet_sha256']
+        mutant['measurement']['packet_sha256'] = (
+            '0' * 64 if original != '0' * 64 else '1' * 64)
+        self.assertNotEqual(mutant['measurement']['packet_sha256'], original)
+        with tempfile.TemporaryDirectory() as tmp:
+            path = Path(tmp) / 'mutant_sha256.json'
+            path.write_text(canonical(mutant), encoding='utf-8')
+            bad = subprocess.run(
+                [sys.executable, '-I', str(REFERENCE_CLI), '--check',
+                 str(path)],
+                capture_output=True, text=True, check=False)
+            self.assertEqual(bad.returncode, 1)
+            self.assertTrue(bad.stderr.startswith('FAIL '), bad.stderr)
+
     def test_fixture_is_deterministic_and_has_four_distinct_planes(self):
         first = reference.build_reference_fixture()
         second = reference.build_reference_fixture()

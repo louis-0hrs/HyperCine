@@ -21,6 +21,13 @@ No original RGBA4444 p12 packet exists in the frozen tree (#36), so every
 measurement here comes from the synthetic fixture. The report says so in
 `status`, `profiles` and `not_claimed`.
 
+Three external FilmScan1 RG64 128×128 packets (`alpha_zero`, `alpha_full`,
+`alpha_ramp`) are hash-bound separately by
+[`../tests/reference_formats/rgba4444_f1_alpha_binding.py`](../tests/reference_formats/rgba4444_f1_alpha_binding.py).
+That binding stores sizes, SHA-256 and structural metadata only. It does not
+change this report's `SYNTHETIC_ONLY` status, does not name plane 3, and does
+not qualify an alpha prescale.
+
 ## Source-derived anchors
 
 All anchors are in the frozen `upstream/` tree (read-only).
@@ -105,8 +112,10 @@ issue receipts; each makes the suite fail and is reverted.
 
 ## Boundaries
 
-- **No original RGBA data.** Until #36 provides original RGBA4444 p12
-  goldens, the quality profiles and any alpha statement stay `NOT_MEASURED`.
+- **No original RGBA bytes in this tree.** The external three-sample hash
+  binding does not put corpus bytes in git, does not measure a quality
+  profile, and does not promote alpha semantics past those three samples.
+  Profiles in this synthetic report stay `NOT_MEASURED`.
 - **No pixel path.** This record measures declarations and payload digests
   only; local plane storage is #18 S6, synthetic band/geometry slices are
   S2/S3/S5, and the family identity rule S1 is on `main`.

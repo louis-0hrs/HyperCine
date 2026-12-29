@@ -74,6 +74,10 @@ REQUIRED = {
     # #18 S4: the synthetic RGBA4444 p12 reference-model report must stay
     # byte-identical to its fixture regeneration and keep its exclusions named.
     'rgba4444_reference_report',
+    # #18/#36: the three-sample F1 hash binding. Losing it would drop the
+    # only check that channel 3 stays present and the prescale word stays
+    # unqualified on the bound original packets.
+    'rgba4444_f1_alpha_binding',
     'reference_decode_contract',
     'quality_state_unit', 'standalone_gate_guardrails',
     'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',
@@ -97,7 +101,7 @@ REQUIRED = {
     'cpu_isa_selection', 'gop2_reference_inventory_integrity', 'gop2_original_stage_contract',
     'gop2_stage_seal_contract',
     'filmscan3_quantize_simd',
-    'filmscan3_api', 'filmscan3_fixture_integrity',
+    'filmscan3_api', 'filmscan3_writer_overflow', 'filmscan3_fixture_integrity',
     'profile_enter_contract', 'p6_writer_trace_contract', 'p6_writer_trace_optimized',
     'p6_output_ownership_contract', 'p6_output_ownership_optimized',
     'filmscan3_output_safety', 'filmscan3_output_transaction',
@@ -647,6 +651,7 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_report_provenance': (('{python}', '-B', '{source}/tests/test_filmscan3_report_provenance.py',), ('report-provenance', 'validation',), 120),
     'filmscan3_report_provenance_optimized': (('{python}', '-B', '-O', '{source}/tests/test_filmscan3_report_provenance.py',), ('report-provenance', 'validation',), 120),
     'filmscan3_sequence_manifest': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}', '--sequence',), ('filmscan3', 'reference-oracle', 'validation',), 300),
+    'filmscan3_writer_overflow': (('{target:test_filmscan3_writer_overflow}',), ('geometry', 'chunk-cap'), 300),
     'gop2_original_stage_contract': (('{python}', '-B', '{source}/tests/test_gop2_stage_contract.py',), ('gop2', 'validation',), 60),
     'gop2_reference_inventory_integrity': (('{python}', '-B', '{source}/tests/test_gop2_reference_inventory.py',), ('gop2', 'validation',), 900),
     'gop2_stage_seal_contract': (('{python}', '-B', '{source}/tests/test_gop2_stage_seal.py',), ('gop2', 'validation',), 900),
@@ -691,6 +696,7 @@ REQUIRED_COMMAND_SPECS = {
     'rgb444_rg48_rejection': (('{target:test_rgb444_rg48}', 'rejection',), ('cpu', 'negative-control', 'rg48', 'rgb444',), 60),
     'rgb444_rg48_replay_contract': (('{python}', '{source}/tests/test_rgb444_rg48_replay.py', '--probe', '{target:test_rgb444_rg48}',), ('rg48', 'rgb444', 'validation',), 120),
     'rgba4444_family_identity': (('{python}', '{source}/tests/reference_formats/test_rgba4444_identity.py',), ('rgba4444', 'validation',), 60),
+    'rgba4444_f1_alpha_binding': (('{python}', '{source}/tests/reference_formats/test_rgba4444_f1_alpha_binding.py',), ('rgba4444', 'validation',), 60),
     'rgba4444_frame_rejection': (('{target:test_rgba4444_frame}', 'rejection',), ('cpu', 'negative-control', 'rgba4444',), 60),
     'rgba4444_frame_storage': (('{target:test_rgba4444_frame}', 'storage',), ('cpu', 'rgba4444',), 60),
     'rgba4444_reference_report': (('{python}', '{source}/tests/reference_formats/test_rgba4444_reference.py',), ('rgba4444', 'validation',), 60),
