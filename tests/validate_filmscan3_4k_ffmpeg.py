@@ -4,9 +4,9 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Real 4K FilmScan3 decode gate, optionally requiring audited CPU/Metal parity.
 
---require-metal requires the existing native stage-auditing Metal tool, a
-separate CPU encoder, all full packet/trace comparisons and independent FFmpeg
-decode of BOTH outputs. Portable unit tests are not GPU qualification.
+--require-metal compares CPU BGRA, audited Metal BGRA and audited Metal
+native planes from the CPU conversion. FFmpeg decodes all three streams.
+Portable unit tests do not qualify GPU execution.
 """
 import argparse
 import json
@@ -77,6 +77,14 @@ def require_metal_audit(stdout, count):
     require(audits == [(str(count), str(count * 9))], 'missing/incomplete Metal stage audit')
 
 
+def require_native_audit(stdout, count):
+    require_metal_audit(stdout, count)
+    counters = [line for line in stdout.splitlines() if 'Native Metal ' in line]
+    expected = (f'Native Metal uploads={3*count} wavelets={27*count} '
+                f'readbacks={39*count} commands={count} buffers=41')
+    require(counters == [expected], 'missing or incorrect native Metal counters')
+
+
 def ffprobe_geometry(ffprobe, container):
     out = subprocess.check_output([str(ffprobe), '-v', 'error', '-show_streams',
                                    '-of', 'json', str(container)], timeout=120)
@@ -103,7 +111,7 @@ def decode(ffmpeg, packet, width, height, directory):
 
 
 def make_inputs(root, count):
-    # Four bounded, changing-complexity fixtures; at most 4*32 MiB input storage.
+    # Four bounded, changing-complexity fixtures, at most 4*32 MiB of BGRA.
     # The 16-frame sequence repeats the ordered flat/ramp/edge/detail cycle,
     # WITHOUT resetting either encoder between frames. No golden data supplied.
     sources = []
@@ -148,8 +156,9 @@ def main():
         if args.cpu_encoder:
             outputs.append(('cpu', args.cpu_encoder, root / 'cpu-samples'))
         for label, encoder, directory in outputs:
+            extra = ['--reference-yuv'] if args.require_metal and label == 'cpu' else []
             result = subprocess.run([str(encoder), '--geometry', '%dx%d' % (WIDTH, HEIGHT),
-                                     '--coefficient-hash', 'full', str(directory)] + list(map(str, inputs)),
+                                     '--coefficient-hash', 'full', *extra, str(directory), *map(str, inputs)],
                                     check=True, capture_output=True, text=True, timeout=900)
             if label == 'encoder' and args.require_metal:
                 require_metal_audit(result.stdout, args.frames)
@@ -157,6 +166,21 @@ def main():
             compare_outputs(root / 'cpu-samples', root / 'samples', args.frames)
             pair = 'CPU/Metal' if args.require_metal else 'encoder/CPU (no GPU qualification)'
             print('PASS 4K %s comparison: %d complete packets, state, 36 quant/scale and 30 bands' % (pair, args.frames))
+        if args.require_metal:
+            # Keep the same ordered session. The files are top-down Y/Cb/Cr
+            # and take at most 16 * 33,177,600 additional bytes in this run.
+            cpu = root / 'cpu-samples'
+            planes = [cpu / ('frame_%04d.reference.yuv' % i) for i in range(args.frames)]
+            require(all(p.stat().st_size == EXPECTED_BYTES for p in planes), 'invalid native plane size')
+            native = root / 'native-samples'
+            result = subprocess.run([str(args.encoder), '--geometry', '%dx%d' % (WIDTH, HEIGHT),
+                                     '--coefficient-hash', 'full', '--input-yuv422p10le',
+                                     str(native), *map(str, planes)],
+                                    check=True, capture_output=True, text=True, timeout=900)
+            require_native_audit(result.stdout, args.frames)
+            compare_outputs(cpu, native, args.frames)
+            outputs.append(('metal-native', args.encoder, native))
+            print('PASS 4K CPU/Metal native comparison: %d complete packets, state, tables and bands' % args.frames)
         for label, _, directory in outputs:
             trace = read_trace(directory, args.frames)
             for index, frame in enumerate(trace):

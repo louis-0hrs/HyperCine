@@ -159,6 +159,60 @@ class ParityGateTests(unittest.TestCase):
             with self.subTest(invalid=invalid), self.assertRaises(ValueError):
                 gate.require_metal_audit(invalid, 16)
 
+    def test_native_audit_requires_one_complete_counter_row(self):
+        bgra = 'Required Metal device: GPU\nMetal device: GPU; audited frames=16 levels=144\n'
+        counters = 'Native Metal uploads=48 wavelets=432 readbacks=624 commands=16 buffers=41\n'
+        gate.require_native_audit(bgra + counters, 16)
+        for invalid in (bgra, counters, bgra + counters * 2, bgra + 'extra ' + counters,
+                        bgra + counters.rstrip() + ' extra', bgra.replace('144', '9') + counters,
+                        *(bgra + counters.replace(value, '0') for value in ('48', '432', '624', '16', '41'))):
+            with self.subTest(invalid=invalid), self.assertRaises(ValueError):
+                gate.require_native_audit(invalid, 16)
+
+    def test_required_metal_replays_cpu_planes_then_decodes_all_three_packets(self):
+        argv = ['gate', '--encoder', 'metal', '--cpu-encoder', 'cpu', '--require-metal',
+                '--ffmpeg', 'ffmpeg', '--ffprobe', 'ffprobe']
+        bgra = 'Required Metal device: GPU\nMetal device: GPU; audited frames=1 levels=9\n'
+        counters = 'Native Metal uploads=3 wavelets=27 readbacks=39 commands=1 buffers=41\n'
+        for failure in (None, 'native Metal counters', 'native plane size', 'packet differs', 'trace mismatch'):
+            calls = []
+
+            def encode(cmd, **kwargs):
+                out = Path(cmd[-2])
+                out.mkdir()
+                frame = self.frame.copy()
+                packet = b'CFHDtest'
+                if '--reference-yuv' in cmd:
+                    self.assertEqual(cmd[0], 'cpu')
+                    data = b'abc' if failure == 'native plane size' else b'abcd'
+                    (out / 'frame_0000.reference.yuv').write_bytes(data)
+                if '--input-yuv422p10le' in cmd:
+                    self.assertEqual(cmd[0], 'metal')
+                    self.assertEqual(Path(cmd[-1]), calls[1] / 'frame_0000.reference.yuv')
+                    if failure == 'trace mismatch':
+                        frame['fs_rate_limiter'] += 1
+                    if failure == 'packet differs':
+                        packet = b'CFHDtesX'
+                self.trace(out, [frame])
+                (out / 'frame_0000.cfhd').write_bytes(packet)
+                calls.append(out)
+                audited = '--input-yuv422p10le' in cmd and failure != 'native Metal counters'
+                return subprocess.CompletedProcess(cmd, 0, stdout=bgra + counters if audited else bgra)
+
+            with self.subTest(failure=failure), patch('builtins.print'), patch.object(sys, 'argv', argv), \
+                    patch.object(gate, 'make_inputs', return_value=[self.root / 'input']), \
+                    patch.object(gate, 'EXPECTED_BYTES', 4), patch.object(gate.subprocess, 'run', side_effect=encode), \
+                    patch.object(gate, 'decode', return_value=('avi', 4)) as decode, \
+                    patch.object(gate, 'ffprobe_geometry', return_value=(3840, 2160, 'yuv422p10le')):
+                if failure:
+                    with self.assertRaisesRegex(ValueError, failure):
+                        gate.main()
+                    decode.assert_not_called()
+                else:
+                    gate.main()
+                    self.assertEqual(len(set(calls)), 3)
+                    self.assertEqual([call.args[-1] for call in decode.call_args_list], calls)
+
     def test_wrong_decode_geometry_format_and_storage_fail(self):
         gate.check_decode(3840, 2160, 'yuv422p10le', gate.EXPECTED_BYTES)
         for values in ((1920, 1080, 'yuv422p10le', gate.EXPECTED_BYTES),

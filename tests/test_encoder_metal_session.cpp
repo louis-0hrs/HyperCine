@@ -3,7 +3,9 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "../src/core/encoder_backend_selection.h"
 #include "../src/core/filmscan3_memory.h"
+#include "metal_audit.h"
 #include <algorithm>
+#include <array>
 #include <fstream>
 #include <future>
 #include <iostream>
@@ -12,6 +14,7 @@
 #include <utility>
 using namespace hypercine::standalone;
 using namespace hypercine::standalone::detail;
+using hypercine::EncodingQuality;
 namespace {
 void Require(bool value, const char* message) {
     if (!value) throw std::runtime_error(message);
@@ -130,7 +133,9 @@ Planes NativeInput(int w, int h, int frame, bool padded) {
     Planes planes{Plane(w,h),Plane(w/2,h),Plane(w/2,h)};
     for (int c=0;c<3;++c) {
         auto& p=planes[c];
-        if (padded) p.stride+=8*(c+1+frame);
+        // UHD luma already fills the plane budget. Both chroma pitches
+        // still change independently on the second and third frames.
+        if (padded && (c!=0 || w!=3840 || h!=2160)) p.stride+=8*(c+1+frame);
         p.pixels.assign(static_cast<std::size_t>(p.stride)*h,static_cast<int16_t>(-100-c));
         for (int y=0;y<h;++y) for (int x=0;x<p.width;++x)
             p.pixels[static_cast<std::size_t>(y)*p.stride+x]=
@@ -165,13 +170,21 @@ void NativeDispatch(const MetalTiming& before, const MetalTiming& after, int w, 
 void RejectNativeInputs(Frontend& frontend, FilmScan3Encoder& gpu, const Planes& input) {
     const auto state=gpu.state();
     const auto before=ReadMetalTiming(frontend);
-    for (int i=0;i<5;++i) {
+    const bool uhd=input[0].width==3840 && input[0].height==2160;
+    for (int i=0;i<(uhd ? 6 : 5);++i) {
         auto bad=input;
         if (i==0) --bad[1].width;
         if (i==1) ++bad[2].stride;
         if (i==2) bad[0].pixels.pop_back();
         if (i==3) bad[1].pixels.front()=-1;
         if (i==4) bad[2].pixels.front()=1025;
+        if (i==5) {
+            // Complete, aligned and in range, but one 16-byte group too
+            // wide per row for the 3840 * 2160 element storage limit.
+            auto& y=bad[0];
+            y.stride+=8;
+            y.pixels.assign(static_cast<std::size_t>(y.stride)*y.height,512);
+        }
         for (bool direct : {true,false}) {
             bool refused=false;
             try {
@@ -240,7 +253,7 @@ void NativeBoundaries() {
     (void)frontend->TransformPlanes(planes,true);
     NativeDispatch(warm,ReadMetalTiming(*frontend),w,h);
 }
-void NativeSequence(int w, int h, bool hashes) {
+std::array<unsigned,36> NativeSequence(int w, int h, bool hashes, EncodingQuality quality) {
     const FilmScan3Geometry geometry{w,h};
     auto frontend=MetalNativePlaneFrontend(geometry);
     Require(frontend->Backend()==FrontendBackend::Metal,"native Metal fallback");
@@ -248,7 +261,11 @@ void NativeSequence(int w, int h, bool hashes) {
     FilmScan3Encoder gpu(geometry,WaveletIsa::Scalar), cpu(geometry,WaveletIsa::Scalar);
     FrontendAccess::Use(gpu,frontend);
     FrontendAccess::Use(cpu,reference,hypercine::detail::CpuIsa::Scalar);
+    gpu.SetSessionQuality(quality);
+    cpu.SetSessionQuality(quality);
     gpu.SetCoefficientHashing(hashes);
+    std::array<unsigned,36> first_quant{};
+    std::size_t carried=0;
     std::set<std::vector<uint8_t>> packets;
     for (int f=0;f<3;++f) {
         const auto packed=NativeInput(w,h,f,false);
@@ -286,8 +303,34 @@ void NativeSequence(int w, int h, bool hashes) {
             Require(failed.readback_copies==before.readback_copies,"failed native frame read back");
             before=failed;
         }
+        const auto next_serial=FrontendAccess::DiagnosticSerial(gpu);
         const auto actual=gpu.Encode(input);
         Equal(actual,cpu.Encode(packed),hashes);
+        Require(FrontendAccess::DiagnosticSerial(gpu)==next_serial+(hashes ? 0u : 1u),
+                "native diagnostic serial did not follow successful frames");
+        // The fixed prefix of this writer places tag -80 at word 21, before metadata.
+        const auto& bytes=actual.sample;
+        Require(bytes.size()>=88 && bytes[84]==0xff && bytes[85]==0xb0 && bytes[86]==0 &&
+                bytes[87]==static_cast<unsigned>(quality),"native packet quality stamp differs");
+        Require(actual.state.frame_index==static_cast<unsigned>(f) &&
+                actual.state.previous_sample_bytes==carried,"broken native packet timeline");
+        carried=bytes.size();
+        EqualState(gpu.state(),cpu.state());
+        Require(gpu.state().frame_index==actual.state.frame_index+1 &&
+                gpu.state().previous_sample_bytes==carried &&
+                gpu.state().fs_rate_limiter==actual.state.fs_rate_limiter &&
+                gpu.state().fs_overbitrate==actual.state.fs_overbitrate,"native state not committed");
+        if (w>1920) Require(actual.state.fs_overbitrate==0,"UHD overbitrate must stay off");
+        if (f==0) {
+            first_quant=actual.tables.quant;
+            const auto prior=gpu.state();
+            bool refused=false;
+            try { gpu.SetSessionQuality(quality==EncodingQuality::Low ?
+                                        EncodingQuality::FilmScan3 : EncodingQuality::Low); }
+            catch (const std::logic_error&) { refused=true; }
+            Require(refused && gpu.session_quality()==quality,"native profile changed mid-session");
+            EqualState(gpu.state(),prior);
+        }
         NativeDispatch(before,ReadMetalTiming(*frontend),w,h);
         Require(ReadMetalTiming(*frontend).readback_copies==before.readback_copies,
                 "native writer copied resident bands");
@@ -295,8 +338,51 @@ void NativeSequence(int w, int h, bool hashes) {
         for (int c=0;c<3;++c)
             Require(input[c].pixels==original[c].pixels,"native caller storage modified");
     }
+    const auto totals=ReadMetalTiming(*frontend);
     std::cout << "PASS internal native Metal " << w << 'x' << h << " hashes=" << hashes
-              << " frames=3 audit=3 retries=1 uploads=21 wavelets=189 buffers=41\n";
+              << " frames=3 audit=3 retries=1 uploads=" << totals.upload_copies
+              << " wavelets=" << totals.wavelet_dispatches << " buffers=" << totals.buffer_allocations
+              << " profile=" << EncodingQualityName(quality) << " commands=" << totals.command_buffers
+              << " readbacks=" << totals.readback_copies << " peak_bytes=" << totals.peak_buffer_bytes << '\n';
+    return first_quant;
+}
+void NativeProfiles(int w, int h, const EncoderDevice& device) {
+    for (bool hashes : {true,false}) {
+        std::set<std::array<unsigned,36>> initial_tables;
+        for (auto quality : {EncodingQuality::Low,EncodingQuality::Medium,EncodingQuality::High,
+                             EncodingQuality::FilmScan1,EncodingQuality::FilmScan2,EncodingQuality::FilmScan3}) {
+            // Only the private frontend is under test. Native Metal session
+            // selection must still refuse this request before allocation.
+            auto c=Config(w,h,hashes);
+            c.pixel_format=SourcePixelFormat::Yuv422p10Native;
+            c.input_stride_bytes=c.input_bytes=0;
+            c.native_planes={w,w/2};
+            c.quality=quality;
+            const auto gate=CheckNativePlaneCapability(c,device);
+            Require(gate.primary==CapabilityReason::ValidButNotImplemented &&
+                    !gate.fell_back_to_cpu_scalar && !gate.geometry_validator_invoked &&
+                    !gate.allocation_permitted,"native Metal session refusal changed");
+            initial_tables.insert(NativeSequence(w,h,hashes,quality));
+        }
+        Require(initial_tables.size()==6,"native profiles collapsed onto the same first quantizer");
+    }
+}
+// The audit CLI supplies tightly packed Y/Cr/Cb after reordering the file
+// planes. It must compare all 39 surfaces before returning a frame.
+void NativeAudit() {
+    const FilmScan3Geometry geometry{128,24};
+    auto audit=std::make_shared<metal_test::Audit>(geometry,true);
+    FilmScan3Encoder gpu(geometry,WaveletIsa::Scalar), cpu(geometry,WaveletIsa::Scalar);
+    FrontendAccess::Use(gpu,audit);
+    for (unsigned f=0;f<2;++f) {
+        const auto input=NativeInput(128,24,f,false);
+        const auto before=ReadMetalTiming(*audit->gpu);
+        Equal(gpu.Encode(input),cpu.Encode(input),true);
+        const auto after=ReadMetalTiming(*audit->gpu);
+        NativeDispatch(before,after,128,24);
+        Require(audit->frames==f+1 && audit->levels==9*(f+1) &&
+                after.readback_copies==39*(f+1),"incomplete native CLI audit");
+    }
 }
 uint64_t DiagnosticIdentity(const FilmScan3Frame& frame) {
     return (frame.coefficient_fnv64[0]>>24) & 0xffffffu;
@@ -436,8 +522,12 @@ int main(int argc,char** argv) try {
             device.metal_recommended_working_set_bytes,"real Metal device limits unavailable");
     std::cout << "Required Metal device: " << MetalFrontend({128,24})->DeviceName() << '\n';
     NativeBoundaries();
-    for (auto size : {std::pair<int,int>{128,24},{256,256},{1920,1080}})
-        for (bool hashes : {true,false}) NativeSequence(size.first,size.second,hashes);
+    NativeAudit();
+    for (auto size : {std::pair<int,int>{128,24},{256,256}})
+        for (bool hashes : {true,false})
+            NativeSequence(size.first,size.second,hashes,EncodingQuality::FilmScan3);
+    NativeProfiles(1920,1080,device);
+    NativeProfiles(3840,2160,device);
     for (auto size : {std::pair<int,int>{128,24},{256,256},{1280,720},{1920,1080},
                       {2048,1080},{3840,2160}})
         Run(size.first,size.second,1,true,device,{},dump);

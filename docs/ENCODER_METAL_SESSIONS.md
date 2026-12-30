@@ -61,6 +61,14 @@ preserved separately.
 Original GoPro reference qualification remains missing; requesting it refuses
 allocation. No 8K+, SMPTE conformance, production release or speedup is claimed.
 
+## Native plane verification on 2026-12-30
+
+The [six-profile plane check](validation/metal-logs/2026-12-30-native-planes.md)
+covers internal HD and UHD sequences, completion failures, retries and
+the Metal audit CLI's `--input-yuv422p10le` entry. The 4K FFmpeg gate
+also decodes that third packet stream. The session selector still
+refuses native Metal input before allocation.
+
 ## Native verification on 2026-12-28
 
 The [Apple silicon report](validation/metal-logs/2026-12-28-encoder.md)
