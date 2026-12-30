@@ -860,20 +860,26 @@ void MixedStrideSequences() {
     std::printf("STRIDE native: %u exact 1080p packets (four fresh sequences, reuse with/without Reset)\n", packets);
 }
 
-void MixedStrideBudgetRetry() {
-    const auto padded = ModelFilmScan3Workspace(kW1080, kH1080, 16);
-    Check(padded.ok && padded.resident_bytes == kResident1080 + 16 * (kH1080 - 1),
+void MixedStrideBudgetRetry(FilmScan3Geometry geometry, std::size_t resident) {
+    const std::size_t stride = 4u * geometry.width;
+    // Two tight slots remain live while the new input adds 16 bytes
+    // between rows. There is no padding after the final active row.
+    const auto padded_bytes = resident + 16u * (geometry.height - 1);
+    const auto peak = 2 * resident + padded_bytes;
+    const auto padded = ModelFilmScan3Workspace(geometry.width, geometry.height, 16);
+    Check(padded.ok && padded.resident_bytes == padded_bytes,
           "padded workspace accounting drifted");
-    const auto peak = 2 * kResident1080 + padded.resident_bytes;
     for (bool deferred : {false, true}) {
-        auto frontend = MetalFrontend(G1080);
-        FilmScan3Encoder metal, cpu;
+        auto frontend = MetalFrontend(geometry);
+        FilmScan3Encoder metal(geometry), cpu(geometry);
         FrontendAccess::Use(metal, frontend);
-        FrontendAccess::Use(cpu, CpuFrontend(G1080, WaveletIsa::Scalar, Cg709Isa::Scalar));
-        CompareStrideSequence(metal, cpu, *frontend, {G1080, "AA"});
+        FrontendAccess::Use(cpu, CpuFrontend(geometry, WaveletIsa::Scalar, Cg709Isa::Scalar));
+        CompareStrideSequence(metal, cpu, *frontend, {geometry, "AA"});
         auto warm = ReadMetalTiming(*frontend);
+        Check(warm.buffer_allocations == 84 && warm.workspace_generation == 2 &&
+                  warm.peak_buffer_bytes == resident, "stride budget test needs two tight slots");
         SetMetalWorkspaceBudget(*frontend, peak - 1);
-        stride_test::Source input(G1080, deferred ? "AAB" : "AB", 2);
+        stride_test::Source input(geometry, deferred ? "AAB" : "AB", 2);
         Check(RefusedFor([&] { EncodeStrides(metal, input); }, "aggregated-budget"),
               "stride replacement accepted a budget one byte below the two-slot peak");
         // A warm A transform (two if deferred) is legitimate. The failed B
@@ -881,21 +887,24 @@ void MixedStrideBudgetRetry() {
         const unsigned accepted_a = deferred ? 2 : 1;
         warm.upload_copies += accepted_a;
         warm.command_buffers += accepted_a;
-        warm.uploaded_bytes += accepted_a * kLargest1080;
+        warm.uploaded_bytes += accepted_a * stride * geometry.height;
         CheckNoAllocation(warm, ReadMetalTiming(*frontend));
         if (deferred) {
             // Late refusal follows one completed pack; only that frame's
             // state is committed. Retry the uncommitted suffix, not frame 2.
-            const auto first = MakeFrame(kW1080, kH1080, 2);
-            cpu.Encode(first.data(), first.size(), kStride1080);
+            const auto first = MakeFrame(geometry.width, geometry.height, 2);
+            cpu.Encode(first.data(), first.size(), stride);
         }
         Check(SameState(cpu.state(), metal.state()), "stride refusal advanced uncommitted frame state");
         SetMetalWorkspaceBudget(*frontend, peak);
-        CompareStrideSequence(metal, cpu, *frontend, {G1080, "AB", deferred ? 3 : 2});
+        CompareStrideSequence(metal, cpu, *frontend, {geometry, "AB", deferred ? 3 : 2});
         const auto retry = ReadMetalTiming(*frontend);
         Check(retry.buffer_allocations == warm.buffer_allocations + 42 &&
                   retry.workspace_generation == warm.workspace_generation + 1 &&
-                  retry.replacement_overlap_bytes == kResident1080 + padded.resident_bytes,
+                  retry.peak_buffer_bytes == padded_bytes &&
+                  retry.replacement_overlap_bytes == resident + padded_bytes &&
+                  retry.peak_replacement_overlap_bytes == resident + padded_bytes &&
+                  retry.replacement_device_allocated_bytes >= peak,
               "stride retry did not replace one slot at the exact cap");
     }
     std::printf("STRIDE budget: initial and deferred refusal at %zu B; exact-cap retries at %zu B\n",
@@ -984,7 +993,8 @@ int main(int argc, char** argv) {
     Run("allocation-failure-mid-prepare", AllocationFailureMidPrepare);
     Run("encode-state", EncodeState);
     Run("mixed-stride-sequences", MixedStrideSequences);
-    Run("mixed-stride-budget-retry", MixedStrideBudgetRetry);
+    Run("mixed-stride-budget-retry", [] { MixedStrideBudgetRetry(G1080, kResident1080); });
+    Run("mixed-stride-budget-retry-4k", [] { MixedStrideBudgetRetry({kW4K, kH4K}, kResident4K); });
     Run("borrowed-stride-guard", BorrowedStrideGuard);
     Run("constant-stride-4k-overlap", ConstantStride4kOverlap);
     getrusage(RUSAGE_SELF, &usage);
