@@ -20,7 +20,8 @@ from pathlib import Path
 from p6_output_paths import read_bounded
 from p6_writer_parity import parse_transfer_index, sha_file, first_diff
 from sdk_gap_corpus import PROFILES, FROZEN, packet_tables, sample
-from verify_windows_sdk_corpus import MAX_ARTIFACT_BYTES, _hash_artifact, _read_snapshot
+from verify_windows_sdk_corpus import (MAX_ARTIFACT_BYTES, MAX_METADATA_BYTES,
+                                       MAX_PACKET_BYTES, _hash_artifact, _read_snapshot)
 
 # Tool budgets, not CFHD format maxima.
 MAX_INDEX_BYTES = 8 * 1024 * 1024
@@ -259,11 +260,28 @@ def measure(root, index, encoder, work, profile, kind, count):
         release_staging(staging)
 
 
+def output_bytes(path, maximum=MAX_PACKET_BYTES):
+    """Read one nonempty encoder artifact under the trace or packet ceiling."""
+    path = Path(path).absolute()
+    # Keep both the child-created directory and its leaf relative to the
+    # caller-owned parent, using the existing bounded regular-file reader.
+    try:
+        anchor = path.parent.parent.resolve(strict=True)
+    except (OSError, RuntimeError):
+        raise ValueError('missing or unsafe encoder output parent') from None
+    data = _read_snapshot(anchor, path.parent.name + '/' + path.name, maximum)
+    if not data:
+        raise ValueError('empty encoder output')
+    return data
+
+
 def _compare_frames(directory,frames,packets,profile,count):
-    trace=json.loads((directory/'trace.json').read_text())['frames'];trace_contract(trace,count)
+    trace = json.loads(output_bytes(directory/'trace.json', MAX_METADATA_BYTES))['frames']
+    trace_contract(trace, count)
     rows=[]
     for f,actual,packet_path in zip(frames,trace,packets):
-        idx=f['frame_index']; ours=(directory/('frame_%04d.cfhd'%idx)).read_bytes()
+        idx = f['frame_index']
+        ours = output_bytes(directory/('frame_%04d.cfhd' % idx), MAX_PACKET_BYTES)
         sdk=read_owned(Path(packet_path),f['sdk_byte_length'],f['sdk_sha256'])
         norm_sdk=sample.normalized_sample(sdk,sample.parse_sample(sdk),f['metadata_mask_ranges'])
         norm_ours=sample.normalized_sample(ours,sample.parse_sample(ours),f['metadata_mask_ranges'])

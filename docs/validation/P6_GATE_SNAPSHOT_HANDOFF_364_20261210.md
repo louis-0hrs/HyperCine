@@ -34,8 +34,9 @@ rather than merely bounding a later `read_bytes()`.
 - `verified_bytes()` returns the one bounded read whose declared length and
   SHA-256 are pinned, and it is what the gates consume. `verified()` keeps its
   previous public behaviour (a path, `ValueError` for an unsafe or unindexed
-  selector, `SystemExit` for a length or digest mismatch) and is now implemented
-  on that same snapshot.
+  selector, `SystemExit` for a length or digest mismatch). It streams each
+  indexed artifact through the same bounded file reader and retains only
+  the digest. A consumer that needs bytes uses `verified_bytes()` separately.
 - `pinned_index()` parses the transfer index from the bytes whose SHA-256 it
   checked, so the pinned index and the parsed records are one object.
 - `stage_bytes()` writes verified byte strings into a directory the run creates
@@ -129,28 +130,24 @@ the digest. One new control builds an index whose declared size is one byte over
 the ceiling and asserts that both `verified_bytes()` and `verified()` refuse with
 `artifact byte budget` while no read happens.
 
-**2. Retention.** Staging still needs one session's inputs on disk while the
-child reads them, but it is now admitted and released:
+**2. Retention.** The 1 GiB ceiling applies to a single session's declared
+staging bytes. The two gates stage different artifacts.
 
-- `staging_directory()` takes the declared sizes, and `staging_budget()` refuses
-  a request above `MAX_STAGING_BYTES` (1 GiB) or above the free space of the
-  filesystem that would hold the directory, before anything is created.
-- `release_staging()` drops the directory in a `finally` in `measure()` and in
-  the Windows session loop, so the copies live only for the child's use. The
-  observed peak is one session's declared inputs, at most 1 GiB; 120 frames of
-  1920x1080 BGRA are 949 MiB, which is why the budget is not smaller.
-- `source_inputs()` no longer caches the whole original sequence in memory: it
-  keeps only the one 1920x1080 hold-ramp base frame it derives from, and reads
-  each other pinned artifact once.
-- `compare()` no longer accumulates every SDK packet of a frame sequence: each
-  packet is consumed and re-read per frame, and the run's own emitted packets and
-  `trace.json` are read under `MAX_PACKET_BYTES` / `MAX_METADATA_BYTES` instead
-  of an unbounded `read_bytes()`.
+| Gate | Bytes counted by `staging_budget()` | Cleanup after successful staging |
+| --- | --- | --- |
+| Windows groups | BGRA inputs | Windows session loop after `compare()` |
+| SDK gaps | BGRA inputs and original SDK packet copies | `measure()` after the comparison |
 
-Controls: a request one byte over the scratch budget, a boolean passed as a
-size, and a simulated full filesystem are refused before the child is launched;
-the measure handoff control now also asserts that the staging directory is gone
-after the child returns.
+For example, 120 frames of 1920×1080 BGRA account for 995,328,000 bytes
+before adding any packet copies. `staging_directory()` checks the total and
+the current free space before creating the directory. This check reserves
+no space. The ceiling excludes filesystem overhead, encoder outputs, reports
+and memory. It gives no bound on total disk use or measured peak usage.
+The Windows derivation caches one original hold-ramp base frame. The Windows
+comparison reads and verifies the SDK packet again for each frame.
+
+Controls exercise the two accounting rules, a one-byte overrun, invalid sizes
+and insufficient free space. A failed admission leaves earlier evidence alone.
 
 **3. Exact CTest totals.** The previous receipt said "105 registered, 104 passed,
 1 skipped, 1 failed", which does not add up. At this head a **freshly
@@ -173,6 +170,36 @@ measured.
 `upstream_off_configure_contract` is not a source failure either way: in a bare
 shell its nested configure reports `No CMAKE_C_COMPILER could be found`, and
 with the MSVC Build Tools on `PATH` it passes at this head in 143.18 s.
+
+## Follow-up to the independent review (30 December 2026)
+
+The [review of #470](https://github.com/louis-0hrs/HyperCine/pull/470#pullrequestreview-6278621832)
+identified two remaining gaps. The Windows gate now releases its exclusively
+created staging directory if preparation fails partway through, including
+on a pin mismatch that raises `SystemExit`. After a successful handoff the
+session loop owns cleanup. Both gates also release their staged copies when
+an encoder exits with an error. Encoder output directories remain available
+for diagnosis.
+
+Both comparisons use `output_bytes()` for a nonempty regular file in the
+encoder's output directory. The reader opens the child directory and file
+relative to their parent and applies the 4 MiB trace limit and 128 MiB
+per-packet limit before parsing. The Windows comparison already had these
+limits. The gap comparison previously read the entire trace and each packet.
+Synthetic controls reduce the limits to exact fixture sizes and then add one
+byte to each artifact separately. A trailing space keeps the trace valid JSON.
+
+The [overlapping #474 review](https://github.com/louis-0hrs/HyperCine/pull/474#pullrequestreview-6283457514)
+requested one implementation. The existing controls cover replacements after
+the verified read, tool budgets, detached copies and both handoffs. Additional
+cases cover equal-length replacement before the read, manifest disagreement,
+the exact BGRA values of a 50 percent ramp and a correctly pinned ramp with
+one incorrectly derived component. A child process checks for both inputs
+before deliberately returning a nonzero exit code.
+
+Run the controls from a standalone build using
+`ctest --test-dir build -C Release -R '^p6_sdk_snapshot_(contract|optimized)$' --output-on-failure`.
+The 10 December totals above describe that earlier Windows build only.
 
 ## Limits
 
