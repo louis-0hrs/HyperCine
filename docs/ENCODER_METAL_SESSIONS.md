@@ -61,7 +61,15 @@ preserved separately.
 Original GoPro reference qualification remains missing; requesting it refuses
 allocation. No 8K+, SMPTE conformance, production release or speedup is claimed.
 
-## Native validation snapshot
+## Native verification on 2026-12-28
+
+The [Apple silicon report](validation/metal-logs/2026-12-28-encoder.md)
+records the complete Release inventory, seven instrumented checks, the
+two-slot workspace limits and the original packet comparisons. The
+six-profile validation CLI requires real Metal execution. Its comparison
+results leave the session policy unchanged. Only FilmScan 3 is admitted.
+
+## Original session validation snapshot
 
 Apple M2 Pro, arm64, macOS 26.5.2, AppleClang 21, Metal ON, upstream OFF:
 strict complete standalone **119 registered / 119 PASS / 0 FAIL / 0 SKIP**,

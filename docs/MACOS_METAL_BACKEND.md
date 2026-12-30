@@ -1,6 +1,18 @@
 <!-- Copyright (c) 2026 HyperCine Contributors.
      Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE. -->
-# Experimental Metal FilmScan3 frontend — Issue #7 P1
+# Experimental Metal FilmScan3 frontend
+
+## Encoder verification on 2026-12-28
+
+The [native encoder report](validation/metal-logs/2026-12-28-encoder.md)
+records 277/277 standalone tests and 18/18 GPU-required checks on
+`c40761c08c0f94d2ee0a9fa33b27e655fef0cec6`. CPU and audited Metal each
+reproduced 342 original Windows SDK packets with matching metadata. The
+six UHD cases each cover frame zero. The separate synthetic FilmScan 3
+sequence compares 16 ordered UHD packets against scalar. See the
+[session contract](ENCODER_METAL_SESSIONS.md) for admission limits.
+
+## Original P1 scope for #7
 
 Source base: `518ee87204c64c1946904c12a84ea672ca406235` (`origin/main`,
 2026-10-15). Isolated branch: `codex/macos-metal-filmscan3-p1`.
@@ -50,7 +62,9 @@ All kernel arithmetic is integer; no float approximation is involved.
   All output padding is initialized and included in comparisons.
 - A horizontal dispatch and two vertical dispatches produce LL/LH/HL/HH.
   Dependent passes use separate command encoders and tracked shared buffers.
-  Each level waits for completion before returning readable planes.
+  The single-level diagnostic path waits before returning readable planes.
+  The resident encoder records all nine channel and level combinations
+  into one command buffer and waits once before consuming the bands.
 - Existing host quantization, rate control, Table17/VLC, metadata and framing
   code produces the packet. No reference coefficients, tables, headers or
   bitstreams are injected into the encoder. Golden metadata injection supplies
@@ -124,7 +138,7 @@ GoPro's **unquantized** internal stage dumps: the latter remain pending under
 128px SIMD/OOB issue #20/#21 is not reproduced; small stage cases compare
 well-defined CPU mathematics only and are not SDK bitstream certification.
 
-## Native validation
+## Historical P1 native validation
 
 Hardware: Apple M2 Pro, 16 GPU cores, native arm64; macOS 26.5.2 (25F84),
 AppleClang 21.0.0.21000101, macOS SDK 26.5, CMake 3.31.5, Python 3.9.6.
@@ -164,10 +178,10 @@ LeakSanitizer is unsupported, so `detect_leaks=0` is explicit. Separately,
 after repeated resource acquisition/release. This is process-exit evidence,
 not a long-running GPU-driver leak certification.
 
-FFmpeg independently decodes Metal packets to 1920×1080 `yuv422p10le` and
-checks decoded size and PSNR >35 dB for frames 0/3/6/13. Exact encoder hashes
-are checked separately from this lossy quality gate. Existing fixed-Q2 frozen
-packet and decoded hashes also pass.
+The historical FFmpeg compatibility run decoded Metal packets to
+1920×1080 `yuv422p10le` and checked size and PSNR above 35 dB for frames
+0/3/6/13. The existing fixed-Q2 packet and decoded hashes also passed.
+These external checks do not qualify decoder fidelity or generation quality.
 
 Hosted Windows/MSVC, Linux and Mac CPU results for this PR are recorded on the
 PR checks. Hosted GPU availability is not assumed; native Metal validation is
