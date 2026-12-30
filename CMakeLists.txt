@@ -1786,7 +1786,8 @@ if(HYPERCINE_BUILD_STANDALONE)
                 --report "${CMAKE_CURRENT_BINARY_DIR}/sdk-gap-report.json" --expect-negative-ramp)
             add_test(NAME p6_sdk_gap_comparison_negatives COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_sdk_gap_integration.py"
-                --corpus "${HYPERCINE_SDK_GAP_CORPUS_ROOT}")
+                --corpus "${HYPERCINE_SDK_GAP_CORPUS_ROOT}"
+                --index-sha256 "${HYPERCINE_SDK_GAP_INDEX_SHA256}")
             set_tests_properties(p6_sdk_gap_comparison_negatives PROPERTIES
                 LABELS "reference-oracle;negative-control" TIMEOUT 3600)
             add_test(NAME p6_sdk_gap_sequences COMMAND "${Python3_EXECUTABLE}"

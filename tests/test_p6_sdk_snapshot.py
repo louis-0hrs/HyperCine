@@ -39,14 +39,14 @@ def pin(path):
     return len(data), sha(data)
 
 
-def measure_fixture(tmp):
-    """A two-frame low/sequence-120f corpus with its transfer index."""
+def measure_fixture(tmp, count=2, packet_size=0):
+    """A synthetic low/sequence-120f corpus with its transfer index."""
     root = Path(tmp) / 'corpus'
     kind = 'low/sequence-120f'
     frames = []
-    for frame in (0, 1):
+    for frame in range(count):
         source = b'input bytes %d' % frame
-        packet = b'packet bytes %d' % frame
+        packet = (b'packet bytes %d' % frame).ljust(packet_size, b'\0')
         for name, data in (('inputs/frame_%04d.bgra' % frame, source),
                            ('packets/frame_%04d.cfhd' % frame, packet)):
             path = root / kind / name
@@ -694,6 +694,103 @@ class SessionCleanup(unittest.TestCase):
         self.assertEqual(caught.exception.returncode, 17)
         self.assertFalse((self.work / 'staged' / 'low' / 'sequence-120f').exists())
         self.assertFalse(self.report.exists())
+
+
+class ComparisonCallers(unittest.TestCase):
+    """Run the optional callers with synthetic inputs and real gate interfaces."""
+
+    def exercise(self, caller, root, modes):
+        import contextlib
+        import io
+
+        # The real gates may reverify the corpus after the child returns. For
+        # this synthetic fixture only, make it unavailable during every launch.
+        launch = subprocess.run
+        hidden = root.with_name('offline')
+
+        def offline(*args, **kwargs):
+            root.rename(hidden)
+            try:
+                return launch(*args, **kwargs)
+            finally:
+                hidden.rename(root)
+
+        text = io.StringIO()
+        with mock.patch.object(sys, 'argv', [caller.__file__, '--corpus', str(root)]), \
+                mock.patch.object(subprocess, 'run', side_effect=offline) as child, \
+                mock.patch.object(gate.sample, 'parse_sample', return_value={}), \
+                mock.patch.object(gate.sample, 'normalized_sample', side_effect=lambda data, *_: data), \
+                contextlib.redirect_stdout(text):
+            caller.main()
+        self.assertEqual(child.call_count, len(modes))
+        self.assertEqual(text.getvalue().splitlines(),
+                         ['comparison-site control %s PASS' % mode for mode in modes])
+
+    @staticmethod
+    def inventory(root):
+        data = ''.join('%s\t%d\t%s\n' % (path.relative_to(root).as_posix(), *pin(path))
+                       for path in sorted(root.rglob('*')) if path.is_file()).encode('ascii')
+        (root / 'TRANSFER_SHA256.tsv').write_bytes(data)
+        return sha(data)
+
+    def test_gap_caller_checks_pin_and_runs_all_controls(self):
+        import test_p6_sdk_gap_integration as gap_caller
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root, _ = measure_fixture(tmp, count=120, packet_size=96)
+            with mock.patch.object(windows, 'GAP_PIN', self.inventory(root)), \
+                    mock.patch.object(gate, 'packet_tables', return_value=([1], [2], [], [])):
+                self.exercise(gap_caller, root, ['baseline', 'truncate', 'reorder', 'tamper'])
+                with mock.patch.object(sys, 'argv', ['test', '--corpus', str(root),
+                                                     '--index-sha256', '0' * 64]), \
+                        self.assertRaisesRegex(ValueError, 'pin mismatch'):
+                    gap_caller.main()
+
+    def test_windows_caller_stages_inputs_and_runs_all_controls(self):
+        import test_p6_windows_sdk_integration as windows_caller
+        from test_p6_windows_sdk_gate import witness
+
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp) / 'windows'
+            group = root / 'group-c-sdk-state'
+            (group / 'low').mkdir(parents=True)
+            manifest = witness()
+            trace = []
+            for i, frame in enumerate(manifest['sessions'][0]['frames']):
+                source = b'input %d' % i
+                packet = bytes([i]) * frame['sdk_byte_length']
+                frame.update(input='input_%d.bgra' % i, input_sha256=sha(source),
+                             input_byte_length=len(source), sdk_packet='low/frame_%d.cfhd' % i,
+                             sdk_sha256=sha(packet), metadata_mask_ranges=[])
+                (group / frame['input']).write_bytes(source)
+                (group / frame['sdk_packet']).write_bytes(packet)
+                trace.append('%d\t0\t%d\t%d\t%d\tframe_%d.cfhd\n' % (
+                    frame['sdk_overbitrate_after_encode'], len(packet) * 8, i, len(packet), i))
+            (group / 'low' / 'trace.tsv').write_text(''.join(trace))
+            (group / 'manifest.json').write_text(json.dumps(manifest))
+            modes = ['baseline', 'truncate', 'reorder', 'state', 'limiter', 'previous', 'tamper', 'missing']
+            modes += [field + '_' + kind for field in ('fs_overbitrate', 'fs_rate_limiter',
+                                                       'previous_sample_bytes')
+                      for kind in ('bool', 'float', 'missing')]
+            with mock.patch.dict(windows.PINS, {group.name: self.inventory(group)}), \
+                    mock.patch.object(windows, 'packet_contract'), \
+                    mock.patch.object(windows, 'packet_tables', return_value=([1], [2], [], [])):
+                self.exercise(windows_caller, root, modes + ['overbitrate_true'])
+
+    def test_control_cannot_pass_on_an_unrelated_mismatch(self):
+        import p6_comparison_fixture as fixture
+
+        row = dict(frame_index=0, sdk_bytes=120, writer_bytes=120, equal=False,
+                   tables_equal=True, state_equal=True, first_diff=87)
+        result = dict(status='FAIL', requested=1, matched=0, frames=[row])
+        fixture.check_result(result, 1, 'tamper', state=True)
+        for field, value in (('writer_bytes', 119), ('first_diff', 88), ('tables_equal', False),
+                             ('state_equal', False), ('equal', True)):
+            with self.subTest(field=field), mock.patch.dict(row, {field: value}), \
+                    self.assertRaises(AssertionError):
+                fixture.check_result(result, 1, 'tamper', state=True)
+        with self.assertRaises(AssertionError):
+            fixture.check_result(result, 1, 'missing', state=True)
 
 
 class EmittedOutputs(unittest.TestCase):
