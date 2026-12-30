@@ -89,6 +89,8 @@ constexpr uint16_t TAG_PRESCALE = 83;
 constexpr uint16_t TAG_ENCODED_FORMAT = 84;
 constexpr uint16_t TAG_DISPLAY_HEIGHT = 85;
 constexpr uint16_t TAG_ENCODED_COLORSPACE = 91;
+constexpr uint16_t TAG_ENCODED_CHANNELS = 92;
+constexpr uint16_t TAG_ENCODED_CHANNEL_NUMBER = 93;
 constexpr uint16_t TAG_BAND_CODING_FLAGS = 72;
 constexpr uint16_t TAG_PEAK_LEVEL = 74;
 constexpr uint16_t TAG_PEAK_TABLE_OFFSET_L = 75;
@@ -147,7 +149,7 @@ static bool ParseSample(
         if (out_error) *out_error = message;
         return false;
     };
-    std::array<bool, 86> cpu_seen{};
+    std::array<bool, 96> cpu_seen{};
     int display_height = 0;
     bool cpu_sample_extent = false;
     bool cpu_frame_trailer = false;
@@ -158,6 +160,10 @@ static bool ParseSample(
     int highpass_fields = 0;
     int level_end_band = 0;
     size_t cpu_level_end = 0;
+    bool cpu_encoded_channels = false;
+    bool cpu_encoded_channel_number = false;
+    int cpu_channel_count = 0;
+    int cpu_channel_index = -1;
 
     int current_channel = 0;
     int current_level = 2;
@@ -353,7 +359,6 @@ static bool ParseSample(
                 case TAG_PICTURE_ASPECT_X:     // 65: picture aspect numerator
                 case TAG_PICTURE_ASPECT_Y:     // 66: picture aspect denominator
                 case TAG_FRAME_NUMBER:         // 69: display-order number
-                case TAG_INPUT_FORMAT:         // 71: external input format hint
                 case TAG_VERSION:              // 79: encoder version
                 case TAG_QUALITY_L:            // 80: requested quality
                 case TAG_QUALITY_H:            // 81: requested quality flags
@@ -362,6 +367,28 @@ static bool ParseSample(
                     // not affect coded, unconverted Y/Cb/Cr samples; an unsigned or
                     // in-channel occurrence is not silently ignored.
                     if (cpu_channel_end || raw_tag == tag) return reject("invalid CPU advisory tag");
+                    continue;
+                case TAG_INPUT_FORMAT:         // 71: external input format hint
+                    // The upstream writer makes this tag positive (required) for
+                    // input formats at or above the threshold of 100.
+                    if (cpu_channel_end || (raw_tag == tag ? val < 100 : false))
+                        return reject("invalid CPU advisory tag");
+                    continue;
+                case TAG_ENCODED_CHANNELS:     // 92: encoded video channel count
+                case TAG_ENCODED_CHANNEL_NUMBER: // 93: encoded video channel index
+                    if (cpu_channel_end || raw_tag == tag)
+                        return reject("invalid CPU channel metadata tag");
+                    if (tag == TAG_ENCODED_CHANNELS) {
+                        if (cpu_encoded_channels || val < 1 || val > 2)
+                            return reject("invalid CPU channel metadata tag");
+                        cpu_encoded_channels = true;
+                        cpu_channel_count = val;
+                    } else {
+                        if (cpu_encoded_channel_number || val > 1)
+                            return reject("invalid CPU channel metadata tag");
+                        cpu_encoded_channel_number = true;
+                        cpu_channel_index = val;
+                    }
                     continue;
                 case TAG_FRAME_TRAILER:
                     if (raw_tag != tag || val || parsed != 30 || pos != compressed_size || tag_pos != cpu_channel_end)
@@ -762,6 +789,9 @@ static bool ParseSample(
     }
 
     if (cpu_host) {
+        if (cpu_encoded_channels && cpu_encoded_channel_number &&
+            cpu_channel_index >= cpu_channel_count)
+            return reject("CPU encoded channel index outside count");
         for (auto tag : {TAG_INDEX, TAG_TRANSFORM_TYPE, TAG_NUM_FRAMES, TAG_NUM_CHANNELS,
                          TAG_NUM_WAVELETS, TAG_NUM_SUBBANDS, TAG_NUM_SPATIAL, TAG_FIRST_WAVELET,
                          TAG_FRAME_WIDTH, TAG_FRAME_HEIGHT, TAG_SAMPLE_FLAGS, TAG_PRECISION,
