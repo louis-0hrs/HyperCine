@@ -202,6 +202,11 @@ if(TARGET CFHDCodecStatic)
 else()
     # test_transform_wavelet above deliberately stays: it compiles the frozen
     # WaveletDemo helper sources but links no SDK archive.
+    add_executable(test_wavelet_sdk_off test_wavelet_sdk_off.cpp)
+    target_link_libraries(test_wavelet_sdk_off PRIVATE hypercine_wavelet)
+    add_test(NAME wavelet_sdk_off COMMAND test_wavelet_sdk_off)
+    set_tests_properties(wavelet_sdk_off PROPERTIES LABELS "build-contract" TIMEOUT 30)
+
     hypercine_test_needs_sdk(
         test_codec_roundtrip test_yuy2_stability test_avi_sample)
     if(WIN32)

@@ -148,7 +148,9 @@ HyperCineStatus HyperCine_ForwardSpatial2D_CPU(
 /**
  * @brief Production 2D 1-Level 2-6 Spatial Forward Wavelet Transform (Upstream Production CPU).
  *
- * Calls the actual upstream production SIMD implementation.
+ * Calls the upstream SIMD implementation when the SDK is built. In the
+ * regular hypercine_wavelet library built with HYPERCINE_BUILD_UPSTREAM=OFF,
+ * returns HYPERCINE_STATUS_NOT_SUPPORTED without accessing the buffers.
  */
 HyperCineStatus HyperCine_ForwardSpatial2D_Upstream(
     const int16_t* src, int width, int height, int src_stride,
