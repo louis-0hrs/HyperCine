@@ -141,6 +141,13 @@ done
   = 180 substitutions. The first audit detected 8. The revised audit
   detected **180/180**. Unmodified controls passed before and after each
   series. The decoder sources in the checkout stayed unchanged.
+- A separate Linux GCC 14.2.0 Release build produced the probe. Focused
+  CTest passed **8/8** and the full suite **267/267** with `TMPDIR=/tmp`
+  (`-j8`, 158.45 s); Python 3.13.5 and 3.12.13 passed **4/4** portable
+  controls in both modes and verified the two-process refusal. Resetting
+  only `plane_count` and returning false in either getter, one at a time,
+  made the probe exit 1; restoring the source reproduced probe SHA-256
+  `0a078d6c2c58d384660788316a762f84335a536644d9fc3b8c0289b3de2ad8d7`.
 
 | Artifact | SHA-256 |
 |---|---|
