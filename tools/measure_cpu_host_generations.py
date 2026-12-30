@@ -35,6 +35,12 @@ def check_probe(exe, expected):
     require(exe.is_file() and cf._executable_sha256(exe) == expected, "probe identity mismatch")
 
 
+def unique_fields(pairs):
+    row = dict(pairs)
+    require(len(row) == len(pairs), "duplicate probe field")
+    return row
+
+
 def capture(exe, source, quality, count):
     require(quality in QUALITIES and type(count) is int and 1 <= count <= 50, "invalid experiment")
     cf.unpack_frame(source)
@@ -47,7 +53,7 @@ def capture(exe, source, quality, count):
             reject_any_stderr=True)
     lines = data.splitlines()
     require(len(lines) == count, "incomplete capture")
-    return [json.loads(line) for line in lines]
+    return [json.loads(line, object_pairs_hook=unique_fields) for line in lines]
 
 
 def validate_packet(packet, row):
