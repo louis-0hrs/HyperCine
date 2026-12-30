@@ -184,12 +184,18 @@ def evidence(data, context):
 def read_bounded(path, limit):
     try:
         fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0))
-    except PermissionError:
-        require(not stat.S_ISDIR(os.stat(path).st_mode), 'REGULAR_FILE_REQUIRED')
+    except (PermissionError, FileNotFoundError):
+        # Windows can report ENOENT for an existing directory ending in a
+        # backslash. Preserve the open error unless the directory is confirmed.
+        require(not os.path.isdir(path), 'REGULAR_FILE_REQUIRED')
         raise
-    with os.fdopen(fd, 'rb') as stream:
-        require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), 'REGULAR_FILE_REQUIRED')
-        content = stream.read(limit + 1)
+    try:
+        # POSIX can open a directory, but fdopen may reject it before any read.
+        require(stat.S_ISREG(os.fstat(fd).st_mode), 'REGULAR_FILE_REQUIRED')
+        with os.fdopen(fd, 'rb', closefd=False) as stream:
+            content = stream.read(limit + 1)
+    finally:
+        os.close(fd)
     require(len(content) <= limit, 'INPUT_BUDGET')
     return content
 

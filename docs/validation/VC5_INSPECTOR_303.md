@@ -258,17 +258,19 @@ Windows because `os.mkfifo` is absent there and Windows has no `O_NONBLOCK`.
 The following Windows x86_64, CPython 3.12.10, CPU-only assessment closes that
 open item for the inspector's bounded reader (`read_bounded`) and CLI:
 
-- **Directory paths.** Windows `os.open` on a directory raises `PermissionError`
-  (errno 13) before `fstat` can classify the descriptor. Before this change
-  `read_bounded` propagated that `OSError`, so `--verify-report <directory>`
-  reported `INSPECTION_REFUSED` with exit 2 instead of the POSIX
-  `REPORT_REJECTED`/`REGULAR_FILE_REQUIRED` with exit 1. `read_bounded` now
-  classifies an `os.open` `PermissionError` on a directory as
-  `REGULAR_FILE_REQUIRED`; an unreadable regular file still re-raises the
-  original `PermissionError`, which maps to `INSPECTION_REFUSED` exit 2. Both
-  paths are asserted by portable controls, the forced-error one exercising the
-  directory branch on every platform. `--input` and `--context` directories
-  remain `INSPECTION_REFUSED` exit 2 on both platforms and are asserted too.
+- **Directory paths.** On Windows, `os.open` on an existing directory can
+  raise `PermissionError` (errno 13) before `fstat` runs. Appending one or
+  two backslashes to the same directory produced `FileNotFoundError`
+  (errno 2) even though `os.stat` still identified the directory. In either
+  case `read_bounded` checks `os.path.isdir` only after the open fails.
+  A confirmed directory supplied to `--verify-report` produces
+  `REPORT_REJECTED` with `REGULAR_FILE_REQUIRED` and exit 1. Directory
+  inputs and contexts produce `INSPECTION_REFUSED` and exit 2.
+  If the directory check fails, the original open error propagates.
+  Missing paths and regular files held open with exclusive sharing
+  still produce `INSPECTION_REFUSED` and exit 2. A matching regular report
+  verified after the handle was released. The tests pass the literal
+  separator to the CLI because constructing a `Path` would remove it.
 - **Character devices.** `NUL` and `CON`, as well as their device-path form,
   open successfully, `fstat` reports a character device and `read_bounded`
   refuses `REGULAR_FILE_REQUIRED` without reading. `os.devnull` behaves the
@@ -286,6 +288,13 @@ open item for the inspector's bounded reader (`read_bounded`) and CLI:
   platform permits creating one; a junction to a directory behaves like a
   directory and is refused `REGULAR_FILE_REQUIRED`.
 
+On POSIX, opening a directory for reading can succeed, then `os.fdopen`
+can raise `IsADirectoryError` before a stream is available. The reader
+checks the opened descriptor with `fstat` first on every platform. Only
+regular files reach `fdopen`. The stream borrows the descriptor with
+`closefd=False` and a single `finally` closes it on refusal, success and
+errors from `fstat`, `fdopen` or the bounded read.
+
 The sibling ledger reader folds every open or read `OSError` into
 `LEDGER_UNREADABLE`, and the artifact scan classifies each entry with `lstat`
 before opening, so neither shows the directory divergence; they were inspected
@@ -300,7 +309,7 @@ python3 -B tests/test_vc5_inspect.py -v
 python3 -B tests/test_vc5_inspect_mutations.py -v
 ```
 
-51 contract tests cover structure positives, malformed framing/header/chunks,
+52 contract tests cover structure positives, malformed framing/header/chunks,
 PatternWidth context, both prescale interpretations, dialect claims, parts,
 reference false-PASS controls, strict context fields and identities, budgets,
 privacy and finite CLI, plus report re-derivation: the positive re-derivation,
@@ -309,9 +318,9 @@ CLI mismatch, nested boolean/integer and integer/float substitutions at six
 locations including the nested CLI rejection, a serialization failure,
 non-finite and malformed report JSON, a duplicate report key, an oversized
 report, a missing report and missing prerequisites. Portable file-admission
-controls assert that a directory is refused `REGULAR_FILE_REQUIRED` (including a
-forced `PermissionError` that exercises the Windows directory branch on every
-platform), that `os.devnull` is refused without reading, that a symlink to a
+controls assert that a directory is refused `REGULAR_FILE_REQUIRED` (including
+forced `PermissionError` and `FileNotFoundError` on every platform), that
+`os.devnull` is refused without reading, that a symlink to a
 regular file is accepted when the platform can create one, and that directory
 `--verify-report`, `--input` and `--context` paths return the fixed refusal JSON
 without echoing the path. Argument errors are refused
@@ -332,8 +341,11 @@ partial-syntax coverage reason. The in-process CLI regressions assert the
 verdict-to-exit mapping (FAIL 1, BLOCKED 2, UNQUALIFIED 3), the `BLOCKED` verdict
 of a generic refusal report, and a deeply nested context refused within the
 16 KiB bound instead of escaping as a traceback.
-The 76 mutations include blanket-FAIL promotion, restoring default
-argparse argument echo and removing the report re-derivation, object, budget,
+The 80 mutations include delaying the descriptor check until after stream
+creation, dropping the explicit close, transferring descriptor ownership
+to the stream, dropping the trailing-separator correction,
+blanket-FAIL promotion, restoring default argparse argument echo and
+removing the report re-derivation, object, budget,
 strict-parse and CLI-argument checks. Among them, **every** refusal check of the
 inspector is removed at least once: 47 sites, 43 `require(...)` calls and 4
 direct `raise Refusal(...)` refusals, including both `MISSING_HEADER`, both

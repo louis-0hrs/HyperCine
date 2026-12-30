@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import sys
@@ -408,7 +409,7 @@ class InspectorTests(unittest.TestCase):
             real = os.fdopen
             requests = []
             class Spy:
-                def __init__(self, fd, mode): self.file = real(fd, mode)
+                def __init__(self, fd, mode, **kwargs): self.file = real(fd, mode, **kwargs)
                 def __enter__(self): return self
                 def __exit__(self, *args): self.file.close()
                 def fileno(self): return self.file.fileno()
@@ -442,12 +443,15 @@ class InspectorTests(unittest.TestCase):
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)/'input'; p.write_bytes(b'abc')
             refused(Path(directory))
-            # Windows os.open refuses a directory before fstat runs; forcing that
-            # error here exercises the directory classification on every platform.
-            with mock.patch.object(v.os, 'open', side_effect=PermissionError(13, 'denied')):
-                refused(Path(directory))
-                with self.assertRaises(PermissionError):
-                    v.read_bounded(p, 3)
+            # Windows can report either error before fstat sees the directory.
+            for path, error in ((directory, PermissionError(13, 'denied')),
+                                (directory + os.sep, FileNotFoundError(2, 'missing'))):
+                with self.subTest(error=type(error).__name__), mock.patch.object(v.os, 'open', side_effect=error):
+                    refused(path)
+                    for other in (p, p.with_name('absent')):
+                        with self.assertRaises(type(error)) as raised:
+                            v.read_bounded(other, 3)
+                        self.assertIs(raised.exception, error)
 
     def test_character_device_and_symlink_admission(self):
         with self.assertRaisesRegex(v.Refusal, '^REGULAR_FILE_REQUIRED$'):
@@ -474,25 +478,36 @@ class InspectorTests(unittest.TestCase):
             a = Path(directory)/'sample'; a.write_bytes(stream())
             b = Path(directory)/'context'; b.write_text(json.dumps(context()))
             report = Path(directory)/'report'; report.mkdir()
-            r = subprocess.run([sys.executable, str(TOOL), '--input', str(a), '--context', str(b),
-                                '--verify-report', str(report)], capture_output=True, timeout=5)
-            self.assertEqual((r.returncode, json.loads(r.stdout)),
-                             (1, {'error': 'REPORT_REJECTED', 'reason': 'REGULAR_FILE_REQUIRED'}))
-            self.assertNotIn(directory.encode(), r.stdout+r.stderr)
-            for input_path, context_path in ((report, b), (a, report)):
-                r = subprocess.run([sys.executable, str(TOOL), '--input', str(input_path),
-                                    '--context', str(context_path)], capture_output=True, timeout=5)
-                self.assertEqual((r.returncode, json.loads(r.stdout)['error']), (2, 'INSPECTION_REFUSED'))
-                self.assertNotIn(directory.encode(), r.stdout+r.stderr)
+
+            def invoke(sample, context_path, *extra):
+                args = [sys.executable, '-B' if __debug__ else '-BO', str(TOOL),
+                        '--input', str(sample), '--context', str(context_path)]
+                r = subprocess.run([*args, *extra], capture_output=True, timeout=5)
+                self.assertEqual(r.stderr, b'')
+                self.assertNotIn(directory.encode(), r.stdout)
+                return r.returncode, json.loads(r.stdout)
+
+            rejected = (1, {'error': 'REPORT_REJECTED', 'reason': 'REGULAR_FILE_REQUIRED'})
+            blocked = (2, {'error': 'INSPECTION_REFUSED', 'verdict': 'BLOCKED'})
+            # Pass the original CLI spelling. Path would strip the final separator.
+            for suffix in ('', os.sep, os.sep * 2):
+                with self.subTest(suffix=len(suffix)):
+                    path = str(report) + suffix
+                    self.assertEqual(invoke(a, b, '--verify-report', path), rejected)
+                    self.assertEqual(invoke(path, b), blocked)
+                    self.assertEqual(invoke(a, path), blocked)
+            self.assertEqual(invoke(a, b, '--verify-report', str(report/'absent') + os.sep), blocked)
 
 
     def test_nonregular_descriptor_rejected_before_read(self):
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)/'input'; p.write_bytes(b'abc')
             real_fdopen = os.fdopen
-            reads = []
+            opens, reads = [], []
             class Spy:
-                def __init__(self, fd, mode): self.file = real_fdopen(fd, mode)
+                def __init__(self, fd, mode, **kwargs):
+                    opens.append(fd)
+                    self.file = real_fdopen(fd, mode, **kwargs)
                 def __enter__(self): return self
                 def __exit__(self, *args): self.file.close()
                 def fileno(self): return self.file.fileno()
@@ -500,11 +515,39 @@ class InspectorTests(unittest.TestCase):
                     reads.append(size)
                     return self.file.read(size)
             with mock.patch.object(v.os, 'fdopen', Spy), mock.patch.object(v.os, 'fstat') as fstat:
-                fstat.return_value.st_mode = 0
+                fstat.return_value.st_mode = stat.S_IFDIR
                 with self.assertRaisesRegex(v.Refusal, '^REGULAR_FILE_REQUIRED$'):
                     v.read_bounded(p, 3)
                 fstat.assert_called_once()
+            self.assertEqual(opens, [])
             self.assertEqual(reads, [])
+
+    def test_descriptor_lifetime(self):
+        for stage in ('fstat', 'directory', 'fdopen', 'read', 'success'):
+            with self.subTest(stage=stage), \
+                    mock.patch.object(v.os, 'open', return_value=123), \
+                    mock.patch.object(v.os, 'fstat') as fstat, \
+                    mock.patch.object(v.os, 'fdopen') as fdopen, \
+                    mock.patch.object(v.os, 'close') as close:
+                fstat.return_value.st_mode = stat.S_IFREG
+                read = fdopen.return_value.__enter__.return_value.read
+                if stage == 'directory':
+                    fstat.return_value.st_mode = stat.S_IFDIR
+                    with self.assertRaisesRegex(v.Refusal, '^REGULAR_FILE_REQUIRED$'):
+                        v.read_bounded('sample', 3)
+                elif stage == 'success':
+                    read.return_value = b'abc'
+                    self.assertEqual(v.read_bounded('sample', 3), b'abc')
+                else:
+                    error = OSError(stage)
+                    {'fstat': fstat, 'fdopen': fdopen, 'read': read}[stage].side_effect = error
+                    with self.assertRaises(OSError) as raised:
+                        v.read_bounded('sample', 3)
+                    self.assertIs(raised.exception, error)
+                self.assertEqual(close.call_args_list, [mock.call(123)])
+                self.assertEqual(fstat.call_args_list, [mock.call(123)])
+                expected = [] if stage in ('fstat', 'directory') else [mock.call(123, 'rb', closefd=False)]
+                self.assertEqual(fdopen.call_args_list, expected)
 
     def test_cli_arguments_refused_before_file_access(self):
         calls = []
