@@ -71,8 +71,10 @@ Apple M2 Pro, 16 GiB, macOS 26.5.2 arm64, AppleClang 21.0.0.21000101,
 CMake 3.31.5, Ninja 1.13.2. Codec sources match base
 `7278ad8918d481e88a4a6ab6808c55995d379c8f`. Use the test sources beside
 this receipt. No new CTest registration or build switch is required.
-FFmpeg 7.0 served existing interoperability tests only. It never produced a
-feedback frame.
+`CMAKE_EXPORT_COMPILE_COMMANDS=ON` produces `build/compile_commands.json`,
+which the strict runner always reads; without it a fresh configure leaves
+no database. FFmpeg 7.0 served existing interoperability tests only. It never
+produced a feedback frame.
 
 ```sh
 cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
