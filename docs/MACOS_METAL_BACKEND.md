@@ -2,6 +2,52 @@
      Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE. -->
 # Experimental Metal FilmScan3 frontend
 
+## Metal encoder test registration on 2026-12-30
+
+On top of `3ef0e76b33ee811a18071dc166b1634a030fc6b9`, the strict
+standalone runner now checks the commands of ten mandatory Metal encoder
+tests and the two optional original-corpus replays when configured.
+Previously these entries were required by name, so an unrelated executable
+under the same name could pass this part of preflight.
+
+The checks bind the encoder pair, probe, scripts, external tools, ordered
+arguments, report destinations and configured corpus roots. They also
+check GPU labels, timeouts where specified, serial execution for the
+session, profile and 4K FFmpeg tests, and working directories. The five
+report commands permit only their compiler label. CMake caches the
+compiler path. The validator matches that path and checks the syntax of
+the ID and version. The separate workspace and inverse tests retain their
+existing contracts. No CTest entries or workflow jobs were added.
+
+Apple M2 Pro, macOS 26.5.2 arm64, AppleClang 21.0.0.21000101, CMake
+3.31.5, Ninja, FFmpeg 7.0. Release standalone with external decode
+required, upstream off and two CTest jobs.
+
+| Configuration | Passed | Seconds | JUnit SHA-256 |
+|---|---:|---:|---|
+| CPU, no optional archives | 264/264 | 337.97 | `38b647a349bceba1f3586a32e3575ff0ae67dc30b4a8882cf1d26470c344c48f` |
+| Metal, OpenCL, optional archive tests | 296/296 | 506.33 | `19cf94b3dc6fea66cff7ad478b21750be0a357c809d4a2e3024f14066c739bb4` |
+
+An in-memory comparison of the actual 296-test inventory changed one
+command token or execution property at a time. The previous registration
+checks accepted all 319 variants. Both Python modes now reject all 319
+before executing the affected test. Seven additional runner invocations
+removed stale inventory, JUnit and success files before refusing changed
+registrations. The checks included a CPU substitution, a missing
+`--require-metal`, wrong corpus and altered exit status handling.
+
+Run the portable controls from the source root. The full guard suite
+passed 165/165 with both Python 3.9.6 and 3.12.16 in each mode. Run the
+last command on a configured and built native checkout to check the
+actual inventory and execute the full suite.
+
+```sh
+python3 -B ci/test_standalone_gate.py MetalEncoderCommandTests
+python3 -B -O ci/test_standalone_gate.py MetalEncoderCommandTests
+HYPERCINE_STANDALONE_CTEST_JOBS=2 python3 -B ci/run_standalone.py \
+  --build-dir build --system Darwin --machine arm64
+```
+
 ## Encoder verification on 2026-12-28
 
 The [native encoder report](validation/metal-logs/2026-12-28-encoder.md)

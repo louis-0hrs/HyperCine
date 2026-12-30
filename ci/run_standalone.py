@@ -972,6 +972,71 @@ def validate_conditional_commands(document, cache, source, python, build,
                 raise ValueError('invalid conditional CTest skip return code: ' + name)
 
 
+def validate_metal_encoder_commands(document, cache, source, build, path_class=Path):
+    """Match the encoder tests to actual Metal binaries before trusting a passing JUnit."""
+    source, build = path_class(source), path_class(build)
+    required = required_tests(cache)
+    python = cache.get('_Python3_EXECUTABLE')
+    ffmpeg = cache.get('HYPERCINE_FFMPEG_EXECUTABLE')
+    pair = ['--encoder', str(build / 'hypercine_encode_filmscan3_metal'),
+            '--cpu-encoder', str(build / 'hypercine_encode_filmscan3')]
+
+    def check(name, command, labels=(), timeout=None, *, serial=False, report=False):
+        matches = [t for t in document['tests'] if t.get('name') == name]
+        if name not in required:
+            if matches:
+                raise ValueError('unexpected Metal encoder registration: ' + name)
+            return
+        if len(matches) != 1:
+            raise ValueError('missing or duplicate Metal encoder registration: ' + name)
+        test = matches[0]
+        if not all(isinstance(arg, str) and arg for arg in command) or test.get('command') != command:
+            raise ValueError('invalid Metal encoder command: ' + name)
+        extra = ('ENVIRONMENT',) if report else ('RUN_SERIAL',) if serial else ()
+        props = _backend_properties(name, test, build, path_class, extra)
+        if 'WORKING_DIRECTORY' not in props or (serial and props.get('RUN_SERIAL') is not True):
+            raise ValueError('invalid Metal encoder execution context: ' + name)
+        expected = ('metal', 'gpu-required', *labels)
+        actual = props.get('LABELS')
+        if (not isinstance(actual, list) or len(actual) != len(expected)
+                or any(label not in actual for label in expected)):
+            raise ValueError('invalid Metal encoder labels: ' + name)
+        if (timeout is None and 'TIMEOUT' in props) or (timeout is not None and props.get('TIMEOUT') != timeout):
+            raise ValueError('invalid Metal encoder timeout: ' + name)
+        if report:
+            # CMake supplies ID and version as text, but only the compiler
+            # path is in CMakeCache. Reject any other environment entries.
+            env = props.get('ENVIRONMENT')
+            compiler = cache.get('CMAKE_CXX_COMPILER')
+            if (not compiler or not isinstance(env, list) or len(env) != 1 or not isinstance(env[0], str)
+                    or not re.fullmatch(r'HYPERCINE_TEST_COMPILER=[\w+-]+ \d+(?:\.\d+)* \('
+                                        + re.escape(compiler) + r'\)', env[0])):
+                raise ValueError('invalid Metal report compiler environment: ' + name)
+
+    check('encoder_metal_session_packets', [str(build / 'test_encoder_metal_session')],
+          ('encoder', 'session'), 600, serial=True)
+    check('encoder_metal_profile_matrix', [str(build / 'test_encoder_metal_profile_matrix')],
+          ('encoder', 'profile-measurement'), 1800, serial=True)
+    check('filmscan3_metal_required', [str(build / 'test_metal_filmscan3')])
+    check('filmscan3_metal_multisession', [str(build / 'test_metal_multisession')], ('concurrency',), 3600)
+    check('filmscan3_metal_geometry_matrix', [str(build / 'test_metal_filmscan3_geometry_matrix')], timeout=3600)
+    check('filmscan3_metal_4k_encoder', [str(build / 'test_metal_filmscan3_4k')], timeout=1800)
+    check('filmscan3_metal_4k_ffmpeg_gate',
+          [python, str(source / 'tests/validate_filmscan3_4k_ffmpeg.py'), *pair, '--require-metal',
+           '--frames', '16', '--ffmpeg', ffmpeg, '--ffprobe', cache.get('HYPERCINE_FFPROBE_EXECUTABLE')],
+          ('external-decode',), 1800, serial=True)
+    for gate, args in (
+            ('autonomous_manifest', []),
+            ('sequence_manifest', ['--sequence']),
+            ('actual_tier_a', ['--corpus-root', cache.get('HYPERCINE_REFERENCE_CORPUS_ROOT'), '--inject-metadata']),
+            ('actual_sequence', ['--sequence', '--corpus-root', cache.get('HYPERCINE_FS3_SEQUENCE_ROOT'),
+                                 '--inject-metadata']),
+            ('external_decode', ['--ffmpeg', ffmpeg])):
+        check('filmscan3_metal_' + gate,
+              [python, str(source / 'tests/validate_filmscan3.py'), '--probe', str(build / 'hypercine_reference_probe'),
+               *pair, '--report', str(build / ('metal-' + gate + '.json')), *args], report=True)
+
+
 def completed_tests(path, registered):
     root = ET.parse(path).getroot()
     cases = list(root.iter('testcase'))
@@ -1039,6 +1104,7 @@ def main():
                                      'cmake': cache.get('CMAKE_COMMAND', 'cmake')})
     validate_conditional_commands(document, cache, Path(__file__).resolve().parents[1],
                                   cache['_Python3_EXECUTABLE'], build)
+    validate_metal_encoder_commands(document, cache, Path(__file__).resolve().parents[1], build)
     if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT') and 'scalar_inverse_original_six_pairs' not in registered:
         raise ValueError('requested original scalar replay not registered')
     (build / 'registered-tests.json').write_text(json.dumps(document, indent=2) + '\n')
