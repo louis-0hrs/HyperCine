@@ -13,7 +13,7 @@ that the bytes were already correct except for one header field.
 
 ## What was measured, not assumed
 
-Every number below comes from the pinned Windows corpus, hashed against its own
+The figures in this section come from the pinned Windows corpus, hashed against its own
 `TRANSFER_SHA256.tsv` (1760 entries, 5,970,674,259 bytes, SHA-256
 `2343a5ef…8205`) before any packet was read.
 
@@ -83,7 +83,12 @@ instead of silently aligning mismatched indices.
 `6` makes it fail with *"header quality stamp did not follow the session
 profile"*. A guard that cannot fail is not evidence.
 
-## What this does NOT claim
+## Scope of the original packet corpus
+
+The SDK rows below refer to the original 1,760-file transfer. The
+[later archives](validation/metal-logs/2026-12-28-encoder.md#original-packet-comparisons)
+add 120-frame sequences for the other four profiles and a separate
+seven-frame SDK state capture for Low, Medium and High.
 
 | Claim | State |
 | --- | --- |
@@ -165,6 +170,67 @@ bytes, and the test asserts exactly that rather than pretending a difference
 exists. Reverting the feed to `0` fails the suite with *"hysteresis did not hold
 inside the 80..100% band"*.
 
-So: the state is implemented and the branch is proven live. Real-packet parity
-inside the hold band still has no oracle, because the corpus does not contain
-that trajectory. It is not claimed.
+The original corpus alone cannot establish packet parity inside the hold
+band. The separate group C capture and native test below cover different
+parts of that question.
+
+## Native Metal hold and retry
+
+`encoder_metal_profile_matrix` also drives seven HD frames for each
+of Low, Medium and High with no private input. The CPU and Metal encoders
+share the table calculator. A mistake there can give equal packets on
+both paths. The test therefore checks the expected counter, selected
+quantizers and transition rates independently of packet equality.
+
+At 1920×1080 with 64 bytes of row padding, frames 0 and 1 use the matrix
+noise pattern. Frames 2–4 keep only the first few noisy rows shown below.
+Frames 5 and 6 keep 20. The rest of the active image is uniform gray.
+Each frame has a different seed. At 30 fps the **previous** completed
+packet determines the rate used on the current frame.
+
+| Profile | Ceiling (Mbit/s) | Noisy rows on frames 2–4 | Luma quantizer, base → held | Diagonal chroma, base → held |
+|---|---:|---:|---:|---:|
+| Low | 110 | 112 | 128 → 128 | 192 → 192 |
+| Medium | 130 | 128 | 64 → 96 | 128 → 160 |
+| High | 150 | 120 | 32 → 48 | 64 → 96 |
+
+Indices start at zero. The first two packets must each exceed 120% of
+the ceiling. Packets 2–4 must each fall strictly between 85% and 95%,
+away from the decision thresholds. Packet 5 must fall below 80%.
+The expected counter is `0, 2, 3, 2, 1, 1, 0`. On frame 5 it stays at
+one. On frame 6 it returns to zero. Frames 0 and 1 supply the complete
+base and overrate tables for the later comparisons. The fixed entries
+above come from the [seven-frame state test](../tests/test_overbitrate_hysteresis.cpp).
+
+Each successful encode checks the full packet, tag −80, all 36 quantizers
+and scales, the rate and frame state and 30 coefficient hashes against
+scalar. On frames 3 and 5, a failure after GPU completion must preserve
+all four state fields before the same input is retried. Each attempt requires
+one color dispatch, 27 wavelet dispatches, one command buffer and one wait.
+These 21 comparisons and six failed attempts are separate from the
+480 ordered HD and UHD comparisons above.
+
+On an M2 Pro (macOS 26.5.2 arm64, AppleClang 21 Release), all 21 packets
+and six retries matched. The middle packets reached 90.89–90.99% of the
+ceiling for Low, 90.38–90.42% for Medium and 88.62–88.72% for High.
+Three separate local faults failed on frame 5. Dropping the carried
+one failed on Low. Choosing the base table on a 1 → 1 transition failed
+on Medium. Changing chroma slot 34 from 48 to 49 on that transition
+failed on High, where the counter and the three fixed entries still agreed.
+Test source SHA-256 on that run was
+`d4b70352202a6a03bf99e383643b82627121280924f17ce783d9b8176a8fac88`.
+
+To keep all 21 `HOLD` rows in JUnit, increase CTest's output limit for
+passing cases on a Metal-enabled build.
+
+```sh
+result_dir="$(mktemp -d)"
+ctest --test-dir build -C Release --no-tests=error -V \
+  --test-output-size-passed 4194304 --output-junit "$result_dir/metal-profiles.xml" \
+  -R '^encoder_metal_profile_matrix$'
+```
+
+The `HOLD` rows describe synthetic inputs. The [group C replay](validation/metal-logs/2026-12-28-encoder.md#original-packet-comparisons)
+separately compares 21 archived packets and the directly recorded SDK
+counter. The sequences share a counter trace. They use different images
+and packet sizes. Neither expands the Metal session policy.
