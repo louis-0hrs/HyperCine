@@ -142,6 +142,10 @@ REQUIRED = {
     'measured_backend_selection_contract',
     'media_measurement_schema_contract',
     'media_measurement_schema_contract_optimized',
+    # #647: the CPU-only S23 diagnostic privacy controls must stay registered
+    # in both Python modes, or deleting either entry would leave the strict
+    # inventory green while the wrapper stopped being exercised.
+    'vulkan_s23_diagnostic_privacy', 'vulkan_s23_diagnostic_privacy_optimized',
     # #34 S3: the CPU-only bit-exactness oracle gate (30-band FNV-64, fully
     # normalized CFHD SHA-256, committed Tier A/Tier C/six-profile evidence)
     # must stay in the strict standalone inventory in both Python modes, so no
@@ -227,6 +231,8 @@ def cmake_enabled(value):
 # Explicit --gpu-required runs remain separate native evidence, so its label
 # set excludes gpu-required and the bound command is the bare target. The
 # 1800 s ceiling keeps software Vulkan (llvmpipe/lavapipe) bounded but viable.
+# The Vulkan identity self-test is a separate CPU-only control bound to the
+# same option; it has no skip escape and must use --identity-self-test.
 # The OpenCL entries use skip=None: no SKIP_RETURN_CODE or other disable/skip
 # escape is allowed, because the registered command already passes
 # --gpu-required and must fail closed when no OpenCL GPU is usable.
@@ -234,6 +240,10 @@ CONDITIONAL_COMMAND_SPECS = {
     'vulkan_packet_parity': (
         'HYPERCINE_ENABLE_VULKAN', ('{target:test_vulkan_packet_parity}',),
         ('encoder', 'vulkan'), 1800, 77),
+    'vulkan_filmscan3_identity_self_test': (
+        'HYPERCINE_ENABLE_VULKAN',
+        ('{target:test_vulkan_filmscan3}', '--identity-self-test'),
+        ('vulkan', 'cpu-control'), 30, None),
     'opencl_filmscan3_gpu_parity': (
         'HYPERCINE_ENABLE_OPENCL',
         ('{target:test_opencl_filmscan3}', '--gpu-required'),
@@ -634,6 +644,10 @@ REQUIRED_COMMAND_SPECS = {
         ('cpu', 'measurement', 'selection'), 120),
     'media_measurement_schema_contract': (('{python}', '-B', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
     'media_measurement_schema_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
+    # #647: bind the unconditional S23 diagnostic privacy controls to their
+    # exact Python modes, source file, labels and 30 s ceiling.
+    'vulkan_s23_diagnostic_privacy': (('{python}', '-B', '{source}/tests/test_vulkan_s23_diagnostic_privacy.py',), ('validation', 's23-diagnostic-privacy'), 30),
+    'vulkan_s23_diagnostic_privacy_optimized': (('{python}', '-B', '-O', '{source}/tests/test_vulkan_s23_diagnostic_privacy.py',), ('validation', 's23-diagnostic-privacy'), 30),
     'cpu_isa_selection': (('{target:test_cpu_isa}',), ('cpu', 'isa',), 60),
     'cpu_host_picture': (('{target:test_cpu_host_picture}',), ('cpu', 'decoder',), 60),
     'cpu_host_picture_reduced': (('{target:test_cpu_host_picture}', 'reduced'), ('cpu', 'decoder',), 60),
@@ -903,6 +917,11 @@ def validate_required_commands(document, source, python, build, path_class=Path,
         if name in ('cpu_generation_contract', 'cpu_generation_contract_optimized',
                     'bitexact_oracle_gate', 'bitexact_oracle_gate_optimized'):
             # Trace and oracle checks must propagate a failed assertion to CTest.
+            _backend_properties(name, matches[0], build, path_class, ())
+        if name in ('vulkan_s23_diagnostic_privacy',
+                    'vulkan_s23_diagnostic_privacy_optimized'):
+            # S23 diagnostic controls are CPU-only: reject disabled, skip,
+            # inverted-exit or output-based exit overrides and stray properties.
             _backend_properties(name, matches[0], build, path_class, ())
         actual = matches[0].get('command')
         if not isinstance(actual, list) or len(actual) != len(spec['command']):
