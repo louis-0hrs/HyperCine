@@ -100,9 +100,12 @@ The second failing class seen on this host is different from a size delta: in
 17 launches an isolated conversion child exited with raw status `0xc0000005`
 instead of the probe's explicit `73` (`kObservedEncodeFault`). The 17 rows
 were 11 `bgra_bayer_64_*` rows and 6 `rg24_rgba_64_*` rows (all qualities).
-That class is retained here as an observation and was not investigated; no
-other gate (profiles, parser matrix, YU64, interlaced reconfirm, completion,
-pinned fixture hashes) failed in any of the 65 launches.
+That class is retained here as an observation and was not investigated.
+All 65 launches passed the pinned fixture checks before entering the request
+loop. Only the 48 completed launches reached and passed the post-loop profile,
+parser matrix, YU64, interlaced reconfirmation and completion checks. Those
+checks were **NOT_RUN** in the 17 interrupted launches, including the three
+that had already printed both regenerated-size failures.
 
 ### 2. Rows shortened in a failing launch
 
@@ -149,18 +152,22 @@ The one short dump-copy launch (`cap24`) was compared with the committed
 passing dump-copy launch for the other four rows. All six rows gave the same
 structure:
 
-* **Header.** All header bytes outside the sample index table are equal to the
-  fixture except one byte at offset 99, the low byte of the `SAMPLE_SIZE`
-  value: `0x0000031B` (795 long words) against `0x0000031C` (796). The index
-  table differs only in its second entry, offset 14: `0x0348` against
-  `0x034C`. Both are length fields that track the 4-byte total.
+* **Progressive header.** In the progressive fixture comparison the only
+  difference outside the sample index table was at byte 99. The word count
+  in `SAMPLE_SIZE` at byte 98 was `0x031B` (795 long words) in the short
+  sample and `0x031C` (796) in the fixture. The second index entry starts
+  at byte 12. Its low word at byte 14 held `0x0348` and `0x034C`
+  respectively. Both lengths track the four-byte difference. The pinned
+  interlaced fixture has different values at those offsets, `0x0330`
+  for `SAMPLE_SIZE` and `0x0358` for the index entry.
 * **Subband chunks.** Both samples contain 30 subband-size chunks. 29 of 30
   chunk lengths are equal; exactly **one** chunk length differs: the walker's
   chunk index 14, **48 bytes in the short launch against 52 bytes** (outer
   optional `CODEC_TAG_SUBBAND_SIZE` value 12 against 13). Its context tags are
   identical in both samples: `CHANNEL 1`, `WAVELET_LEVEL 2`, `BAND_NUMBER 1`,
   `BAND_CODING_FLAGS 1`, `BAND_WIDTH 8`, `BAND_HEIGHT 16`, `BAND_SUBBAND 4`,
-  `BAND_ENCODING 3`, `BAND_QUANTIZATION 6` — the fourth chunk of channel 1.
+  `BAND_ENCODING 3`, `BAND_QUANTIZATION 6`. Index 14 is the fourth
+  highpass chunk of channel 1, fifth counting its lowpass at index 10.
   The inner `BAND_HEADER` tag (value 0) matches; the payload is not a prefix
   or suffix of the longer one (it differs from its first payload byte, chunk
   offset 8).
