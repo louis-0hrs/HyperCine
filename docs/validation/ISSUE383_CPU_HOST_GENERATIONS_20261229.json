@@ -1,0 +1,2003 @@
+{
+  "conversion": "native 4:2:2 chroma grid, no resampling, color conversion, dither or active metadata",
+  "decoder": "CpuHost Full, one slot, one host worker requested, synchronous",
+  "domain": "Y/Cb/Cr, top-down BT709 VideoSystems, 256/128/128 byte pitches",
+  "encoder": "scalar, default metadata, one fresh single-frame session per generation",
+  "pattern_seed": 322420463,
+  "plane_order": [
+    "Y",
+    "U",
+    "V"
+  ],
+  "prescale_tag_83": 8192,
+  "probe_sha256": "a62f31018cab2d5df7ea00b03e33efec331c495d5537a8d3fda94a72d8a2a0d8",
+  "profile": "legacy CFHD, progressive GOP1, 128x64 yuv422p10le",
+  "profiles": {
+    "filmscan1": {
+      "quant": [
+        1,
+        24,
+        24,
+        36,
+        1,
+        6,
+        6,
+        3,
+        1,
+        24,
+        24,
+        12,
+        1,
+        24,
+        24,
+        48,
+        1,
+        6,
+        6,
+        3,
+        1,
+        24,
+        24,
+        12,
+        1,
+        24,
+        24,
+        48,
+        1,
+        6,
+        6,
+        3,
+        1,
+        24,
+        24,
+        12
+      ],
+      "scale": [
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16,
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16,
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16
+      ],
+      "state_used": {
+        "frame_index": 0,
+        "fs_overbitrate": 0,
+        "fs_rate_limiter": 0,
+        "previous_sample_bytes": 0
+      }
+    },
+    "filmscan2": {
+      "quant": [
+        1,
+        8,
+        8,
+        12,
+        1,
+        4,
+        4,
+        2,
+        1,
+        16,
+        16,
+        8,
+        1,
+        8,
+        8,
+        16,
+        1,
+        4,
+        4,
+        2,
+        1,
+        16,
+        16,
+        8,
+        1,
+        8,
+        8,
+        16,
+        1,
+        4,
+        4,
+        2,
+        1,
+        16,
+        16,
+        8
+      ],
+      "scale": [
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16,
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16,
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16
+      ],
+      "state_used": {
+        "frame_index": 0,
+        "fs_overbitrate": 0,
+        "fs_rate_limiter": 8,
+        "previous_sample_bytes": 0
+      }
+    },
+    "filmscan3": {
+      "quant": [
+        1,
+        6,
+        6,
+        9,
+        1,
+        4,
+        4,
+        2,
+        1,
+        16,
+        16,
+        8,
+        1,
+        6,
+        6,
+        12,
+        1,
+        4,
+        4,
+        2,
+        1,
+        16,
+        16,
+        8,
+        1,
+        6,
+        6,
+        12,
+        1,
+        4,
+        4,
+        2,
+        1,
+        16,
+        16,
+        8
+      ],
+      "scale": [
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16,
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16,
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16
+      ],
+      "state_used": {
+        "frame_index": 0,
+        "fs_overbitrate": 0,
+        "fs_rate_limiter": 4,
+        "previous_sample_bytes": 0
+      }
+    },
+    "high": {
+      "quant": [
+        1,
+        32,
+        32,
+        48,
+        1,
+        8,
+        8,
+        6,
+        1,
+        32,
+        32,
+        24,
+        1,
+        32,
+        32,
+        64,
+        1,
+        12,
+        12,
+        8,
+        1,
+        48,
+        48,
+        32,
+        1,
+        32,
+        32,
+        64,
+        1,
+        12,
+        12,
+        8,
+        1,
+        48,
+        48,
+        32
+      ],
+      "scale": [
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16,
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16,
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16
+      ],
+      "state_used": {
+        "frame_index": 0,
+        "fs_overbitrate": 0,
+        "fs_rate_limiter": 0,
+        "previous_sample_bytes": 0
+      }
+    },
+    "low": {
+      "quant": [
+        1,
+        128,
+        128,
+        192,
+        1,
+        16,
+        16,
+        12,
+        1,
+        64,
+        64,
+        48,
+        1,
+        128,
+        128,
+        192,
+        1,
+        16,
+        16,
+        12,
+        1,
+        64,
+        64,
+        48,
+        1,
+        128,
+        128,
+        192,
+        1,
+        16,
+        16,
+        12,
+        1,
+        64,
+        64,
+        48
+      ],
+      "scale": [
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16,
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16,
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16
+      ],
+      "state_used": {
+        "frame_index": 0,
+        "fs_overbitrate": 0,
+        "fs_rate_limiter": 0,
+        "previous_sample_bytes": 0
+      }
+    },
+    "medium": {
+      "quant": [
+        1,
+        64,
+        64,
+        96,
+        1,
+        12,
+        12,
+        8,
+        1,
+        48,
+        48,
+        32,
+        1,
+        64,
+        64,
+        128,
+        1,
+        12,
+        12,
+        8,
+        1,
+        48,
+        48,
+        32,
+        1,
+        64,
+        64,
+        128,
+        1,
+        12,
+        12,
+        8,
+        1,
+        48,
+        48,
+        32
+      ],
+      "scale": [
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16,
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16,
+        4,
+        2,
+        2,
+        1,
+        16,
+        8,
+        8,
+        4,
+        64,
+        32,
+        32,
+        16
+      ],
+      "state_used": {
+        "frame_index": 0,
+        "fs_overbitrate": 0,
+        "fs_rate_limiter": 0,
+        "previous_sample_bytes": 0
+      }
+    }
+  },
+  "qualification": "measurement only",
+  "records": [
+    {
+      "changed_coefficient_hashes_after_first": 0,
+      "final_vs_first_changed": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ],
+      "first_repeat_at": 1,
+      "generations": 50,
+      "initial_changed": [
+        0,
+        0,
+        0
+      ],
+      "initial_lossless": true,
+      "initial_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "no_extra_loss": true,
+      "packet_bytes_min_max": [
+        3484,
+        3484
+      ],
+      "pattern": "flat",
+      "period": 1,
+      "quality": "low",
+      "stable_since": 0,
+      "trace_sha256": "c3dd3b4f1f7eb313554c74374b658067fb87ca535b1eecee86fd6c1910bbac1b",
+      "y_vs_source_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 0,
+      "final_vs_first_changed": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ],
+      "first_repeat_at": 1,
+      "generations": 50,
+      "initial_changed": [
+        0,
+        0,
+        0
+      ],
+      "initial_lossless": true,
+      "initial_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "no_extra_loss": true,
+      "packet_bytes_min_max": [
+        3484,
+        3484
+      ],
+      "pattern": "flat",
+      "period": 1,
+      "quality": "medium",
+      "stable_since": 0,
+      "trace_sha256": "02ec16cedb850877cbf704127018a2fadb73dcbf0a62179139585e83a32077c1",
+      "y_vs_source_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 0,
+      "final_vs_first_changed": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ],
+      "first_repeat_at": 1,
+      "generations": 50,
+      "initial_changed": [
+        0,
+        0,
+        0
+      ],
+      "initial_lossless": true,
+      "initial_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "no_extra_loss": true,
+      "packet_bytes_min_max": [
+        3484,
+        3484
+      ],
+      "pattern": "flat",
+      "period": 1,
+      "quality": "high",
+      "stable_since": 0,
+      "trace_sha256": "55f6a1bb1348a4867b75df0c4e8b48053bcaa31ba3a537ea05bfb91c008274ee",
+      "y_vs_source_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 0,
+      "final_vs_first_changed": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ],
+      "first_repeat_at": 1,
+      "generations": 50,
+      "initial_changed": [
+        0,
+        0,
+        0
+      ],
+      "initial_lossless": true,
+      "initial_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "no_extra_loss": true,
+      "packet_bytes_min_max": [
+        3484,
+        3484
+      ],
+      "pattern": "flat",
+      "period": 1,
+      "quality": "filmscan1",
+      "stable_since": 0,
+      "trace_sha256": "c9e0e9c4e63ad7866d8f992da9601a1e857614a53bcae6513610d04c69947bb6",
+      "y_vs_source_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 0,
+      "final_vs_first_changed": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ],
+      "first_repeat_at": 1,
+      "generations": 50,
+      "initial_changed": [
+        0,
+        0,
+        0
+      ],
+      "initial_lossless": true,
+      "initial_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "no_extra_loss": true,
+      "packet_bytes_min_max": [
+        3484,
+        3484
+      ],
+      "pattern": "flat",
+      "period": 1,
+      "quality": "filmscan2",
+      "stable_since": 0,
+      "trace_sha256": "dfc9b1386408e8e7a0541992ca71ef5d8f216b9d5dd00df4e64eefc353e2a411",
+      "y_vs_source_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 0,
+      "final_vs_first_changed": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ],
+      "first_repeat_at": 1,
+      "generations": 50,
+      "initial_changed": [
+        0,
+        0,
+        0
+      ],
+      "initial_lossless": true,
+      "initial_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "no_extra_loss": true,
+      "packet_bytes_min_max": [
+        3484,
+        3484
+      ],
+      "pattern": "flat",
+      "period": 1,
+      "quality": "filmscan3",
+      "stable_since": 0,
+      "trace_sha256": "9d4b996368a4feedb01f56ea9d64ed765225e4270919db877235ffa689580b16",
+      "y_vs_source_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 158,
+      "final_vs_first_changed": [
+        1283,
+        539,
+        770
+      ],
+      "final_vs_first_max_abs": [
+        4,
+        2,
+        3
+      ],
+      "final_vs_first_psnr_db": [
+        67.461849,
+        68.679351,
+        66.664392
+      ],
+      "first_repeat_at": 20,
+      "generations": 50,
+      "initial_changed": [
+        3348,
+        1664,
+        1716
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        52,
+        53,
+        53
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        5544,
+        5544
+      ],
+      "pattern": "ramp",
+      "period": 6,
+      "quality": "low",
+      "stable_since": null,
+      "trace_sha256": "46ba18f51a8557be77e7507b30dc7487a3689dd627f5efb307c6d46eca9ddeaf",
+      "y_vs_source_psnr_db": [
+        45.755151,
+        45.755608,
+        45.753588,
+        45.755456,
+        45.754121,
+        45.756447
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 87,
+      "final_vs_first_changed": [
+        1676,
+        687,
+        1012
+      ],
+      "final_vs_first_max_abs": [
+        8,
+        2,
+        5
+      ],
+      "final_vs_first_psnr_db": [
+        64.531343,
+        67.605383,
+        63.304303
+      ],
+      "first_repeat_at": 19,
+      "generations": 50,
+      "initial_changed": [
+        2940,
+        1519,
+        1633
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        30,
+        30,
+        33
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        5880,
+        5880
+      ],
+      "pattern": "ramp",
+      "period": 2,
+      "quality": "medium",
+      "stable_since": null,
+      "trace_sha256": "8b20cb3b0957164b36a461a24bfdee90856072724b35bc73f225a354d3a9f929",
+      "y_vs_source_psnr_db": [
+        50.944873,
+        50.916879,
+        50.87386,
+        50.780341,
+        50.753204,
+        50.752963
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 96,
+      "final_vs_first_changed": [
+        1641,
+        687,
+        1012
+      ],
+      "final_vs_first_max_abs": [
+        19,
+        2,
+        5
+      ],
+      "final_vs_first_psnr_db": [
+        62.156371,
+        67.605383,
+        63.304303
+      ],
+      "first_repeat_at": 27,
+      "generations": 50,
+      "initial_changed": [
+        2705,
+        1493,
+        1619
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        16,
+        21,
+        23
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        6220,
+        6224
+      ],
+      "pattern": "ramp",
+      "period": 10,
+      "quality": "high",
+      "stable_since": null,
+      "trace_sha256": "93ec16dd5da4891b417daafda7051ffcbd14de87dbcd607b7f5b4ce46dc4311c",
+      "y_vs_source_psnr_db": [
+        55.485728,
+        55.388121,
+        54.896123,
+        54.651338,
+        54.593186,
+        54.593624
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 540,
+      "final_vs_first_changed": [
+        3291,
+        1859,
+        1704
+      ],
+      "final_vs_first_max_abs": [
+        100,
+        113,
+        99
+      ],
+      "final_vs_first_psnr_db": [
+        38.722497,
+        38.238665,
+        38.200051
+      ],
+      "first_repeat_at": null,
+      "generations": 50,
+      "initial_changed": [
+        2375,
+        1197,
+        1367
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        11,
+        15,
+        15
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        6364,
+        6592
+      ],
+      "pattern": "ramp",
+      "period": null,
+      "quality": "filmscan1",
+      "stable_since": null,
+      "trace_sha256": "c1b97db6127bd3896245da101488fa4a0f6cc10a715ce5c34cb5213c469592af",
+      "y_vs_source_psnr_db": [
+        56.707139,
+        55.875715,
+        52.532502,
+        48.88625,
+        42.812916,
+        38.441572
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 529,
+      "final_vs_first_changed": [
+        2750,
+        1522,
+        1402
+      ],
+      "final_vs_first_max_abs": [
+        47,
+        36,
+        42
+      ],
+      "final_vs_first_psnr_db": [
+        50.147019,
+        50.46752,
+        48.258566
+      ],
+      "first_repeat_at": null,
+      "generations": 50,
+      "initial_changed": [
+        1826,
+        893,
+        850
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        8,
+        11,
+        10
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        7248,
+        7288
+      ],
+      "pattern": "ramp",
+      "period": null,
+      "quality": "filmscan2",
+      "stable_since": null,
+      "trace_sha256": "e292dc2acd38315060df9ad22f9f3cc5d5acf4c2b216b5bff80faaf70f2513ff",
+      "y_vs_source_psnr_db": [
+        60.552518,
+        59.439585,
+        57.176094,
+        53.626216,
+        51.597205,
+        49.238136
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 665,
+      "final_vs_first_changed": [
+        2628,
+        1596,
+        1647
+      ],
+      "final_vs_first_max_abs": [
+        79,
+        39,
+        36
+      ],
+      "final_vs_first_psnr_db": [
+        47.715247,
+        50.037938,
+        50.22805
+      ],
+      "first_repeat_at": null,
+      "generations": 50,
+      "initial_changed": [
+        1831,
+        909,
+        835
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        9,
+        9,
+        8
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        7388,
+        7432
+      ],
+      "pattern": "ramp",
+      "period": null,
+      "quality": "filmscan3",
+      "stable_since": null,
+      "trace_sha256": "ad02bace81dc1a689fe73d5fb24036fd18adb755584f7d8a59609789516baf0e",
+      "y_vs_source_psnr_db": [
+        59.907363,
+        58.86412,
+        56.98295,
+        54.389727,
+        51.216131,
+        46.966468
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 57,
+      "final_vs_first_changed": [
+        105,
+        39,
+        39
+      ],
+      "final_vs_first_max_abs": [
+        1,
+        1,
+        1
+      ],
+      "final_vs_first_psnr_db": [
+        79.119519,
+        80.410466,
+        80.410466
+      ],
+      "first_repeat_at": 7,
+      "generations": 50,
+      "initial_changed": [
+        1045,
+        1317,
+        1317
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        37,
+        36,
+        36
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        4328,
+        4328
+      ],
+      "pattern": "edges",
+      "period": 4,
+      "quality": "low",
+      "stable_since": null,
+      "trace_sha256": "427a6c80c5792ac6a5b0314ecfcb5662dab50b41f939cd252188d4159221fed8",
+      "y_vs_source_psnr_db": [
+        50.919633,
+        50.918756,
+        50.912002,
+        50.91469,
+        50.912002,
+        50.91469
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 153,
+      "final_vs_first_changed": [
+        359,
+        197,
+        197
+      ],
+      "final_vs_first_max_abs": [
+        3,
+        1,
+        1
+      ],
+      "final_vs_first_psnr_db": [
+        71.344906,
+        73.37645,
+        73.37645
+      ],
+      "first_repeat_at": 15,
+      "generations": 50,
+      "initial_changed": [
+        1058,
+        1403,
+        1403
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        14,
+        14,
+        14
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        4404,
+        4404
+      ],
+      "pattern": "edges",
+      "period": 2,
+      "quality": "medium",
+      "stable_since": null,
+      "trace_sha256": "f9d671e53e4facf0075655fd1f80fe2ff904ee2361932c65f0ec76409b8ead18",
+      "y_vs_source_psnr_db": [
+        59.781273,
+        59.748641,
+        59.723376,
+        59.575256,
+        59.542306,
+        59.538205
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 158,
+      "final_vs_first_changed": [
+        195,
+        197,
+        197
+      ],
+      "final_vs_first_max_abs": [
+        2,
+        1,
+        1
+      ],
+      "final_vs_first_psnr_db": [
+        76.109219,
+        73.37645,
+        73.37645
+      ],
+      "first_repeat_at": 15,
+      "generations": 50,
+      "initial_changed": [
+        718,
+        1403,
+        1403
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        14,
+        21,
+        21
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        4500,
+        4500
+      ],
+      "pattern": "edges",
+      "period": 6,
+      "quality": "high",
+      "stable_since": null,
+      "trace_sha256": "446da0d4b866e151aaeee32f2d52e973670b2baab714e92eb2460d24f7ee8051",
+      "y_vs_source_psnr_db": [
+        62.625243,
+        62.56082,
+        62.479371,
+        62.440989,
+        62.440989,
+        62.457906
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 275,
+      "final_vs_first_changed": [
+        727,
+        574,
+        574
+      ],
+      "final_vs_first_max_abs": [
+        36,
+        32,
+        32
+      ],
+      "final_vs_first_psnr_db": [
+        55.342295,
+        53.732107,
+        53.732107
+      ],
+      "first_repeat_at": 30,
+      "generations": 50,
+      "initial_changed": [
+        923,
+        890,
+        890
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        13,
+        16,
+        16
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        4588,
+        4616
+      ],
+      "pattern": "edges",
+      "period": 2,
+      "quality": "filmscan1",
+      "stable_since": null,
+      "trace_sha256": "3db73eb2e752fa39be9352c48dd3bd71a7cc5083dd74f68328e315f72720df10",
+      "y_vs_source_psnr_db": [
+        62.592912,
+        62.117428,
+        61.39281,
+        58.971515,
+        54.195241,
+        53.979104
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 232,
+      "final_vs_first_changed": [
+        731,
+        397,
+        397
+      ],
+      "final_vs_first_max_abs": [
+        7,
+        11,
+        11
+      ],
+      "final_vs_first_psnr_db": [
+        64.099152,
+        61.138606,
+        61.138606
+      ],
+      "first_repeat_at": 30,
+      "generations": 50,
+      "initial_changed": [
+        533,
+        811,
+        811
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        7,
+        10,
+        10
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        4868,
+        4872
+      ],
+      "pattern": "edges",
+      "period": 2,
+      "quality": "filmscan2",
+      "stable_since": null,
+      "trace_sha256": "ef0f5e4f632cbc4aab4b6ab4ebcf00c3ec91e3a2f6fde3569cdf829836529604",
+      "y_vs_source_psnr_db": [
+        69.322735,
+        67.244312,
+        65.453956,
+        62.532593,
+        62.025204,
+        62.013913
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 306,
+      "final_vs_first_changed": [
+        784,
+        274,
+        274
+      ],
+      "final_vs_first_max_abs": [
+        13,
+        65,
+        65
+      ],
+      "final_vs_first_psnr_db": [
+        61.37887,
+        43.91949,
+        43.91949
+      ],
+      "first_repeat_at": null,
+      "generations": 50,
+      "initial_changed": [
+        528,
+        902,
+        902
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        6,
+        8,
+        8
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        4916,
+        4932
+      ],
+      "pattern": "edges",
+      "period": null,
+      "quality": "filmscan3",
+      "stable_since": null,
+      "trace_sha256": "9c54ef322a5745b80ca3b28798b5832dfe461573e5f255a3c1f5c586890e8c5f",
+      "y_vs_source_psnr_db": [
+        67.771982,
+        67.132948,
+        65.628132,
+        62.274485,
+        60.363395,
+        60.036712
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 0,
+      "final_vs_first_changed": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ],
+      "first_repeat_at": 2,
+      "generations": 50,
+      "initial_changed": [
+        8192,
+        4096,
+        4096
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        6,
+        16,
+        16
+      ],
+      "no_extra_loss": true,
+      "packet_bytes_min_max": [
+        8060,
+        8060
+      ],
+      "pattern": "checker",
+      "period": 1,
+      "quality": "low",
+      "stable_since": 1,
+      "trace_sha256": "3c4419fd67a81877d0af1f5c697dcfbc18416bc7158e6822bc3e985c7e533b3a",
+      "y_vs_source_psnr_db": [
+        44.634488,
+        44.634488,
+        44.634488,
+        44.634488,
+        44.634488,
+        44.634488
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 0,
+      "final_vs_first_changed": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ],
+      "first_repeat_at": 2,
+      "generations": 50,
+      "initial_changed": [
+        8192,
+        0,
+        0
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        6,
+        0,
+        0
+      ],
+      "no_extra_loss": true,
+      "packet_bytes_min_max": [
+        9084,
+        9084
+      ],
+      "pattern": "checker",
+      "period": 1,
+      "quality": "medium",
+      "stable_since": 1,
+      "trace_sha256": "f93afc57a9018b765a8eedf209b95ab06063c63d9cdde86637df4c4a25d97fd6",
+      "y_vs_source_psnr_db": [
+        44.634488,
+        44.634488,
+        44.634488,
+        44.634488,
+        44.634488,
+        44.634488
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 2,
+      "final_vs_first_changed": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ],
+      "first_repeat_at": 2,
+      "generations": 50,
+      "initial_changed": [
+        8192,
+        4096,
+        4096
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        6,
+        16,
+        16
+      ],
+      "no_extra_loss": true,
+      "packet_bytes_min_max": [
+        10364,
+        10364
+      ],
+      "pattern": "checker",
+      "period": 1,
+      "quality": "high",
+      "stable_since": 1,
+      "trace_sha256": "11b17bc328ac8928da7cd4fee956fb3ab47ad269f4a242fd6124b363d7090f16",
+      "y_vs_source_psnr_db": [
+        44.634488,
+        44.634488,
+        44.634488,
+        44.634488,
+        44.634488,
+        44.634488
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 2,
+      "final_vs_first_changed": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ],
+      "first_repeat_at": 2,
+      "generations": 50,
+      "initial_changed": [
+        8192,
+        4096,
+        4096
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        3,
+        16,
+        16
+      ],
+      "no_extra_loss": true,
+      "packet_bytes_min_max": [
+        11132,
+        11132
+      ],
+      "pattern": "checker",
+      "period": 1,
+      "quality": "filmscan1",
+      "stable_since": 1,
+      "trace_sha256": "ef1b64e579d702ed179eec9b215d379cb7a96ee07f3c3ae32d89992cb8e7ae36",
+      "y_vs_source_psnr_db": [
+        50.655088,
+        50.655088,
+        50.655088,
+        50.655088,
+        50.655088,
+        50.655088
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 3,
+      "final_vs_first_changed": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ],
+      "first_repeat_at": 2,
+      "generations": 50,
+      "initial_changed": [
+        8192,
+        4096,
+        4096
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        3,
+        4,
+        4
+      ],
+      "no_extra_loss": true,
+      "packet_bytes_min_max": [
+        14716,
+        14716
+      ],
+      "pattern": "checker",
+      "period": 1,
+      "quality": "filmscan2",
+      "stable_since": 1,
+      "trace_sha256": "f8e902ffd9b3b5c3222160bc30f949c67d782e3c5c5340eaff55697d418e3069",
+      "y_vs_source_psnr_db": [
+        50.655088,
+        50.655088,
+        50.655088,
+        50.655088,
+        50.655088,
+        50.655088
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 3,
+      "final_vs_first_changed": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_max_abs": [
+        0,
+        0,
+        0
+      ],
+      "final_vs_first_psnr_db": [
+        "Infinity",
+        "Infinity",
+        "Infinity"
+      ],
+      "first_repeat_at": 2,
+      "generations": 50,
+      "initial_changed": [
+        8192,
+        4096,
+        4096
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        4,
+        4,
+        4
+      ],
+      "no_extra_loss": true,
+      "packet_bytes_min_max": [
+        16252,
+        16252
+      ],
+      "pattern": "checker",
+      "period": 1,
+      "quality": "filmscan3",
+      "stable_since": 1,
+      "trace_sha256": "6d4255c923289cb9caa4d30f0b0092ee18e85bb4b2098bf59a3b49cb67640ca5",
+      "y_vs_source_psnr_db": [
+        48.659364,
+        48.659364,
+        48.659364,
+        48.659364,
+        48.659364,
+        48.659364
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 120,
+      "final_vs_first_changed": [
+        1882,
+        928,
+        955
+      ],
+      "final_vs_first_max_abs": [
+        4,
+        3,
+        3
+      ],
+      "final_vs_first_psnr_db": [
+        65.996939,
+        66.142435,
+        66.19274
+      ],
+      "first_repeat_at": 21,
+      "generations": 50,
+      "initial_changed": [
+        8025,
+        4014,
+        4011
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        62,
+        60,
+        59
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        15360,
+        15360
+      ],
+      "pattern": "noise",
+      "period": 6,
+      "quality": "low",
+      "stable_since": null,
+      "trace_sha256": "8bb97bc29e0fba1c73fb0117d3f99eaa7ba0c9043e4b26584ca5edfdb19ec19c",
+      "y_vs_source_psnr_db": [
+        34.441867,
+        34.442216,
+        34.444106,
+        34.443152,
+        34.442528,
+        34.443055
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 161,
+      "final_vs_first_changed": [
+        1555,
+        547,
+        638
+      ],
+      "final_vs_first_max_abs": [
+        3,
+        3,
+        3
+      ],
+      "final_vs_first_psnr_db": [
+        67.006533,
+        68.474939,
+        67.74176
+      ],
+      "first_repeat_at": 26,
+      "generations": 50,
+      "initial_changed": [
+        7870,
+        3973,
+        3964
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        32,
+        38,
+        32
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        18480,
+        18480
+      ],
+      "pattern": "noise",
+      "period": 12,
+      "quality": "medium",
+      "stable_since": null,
+      "trace_sha256": "9a63551b17e09c582d76fe1f48226fd3dc412cd7bb2b4e41b055f94b877a5895",
+      "y_vs_source_psnr_db": [
+        40.22328,
+        40.222144,
+        40.225536,
+        40.221701,
+        40.222016,
+        40.221701
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 183,
+      "final_vs_first_changed": [
+        1906,
+        547,
+        638
+      ],
+      "final_vs_first_max_abs": [
+        18,
+        3,
+        3
+      ],
+      "final_vs_first_psnr_db": [
+        59.819981,
+        68.474939,
+        67.74176
+      ],
+      "first_repeat_at": 22,
+      "generations": 50,
+      "initial_changed": [
+        7640,
+        3874,
+        3860
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        20,
+        27,
+        25
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        22052,
+        22052
+      ],
+      "pattern": "noise",
+      "period": 6,
+      "quality": "high",
+      "stable_since": null,
+      "trace_sha256": "0af92d1048a213756147a31012c270635e717972bb1f2a1b4eecd7159615b8c4",
+      "y_vs_source_psnr_db": [
+        45.267867,
+        45.236764,
+        45.157193,
+        45.125337,
+        45.088706,
+        45.08699
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 666,
+      "final_vs_first_changed": [
+        8139,
+        4068,
+        4054
+      ],
+      "final_vs_first_max_abs": [
+        235,
+        235,
+        196
+      ],
+      "final_vs_first_psnr_db": [
+        29.22226,
+        28.331694,
+        28.736062
+      ],
+      "first_repeat_at": null,
+      "generations": 50,
+      "initial_changed": [
+        7493,
+        3790,
+        3799
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        26,
+        23,
+        27
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        23872,
+        24824
+      ],
+      "pattern": "noise",
+      "period": null,
+      "quality": "filmscan1",
+      "stable_since": null,
+      "trace_sha256": "2fd7bc1af225fc276b560ac84f3dbc742b4ad38b3af88f9478c4a05658dc9195",
+      "y_vs_source_psnr_db": [
+        46.758251,
+        46.260668,
+        43.9404,
+        40.202934,
+        33.776452,
+        28.96908
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 716,
+      "final_vs_first_changed": [
+        7115,
+        3799,
+        3846
+      ],
+      "final_vs_first_max_abs": [
+        91,
+        88,
+        84
+      ],
+      "final_vs_first_psnr_db": [
+        41.495485,
+        40.069326,
+        39.651386
+      ],
+      "first_repeat_at": null,
+      "generations": 50,
+      "initial_changed": [
+        6902,
+        3507,
+        3488
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        10,
+        11,
+        11
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        32872,
+        33032
+      ],
+      "pattern": "noise",
+      "period": null,
+      "quality": "filmscan2",
+      "stable_since": null,
+      "trace_sha256": "4b1a9e90015bca8a9056b3dc9a86f5022feda79fac41f62f38c7d982bbb5b8d8",
+      "y_vs_source_psnr_db": [
+        51.664459,
+        51.227407,
+        49.77338,
+        47.685029,
+        44.007576,
+        40.851215
+      ]
+    },
+    {
+      "changed_coefficient_hashes_after_first": 1037,
+      "final_vs_first_changed": [
+        7667,
+        3864,
+        3871
+      ],
+      "final_vs_first_max_abs": [
+        103,
+        73,
+        69
+      ],
+      "final_vs_first_psnr_db": [
+        39.514743,
+        38.992585,
+        38.78794
+      ],
+      "first_repeat_at": null,
+      "generations": 50,
+      "initial_changed": [
+        7018,
+        3498,
+        3500
+      ],
+      "initial_lossless": false,
+      "initial_max_abs": [
+        10,
+        12,
+        10
+      ],
+      "no_extra_loss": false,
+      "packet_bytes_min_max": [
+        35008,
+        35304
+      ],
+      "pattern": "noise",
+      "period": null,
+      "quality": "filmscan3",
+      "stable_since": null,
+      "trace_sha256": "6b82bb5878b0b2dc8e8b1e1468d6a68f10a11d440262381371dd2890f4a945a8",
+      "y_vs_source_psnr_db": [
+        51.703277,
+        51.025974,
+        49.246007,
+        46.886118,
+        42.631191,
+        38.907638
+      ]
+    }
+  ],
+  "repetitions": "twice per packet in one session, entire chain in two fresh processes",
+  "schema": "hypercine.cpu-host-generations.summary.v1",
+  "sources": {
+    "checker": "14257b325716af7355abc7b613172964d0eeb294e3154b871ebb4c869ce10998",
+    "edges": "1c371411daa62effd77055ad64de15dde0117ba24d6106dfe8f27703dfc15efb",
+    "flat": "5e9b1921b6653f51d4654d7d67a20a3bd43444de31a7ee570b1684bcd573feff",
+    "noise": "5ba9c23f3c0e143ab61866e75deaf663a1521821be81299f363d3dc44296974a",
+    "ramp": "8a489a79c02ce954bd8f8d60d3d1c9ad7854d4779fe78dd55b000dc8eb0f68b6"
+  }
+}

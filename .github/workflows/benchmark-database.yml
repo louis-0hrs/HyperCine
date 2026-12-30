@@ -1,0 +1,40 @@
+# Copyright (c) 2026 HyperCine Contributors.
+# Dual-licensed under the MIT License or Apache License, Version 2.0.
+# See LICENSE-MIT and LICENSE-APACHE for details.
+name: Benchmark database
+
+on:
+  pull_request:
+    paths:
+      - 'benchmarks/public/**'
+      - 'benchmarks/phase3a2c_release_candidate.json'
+      - '.github/workflows/benchmark-database.yml'
+  push:
+    branches: [main]
+    paths:
+      - 'benchmarks/public/**'
+      - 'benchmarks/phase3a2c_release_candidate.json'
+      - '.github/workflows/benchmark-database.yml'
+
+permissions:
+  contents: read
+
+jobs:
+  database:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a26af69be951a213d495a4c3e4e4022e16d87065 # v5.6.0
+        with:
+          python-version: '3.12'
+      - name: Validate records and refusal controls
+        run: |
+          python -B benchmarks/public/test_validate.py
+          python -B -O benchmarks/public/test_validate.py
+      - name: Check committed records and tables
+        run: |
+          python -B benchmarks/public/import_phase3a2c.py --check
+          python -B benchmarks/public/generate_leaderboard.py --check
