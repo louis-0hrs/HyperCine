@@ -427,12 +427,12 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 173)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 175)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
-        self.assertEqual(len(paths), 73)
-        self.assertEqual(len(set(paths)), 73)
+        self.assertEqual(len(paths), 74)
+        self.assertEqual(len(set(paths)), 74)
         self.assertEqual(paths, tuple(sorted(paths)))
-        self.assertEqual(sum(path.endswith('.py') for path in paths), 68)
+        self.assertEqual(sum(path.endswith('.py') for path in paths), 69)
         self.assertEqual(sum(path.endswith('.json') for path in paths), 5)
         self.assertNotIn('..', paths)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in paths))
@@ -447,25 +447,25 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
         guarded = set(self.legacy_guarded_sources)
         self.assertEqual(len(guarded), 6)
         self.assertTrue(guarded <= set(paths))
-        self.assertEqual(len(set(paths) - guarded), 67)
+        self.assertEqual(len(set(paths) - guarded), 68)
         for path_class in (PurePosixPath, PureWindowsPath):
             with self.subTest(path_class=path_class.__name__):
                 self.assertEqual(
                     source_guard.required_command_source_paths(
                         runner.REQUIRED_COMMAND_SPECS, path_class),
                     paths)
-        self.assertEqual(source_guard.check_required_command_sources(self.root), 73)
+        self.assertEqual(source_guard.check_required_command_sources(self.root), 74)
         result = subprocess.run(
             [sys.executable, '-B',
              str(self.root / 'ci' / 'check_required_command_sources.py'), str(self.root)],
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), 'Required standalone command sources: 73')
+        self.assertEqual(result.stdout.strip(), 'Required standalone command sources: 74')
         self.assertEqual(result.stderr, '')
 
     def test_missing_or_directory_command_source_is_refused(self):
         paths = source_guard.required_command_source_paths()
-        self.assertEqual(len(paths), 73)
+        self.assertEqual(len(paths), 74)
         for relative in self.representative_sources:
             self.assertIn(relative, paths)
         helper = self.root / 'ci' / 'check_required_command_sources.py'
@@ -475,7 +475,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
                 target = tree.joinpath(*relative.split('/'))
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text('placeholder\n', encoding='utf-8')
-            self.assertEqual(source_guard.check_required_command_sources(tree), 73)
+            self.assertEqual(source_guard.check_required_command_sources(tree), 74)
             for relative in paths:
                 target = tree.joinpath(*relative.split('/'))
                 expected = 'Required standalone command source missing: ' + relative
@@ -800,7 +800,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 173)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 175)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -942,13 +942,21 @@ class ConditionalCommandBindingTests(unittest.TestCase):
         executable = path_class(build) / (
             'test_vulkan_packet_parity.exe' if path_class is PureWindowsPath
             else 'test_vulkan_packet_parity')
-        return {'tests': [{
-            'name': cls.name,
-            'command': [str(executable)],
-            'properties': [
-                {'name': 'LABELS', 'value': ['vulkan', 'encoder']},
-                {'name': 'TIMEOUT', 'value': 1800},
-                {'name': 'SKIP_RETURN_CODE', 'value': 77}]}]}
+        identity = path_class(build) / (
+            'test_vulkan_filmscan3.exe' if path_class is PureWindowsPath
+            else 'test_vulkan_filmscan3')
+        return {'tests': [
+            {'name': cls.name,
+             'command': [str(executable)],
+             'properties': [
+                 {'name': 'LABELS', 'value': ['vulkan', 'encoder']},
+                 {'name': 'TIMEOUT', 'value': 1800},
+                 {'name': 'SKIP_RETURN_CODE', 'value': 77}]},
+            {'name': 'vulkan_filmscan3_identity_self_test',
+             'command': [str(identity), '--identity-self-test'],
+             'properties': [
+                 {'name': 'LABELS', 'value': ['vulkan', 'cpu-control']},
+                 {'name': 'TIMEOUT', 'value': 30}]}]}
 
     def test_enabled_registration_is_bound_and_disabled_is_not_required(self):
         for path_class, root, python, build in self.platforms():
@@ -1046,8 +1054,8 @@ class ConditionalCommandBindingTests(unittest.TestCase):
         # CTest computes the result and writes the actual inventory and JUnit.
         option, _, labels, timeout, skip = runner.CONDITIONAL_COMMAND_SPECS[self.name]
         spec = (option, ('{python}', '-B', '{source}/probe.py'), labels, timeout, skip)
-        with tempfile.TemporaryDirectory() as temp, patch.dict(
-                runner.CONDITIONAL_COMMAND_SPECS, {self.name: spec}):
+        with tempfile.TemporaryDirectory() as temp, patch.object(
+                runner, 'CONDITIONAL_COMMAND_SPECS', {self.name: spec}):
             root = Path(temp).resolve()
             build = root / 'build'
             python = Path(sys.executable).resolve()
@@ -1094,7 +1102,8 @@ class ConditionalCommandBindingTests(unittest.TestCase):
         self.assertNotIn(self.name, REQUIRED)
         self.assertEqual(set(runner.CONDITIONAL_COMMAND_SPECS),
                          {self.name, 'opencl_filmscan3_gpu_parity',
-                          'opencl_sdk_free_contract'})
+                          'opencl_sdk_free_contract',
+                          'vulkan_filmscan3_identity_self_test'})
         option, templates, labels, timeout, skip = \
             runner.CONDITIONAL_COMMAND_SPECS[self.name]
         self.assertEqual(option, 'HYPERCINE_ENABLE_VULKAN')
@@ -1102,6 +1111,11 @@ class ConditionalCommandBindingTests(unittest.TestCase):
         self.assertEqual(set(labels), {'encoder', 'vulkan'})
         self.assertNotIn('gpu-required', labels)
         self.assertEqual(skip, 77)
+        self.assertEqual(runner.CONDITIONAL_COMMAND_SPECS[
+            'vulkan_filmscan3_identity_self_test'], (
+                'HYPERCINE_ENABLE_VULKAN',
+                ('{target:test_vulkan_filmscan3}', '--identity-self-test'),
+                ('vulkan', 'cpu-control'), 30, None))
         opencl_parity = runner.CONDITIONAL_COMMAND_SPECS['opencl_filmscan3_gpu_parity']
         self.assertEqual(opencl_parity, (
             'HYPERCINE_ENABLE_OPENCL',
@@ -1130,6 +1144,18 @@ class ConditionalCommandBindingTests(unittest.TestCase):
         self.assertIn('SKIP_RETURN_CODE ' + str(skip), properties)
         self.assertIn('TIMEOUT ' + str(timeout), properties)
         self.assertNotIn('gpu-required', properties)
+        identity = 'vulkan_filmscan3_identity_self_test'
+        identity_registration = cmake[cmake.index(marker):].split(
+            'add_test(NAME ' + identity, 1)[1].split(
+                f'set_tests_properties({identity}', 1)[0]
+        self.assertIn('COMMAND test_vulkan_filmscan3 --identity-self-test',
+                      identity_registration)
+        identity_properties = cmake[cmake.index(marker):].split(
+            f'set_tests_properties({identity}', 1)[1].split(')', 1)[0]
+        self.assertIn('LABELS "vulkan;cpu-control"', identity_properties)
+        self.assertIn('TIMEOUT 30', identity_properties)
+        self.assertNotIn('SKIP_RETURN_CODE', identity_properties)
+        self.assertNotIn('DISABLED', identity_properties)
         opencl_marker = ('if(HYPERCINE_ENABLE_OPENCL)\n'
                          '            # GPU-required stage parity')
         self.assertIn(opencl_marker, cmake)
@@ -1208,6 +1234,13 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                     {'name': 'LABELS', 'value': ['vulkan', 'encoder']},
                     {'name': 'TIMEOUT', 'value': 1800},
                     {'name': 'SKIP_RETURN_CODE', 'value': 77}]})
+            tests.append({
+                'name': 'vulkan_filmscan3_identity_self_test',
+                'command': [str(Path(build) / ('test_vulkan_filmscan3' + suffix)),
+                            '--identity-self-test'],
+                'properties': [
+                    {'name': 'LABELS', 'value': ['vulkan', 'cpu-control']},
+                    {'name': 'TIMEOUT', 'value': 30}]})
         return {'tests': tests}
 
     def test_runner_invocation_binds_and_rejects_the_vulkan_registration(self):
@@ -1472,6 +1505,276 @@ class OpenClConditionalBindingTests(unittest.TestCase):
                         changed, cache, root, python, build, path_class)
 
 
+class S23RegistrationBindingTests(unittest.TestCase):
+    root = Path(__file__).resolve().parent.parent
+    unconditional = ('vulkan_s23_diagnostic_privacy',
+                     'vulkan_s23_diagnostic_privacy_optimized')
+    identity = 'vulkan_filmscan3_identity_self_test'
+
+    @staticmethod
+    def platforms():
+        return RequiredCommandBindingTests.platforms()
+
+    @staticmethod
+    def entry(document, name):
+        return RequiredCommandBindingTests.entry(document, name)
+
+    @staticmethod
+    def property(entry, name):
+        return RequiredCommandBindingTests.property(entry, name)
+
+    def test_unconditional_entries_are_in_strict_inventory(self):
+        for name in self.unconditional:
+            self.assertIn(name, REQUIRED)
+        for cache in ({}, {'HYPERCINE_ENABLE_VULKAN': 'OFF'},
+                      {'HYPERCINE_ENABLE_VULKAN': 'ON'}):
+            required = required_tests(cache)
+            for name in self.unconditional:
+                self.assertIn(name, required)
+                inventory = {'tests': [{'name': n} for n in required if n != name]}
+                with self.subTest(cache=cache, omitted=name), \
+                     self.assertRaisesRegex(ValueError, re.escape(name)):
+                    registered_tests(inventory, required)
+        self.assertNotIn(self.identity, REQUIRED)
+        self.assertNotIn(self.identity,
+                         required_tests({'HYPERCINE_ENABLE_VULKAN': 'OFF'}))
+        enabled = required_tests({'HYPERCINE_ENABLE_VULKAN': 'ON'})
+        self.assertIn(self.identity, enabled)
+        with self.assertRaisesRegex(ValueError, re.escape(self.identity)):
+            registered_tests({'tests': [{'name': n} for n in enabled
+                                        if n != self.identity]}, enabled)
+
+    def test_unconditional_commands_and_properties_are_bound(self):
+        for path_class, root, python, build, tools in self.platforms():
+            document = RequiredCommandBindingTests.required_document(
+                path_class, root, python, build, tools)
+            runner.validate_required_commands(
+                document, root, python, build, path_class, tools)
+            for name in self.unconditional:
+                entry = self.entry(document, name)
+                optimized = name.endswith('_optimized')
+                self.assertEqual(
+                    entry['command'][:-1],
+                    [str(python), '-B', '-O'] if optimized
+                    else [str(python), '-B'])
+                self.assertEqual(
+                    path_class(entry['command'][-1]),
+                    path_class(root) / 'tests' /
+                    'test_vulkan_s23_diagnostic_privacy.py')
+                self.assertEqual(
+                    set(self.property(entry, 'LABELS')['value']),
+                    {'validation', 's23-diagnostic-privacy'})
+                self.assertEqual(self.property(entry, 'TIMEOUT')['value'], 30)
+
+    def test_unconditional_registration_mutations_are_rejected(self):
+        for path_class, root, python, build, tools in self.platforms():
+            base = RequiredCommandBindingTests.required_document(
+                path_class, root, python, build, tools)
+            runner.validate_required_commands(
+                base, root, python, build, path_class, tools)
+
+            def check(name, label, mutate):
+                changed = copy.deepcopy(base)
+                mutate(changed)
+                with self.subTest(path_class=path_class.__name__, name=name,
+                                  label=label), \
+                     self.assertRaisesRegex(ValueError, re.escape(name)):
+                    runner.validate_required_commands(
+                        changed, root, python, build, path_class, tools)
+
+            for name in self.unconditional:
+                entry = self.entry(base, name)
+                check(name, 'omission',
+                      lambda changed, name=name:
+                      changed['tests'].remove(self.entry(changed, name)))
+                check(name, 'duplicate',
+                      lambda changed, name=name: changed['tests'].append(
+                          copy.deepcopy(self.entry(changed, name))))
+                for index in range(len(entry['command'])):
+                    check(name, 'command-token-%d' % index,
+                          lambda changed, name=name, index=index:
+                          self.entry(changed, name)['command'].__setitem__(
+                              index, 'substituted'))
+                    check(name, 'command-removed-%d' % index,
+                          lambda changed, name=name, index=index:
+                          self.entry(changed, name)['command'].pop(index))
+                check(name, 'command-extra-arg',
+                      lambda changed, name=name:
+                      self.entry(changed, name)['command'].append('extra'))
+                check(name, 'command-other-file',
+                      lambda changed, name=name:
+                      self.entry(changed, name)['command'].__setitem__(
+                          -1, str(path_class(root) / 'tests' / 'other.py')))
+                labels = list(self.property(entry, 'LABELS')['value'])
+                for label, value in (
+                        ('labels-missing', labels[1:]),
+                        ('labels-extra', labels + ['extra']),
+                        ('labels-unknown', ['unknown-label', labels[1]])):
+                    check(name, label,
+                          lambda changed, name=name, value=value:
+                          self.property(self.entry(changed, name),
+                                        'LABELS').__setitem__('value', value))
+                check(name, 'labels-property-missing',
+                      lambda changed, name=name:
+                      self.entry(changed, name)['properties'].pop(0))
+                check(name, 'timeout-missing',
+                      lambda changed, name=name:
+                      self.entry(changed, name)['properties'].pop(1))
+                for label, value in (
+                        ('timeout-int', 31), ('timeout-float', 30.5),
+                        ('timeout-bool', True), ('timeout-string', '30')):
+                    check(name, label,
+                          lambda changed, name=name, value=value:
+                          self.property(self.entry(changed, name),
+                                        'TIMEOUT').__setitem__('value', value))
+                check(name, 'duplicate-property',
+                      lambda changed, name=name:
+                      self.entry(changed, name)['properties'].append(
+                          {'name': 'TIMEOUT', 'value': 30}))
+                for key, value in (
+                        ('DISABLED', True), ('WILL_FAIL', True),
+                        ('SKIP_RETURN_CODE', 1),
+                        ('SKIP_RETURN_CODE', 30),
+                        ('PASS_REGULAR_EXPRESSION', ['.']),
+                        ('SKIP_REGULAR_EXPRESSION', ['.']),
+                        ('FAIL_REGULAR_EXPRESSION', ['.']),
+                        ('ENVIRONMENT', ['MODE=mock']),
+                        ('RUN_SERIAL', True),
+                        ('WORKING_DIRECTORY', str(root))):
+                    check(name, 'override-%s-%s' % (key, value),
+                          lambda changed, name=name, key=key, value=value:
+                          self.entry(changed, name)['properties'].append(
+                              {'name': key, 'value': value}))
+
+    def test_identity_registration_is_vulkan_conditional(self):
+        for path_class, root, python, build, tools in self.platforms():
+            document = ConditionalCommandBindingTests.canonical_document(
+                path_class, build)
+            enabled = {'HYPERCINE_ENABLE_VULKAN': 'ON'}
+            runner.validate_conditional_commands(
+                document, enabled, root, python, build, path_class)
+            entry = self.entry(document, self.identity)
+            binary = path_class(build) / (
+                'test_vulkan_filmscan3.exe' if path_class is PureWindowsPath
+                else 'test_vulkan_filmscan3')
+            self.assertEqual(entry['command'],
+                             [str(binary), '--identity-self-test'])
+            self.assertEqual(set(self.property(entry, 'LABELS')['value']),
+                             {'vulkan', 'cpu-control'})
+            self.assertEqual(self.property(entry, 'TIMEOUT')['value'], 30)
+
+            # A stale registration is refused whenever Vulkan is disabled.
+            for value in ('', '0', 'OFF', 'NO', 'FALSE', 'N', 'IGNORE',
+                          'NOTFOUND', 'device-NOTFOUND', 'off', 'false'):
+                cache = {'HYPERCINE_ENABLE_VULKAN': value}
+                self.assertNotIn(self.identity, required_tests(cache))
+                stale = {'tests': [copy.deepcopy(entry)]}
+                with self.subTest(path_class=path_class.__name__,
+                                  disabled=value), \
+                     self.assertRaisesRegex(ValueError,
+                                            re.escape(self.identity)):
+                    runner.validate_conditional_commands(
+                        stale, cache, root, python, build, path_class)
+
+            def check(label, mutate):
+                changed = copy.deepcopy(document)
+                mutate(changed)
+                with self.subTest(path_class=path_class.__name__, label=label), \
+                     self.assertRaisesRegex(ValueError,
+                                            re.escape(self.identity)):
+                    runner.validate_conditional_commands(
+                        changed, enabled, root, python, build, path_class)
+
+            def target(changed):
+                return self.entry(changed, self.identity)
+
+            check('omission', lambda changed: changed['tests'].remove(
+                self.entry(changed, self.identity)))
+            check('duplicate', lambda changed: changed['tests'].append(
+                copy.deepcopy(self.entry(changed, self.identity))))
+            check('target-substituted', lambda changed:
+                  target(changed)['command'].__setitem__(
+                      0, str(path_class(build) / 'test_vulkan_packet_parity')))
+            check('target-renamed', lambda changed:
+                  target(changed)['command'].__setitem__(
+                      0, target(changed)['command'][0].replace(
+                          'filmscan3', 'other')))
+            check('argument-removed', lambda changed:
+                  target(changed)['command'].pop(1))
+            check('argument-substituted', lambda changed:
+                  target(changed)['command'].__setitem__(1, '--other'))
+            check('argument-extra', lambda changed:
+                  target(changed)['command'].append('--gpu-required'))
+            check('python-prefix', lambda changed:
+                  target(changed)['command'].insert(0, str(python)))
+            labels = list(self.property(entry, 'LABELS')['value'])
+            for label, value in (
+                    ('labels-missing', ['vulkan']),
+                    ('labels-extra', labels + ['extra']),
+                    ('labels-other', ['vulkan', 'encoder'])):
+                check(label, lambda changed, value=value:
+                      self.property(target(changed), 'LABELS').__setitem__(
+                          'value', value))
+            check('labels-property-missing', lambda changed:
+                  target(changed)['properties'].pop(0))
+            check('timeout-missing', lambda changed:
+                  target(changed)['properties'].pop(1))
+            for label, value in (
+                    ('timeout-int', 31), ('timeout-float', 30.5),
+                    ('timeout-bool', True), ('timeout-string', '30')):
+                check(label, lambda changed, value=value:
+                      self.property(target(changed), 'TIMEOUT').__setitem__(
+                          'value', value))
+            for key, value in (
+                    ('DISABLED', True), ('WILL_FAIL', True),
+                    ('SKIP_RETURN_CODE', 0), ('SKIP_RETURN_CODE', 77),
+                    ('PASS_REGULAR_EXPRESSION', ['.']),
+                    ('SKIP_REGULAR_EXPRESSION', ['.']),
+                    ('FAIL_REGULAR_EXPRESSION', ['.']),
+                    ('ENVIRONMENT', ['MODE=mock']),
+                    ('RUN_SERIAL', True),
+                    ('WORKING_DIRECTORY', str(root))):
+                check('override-%s-%s' % (key, value), lambda changed,
+                      key=key, value=value:
+                      target(changed)['properties'].append(
+                          {'name': key, 'value': value}))
+
+    def test_cmake_registration_and_opt_in_gate_are_preserved(self):
+        cmake = (self.root / 'CMakeLists.txt').read_text(encoding='utf-8')
+        self.assertIn('option(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION', cmake)
+        self.assertIn('if(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION)', cmake)
+        gate = cmake.split('if(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION)', 1)[1]
+        gate = gate.split('endif()', 1)[0]
+        self.assertIn('add_test(NAME vulkan_implicit_layer_enable_environment',
+                      gate)
+        self.assertIn('TIMEOUT 900 RUN_SERIAL TRUE', gate)
+        self.assertNotIn('vulkan_s23_diagnostic_privacy', gate)
+        self.assertNotIn(self.identity, gate)
+        for name, flags in (
+                ('vulkan_s23_diagnostic_privacy', '-B'),
+                ('vulkan_s23_diagnostic_privacy_optimized', '-B -O')):
+            block = cmake.split('add_test(NAME ' + name, 1)[1]
+            block = block.split('set_tests_properties', 1)[0]
+            self.assertIn('COMMAND "${Python3_EXECUTABLE}" ' + flags, block)
+            self.assertIn(
+                '"${PROJECT_SOURCE_DIR}/tests/'
+                'test_vulkan_s23_diagnostic_privacy.py"', block)
+        properties = cmake.split(
+            'set_tests_properties(vulkan_s23_diagnostic_privacy\n', 1)[1]
+        properties = properties.split(')', 1)[0]
+        self.assertIn('vulkan_s23_diagnostic_privacy_optimized', properties)
+        self.assertIn('LABELS "validation;s23-diagnostic-privacy"', properties)
+        self.assertIn('TIMEOUT 30', properties)
+        self.assertNotIn('SKIP_RETURN_CODE', properties)
+        self.assertNotIn('DISABLED', properties)
+        self.assertNotIn(self.identity,
+                         runner.CONDITIONAL_COMMAND_SPECS[
+                             'vulkan_packet_parity'][1])
+        self.assertEqual(
+            runner.CONDITIONAL_COMMAND_SPECS[self.identity][0],
+            'HYPERCINE_ENABLE_VULKAN')
+
+
 class RequiredCommandFixtureSourceTests(unittest.TestCase):
     root = Path(__file__).resolve().parent.parent
     fixture_sources = {
@@ -1505,15 +1808,15 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         return bindings
 
     def test_six_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 173)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 175)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
-        self.assertEqual(len(paths), 79)
+        self.assertEqual(len(paths), 80)
         self.assertNotIn('..', paths)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in paths))
         py_json = tuple(path for path in paths if path.endswith(('.py', '.json')))
-        self.assertEqual(len(py_json), 73)
-        self.assertEqual(sum(path.endswith('.py') for path in py_json), 68)
+        self.assertEqual(len(py_json), 74)
+        self.assertEqual(sum(path.endswith('.py') for path in py_json), 69)
         self.assertEqual(sum(path.endswith('.json') for path in py_json), 5)
         self.assertEqual(
             py_json, source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS))
@@ -1579,7 +1882,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         return paths
 
     def test_six_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 173)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 175)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -1588,12 +1891,12 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
                         with_path += 1
                     else:
                         root_tokens += 1
-        self.assertEqual((with_path, root_tokens), (114, 2))
+        self.assertEqual((with_path, root_tokens), (116, 2))
         source_paths = self.all_source_paths()
-        self.assertEqual(len(source_paths), 79)
+        self.assertEqual(len(source_paths), 80)
         py_json = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
-        self.assertEqual(len(py_json), 73)
-        self.assertEqual(sum(path.endswith('.py') for path in py_json), 68)
+        self.assertEqual(len(py_json), 74)
+        self.assertEqual(sum(path.endswith('.py') for path in py_json), 69)
         self.assertEqual(sum(path.endswith('.json') for path in py_json), 5)
         remaining = source_paths - set(py_json)
         expected = set(self.fixture_files) | set(self.fixture_directories)
@@ -1625,7 +1928,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         self.assertEqual(occurrences, 11)
         self.assertEqual(sum(len(names) for names in bindings.values()), 11)
         self.assertFalse(remaining & set(py_json))
-        self.assertEqual(len(remaining | set(py_json)), 79)
+        self.assertEqual(len(remaining | set(py_json)), 80)
         self.assertNotIn('..', remaining)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in remaining))
         self.assertFalse(any(':' in path for path in remaining))
@@ -1650,7 +1953,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
     def test_missing_or_wrong_type_fixture_source_is_refused(self):
         py_json = source_guard.required_command_source_paths()
         entries = fixture_guard.required_command_fixture_source_paths()
-        self.assertEqual(len(py_json), 73)
+        self.assertEqual(len(py_json), 74)
         self.assertEqual(len(entries), 6)
         helper = self.root / 'ci' / 'check_required_command_fixture_sources.py'
         with tempfile.TemporaryDirectory() as directory:
@@ -2699,7 +3002,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 173
+    specifications = 175
     fixture_files = 4
     fixture_directories = 2
     fixture_paths = 6
@@ -2708,13 +3011,13 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     file_literals = 16
     directory_literals = 8
     pairwise_comparisons = 6
-    source_tokens = 116
-    path_tokens = 114
+    source_tokens = 118
+    path_tokens = 116
     root_token_count = 2
-    py_json_paths = 73
-    py_paths = 68
+    py_json_paths = 74
+    py_paths = 69
     json_paths = 5
-    unique_paths = 79
+    unique_paths = 80
 
     @classmethod
     def source_token_bindings(cls, specs=None):
@@ -2907,20 +3210,20 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 173)
+        self.assertEqual(len(specs), 175)
         with_path, roots, other = self.source_token_bindings(specs)
-        self.assertEqual((len(with_path), len(roots), other), (114, 2, 0))
-        self.assertEqual(len(with_path) + len(roots) + other, 116)
+        self.assertEqual((len(with_path), len(roots), other), (116, 2, 0))
+        self.assertEqual(len(with_path) + len(roots) + other, 118)
         self.assertEqual(with_path.count('tests/test_media_asic_boundary.py'), 2)
         self.assertEqual(with_path.count('tests/test_media_surface_include_boundary.py'), 2)
         self.assertEqual(with_path.count('tests/test_measurement_artifact_contract.py'), 2)
         unique = tuple(sorted(set(with_path)))
         py_json = tuple(path for path in unique if path.endswith(('.py', '.json')))
         fixture = tuple(path for path in unique if path not in set(py_json))
-        self.assertEqual((len(unique), len(py_json), len(fixture)), (79, 73, 6))
+        self.assertEqual((len(unique), len(py_json), len(fixture)), (80, 74, 6))
         self.assertEqual(len(unique), len(py_json) + len(fixture))
         self.assertEqual((sum(path.endswith('.py') for path in py_json),
-                          sum(path.endswith('.json') for path in py_json)), (68, 5))
+                          sum(path.endswith('.json') for path in py_json)), (69, 5))
         entries = fixture_guard.required_command_fixture_source_paths(specs)
         files = tuple(path for path, directory in entries if not directory)
         directories = tuple(path for path, directory in entries if directory)
@@ -2970,7 +3273,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (173, 116, 114, 2, 0, 79, 73, 68, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
+            (175, 118, 116, 2, 0, 80, 74, 69, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
             self.assertEqual((len(paths), len(files), len(directories)), (6, 4, 2))
@@ -3001,7 +3304,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         self.assertEqual(len(entries), 6)
         self.assertEqual(sum(directory for _path, directory in entries), 2)
         self.assertEqual(sum(not directory for _path, directory in entries), 4)
-        self.assertEqual(len(source.command_source_bindings()), 79)
+        self.assertEqual(len(source.command_source_bindings()), 80)
 
     def test_derivation_and_root_token_drift_is_refused(self):
         specs = runner.REQUIRED_COMMAND_SPECS
@@ -3097,7 +3400,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         derived = self.source_token_bindings(specs)
         counts = self.check_derivation_sync(derived, literals, roots, specs)
         self.assertEqual((counts['source_tokens'], counts['literal_sets'],
-                          counts['path_literals']), (116, 4, 24))
+                          counts['path_literals']), (118, 4, 24))
 
 
 class RequiredCommandFixtureAttributeBindingTests(unittest.TestCase):
