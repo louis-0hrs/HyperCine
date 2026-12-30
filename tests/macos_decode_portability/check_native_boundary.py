@@ -18,6 +18,22 @@ PIXELS = "816499be6629179393e20af57e066a295c909a03d3dcc9326ab9568dfce48d75"
 OBSERVATION = (b"AVI parsed=24 pictures=0 failed=96\n"
                b"Control tag_refusals=1 recoveries=97 exact_values=3178496\n")
 
+# One line per field combination, in probe order. Each line covers the
+# strict parser and all four public resolutions. These are current outcomes
+# on the 128x128 control only, not a rule for accepting future formats.
+_EXTRAS = (("none", 9184), ("-80/0", 9188), ("-80/0,-80/0", 9192),
+           ("-93/0", 9188), ("-93/1", 9188), ("-92/1", 9188), ("-92/2", 9188),
+           ("-92/1,-93/0", 9192), ("-92/2,-93/0", 9192), ("-92/2,-93/1", 9192))
+_OPTIONAL = ("Ready",) * 3 + ("UnsupportedEncodingMode",) * 7
+_MANDATORY = ("InvalidSample",) * 10
+FIELDS = "".join(
+    f"{fmt} {extra} {size} {statuses[i]}\n"
+    for fmt, statuses in (("-71/12", _OPTIONAL), ("-71/120", _OPTIONAL),
+                          ("71/12", _MANDATORY), ("71/120", _MANDATORY))
+    for i, (extra, size) in enumerate(_EXTRAS)
+).encode("ascii") + (b"requests=160 accepted=24 invalid=80 unsupported=56 "
+                     b"recoveries=136 exact_values=4456448\n")
+
 
 def require(ok):
     if not ok:
@@ -48,42 +64,55 @@ def packets(avi, index):
     require(avi[pos:pos + 4] == b"idx1")
 
 
+def control_input():
+    windows = baseline.ROOT / "tests/fixtures/windows-oracle"
+    control = pinned(windows / "control.cfhd", 9184, CONTROL)
+    return control + pinned(windows / "control.sdk-p10", 65536, PIXELS)
+
+
 def prepare():
     root = baseline.ROOT
     report = pinned(root / "docs/validation/macos-decode-p7/public-sdk-fixture.json", 32768, INDEX)
     ref = baseline.load_object(report.decode("utf-8"))
     avi = pinned(root / baseline.FIXTURE, 6869096, ref["fixture_sha256"])
-    windows = root / "tests/fixtures/windows-oracle"
-    control = pinned(windows / "control.cfhd", 9184, CONTROL)
-    pixels = pinned(windows / "control.sdk-p10", 65536, PIXELS)
-    return control + pixels + b"".join(struct.pack("<I", len(p)) + p for p in packets(avi, ref["packets"]))
+    return control_input() + b"".join(struct.pack("<I", len(p)) + p for p in packets(avi, ref["packets"]))
 
 
-def verify(exe, expected):
+def verify(exe, expected, *, fields=False):
     def identity():
         pinned(exe, 16 * 1024 * 1024, expected)
 
     identity()
-    data = prepare()
+    data = control_input() if fields else prepare()
+    digest = baseline.sha(data)
+    command = [str(exe), "--control-fields"] if fields else [str(exe)]
+    observation = FIELDS if fields else OBSERVATION
     for _ in range(2):
         with tempfile.TemporaryDirectory() as root:
             path = Path(root) / "packets.bin"
             path.write_bytes(data)
-            result = compat_process.run_bounded([str(exe), str(path)], timeout=30, stdout_limit=256,
+            pinned(path, len(data), digest)
+            result = compat_process.run_bounded(command + [str(path)], timeout=30,
+                                                stdout_limit=len(FIELDS) if fields else 256,
                                                 reject_any_stderr=True)
-            require(result == OBSERVATION)
+            require(result == observation)
+            pinned(path, len(data), digest)
             identity()
 
 
 def main():
     try:
-        require(len(sys.argv) == 4 and sys.argv[1] == "--verify-refusal")
+        require(len(sys.argv) == 4 and sys.argv[1] in ("--verify-refusal", "--verify-fields"))
         exe = Path(sys.argv[2])
         require(not exe.is_symlink())
-        verify(exe.resolve(strict=True), sys.argv[3])
+        fields = sys.argv[1] == "--verify-fields"
+        verify(exe.resolve(strict=True), sys.argv[3], fields=fields)
     except (OSError, ValueError, RuntimeError, TypeError, KeyError, struct.error):
         raise SystemExit("P7.A observation unavailable or changed.") from None
-    print("Verified the refusal in two processes. Native AVI pictures remain BLOCKED (0/24 per resolution).")
+    if fields:
+        sys.stdout.buffer.write(FIELDS)
+    else:
+        print("Verified the refusal in two processes. Native AVI pictures remain BLOCKED (0/24 per resolution).")
 
 
 if __name__ == "__main__":

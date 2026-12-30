@@ -49,6 +49,79 @@ with −93, 0 inserted before the sample-size tag returned
 `UnsupportedEncodingMode`. The same insertion with −80, 0 succeeded.
 Both fields need profile review. Other limits may follow.
 
+## Isolating the input format and video channel fields
+
+The separate `--verify-fields` experiment uses **only the accepted 128×128
+Windows control** and its saved Full SDK picture. The verifier stages
+74,720 bytes. No AVI data enters this mode. This is a measurement of the
+current parser. The original AVI still has **0/24** native pictures at
+each resolution.
+
+The [frozen header writer](../../../upstream/Codec/codec.c#L1410-L1429)
+uses the positive input-format tag for formats at or above the
+[threshold of 100](../../../upstream/Codec/color.h#L119-L132). Value 120
+names RGB48. The coded representation has its own field, +84, which is
+1 (YUV 4:2:2) in the control and the public AVI.
+The [encoder](../../../upstream/Codec/encoder.c#L7548-L7556) can emit
+an encoded channel number without a count. In particular, the
+`ignore_overrides` branch can emit index zero. Neither zero nor the
+absence of a count proves the source was mono. These observations
+explain why the fields need separate review.
+
+The manual probe varies the tag and value at byte 32 in memory copies
+of the control. It then inserts zero, one or two whole words at byte 96,
+before the sample-size word. The counted suffix and all channel data
+remain intact. The repeated −80 quality hints control for the extra
+length. The channel fields −92 and −93 denote count and index.
+The probe checks the strict parser and requests Full, Half, Quarter
+and Eighth from the public CpuHost decoder on each combination.
+
+| Words inserted as signed tag/value | Cases per input format | −71/12 and −71/120 | +71/12 and +71/120 |
+| --- | ---: | --- | --- |
+| None, one −80/0, two −80/0 | 3 | Ready | InvalidSample |
+| −93/0 or −93/1 | 2 | UnsupportedEncodingMode | InvalidSample |
+| −92/1 or −92/2 | 2 | UnsupportedEncodingMode | InvalidSample |
+| −92/1 with −93/0, or −92/2 with either index | 3 | UnsupportedEncodingMode | InvalidSample |
+
+Across 40 combinations and 160 requests per process, 24 decoded, 80
+returned `InvalidSample` and 56 returned `UnsupportedEncodingMode`.
+All six accepted Full results match the SDK control. The 18 reduced
+results match the original control decoded at the corresponding stop
+in the same process. These are local repeatability comparisons.
+
+Each failed ticket must give the same error on poll and wait, expose no
+host or device picture and hold the single slot until release. A second
+release must fail. All 136 immediate Full recoveries matched the original
+SDK picture, **4,456,448** active values. The released ticket stayed
+unreadable during reuse. No header edit to an AVI sample, policy change
+or new SDK decode was needed.
+
+Use the Apple build below and its verified `P7_SHA`. The two commands
+are independent. Each checks both the executable and the staged input,
+runs twice in fresh processes and requires an exact bounded report.
+Review the individual field rows before changing the expectation.
+
+```sh
+set -eu
+suite=tests/macos_decode_portability
+for opt in -B -BO; do
+  python3 "$opt" "$suite/test_native_boundary.py"
+  python3 "$opt" "$suite/check_native_boundary.py" --verify-fields build/p7_public_boundary "$P7_SHA"
+  python3 "$opt" "$suite/check_native_boundary.py" --verify-refusal build/p7_public_boundary "$P7_SHA"
+done
+```
+
+The field report has 1,551 bytes with LF endings and SHA-256
+`53d8299f9710264763f1d95334fe655682c575dcf113f7b9371509cc0ac9f081`.
+Measured on M2 Pro, macOS 26.5.2, AppleClang 21, using the CPU libraries at
+`f65855deb359397cc5fcb328e7540f54d7922df6`. The eight manual
+tests passed with CPython 3.9.6 and 3.12.16 in ordinary and optimized
+mode. Arm64 Release, arm64 ASan/UBSan and x86_64 Release under Rosetta
+gave identical field reports and retained the original AVI result.
+Additional local controls caught all 25 altered or incomplete staged
+inputs and a one-bit change at every report byte. These observations
+add no automated CI requirement.
+
 ## Matched Full reference
 
 The [Windows SDK observation](https://github.com/louis-0hrs/HyperCine/issues/47#issuecomment-8215937066)
