@@ -208,6 +208,114 @@ class P6ProfileSnapshotBinding(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "length"):
             module.pinned_index(root)
 
+    def test_bad_inventory_refused_before_measurement_even_for_unused_rows(self):
+        module = self.load()
+        root = self.corpus()
+        index = root / module.INDEX_NAME
+        args = types.SimpleNamespace(geometry="1080p-16f", probe=Path("unused-probe"))
+        original = index.read_bytes()
+        valid = "a" * 64
+        first = original.splitlines()[0].decode("ascii")
+        bad = {
+            "duplicate": first,
+            "changed duplicate": self.PACKET + "\t2\t" + valid,
+            "self": module.INDEX_NAME + "\t1\t" + valid,
+            "parent": "unused/../packet\t1\t" + valid,
+            "separator": "other\\packet\t1\t" + valid,
+            "file as directory": self.PACKET + "/other\t1\t" + valid,
+            "directory as file": "low\t1\t" + valid,
+            "negative": "other\t-1\t" + valid,
+            "sign": "other\t+1\t" + valid,
+            "long decimal": "other\t" + "0" * 21 + "\t" + valid,
+            "too large": "other\t%d\t%s" % (module.verified.MAX_ARTIFACT_BYTES + 1, valid),
+            "metadata": "other/manifest.json\t%d\t%s" % (module.verified.MAX_METADATA_BYTES + 1, valid),
+            "trace": "other/trace.tsv\t%d\t%s" % (module.verified.MAX_METADATA_BYTES + 1, valid),
+            "short hash": "other\t1\t" + valid[:-1],
+            "non-hex": "other\t1\t" + "z" * 64,
+            "extra field": "other\t1\t" + valid + "\t1",
+        }
+        for label, line in bad.items():
+            with self.subTest(label=label):
+                index.write_bytes(original + (line + "\n").encode("ascii"))
+                with mock.patch.object(module, "pinned_manifest", side_effect=AssertionError("manifest reached")):
+                    with self.assertRaises(ValueError):
+                        module.measure(args, root, None)
+
+    def test_unused_rows_at_limits_need_no_artifact_reads(self):
+        module = self.load()
+        root = self.corpus()
+        index = root / module.INDEX_NAME
+        sizes = {"unused/manifest.json": module.verified.MAX_METADATA_BYTES,
+                 "unused/trace.tsv": module.verified.MAX_METADATA_BYTES,
+                 "other": module.verified.MAX_ARTIFACT_BYTES, "empty": 0}
+        # CRLF is part of the transfer digest. None of these files exists.
+        data = "".join("%s\t%d\t%s\r\n" % (name, size, "a" * 64)
+                       for name, size in sizes.items()).encode("ascii")
+        index.write_bytes(data)
+        digest, records = module.pinned_index(root)
+        self.assertEqual(digest, hashlib.sha256(data).hexdigest())
+        self.assertEqual({name: row[0] for name, row in records.items()}, sizes)
+
+    def test_unique_sequence_comes_from_inventory_only(self):
+        module = self.load()
+        root = self.corpus()
+        index = root / module.INDEX_NAME
+        alternative = self.PACKET.replace("low-sequence-1920x1080", "archive-sequence")
+        (root / alternative).parent.mkdir(parents=True)
+        (root / alternative).write_bytes((root / self.PACKET).read_bytes())
+        # Leave the old preferred directory in place, but unindexed.
+        index.write_bytes(index.read_bytes().replace(self.PACKET.encode(), alternative.encode()))
+        args = types.SimpleNamespace(geometry="1080p-16f", probe=Path("unused-probe"))
+        state = {"quant": [0] * 36, "scale": [0] * 36, "limiter": 0, "overbitrate": 0}
+        with mock.patch.object(Path, "iterdir", side_effect=AssertionError("live listing")), \
+                mock.patch.object(module, "pinned_packet", wraps=module.pinned_packet) as read, \
+                mock.patch.object(module, "probe", return_value=state) as probe, \
+                contextlib.redirect_stdout(io.StringIO()):
+            module.measure(args, root, None)
+        self.assertEqual(read.call_args_list, [mock.call(root, alternative, mock.ANY)])
+        probe.assert_called_once()
+
+    def assert_rejected_before_packet(self, module, root, reason):
+        args = types.SimpleNamespace(geometry="1080p-16f", probe=Path("unused-probe"))
+        with mock.patch.object(module, "pinned_packet", side_effect=AssertionError("packet reached")), \
+                mock.patch.object(module, "probe", side_effect=AssertionError("probe reached")), \
+                contextlib.redirect_stdout(io.StringIO()):
+            with self.assertRaisesRegex(ValueError, reason):
+                module.measure(args, root, None)
+
+    def test_missing_and_ambiguous_sequences_refused_before_probe(self):
+        module = self.load()
+        root = self.corpus()
+        index = root / module.INDEX_NAME
+        manifest, packet = index.read_bytes().splitlines(keepends=True)
+        other = packet.replace(b"low-sequence-1920x1080", b"other")
+        third = packet.replace(b"low-sequence-1920x1080", b"third")
+        for records in (b"", packet + other, other + packet, other + third):
+            with self.subTest(records=records):
+                index.write_bytes(manifest + records)
+                self.assert_rejected_before_packet(module, root, "sequence")
+
+    def test_packet_inventory_matches_selected_frame_list_before_probe(self):
+        module = self.load()
+        root = self.corpus()
+        index = root / module.INDEX_NAME
+        manifest = root / self.MANIFEST
+        packet = index.read_bytes().splitlines(keepends=True)[1]
+        first = json.loads(manifest.read_bytes())["frames"][0]
+        raw = (root / self.PACKET).read_bytes()
+        size, digest = len(raw), hashlib.sha256(raw).hexdigest()
+        for frames in ([], [first, first], [first, dict(first, frame_index=1)],
+                       [dict(first, frame_index=True)], [dict(first, frame_index=-1)],
+                       [dict(first, sdk_byte_length=size)], [dict(first, sdk_sha256=digest)],
+                       [dict(first, sdk_byte_length=size, sdk_sha256="b" * 64)],
+                       [dict(first, sdk_byte_length=size + 1, sdk_sha256=digest)]):
+            with self.subTest(frames=frames):
+                data = json.dumps({"frames": frames}).encode("utf-8")
+                manifest.write_bytes(data)
+                line = "%s\t%d\t%s\n" % (self.MANIFEST, len(data), hashlib.sha256(data).hexdigest())
+                index.write_bytes(line.encode("ascii") + packet)
+                self.assert_rejected_before_packet(module, root, "frame|packet")
+
     def test_manifest_is_read_only_through_its_pin(self):
         module = self.load()
         root = self.corpus()

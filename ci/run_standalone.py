@@ -719,6 +719,10 @@ REQUIRED_COMMAND_SPECS = {
     'overbitrate_hysteresis_sdk_sequence': (('{target:test_overbitrate_hysteresis}',), ('cpu', 'quality',), 120),
     'p6_output_cli_integration': (('{python}', '{source}/tests/validate_p6_output_integration.py', '--encoder', '{target:hypercine_encode_filmscan3}',), ('negative-control', 'output-safety',), 180),
     'p6_output_ownership_contract': (('{python}', '{source}/tests/test_p6_writer_parity.py',), ('negative-control', 'output-safety',), 180),
+    'p6_profile_measure_contract': (('{python}', '{source}/tests/test_p6_profile_measure.py'),
+                                    ('quality', 'oracle-contract'), 180),
+    'p6_profile_measure_optimized': (('{python}', '-O', '{source}/tests/test_p6_profile_measure.py'),
+                                     ('quality', 'oracle-contract'), 180),
     'p6_sdk_snapshot_contract': (('{python}', '-B', '{source}/tests/test_p6_sdk_snapshot.py'),
                                  ('validation', 'reference-oracle', 'negative-control'), 120),
     'p6_sdk_snapshot_optimized': (('{python}', '-B', '-O', '{source}/tests/test_p6_sdk_snapshot.py'),
@@ -954,7 +958,8 @@ def validate_required_commands(document, source, python, build, path_class=Path,
             # registered in its own build subdirectory beside its executable.
             directory = path_class(spec['command'][0]).parent
             _backend_properties(name, matches[0], directory, path_class, ())
-        if name in ('p6_sdk_snapshot_contract', 'p6_sdk_snapshot_optimized'):
+        if name in ('p6_sdk_snapshot_contract', 'p6_sdk_snapshot_optimized',
+                    'p6_profile_measure_contract', 'p6_profile_measure_optimized'):
             _backend_properties(name, matches[0], build, path_class, ())
         _validate_required_properties(name, matches[0], spec['labels'], spec['timeout'])
     for name, (labels, timeout) in COMPAT_COMMAND_PROPERTIES.items():

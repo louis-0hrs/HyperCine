@@ -140,3 +140,82 @@ qualifies artifacts for this tool.
 
 Frozen `upstream/` is unchanged, and no other lane's tool, workflow, budget or
 registration was modified.
+
+## Apple arm64 follow-up on 30 December 2026
+
+This follow-up addresses the [inventory review of #473](https://github.com/louis-0hrs/HyperCine/pull/473#pullrequestreview-6283458485)
+on `711ba7d4d75a89482b270d6328113a85089868d3`.
+The December 10 counts above describe the original Windows run.
+
+The reader and full verifier now call the same `parse_index_rows()` on
+the bytes they hashed. It validates every row and the directory shape
+before the reader selects a profile. The reader also bounds even unused
+manifest and trace rows by the metadata budget. Full verification still
+opens every indexed artifact and checks actual directory membership.
+Profile measurement opens only the selected evidence.
+
+For each selected manifest the reader requires exactly one sequence name
+under its indexed `frames/` prefix. Directory order and unindexed siblings
+cannot select a sequence. The frame list must be nonempty and contain
+distinct nonnegative integer indices. Each frame must have an indexed
+packet. If the manifest includes either packet pin, both length and SHA-256
+must agree with the transfer row. These checks precede the first packet
+read for that manifest. A profile without an indexed manifest remains a
+reported skip. The CLI and JSON schema are unchanged.
+
+### Reproduce the measurement
+
+Use a local read-only copy of the approved quality corpus and a new report
+name for every invocation. Keep reports outside the checkout and corpus.
+The calculator uses the portable quality-only build.
+
+```sh
+cmake -S . -B build-quality -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DHYPERCINE_BUILD_QUALITY_STATE_ONLY=ON -DHYPERCINE_BUILD_UPSTREAM=OFF \
+  -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_BUILD_TESTS=ON
+cmake --build build-quality --target quality_state_probe
+python3 -B tests/test_p6_profile_measure.py
+python3 -BO tests/test_p6_profile_measure.py
+for geometry in 1080p-16f 3840x2160-1f 7680x4320-1f sequence-120f
+do
+  python3 -B tools/p6_profile_measure.py \
+    --probe build-quality/quality_state_probe \
+    --corpus "${HYPERCINE_QUALITY_ORACLE_ROOT:?}" --geometry "$geometry" \
+    --report "${REPORT_DIR:?}/$geometry.json" || exit 1
+done
+```
+
+Apple M2 Pro, macOS 26.5.2 arm64, AppleClang 21, CMake 3.31.5,
+CPython 3.9.6 and 3.12.16 with and without optimization. All 20 profile
+tests passed in each mode. The added controls failed on the parent.
+In disposable copies, each of 18 individual weakenings triggered its
+intended test and restoring the original bytes restored all 20 passes.
+A separate end-to-end CLI check on a synthetic 1920×1080 packet accepted
+four valid cases and refused 30 invalid ones per mode. It left the inputs
+and any pre-existing report unchanged.
+
+### Read-only observations
+
+The transfer snapshot lists 1,760 entries totaling 5,970,674,259 bytes.
+Its SHA-256 is `2343a5efae40590de81cc87b275fce382cc59565f3ae4689f21cc83f48218205`.
+The four reports were byte-identical to the parent reports in every mode.
+
+| Geometry | Present rows | Report SHA-256 |
+| --- | ---: | --- |
+| `1080p-16f` | 6 × 16 | `0e91d1daf9bdca209e1137d6daf103b31e124abe8fce0e2400d38ecf0d3770a6` |
+| `3840x2160-1f` | 6 × 1 | `d4dfd743c0bd62867188793cd48e28656b05e707b7de8694f5b51a9c81b637d4` |
+| `7680x4320-1f` | 6 × 1 | `679d429e75e26fe87d13d65f7d43106f3348e743ba3ed58000a2d1578f2999d3` |
+| `sequence-120f` | 2 × 120 | `815d8e312cb70afbb4421029aefbfc3d16bc6b98c7d1c675c28d70ba8ca5431e` |
+
+All 348 present rows agreed on both tables. The long sequences exist for
+FilmScan2 and FilmScan3 only, with four explicit skips. An independent
+readback used `tests/reference_sample.py` to locate the 30 subbands of
+each packet. For subband `s` from 1 through 9 and channel `c`, it read
+tags 53 and 54 from the band header and compared them at calculator slot
+`12*c + 4*(2 - (s-1)//3) + 1 + (s-1)%3`. All 9,396 explicit high-pass
+pairs and 3,132 level-scale tags matched the reports. The full 12,528
+manifest pairs matched the calculator. Low-pass quantization is implicit
+in the packet. The manifest's `fs_rate_limiter` matched the **next**
+limiter on every row, including 172 transitions from a different input
+value. No decoder or original SDK ran as part of this table measurement.
+The six 7680×4320 rows give no evidence of an 8K encode or GPU admission.

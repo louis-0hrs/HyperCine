@@ -11,15 +11,12 @@ the SDK actually emitted for every profile, and if not, at which slot. An
 optional report must be a new file outside the corpus in an existing directory.
 Publication leaves its private staging directory in place, including on error.
 
-Every corpus artifact is consumed from one bounded read whose length and
-SHA-256 the transfer index pins, and relative names are portable `/` paths, so
-the tables that are compared are the tables the inventory qualified. A producer
-that replaces an index, manifest or packet between verification and use is
-refused, not measured.
+The inventory digest covers the one bounded index snapshot used to select
+the sequence. Every measured manifest and packet is read once against the
+size and digest in that snapshot. Unselected artifacts are not opened.
 """
 import argparse
 import contextlib
-import hashlib
 import json
 import subprocess
 import struct
@@ -44,11 +41,11 @@ def pinned_index(root):
     object, and the report would then name a file it did not interpret.
     """
     data = verified._read_snapshot(root, INDEX_NAME, verified.MAX_INDEX_BYTES)
-    records = {}
-    for line in data.decode("ascii").splitlines():
-        rel, size, digest = line.split("\t")
-        records[rel] = (int(size), digest)
-    return hashlib.sha256(data).hexdigest(), records
+    records, _ = verified.parse_index_rows(data)
+    for name in records:
+        if name.rsplit("/", 1)[-1] in ("manifest.json", "trace.tsv"):
+            verified._pin(records, name, verified.MAX_METADATA_BYTES)
+    return verified.sha(data), records
 
 
 def pinned_manifest(root, name, records):
@@ -63,6 +60,35 @@ def pinned_manifest(root, name, records):
 def pinned_packet(root, name, records):
     """Return a packet only if it is exactly its pinned length and digest."""
     return verified.read_verified(root, name, records, verified.MAX_PACKET_BYTES)
+
+
+def indexed_packets(base_name, manifest, records):
+    """Resolve the whole frame list against one indexed sequence before probing."""
+    prefix = base_name + "/frames/"
+    sequences = {name[len(prefix):].split("/", 1)[0] for name in records
+                 if name.startswith(prefix) and "/" in name[len(prefix):]}
+    if len(sequences) != 1:
+        raise ValueError("expected one indexed sequence")
+    sequence, = sequences
+    frames = manifest.get("frames") if isinstance(manifest, dict) else None
+    if not isinstance(frames, list) or not frames:
+        raise ValueError("missing frame list")
+    packets = {}
+    for frame in frames:
+        idx = frame.get("frame_index") if isinstance(frame, dict) else None
+        if type(idx) is not int or idx < 0 or idx in packets:
+            raise ValueError("invalid or duplicate frame index")
+        name = "%s%s/frame_%04d/sdk.cfhd" % (prefix, sequence, idx)
+        if name not in records:
+            raise ValueError("missing indexed packet")
+        # Some fixtures contain only frame metadata. If the manifest also
+        # declares packet pins, both must agree with the transfer snapshot.
+        if "sdk_byte_length" in frame or "sdk_sha256" in frame:
+            size = frame.get("sdk_byte_length")
+            if type(size) is not int or (size, frame.get("sdk_sha256")) != records[name]:
+                raise ValueError("manifest and index disagree on packet")
+        packets[idx] = name
+    return packets
 
 
 def walk_tags(data, start=0, end=None, depth=0):
@@ -189,7 +215,6 @@ def measure(args, root, destination):
     }
 
     for profile, enum in PROFILES.items():
-        base = root / profile / args.geometry
         base_name = "%s/%s" % (profile, args.geometry)
         manifest_name = base_name + "/manifest.json"
         if manifest_name not in records:
@@ -197,17 +222,11 @@ def measure(args, root, destination):
             print("%-9s SKIPPED: no %s corpus" % (profile, args.geometry), flush=True)
             continue
         manifest = pinned_manifest(root, manifest_name, records)
-        frames_dir = base / "frames" / f"{profile}-sequence-1920x1080"
-        if not frames_dir.is_dir():
-            frames_dir = next(iter((base / "frames").iterdir()), None)
-        if frames_dir is None:
-            raise ValueError("no frame directory for " + manifest_name)
-        sequence = frames_dir.name
+        packets = indexed_packets(base_name, manifest, records)
         rows, prev_bytes, limiter, over = [], 0, (8 if enum == 5 else 4 if enum == 6 else 0), 0
         for frame in manifest["frames"]:
             idx = frame["frame_index"]
-            rel = "%s/frames/%s/frame_%04d/sdk.cfhd" % (base_name, sequence, idx)
-            raw = pinned_packet(root, rel, records)
+            raw = pinned_packet(root, packets[idx], records)
             quants, scales, level_scales = extract_band_tables(raw)
             state = probe(args.probe, enum, frame["width"], frame["height"], idx,
                           limiter, prev_bytes, over)
