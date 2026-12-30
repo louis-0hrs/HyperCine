@@ -5,6 +5,7 @@
 """Manual negative controls for check_avi_p10.py. Use only private copies."""
 
 import argparse
+import os
 from pathlib import Path
 import subprocess
 import sys
@@ -12,6 +13,32 @@ import tempfile
 from unittest.mock import patch
 
 import check_avi_p10 as audit
+
+
+# The C++ probe writes diagnostics on text-mode stderr. Route that stream
+# directly to the bounded reader and forbid even one byte on native stdout.
+# Only the probe's documented refusal (exit 1) succeeds in the relay.
+EOL = os.linesep.encode("ascii")
+_REFUSAL_RELAY = """
+import subprocess
+import sys
+status = subprocess.call(sys.argv[1:], stdin=subprocess.DEVNULL,
+                         stdout=sys.stderr, stderr=sys.stdout)
+sys.exit(0 if status == 1 else 1)
+"""
+
+
+def expect_refusal(command, expected):
+    result = audit.compat_process.run_bounded(
+        [sys.executable, "-I", "-B", "-S", "-c", _REFUSAL_RELAY, *command],
+        timeout=90, stdout_limit=128, reject_any_stderr=True)
+    audit.require(result == expected + EOL, "unexpected native result")
+
+
+def mismatch(frame, plane, x, y, expected, actual):
+    location = (f"frame={frame} plane={plane} x={x} y={y} "
+                f"expected={expected} actual={actual}").encode("ascii")
+    return location + EOL + b"p10 mismatch"
 
 
 def reject(label, operation, *args):
@@ -61,17 +88,20 @@ def main():
             count += reject("picture binding", verify, folder)
         records = args.directory / "records.bin"
 
-        def native_failure(reason):
+        def native_failure(expected):
             audit.require(audit.sha(audit.read(exe, 16 << 20)) == args.sha256, "probe pin")
-            result = subprocess.run([str(exe), str(records), str(folder)], capture_output=True, timeout=90)
-            audit.require(result.returncode == 1 and not result.stdout and
-                          result.stderr.splitlines()[-1:] == [reason], "unexpected native result")
-            return result.stderr.splitlines()[0]
+            expect_refusal([str(exe), str(records), str(folder)], expected)
+            audit.require(audit.sha(audit.read(exe, 16 << 20)) == args.sha256, "probe pin")
 
-        native_failure(b"p10 mismatch")  # Cb/Cr exchanged.
+        # For this pinned set both substitutions differ at their first affected word.
+        cb = int.from_bytes(original[4147200:4147202], "little")
+        cr = int.from_bytes(original[6220800:6220802], "little")
+        native_failure(mismatch(0, "Cb", 0, 0, cb, cr))
         native = 1
-        first.write_bytes((folder / "frame_0001.p10").read_bytes())
-        native_failure(b"p10 mismatch")
+        second = (folder / "frame_0001.p10").read_bytes()
+        first.write_bytes(second)
+        native_failure(mismatch(0, "Y", 0, 0, int.from_bytes(original[:2], "little"),
+                                int.from_bytes(second[:2], "little")))
         native += 1
         for bad in (original[:-2], original + b"\0\0"):
             first.write_bytes(bad)
@@ -90,10 +120,7 @@ def main():
                     value = int.from_bytes(data[at:at+2], "little")
                     data[at] ^= 1
                     target.write_bytes(data)
-                    line = native_failure(b"p10 mismatch")
-                    want = (f"frame={frame} plane={plane} x={x} y={y} "
-                            f"expected={value} actual={value ^ 1}").encode("ascii")
-                    audit.require(line == want, "first mismatch location")
+                    native_failure(mismatch(frame, plane, x, y, value, value ^ 1))
                     native += 1
                     data[at] ^= 1
             target.write_bytes(data)

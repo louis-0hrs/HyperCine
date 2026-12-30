@@ -163,3 +163,29 @@ executable pin, missing frames, altered summaries, changed image binding,
 short and long files, swapped chroma, a wrong frame and the first and last
 sample of each plane on frames 0 and 23. The 12 sample changes must report
 the exact location and values. All changes are confined to temporary copies.
+
+## Follow-up control checks
+
+Use only the pinned comparison executable built above. For each expected
+refusal, the existing bounded process runner supervises a short Python
+relay and the probe together for at most 90 seconds of execution. The
+relay forwards the two streams on swapped handles. This lets the runner
+reject any native stdout and limit native stderr to 128 bytes without
+buffering either stream in the relay. Only native exit 1 can succeed.
+The byte check requires the complete diagnostic, including the final
+platform line ending. The chroma swap and wrong-frame cases now also
+check the exact first mismatch against the pinned pictures.
+
+The following manual process checks need no pictures or SDK.
+
+```powershell
+python -B tests/decoder_differential/test_avi_p10_controls.py
+python -BO tests/decoder_differential/test_avi_p10_controls.py
+```
+
+On Windows x64, Python 3.12.10 passed all six checks in both modes.
+They cover exact refusals, incorrect statuses, missing or surplus bytes,
+an extra line between the location and reason, forbidden stdout and
+the 128-byte boundary. The original picture set and comparison executable
+also passed the 9 Python and 16 native negative controls in each mode.
+The saved picture hashes and the decoder's admission rules are unchanged.
