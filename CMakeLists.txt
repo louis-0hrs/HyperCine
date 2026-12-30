@@ -882,6 +882,17 @@ if(HYPERCINE_BUILD_STANDALONE)
         # This branch returns before add_subdirectory(tests), so the SDK-free
         # contracts must be registered here as well.
         hypercine_register_sdk_free_contracts()
+        # Issue #257 S1: invalid benchmark samples must fail closed with
+        # parseable failure JSON; the test drives the real binary through the
+        # six injected sample faults.
+        if(HYPERCINE_BUILD_BENCHMARKS AND TARGET benchmark_hash_cost)
+            add_test(NAME benchmark_hash_cost_sample_validation
+                COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_benchmark_hash_cost.py"
+                        $<TARGET_FILE:benchmark_hash_cost>)
+            set_tests_properties(benchmark_hash_cost_sample_validation PROPERTIES
+                LABELS "validation" TIMEOUT 300)
+        endif()
         # Issue #16 S1: the decoder facade must stay registered in the strict
         # standalone inventory; its causal control fails if the CPU/CUDA-off
         # stub starts reporting backend success.

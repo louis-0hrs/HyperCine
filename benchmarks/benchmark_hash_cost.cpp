@@ -16,6 +16,16 @@
 // RecordHostTiming() seam, measured inside the encoder. total_ms wraps the
 // complete Encode call, so conversion and wavelet time is included there even
 // though it is not part of the host timing breakdown.
+//
+// Sample validation: both packets must be nonempty, every duration must be
+// finite and nonnegative, wall time must be positive, the full arm must report
+// positive dedicated coefficient-hash time and the off arm zero dedicated
+// coefficient-hash time. Stages that are legitimately fused (quantization on
+// the wide-band worker path, or hashing inside the entropy workers) may report
+// zero dedicated time; their work is counted in the surrounding entropy wall
+// time and is not isolated by the dedicated counter. Invalid samples are not
+// admitted to medians or JSON, and any invalid sample fails the gate.
+// ``--fault NAME`` injects one of the six sample faults for the regression test.
 #include "hypercine/filmscan3.h"
 #include "hypercine/quality_state.h"
 #include "../src/core/filmscan3_backend.h"
@@ -28,6 +38,7 @@
 #include <cstring>
 #include <iomanip>
 #include <iostream>
+#include <limits>
 #include <memory>
 #include <sstream>
 #include <stdexcept>
@@ -295,6 +306,47 @@ bool Finite(const Sample& s) {
            std::isfinite(s.framing_ms);
 }
 
+std::string SampleProblem(const Sample& s, bool full_arm, const char* arm) {
+    if (!Finite(s)) return std::string(arm) + " arm timing is not finite";
+    if (s.total_ms < 0 || s.coefficient_hash_ms < 0 || s.quant_ms < 0 ||
+        s.entropy_ms < 0 || s.framing_ms < 0)
+        return std::string(arm) + " arm timing is negative";
+    if (!(s.total_ms > 0)) return std::string(arm) + " arm wall time is not positive";
+    if (full_arm) {
+        if (!(s.coefficient_hash_ms > 0))
+            return "full arm dedicated coefficient-hash instrumentation is not positive";
+    } else {
+        if (s.coefficient_hash_ms != 0)
+            return "off arm dedicated coefficient-hash time is not zero";
+    }
+    return "";
+}
+
+bool KnownFault(const std::string& name) {
+    return name.empty() || name == "full-hash-zero" || name == "off-hash-one" ||
+           name == "timings-zero" || name == "negative-wall" ||
+           name == "empty-packets" || name == "nan-timing";
+}
+
+void ApplyFault(const std::string& name, Sample& full, Sample& off,
+                FilmScan3Frame& full_frame, FilmScan3Frame& off_frame) {
+    if (name == "full-hash-zero") {
+        full.coefficient_hash_ms = 0;
+    } else if (name == "off-hash-one") {
+        off.coefficient_hash_ms = 1;
+    } else if (name == "timings-zero") {
+        full = Sample{};
+        off = Sample{};
+    } else if (name == "negative-wall") {
+        full.total_ms = -1;
+    } else if (name == "empty-packets") {
+        full_frame.sample.clear();
+        off_frame.sample.clear();
+    } else if (name == "nan-timing") {
+        full.coefficient_hash_ms = std::numeric_limits<double>::quiet_NaN();
+    }
+}
+
 }  // namespace
 
 int main(int argc, char** argv) {
@@ -302,6 +354,7 @@ int main(int argc, char** argv) {
     std::string geometry_arg = "all";
     std::string pattern_arg = "all";
     std::string repeat_arg = "5";
+    std::string fault_arg;
     try {
         int begin = 1;
         while (begin < argc) {
@@ -310,8 +363,11 @@ int main(int argc, char** argv) {
             else if (flag == "--geometries" && begin < argc) geometry_arg = argv[begin++];
             else if (flag == "--patterns" && begin < argc) pattern_arg = argv[begin++];
             else if (flag == "--repeat" && begin < argc) repeat_arg = argv[begin++];
+            else if (flag == "--fault" && begin < argc) fault_arg = argv[begin++];
             else throw std::invalid_argument("unknown or incomplete option: " + flag);
         }
+        if (!KnownFault(fault_arg))
+            throw std::invalid_argument("unknown fault: " + fault_arg);
         const auto profiles = SelectProfiles(profile_arg);
         const auto geometries = SelectGeometries(geometry_arg);
         const auto patterns = SelectPatterns(pattern_arg);
@@ -391,32 +447,44 @@ int main(int argc, char** argv) {
                             off_sample = run(off, off_raw, off_frame);
                             full_sample = run(full, full_raw, full_frame);
                         }
-                        if (full_frame.coefficient_hash != FilmScan3CoefficientHash::Full) {
+                        ApplyFault(fault_arg, full_sample, off_sample,
+                                   full_frame, off_frame);
+                        auto fail = [&](const std::string& message) {
                             cell.gate = false;
-                            cell.failure = "full arm did not stamp Full";
-                        }
-                        if (off_frame.coefficient_hash != FilmScan3CoefficientHash::DiagnosticOff) {
-                            cell.gate = false;
-                            cell.failure = "off arm did not stamp DiagnosticOff";
-                        }
-                        if (!Finite(full_sample) || !Finite(off_sample)) {
-                            cell.gate = false;
-                            cell.failure = "non-finite timing";
+                            if (cell.failure.empty()) {
+                                cell.failure = message;
+                            } else if (cell.failure.find(message) == std::string::npos) {
+                                cell.failure += "; " + message;
+                            }
+                        };
+                        if (full_frame.coefficient_hash != FilmScan3CoefficientHash::Full)
+                            fail("full arm did not stamp Full");
+                        if (off_frame.coefficient_hash != FilmScan3CoefficientHash::DiagnosticOff)
+                            fail("off arm did not stamp DiagnosticOff");
+                        if (full_frame.sample.empty() || off_frame.sample.empty()) {
+                            std::ostringstream detail;
+                            detail << "packet is empty: full_bytes="
+                                   << full_frame.sample.size()
+                                   << " off_bytes=" << off_frame.sample.size();
+                            fail(detail.str());
                         }
                         const bool equal = SameBytes(full_frame.sample, off_frame.sample);
                         if (!equal) {
                             cell.packet_equal = false;
-                            cell.gate = false;
-                            if (cell.failure.empty()) {
-                                std::ostringstream detail;
-                                detail << "packet mismatch: full_bytes=" << full_frame.sample.size()
-                                       << " off_bytes=" << off_frame.sample.size();
-                                cell.failure = detail.str();
-                            }
+                            std::ostringstream detail;
+                            detail << "packet mismatch: full_bytes=" << full_frame.sample.size()
+                                   << " off_bytes=" << off_frame.sample.size();
+                            fail(detail.str());
                         }
+                        const std::string full_problem =
+                            SampleProblem(full_sample, true, "full");
+                        const std::string off_problem =
+                            SampleProblem(off_sample, false, "off");
+                        if (!full_problem.empty()) fail(full_problem);
+                        if (!off_problem.empty()) fail(off_problem);
                         cell.sample_bytes = full_frame.sample.size();
-                        cell.full.push_back(full_sample);
-                        cell.off.push_back(off_sample);
+                        if (full_problem.empty()) cell.full.push_back(full_sample);
+                        if (off_problem.empty()) cell.off.push_back(off_sample);
                     }
                 }
             }
