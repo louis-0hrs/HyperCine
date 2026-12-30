@@ -31,8 +31,12 @@
 #include <cstdio>
 #include <cstring>
 #include <random>
+#include <stdexcept>
 #include <string>
 #include <vector>
+
+#include "test_vectors.h"
+#include "../src/vulkan/vulkan_test_seam.h"
 
 namespace {
 
@@ -49,6 +53,101 @@ void fail(const char* what) {
     ++g_failures;
 }
 
+namespace vk_detail = hypercine::vulkan::detail;
+using hypercine::vulkan::ResidentConfig;
+using hypercine::vulkan::ResidentStats;
+using hypercine::vulkan::VulkanFrontend;
+using HyperCineTest::AlignedVector;
+
+template<class Action>
+void expect_refusal(const std::string& reason, Action action) {
+    const auto before = vk_detail::counters();
+    try {
+        action();
+        fail(("accepted request, expected " + reason).c_str());
+    } catch (const std::runtime_error& error) {
+        if (error.what() != reason)
+            fail(("expected " + reason + ", got " + error.what()).c_str());
+    }
+    const auto after = vk_detail::counters();
+    if (after.created != before.created || after.destroyed != before.destroyed ||
+        after.faults != before.faults || after.lost != before.lost ||
+        after.abandoned != before.abandoned || after.idle_waits != before.idle_waits)
+        fail("refusal changed driver counters");
+}
+
+void unchanged(const ResidentStats& a, const ResidentStats& b) {
+    if (a.dispatches != b.dispatches || a.submits != b.submits || a.queue_waits != b.queue_waits ||
+        a.host_copy_calls != b.host_copy_calls || a.host_write_bytes != b.host_write_bytes ||
+        a.host_transfer_bytes != b.host_transfer_bytes || a.host_read_bytes != b.host_read_bytes ||
+        a.device_bytes != b.device_bytes || a.staging_bytes != b.staging_bytes ||
+        a.diagnostic_bytes_staged != b.diagnostic_bytes_staged || a.device_local != b.device_local ||
+        a.gpu_batch_ns != b.gpu_batch_ns)
+        fail("refusal changed resident statistics");
+}
+
+void check_uploads(VulkanFrontend::ResidentSession& session, const uint8_t* src, size_t pitch) {
+    const auto before = session.stats();
+    const auto& cfg = session.config();
+    const size_t row = static_cast<size_t>(cfg.width) * 4;
+    const size_t rows = static_cast<size_t>(cfg.height - 1);
+    auto reject = [&](size_t bytes, size_t stride, const char* reason) {
+        expect_refusal(reason, [&] { session.UploadColorFrame(0, src, bytes, stride); });
+        unchanged(before, session.stats());
+    };
+    reject(pitch * cfg.height, 0, "resident: input stride too small");
+    reject(pitch * cfg.height, row - 1, "resident: input stride too small");
+    reject(rows * pitch + row - 1, pitch, "resident: input bytes too small");
+    reject(SIZE_MAX, SIZE_MAX, "resident: input span overflow");
+    reject(SIZE_MAX, SIZE_MAX / rows, "resident: input span overflow");
+    if (cfg.input == hypercine::vulkan::InputDomain::HostUploaded)
+        expect_refusal("resident: frame not uploaded: 0", [&] { session.RunBatch(); });
+    else
+        expect_refusal("resident: frame not uploaded before seeding",
+                       [&] { session.SeedResidentInput(); });
+    unchanged(before, session.stats());
+}
+
+constexpr int16_t sentinel = -12345;
+
+void check_downloads(VulkanFrontend::ResidentSession& session) {
+    const auto before = session.stats();
+    const int w = session.config().width, h = session.config().height;
+    // Keep distinct, guarded destinations for all four outputs.
+    const size_t span = static_cast<size_t>(w + 8) * h;
+    AlignedVector<int16_t> storage(4 * span, sentinel);
+    auto* a = storage.data() + h;
+    auto* b = a + span;
+    auto* c = b + span;
+    auto* d = c + span;
+    auto verify = [&] {
+        unchanged(before, session.stats());
+        if (!std::all_of(storage.begin(), storage.end(), [](int16_t v) { return v == sentinel; }))
+            fail("refusal wrote an output sample");
+    };
+    for (int bad : {-1, 0, w - 1}) {
+        expect_refusal("resident: luma stride too small",
+                       [&] { session.DownloadColor(0, a, bad, b, c, w / 2); });
+        verify();
+    }
+    for (int bad : {-1, 0, w / 2 - 1}) {
+        expect_refusal("resident: chroma stride too small",
+                       [&] { session.DownloadColor(0, a, w, b, c, bad); });
+        verify();
+        expect_refusal("resident: band stride too small",
+                       [&] { session.DownloadBands(0, a, b, c, d, bad); });
+        verify();
+    }
+}
+
+void check_padding(const AlignedVector<int16_t>& data, int stride, int width, int height) {
+    for (int y = 0; y < height; ++y) {
+        const auto row = data.begin() + static_cast<size_t>(y) * stride;
+        if (!std::all_of(row + width, row + stride, [](int16_t v) { return v == sentinel; }))
+            fail("download overwrote row padding");
+    }
+}
+
 bool check_allocations(const hypercine::vulkan::ResidentStats& stats, bool gpu_required) {
     if (stats.device_bytes == 0 || stats.staging_bytes == 0) {
         fail("resident allocation byte counts must be nonzero");
@@ -62,8 +161,8 @@ bool check_allocations(const hypercine::vulkan::ResidentStats& stats, bool gpu_r
 }
 
 // Deterministic BGRA generator, same shapes as the P1 parity harness.
-std::vector<uint8_t> make_bgra(int w, int h, size_t stride, int pattern, uint32_t seed) {
-    std::vector<uint8_t> buf(stride * static_cast<size_t>(h), 0);
+AlignedVector<uint8_t> make_bgra(int w, int h, size_t stride, int pattern, uint32_t seed) {
+    AlignedVector<uint8_t> buf(stride * static_cast<size_t>(h), 0);
     std::mt19937 rng(seed);
     std::uniform_int_distribution<int> noise(0, 255);
     for (int y = 0; y < h; ++y) {
@@ -111,12 +210,11 @@ bool compare_rows(const int16_t* cpu, int cstride, const int16_t* gpu, int gstri
 // Plane/WaveletLevel have no default constructor, so the references live in
 // parallel vectors that are filled with move-only push_back.
 struct CpuReference {
-    std::vector<std::vector<uint8_t>> bgra;
+    std::vector<AlignedVector<uint8_t>> bgra;
     std::vector<hypercine::standalone::Planes> planes;
     std::vector<hypercine::standalone::WaveletLevel> levels;
 
-    void Add(int w, int h, int pattern, uint32_t seed) {
-        const size_t stride = static_cast<size_t>(w) * 4u;
+    void Add(int w, int h, int pattern, uint32_t seed, size_t stride) {
         bgra.push_back(make_bgra(w, h, stride, pattern, seed));
         planes.push_back(hypercine::standalone::ConvertFilmScan3Bgra(
             bgra.back().data(), bgra.back().size(), w, h, stride));
@@ -129,11 +227,13 @@ struct CpuReference {
 // ---------------------------------------------------------------------------
 bool run_comparison(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
                     hypercine::vulkan::InputDomain domain, const char* label,
-                    bool* zero_upload_in_batch, bool gpu_required) {
-    const int patterns = 6;
+                    bool* zero_upload_in_batch, bool gpu_required, bool padded = false) {
+    const int patterns = padded ? 2 : 6;
+    const size_t row = static_cast<size_t>(w) * 4;
+    const size_t pitch = row + (padded ? 16 : 0);
     CpuReference refs;
     for (int i = 0; i < patterns; ++i)
-        refs.Add(w, h, i, 0xC0FFEEu + static_cast<uint32_t>(w) + static_cast<uint32_t>(i));
+        refs.Add(w, h, i, 0xC0FFEEu + static_cast<uint32_t>(w) + static_cast<uint32_t>(i), pitch);
 
     hypercine::vulkan::ResidentConfig cfg;
     cfg.width = w;
@@ -153,10 +253,16 @@ bool run_comparison(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
     }
 
     const auto before_all = s->stats();
-    for (int i = 0; i < patterns; ++i) {
-        const size_t stride = static_cast<size_t>(w) * 4u;
-        s->UploadColorFrame(i, refs.bgra[static_cast<size_t>(i)].data(),
-                            refs.bgra[static_cast<size_t>(i)].size(), stride);
+    if (padded) check_uploads(*s, refs.bgra[0].data(), pitch);
+    const size_t span = (static_cast<size_t>(h) - 1) * pitch + row;
+    for (int i = 0; i < patterns; ++i)
+        s->UploadColorFrame(i, refs.bgra[static_cast<size_t>(i)].data(), span, pitch);
+    if (padded) {
+        // A refused replacement must preserve frame 0, including its uploaded bit.
+        const auto saved = s->stats();
+        expect_refusal("resident: input bytes too small",
+                       [&] { s->UploadColorFrame(0, refs.bgra[1].data(), span - 1, pitch); });
+        unchanged(saved, s->stats());
     }
     const auto before_batch = s->stats();
     if (domain == hypercine::vulkan::InputDomain::DeviceResident) s->SeedResidentInput();
@@ -170,12 +276,15 @@ bool run_comparison(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
     const double wall_ms = std::chrono::duration<double, std::milli>(t1 - t0).count();
 
     const int hw = w / 2, hh = h / 2;
-    const int y_stride = (w + 7) & ~7, c_stride = (hw + 7) & ~7;
-    const int band_stride = (hw + 7) & ~7;
-    std::vector<int16_t> y(static_cast<size_t>(y_stride) * h), cr(static_cast<size_t>(c_stride) * h),
-        cb(static_cast<size_t>(c_stride) * h);
-    std::vector<int16_t> ll(static_cast<size_t>(band_stride) * hh), lh(static_cast<size_t>(band_stride) * hh),
-        hl(static_cast<size_t>(band_stride) * hh), hhb(static_cast<size_t>(band_stride) * hh);
+    if (padded) check_downloads(*s);
+    const int extra = padded ? 8 : 0;
+    const int y_stride = ((w + 7) & ~7) + extra;
+    const int c_stride = ((hw + 7) & ~7) + extra;
+    const int band_stride = ((hw + 7) & ~7) + 2 * extra;
+    AlignedVector<int16_t> y(static_cast<size_t>(y_stride) * h, sentinel);
+    AlignedVector<int16_t> cr(static_cast<size_t>(c_stride) * h, sentinel), cb = cr;
+    AlignedVector<int16_t> ll(static_cast<size_t>(band_stride) * hh, sentinel);
+    AlignedVector<int16_t> lh = ll, hl = ll, hhb = ll;
 
     bool ok = check_allocations(before_all, gpu_required);
     if (after_batch.dispatches - after_seed.dispatches != static_cast<uint64_t>(4 * patterns) ||
@@ -187,6 +296,11 @@ bool run_comparison(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
     for (int i = 0; i < patterns; ++i) {
         s->DownloadColor(i, y.data(), y_stride, cr.data(), cb.data(), c_stride);
         s->DownloadBands(i, ll.data(), lh.data(), hl.data(), hhb.data(), band_stride);
+        if (padded) {
+            check_padding(y, y_stride, w, h);
+            for (const auto* p : {&cr, &cb}) check_padding(*p, c_stride, hw, h);
+            for (const auto* p : {&ll, &lh, &hl, &hhb}) check_padding(*p, band_stride, hw, hh);
+        }
         const auto& rp = refs.planes[static_cast<size_t>(i)];
         const auto& rl = refs.levels[static_cast<size_t>(i)];
         ok &= compare_rows(rp[0].pixels.data(), rp[0].stride, y.data(), y_stride, w, h, "Y", i);
@@ -207,6 +321,11 @@ bool run_comparison(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
     const uint64_t transfers = after_batch.host_transfer_bytes - after_seed.host_transfer_bytes;
     const uint64_t expected =
         static_cast<uint64_t>(patterns) * 4ull * static_cast<uint64_t>(w) * static_cast<uint64_t>(h);
+    if (after_reads.host_read_bytes - before_all.host_read_bytes != expected * 3 / 2 ||
+        after_batch.diagnostic_bytes_staged != expected * 3) {
+        fail("readback byte counts must exclude stride padding");
+        ok = false;
+    }
     if (writes != expected) {
         std::printf("FAIL %s: host write bytes %llu != %llu\n", label,
                     static_cast<unsigned long long>(writes),
@@ -269,22 +388,30 @@ bool run_comparison(hypercine::vulkan::VulkanFrontend& vk, int w, int h,
 // Resource limits: refused before allocation, never silently resized.
 // ---------------------------------------------------------------------------
 void run_limit_checks(hypercine::vulkan::VulkanFrontend& vk, const hypercine::vulkan::DeviceInfo& info) {
-    auto refused = [&](const hypercine::vulkan::ResidentConfig& cfg, const char* what) {
-        try {
-            auto s = vk.CreateResidentSession(cfg);
-            std::printf("FAIL limit %s: session was created\n", what);
-            ++g_failures;
-        } catch (const std::exception& e) {
-            std::printf("limit PASS %s: %s\n", what, e.what());
-        }
+    auto refused = [&](const ResidentConfig& cfg, const std::string& reason) {
+        const auto before = vk.completed_dispatches();
+        expect_refusal("resident: " + reason, [&] { vk.CreateResidentSession(cfg); });
+        if (vk.completed_dispatches() != before) fail("limit refusal dispatched work");
     };
-    hypercine::vulkan::ResidentConfig base;
+    ResidentConfig base;
     base.width = 1920; base.height = 1088; base.frames = 8;
-    auto c = base; c.width = 1919; refused(c, "odd width");
-    c = base; c.height = 1084; refused(c, "height not multiple of 8");
-    c = base; c.frames = 0; refused(c, "zero frames");
-    c = base; c.frames = 65; refused(c, "frames over 64");
-    c = base; c.width = 4096; c.height = 4096; refused(c, "geometry over capacity");
+    auto c = base; c.width = 1919; refused(c, "width must be even and >= 128");
+    c = base; c.height = 1084; refused(c, "height must be a multiple of 8 and >= 24");
+    c = base; c.frames = 0; refused(c, "frames must be 1..64");
+    c = base; c.frames = 65; refused(c, "frames must be 1..64");
+    c = base; c.width = 4096; c.height = 4096; refused(c, "geometry exceeds 8294400 pixels");
+    c = base; c.width = 130; c.height = 24; c.frames = 2;
+    vk_detail::force_next_resident_alignment(256);
+    refused(c, "storage-offset-alignment");
+    // All wider buffers can be bound at frame 1 here. Only the four
+    // quarter-resolution bands have a misaligned offset (3456 bytes).
+    c.width = 144;
+    vk_detail::force_next_resident_alignment(256);
+    refused(c, "storage-offset-alignment");
+    c.width = 130; c.frames = 1;
+    vk_detail::force_next_resident_alignment(256);
+    auto single = vk.CreateResidentSession(c);
+    if (single->stats().dispatches) fail("single-frame setup dispatched work");
 
     // Wire-limit refusal. The capacity gate bounds the widest single buffer, so
     // whether an over-wire request is reachable depends on the device: 4 GiB on
@@ -305,11 +432,63 @@ void run_limit_checks(hypercine::vulkan::VulkanFrontend& vk, const hypercine::vu
         c.width = static_cast<int>(gw);
         c.height = static_cast<int>(gh);
         c.frames = static_cast<int>(frames_needed);
-        refused(c, "single buffer over maxStorageBufferRange");
+        refused(c, "buffer exceeds maxStorageBufferRange (" + std::to_string(wire) + " bytes)");
     } else {
         std::printf("limit NOT_REACHABLE over-wire: needs %llu frames, the session allows 64\n",
                     static_cast<unsigned long long>(frames_needed));
     }
+}
+
+// An invalid compact layout and undersized dispatch limits must fail
+// before allocating a resident buffer. Use the same device throughout.
+void check_dispatch_limits(const VulkanFrontend& baseline, bool gpu_required) {
+    const auto index = baseline.info().physical_device_index;
+    ResidentConfig cfg;
+    cfg.width = 128; cfg.height = 24; cfg.frames = 2;
+    auto require_device = [&](const VulkanFrontend& vk) {
+        if (!vk.info().available || vk.info().physical_device_index != index ||
+            vk.info().device_id != baseline.info().device_id ||
+            vk.info().vendor_id != baseline.info().vendor_id ||
+            (gpu_required && !vk.is_hardware_gpu()))
+            throw std::runtime_error("resident: forced limits reopened a different device");
+    };
+    auto reject = [&](uint64_t x, uint64_t y, const char* reason) {
+        vk_detail::force_next_dispatch_axis_limits(x, y, 1);
+        VulkanFrontend vk(index);
+        require_device(vk);
+        const auto* reported = vk.info().max_compute_work_group_count;
+        const auto* real = baseline.info().max_compute_work_group_count;
+        if (reported[0] != (x ? x : real[0]) || reported[1] != y || reported[2] != 1)
+            fail("effective dispatch ceiling");
+        const auto before = vk.completed_dispatches();
+        expect_refusal(reason, [&] { vk.CreateResidentSession(cfg); });
+        if (vk.completed_dispatches() != before) fail("axis refusal recorded work");
+    };
+    reject(15, 3, "resident: exceeds-max-compute-work-group-count-x");
+    reject(0, 2, "resident: exceeds-max-compute-work-group-count-y");
+
+    using hypercine::vulkan::InputDomain;
+    {
+        vk_detail::force_next_dispatch_axis_limits(16, 3, 1);
+        VulkanFrontend exact(index);
+        require_device(exact);
+        const auto* limits = exact.info().max_compute_work_group_count;
+        if (limits[0] != 16 || limits[1] != 3 || limits[2] != 1)
+            fail("exact resident dispatch ceiling");
+        vk_detail::force_next_resident_alignment(256);
+        run_comparison(exact, 128, 24, InputDomain::HostUploaded, "exact limits",
+                       nullptr, gpu_required, true);
+    }
+    VulkanFrontend retry(index);
+    require_device(retry);
+    for (int i = 0; i < 3; ++i)
+        if (retry.info().max_compute_work_group_count[i] != baseline.info().max_compute_work_group_count[i])
+            fail("resident test ceiling leaked into retry");
+    run_comparison(retry, 128, 24, InputDomain::DeviceResident, "unforced retry",
+                   nullptr, gpu_required, true);
+    if (!g_failures)
+        std::printf("PASS resident layout, alignment=256, X=15 refusal, mixed Y refusal, "
+                    "exact 16x3x1 and unforced retry\n");
 }
 
 // ---------------------------------------------------------------------------
@@ -322,15 +501,15 @@ void run_measurements(hypercine::vulkan::VulkanFrontend& vk, int w, int h, int f
     const int y_stride = (w + 7) & ~7, c_stride = (hw + 7) & ~7;
     const int lstride = (hw + 7) & ~7, band_stride = (hw + 7) & ~7;
 
-    std::vector<std::vector<uint8_t>> inputs;
+    std::vector<AlignedVector<uint8_t>> inputs;
     for (int i = 0; i < frames; ++i)
         inputs.push_back(make_bgra(w, h, stride, i % 6, 0xBEEF0000u + static_cast<uint32_t>(i)));
 
     // --- P1: color + horizontal + two vertical passes per frame, as today ---
-    std::vector<int16_t> y(static_cast<size_t>(y_stride) * h), cr(static_cast<size_t>(c_stride) * h),
+    AlignedVector<int16_t> y(static_cast<size_t>(y_stride) * h), cr(static_cast<size_t>(c_stride) * h),
         cb(static_cast<size_t>(c_stride) * h);
-    std::vector<int16_t> low(static_cast<size_t>(lstride) * h), high(static_cast<size_t>(lstride) * h);
-    std::vector<int16_t> ll(static_cast<size_t>(band_stride) * hh), lh(static_cast<size_t>(band_stride) * hh),
+    AlignedVector<int16_t> low(static_cast<size_t>(lstride) * h), high(static_cast<size_t>(lstride) * h);
+    AlignedVector<int16_t> ll(static_cast<size_t>(band_stride) * hh), lh(static_cast<size_t>(band_stride) * hh),
         hl(static_cast<size_t>(band_stride) * hh), hhb(static_cast<size_t>(band_stride) * hh);
     auto p1_chain = [&](int i) {
         vk.ConvertBgra(inputs[static_cast<size_t>(i)].data(), inputs[static_cast<size_t>(i)].size(),
@@ -377,9 +556,9 @@ void run_measurements(hypercine::vulkan::VulkanFrontend& vk, int w, int h, int f
             check_allocations(before_all, gpu_required);
             const int hw = w / 2, hh = h / 2;
             const int hy_stride = w, hc_stride = hw, hb_stride = hw;
-            std::vector<int16_t> hy(static_cast<size_t>(hy_stride) * h),
+            AlignedVector<int16_t> hy(static_cast<size_t>(hy_stride) * h),
                 hcr(static_cast<size_t>(hc_stride) * h), hcb(static_cast<size_t>(hc_stride) * h);
-            std::vector<int16_t> hll(static_cast<size_t>(hb_stride) * hh),
+            AlignedVector<int16_t> hll(static_cast<size_t>(hb_stride) * hh),
                 hlh(static_cast<size_t>(hb_stride) * hh), hhl(static_cast<size_t>(hb_stride) * hh),
                 hhh(static_cast<size_t>(hb_stride) * hh);
 
@@ -519,7 +698,12 @@ int main(int argc, char** argv) {
     run_comparison(vk, 256, 256, hypercine::vulkan::InputDomain::DeviceResident,
                    "chain 256 device-resident", nullptr, gpu_required);
 
-    run_limit_checks(vk, info);
+    try {
+        run_limit_checks(vk, info);
+        check_dispatch_limits(vk, gpu_required);
+    } catch (const std::exception& e) {
+        fail(e.what());
+    }
 
     // A read-back before the batch must fail closed, not silently return stale data.
     {
@@ -528,7 +712,7 @@ int main(int argc, char** argv) {
         cfg.download_bands = true;
         try {
             auto s = vk.CreateResidentSession(cfg);
-            int16_t dump[128 * 128];
+            alignas(16) int16_t dump[128 * 128];
             s->DownloadBands(0, dump, dump, dump, dump, 128);
             fail("read-back before RunBatch was accepted");
         } catch (const std::exception& e) {

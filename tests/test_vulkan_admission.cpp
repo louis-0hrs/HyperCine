@@ -561,6 +561,46 @@ Limits axis_limits(uint64_t x, uint64_t y, uint64_t z,
     return lim;
 }
 
+void resident_cases() {
+    using namespace hypercine::vulkan::admission;
+    Limits limits{};
+    ResidentPlan plan{};
+    const auto exact = plan_resident(128, 24, 2, 256, limits, plan);
+    expect_geometry("resident color", exact, plan.color, 16, 3, 1);
+    expect_geometry("resident horizontal", exact, plan.horizontal, 8, 3, 1);
+    expect_geometry("resident vertical", exact, plan.vertical, 8, 2, 1);
+
+    // All single-frame descriptors start at zero. At frame 1 the
+    // smallest compact stride is 130*24 = 3120, aligned to 16 but not 256.
+    expect_ok("resident no frame offset", plan_resident(130, 24, 1, 256, limits, plan));
+    expect_ok("resident aligned band offset", plan_resident(130, 24, 2, 16, limits, plan));
+    const auto bad = plan_resident(130, 24, 2, 256, limits, plan);
+    expect_geometry_zero("resident alignment clears color", bad, "storage-offset-alignment",
+                         plan.color);
+    expect_geometry_zero("resident alignment clears horizontal", bad, "storage-offset-alignment",
+                         plan.horizontal);
+    expect_geometry_zero("resident alignment clears vertical", bad, "storage-offset-alignment",
+                         plan.vertical);
+    // 144*24 leaves a 128-byte remainder while both 2x and 4x strides fit.
+    expect_code("resident band alone unaligned", plan_resident(144, 24, 2, 256, limits, plan),
+                "storage-offset-alignment");
+    expect_code("resident missing alignment", plan_resident(128, 24, 2, 0, limits, plan),
+                "storage-offset-alignment");
+    limits.max_compute_work_group_count[0] = 15;
+    expect_code("resident X too small", plan_resident(128, 24, 2, 256, limits, plan),
+                "exceeds-max-compute-work-group-count-x");
+    limits.max_compute_work_group_count[0] = 16;
+    limits.max_compute_work_group_count[1] = 2;
+    expect_code("resident mixed exact X, Y too small", plan_resident(128, 24, 2, 256, limits, plan),
+                "exceeds-max-compute-work-group-count-y");
+    limits.max_compute_work_group_count[1] = 3;
+    limits.max_compute_work_group_count[2] = 1;
+    expect_ok("resident retry at exact limits", plan_resident(128, 24, 2, 256, limits, plan));
+    limits.max_compute_workgroup_invocations = 63;
+    expect_code("resident workgroup size", plan_resident(128, 24, 2, 256, limits, plan),
+                "exceeds-max-compute-workgroup-invocations");
+}
+
 void dispatch_geometry_cases() {
     using namespace hypercine::vulkan::admission;
 
@@ -1085,6 +1125,7 @@ int main() {
     wavelet_horizontal_cases();
     wavelet_vertical_cases();
     dispatch_geometry_cases();
+    resident_cases();
     restrict_axis_limit_cases();
     color_axis_limit_cases();
     wavelet_horizontal_axis_limit_cases();

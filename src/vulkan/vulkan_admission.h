@@ -71,6 +71,18 @@ const char* plan_dispatch(uint64_t work_items_x, uint64_t work_items_y,
                           uint64_t work_items_z, const Limits& limits,
                           DispatchGeometry* geometry_out);
 
+// Compact device frames use one band (width * height bytes) as the
+// smallest descriptor stride. Larger planes use multiples of that stride.
+// The same vertical plan is recorded once for each horizontal output.
+struct ResidentPlan {
+    DispatchGeometry color{}, horizontal{}, vertical{};
+    uint64_t band_bytes = 0;
+};
+
+// Validate the full chain before allocation. Clear all results on refusal.
+const char* plan_resident(int width, int height, int frames, uint64_t storage_alignment,
+                          const Limits& limits, ResidentPlan& out);
+
 // A single BGRA8 -> CG709 Y/Cr/Cb request, exactly as ConvertBgra receives it.
 struct ConvertRequest {
     const void* data = nullptr;

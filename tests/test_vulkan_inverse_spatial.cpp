@@ -238,16 +238,31 @@ void forward_convert(VulkanFrontend& gpu) {
                     y.data(), width, cr.data(), cb.data(), c_stride);
 }
 
-void quarantine_arm(bool lost) {
+void check_reopen(const VulkanFrontend& baseline, const VulkanFrontend& session) {
+    const auto& want = baseline.info();
+    const auto& got = session.info();
+    if (!got.available || got.physical_device_index != want.physical_device_index ||
+        got.vendor_id != want.vendor_id || got.device_id != want.device_id ||
+        got.device_type != want.device_type || got.device_name != want.device_name ||
+        got.api_version != want.api_version || got.driver_version != want.driver_version ||
+        got.compute_queue_family != want.compute_queue_family ||
+        got.software_device != want.software_device || got.device_local_memory != want.device_local_memory)
+        throw std::runtime_error("inverse control reopened a different Vulkan device");
+    std::cout << "PASS reopened device index=" << got.physical_device_index
+              << " name=" << got.device_name << '\n';
+}
+
+void quarantine_arm(const VulkanFrontend& baseline, bool lost) {
     using hypercine::vulkan::detail::Stage;
     using hypercine::vulkan::detail::counters;
     const std::string name = lost ? "lost-wait" : "unknown-wait";
     const auto base = counters();
     {
-        VulkanFrontend session;
+        VulkanFrontend session(baseline.info().physical_device_index);
         if (!session.info().available)
             throw std::runtime_error(name + ": a second frontend session is unavailable: " +
                                      session.info().notes);
+        check_reopen(baseline, session);
 
         if (lost) {
             hypercine::vulkan::detail::fail_next_result(Stage::QueueWaitIdle, -4);
@@ -317,9 +332,9 @@ void quarantine_arm(bool lost) {
     std::cout << "PASS " << name << " quarantine control created=" << created << '\n';
 }
 
-void quarantine_controls() {
-    quarantine_arm(true);
-    quarantine_arm(false);
+void quarantine_controls(const VulkanFrontend& baseline) {
+    quarantine_arm(baseline, true);
+    quarantine_arm(baseline, false);
 }
 
 // Independent mirror of the seam's restriction policy: a positive ceiling may
@@ -355,9 +370,10 @@ void forced_axis_controls(const VulkanFrontend& baseline) {
     auto expect_refusal = [&](const char* name, uint64_t cx, uint64_t cy, uint64_t cz,
                               uint64_t want_x, uint64_t want_y, uint64_t want_z) {
         force_next_dispatch_axis_limits(cx, cy, cz);
-        VulkanFrontend s;
+        VulkanFrontend s(baseline.info().physical_device_index);
         if (!s.info().available)
             throw std::runtime_error(std::string(name) + ": session unavailable: " + s.info().notes);
+        check_reopen(baseline, s);
         if (!s.is_hardware_gpu() || s.info().software_device)
             throw std::runtime_error(std::string(name) + ": reopened session is not hardware: " +
                                      s.info().device_name);
@@ -401,9 +417,10 @@ void forced_axis_controls(const VulkanFrontend& baseline) {
     auto expect_exact = [&](const char* name, uint64_t cx, uint64_t cy, uint64_t cz,
                             uint64_t want_x, uint64_t want_y, uint64_t want_z) {
         force_next_dispatch_axis_limits(cx, cy, cz);
-        VulkanFrontend s;
+        VulkanFrontend s(baseline.info().physical_device_index);
         if (!s.info().available)
             throw std::runtime_error(std::string(name) + ": session unavailable: " + s.info().notes);
+        check_reopen(baseline, s);
         if (!s.is_hardware_gpu() || s.info().software_device)
             throw std::runtime_error(std::string(name) + ": reopened session is not hardware: " +
                                      s.info().device_name);
@@ -449,9 +466,10 @@ void forced_axis_controls(const VulkanFrontend& baseline) {
     // that the restrictions above refused. The geometry is therefore within
     // the real hardware limits; only the artificial ceiling caused the refusal.
     {
-        VulkanFrontend s;
+        VulkanFrontend s(baseline.info().physical_device_index);
         if (!s.info().available)
             throw std::runtime_error("unforced retry session unavailable: " + s.info().notes);
+        check_reopen(baseline, s);
         if (!s.is_hardware_gpu() || s.info().software_device)
             throw std::runtime_error("unforced retry reopened session is not hardware: " +
                                      s.info().device_name);
@@ -502,11 +520,14 @@ void Cfhd(VulkanFrontend& gpu) {
     for (int y = 0; y < ll.height; ++y)
         std::fill_n(ll.pixels.data() + y * ll.stride, ll.width, 8 * y);
     const auto cfhd = CheckCfhd(gpu, ramp, mode, ScalarCfhd(ramp));
+    const auto cfhd_dispatches = gpu.completed_dispatches() - before;
     const auto generic = CheckCfhd(gpu, ramp, InverseMode::Spatial26, scalar(ramp));
+    if (cfhd_dispatches != 6 || gpu.completed_dispatches() - before != cfhd_dispatches + 1)
+        throw std::runtime_error("unexpected CFHD or generic comparator dispatch count");
     if (cfhd.pixels[6 * cfhd.stride] != 3 || cfhd.pixels[7 * cfhd.stride] != 4 ||
         generic.pixels[6 * generic.stride] != 5 || generic.pixels[7 * generic.stride] != 6)
         throw std::runtime_error("inverse modes lost their distinct LL endpoint");
-    std::cout << "PASS CFHD 5-to-4 dispatches=" << gpu.completed_dispatches() - before << '\n';
+    std::cout << "PASS CFHD 5-to-4 dispatches=" << cfhd_dispatches << '\n';
 }
 
 void cfhd_invalid_inputs(VulkanFrontend& gpu) {
@@ -580,6 +601,9 @@ int main(int argc, char** argv) {
     }
     try {
         VulkanFrontend gpu(device_index);
+        if (gpu.info().available && (gpu.info().physical_device_index == UINT32_MAX ||
+            (device_index != UINT32_MAX && gpu.info().physical_device_index != device_index)))
+            throw std::runtime_error("Vulkan session does not match the requested device index");
         if (mode == "--gpu-required") {
             if (!gpu.info().available)
                 throw std::runtime_error("GPU REQUIRED: opened session unavailable: " + gpu.info().notes);
@@ -610,14 +634,14 @@ int main(int argc, char** argv) {
             if (!gpu.info().available)
                 throw InverseSpatial26Unavailable("Vulkan quarantine controls have no usable device: " +
                                                   gpu.info().notes);
-            quarantine_controls();
+            quarantine_controls(gpu);
             return 0;
         }
         if (gpu.info().available) {
             if (required && !gpu.is_hardware_gpu())
                 throw std::runtime_error("GPU required but selected device is not a hardware GPU: " +
                                          gpu.info().device_name);
-            quarantine_controls();
+            quarantine_controls(gpu);
         }
         if (gpu.info().available && !gpu.info().software_device &&
             (gpu.info().device_type == 1 || gpu.info().device_type == 2))
@@ -625,6 +649,8 @@ int main(int argc, char** argv) {
         Coverage coverage;
         gpu_parity(gpu, coverage);
         Cfhd(gpu);
+        if (coverage.dispatches != 12 || gpu.completed_dispatches() != 19)
+            throw std::runtime_error("unexpected inverse dispatch inventory");
         if (!coverage.positive || !coverage.negative || !coverage.padding ||
             std::find(coverage.regions.begin(), coverage.regions.end(), 0) != coverage.regions.end())
             throw std::runtime_error("missing signed, padding or edge/corner coverage");
@@ -633,7 +659,8 @@ int main(int argc, char** argv) {
                   << " device=" << device.device_id << " driver(raw)=" << device.driver_version
                   << " api(raw)=" << device.api_version << std::dec
                   << " hardware=" << gpu.is_hardware_gpu() << '\n' << gpu.ShaderFingerprint();
-        std::cout << "PASS generic 2-6 dispatches=" << coverage.dispatches
+        std::cout << "PASS generic 2-6 dispatches=" << coverage.dispatches + 1
+                  << " (coverage + one endpoint comparator)"
                   << " positive=" << coverage.positive << " negative=" << coverage.negative
                   << " output-padding=" << coverage.padding
                   << " total-dispatches=" << gpu.completed_dispatches() << '\n';

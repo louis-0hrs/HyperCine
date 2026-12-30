@@ -375,20 +375,24 @@ is known to be idle, never while a submission could still be pending.
 
 ## Opt-in inverse 2–6 arithmetic (#542)
 
-The standalone build can also enable an **internal** generic inverse wavelet
+The standalone build can also enable an **internal** inverse wavelet
 stage with `HYPERCINE_ENABLE_VULKAN_INVERSE=ON` (default OFF, requires
 `HYPERCINE_ENABLE_VULKAN=ON`). It takes one level of dequantized signed S16
-`LL/LH/HL/HH` bands, each with the same active dimensions from 3×3 to 960×540.
+`LL/LH/HL/HH` bands with equal active dimensions. The generic mode accepts
+3×3 through 960×540. CFHD 5→4 accepts widths from 16 to 480 in steps
+of eight and heights from 4 to 270.
 The owning planes may have different row pitches, in multiples of eight S16
 samples. Uploads ignore input padding; the returned doubled plane has zero
 padding. The shader reproduces the scalar vertical and horizontal passes,
 including arithmetic shifts at the edges and S16 saturation between passes.
 Callers compose levels by supplying the previous result as the next LL.
 
-This does **not** implement the separate CFHD wavelet 5→4 arithmetic, parse a
-bitstream, change decoder admission, or run in the decoder scheduler. It
-requires a discrete or integrated Vulkan GPU; a CPU ICD is refused, not used
-as a fallback. A Vulkan-OFF build still needs neither Vulkan nor shaderc.
+The default spatial 2–6 arithmetic and the explicit CFHD wavelet 5→4
+mode have different edge rules. They share the shader and each has a
+separate scalar comparison. Both require a discrete or integrated GPU.
+A CPU ICD is refused. This isolated stage leaves bitstream parsing,
+decoder admission and the decoder scheduler unchanged. A Vulkan-OFF
+build still needs neither Vulkan nor shaderc.
 
 ```sh
 cmake -S . -B build-vulkan -DCMAKE_BUILD_TYPE=Release \
@@ -401,10 +405,16 @@ ctest --test-dir build-vulkan -C Release -R '^vulkan_inverse_spatial26' --output
 ./build-vulkan/test_vulkan_inverse_spatial --gpu-required
 ```
 
-The parity test uses `HyperCine_InverseSpatial2D_CPU` for every active sample
-and separately checks zero output padding. It treats missing hardware as a
-CTest skip unless invoked with `--gpu-required`. The invalid-input and
-no-device CTests force a loader with no ICD and cannot skip. Before parity,
+The main session checks 19 dispatches. Twelve generic cases use
+`HyperCine_InverseSpatial2D_CPU` and check zero padding. The nine region
+counts include zeros. The positive and negative counters cover only
+nonzero active values from those twelve cases. Six CFHD cases
+use the signed scalar 5→4 reference. One more generic comparison checks
+the distinct LL endpoint on the same ramp. Passing `--gpu-required N`
+selects device index N. Auxiliary quarantine and dispatch-limit sessions
+reopen the selected ordinal and verify the device properties. Missing
+hardware can skip the ordinary parity test. An explicit GPU requirement,
+the invalid-input test and the no-device test cannot skip. Before parity,
 the same binary also runs the lost-device and unresolved-wait quarantine
 controls through the existing fault seam (or run only those with
 `--quarantine-only`). They require any usable Vulkan frontend, including a
@@ -434,7 +444,19 @@ unchanged, and every sample is still compared with the SDK-free CPU reference.
   `frames` (1..64) at construction. It refuses, with a precise reason and
   before allocating, a geometry over 8,294,400 pixels, a single buffer over the
   device's `maxStorageBufferRange`, or a device/staging total over the relevant
-  heap. It never falls back to CPU and never silently resizes.
+  heap. It checks all three dispatch geometries against the effective
+  per-axis limits and records those same counts. For multiple frames the
+  compact band stride (`width * height` bytes) must be divisible by the
+  device's `minStorageBufferOffsetAlignment`. Every other storage stride
+  is a multiple of that band stride. At 130×24 frame 1 in each band begins at
+  byte 3,120, so a device requiring 256-byte alignment refuses this batch
+  before allocation. Frame zero alone uses offset zero.
+- Upload stride is in bytes. The last active BGRA row must fit the supplied
+  extent. Download strides are in signed 16-bit elements, at least the
+  width for Y and half the width for chroma and bands. Refusal leaves
+  earlier uploads, destinations and counters intact. Downloads preserve
+  padding. Rebuild C++ consumers after the frontend and `DeviceInfo`
+  layout changes, including the selected enumeration index.
 - `InputDomain::HostUploaded` copies each frame from the staging buffer into
   device-local memory inside the batch. `InputDomain::DeviceResident` performs no
   upload in the batch: the one-time `SeedResidentInput()` copy is a real submit
@@ -458,7 +480,9 @@ unchanged, and every sample is still compared with the SDK-free CPU reference.
 ### Validation modes
 
 `ctest --test-dir build -R '^vulkan_resident_parity$' --output-on-failure`
-can run on either a hardware or software ICD. For separate native evidence,
+can run on either a hardware or software ICD. With no device the ordinary
+test exits 77 and CTest reports a skip. The full standalone gate rejects
+that incomplete result. For separate native evidence,
 select the hardware ICD and run `./build/test_vulkan_resident --gpu-required`
 (add `--bench` for the measurement rows). That mode reports the opened
 frontend's device name, vendor/device IDs and type, requires a discrete or

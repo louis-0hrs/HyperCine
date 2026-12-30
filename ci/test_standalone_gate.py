@@ -927,6 +927,8 @@ class MetalEncoderCommandTests(unittest.TestCase):
 class ConditionalCommandBindingTests(unittest.TestCase):
     root = Path(__file__).resolve().parent.parent
     name = 'vulkan_packet_parity'
+    resident = 'vulkan_resident_parity'
+    targets = {name: 'test_vulkan_packet_parity', resident: 'test_vulkan_resident'}
 
     @staticmethod
     def platforms():
@@ -938,7 +940,24 @@ class ConditionalCommandBindingTests(unittest.TestCase):
         )
 
     @classmethod
+    def resident_entry(cls, path_class, build):
+        suffix = '.exe' if isinstance(path_class(build), PureWindowsPath) else ''
+        return {
+            'name': cls.resident,
+            'command': [str(path_class(build) / ('test_vulkan_resident' + suffix))],
+            'properties': [
+                {'name': 'LABELS', 'value': ['vulkan', 'encoder']},
+                {'name': 'TIMEOUT', 'value': 1800},
+                {'name': 'SKIP_RETURN_CODE', 'value': 77}]}
+
+    @classmethod
     def canonical_document(cls, path_class, build):
+        document = cls.nonresident_document(path_class, build)
+        document['tests'].append(cls.resident_entry(path_class, build))
+        return document
+
+    @classmethod
+    def nonresident_document(cls, path_class, build):
         executable = path_class(build) / (
             'test_vulkan_packet_parity.exe' if path_class is PureWindowsPath
             else 'test_vulkan_packet_parity')
@@ -956,7 +975,7 @@ class ConditionalCommandBindingTests(unittest.TestCase):
             for value in ('ON', 'TRUE', 'YES', 'Y', '1', '2', 'custom', 'on', 'true'):
                 cache = {'HYPERCINE_ENABLE_VULKAN': value}
                 with self.subTest(path_class=path_class.__name__, enabled=value):
-                    self.assertIn(self.name, required_tests(cache))
+                    self.assertTrue(self.targets.keys() <= required_tests(cache))
                     runner.validate_conditional_commands(
                         document, cache, root, python, build, path_class)
                     if path_class is PureWindowsPath:
@@ -970,7 +989,7 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                           'device-NOTFOUND', 'off', 'false'):
                 cache = {'HYPERCINE_ENABLE_VULKAN': value}
                 with self.subTest(path_class=path_class.__name__, disabled=value):
-                    self.assertNotIn(self.name, required_tests(cache))
+                    self.assertTrue(self.targets.keys().isdisjoint(required_tests(cache)))
                     runner.validate_conditional_commands(
                         {'tests': []}, cache, root, python, build, path_class)
                     with self.assertRaisesRegex(ValueError, self.name):
@@ -988,14 +1007,14 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                 else 'test_vulkan_filmscan3'
             other_real_test = str(path_class(build) / executable)
             mutations = {
-                'missing': lambda tests: tests.clear(),
+                'missing': lambda tests: tests.pop(0),
                 'duplicate': lambda tests: tests.append(copy.deepcopy(tests[0])),
                 'other-real-test': lambda tests: tests[0].__setitem__(
                     'command', [other_real_test]),
                 'extra-gpu-required': lambda tests: tests[0]['command'].append(
                     '--gpu-required'),
                 'renamed-target': lambda tests: tests[0]['command'].__setitem__(
-                    0, tests[0]['command'][0].replace('packet_parity', 'other')),
+                    0, tests[0]['command'][0].replace('test_vulkan_', 'other_vulkan_')),
                 'labels-missing': lambda tests: tests[0]['properties'][0].__setitem__(
                     'value', ['encoder']),
                 'labels-extra': lambda tests: tests[0]['properties'][0].__setitem__(
@@ -1033,13 +1052,15 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                          'ENVIRONMENT', 'ENVIRONMENT_MODIFICATION'):
                 mutations[prop] = lambda tests, key=prop: tests[0]['properties'].append(
                     {'name': key, 'value': True if key == 'DISABLED' else ['synthetic']})
-            for label, mutate in mutations.items():
-                changed = copy.deepcopy(document)
-                mutate(changed['tests'])
-                with self.subTest(path_class=path_class.__name__, label=label), \
-                     self.assertRaisesRegex(ValueError, self.name):
-                    runner.validate_conditional_commands(
-                        changed, cache, root, python, build, path_class)
+            for name in self.targets:
+                for label, mutate in mutations.items():
+                    changed = copy.deepcopy(document)
+                    changed['tests'].sort(key=lambda row: row['name'] != name)
+                    mutate(changed['tests'])
+                    with self.subTest(path_class=path_class.__name__, name=name, label=label), \
+                         self.assertRaisesRegex(ValueError, name):
+                        runner.validate_conditional_commands(
+                            changed, cache, root, python, build, path_class)
 
     def test_real_ctest_cannot_turn_a_parity_failure_into_a_pass(self):
         # Use a portable child with a controlled exit instead of requiring a GPU.
@@ -1051,9 +1072,13 @@ class ConditionalCommandBindingTests(unittest.TestCase):
             root = Path(temp).resolve()
             build = root / 'build'
             python = Path(sys.executable).resolve()
-            (root / 'probe.py').write_text(
-                'from pathlib import Path\nprint("parity_witness")\n'
-                'raise SystemExit(int(Path("exit.txt").read_text()))\n', encoding='utf-8')
+            runner.CONDITIONAL_COMMAND_SPECS[self.resident] = (
+                option, ('{python}', '-B', '{source}/resident.py'), labels, timeout, skip)
+            for script in ('probe', 'resident'):
+                (root / (script + '.py')).write_text(
+                    'from pathlib import Path\nprint("parity_witness")\n'
+                    f'raise SystemExit(int(Path("{script}.txt").read_text()))\n',
+                    encoding='utf-8')
             (root / 'CMakeLists.txt').write_text(
                 'cmake_minimum_required(VERSION 3.25)\nproject(parity NONE)\n'
                 'enable_testing()\n'
@@ -1061,18 +1086,22 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                 '"${CMAKE_CURRENT_SOURCE_DIR}\\n${CMAKE_CURRENT_BINARY_DIR}\\n")\n'
                 'add_test(NAME vulkan_packet_parity COMMAND "${CHILD}" -B '
                 '"${CMAKE_CURRENT_SOURCE_DIR}/probe.py")\n'
-                'set_tests_properties(vulkan_packet_parity PROPERTIES '
+                'add_test(NAME vulkan_resident_parity COMMAND "${CHILD}" -B '
+                '"${CMAKE_CURRENT_SOURCE_DIR}/resident.py")\n'
+                'set_tests_properties(vulkan_packet_parity vulkan_resident_parity PROPERTIES '
                 'LABELS "encoder;vulkan" TIMEOUT 1800 SKIP_RETURN_CODE 77 ${EXTRA})\n',
                 encoding='utf-8')
             ctest = ['ctest', '--test-dir', str(build), '-C', 'Release']
             report = build / 'results.xml'
-            for extra, code in (('', 0), ('', 1), ('WILL_FAIL;TRUE', 1),
-                                ('PASS_REGULAR_EXPRESSION;parity_witness', 1)):
-                with self.subTest(extra=extra, code=code):
+            for extra, packet, resident in (
+                    ('', 0, 0), ('', 1, 0), ('', 0, 1), ('', 77, 0), ('', 0, 77),
+                    ('WILL_FAIL;TRUE', 1, 1), ('PASS_REGULAR_EXPRESSION;parity_witness', 1, 1)):
+                with self.subTest(extra=extra, packet=packet, resident=resident):
                     subprocess.run(['cmake', '-S', str(root), '-B', str(build),
                                     '-DCHILD=' + python.as_posix(), '-DEXTRA=' + extra],
                                    check=True, capture_output=True, timeout=30)
-                    (build / 'exit.txt').write_text(str(code), encoding='ascii')
+                    (build / 'probe.txt').write_text(str(packet), encoding='ascii')
+                    (build / 'resident.txt').write_text(str(resident), encoding='ascii')
                     doc = json.loads(subprocess.check_output(
                         ctest + ['--show-only=json-v1'], timeout=30))
                     # macOS CMake can shorten a resolved temporary directory alias.
@@ -1091,17 +1120,25 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                     report.unlink(missing_ok=True)
                     run = subprocess.run(ctest + ['--output-junit', str(report)],
                                          capture_output=True, timeout=30)
-                    if code and not extra:
-                        self.assertNotEqual(run.returncode, 0)
-                        with self.assertRaisesRegex(ValueError, self.name):
-                            completed_tests(report, {self.name})
+                    if (packet or resident) and not extra:
+                        if 77 in (packet, resident):
+                            self.assertEqual(run.returncode, 0)
+                        else:
+                            self.assertNotEqual(run.returncode, 0)
+                        failed = self.name if packet else self.resident
+                        with self.assertRaisesRegex(ValueError, 'CTest did not pass: ' + failed):
+                            completed_tests(report, set(self.targets))
                     else:
                         self.assertEqual(run.returncode, 0)
-                        self.assertEqual(completed_tests(report, {self.name}), 1)
+                        self.assertEqual(completed_tests(report, set(self.targets)), 2)
 
     def test_cmake_registration_and_runner_order_match_the_spec(self):
-        self.assertNotIn(self.name, REQUIRED)
+        self.assertTrue(self.targets.keys().isdisjoint(REQUIRED))
+        self.assertEqual(runner.CONDITIONAL_COMMAND_SPECS[self.resident], (
+            'HYPERCINE_ENABLE_VULKAN', ('{target:test_vulkan_resident}',),
+            ('encoder', 'vulkan'), 1800, 77))
         self.assertEqual(set(runner.CONDITIONAL_COMMAND_SPECS),
+                         {self.resident} |
                          {self.name, 'opencl_filmscan3_gpu_parity',
                           'opencl_sdk_free_contract'})
         option, templates, labels, timeout, skip = \
@@ -1129,6 +1166,13 @@ class ConditionalCommandBindingTests(unittest.TestCase):
         marker = ('if(HYPERCINE_ENABLE_VULKAN)\n'
                   '            add_executable(test_vulkan_packet_parity')
         self.assertIn(marker, cmake)
+        block = cmake[cmake.index(marker):]
+        self.assertIn('add_test(NAME vulkan_resident_parity COMMAND test_vulkan_resident)', block)
+        props = block.split('set_tests_properties(vulkan_resident_parity', 1)[1].split(')', 1)[0]
+        self.assertIn('LABELS "vulkan;encoder"', props)
+        self.assertIn('SKIP_RETURN_CODE 77', props)
+        self.assertIn('TIMEOUT 1800', props)
+        self.assertNotIn('gpu-required', props)
         registration = cmake[cmake.index(marker):].split(
             'add_test(NAME vulkan_packet_parity', 1)[1]
         registration = registration.split(f'set_tests_properties({self.name}', 1)[0]
@@ -1209,6 +1253,7 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                 {'name': 'LABELS', 'value': ['validation', 'gate-integrity']},
                 {'name': 'TIMEOUT', 'value': 180}]})
         if vulkan_enabled:
+            tests.append(ConditionalCommandBindingTests.resident_entry(Path, build))
             suffix = '.exe' if bool(Path('C:/build').drive) else ''
             tests.append({
                 'name': 'vulkan_packet_parity',
@@ -1285,15 +1330,16 @@ class ConditionalCommandBindingTests(unittest.TestCase):
             self.assertEqual(result['status'], 'PASS')
             self.assertEqual(result['registered_tests'], len(document['tests']))
 
-            mutant = copy.deepcopy(document)
-            for test in mutant['tests']:
-                if test['name'] == self.name:
-                    test['command'] = [str(build / (
-                        'test_vulkan_filmscan3.exe' if bool(Path('C:/build').drive)
-                        else 'test_vulkan_filmscan3'))]
-            with self.assertRaisesRegex(ValueError, self.name):
-                invoke(mutant)
-            self.assertFalse((build / 'standalone-gate.json').exists())
+            for name in self.targets:
+                mutant = copy.deepcopy(document)
+                for test in mutant['tests']:
+                    if test['name'] == name:
+                        test['command'] = [str(build / (
+                            'test_vulkan_filmscan3.exe' if bool(Path('C:/build').drive)
+                            else 'test_vulkan_filmscan3'))]
+                with self.assertRaisesRegex(ValueError, name):
+                    invoke(mutant)
+                self.assertFalse((build / 'standalone-gate.json').exists())
 
             off_document = self.runner_document(source, python, build, tools, False)
             cache = (build / 'CMakeCache.txt').read_text().replace(

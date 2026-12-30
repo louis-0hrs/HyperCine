@@ -222,10 +222,10 @@ def cmake_enabled(value):
 
 # Backend-dependent registrations required only when their CMake cache option
 # is enabled. Each entry is (option, command templates, label set, timeout
-# seconds, skip return code). The Vulkan registration is optional,
-# software-capable evidence: it may exit 77 when no device is present.
-# Explicit --gpu-required runs remain separate native evidence, so its label
-# set excludes gpu-required and the bound command is the bare target. The
+# seconds, skip return code). The two Vulkan parity tests can use software
+# devices and may return 77 if no device is present. The strict completion
+# check still rejects skips. Only explicit GPU-required runs establish
+# native evidence, so the parity entries use the bare targets.
 # 1800 s ceiling keeps software Vulkan (llvmpipe/lavapipe) bounded but viable.
 # The OpenCL entries use skip=None: no SKIP_RETURN_CODE or other disable/skip
 # escape is allowed, because the registered command already passes
@@ -244,6 +244,9 @@ CONDITIONAL_COMMAND_SPECS = {
          '--binary', '{target:test_opencl_filmscan3}',
          '--source-root', '{source}'),
         ('opencl', 'packaging'), 120, None),
+    'vulkan_resident_parity': (
+        'HYPERCINE_ENABLE_VULKAN', ('{target:test_vulkan_resident}',),
+        ('encoder', 'vulkan'), 1800, 77),
 }
 
 

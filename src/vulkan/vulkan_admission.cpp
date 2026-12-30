@@ -102,6 +102,32 @@ const char* plan_dispatch(uint64_t work_items_x, uint64_t work_items_y,
     return nullptr;
 }
 
+const char* plan_resident(int width, int height, int frames, uint64_t storage_alignment,
+                          const Limits& limits, ResidentPlan& out) {
+    out = {};
+    if (width < 128 || width % 2) return "width must be even and >= 128";
+    if (height < 24 || height % 8) return "height must be a multiple of 8 and >= 24";
+    if (frames < 1 || frames > 64) return "frames must be 1..64";
+    const auto w = static_cast<uint64_t>(width);
+    const auto h = static_cast<uint64_t>(height);
+    if (w * h > 8294400ull) return "geometry exceeds 8294400 pixels";
+
+    ResidentPlan plan{};
+    // Four bytes per sample at half width and half height. Frame zero
+    // starts at offset zero. Every later offset must be aligned too.
+    plan.band_bytes = w * h;
+    if (!storage_alignment || (frames > 1 && plan.band_bytes % storage_alignment))
+        return "storage-offset-alignment";
+    if (limits.max_compute_workgroup_invocations &&
+        kWorkgroupInvocations > limits.max_compute_workgroup_invocations)
+        return "exceeds-max-compute-workgroup-invocations";
+    if (const char* e = plan_dispatch(w, h, 1, limits, &plan.color)) return e;
+    if (const char* e = plan_dispatch(w / 2, h, 1, limits, &plan.horizontal)) return e;
+    if (const char* e = plan_dispatch(w / 2, h / 2, 1, limits, &plan.vertical)) return e;
+    out = plan;
+    return nullptr;
+}
+
 int32_t select_memory_type(uint32_t type_count, const uint32_t* property_flags,
                            uint32_t memory_type_bits, uint32_t required,
                            uint32_t forbidden) {

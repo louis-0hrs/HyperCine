@@ -52,6 +52,9 @@ struct DeviceInfo {
     // VkPhysicalDeviceLimits::maxComputeWorkGroupCount[0..2] (X, Y, Z).
     uint64_t max_compute_work_group_count[3] = {0, 0, 0};
     std::string notes;            // e.g. why discovery failed
+    // Enumeration ordinal of the physical device selected by this instance.
+    // Re-enumerating after a hardware change may assign a different ordinal.
+    uint32_t physical_device_index = UINT32_MAX;
 };
 
 // Host<->device accounting for the existing P1 frontend. Every value is
@@ -80,7 +83,7 @@ enum class InputDomain { HostUploaded, DeviceResident };
 struct ResidentConfig {
     int width = 0;               // even, >= 128
     int height = 0;              // multiple of 8, >= 24
-    int frames = 1;              // 1..64
+    int frames = 1;              // 1..64, compact frame offsets must meet device alignment
     InputDomain input = InputDomain::HostUploaded;
     bool download_color = false;  // diagnostic: copy Y/Cr/Cb back in the batch
     bool download_bands = false;  // diagnostic: copy LL/LH/HL/HH back
@@ -209,8 +212,8 @@ public:
     const ResidentStats& stats() const noexcept;
 
     // Packs one BGRA8 frame (row stride `stride` bytes, `bytes` total) into the
-    // staging plane (also used to seed DeviceResident input); throws for an
-    // out-of-range frame or a short input.
+    // staging plane (also used to seed DeviceResident input). The active part
+    // of the last row must fit. Refusal preserves prior uploads and counters.
     void UploadColorFrame(int frame, const uint8_t* data, std::size_t bytes,
                           std::size_t stride);
 
@@ -227,6 +230,9 @@ public:
 
     // Diagnostic read-back of a frame, valid after RunBatch() and only when
     // the matching download_* flag is set. Bands are (width/2) x (height/2).
+    // Pitches count int16_t elements and must cover an active row (width
+    // for Y, width/2 otherwise). Padding is untouched. Check every pitch
+    // before writing any destination or updating statistics.
     void DownloadColor(int frame, int16_t* y, int y_stride,
                        int16_t* cr, int16_t* cb, int c_stride);
     void DownloadBands(int frame, int16_t* ll, int16_t* lh,

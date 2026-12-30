@@ -96,6 +96,10 @@ void reset_counters();
 // issuing an invalid native dispatch.
 void force_next_dispatch_axis_limits(uint64_t x, uint64_t y, uint64_t z);
 
+// Thread-local, one-shot minimum for the next resident layout check.
+// A power of two can only tighten the device's actual offset alignment.
+void force_next_resident_alignment(uint64_t bytes);
+
 } // namespace detail
 } // namespace vulkan
 } // namespace hypercine

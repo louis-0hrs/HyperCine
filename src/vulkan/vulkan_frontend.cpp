@@ -83,6 +83,7 @@ struct ForcedDispatchAxisLimits {
     uint64_t values[3] = {0, 0, 0};
 };
 thread_local ForcedDispatchAxisLimits t_forced_dispatch_axis_limits;
+thread_local uint64_t t_resident_alignment = 0;
 
 bool take_forced_dispatch_axis_limits(uint64_t out[3]) {
     if (!t_forced_dispatch_axis_limits.pending) return false;
@@ -266,6 +267,7 @@ struct InstanceBundle {
     }
     std::vector<VkPhysicalDevice> devices;
     VkPhysicalDevice chosen = VK_NULL_HANDLE;
+    uint32_t chosen_index = kInvalid;
     VkPhysicalDeviceProperties props{};
     VkPhysicalDeviceMemoryProperties mem{};
     uint32_t compute_family = kInvalid;
@@ -376,6 +378,7 @@ bool open_instance(InstanceBundle& out, std::string& why, uint32_t index = kInva
         if (score > best_score) {
             best_score = score;
             out.chosen = d;
+            out.chosen_index = di;
             out.props = p;
             out.compute_family = fam;
         }
@@ -1356,6 +1359,12 @@ void fail_retry_result(Stage s, int32_t result) {
     g_fail_retry_stage.store(static_cast<int>(s), std::memory_order_relaxed);
 }
 
+void force_next_resident_alignment(uint64_t bytes) {
+    if (!bytes || (bytes & (bytes - 1)))
+        throw std::invalid_argument("resident: test alignment must be a power of two");
+    t_resident_alignment = bytes;
+}
+
 void force_next_dispatch_axis_limits(uint64_t x, uint64_t y, uint64_t z) {
     t_forced_dispatch_axis_limits.values[0] = x;
     t_forced_dispatch_axis_limits.values[1] = y;
@@ -1419,6 +1428,7 @@ DeviceInfo device_info_from_properties(const VkPhysicalDeviceProperties& props,
 
 DeviceInfo describe(const InstanceBundle& b) {
     DeviceInfo out = device_info_from_properties(b.props, b.compute_family);
+    out.physical_device_index = b.chosen_index;
     for (uint32_t i = 0; i < b.mem.memoryTypeCount; ++i) {
         if (b.mem.memoryTypes[i].propertyFlags & VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT) {
             out.device_local_memory = true;
@@ -1506,6 +1516,7 @@ VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
         impl_->limits.max_compute_work_group_count[1] = session_props.limits.maxComputeWorkGroupCount[1];
         impl_->limits.max_compute_work_group_count[2] = session_props.limits.maxComputeWorkGroupCount[2];
         info_ = device_info_from_properties(session_props, impl_->queue_family);
+        info_.physical_device_index = b.chosen_index;
         // Report device-local capability from the reopened session's physical
         // device, alongside its refreshed hardware identity.
         for (uint32_t i = 0; i < impl_->mem.memoryTypeCount; ++i) {
@@ -1908,7 +1919,12 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
 
 namespace {
 
-constexpr int kResidentMaxFrames = 64;
+void check_output_stride(int stride, int width, int rows, const char* message) {
+    if (stride < width) throw std::runtime_error(message);
+    const auto remaining = SIZE_MAX / sizeof(int16_t) - static_cast<size_t>(width);
+    if (static_cast<size_t>(stride) > remaining / static_cast<size_t>(rows - 1))
+        throw std::runtime_error("resident: output span overflow");
+}
 
 } // namespace
 
@@ -1957,6 +1973,7 @@ struct VulkanFrontend::ResidentSession::State {
     };
     ResidentConfig cfg{};
     ResidentStats stats{};
+    admission::ResidentPlan plan{};
 
     // Per-frame byte sizes (dense, no row padding inside a resident plane).
     VkDeviceSize in_frame = 0;    // BGRA packed to uint
@@ -1975,7 +1992,7 @@ struct VulkanFrontend::ResidentSession::State {
 
     void dispatch(Impl& im, VkCommandBuffer cmd, Impl::Pipeline& p, uint32_t n,
                   const VkDescriptorBufferInfo* infos,
-                  const void* push, uint32_t push_bytes, uint32_t gx, uint32_t gy) {
+                  const void* push, uint32_t push_bytes, const admission::DispatchGeometry& groups) {
         VkDescriptorSetAllocateInfo ai{};
         ai.sType = VK_STRUCTURE_TYPE_DESCRIPTOR_SET_ALLOCATE_INFO;
         ai.descriptorPool = set_pool;
@@ -2005,7 +2022,8 @@ struct VulkanFrontend::ResidentSession::State {
         if (push_bytes)
             im.vkCmdPushConstants(cmd, p.layout, VK_SHADER_STAGE_COMPUTE_BIT,
                                       0, push_bytes, push);
-        im.vkCmdDispatch(cmd, gx, gy, 1);
+        im.vkCmdDispatch(cmd, static_cast<uint32_t>(groups.x),
+                        static_cast<uint32_t>(groups.y), static_cast<uint32_t>(groups.z));
         ++stats.dispatches;
     }
 
@@ -2029,30 +2047,26 @@ VulkanFrontend::ResidentSession::ResidentSession(const std::shared_ptr<Impl>& ow
     owner->require_usable();
     if (!owner->vkCmdCopyBuffer || !owner->vkCmdPipelineBarrier || !owner->vkResetDescriptorPool)
         throw std::runtime_error("resident: missing Vulkan copy, barrier, or descriptor-pool reset");
-    if (cfg.width < 128 || (cfg.width % 2) != 0)
-        throw std::runtime_error("resident: width must be even and >= 128");
-    if (cfg.height < 24 || (cfg.height % 8) != 0)
-        throw std::runtime_error("resident: height must be a multiple of 8 and >= 24");
-    if (cfg.frames < 1 || cfg.frames > kResidentMaxFrames)
-        throw std::runtime_error("resident: frames must be 1.." +
-                                 std::to_string(kResidentMaxFrames));
+    const uint64_t actual = owner->props.limits.minStorageBufferOffsetAlignment;
+    const auto forced = std::exchange(t_resident_alignment, uint64_t{0});
+    const uint64_t alignment = actual ? (std::max)(actual, forced) : 0;
+    admission::ResidentPlan plan{};
+    if (const char* reason = admission::plan_resident(cfg.width, cfg.height, cfg.frames,
+                                                      alignment, owner->limits, plan))
+        throw std::runtime_error(std::string("resident: ") + reason);
 
     st_ = new State();
     st_->owner = owner;
     st_->cfg = cfg;
     try {
         State& st = *st_;
-        const uint64_t w = static_cast<uint64_t>(cfg.width);
-        const uint64_t h = static_cast<uint64_t>(cfg.height);
-        if (w * h > 8294400ull)
-            throw std::runtime_error("resident: geometry exceeds 8294400 pixels");
+        st.plan = plan;
         const uint64_t frames = static_cast<uint64_t>(cfg.frames);
-
-        st.in_frame = 4ull * w * h;
-        st.y_frame = 4ull * w * h;
-        st.c_frame = 4ull * (w / 2ull) * h;
-        st.low_frame = st.c_frame;
-        st.band_frame = 4ull * (w / 2ull) * (h / 2ull);
+        // All device offsets below are multiples of the aligned band span.
+        // Admission caps the frame count at 64 and each band at 8294400 bytes.
+        st.band_frame = plan.band_bytes;
+        st.low_frame = st.c_frame = 2 * st.band_frame;
+        st.in_frame = st.y_frame = 4 * st.band_frame;
         st.stage_frame = st.in_frame + st.y_frame + 2ull * st.c_frame + 4ull * st.band_frame;
 
         const uint64_t total = frames * (st.in_frame + st.y_frame + 2ull * st.c_frame +
@@ -2067,6 +2081,8 @@ VulkanFrontend::ResidentSession::ResidentSession(const std::shared_ptr<Impl>& ow
         if (total > owner->device_heap_bytes)
             throw std::runtime_error("resident: total device bytes exceed the heap (" +
                                      std::to_string(owner->device_heap_bytes) + " bytes)");
+        if (staged > SIZE_MAX)
+            throw std::runtime_error("resident: staging span overflow");
         if (staged > owner->host_heap_bytes)
             throw std::runtime_error("resident: staging exceeds the host heap (" +
                                      std::to_string(owner->host_heap_bytes) + " bytes)");
@@ -2154,7 +2170,10 @@ void VulkanFrontend::ResidentSession::UploadColorFrame(int frame, const uint8_t*
     if (!data) throw std::runtime_error("resident: null input");
     const std::size_t row = static_cast<std::size_t>(st.cfg.width) * 4u;
     if (stride < row) throw std::runtime_error("resident: input stride too small");
-    if (bytes < stride * (static_cast<std::size_t>(st.cfg.height) - 1u) + row)
+    const auto preceding = static_cast<std::size_t>(st.cfg.height - 1);
+    if (stride > (SIZE_MAX - row) / preceding)
+        throw std::runtime_error("resident: input span overflow");
+    if (bytes < stride * preceding + row)
         throw std::runtime_error("resident: input bytes too small");
 
     auto* dst = static_cast<uint8_t*>(st.stage.mapped) +
@@ -2219,7 +2238,6 @@ void VulkanFrontend::ResidentSession::RunBatch() {
     const uint32_t w = static_cast<uint32_t>(st.cfg.width);
     const uint32_t h = static_cast<uint32_t>(st.cfg.height);
     const uint32_t hw = w / 2u;
-    const uint32_t hh = h / 2u;
 
     // A previous batch may have allocated sets, even if its submit failed.
     // require_owner() ensured no earlier submission can still be pending.
@@ -2262,7 +2280,7 @@ void VulkanFrontend::ResidentSession::RunBatch() {
         ci[2] = {st.cr.buffer, static_cast<VkDeviceSize>(f) * st.c_frame, st.c_frame};
         ci[3] = {st.cb.buffer, static_cast<VkDeviceSize>(f) * st.c_frame, st.c_frame};
         ColorPush cp{w, h, w, w, hw};
-        st.dispatch(*im, cmd, st.color, 4, ci, &cp, sizeof(cp), (w + 7u) / 8u, (h + 7u) / 8u);
+        st.dispatch(*im, cmd, st.color, 4, ci, &cp, sizeof(cp), st.plan.color);
         im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
 
         VkDescriptorBufferInfo hi[3];
@@ -2270,7 +2288,7 @@ void VulkanFrontend::ResidentSession::RunBatch() {
         hi[1] = {st.low.buffer, static_cast<VkDeviceSize>(f) * st.low_frame, st.low_frame};
         hi[2] = {st.high.buffer, static_cast<VkDeviceSize>(f) * st.low_frame, st.low_frame};
         WavePush hp{w, h, w, hw, hw, 0};
-        st.dispatch(*im, cmd, st.wh, 3, hi, &hp, sizeof(hp), (hw + 7u) / 8u, (h + 7u) / 8u);
+        st.dispatch(*im, cmd, st.wh, 3, hi, &hp, sizeof(hp), st.plan.horizontal);
         im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
 
         VkDescriptorBufferInfo vi[3];
@@ -2278,13 +2296,13 @@ void VulkanFrontend::ResidentSession::RunBatch() {
         vi[1] = {st.ll.buffer, static_cast<VkDeviceSize>(f) * st.band_frame, st.band_frame};
         vi[2] = {st.hl.buffer, static_cast<VkDeviceSize>(f) * st.band_frame, st.band_frame};
         WavePush vp{hw, h, hw, hw, hw, 0};
-        st.dispatch(*im, cmd, st.wv, 3, vi, &vp, sizeof(vp), (hw + 7u) / 8u, (hh + 7u) / 8u);
+        st.dispatch(*im, cmd, st.wv, 3, vi, &vp, sizeof(vp), st.plan.vertical);
         im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
 
         vi[0] = {st.high.buffer, static_cast<VkDeviceSize>(f) * st.low_frame, st.low_frame};
         vi[1] = {st.lh.buffer, static_cast<VkDeviceSize>(f) * st.band_frame, st.band_frame};
         vi[2] = {st.hh.buffer, static_cast<VkDeviceSize>(f) * st.band_frame, st.band_frame};
-        st.dispatch(*im, cmd, st.wv, 3, vi, &vp, sizeof(vp), (hw + 7u) / 8u, (hh + 7u) / 8u);
+        st.dispatch(*im, cmd, st.wv, 3, vi, &vp, sizeof(vp), st.plan.vertical);
         im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
 
         // Diagnostic read-back inside the same submission: it is measured, not free.
@@ -2333,6 +2351,8 @@ void VulkanFrontend::ResidentSession::DownloadColor(int frame, int16_t* y, int y
     if (!y || !cr || !cb) throw std::runtime_error("resident: null output");
 
     const int w = st.cfg.width, h = st.cfg.height, hw = w / 2;
+    check_output_stride(y_stride, w, h, "resident: luma stride too small");
+    check_output_stride(c_stride, hw, h, "resident: chroma stride too small");
     const uint8_t* base = static_cast<const uint8_t*>(st.stage.mapped) +
                           static_cast<size_t>(frame) * st.stage_frame;
     const auto* yp = reinterpret_cast<const int32_t*>(base + st.in_frame);
@@ -2366,6 +2386,7 @@ void VulkanFrontend::ResidentSession::DownloadBands(int frame, int16_t* ll, int1
     if (!ll || !lh || !hl || !hh) throw std::runtime_error("resident: null output");
 
     const int hw = st.cfg.width / 2, hh_rows = st.cfg.height / 2;
+    check_output_stride(band_stride, hw, hh_rows, "resident: band stride too small");
     const size_t band_off = static_cast<size_t>(st.in_frame) + st.y_frame + 2u * st.c_frame;
     const uint8_t* base = static_cast<const uint8_t*>(st.stage.mapped) +
                           static_cast<size_t>(frame) * st.stage_frame + band_off;
