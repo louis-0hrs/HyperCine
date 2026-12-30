@@ -154,12 +154,16 @@ void ValidateFilmScan3Planes(const Planes& planes, FilmScan3Geometry geometry) {
         // before Forward, so both entries reach the wavelet with one contract.
         detail::ValidateWaveletInput(plane,0);
         for (int y=0;y<plane.height;++y) {
-            for (int x=0;x<plane.width;++x) {
-                const int value=plane.pixels[static_cast<std::size_t>(y)*plane.stride+x];
-                if (value<0 || value>1024)
-                    throw std::invalid_argument(
-                        "FilmScan3 plane sample is outside the 10-bit code range [0,1024]");
-            }
+            const auto* row=plane.pixels.data()+static_cast<std::size_t>(y)*plane.stride;
+            // Negative int16_t codes convert to [32768,65535]. One unsigned
+            // maximum checks both bounds and lets the compiler vectorize the
+            // active row without including any pitch padding.
+            uint16_t maximum=0;
+            for (int x=0;x<plane.width;++x)
+                maximum=std::max(maximum,static_cast<uint16_t>(row[x]));
+            if (maximum>1024)
+                throw std::invalid_argument(
+                    "FilmScan3 plane sample is outside the 10-bit code range [0,1024]");
         }
     }
 }
