@@ -22,6 +22,20 @@ The [Metal study](https://github.com/louis-0hrs/HyperCine/issues/45#issuecomment
 
 The [later optimization draft](https://github.com/louis-0hrs/HyperCine/pull/736) remains a separate research item. These figures apply only to the measured build and BGRA input.
 
+## 29 December 2026 · Apple M2 Pro CPU sessions
+
+[Paired results](neon-sessions.md) · [All 48 rows](neon-sessions.csv) · [Source CSV](../results/macos_neon_sessions_20261229.csv) · [Measurement and reproduction](../../docs/validation/NEON_SESSIONS_20261229.md)
+
+The [#827 study](https://github.com/louis-0hrs/HyperCine/pull/827) measured the codec at `6bf75e2ba50d20efe3f81acffce8ffce4e281085` plus the two benchmark files pinned in its report. The later publication commit `6071a8c2ab2762523ab720809a3028b8d46e4e2e` contains those files and the aggregate CSV. The session harness header has SHA-256 `b727cf1834efeb49d6c6830b5e34fe65d2137fb326891962817fca261485a28b`. The measured Release executable has SHA-256 `38a3ed641fd671bf58e09c3b8a4fdff76971225e92db28e72bd4ac0ca49a9420`.
+
+Each process ran 12 combinations of geometry and quality. Within each, the scalar and NEON paths selected both CG709 and forward wavelets. Both used the same arm64 NEON block quantizer and host writer. The benchmark checked the selected wavelet dispatches and compared packets, tables and state before reporting. A trace digest covers 36 ordered packet fingerprints including warmup. It identifies the original sequence for replay. It cannot establish independent pixel accuracy.
+
+One caller timed synchronous BGRA8 encode calls with default workers. The state persisted over four warmup frames and 32 measured frames, cycling through four synthetic patterns. The timed interval includes the selected coefficient diagnostics, conversion, wavelets, quantization, entropy, framing and state update. Setup, generation and comparison were outside the timer. FPS uses 96 calls divided by their summed time across three processes. Median uses the midpoint and p95 uses nearest rank. Peak RSS is the maximum across the processes with all modes present. It cannot be attributed to an individual mode.
+
+The adapter reads the existing aggregate directly and pins its LF-normalized SHA-256 `3eac0fce162464f5b121d2216a171ec21b9964f0b4479d06ce791d0866bbbeda`. It validates each window and mode, four equal traces per geometry and quality, 12 distinct trace groups, latency order and a common feasible rate for the independently rounded FPS, MP/s and mean ms. The CSV preserves all original fields and adds a comparison class. Each geometry, profile and coefficient policy has its own class, giving 24 scalar/NEON pairs. The table keeps reported outliers.
+
+The three original reports were checked privately against their published digests and reproduced the 48 rows. Public verification starts at the aggregate. Three processes, a short synthetic sequence, no input-frame hashes and no independent decode of the timed packets keep this in research. The separate Metal control, VideoToolbox and Windows workloads have different measurement contracts. This import adds no new hardware measurement.
+
 ## 28 December 2026 · Apple M2 Pro 4K encode, repeated Metal study
 
 The [evidence copy](evidence/macos-metal-20261228.json) is the artifact added by the draft PR #808 (`docs(metal): measure 4K encoder timing and memory across nine runs`) at the time this database was extended. Its LF-normalized SHA-256 is `117664df91bd7c2582ac1ad19c9d389f5bac84188eeda603dcc8c5609461f1bc`. The artifact names measured source commit `c40761c08c0f94d2ee0a9fa33b27e655fef0cec6`, tree `8ba3c8668e9ed4bdd2122a2f53067ac06395cec6`; both match `main` at import time. The receipt's `benchmark_cpp_sha256` matches `benchmarks/benchmark_metal_p2.cpp` at that source commit. The receipt's `benchmark_codec_sha256` is not a tracked source blob and was not bound to a source file during import.
