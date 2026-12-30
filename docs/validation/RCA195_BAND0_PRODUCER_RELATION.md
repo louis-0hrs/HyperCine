@@ -101,6 +101,41 @@ publication key binding from `target.task.key` and the selected node from
 `sources[input]` are bound, so an inverted lookup, a constant source index or a
 publication key taken from another node is refused on its own.
 
+## Current-base requalification (2026-12-30)
+
+Merged head `4abc9b44d1cae9f49db203bb0554470851788866` (tree
+`29a41d17a94456bae8cc43fdaba1c1ba74ee0961`), contract head
+`2e2e3c89cdcea9569347ae34b99b6e9779454527` (tree
+`684091714eeaf9403bbd7eb321af0beca1a6323c`), base `main`
+`a990379dd077346491017411a59445e32bd5f543` (tree
+`931fcb6bc20fff0e3e4c757c42c07a63647112f3`), as amended by this
+documentation-only receipt commit. The forward merge kept main's standalone-gate
+inventory and added the single mandatory #195 S4 entry: 176 mandatory specs,
+119 source tokens, 117 path tokens, 75 command source paths (70 Python, 5 JSON),
+81 unique paths. No production source, codec, CMake build logic, workflow or
+frozen reference tree is changed. Linux x86_64, GCC 14.2.0, CPython 3.13.5,
+CMake with Ninja; CUDA, Vulkan and Metal off.
+
+| Command | Result |
+| --- | --- |
+| `python3 -B tools/rca195_band0_relation_contract.py --check` | `CONTRACT_VALID` (560 examined / 30 admitted / 530 refused; 9 producer cases / 3 accepted / 6 rejected; 1 admitted state / 11 refused joint-admission variants), exit 0 |
+| `python3 -B tools/rca195_band0_relation_contract.py --self-test` | `RCA195-SELFTEST: PASS (26 cases refused for their stated reason)`, exit 0 |
+| `python3 -B -m unittest tests.test_rca195_band0_relation` and `-O` | 17 tests OK each, exit 0 |
+| `python3 -B ci/test_standalone_gate.py` normal and `-O` | 173 tests OK each, exit 0 |
+| graph-only configure/build (`HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON`, tests ON, `HYPERCINE_BUILD_UPSTREAM=OFF`), then `ctest --output-on-failure` | 52/52 passed, 0 failed, exit 0; `test_rca195_band0_relation_contract` passed |
+| standalone configure/build (standalone ON, tests ON, benchmarks OFF, external decode required), focused `ctest -R 'test_rca195_band0_relation_contract\|standalone_gate_guardrails\|scheduler_band0_relation_195'` | 270 tests registered; 6/6 passed, 0 failed, exit 0 (`test_rca195_band0_relation_contract` passed in 1.05 s) |
+
+The contract now binds the complete producer lookup, the successor edge
+registration, the consuming task's edge operands, the publication key binding
+from `target.task.key`, the selected node from `sources[input]`, the input
+bound, and the payload loads. The joint-admission model compares storage
+identity, not byte content. The derived enumeration totals and the current
+source receipt (both source hashes and line counts) are compared with the
+documentation record; a stale count or stale hash is refused. Mutation controls
+cover an inverted lookup, a constant source index, a publication key taken from
+another node and the other five new source cases; all 26 cases are refused for
+their stated reason. Hosted checks for this head are recorded on Draft #695.
+
 ## Current-base requalification (2026-12-28)
 
 Merged head `7d90c40fc25a6dfde68209ec32aa41f570ef35ed` (tree
