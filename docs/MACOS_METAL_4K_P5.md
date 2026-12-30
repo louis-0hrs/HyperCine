@@ -1,5 +1,12 @@
 # macOS Metal 4K — P5 acceptance report (issue #45)
 
+The [December 30 memory analysis](validation/macos-contracts/README.md#metal-memory-model-for-45-2026-12-30)
+covers 42 BGRA and 41 native p10 buffers per workspace. It separates
+the largest single workspace, the replacement overlap within one slot
+and the aggregate checked while both old slots are live. The
+[camera trial](validation/METAL_CAMERA_20261230.md) covers a separate
+4K input. The older evidence below retains its original scope.
+
 ## Repeated 4K measurements on 2026-12-28
 
 The Apple M2 Pro encoded **38.72 to 51.73 4K frames/s** across four
