@@ -777,6 +777,46 @@ class ComparisonCallers(unittest.TestCase):
                     mock.patch.object(windows, 'packet_tables', return_value=([1], [2], [], [])):
                 self.exercise(windows_caller, root, modes + ['overbitrate_true'])
 
+    def test_empty_variable_reaches_the_next_child(self):
+        # Create the empty value at process launch. On Windows the Python
+        # mapping alone cannot tell us what the next process will inherit.
+        probe = ("import os\n"
+                 "raise SystemExit(os.environ.get('P6_UNRELATED_EMPTY') != '')")
+        code = ("import subprocess, sys\n"
+                "from test_p6_sdk_snapshot import ComparisonCallers\n"
+                f"probe = [sys.executable, '-B', '-c', {probe!r}]\n"
+                "subprocess.run(probe, check=True)\n"
+                "ComparisonCallers().test_gap_caller_checks_pin_and_runs_all_controls()\n"
+                "subprocess.run(probe, check=True)\n")
+        env = dict(os.environ, P6_UNRELATED_EMPTY='')
+        flags = ['-O'] if sys.flags.optimize else []
+        subprocess.run([sys.executable, '-B', *flags, '-c', code],
+                       cwd=Path(__file__).resolve().parent, env=env, check=True)
+
+    def test_comparison_variables_are_child_only(self):
+        import p6_comparison_fixture as fixture
+
+        class Observed(Exception):
+            pass
+
+        def caller_values():
+            return os.environ.get('P6_TEST_WORK'), os.environ.get('P6_TEST_MODE')
+
+        previous = caller_values()
+
+        def compare(runner, output):
+            self.assertTrue(caller_values() == previous, 'caller environment changed')
+            probe = ("import os, sys\n"
+                     "actual = [os.environ.get(k) for k in ('P6_TEST_WORK', 'P6_TEST_MODE')]\n"
+                     "raise SystemExit(actual != sys.argv[1:])")
+            subprocess.run([sys.executable, '-B', '-c', probe, str(output.parent), output.name],
+                           check=True)
+            raise Observed
+
+        with tempfile.TemporaryDirectory() as tmp, self.assertRaises(Observed):
+            fixture.controls(Path(tmp), compare, 1)
+        self.assertTrue(caller_values() == previous, 'caller environment changed after exception')
+
     def test_control_cannot_pass_on_an_unrelated_mismatch(self):
         import p6_comparison_fixture as fixture
 
