@@ -206,7 +206,8 @@ exact pixels when only the advisory scales are changed.
 
 ## Deliberate limits
 
-Only explicitly selected full `CpuHost` output is implemented. The parser
+This full-picture evidence covers explicitly selected `CpuHost` output; see
+[CPU_HOST_REDUCED.md](CPU_HOST_REDUCED.md) for the separate reduced contract. The parser
 admits a 3-level, uncropped, wavelet-aligned progressive spatial GOP1 legacy
 CFHD profile, with codebook 17, raw LL, tag 83 `0x2000`, no difference/peak
 coding, width a multiple of 16 and height a multiple of 8. Input is bounded
@@ -221,5 +222,5 @@ this is coded YUV, not a converted display color space.
 
 No product qualification for #13, #16, #47, #120, #383 or #782 follows from
 the four fixtures. Broader geometry and packet/overflow qualification,
-macOS/Windows native evidence, SIMD, 1080p matched captures, interlaced/GOP2,
-reduced resolution and generation-quality evaluation remain separate.
+macOS/Windows native evidence, SIMD, 1080p matched captures, interlaced/GOP2
+and generation-quality evaluation remain separate.
