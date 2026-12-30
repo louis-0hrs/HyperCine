@@ -1,0 +1,6 @@
+# Copyright (c) 2026 HyperCine Contributors.
+# Dual-licensed under the MIT License or Apache License, Version 2.0.
+# See LICENSE-MIT and LICENSE-APACHE for details.
+# These raw SHA-256 pins are read by tests/check_macos_neon_stages.py.
+/macos_filmscan3_tier_a.json text eol=lf
+/macos_filmscan3_sequence.json text eol=lf
