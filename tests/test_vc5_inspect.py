@@ -429,6 +429,62 @@ class InspectorTests(unittest.TestCase):
                 fifo = Path(directory)/'fifo'; os.mkfifo(fifo)
                 with self.assertRaises(v.Refusal): v.read_bounded(fifo, 3)
 
+    def test_directory_admission_is_portable(self):
+        def refused(path):
+            try:
+                v.read_bounded(path, 3)
+            except Exception as exc:
+                self.assertIsInstance(exc, v.Refusal)
+                self.assertEqual(str(exc), 'REGULAR_FILE_REQUIRED')
+            else:
+                self.fail('directory accepted')
+
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory)/'input'; p.write_bytes(b'abc')
+            refused(Path(directory))
+            # Windows os.open refuses a directory before fstat runs; forcing that
+            # error here exercises the directory classification on every platform.
+            with mock.patch.object(v.os, 'open', side_effect=PermissionError(13, 'denied')):
+                refused(Path(directory))
+                with self.assertRaises(PermissionError):
+                    v.read_bounded(p, 3)
+
+    def test_character_device_and_symlink_admission(self):
+        with self.assertRaisesRegex(v.Refusal, '^REGULAR_FILE_REQUIRED$'):
+            v.read_bounded(os.devnull, 3)
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; a.write_bytes(stream())
+            b = Path(directory)/'context'; b.write_text(json.dumps(context()))
+            link = Path(directory)/'link'
+            try:
+                os.symlink(a, link)
+            except (OSError, NotImplementedError):
+                link = None
+            r = subprocess.run([sys.executable, str(TOOL), '--input', os.devnull, '--context', str(b)],
+                               capture_output=True, timeout=5)
+            self.assertEqual((r.returncode, json.loads(r.stdout)['error']), (2, 'INSPECTION_REFUSED'))
+            if link is not None:
+                self.assertEqual(v.read_bounded(link, v.MAX_BYTES), stream())
+                r = subprocess.run([sys.executable, str(TOOL), '--input', str(link), '--context', str(b)],
+                                   capture_output=True, timeout=5)
+                self.assertEqual((r.returncode, json.loads(r.stdout)['verdict']), (3, 'UNQUALIFIED'))
+
+    def test_directory_paths_are_refused_consistently(self):
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; a.write_bytes(stream())
+            b = Path(directory)/'context'; b.write_text(json.dumps(context()))
+            report = Path(directory)/'report'; report.mkdir()
+            r = subprocess.run([sys.executable, str(TOOL), '--input', str(a), '--context', str(b),
+                                '--verify-report', str(report)], capture_output=True, timeout=5)
+            self.assertEqual((r.returncode, json.loads(r.stdout)),
+                             (1, {'error': 'REPORT_REJECTED', 'reason': 'REGULAR_FILE_REQUIRED'}))
+            self.assertNotIn(directory.encode(), r.stdout+r.stderr)
+            for input_path, context_path in ((report, b), (a, report)):
+                r = subprocess.run([sys.executable, str(TOOL), '--input', str(input_path),
+                                    '--context', str(context_path)], capture_output=True, timeout=5)
+                self.assertEqual((r.returncode, json.loads(r.stdout)['error']), (2, 'INSPECTION_REFUSED'))
+                self.assertNotIn(directory.encode(), r.stdout+r.stderr)
+
 
     def test_nonregular_descriptor_rejected_before_read(self):
         with tempfile.TemporaryDirectory() as directory:

@@ -24,6 +24,7 @@ MUTATIONS = [
  ('reference_state', "if d['state'] != 'completed':", 'if False:', 'test_reference_missing'),
  ('qualification', "elif not d['qualified']:", 'elif False:', 'test_warning_error_success_false_pass'),
  ('regular_file', "require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), 'REGULAR_FILE_REQUIRED')", 'pass', 'test_nonregular_descriptor_rejected_before_read'),
+ ('directory_admission', "        require(not stat.S_ISDIR(os.stat(path).st_mode), 'REGULAR_FILE_REQUIRED')", '        pass', 'test_directory_admission_is_portable'),
 
  ('framing', "if data[:4] != b'VC-5':", 'if False:', 'test_framing'),
  ('truncation', "require(len(data) % 4 == 0, 'TRUNCATED_SEGMENT')", 'pass', 'test_framing'),

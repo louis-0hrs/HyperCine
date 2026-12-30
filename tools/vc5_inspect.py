@@ -182,7 +182,11 @@ def evidence(data, context):
 
 
 def read_bounded(path, limit):
-    fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0))
+    try:
+        fd = os.open(path, os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0))
+    except PermissionError:
+        require(not stat.S_ISDIR(os.stat(path).st_mode), 'REGULAR_FILE_REQUIRED')
+        raise
     with os.fdopen(fd, 'rb') as stream:
         require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), 'REGULAR_FILE_REQUIRED')
         content = stream.read(limit + 1)
