@@ -848,6 +848,11 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(test_decoder_cpu PROPERTIES
             LABELS "cpu;decoder" TIMEOUT 60)
         hypercine_add_cpu_host_picture_test()
+        # #782: compare all four CPU output levels with fresh scalar CFHD packets.
+        add_executable(test_cpu_host_encoder_packets tests/test_cpu_host_encoder_packets.cpp)
+        target_link_libraries(test_cpu_host_encoder_packets PRIVATE HyperCine::Decoder hypercine_standalone)
+        add_test(NAME cpu_host_encoder_packets COMMAND test_cpu_host_encoder_packets)
+        set_tests_properties(cpu_host_encoder_packets PROPERTIES LABELS "cpu;decoder" TIMEOUT 180)
         # Issue #303 S4: bind the real standalone encoder artifact to the
         # real scanner. These two CTests live only in the standalone test
         # block; the regular build returns before add_subdirectory(tests).
@@ -1770,6 +1775,16 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_filmscan3_planes tests/test_filmscan3_planes.cpp)
         target_link_libraries(test_filmscan3_planes PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_planes_domain COMMAND test_filmscan3_planes)
+        # #383: CPU-only measurement on synthetic native planes. Keep the
+        # measurement probe out of the public encoder and decoder libraries.
+        add_executable(cpu_generation_probe tests/cpu_generation_probe.cpp)
+        target_link_libraries(cpu_generation_probe PRIVATE HyperCine::Decoder hypercine_standalone)
+        add_test(NAME cpu_generation_contract COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_cpu_generation_control.py" $<TARGET_FILE:cpu_generation_probe>)
+        add_test(NAME cpu_generation_contract_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_cpu_generation_control.py" $<TARGET_FILE:cpu_generation_probe>)
+        set_tests_properties(cpu_generation_contract cpu_generation_contract_optimized
+            PROPERTIES LABELS "cpu;quality-control" TIMEOUT 120)
         # Separate current wavelet shape from the bounded FilmScan3 pixel budget.
         add_executable(test_filmscan3_geometry_budget tests/test_filmscan3_geometry_budget.cpp)
         target_link_libraries(test_filmscan3_geometry_budget PRIVATE hypercine_standalone)
@@ -1884,6 +1899,9 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(rgb444_rg48_f1_sources PROPERTIES TIMEOUT 300)
         endif()
         add_subdirectory(tests/scalar_inverse_research)
+        # Issue #782 first slice: test-only reduced-resolution geometry and CPU
+        # synthetic-band reference; registered in the strict standalone inventory.
+        add_subdirectory(tests/reduced_decode_reference)
         add_test(NAME original_descale_review_contract
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_original_descale_review.py")
         add_test(NAME gop2_original_stage_contract

@@ -39,6 +39,12 @@ bool InverseCpuHostStage(const CpuDecodePlane& ll, const CpuDecodePlane& lh,
                          const CpuDecodePlane& hl, const CpuDecodePlane& hh,
                          bool descale, CpuDecodePlane& output,
                          CpuVerticalObserver observe = nullptr, void* context = nullptr);
+// Optional internal witness. Bits record successful calls in packet-channel
+// order (subband 0..9 and inverse level 0..2, respectively).
+struct CpuDecodeTrace {
+    std::array<unsigned, 3> entropy{};
+    std::array<unsigned, 3> inverse{};
+};
 bool ReconstructCpuHostFrame(const uint8_t*, size_t, const std::vector<GpuEntropyBandDescriptor>&,
-                             CpuDecodedFrame&);
+                             DecodeResolution, CpuDecodedFrame&, CpuDecodeTrace* trace = nullptr);
 }  // namespace HyperCine

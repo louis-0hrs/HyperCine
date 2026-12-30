@@ -37,5 +37,6 @@ function(hypercine_add_cpu_host_picture_test)
     target_compile_definitions(test_cpu_host_picture PRIVATE
         "HYPERCINE_CPU_PICTURE_FIXTURES=\"${PROJECT_SOURCE_DIR}/tests/fixtures\"")
     add_test(NAME cpu_host_picture COMMAND test_cpu_host_picture)
-    set_tests_properties(cpu_host_picture PROPERTIES LABELS "cpu;decoder" TIMEOUT 60)
+    add_test(NAME cpu_host_picture_reduced COMMAND test_cpu_host_picture reduced)
+    set_tests_properties(cpu_host_picture cpu_host_picture_reduced PROPERTIES LABELS "cpu;decoder" TIMEOUT 60)
 endfunction()
