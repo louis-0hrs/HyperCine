@@ -924,6 +924,115 @@ class MetalEncoderCommandTests(unittest.TestCase):
                 self.assertNotIn('/', str(caught.exception))
 
 
+class ReferenceReplayTests(unittest.TestCase):
+    """The three CPU replays are independent of the Metal selection."""
+    tier = 'HYPERCINE_REFERENCE_CORPUS_ROOT'
+    sequence = 'HYPERCINE_FS3_SEQUENCE_ROOT'
+
+    @staticmethod
+    def validate(rows, cache, path_class):
+        runner.validate_conditional_commands(
+            {'tests': rows}, cache, cache['source'], cache['python'], cache['build'], path_class)
+
+    def fixtures(self):
+        for path_class, prefix, suffix, compiler in (
+                (PurePosixPath, '/Work area', '', 'AppleClang 21.0.0.1'),
+                (PureWindowsPath, 'C:/Work area', '.exe', 'MSVC 19.44.35230')):
+            root, build = prefix + '/project', prefix + '/build'
+            python = prefix + '/python' + suffix
+            probe = build + '/hypercine_reference_probe' + suffix
+            encoder = build + '/hypercine_encode_filmscan3' + suffix
+            cc = prefix + ('/cl.exe' if suffix else '/clang++')
+            cache = {'source': root, 'build': build, 'python': python, 'CMAKE_CXX_COMPILER': cc,
+                     self.tier: prefix + '/tier a', self.sequence: prefix + '/120 frames'}
+            cwd = dict(name='WORKING_DIRECTORY', value=build)
+            env = dict(name='ENVIRONMENT', value=[f'HYPERCINE_TEST_COMPILER={compiler} ({cc})'])
+            encode = [python, root + '/tests/validate_filmscan3.py', '--probe', probe,
+                      '--encoder', encoder, '--corpus-root']
+            rows = [
+                dict(name='windows_reference_binaries', properties=[cwd],
+                     command=[python, root + '/tests/test_reference_sample.py',
+                              '--corpus-root', cache[self.tier], '--probe', probe]),
+                dict(name='filmscan3_actual_tier_a', properties=[env, cwd],
+                     command=encode + [cache[self.tier], '--inject-metadata']),
+                dict(name='filmscan3_actual_sequence', properties=[cwd, env],
+                     command=encode + [cache[self.sequence], '--sequence', '--inject-metadata']),
+            ]
+            yield path_class, cache, rows
+
+    def test_only_requested_corpora_may_register(self):
+        for paths, cache, rows in self.fixtures():
+            for tier, sequence in ((False, False), (True, False), (False, True), (True, True)):
+                selected = (rows[:2] if tier else []) + (rows[2:] if sequence else [])
+                active = dict(cache)
+                if not tier:
+                    del active[self.tier]
+                if not sequence:
+                    active[self.sequence] = ''
+                self.validate(selected, active, paths)
+                for row in rows:
+                    with self.assertRaisesRegex(ValueError, row['name']):
+                        self.validate(selected + [row], active, paths)
+                for row in selected:
+                    with self.assertRaisesRegex(ValueError, row['name']):
+                        self.validate([t for t in selected if t is not row], active, paths)
+
+    def test_actual_probe_encoder_arguments_and_properties(self):
+        for paths, cache, rows in self.fixtures():
+            for i, original in enumerate(rows):
+                def reject(**changes):
+                    changed = rows.copy()
+                    changed[i] = dict(original, **changes)
+                    with self.subTest(paths=paths, name=original['name'], changes=changes):
+                        with self.assertRaisesRegex(ValueError, original['name']):
+                            self.validate(changed, cache, paths)
+
+                command = original['command']
+                reject(command=command + ['--help'])
+                for j, word in enumerate(command):
+                    reject(command=command[:j] + command[j + 1:])
+                    for other in (word + '.other', True):
+                        reject(command=command[:j] + [other] + command[j + 1:])
+                props = original['properties']
+                for j, prop in enumerate(props):
+                    reject(properties=props[:j] + props[j + 1:])
+                    reject(properties=props + [prop])
+                    value = '/elsewhere' if prop['name'] == 'WORKING_DIRECTORY' else prop['value'] + ['X=1']
+                    reject(properties=props[:j] + [dict(prop, value=value)] + props[j + 1:])
+                for key, value in (('DISABLED', True), ('WILL_FAIL', True), ('SKIP_RETURN_CODE', 1),
+                                   ('PASS_REGULAR_EXPRESSION', ['.']), ('SKIP_REGULAR_EXPRESSION', ['.']),
+                                   ('ENVIRONMENT', ['X=1']), ('LABELS', []), ('TIMEOUT', 300)):
+                    reject(properties=props + [dict(name=key, value=value)])
+
+    def test_only_paths_use_platform_comparison(self):
+        for paths, cache, rows in self.fixtures():
+            trial = copy.deepcopy(rows)
+            for entry in trial:
+                for j, value in enumerate(entry['command']):
+                    if not value.startswith('--'):
+                        entry['command'][j] = str(paths(value)).upper()
+            if paths is PureWindowsPath:
+                self.validate(trial, cache, paths)
+            else:
+                with self.assertRaisesRegex(ValueError, rows[0]['name']):
+                    self.validate(trial, cache, paths)
+            sequence = rows[-1]
+            command = sequence['command']
+            command[command.index('--sequence')] = '--SEQUENCE'
+            with self.assertRaisesRegex(ValueError, sequence['name']):
+                self.validate(rows, cache, paths)
+
+    def test_root_and_compiler_drift_do_not_echo_paths(self):
+        for paths, cache, rows in self.fixtures():
+            for key, target in ((self.tier, rows[0]), (self.sequence, rows[2]),
+                                ('CMAKE_CXX_COMPILER', rows[1])):
+                other = dict(cache, **{key: '/alternate/location'})
+                with self.assertRaisesRegex(ValueError, target['name']) as caught:
+                    self.validate(rows, other, paths)
+                self.assertNotIn('alternate', str(caught.exception))
+                self.assertNotIn('Work area', str(caught.exception))
+
+
 class ConditionalCommandBindingTests(unittest.TestCase):
     root = Path(__file__).resolve().parent.parent
     name = 'vulkan_packet_parity'
@@ -1337,14 +1446,15 @@ class ConditionalCommandBindingTests(unittest.TestCase):
             self.assertEqual(result['status'], 'PASS')
             self.assertEqual(result['registered_tests'], len(off_document['tests']))
 
-            # A stale Metal name in a disabled lane must stop main before
-            # publication or execution, including after a prior successful run.
-            stale = 'encoder_metal_session_packets'
-            off_document['tests'].append({'name': stale, 'command': ['unrelated']})
-            with self.assertRaisesRegex(ValueError, stale):
-                invoke(off_document)
-            for name in ('registered-tests.json', 'standalone-gate.json', 'standalone-results.xml'):
-                self.assertFalse((build / name).exists())
+            # Neither a disabled Metal test nor a replay without its corpus
+            # may reach execution or retain an earlier successful result.
+            for stale in ('encoder_metal_session_packets', 'windows_reference_binaries'):
+                invalid = copy.deepcopy(off_document)
+                invalid['tests'].append({'name': stale, 'command': ['unrelated']})
+                with self.assertRaisesRegex(ValueError, stale):
+                    invoke(invalid)
+                for name in ('registered-tests.json', 'standalone-gate.json', 'standalone-results.xml'):
+                    self.assertFalse((build / name).exists())
 
 
 class OpenClConditionalBindingTests(unittest.TestCase):

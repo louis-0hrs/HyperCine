@@ -954,10 +954,60 @@ def validate_required_commands(document, source, python, build, path_class=Path,
         _validate_required_properties(name, matches[0], labels, timeout)
 
 
+def _validate_replay_compiler(name, properties, cache):
+    # CMake supplies ID and version as text. Only the compiler path is in
+    # CMakeCache. Report no path or environment value in the diagnostic.
+    env = properties.get('ENVIRONMENT')
+    compiler = cache.get('CMAKE_CXX_COMPILER')
+    if (not isinstance(compiler, str) or not compiler or not isinstance(env, list)
+            or len(env) != 1 or not isinstance(env[0], str)
+            or not re.fullmatch(r'HYPERCINE_TEST_COMPILER=[\w+-]+ \d+(?:\.\d+)* \('
+                                + re.escape(compiler) + r'\)', env[0])):
+        raise ValueError('invalid report compiler environment: ' + name)
+
+
+def _validate_cpu_replays(document, cache, source, python, build, path_class):
+    """Match the optional original-data runs to the selected roots and CPU tools."""
+    tier = cache.get('HYPERCINE_REFERENCE_CORPUS_ROOT')
+    sequence = cache.get('HYPERCINE_FS3_SEQUENCE_ROOT')
+    probe = _required_token('{target:hypercine_reference_probe}', source, python, build, path_class, None)
+    encoder = _required_token('{target:hypercine_encode_filmscan3}', source, python, build, path_class, None)
+    encode = [str(python), str(source / 'tests/validate_filmscan3.py'), '--probe', probe,
+              '--encoder', encoder, '--corpus-root']
+    for name, root, command in (
+            ('windows_reference_binaries', tier,
+             [str(python), str(source / 'tests/test_reference_sample.py'),
+              '--corpus-root', tier, '--probe', probe]),
+            ('filmscan3_actual_tier_a', tier, [*encode, tier, '--inject-metadata']),
+            ('filmscan3_actual_sequence', sequence, [*encode, sequence, '--sequence', '--inject-metadata'])):
+        matches = [t for t in document['tests'] if t.get('name') == name]
+        if not root:
+            if matches:
+                raise ValueError('unexpected CPU replay registration: ' + name)
+            continue
+        if len(matches) != 1:
+            raise ValueError('missing or duplicate CPU replay registration: ' + name)
+        test = matches[0]
+        actual = test.get('command')
+        if not isinstance(root, str) or not isinstance(actual, list) or len(actual) != len(command):
+            raise ValueError('invalid CPU replay command: ' + name)
+        for got, want in zip(actual, command):
+            if not isinstance(got, str) or (got != want if want.startswith('--')
+                                            else path_class(got) != path_class(want)):
+                raise ValueError('invalid CPU replay command: ' + name)
+        extra = () if name == 'windows_reference_binaries' else ('ENVIRONMENT',)
+        properties = _backend_properties(name, test, build, path_class, extra)
+        if set(properties) != {'WORKING_DIRECTORY', *extra}:
+            raise ValueError('invalid CPU replay properties: ' + name)
+        if extra:
+            _validate_replay_compiler(name, properties, cache)
+
+
 def validate_conditional_commands(document, cache, source, python, build,
                                   path_class=Path):
     """Bind enabled conditional registrations to their canonical CTest entries."""
     source, build = path_class(source), path_class(build)
+    _validate_cpu_replays(document, cache, source, python, build, path_class)
     for name, (option, templates, labels_expected, timeout_expected,
                skip_expected) in CONDITIONAL_COMMAND_SPECS.items():
         matches = [test for test in document['tests'] if test.get('name') == name]
@@ -1031,14 +1081,7 @@ def validate_metal_encoder_commands(document, cache, source, build, path_class=P
         if (timeout is None and 'TIMEOUT' in props) or (timeout is not None and props.get('TIMEOUT') != timeout):
             raise ValueError('invalid Metal encoder timeout: ' + name)
         if report:
-            # CMake supplies ID and version as text, but only the compiler
-            # path is in CMakeCache. Reject any other environment entries.
-            env = props.get('ENVIRONMENT')
-            compiler = cache.get('CMAKE_CXX_COMPILER')
-            if (not compiler or not isinstance(env, list) or len(env) != 1 or not isinstance(env[0], str)
-                    or not re.fullmatch(r'HYPERCINE_TEST_COMPILER=[\w+-]+ \d+(?:\.\d+)* \('
-                                        + re.escape(compiler) + r'\)', env[0])):
-                raise ValueError('invalid Metal report compiler environment: ' + name)
+            _validate_replay_compiler(name, props, cache)
 
     check('encoder_metal_session_packets', [str(build / 'test_encoder_metal_session')],
           ('encoder', 'session'), 600, serial=True)
