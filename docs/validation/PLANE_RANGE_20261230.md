@@ -9,6 +9,134 @@ For [#65](https://github.com/louis-0hrs/HyperCine/issues/65), the change is
 limited to the [CPU range check](../../src/cpu/filmscan3_frontend.cpp).
 It leaves selection, quality state, the writer and GPU code unchanged.
 
+## Which platforms change
+
+The reduction now runs only when the compiler defines `__APPLE__`,
+`__aarch64__`, `__ARM_NEON` and `__apple_build_version__`. This limits
+the change to AppleClang on Apple arm64 with NEON. Other targets retain
+the original per-sample condition and early exit. Both paths use the
+same diagnostics, and both reject any signed code outside [0,1024].
+The exhaustive domain probe and the strengthened tests apply everywhere.
+
+The performance tables under Measurements refer to the first draft at
+`ced7341085350b79a0da9b893a8a4cc43c0a42ba`, tree
+`d8c5d8ac247ec1cd7a0a9f8ee1ae85225be521a0`. The [native Windows
+review](https://github.com/louis-0hrs/HyperCine/issues/65#issuecomment-8214395706)
+found a regression in that draft. MSVC 19.44 compiled the row maximum
+as a scalar chain of dependent comparisons. Three alternating rounds
+at UHD took 19.48–20.16 ms per validation (medians) against 6.98–9.11 ms
+on the parent. Native planes and CUDA callers pay for this check.
+The BGRA benchmark does not exercise it. No Windows timing is inferred
+from Rosetta or hosted correctness tests.
+
+The scoped source has SHA-256
+`1c4aa671dd5c45392efea498c9b341331f32cea2f855039c4897b085dad0fc9b`. With AppleClang
+21.0.0.21000101 the arm64 Release object for the complete CPU frontend
+is byte-identical to the measured version. This holds both in a CPU-only
+build and with Metal and OpenCL enabled. The x86_64 Release object with
+`-fno-vectorize -fno-slp-vectorize` is byte-identical to the parent
+and differs from the original draft.
+
+| Translation unit | SHA-256 of the compiled object |
+| --- | --- |
+| Apple arm64, measured and scoped | `02819fb5a2aa1eb27f8807d7400bbdf82a2d174665624fd623573a012678f87b` |
+| Mac x86_64, parent and scoped | `eb29792e0003dcfbd6823e0f1d57204ad4f7dd494d2b0e28a66c78fda892a09d` |
+| Mac x86_64, original draft | `9979ab0950b59c63a21f7709da9f479cfb7d1be8e2e916f9aedb8dcd6532eb78` |
+
+## Evidence after narrowing the target
+
+Twenty-one isolated preprocessing cases exercised every combination
+of the four conditions plus explicit macro sets representing MSVC x64,
+clang-cl x64, AppleClang x86_64, Linux arm64 Clang and AppleClang arm64.
+All selected the expected function body from either the original parent
+or the measured draft. These cases test selection only.
+
+I used fresh CMake builds for the scoped source. All 20 objects of
+the standalone, CPU ISA and quality libraries matched the original
+arm64 draft. So did both encoder CLIs, `benchmark_codec` and the plane,
+Metal and OpenCL tests. I also rebuilt the parent. Only the CPU
+frontend object differs between that parent and the scoped build.
+SHA-256 of the sorted object comparison, including the relative paths,
+is `2fcc24a3deac47640ca2688983d13b3bcb26384a97fd2b6c5ba7448eb0a52893`.
+
+The three focused Release tests below passed in each configuration
+(arm64 CPU, arm64 Metal plus OpenCL and x86_64 CPU under Rosetta).
+The standalone probe accepted 1,025 and refused 64,511 signed values
+in every build.
+
+For each architecture I compiled 17 defective versions in temporary
+copies, changing only the active validation path. The plane test and
+the exhaustive probe each rejected all 17 on arm64 and on x86_64.
+Restoring the original source restored success. The CPU-only Release
+suite passed 266/266. Required GPU tests passed 19/19 serially. Separate
+ASan/UBSan and Debug Metal API plus shader validation runs passed 7/7
+and 4/4. The archives described below reproduced the complete 342-packet
+receipts on the same CPU, Metal and Apple OpenCL paths.
+
+### Paired runs after the Windows review
+
+I repeated the schedule below against the original parent on the M2 Pro.
+In series A the revised executable ran first in pairs 1 and 4. In B it
+ran first in 2 and 3. B also reversed the order of the two BGRA hash
+modes. All 18 AC checks passed. In B, thermal state was nominal and
+low-power mode off at both ends of all 32 processes. The probes and
+inputs were unchanged across A and B. These are new measurements.
+
+- Each series recorded 13,824 exact native packet comparisons including
+  warmup and 5,504 separate exact CPU/Metal BGRA pairs. Each row below
+  includes **1,536 measured native calls per build** across six qualities,
+  all eight pairs and all four patterns. Peak native process RSS was
+  1,124,139,008 bytes before and 1,124,483,072 after. Validation alone
+  had tight HD medians of 1.357 and 0.098 ms, UHD 5.303 and 0.498 ms.
+- The table gives parent and scoped throughput, then scoped MPix/s
+  and latency in ms. The controls include the original comparison
+  against the Windows reference below. This tests Mac performance only.
+
+| Input | Wavelets | Hash | Parent FPS | Scoped FPS | MPix/s | Min | Median | Mean | p95 | Max |
+| --- | --- | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| HD | NEON | Full | 118.595 | 139.591 | 289.455 | 4.638 | 6.867 | 7.164 | 9.594 | 14.170 |
+| HD | Metal | Full | 105.879 | 145.306 | 301.307 | 4.201 | 6.609 | 6.882 | 9.236 | 22.510 |
+| HD | NEON | Off | 195.948 | 256.408 | 531.687 | 2.402 | 3.863 | 3.900 | 5.390 | 75.491 |
+| HD | Metal | Off | 163.996 | 281.030 | 582.744 | 1.775 | 3.540 | 3.558 | 5.135 | 6.843 |
+| UHD | NEON | Full | 35.907 | 42.590 | 353.256 | 17.272 | 21.908 | 23.480 | 31.327 | 112.201 |
+| UHD | Metal | Full | 32.063 | 45.643 | 378.581 | 15.287 | 20.572 | 21.909 | 28.143 | 41.409 |
+| UHD | NEON | Off | 60.060 | 82.187 | 681.689 | 7.982 | 12.074 | 12.167 | 17.979 | 40.542 |
+| UHD | Metal | Off | 49.853 | 93.328 | 774.097 | 6.104 | 10.194 | 10.715 | 15.547 | 33.004 |
+
+Pooling within each quality, geometry, backend and hash mode, all 48
+throughputs rose (+13.99% to +90.29%) and all 48 medians fell. One p95
+rose, UHD FilmScan 1 NEON Full, 32.390 to 33.981 ms. Its p95 was
+32.245 to 38.594 in A and 32.416 to 27.495 in B. Individual rounds
+were less consistent. Of 384 paired rates 15 fell, all on the CPU,
+eight in A pair 1 and seven in B pair 4. A pair 1 includes the
+112.201 ms UHD High observation at frame 27. The same build and frame
+in the other A pairs took 19.501, 23.109 and 26.305 ms. Its isolated
+UHD check never exceeded 0.748 ms. In B the longest native call was
+70.811 ms on the parent. Tight HD validation itself had one 8.847 ms
+maximum on the revised build. The stage times are separate observations
+and cannot locate a stall inside a specific uninstrumented call.
+
+The BGRA control bypasses this function as checked below. Its eight
+rate changes ranged from −7.46% to +1.30% in A and −0.79% to +0.77%
+in B. A includes 171.692 ms and 167.837 ms CPU and 111.531 ms Metal
+outliers in the first revised process pair. No timing was discarded.
+Peak BGRA RSS was 500,006,912 and 498,745,344 bytes respectively.
+These results support faster native validation on this host. They do
+not establish bounded worst-case latency or an improvement for BGRA.
+
+SHA-256 of the pooled report recalculated under Python 3.9 and 3.12
+is `61789531a070fd009ddb0a3aa837b4fc4449d0c135b893ec90b2c2f6ac79f7c9`.
+
+### Native Windows follow-up
+
+To check the boundary on a Windows machine, build the revised head and
+the parent in separate clean x64 Release directories. Link the same
+probe source against each set of static libraries. Run `exhaustive` on
+both, then alternate `time` runs with the machine otherwise idle.
+Compare the active-plane validation function in the compiler output and
+the separate HD and UHD medians. Keep MSVC measurements distinct from
+the Apple measurements.
+
 ## Why the reduction works
 
 An input word is a signed 16-bit value. Converting a negative word to
@@ -38,8 +166,8 @@ The parent is `77a5c97ef2b53bf36c428ec861a9d431ec6ab7ad`, tree
 differs in the measured codec. Its SHA-256 changed from
 `4b1cccd898c40ac11e287993c8f4f59744a13db11e6663c7f9267127f4163d22`
 to `2199a83e91181327eb41452a89b4de8577a15a8b33d687fc2ce9f4b05f7a2b88`.
-The original clean build and a separate rebuild of the parent agreed on
-all 19 library object files and the serial benchmark executable.
+The original clean build and the fresh parent rebuild above agreed on
+all 20 objects across the three libraries and the serial benchmark executable.
 
 ### One validation call
 
