@@ -825,6 +825,105 @@ class RequiredCommandBindingTests(unittest.TestCase):
             self.assertIn(key, segment)
 
 
+class MetalEncoderCommandTests(unittest.TestCase):
+    """Portable CTest fixtures independent of the validator's expected commands."""
+    root, build = PurePosixPath('/project'), PurePosixPath('/out dir')
+    cache = {'HYPERCINE_ENABLE_METAL': 'ON', '_Python3_EXECUTABLE': '/tools/python',
+             'CMAKE_CXX_COMPILER': '/tools/clang++', 'HYPERCINE_FFMPEG_EXECUTABLE': '/tools/ffmpeg',
+             'HYPERCINE_FFPROBE_EXECUTABLE': '/tools/ffprobe', 'HYPERCINE_REFERENCE_CORPUS_ROOT': '/tier a',
+             'HYPERCINE_FS3_SEQUENCE_ROOT': '/sequence'}
+    compiler = 'HYPERCINE_TEST_COMPILER=AppleClang 21.0.0.21000101 (/tools/clang++)'
+
+    def setUp(self):
+        self.rows = []
+
+        def row(name, command, labels=(), **properties):
+            properties.update(LABELS=['gpu-required', 'metal', *labels], WORKING_DIRECTORY=str(self.build))
+            self.rows.append(dict(name=name, command=command,
+                                  properties=[dict(name=k, value=v) for k, v in properties.items()]))
+
+        row('encoder_metal_session_packets', ['/out dir/test_encoder_metal_session'],
+            ['encoder', 'session'], TIMEOUT=600.0, RUN_SERIAL=True)
+        row('encoder_metal_profile_matrix', ['/out dir/test_encoder_metal_profile_matrix'],
+            ['encoder', 'profile-measurement'], TIMEOUT=1800, RUN_SERIAL=True)
+        row('filmscan3_metal_required', ['/out dir/test_metal_filmscan3'])
+        row('filmscan3_metal_multisession', ['/out dir/test_metal_multisession'], ['concurrency'], TIMEOUT=3600)
+        row('filmscan3_metal_geometry_matrix', ['/out dir/test_metal_filmscan3_geometry_matrix'], TIMEOUT=3600)
+        row('filmscan3_metal_4k_encoder', ['/out dir/test_metal_filmscan3_4k'], TIMEOUT=1800)
+        pair = ['--encoder', '/out dir/hypercine_encode_filmscan3_metal',
+                '--cpu-encoder', '/out dir/hypercine_encode_filmscan3']
+        row('filmscan3_metal_4k_ffmpeg_gate',
+            ['/tools/python', '/project/tests/validate_filmscan3_4k_ffmpeg.py', *pair,
+             '--require-metal', '--frames', '16', '--ffmpeg', '/tools/ffmpeg', '--ffprobe', '/tools/ffprobe'],
+            ['external-decode'], TIMEOUT=1800, RUN_SERIAL=True)
+        for suffix, args in [('autonomous_manifest', []), ('sequence_manifest', ['--sequence']),
+                             ('external_decode', ['--ffmpeg', '/tools/ffmpeg']),
+                             ('actual_tier_a', ['--corpus-root', '/tier a', '--inject-metadata']),
+                             ('actual_sequence', ['--sequence', '--corpus-root', '/sequence', '--inject-metadata'])]:
+            row('filmscan3_metal_' + suffix,
+                ['/tools/python', '/project/tests/validate_filmscan3.py', '--probe',
+                 '/out dir/hypercine_reference_probe', *pair, '--report', '/out dir/metal-' + suffix + '.json', *args],
+                ENVIRONMENT=[self.compiler])
+
+    def validate(self, rows, cache=None):
+        runner.validate_metal_encoder_commands({'tests': rows}, self.cache if cache is None else cache,
+                                               self.root, self.build, PurePosixPath)
+
+    def test_inventory_tracks_backend_and_both_optional_roots(self):
+        self.validate([], {})
+        self.validate(self.rows)
+        with self.assertRaisesRegex(ValueError, self.rows[0]['name']):
+            self.validate(self.rows, dict(self.cache, HYPERCINE_ENABLE_METAL='OFF'))
+        for tier, sequence in ((False, False), (True, False), (False, True)):
+            cache = dict(self.cache)
+            rows = self.rows[:-2]
+            for active, option, test in ((tier, 'HYPERCINE_REFERENCE_CORPUS_ROOT', self.rows[-2]),
+                                         (sequence, 'HYPERCINE_FS3_SEQUENCE_ROOT', self.rows[-1])):
+                if active:
+                    rows.append(test)
+                else:
+                    del cache[option]
+            self.validate(rows, cache)
+            with self.assertRaisesRegex(ValueError, 'filmscan3_metal_actual'):
+                self.validate(self.rows, cache)
+
+    def test_each_command_token_and_exit_status_is_binding(self):
+        for i, original in enumerate(self.rows):
+            name = original['name']
+
+            def reject(*replacement):
+                with self.subTest(name=name):
+                    with self.assertRaisesRegex(ValueError, name) as caught:
+                        self.validate(self.rows[:i] + list(replacement) + self.rows[i+1:])
+                    self.assertNotIn('/', str(caught.exception))
+
+            reject()
+            reject(original, original)
+            command = original['command']
+            reject(dict(original, command=command + ['--preflight']))
+            for j in range(len(command)):
+                reject(dict(original, command=command[:j] + command[j+1:]))
+                reject(dict(original, command=command[:j] + [command[j] + '.wrong'] + command[j+1:]))
+            props = original['properties']
+            for j, prop in enumerate(props):
+                reject(dict(original, properties=props + [prop]))
+                reject(dict(original, properties=props[:j] + props[j+1:]))
+                value = {'LABELS': ['metal'], 'TIMEOUT': True, 'WORKING_DIRECTORY': '/other',
+                         'RUN_SERIAL': 1, 'ENVIRONMENT': [self.compiler, 'EXTRA=1']}[prop['name']]
+                reject(dict(original, properties=props[:j] + [dict(prop, value=value)] + props[j+1:]))
+            for key, value in (('DISABLED', True), ('WILL_FAIL', True), ('SKIP_RETURN_CODE', 77),
+                               ('SKIP_REGULAR_EXPRESSION', ['.']), ('PASS_REGULAR_EXPRESSION', ['.']),
+                               ('ENVIRONMENT', ['MODE=mock']), ('RUN_SERIAL', True), ('TIMEOUT', 1)):
+                reject(dict(original, properties=props + [dict(name=key, value=value)]))
+
+    def test_corpus_and_compiler_values_do_not_escape_diagnostics(self):
+        for key in ('HYPERCINE_REFERENCE_CORPUS_ROOT', 'HYPERCINE_FS3_SEQUENCE_ROOT', 'CMAKE_CXX_COMPILER'):
+            with self.subTest(key=key):
+                with self.assertRaisesRegex(ValueError, 'filmscan3_metal_') as caught:
+                    self.validate(self.rows, dict(self.cache, **{key: '/hidden/data'}))
+                self.assertNotIn('/', str(caught.exception))
+
+
 class ConditionalCommandBindingTests(unittest.TestCase):
     root = Path(__file__).resolve().parent.parent
     name = 'vulkan_packet_parity'
@@ -1195,6 +1294,15 @@ class ConditionalCommandBindingTests(unittest.TestCase):
             result = json.loads((build / 'standalone-gate.json').read_text())
             self.assertEqual(result['status'], 'PASS')
             self.assertEqual(result['registered_tests'], len(off_document['tests']))
+
+            # A stale Metal name in a disabled lane must stop main before
+            # publication or execution, including after a prior successful run.
+            stale = 'encoder_metal_session_packets'
+            off_document['tests'].append({'name': stale, 'command': ['unrelated']})
+            with self.assertRaisesRegex(ValueError, stale):
+                invoke(off_document)
+            for name in ('registered-tests.json', 'standalone-gate.json', 'standalone-results.xml'):
+                self.assertFalse((build / name).exists())
 
 
 class OpenClConditionalBindingTests(unittest.TestCase):
