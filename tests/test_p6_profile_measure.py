@@ -3,6 +3,7 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Disposable corpus and report ownership controls for profile measurement."""
 import contextlib
+import hashlib
 import importlib.util
 import io
 import json
@@ -10,6 +11,7 @@ from pathlib import Path
 import subprocess
 import sys
 import tempfile
+import types
 import unittest
 from unittest import mock
 
@@ -136,6 +138,143 @@ class P6ProfileReportSafety(unittest.TestCase):
         write.assert_called_once()
         self.assertFalse(self.report.exists())
         self.assert_corpus_untouched()
+
+
+class P6ProfileSnapshotBinding(unittest.TestCase):
+    """The measured tables come from the bytes the inventory pinned.
+
+    Reading the path again after the check is a different object: a producer that
+    replaces the index, a manifest or a packet between verification and use would
+    reach the comparison while the report claims the pinned bytes. Each control
+    names the single weakening it defends against.
+    """
+
+    MANIFEST = "low/1080p-16f/manifest.json"
+    PACKET = "low/1080p-16f/frames/low-sequence-1920x1080/frame_0000/sdk.cfhd"
+
+    def load(self):
+        spec = importlib.util.spec_from_file_location("p6_profile_measure_binding", TOOL)
+        module = importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(module)
+        return module
+
+    def corpus(self, packet=b"packet bytes"):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        root = Path(directory.name)
+        for name, data in ((self.PACKET, packet),
+                           (self.MANIFEST, json.dumps({"frames": [
+                               {"frame_index": 0, "pattern": "low",
+                                "width": 1920, "height": 1080}]}).encode("utf-8"))):
+            (root / name).parent.mkdir(parents=True, exist_ok=True)
+            (root / name).write_bytes(data)
+        index = []
+        for name in (self.MANIFEST, self.PACKET):
+            data = (root / name).read_bytes()
+            index.append("%s\t%d\t%s" % (name, len(data), hashlib.sha256(data).hexdigest()))
+        (root / "TRANSFER_SHA256.tsv").write_bytes(("\n".join(index) + "\n").encode("ascii"))
+        return root
+
+    def test_index_digest_covers_the_parsed_bytes(self):
+        """The digest is taken from the bytes that are interpreted, once."""
+        module = self.load()
+        root = self.corpus()
+        index = root / "TRANSFER_SHA256.tsv"
+        original = index.read_bytes()
+        real = module.verified._read_snapshot
+
+        def racing(root_path, name, maximum, exact=None):
+            data = real(root_path, name, maximum, exact=exact)
+            if name == module.INDEX_NAME:
+                index.write_bytes(b"")
+            return data
+
+        with mock.patch.object(module.verified, "_read_snapshot", side_effect=racing):
+            digest, records = module.pinned_index(root)
+        self.assertEqual(digest, hashlib.sha256(original).hexdigest())
+        self.assertEqual(sorted(records), sorted([self.MANIFEST, self.PACKET]))
+
+    def test_index_over_its_budget_is_refused(self):
+        """A well-formed index larger than the budget is refused unparsed."""
+        module = self.load()
+        root = self.corpus()
+        line = "f%06d.cfhd\t4\t%s\n"
+        lines, size = [], 0
+        while size <= module.verified.MAX_INDEX_BYTES:
+            record = line % (len(lines), "a" * 64)
+            lines.append(record)
+            size += len(record)
+        (root / "TRANSFER_SHA256.tsv").write_text("".join(lines), encoding="ascii")
+        with self.assertRaisesRegex(ValueError, "length"):
+            module.pinned_index(root)
+
+    def test_manifest_is_read_only_through_its_pin(self):
+        module = self.load()
+        root = self.corpus()
+        _, records = module.pinned_index(root)
+        manifest = root / self.MANIFEST
+        replacement = manifest.read_bytes().replace(b'"frames"', b'"Frames"')
+        self.assertEqual(len(replacement), len(manifest.read_bytes()))
+        manifest.write_bytes(replacement)
+        with self.assertRaisesRegex(ValueError, "SHA"):
+            module.pinned_manifest(root, self.MANIFEST, records)
+
+    def test_unindexed_manifest_is_refused(self):
+        module = self.load()
+        root = self.corpus()
+        _, records = module.pinned_index(root)
+        records.pop(self.MANIFEST)
+        with self.assertRaisesRegex(ValueError, "unindexed"):
+            module.pinned_manifest(root, self.MANIFEST, records)
+
+    def test_packet_is_read_under_its_pinned_length(self):
+        module = self.load()
+        root = self.corpus()
+        _, records = module.pinned_index(root)
+        with mock.patch.object(module.verified, "read_verified", return_value=b"") as read:
+            module.pinned_packet(root, self.PACKET, records)
+        read.assert_called_once_with(root, self.PACKET, records,
+                                     module.verified.MAX_PACKET_BYTES)
+
+    def test_packet_with_a_replaced_digest_is_refused(self):
+        module = self.load()
+        root = self.corpus()
+        _, records = module.pinned_index(root)
+        packet = root / self.PACKET
+        replacement = b"PACKET bytes"
+        self.assertEqual(len(replacement), len(packet.read_bytes()))
+        packet.write_bytes(replacement)
+        with self.assertRaisesRegex(ValueError, "SHA"):
+            module.pinned_packet(root, self.PACKET, records)
+
+    def test_measure_reports_the_digest_of_the_parsed_index(self):
+        """The replacement lands after the index was consumed, before the report."""
+        module = self.load()
+        root = self.corpus()
+        index = root / "TRANSFER_SHA256.tsv"
+        original = index.read_bytes()
+        real = module.pinned_index
+
+        def racing(root_path):
+            digest, records = real(root_path)
+            index.write_bytes(b"")
+            return digest, records
+
+        state = {"quant": [0] * 36, "scale": [0] * 36,
+                 "limiter": 0, "overbitrate": 0}
+        arguments = types.SimpleNamespace(geometry="1080p-16f", probe=Path("unused-probe"))
+        output = io.StringIO()
+        with mock.patch.object(module, "pinned_index", side_effect=racing), \
+                mock.patch.object(module, "probe", return_value=state), \
+                contextlib.redirect_stdout(output):
+            module.measure(arguments, root, None)
+        text = output.getvalue()
+        report = json.loads(text[text.index("{"):])
+        self.assertEqual(report["inventory"]["index_sha256"],
+                         hashlib.sha256(original).hexdigest())
+        self.assertEqual(report["inventory"]["entries"], 2)
+        self.assertEqual(report["profiles"]["low"]["frames"][0]["sdk_bytes"],
+                         len(b"packet bytes"))
 
 
 if __name__ == "__main__":

@@ -10,6 +10,12 @@ encoder: this only states whether the shared calculator reproduces the bytes
 the SDK actually emitted for every profile, and if not, at which slot. An
 optional report must be a new file outside the corpus in an existing directory.
 Publication leaves its private staging directory in place, including on error.
+
+Every corpus artifact is consumed from one bounded read whose length and
+SHA-256 the transfer index pins, and relative names are portable `/` paths, so
+the tables that are compared are the tables the inventory qualified. A producer
+that replaces an index, manifest or packet between verification and use is
+refused, not measured.
 """
 import argparse
 import contextlib
@@ -21,19 +27,42 @@ import sys
 from pathlib import Path
 
 from p6_output_paths import Directory, absolute_path, component, within
+import verify_windows_sdk_corpus as verified
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 import reference_sample as sample  # noqa: E402
 
 PROFILES = {"low": 1, "medium": 2, "high": 3, "filmscan1": 4, "filmscan2": 5, "filmscan3": 6}
+INDEX_NAME = "TRANSFER_SHA256.tsv"
 
 
-def sha(path):
-    h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1 << 22), b""):
-            h.update(block)
-    return h.hexdigest()
+def pinned_index(root):
+    """Parse the transfer index from the one bounded read its digest covers.
+
+    Returns (index digest, {relative name: (byte length, SHA-256)}). The digest
+    describes the parsed bytes: a second read of the path could be a different
+    object, and the report would then name a file it did not interpret.
+    """
+    data = verified._read_snapshot(root, INDEX_NAME, verified.MAX_INDEX_BYTES)
+    records = {}
+    for line in data.decode("ascii").splitlines():
+        rel, size, digest = line.split("\t")
+        records[rel] = (int(size), digest)
+    return hashlib.sha256(data).hexdigest(), records
+
+
+def pinned_manifest(root, name, records):
+    """Parse one manifest from the bytes the corpus inventory pinned."""
+    data = verified.read_verified(root, name, records, verified.MAX_METADATA_BYTES)
+    try:
+        return json.loads(data.decode("utf-8"))
+    except RecursionError:
+        raise ValueError("unsupported metadata nesting") from None
+
+
+def pinned_packet(root, name, records):
+    """Return a packet only if it is exactly its pinned length and digest."""
+    return verified.read_verified(root, name, records, verified.MAX_PACKET_BYTES)
 
 
 def walk_tags(data, start=0, end=None, depth=0):
@@ -152,35 +181,33 @@ def measure(args, root, destination):
     result = {"geometry": args.geometry, "profiles": {}, "inventory": {}}
 
     # Fail closed on the transfer index before any packet is read.
-    index = root / "TRANSFER_SHA256.tsv"
-    records = {}
-    for line in index.read_text(encoding="ascii").splitlines():
-        rel, size, digest = line.split("\t")
-        records[rel] = (int(size), digest)
+    index_sha, records = pinned_index(root)
     result["inventory"] = {
-        "index_sha256": sha(index),
+        "index_sha256": index_sha,
         "entries": len(records),
-        "bytes": sum(s for s, _ in records.values()),
+        "bytes": sum(size for size, _ in records.values()),
     }
 
     for profile, enum in PROFILES.items():
         base = root / profile / args.geometry
-        if not (base / "manifest.json").is_file():
+        base_name = "%s/%s" % (profile, args.geometry)
+        manifest_name = base_name + "/manifest.json"
+        if manifest_name not in records:
             result["profiles"][profile] = {"enum": enum, "skipped": "no %s corpus for this profile" % args.geometry}
             print("%-9s SKIPPED: no %s corpus" % (profile, args.geometry), flush=True)
             continue
-        manifest = json.loads((base / "manifest.json").read_text())
+        manifest = pinned_manifest(root, manifest_name, records)
         frames_dir = base / "frames" / f"{profile}-sequence-1920x1080"
         if not frames_dir.is_dir():
-            frames_dir = next((base / "frames").iterdir())
+            frames_dir = next(iter((base / "frames").iterdir()), None)
+        if frames_dir is None:
+            raise ValueError("no frame directory for " + manifest_name)
+        sequence = frames_dir.name
         rows, prev_bytes, limiter, over = [], 0, (8 if enum == 5 else 4 if enum == 6 else 0), 0
         for frame in manifest["frames"]:
             idx = frame["frame_index"]
-            raw = (frames_dir / ("frame_%04d" % idx) / "sdk.cfhd").read_bytes()
-            rel = str((frames_dir / ("frame_%04d" % idx) / "sdk.cfhd").relative_to(root))
-            size, digest = records[rel]
-            if len(raw) != size or sha_bytes(raw) != digest:
-                raise SystemExit("SDK packet failed its pinned size/SHA: " + rel)
+            rel = "%s/frames/%s/frame_%04d/sdk.cfhd" % (base_name, sequence, idx)
+            raw = pinned_packet(root, rel, records)
             quants, scales, level_scales = extract_band_tables(raw)
             state = probe(args.probe, enum, frame["width"], frame["height"], idx,
                           limiter, prev_bytes, over)
@@ -271,10 +298,6 @@ def measure(args, root, destination):
         print("wrote report")
     else:
         print(text)
-
-
-def sha_bytes(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 if __name__ == "__main__":
