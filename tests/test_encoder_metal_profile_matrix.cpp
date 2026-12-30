@@ -7,7 +7,8 @@
 // bytes, 36 quant entries, 36 scale entries, fs_rate_limiter, fs_overbitrate,
 // previous_sample_bytes, the exact frame index, tag -80 and all 30 coefficient
 // hashes. At 1080p Low/Medium/High noise must exceed overbitrate 1 on frames
-// 8 and 17. Above HD the original limiter is disabled on every frame.
+// 8 and 17. Separate HD inputs drive enter/hold/exit and two retries (#46).
+// Above HD the original limiter is disabled on every frame.
 //
 // Non-Darwin hosts cannot execute Metal. They print the reason and return 77
 // so CTest records Skipped. That skip is not a pass. The original SDK is not
@@ -214,6 +215,89 @@ bool SameState(const FilmScan3State& a, const FilmScan3State& b) {
            a.previous_sample_bytes == b.previous_sample_bytes && a.fs_overbitrate == b.fs_overbitrate;
 }
 
+// A shared writer bug can keep the CPU and Metal bytes equal. Reproduce
+// the counter trace from test_overbitrate_hysteresis with synthetic HD
+// packets. Control the rate by changing the number of noisy BGRA rows.
+void CheckHold(EncoderSession& cpu, FilmScan3Encoder& metal, Frontend& frontend,
+               AlignedVector<std::uint8_t>& input) {
+    const auto& config = cpu.config();
+    const auto quality = config.quality;
+    Require(config.width == kWidth && config.height == kHeight, "hold fixture requires HD");
+    struct Pattern {
+        int rows;
+        std::uint64_t ceiling;
+        unsigned base_y, held_y, base_chroma, held_chroma;
+    };
+    // First luma highpass and first-level diagonal chroma, in calculator order.
+    static constexpr std::array<Pattern, 3> patterns{{
+        {112, 110000000, 128, 128, 192, 192}, // Low has identical tables.
+        {128, 130000000,  64,  96, 128, 160},
+        {120, 150000000,  32,  48,  64,  96},
+    }};
+    const auto& pattern = patterns.at(static_cast<unsigned>(quality) - 1);
+    constexpr std::array<int, 7> expected{0, 2, 3, 2, 1, 1, 0};
+    cpu.Reset();
+    metal.Reset();
+    std::set<std::uint64_t> seen;
+    std::array<FilmScan3Tables, 2> tables{};
+    std::size_t carried = 0;
+    for (unsigned f = 0; f < expected.size(); ++f) {
+        const auto where = std::string(EncodingQualityName(quality)) + " hold frame " + std::to_string(f);
+        Fill(input, config, f, true);
+        const int rows = f < 2 ? kHeight : (f < 5 ? pattern.rows : 20);
+        for (int y = rows; y < kHeight; ++y)
+            std::fill_n(input.data() + y * config.input_stride_bytes, kWidth * 4, std::uint8_t{128});
+        Require(RecordFrameDigest(seen, ActiveRowDigest(input, config)), where + " repeated input");
+
+        // Rate control sees the preceding packet at 30 fps. Stay well
+        // inside the 80..100% band so float rounding cannot select a branch.
+        const std::uint64_t rate = carried * 8ull * 30;
+        if (f == 1 || f == 2)
+            Require(rate * 10 > pattern.ceiling * 12, where + " missed entry");
+        if (f >= 3 && f <= 5)
+            Require(rate * 100 > pattern.ceiling * 85 && rate * 100 < pattern.ceiling * 95,
+                    where + " missed hold band");
+        if (f == 6) Require(rate * 10 < pattern.ceiling * 8, where + " missed exit");
+
+        auto before = ReadMetalTiming(frontend);
+        if (f == 3 || f == 5) {
+            const auto prior = metal.state();
+            FailNextMetalCompletion(frontend);
+            bool failed = false;
+            try { (void)metal.Encode(input.data(), input.size(), config.input_stride_bytes); }
+            catch (const std::runtime_error& error) {
+                failed = std::string(error.what()) == "Injected Metal completion failure after GPU completion";
+            }
+            const auto after = ReadMetalTiming(frontend);
+            Require(failed && RealDispatchDelta(Delta(before, after)) && SameState(prior, metal.state()),
+                    where + " completion rollback");
+            before = after;
+        }
+        const auto reference = cpu.Encode(input.data(), input.size(), config.input_stride_bytes);
+        const auto actual = metal.Encode(input.data(), input.size(), config.input_stride_bytes);
+        Require(RealDispatchDelta(Delta(before, ReadMetalTiming(frontend))), where + " dispatch");
+        CompareFrame(reference, actual, f, carried, quality);
+        Require(CommittedStateMatches(metal.state(), actual), where + " committed state");
+        Require(actual.state.fs_rate_limiter == 0 && actual.state.fs_overbitrate == expected[f],
+                where + " wrong counter");
+        // Frames 0 and 1 select the base and overrate tables. A stale
+        // single slot can escape both the anchors below and CPU parity.
+        if (f < 2) tables[f] = actual.tables;
+        const bool held = expected[f] > 0;
+        Require(actual.tables.quant[1] == (held ? pattern.held_y : pattern.base_y) &&
+                actual.tables.quant[15] == (held ? pattern.held_chroma : pattern.base_chroma) &&
+                actual.tables.quant[27] == actual.tables.quant[15] &&
+                actual.tables.quant == tables[held ? 1 : 0].quant &&
+                actual.tables.scale == tables[0].scale, where + " wrong table");
+        std::cout << "HOLD profile=" << EncodingQualityName(quality) << " index=" << f
+                  << " previous_bytes=" << carried << " bytes=" << actual.sample.size()
+                  << " overbitrate=" << actual.state.fs_overbitrate
+                  << " quant_y=" << actual.tables.quant[1] << " quant_chroma=" << actual.tables.quant[15]
+                  << " retried=" << (f == 3 || f == 5) << '\n';
+        carried = actual.sample.size();
+    }
+}
+
 struct ProfileRecord {
     std::array<unsigned, 36> quant{};
     bool frame8_compared = false;
@@ -414,6 +498,7 @@ void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const 
         std::cout << "COUNTER_TRANSITION profile=" << EncodingQualityName(quality)
                   << " geometry=" << width << 'x' << height
                   << " entered=1 decayed=1 left=1 cpu_metal_equal=1\n";
+        CheckHold(cpu, metal, *metal_frontend, input);
     }
     cpu.Reset(); metal.Reset();
     Require(SameState(metal.state(), FilmScan3State{}), "Reset did not clear complete Metal state");
