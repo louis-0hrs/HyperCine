@@ -31,6 +31,9 @@ SOURCE_H = "src/core/decode_task_graph.h"
 SOURCE_FILES = (SOURCE_CPP, SOURCE_H)
 RECORD_FILE = "docs/validation/RCA195_BAND0_PRODUCER_RELATION.md"
 SCHEMA = "hypercine.rca195_band0_producer_relation/1"
+EXPECTED_PLANE_SPACE = {"examined": 560, "admitted": 30, "refused": 530}
+EXPECTED_PRODUCER_RELATION = {"cases": 9, "accepted": 3, "rejected": 6}
+EXPECTED_JOINT_ADMISSION = {"admitted": 1, "refused": 11}
 REQUIRED_RECORD_STRINGS = (
     "RCA-195 band-0 producer relation",
     "DecodeTaskGraph::validate",
@@ -169,9 +172,18 @@ def check_cpp(lines, record):
         lines, "GraphError DecodeTaskGraph::validate(const std::vector<TaskSpec>& tasks", rule)
     first, last = block_region(lines, line, SOURCE_CPP)
     joined, starts = region_text(lines, first, last)
+    edge_inputs = require_anchor(
+        joined, starts, rule, "const auto& inputs = tasks[i].inputs;",
+        note="the edge list must come from the consuming task")
     lookup = require_anchor(
-        joined, starts, rule, "[&](const TaskSpec& t) { return t.key == inputs[k]; });",
+        joined, starts, rule,
+        "const auto producer = std::find_if(tasks.begin(), tasks.end(), "
+        "[&](const TaskSpec& t) { return t.key == inputs[k]; });",
         note="the producer lookup must compare the complete TaskKey")
+    successor_edge = require_anchor(
+        joined, starts, rule,
+        "successors[static_cast<std::size_t>(producer - tasks.begin())].push_back(i);",
+        note="the producer lookup must select the declared edge's producer")
     duplicate_key = require_anchor(
         joined, starts, rule,
         "if (tasks[i].key == tasks[j].key) return GraphError::InvalidGraph;")
@@ -188,12 +200,18 @@ def check_cpp(lines, record):
                    "duplicate edge rejection must precede the producer lookup")
     require_before(rule, lookup, missing_producer,
                    "producer lookup must precede the missing-producer rejection")
+    require_before(rule, edge_inputs, duplicate_edge,
+                   "the consuming task's inputs must precede the edge checks")
+    require_before(rule, lookup, successor_edge,
+                   "the producer lookup must precede the successor edge registration")
     record["validate"] = {
         "signature_line": line,
         "region": [first, last],
+        "edge_inputs_line": edge_inputs[0],
         "duplicate_key_line": duplicate_key[0],
         "duplicate_edge_line": duplicate_edge[0],
         "producer_lookup_line": lookup[0],
+        "successor_edge_line": successor_edge[0],
         "missing_producer_line": missing_producer[0],
         "cycle_line": cycle[0],
     }
@@ -212,6 +230,14 @@ def check_cpp(lines, record):
     generation = require_anchor(
         joined, starts, rule,
         "if (!(source.published_generation == generation_)) return view;")
+    payload = require_anchor(
+        joined, starts, rule,
+        "const void* data = source.payload.load(std::memory_order_relaxed);",
+        note="the admitted address must be loaded from the source")
+    payload_bytes = require_anchor(
+        joined, starts, rule,
+        "const auto bytes = source.payload_bytes.load(std::memory_order_relaxed);",
+        note="the admitted length must be loaded from the source")
     joint = require_anchor(
         joined, starts, rule,
         "if (data == nullptr || bytes == 0 || source.owned_bytes.empty() || "
@@ -221,6 +247,12 @@ def check_cpp(lines, record):
     require_before(rule, acquire, zero, "the acquire-load must precede the zero-version refusal")
     require_before(rule, zero, generation, "the zero-version refusal must precede the generation check")
     require_before(rule, generation, joint, "the generation check must precede the joint admission")
+    require_before(rule, generation, payload,
+                   "the generation check must precede the payload loads")
+    require_before(rule, payload, joint,
+                   "the payload address load must precede the joint admission")
+    require_before(rule, payload_bytes, joint,
+                   "the payload length load must precede the joint admission")
     record["admitted_input"] = {
         "signature_line": line,
         "region": [first, last],
@@ -228,6 +260,8 @@ def check_cpp(lines, record):
         "acquire_line": acquire[0],
         "zero_version_line": zero[0],
         "generation_line": generation[0],
+        "payload_line": payload[0],
+        "payload_bytes_line": payload_bytes[0],
         "joint_admission_line": joint[0],
     }
 
@@ -253,6 +287,9 @@ def check_cpp(lines, record):
         "if (bytes > generation_budget_ || owned_budget_ > generation_budget_ - bytes) return false;")
     commit = require_anchor(
         joined, starts, "plane-publication", "if (!commit_copy_locked(target, data, bytes)) {")
+    key_source = require_anchor(
+        joined, starts, rule, "const TaskKey& key = target.task.key;",
+        note="the plane key must come from the publication target")
     key_guard = require_anchor(
         joined, starts, rule,
         "if (key.channel > 2 || key.band > 3 || key.transform != 0 || "
@@ -262,6 +299,10 @@ def check_cpp(lines, record):
                    "the running/stop/error check must precede the version guard")
     require_before("plane-publication", version, key_guard,
                    "the version guard must precede the plane key guard")
+    require_before("plane-publication", state, key_source,
+                   "the running/stop/error check must precede the plane key binding")
+    require_before("plane-key", key_source, key_guard,
+                   "the plane key binding must precede the plane key guard")
     require_before("plane-key", key_guard, extent,
                    "the plane key guard must precede the extent guard")
     require_before("plane-key", extent, commit,
@@ -280,6 +321,7 @@ def check_cpp(lines, record):
         "state_line": state[0],
         "version_line": version[0],
         "fields_line": fields[0],
+        "key_source_line": key_source[0],
         "key_guard_line": key_guard[0],
         "extent_line": extent[0],
         "budget_line": budget[0],
@@ -303,6 +345,14 @@ def check_cpp(lines, record):
         joined, starts, rule, "if (!(expected.generation == generation_)) return empty;")
     stopped = require_anchor(
         joined, starts, rule, "if (stop_ || error_ != GraphError::None) return empty;")
+    bounds = require_anchor(
+        joined, starts, rule,
+        "if (node >= nodes_.size() || input >= nodes_[node].sources.size()) return empty;",
+        note="the typed read must bound the selected input")
+    selected_node = require_anchor(
+        joined, starts, rule,
+        "const Node& source = nodes_[nodes_[node].sources[input]];",
+        note="the typed read must select the source named by this edge's input index")
     identity = require_anchor(
         joined, starts, rule,
         "if (source.task.key.channel != expected.channel || source.task.key.band != expected.band || "
@@ -317,6 +367,10 @@ def check_cpp(lines, record):
         "source.plane_pitch != expected.pitch || expected.width == 0 || expected.pitch == 0) return empty;")
     require_before(rule, generation, admitted,
                    "the stale-generation guard must precede admitted_input()")
+    require_before(rule, bounds, selected_node,
+                   "the input bound must precede the source selection")
+    require_before(rule, selected_node, identity,
+                   "the source selection must precede the key comparison")
     require_before(rule, identity, admitted,
                    "the key comparison must precede admitted_input()")
     require_before(rule, admitted, extent,
@@ -326,6 +380,8 @@ def check_cpp(lines, record):
         "region": [first, last],
         "generation_line": generation[0],
         "stopped_line": stopped[0],
+        "bounds_line": bounds[0],
+        "selected_node_line": selected_node[0],
         "identity_line": identity[0],
         "admitted_input_line": admitted[0],
         "extent_line": extent[0],
@@ -387,8 +443,17 @@ def describe_plane_space(bounds):
     }
     require(all(examples.values()),
             "plane-key: derived relation contradicts the expected band-0 examples")
-    return dict(examined=len(admitted) + len(refused), admitted=len(admitted),
-                refused=len(refused), examples=examples)
+    space = dict(examined=len(admitted) + len(refused), admitted=len(admitted),
+                 refused=len(refused), examples=examples)
+    require(space["examined"] == EXPECTED_PLANE_SPACE["examined"]
+            and space["admitted"] == EXPECTED_PLANE_SPACE["admitted"]
+            and space["refused"] == EXPECTED_PLANE_SPACE["refused"],
+            "plane-key: derived enumeration totals changed: got %d examined/%d admitted/"
+            "%d refused, documented %d/%d/%d"
+            % (space["examined"], space["admitted"], space["refused"],
+               EXPECTED_PLANE_SPACE["examined"], EXPECTED_PLANE_SPACE["admitted"],
+               EXPECTED_PLANE_SPACE["refused"]))
+    return space
 
 
 def validate_topology(keys, inputs):
@@ -442,8 +507,18 @@ def describe_producer_relation():
                 "producer-existence: model disagrees on %s (expected %r, got %r)"
                 % (name, expected, actual))
         rows[name] = actual
-    return dict(cases=len(rows), accepted=sum(1 for value in rows.values() if value),
-                rejected=sum(1 for value in rows.values() if not value), results=rows)
+    relation = dict(cases=len(rows),
+                    accepted=sum(1 for value in rows.values() if value),
+                    rejected=sum(1 for value in rows.values() if not value), results=rows)
+    require(relation["cases"] == EXPECTED_PRODUCER_RELATION["cases"]
+            and relation["accepted"] == EXPECTED_PRODUCER_RELATION["accepted"]
+            and relation["rejected"] == EXPECTED_PRODUCER_RELATION["rejected"],
+            "producer-existence: derived enumeration totals changed: got %d cases/"
+            "%d accepted/%d rejected, documented %d/%d/%d"
+            % (relation["cases"], relation["accepted"], relation["rejected"],
+               EXPECTED_PRODUCER_RELATION["cases"], EXPECTED_PRODUCER_RELATION["accepted"],
+               EXPECTED_PRODUCER_RELATION["rejected"]))
+    return relation
 
 
 def admitted_input_model(state):
@@ -456,17 +531,21 @@ def admitted_input_model(state):
     data = state["data"]
     size = state["bytes"]
     owned = state["owned_bytes"]
-    if data is None or size == 0 or not owned:
+    if data is None or size == 0 or owned is None or len(owned) == 0:
         return False
-    if data != owned or size != len(owned):
+    # Address identity, not byte-content equality: C++ admits only the graph-owned
+    # copy (data == owned_bytes.data()), so an equal buffer from another owner is
+    # a foreign address and must be refused.
+    if data is not owned or size != len(owned):
         return False
     return True
 
 
 def describe_joint_admission():
+    owned = bytearray(b"owned")
     base = {
         "generation": 7, "published_generation": 7, "version": 2,
-        "data": b"owned", "bytes": 5, "owned_bytes": b"owned",
+        "data": owned, "bytes": 5, "owned_bytes": owned,
         "stopped": False, "error": False,
     }
     require(admitted_input_model(base), "joint-admission: the complete state must be admitted")
@@ -478,7 +557,8 @@ def describe_joint_admission():
         ("null_address", {"data": None}),
         ("zero_bytes", {"bytes": 0}),
         ("empty_owned", {"owned_bytes": b""}),
-        ("foreign_address", {"data": b"other"}),
+        ("foreign_address", {"data": bytearray(b"other")}),
+        ("same_content_foreign_address", {"data": bytearray(b"owned")}),
         ("length_mismatch", {"bytes": 6}),
         ("missing_owned", {"owned_bytes": None}),
     )
@@ -489,7 +569,12 @@ def describe_joint_admission():
         require(not admitted_input_model(state),
                 "joint-admission: incomplete state %s must be refused" % name)
         refused.append(name)
-    return dict(admitted=1, refused=len(refused), refused_fields=refused)
+    joint = dict(admitted=1, refused=len(refused), refused_fields=refused)
+    require(joint["refused"] == EXPECTED_JOINT_ADMISSION["refused"],
+            "joint-admission: derived enumeration totals changed: got %d refused "
+            "single-field variants, documented %d"
+            % (joint["refused"], EXPECTED_JOINT_ADMISSION["refused"]))
+    return joint
 
 
 def refuse_record_text(text, label):
@@ -504,11 +589,33 @@ def refuse_record_text(text, label):
             % (label, match.group(0) if match else ""))
 
 
-def check_documentation_text(text):
+def check_documentation_text(text, record, check_receipt=True):
     refuse_record_text(text, "documentation record")
     for marker in REQUIRED_RECORD_STRINGS:
         require(marker in text,
                 "documentation record: missing required marker %r" % marker)
+    flat = norm(text)
+    space = record["plane_space"]
+    require("**%d examined, %d admitted, %d refused.**"
+            % (space["examined"], space["admitted"], space["refused"]) in flat,
+            "documentation record: stale enumeration totals for the plane-key space")
+    relation = record["producer_relation"]
+    require("%d cases): **%d accepted, %d rejected**"
+            % (relation["cases"], relation["accepted"], relation["rejected"]) in flat,
+            "documentation record: stale enumeration totals for the producer relation")
+    joint = record["joint_admission"]
+    require("**%d admitted state, %d refused single-field variants**"
+            % (joint["admitted"], joint["refused"]) in flat,
+            "documentation record: stale enumeration totals for joint admission")
+    if check_receipt:
+        for relative in SOURCE_FILES:
+            source = record["sources"][relative]
+            row = "| `%s` | `%s` | %d |" % (
+                source["path"], source["sha256"], source["lines"])
+            require(row in text,
+                    "documentation record: stale source receipt for %s "
+                    "(derived sha256 %s, %d lines)"
+                    % (relative, source["sha256"], source["lines"]))
 
 
 def check_machine_record(record):
@@ -523,7 +630,7 @@ def resolve_tree(root):
     return Path(os.environ.get("RCA195_ROOT", str(REPO))).resolve()
 
 
-def validate(root=None):
+def validate(root=None, check_receipt=True):
     tree = resolve_tree(root)
     cpp_text = load_source(tree, SOURCE_CPP)
     header_text = load_source(tree, SOURCE_H)
@@ -559,21 +666,31 @@ def validate(root=None):
         "sha256": hashlib.sha256(document_text.encode("utf-8")).hexdigest(),
         "lines": len(document_text.splitlines()),
     }
-    check_documentation_text(document_text)
+    check_documentation_text(document_text, record, check_receipt)
     check_machine_record(record)
     return record
 
 
-def mutation_cases():
+def mutation_cases(record_data=None):
     cpp, header, record = SOURCE_CPP, SOURCE_H, RECORD_FILE
-    return (
+    cases = [
         ("producer-existence: unknown producer accepted", cpp,
          "if (producer == tasks.end()) return GraphError::InvalidGraph;",
          "if (producer == tasks.end()) return GraphError::None;", "producer-existence"),
+        ("producer-existence: producer lookup inverted", cpp,
+         "const auto producer = std::find_if(tasks.begin(), tasks.end(),",
+         "const auto producer = std::find_if_not(tasks.begin(), tasks.end(),",
+         "producer-existence"),
         ("producer-existence: lookup compares only channel", cpp,
          "[&](const TaskSpec& t) { return t.key == inputs[k]; });",
          "[&](const TaskSpec& t) { return t.key.channel == inputs[k].channel; });",
          "producer-existence"),
+        ("producer-existence: successor edge uses a constant producer", cpp,
+         "successors[static_cast<std::size_t>(producer - tasks.begin())].push_back(i);",
+         "successors[0].push_back(i);", "producer-existence"),
+        ("producer-existence: edge list taken from the first task", cpp,
+         "const auto& inputs = tasks[i].inputs;",
+         "const auto& inputs = tasks[0].inputs;", "producer-existence"),
         ("producer-existence: duplicate edge allowed", cpp,
          "if (inputs[j] == inputs[k]) return GraphError::InvalidGraph;",
          "if (inputs[j] == inputs[k]) continue;", "producer-existence"),
@@ -603,6 +720,9 @@ def mutation_cases():
         ("plane-key: band bound loosened", cpp,
          "key.band > 3 || key.transform != 0",
          "key.band > 4 || key.transform != 0", "plane-key"),
+        ("plane-key: publication key taken from another node", cpp,
+         "const TaskKey& key = target.task.key;",
+         "const TaskKey& key = nodes_[0].task.key;", "plane-key"),
         ("plane-publication: version guard removed", cpp,
          "if (target.version.load(std::memory_order_relaxed) != 0) return false;\n"
          "    if (data == nullptr || bytes == 0 || width == 0 || height == 0 || pitch == 0) return false;",
@@ -615,6 +735,11 @@ def mutation_cases():
         ("typed-plane: band check removed", cpp,
          "if (source.task.key.channel != expected.channel || source.task.key.band != expected.band ||",
          "if (source.task.key.channel != expected.channel ||", "typed-plane"),
+        ("typed-plane: source index is constant", cpp,
+         "const Node& source = nodes_[nodes_[node].sources[input]];\n"
+         "    // Guard (T4-IDENTITY)",
+         "const Node& source = nodes_[nodes_[node].sources[0]];\n"
+         "    // Guard (T4-IDENTITY)", "typed-plane"),
         ("documentation record: reference-tree path quoted", record, None,
          "\nReference path: `upstream/Codec/decoder.c`\n", "frozen reference-tree path"),
         ("documentation record: unsanitized host path",
@@ -623,7 +748,15 @@ def mutation_cases():
          "unsanitized host path"),
         ("documentation record: required marker dropped", record,
          "publish_plane", "publish_gate", "missing required marker"),
-    )
+        ("documentation record: enumeration totals changed", record,
+         "560 examined, 30 admitted, 530", "560 examined, 31 admitted, 529",
+         "stale enumeration totals"),
+    ]
+    if record_data is not None:
+        cases.append(
+            ("documentation record: source receipt is stale", record,
+             record_data["sources"][cpp]["sha256"], "0" * 64, "stale source receipt"))
+    return tuple(cases)
 
 
 def apply_file_mutation(case_root, case):
@@ -651,7 +784,6 @@ def self_test(root=None):
         refuse_reference_path(relative, "self-test source")
         require((tree / relative).is_file(), "self-test: missing %s" % relative)
     failures = 0
-    cases = mutation_cases()
     with tempfile.TemporaryDirectory(prefix="rca195-selftest-control-") as directory:
         control = Path(directory)
         for relative in SOURCE_FILES + (RECORD_FILE,):
@@ -659,11 +791,12 @@ def self_test(root=None):
             destination.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(tree / relative, destination)
         try:
-            validate(control)
+            derived = validate(control)
         except (OSError, ContractError) as error:
             print("RCA195-SELFTEST: FAIL control rejected: %s" % error)
             return 1
         print("RCA195-SELFTEST: control accepted")
+    cases = mutation_cases(derived)
     for index, case in enumerate(cases, start=1):
         name, _relative, _old, _new, expected = case
         with tempfile.TemporaryDirectory(prefix="rca195-selftest-%02d-" % index) as directory:

@@ -22,12 +22,10 @@ overload of Drafts #538/#578 is not part of this slice and is not claimed.
 
 ## Source anchors
 
-Source anchors revalidated against `main` `d97fb04c2716221387b9a83358077e777574a808`
-(tree `68aff876303a9ba587cf6a69c360007b3280c885`). The two wrapper files below
-match that base. Main moved them since the prior reviewed S4 head: a test-hook
-wait wrapper and its header declaration sit before `validate()`, which shifts
-the anchors below without changing a guard. No path in the frozen reference
-tree is cited.
+Source anchors revalidated against `main` `a990379dd077346491017411a59445e32bd5f543`
+(tree `931fcb6bc20fff0e3e4c757c42c07a63647112f3`). The two wrapper files below
+are byte-identical at that base and at `d97fb04c`; main added no task-graph
+change since then. No path in the frozen reference tree is cited.
 
 | File | LF SHA-256 | Lines |
 | --- | --- | ---: |
@@ -55,7 +53,9 @@ What the graph admits today:
 - **Joint admission.** `admitted_input()` returns a readable view only when the
   graph is not stopped, no error was recorded, the version is non-zero, the
   published generation matches, and address and length are jointly the
-  graph-owned copy. Any one missing leaves the view empty.
+  graph-owned copy. The address check is storage identity
+  (`data == owned_bytes.data()`), not byte-content equality: a distinct buffer
+  with equal bytes is a foreign address. Any one missing leaves the view empty.
 - **Plane key.** `publish_plane()` accepts only channel <= 2, band <= 3,
   transform 0 and level 4 or 5, and at level 4 only band 0 (the wavelet4
   lowpass). The parsed guard yields `max_channel=2`, `max_band=3`,
@@ -81,20 +81,25 @@ rejected**. Accepted: a single producer with no edges; a consumer naming a
 declared band-0 producer; a consumer declaring the lowpass input before band 0
 by key. Rejected: an undeclared band-0 producer; another channel's band 0; a
 repeated band-0 input; duplicate task keys; a band-0/lowpass cycle; an empty
-graph. Joint-admission model: **1 admitted state, 10 refused single-field
+graph. Joint-admission model: **1 admitted state, 11 refused single-field
 variants** (stopped, error, zero version, foreign generation, null address,
-zero bytes, empty owned bytes, foreign address, length mismatch, missing owned
-bytes).
+zero bytes, empty owned bytes, foreign address, a same-content buffer with a
+different owner, length mismatch, missing owned bytes).
 
 ## Mutations and self-test
 
 `--self-test` copies the two sources and this record into a scratch tree,
 accepts the control, then applies one mutation per case and requires the
-contract to refuse it for its stated reason. 19 cases: 15 source mutations
-(`producer-existence` 4, `producer-relation` 1, `joint-admission` 4,
-`plane-key` 3, `plane-publication` 2, `typed-plane` 1), 3 documentation-record
+contract to refuse it for its stated reason. 26 cases: 20 source mutations
+(`producer-existence` 7, `producer-relation` 1, `joint-admission` 4,
+`plane-key` 4, `plane-publication` 2, `typed-plane` 2), 5 documentation-record
 mutations (frozen reference-tree path, unsanitized host path, required marker
-dropped) and 1 machine-record mutation (frozen reference-tree path).
+dropped, enumeration totals changed, stale source receipt) and 1 machine-record
+mutation (frozen reference-tree path). The complete producer lookup, the
+successor edge registration, the consuming task's edge operands, the
+publication key binding from `target.task.key` and the selected node from
+`sources[input]` are bound, so an inverted lookup, a constant source index or a
+publication key taken from another node is refused on its own.
 
 ## Current-base requalification (2026-12-28)
 

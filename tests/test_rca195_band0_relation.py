@@ -77,8 +77,29 @@ class CommittedRecordTests(unittest.TestCase):
         self.assertEqual(relation["rejected"], 6)
         joint = record["joint_admission"]
         self.assertEqual(joint["admitted"], 1)
-        self.assertEqual(joint["refused"], 10)
-        self.assertEqual(len(joint["refused_fields"]), 10)
+        self.assertEqual(joint["refused"], 11)
+        self.assertEqual(len(joint["refused_fields"]), 11)
+        self.assertIn("same_content_foreign_address", joint["refused_fields"])
+
+    def test_joint_admission_requires_the_owned_buffer_identity(self):
+        owned = bytearray(b"owned")
+        base = {
+            "generation": 7, "published_generation": 7, "version": 2,
+            "data": owned, "bytes": 5, "owned_bytes": owned,
+            "stopped": False, "error": False,
+        }
+        self.assertTrue(contract.admitted_input_model(base))
+        twin = dict(base)
+        twin["data"] = bytearray(b"owned")
+        self.assertEqual(twin["data"], twin["owned_bytes"])
+        self.assertIsNot(twin["data"], twin["owned_bytes"])
+        self.assertFalse(contract.admitted_input_model(twin))
+        for change in ({"stopped": True}, {"error": True}, {"version": 0},
+                       {"published_generation": 8}, {"data": None},
+                       {"bytes": 0}, {"bytes": 6}, {"owned_bytes": None}):
+            state = dict(base)
+            state.update(change)
+            self.assertFalse(contract.admitted_input_model(state), change)
 
     def test_source_region_lines_match_the_documented_anchors(self):
         record = contract.validate()
@@ -95,8 +116,10 @@ class CommittedRecordTests(unittest.TestCase):
 class RecordRefusalTests(unittest.TestCase):
     def test_reference_tree_path_is_refused_in_the_documentation_record(self):
         text = (ROOT / contract.RECORD_FILE).read_text(encoding="utf-8")
+        record = contract.validate()
         with self.assertRaisesRegex(contract.ContractError, "frozen reference-tree path"):
-            contract.check_documentation_text(text + "\n`upstream/Codec/decoder.c`\n")
+            contract.check_documentation_text(
+                text + "\n`upstream/Codec/decoder.c`\n", record)
 
     def test_reference_tree_path_is_refused_in_the_machine_record(self):
         mutated = deepcopy(contract.validate())
@@ -106,14 +129,38 @@ class RecordRefusalTests(unittest.TestCase):
 
     def test_unsanitized_host_path_is_refused_in_the_documentation_record(self):
         text = (ROOT / contract.RECORD_FILE).read_text(encoding="utf-8")
+        record = contract.validate()
         hostile = "C:" + chr(92) + "Users" + chr(92) + "example" + chr(92) + "out"
         with self.assertRaisesRegex(contract.ContractError, "unsanitized host path"):
-            contract.check_documentation_text(text + "\n" + hostile + "\n")
+            contract.check_documentation_text(text + "\n" + hostile + "\n", record)
 
     def test_required_marker_is_enforced(self):
         text = (ROOT / contract.RECORD_FILE).read_text(encoding="utf-8")
+        record = contract.validate()
         with self.assertRaisesRegex(contract.ContractError, "missing required marker"):
-            contract.check_documentation_text(text.replace("publish_plane", "publish_gate"))
+            contract.check_documentation_text(
+                text.replace("publish_plane", "publish_gate"), record)
+
+    def test_documented_enumeration_totals_are_bound_to_the_derived_counts(self):
+        text = (ROOT / contract.RECORD_FILE).read_text(encoding="utf-8")
+        record = contract.validate()
+        self.assertIn("560 examined, 30 admitted, 530", text)
+        stale = text.replace("560 examined, 30 admitted, 530",
+                             "560 examined, 31 admitted, 529", 1)
+        with self.assertRaisesRegex(contract.ContractError, "stale enumeration totals"):
+            contract.check_documentation_text(stale, record)
+
+    def test_stale_source_receipt_is_refused(self):
+        text = (ROOT / contract.RECORD_FILE).read_text(encoding="utf-8")
+        record = contract.validate()
+        digest = record["sources"][contract.SOURCE_CPP]["sha256"]
+        self.assertEqual(text.count(digest), 1)
+        stale = text.replace(digest, "0" * 64, 1)
+        with self.assertRaisesRegex(contract.ContractError, "stale source receipt"):
+            contract.check_documentation_text(stale, record)
+        # A source-only derivation (for example a structural line-movement probe)
+        # does not require the committed receipt to match the moved source.
+        contract.check_documentation_text(stale, record, check_receipt=False)
 
 
 class ScratchDriftTests(unittest.TestCase):
@@ -129,6 +176,18 @@ class ScratchDriftTests(unittest.TestCase):
              "if (producer == tasks.end()) return GraphError::None;",
              "producer-existence"),
             (contract.SOURCE_CPP,
+             "const auto producer = std::find_if(tasks.begin(), tasks.end(),",
+             "const auto producer = std::find_if_not(tasks.begin(), tasks.end(),",
+             "producer-existence"),
+            (contract.SOURCE_CPP,
+             "successors[static_cast<std::size_t>(producer - tasks.begin())].push_back(i);",
+             "successors[0].push_back(i);",
+             "producer-existence"),
+            (contract.SOURCE_CPP,
+             "const auto& inputs = tasks[i].inputs;",
+             "const auto& inputs = tasks[0].inputs;",
+             "producer-existence"),
+            (contract.SOURCE_CPP,
              "if (!(source.published_generation == generation_)) return view;",
              "if (false) return view;",
              "joint-admission"),
@@ -137,12 +196,22 @@ class ScratchDriftTests(unittest.TestCase):
              "if (key.channel > 3 || key.band > 3 || key.transform != 0 ||",
              "plane-key"),
             (contract.SOURCE_CPP,
+             "const TaskKey& key = target.task.key;",
+             "const TaskKey& key = nodes_[0].task.key;",
+             "plane-key"),
+            (contract.SOURCE_CPP,
              "if (check_signed_plane(claimed, true, key.level == 4) != PlaneStatus::Ok) return false;",
              "if (false) return false;",
              "plane-publication"),
             (contract.SOURCE_CPP,
              "if (source.task.key.channel != expected.channel || source.task.key.band != expected.band ||",
              "if (source.task.key.channel != expected.channel ||",
+             "typed-plane"),
+            (contract.SOURCE_CPP,
+             "const Node& source = nodes_[nodes_[node].sources[input]];\n"
+             "    // Guard (T4-IDENTITY)",
+             "const Node& source = nodes_[nodes_[node].sources[0]];\n"
+             "    // Guard (T4-IDENTITY)",
              "typed-plane"),
             (contract.SOURCE_H,
              "frame == b.frame && band == b.band;", "frame == b.frame;",
@@ -166,7 +235,7 @@ class ScratchDriftTests(unittest.TestCase):
         marker = "// Admission control (T1)."
         self.assertEqual(text.count(marker), 1)
         write_lf(path, text.replace(marker, "// extra note\n" + marker, 1))
-        record = contract.validate(self.root)
+        record = contract.validate(self.root, check_receipt=False)
         self.assertEqual(record["validate"]["signature_line"], 41)
         self.assertEqual(record["publish_plane"]["key_guard_line"], 258)
 
@@ -177,7 +246,7 @@ class SelfTestTests(unittest.TestCase):
                                 capture_output=True, text=True, timeout=300)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn("control accepted", result.stdout)
-        self.assertIn("RCA195-SELFTEST: PASS (19 cases refused for their stated reason)",
+        self.assertIn("RCA195-SELFTEST: PASS (26 cases refused for their stated reason)",
                       result.stdout)
         self.assertNotIn("WRONG-REASON", result.stdout)
         self.assertNotIn("SURVIVED", result.stdout)
