@@ -2,8 +2,10 @@
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Test-only child for P6 comparisons. It never needs a live corpus path."""
+from functools import partial
 import json
 import os
+import subprocess
 import sys
 from pathlib import Path
 from unittest import mock
@@ -112,7 +114,10 @@ def controls(work, compare, count, *, state=False):
     modes += ('state', 'limiter', 'previous', 'tamper', 'missing') + SCHEMA if state else ('tamper',)
     for mode in modes:
         output = work / mode
-        with mock.patch.dict(os.environ, P6_TEST_WORK=str(work), P6_TEST_MODE=mode):
+        # Restoring all of os.environ can drop unrelated empty values from
+        # subsequent Windows children. Pass these settings only at launch.
+        env = dict(os.environ, P6_TEST_WORK=str(work), P6_TEST_MODE=mode)
+        with mock.patch.object(subprocess, 'run', partial(subprocess.run, env=env)):
             try:
                 result = compare(Path(__file__).resolve(), output)
             except ValueError as error:
