@@ -303,6 +303,15 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_windows_sdk_snapshots.py")
     set_tests_properties(windows_sdk_corpus_contract windows_sdk_snapshot_contract
         windows_sdk_snapshot_optimized PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
+    # The P6 replay gates consume a corpus artifact after verifying it and hand
+    # the encoder child its inputs. Both must use the verified snapshot, so
+    # these controls are mandatory rather than corpus-dependent.
+    add_test(NAME p6_sdk_snapshot_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_p6_sdk_snapshot.py")
+    add_test(NAME p6_sdk_snapshot_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_p6_sdk_snapshot.py")
+    set_tests_properties(p6_sdk_snapshot_contract p6_sdk_snapshot_optimized
+        PROPERTIES LABELS "validation;reference-oracle;negative-control" TIMEOUT 120)
     # #364: the SDK gap generator must consume from the snapshot it verified.
     add_test(NAME sdk_gap_corpus_snapshot_contract
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_sdk_gap_corpus_snapshot.py")
@@ -387,6 +396,19 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/../ci/test_cuda_host_compiler.py")
     set_tests_properties(test_cuda_host_compiler_contract PROPERTIES
         LABELS "validation;toolchain" TIMEOUT 900)
+    # Issue #10 slice 1: bind README reference-corpus claims to committed metadata.
+    # Runner-free and stdlib-only; absent archive/raw bytes stay PENDING.
+    # Registered here so the standalone build, which returns before
+    # add_subdirectory(tests), also reaches both names exactly once.
+    add_test(NAME reference_corpus_claim_binding_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_claims.py")
+    add_test(NAME reference_corpus_claim_binding_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_claims.py")
+    set_tests_properties(reference_corpus_claim_binding_contract
+        reference_corpus_claim_binding_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
     # Issue #34 slice S4: the internal surface seam stays SDK-free and no public
     # header exposes it or includes an SDK header. Both Python modes run the
     # same scanner with planted-match controls; no SDK, GPU or corpus involved.
@@ -1747,6 +1769,15 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME p6_output_cli_integration COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/validate_p6_output_integration.py"
             --encoder $<TARGET_FILE:hypercine_encode_filmscan3>)
+        # Issue #364: the six-profile measurement must read its index, manifests
+        # and packets from the snapshots the corpus inventory pinned. Without
+        # these, re-opening a path after verification stays green.
+        add_test(NAME p6_profile_measure_contract COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_profile_measure.py")
+        add_test(NAME p6_profile_measure_optimized COMMAND "${Python3_EXECUTABLE}" -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_profile_measure.py")
+        set_tests_properties(p6_profile_measure_contract p6_profile_measure_optimized
+            PROPERTIES LABELS "quality;oracle-contract" TIMEOUT 180)
         set_tests_properties(p6_output_ownership_contract p6_output_ownership_optimized
             filmscan3_output_safety filmscan3_output_transaction p6_output_cli_integration
             PROPERTIES LABELS "output-safety;negative-control" TIMEOUT 180)
@@ -1794,7 +1825,8 @@ if(HYPERCINE_BUILD_STANDALONE)
                 --report "${CMAKE_CURRENT_BINARY_DIR}/sdk-gap-report.json" --expect-negative-ramp)
             add_test(NAME p6_sdk_gap_comparison_negatives COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_sdk_gap_integration.py"
-                --corpus "${HYPERCINE_SDK_GAP_CORPUS_ROOT}")
+                --corpus "${HYPERCINE_SDK_GAP_CORPUS_ROOT}"
+                --index-sha256 "${HYPERCINE_SDK_GAP_INDEX_SHA256}")
             set_tests_properties(p6_sdk_gap_comparison_negatives PROPERTIES
                 LABELS "reference-oracle;negative-control" TIMEOUT 3600)
             add_test(NAME p6_sdk_gap_sequences COMMAND "${Python3_EXECUTABLE}"
