@@ -9,6 +9,7 @@
 // library is linked; the loader is resolved at runtime.
 #include "opencl_frontend.h"
 #include "opencl_api.h"
+#include "filmscan3_opencl.h"
 
 #include <algorithm>
 #include <cstdint>
@@ -141,6 +142,14 @@ const LoadState& Runtime() {
         Bind(a.handle, a.clSetKernelArg, "clSetKernelArg");
         Bind(a.handle, a.clEnqueueNDRangeKernel, "clEnqueueNDRangeKernel");
         Bind(a.handle, a.clEnqueueReadBuffer, "clEnqueueReadBuffer");
+#if defined(__APPLE__)
+        Bind(a.handle, a.clEnqueueMapBuffer, "clEnqueueMapBuffer");
+        Bind(a.handle, a.clEnqueueUnmapMemObject, "clEnqueueUnmapMemObject");
+        if (!a.clEnqueueMapBuffer || !a.clEnqueueUnmapMemObject) {
+            s.error = "Apple OpenCL requires buffer mapping and unmapping for readback";
+            return s;
+        }
+#endif
         if (!a.clGetPlatformIDs || !a.clGetPlatformInfo || !a.clGetDeviceIDs || !a.clGetDeviceInfo ||
             !a.clCreateContext || !a.clReleaseContext || !a.clCreateBuffer ||
             !a.clReleaseMemObject || !a.clCreateProgramWithSource || !a.clBuildProgram ||
@@ -327,24 +336,39 @@ __kernel void color(__global const uchar* src,__global short* Y,__global short* 
  Y[y*ystride+x]=(short)channel(r,g,b,1499,5029,507,1024);
  if(!(x&1)){int i=y*cstride+x/2; Cr[i]=(short)channel(r,g,b,3596,-3268,-327,8192); Cb[i]=(short)channel(r,g,b,-827,-2768,3596,8192);}
 }
-__kernel void wave(__global const short* src,__global short* lo,__global short* hi,int w,int h,int vertical,int istride,int ostride){
- int x=(int)get_global_id(0),y=(int)get_global_id(1); int n=vertical?h:w; int c=vertical?y:x;
- if(x>=(vertical?w:w/2)||y>=(vertical?h/2:h)) return;
- int base=vertical?x:y*istride; int step=vertical?istride:1; int a=c*2;
- int s0=src[base+a*step],s1=src[base+(a+1)*step]; int p;
- if(c==0) p=fd(5*src[base]-11*src[base+step]+4*src[base+2*step]+4*src[base+3*step]-src[base+4*step]-src[base+5*step]+4,8);
- else if(c<n/2-1) p=fd(-src[base+(a-2)*step]-src[base+(a-1)*step]+src[base+(a+2)*step]+src[base+(a+3)*step]+4,8)+s0-s1;
- else p=fd(11*s0-5*s1-4*src[base+(a-1)*step]-4*src[base+(a-2)*step]+src[base+(a-3)*step]+src[base+(a-4)*step]+4,8);
- int i=y*ostride+x; lo[i]=(short)sat(s0+s1); hi[i]=(short)sat(p);
+int tap(int value, int prescale) { return prescale == 2 ? fd(value + 3, 4) : value; }
+__kernel void wave(__global const short* src, __global short* lo, __global short* hi,
+                   int w, int h, int vertical, int istride, int ostride, int prescale) {
+ int x = (int)get_global_id(0), y = (int)get_global_id(1);
+ if (x >= (vertical ? w : w/2) || y >= (vertical ? h/2 : h)) return;
+ int n = vertical ? h : w, c = vertical ? y : x;
+ int step = vertical ? istride : 1, base = vertical ? x : y*istride;
+ // The two edges use one-sided six-tap filters. n is even and at least 6.
+ int start = clamp(2*c - 2, 0, n - 6);
+ __global const short* line = src + base + start*step;
+ int t0 = tap(line[0], prescale),      t1 = tap(line[step], prescale);
+ int t2 = tap(line[2*step], prescale), t3 = tap(line[3*step], prescale);
+ int t4 = tap(line[4*step], prescale), t5 = tap(line[5*step], prescale);
+ int high;
+ if (c == 0) high = fd(5*t0 - 11*t1 + 4*t2 + 4*t3 - t4 - t5 + 4, 8);
+ else if (c == n/2 - 1) high = fd(t0 + t1 - 4*t2 - 4*t3 + 11*t4 - 5*t5 + 4, 8);
+ else high = fd(-t0 - t1 + t4 + t5 + 4, 8) + t2 - t3;
+ // Lowpass rounds the original pair once, never the two rounded taps.
+ int pair = base + 2*c*step, i = y*ostride + x;
+ lo[i] = (short)sat(tap((int)src[pair] + src[pair + step], prescale));
+ hi[i] = (short)sat(high);
 }
 )CLC";
 
-uint64_t Fnv1a64(const void* data, size_t bytes) {
-    const auto* p = static_cast<const unsigned char*>(data);
-    uint64_t hash = 1469598103934665603ull;
-    for (size_t i = 0; i < bytes; ++i) { hash ^= p[i]; hash *= 1099511628211ull; }
+constexpr uint64_t Fnv1a64(const char* data, size_t bytes) {
+    uint64_t hash = 14695981039346656037ull;
+    for (size_t i = 0; i < bytes; ++i) {
+        hash ^= static_cast<unsigned char>(data[i]);
+        hash *= 1099511628211ull;
+    }
     return hash;
 }
+static_assert(Fnv1a64("hello", 5) == 0xa430d84680aabd0bull, "OpenCL source fingerprint");
 
 struct Staging {
     AlignedVector<uint8_t> bytes;
@@ -361,7 +385,7 @@ std::string detail::ErrorName(cl_int status) {
     static const Entry table[] = {
         {0, "CL_SUCCESS"}, {-1, "CL_DEVICE_NOT_FOUND"}, {-2, "CL_DEVICE_NOT_AVAILABLE"},
         {-4, "CL_MEM_OBJECT_ALLOCATION_FAILURE"}, {-5, "CL_OUT_OF_RESOURCES"},
-        {-6, "CL_OUT_OF_HOST_MEMORY"}, {-11, "CL_BUILD_PROGRAM_FAILURE"},
+        {-6, "CL_OUT_OF_HOST_MEMORY"}, {-11, "CL_BUILD_PROGRAM_FAILURE"}, {-12, "CL_MAP_FAILURE"},
         {-30, "CL_INVALID_VALUE"}, {-31, "CL_INVALID_DEVICE_TYPE"}, {-33, "CL_INVALID_DEVICE"},
         {-34, "CL_INVALID_CONTEXT"}, {-36, "CL_INVALID_COMMAND_QUEUE"},
         {-38, "CL_INVALID_MEM_OBJECT"}, {-44, "CL_INVALID_PROGRAM"},
@@ -409,6 +433,9 @@ struct OpenCLFrontend::Impl {
     size_t limit = 0;
     uint64_t dispatches = 0, successful_reads = 0, injected_failures = 0;
     bool is_poisoned = false, fail_final_read = false;
+#if defined(__APPLE__)
+    bool fail_final_unmap = false;
+#endif
     unsigned buffers_live = 0, buffers_created = 0;
     size_t bytes_live = 0, peak_bytes = 0;
     std::string build_log, fingerprint;
@@ -479,6 +506,35 @@ struct OpenCLFrontend::Impl {
               "enqueue kernel");
         ++dispatches;
     }
+#if defined(__APPLE__)
+    // The Apple OpenCL blocking buffer read retained a Metal copy pipeline
+    // per queue on M2 Pro. A read-only map avoids that copy path. Keep the
+    // caller's storage untouched until all maps have been released.
+    cl_int read_mapped(cl_mem m, size_t n, void* staging_dst, bool final) {
+        cl_int status = CL_SUCCESS;
+        void* ptr = api->clEnqueueMapBuffer(queue, m, CL_TRUE, CL_MAP_READ, 0, n,
+                                            0, nullptr, nullptr, &status);
+        if (status != CL_SUCCESS) return status;
+        if (!ptr) return CL_MAP_FAILURE;
+        // On an early exit or a rejected unmap enqueue, make one cleanup
+        // attempt while the buffer and its in-order queue are still alive.
+        auto cleanup_map = [this, m](void* address) noexcept {
+            if (api->clEnqueueUnmapMemObject(queue, m, address, 0, nullptr, nullptr) == CL_SUCCESS)
+                api->clFinish(queue);
+        };
+        std::unique_ptr<void, decltype(cleanup_map)> mapping(ptr, cleanup_map);
+        std::memcpy(staging_dst, mapping.get(), n);
+        if (final && fail_final_unmap) {
+            fail_final_unmap = false;
+            ++injected_failures;
+            return CL_OUT_OF_RESOURCES;
+        }
+        status = api->clEnqueueUnmapMemObject(queue, m, mapping.get(), 0, nullptr, nullptr);
+        if (status != CL_SUCCESS) return status;
+        mapping.release(); // The queue now owns the unmap. Never enqueue it twice.
+        return api->clFinish(queue);
+    }
+#endif
     void read(cl_mem m, size_t n, void* p, bool final) {
         cl_int e;
         if (final && fail_final_read) {
@@ -487,7 +543,11 @@ struct OpenCLFrontend::Impl {
             // Emulate an unsuccessful enqueue, without submitting this read.
             e = CL_OUT_OF_RESOURCES;
         } else {
+#if defined(__APPLE__)
+            e = read_mapped(m, n, p, final);
+#else
             e = api->clEnqueueReadBuffer(queue, m, CL_TRUE, 0, n, p, 0, nullptr, nullptr);
+#endif
         }
         if (e != CL_SUCCESS) {
             // Preserve staging and refuse reuse after a real read failure.
@@ -574,6 +634,12 @@ void OpenCLFrontend::fail_next_final_read_for_testing() {
     impl_->ensure_healthy();
     impl_->fail_final_read = true;
 }
+#if defined(__APPLE__)
+void OpenCLFrontend::fail_next_final_unmap_for_testing() {
+    impl_->ensure_healthy();
+    impl_->fail_final_unmap = true;
+}
+#endif
 uint64_t OpenCLFrontend::successful_read_count() const noexcept { return impl_->successful_reads; }
 uint64_t OpenCLFrontend::injected_failure_count() const noexcept { return impl_->injected_failures; }
 bool OpenCLFrontend::poisoned() const noexcept { return impl_->is_poisoned; }
@@ -630,8 +696,10 @@ void OpenCLFrontend::ConvertBgra(const uint8_t* data, size_t bytes, int w, int h
     impl_->staging.reset();
 }
 void OpenCLFrontend::ForwardHorizontal26(const int16_t* src, int w, int h, int ss, int16_t* low,
-                                         int ls, int16_t* high, int hs) {
+                                         int ls, int16_t* high, int hs, int prescale) {
     impl_->ensure_healthy();
+    if (prescale != 0 && prescale != 2)
+        throw std::invalid_argument("OpenCL horizontal prescale must be 0 or 2");
     if (!src || !low || !high || w < 6 || (w & 1) || h < 1 || ss < w || ls < w / 2 || hs < w / 2)
         throw std::invalid_argument("invalid horizontal geometry, pointers or strides");
     plane_extent(size_t(ss), size_t(h), size_t(w));
@@ -662,6 +730,7 @@ void OpenCLFrontend::ForwardHorizontal26(const int16_t* src, int w, int h, int s
     impl_->arg(k, 5, sizeof(vertical), &vertical);
     impl_->arg(k, 6, sizeof(istride), &istride);
     impl_->arg(k, 7, sizeof(ostride), &ostride);
+    impl_->arg(k, 8, sizeof(prescale), &prescale);
     impl_->run(k, size_t(w / 2), size_t(h));
     impl_->read(b.mem, outbytes, l.data(), false);
     impl_->read(c.mem, outbytes, r.data(), true);
@@ -691,7 +760,7 @@ void OpenCLFrontend::ForwardVertical26(const int16_t* src, int w, int h, int ss,
     Impl::Mem a = impl_->make_buffer(CL_MEM_READ_ONLY, inbytes, input.data(), "vertical input");
     Impl::Mem b = impl_->make_buffer(CL_MEM_READ_WRITE, outbytes, nullptr, "vertical low");
     Impl::Mem c = impl_->make_buffer(CL_MEM_READ_WRITE, outbytes, nullptr, "vertical high");
-    int vertical = 1, istride = int(pitch), ostride = int(pitch);
+    int vertical = 1, istride = int(pitch), ostride = int(pitch), prescale = 0;
     cl_kernel k = impl_->wave_kernel;
     impl_->arg(k, 0, sizeof(a.mem), &a.mem);
     impl_->arg(k, 1, sizeof(b.mem), &b.mem);
@@ -701,11 +770,60 @@ void OpenCLFrontend::ForwardVertical26(const int16_t* src, int w, int h, int ss,
     impl_->arg(k, 5, sizeof(vertical), &vertical);
     impl_->arg(k, 6, sizeof(istride), &istride);
     impl_->arg(k, 7, sizeof(ostride), &ostride);
+    impl_->arg(k, 8, sizeof(prescale), &prescale);
     impl_->run(k, size_t(w), size_t(h / 2));
     impl_->read(b.mem, outbytes, l.data(), false);
     impl_->read(c.mem, outbytes, r.data(), true);
     copy_out(l, low, ls, w, h / 2, ostride);
     copy_out(r, high, hs, w, h / 2, ostride);
     impl_->staging.reset();
+}
+
+namespace {
+standalone::FilmScan3Geometry checked_geometry(standalone::FilmScan3Geometry g) {
+    standalone::ValidateFilmScan3Geometry(g);
+    if (g.width > standalone::kMaxDimension || g.height > standalone::kMaxDimension)
+        throw std::invalid_argument("OpenCL geometry exceeds host plane dimensions");
+    return g;
+}
+}
+
+FilmScanFrontend::FilmScanFrontend(standalone::FilmScan3Geometry geometry, DevicePolicy policy)
+    : geometry_(checked_geometry(geometry)), stages_(policy) {}
+
+standalone::Planes FilmScanFrontend::Convert(const uint8_t* input, size_t bytes, int w, int h,
+                                            size_t stride) {
+    if (w != geometry_.width || h != geometry_.height)
+        throw std::invalid_argument("OpenCL BGRA geometry differs from session");
+    standalone::detail::ValidateFilmScan3Input(input, bytes, w, h, stride);
+    using standalone::Plane;
+    standalone::Planes color{Plane(w, h), Plane(w / 2, h), Plane(w / 2, h)};
+    stages_.ConvertBgra(input, bytes, w, h, stride, color[0].pixels.data(), color[0].stride,
+                        color[1].pixels.data(), color[2].pixels.data(), color[1].stride);
+    return color;
+}
+
+standalone::WaveletLevel FilmScanFrontend::Forward(const standalone::Plane& input, int prescale) {
+    standalone::detail::ValidateWaveletInput(input, prescale);
+    using standalone::Plane;
+    const int w = input.width / 2, h = input.height / 2;
+    Plane low(w, input.height), high(w, input.height);
+    stages_.ForwardHorizontal26(input.pixels.data(), input.width, input.height, input.stride,
+                                low.pixels.data(), low.stride, high.pixels.data(), high.stride, prescale);
+    standalone::WaveletLevel level{{Plane(w, h), Plane(w, h), Plane(w, h), Plane(w, h)}};
+    auto& bands = level.bands;
+    stages_.ForwardVertical26(low.pixels.data(), w, input.height, low.stride,
+                              bands[0].pixels.data(), bands[0].stride,
+                              bands[2].pixels.data(), bands[2].stride);
+    stages_.ForwardVertical26(high.pixels.data(), w, input.height, high.stride,
+                              bands[1].pixels.data(), bands[1].stride,
+                              bands[3].pixels.data(), bands[3].stride);
+    return level;
+}
+
+standalone::detail::FrontendFrame FilmScanFrontend::TransformPlanes(
+    const standalone::Planes& planes, bool audit) {
+    standalone::ValidateFilmScan3Planes(planes, geometry_);
+    return standalone::detail::WaveletPyramid(*this, planes, audit);
 }
 }}

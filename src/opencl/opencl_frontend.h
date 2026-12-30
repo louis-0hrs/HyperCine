@@ -66,6 +66,11 @@ public:
     // next otherwise valid stage. The previous reads must have succeeded.
     // Any read failure poisons this instance; create a new one to recover.
     void fail_next_final_read_for_testing();
+#if defined(__APPLE__)
+    // Fail after copying the final map into private staging. The scoped
+    // mapping still has to unmap and no caller output may be published.
+    void fail_next_final_unmap_for_testing();
+#endif
     std::uint64_t successful_read_count() const noexcept;
     std::uint64_t injected_failure_count() const noexcept;
     bool poisoned() const noexcept;
@@ -77,9 +82,11 @@ public:
     void ConvertBgra(const std::uint8_t* data, std::size_t bytes, int width, int height,
                      std::size_t stride, std::int16_t* y, int y_stride,
                      std::int16_t* cr, std::int16_t* cb, int c_stride);
+    // Prescale 2 rounds each highpass tap and the lowpass pair sum separately.
+    // The other horizontal stages and all vertical stages are unscaled.
     void ForwardHorizontal26(const std::int16_t* src, int width, int height, int src_stride,
                              std::int16_t* low, int low_stride,
-                             std::int16_t* high, int high_stride);
+                             std::int16_t* high, int high_stride, int prescale = 0);
     void ForwardVertical26(const std::int16_t* src, int width, int height, int src_stride,
                            std::int16_t* low, int low_stride,
                            std::int16_t* high, int high_stride);
