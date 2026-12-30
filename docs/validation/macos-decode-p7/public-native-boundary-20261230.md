@@ -1,0 +1,141 @@
+<!-- Copyright (c) 2026 HyperCine Contributors.
+Dual-licensed under the MIT License or Apache License, Version 2.0.
+See LICENSE-MIT and LICENSE-APACHE for details. -->
+
+# P7.A · Native CPU results for the public SDK AVI
+
+[Issue #47](https://github.com/louis-0hrs/HyperCine/issues/47) · 30 December 2026 · Apple M2 Pro, macOS 26.5.2 arm64
+
+**Native AVI output remains BLOCKED.** The opt-in CpuHost decoder produced
+**0 of 24 pictures at each resolution**. The success exit of this optional
+audit means the refusal and the separate recovery check reproduced. If a
+new decoder accepts these packets, review its outputs and replace this
+observation with a pixel comparison against an independently qualified
+reference. Do not retain a refusal as a product requirement.
+
+| Input and stage | Result per run |
+|---|---|
+| Unchanged `upstream/Example/videos/CFHDsample422.AVI` | 6,869,096 bytes, 24 distinct video packets, 6,864,404 bytes of payload |
+| FFprobe 7.0 packet identity | 24/24 sizes, hashes, timestamps, durations and flags matched the [public fixture](public-sdk-fixture.json) |
+| FFmpeg 7.0 `cfhd` | 24/24 ordered 1920×1080 YUV422p10LE outputs matched the same fixture, 23 distinct frames |
+| `ParseCineFormSampleValidated` with offset 24 | 24/24 accepted, 30 band descriptors each |
+| `ParseCineFormCpuHostSample` | 24/24 returned `InvalidSample` |
+| CpuHost Full, Half, Quarter, Eighth | 96 failed tickets, no output |
+| Independent 128×128 Windows control, Full | 97 recoveries on the same slot, 3,178,496 exact p10 comparisons |
+
+## First observed boundary
+
+At offset 32 of **every packet payload**, the big-endian tag and value
+are `00 47 00 78`, input format **+71, 120**. The current [CPU profile
+check](../../../src/core/decode_parser.cpp) only skips tag 71 as
+optional-signed metadata before the channels. The positive form enters the
+`invalid CPU advisory tag` rejection. An isolated diagnostic using the same
+`ParseSample` checks with the optional error string enabled returned that
+first diagnostic on all 24 originals. The committed probe uses the regular
+parser entry points, verifies the bytes at that offset and checks the public
+API independently.
+
+The accepted [Windows control](../../../tests/fixtures/windows-oracle/control.cfhd)
+has `ff b9 00 0c` at offset 32, **−71, 12**. Changing only that tag to
+`00 47` in memory reproduced `InvalidSample`. Restoring the original
+control gave the exact [SDK p10 picture](../../../tests/fixtures/windows-oracle/control.sdk-p10).
+No AVI packet was altered to try to obtain a picture. The tag observation
+does not establish that ignoring the field would be safe or sufficient.
+Other profile or reconstruction limits may follow.
+
+The [CpuHost picture study](../CPU_HOST_PICTURE.md) and the [separate
+Mac replay](https://github.com/louis-0hrs/HyperCine/pull/829#issuecomment-8205323697)
+cover different packets. The replay measured 336 HD inputs at four
+resolutions, with six UHD inputs outside that profile. None supplies the
+missing original SDK picture for this AVI. An independent SDK capture for
+the identical 24 packets with a verified layout and range mapping is still
+required for pixel parity. FFmpeg is an interoperability observation here.
+The implementation and safety decisions in #13, #14 and #16 remain separate.
+
+## What the optional audit checks
+
+The [driver](../../../tests/macos_decode_portability/check_native_boundary.py)
+pins the manifest, original media and both control files. It checks the
+24 adjacent `00dc` chunks between `movi` and `idx1` in this one file
+against the ordered FFprobe sizes and hashes. The native input is the
+original control, its SDK p10 pixels and 24 little-endian uint32 lengths
+each followed by the corresponding original payload. Two fresh processes
+receive separate temporary copies. Each has a 30 s bound, a 256 byte
+stdout limit and zero allowed stderr bytes. The executable digest is
+checked before starting and after each run.
+
+The [native probe](../../../tests/macos_decode_portability/native_public_boundary.cpp)
+requests one worker and one slot, planar top-down 10-bit Y/Cb/Cr, BT.709
+VideoSystems. Each refusal must return a ticket with `Failed` and
+`InvalidSample` on both poll and wait. Host and device queries must clear
+their outputs, resubmission must be busy until release, and release must
+succeed exactly once. After each of the 96 refusals and the changed
+control, the original control must get a fresh ticket on that decoder.
+The old ticket must have no output. All 32,768 active values per recovery,
+including the last chroma sample, must equal the fixed SDK control.
+The count covers repeated checks of **one** positive picture.
+
+## Reproduce
+
+Codec base `d0f57f3581c2762df200f836e0822917f93ad7e3`, tree
+`f298cf377c1c3bc46d3c355614b6e9a72c60820a`. Use the audit sources next
+to this report. Native AppleClang 21.0.0.21000101, CMake 3.31.5, Ninja
+1.13.2, CPU-only Release with required external decode. The eight focused
+tests include the existing P7 fixture, host picture and reduced reference
+checks. The refusal probe runs separately and adds no CTest gate.
+
+```sh
+cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=Release \
+  -DCMAKE_OSX_ARCHITECTURES=arm64 -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+  -DHYPERCINE_BUILD_STANDALONE=ON -DHYPERCINE_BUILD_UPSTREAM=OFF \
+  -DHYPERCINE_BUILD_TESTS=ON -DHYPERCINE_BUILD_BENCHMARKS=OFF \
+  -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_VULKAN=OFF \
+  -DHYPERCINE_ENABLE_METAL=OFF -DHYPERCINE_ENABLE_OPENCL=OFF \
+  -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=ON
+cmake --build build --parallel 2
+ctest --test-dir build -C Release --no-tests=error --output-on-failure \
+  -R '^(cpu_host_picture|cpu_host_picture_reduced|cpu_host_encoder_packets|test_decoder_cpu|reduced_decode_reference|p7_.*)$'
+HYPERCINE_STANDALONE_CTEST_JOBS=2 python3 -B ci/run_standalone.py --build-dir build --system Darwin --machine arm64
+clang++ -std=c++17 -arch arm64 -O3 -DNDEBUG -Wall -Wextra -Werror -pedantic-errors -Iinclude \
+  tests/macos_decode_portability/native_public_boundary.cpp \
+  build/libhypercine_decoder.a build/libhypercine_decode_core.a \
+  build/libhypercine_cpu_isa.a build/libhypercine_quality_state.a -o build/p7_public_boundary
+shasum -a 256 build/p7_public_boundary
+```
+
+Verify the build and set `P7_SHA` to its SHA-256. A changed input,
+executable or observation should stop the audit.
+
+```sh
+for opt in -B -BO; do
+  python3 "$opt" tests/macos_decode_portability/test_native_boundary.py || exit 1
+  python3 "$opt" tests/macos_decode_portability/check_native_boundary.py \
+    --verify-refusal build/p7_public_boundary "$P7_SHA" || exit 1
+done
+```
+
+## Local checks and identities
+
+- Release **8/8** focused in 4.04 s and **266/266** strict in 345.70 s,
+  no skips. Python 3.9.6
+  and 3.12.16 passed **4/4** portable controls in both modes. The observed
+  refusal reproduced in both native processes in all four invocations.
+- Release and ASan/UBSan each rejected nine changed input streams. Cases
+  covered the control tag, first and last control pixel bytes, excessive
+  size, first and last AVI packet tags, missing packets, final truncation
+  and a trailing byte. Clean input succeeded before and after each set.
+  Four malformed CLI invocations gave a fixed diagnostic without paths.
+  LeakSanitizer was disabled. A separate Release `leaks --atExit` run
+  reported zero leaks.
+
+| Artifact | SHA-256 |
+|---|---|
+| Public AVI | `18baa60e401a9ebddddb5691d1c23c48ab1e26bc6f6cbc1aaa5b00869a2ccb44` |
+| Public JSON index | `9779aad17186a11ed3a9c54b275687453367c38a36c28f3389be27dc32e5f902` |
+| Windows control | `2d9d57e3bd9334eca6e9a2e26b27df8a05555ee910bc673cdf0bd44a2671e411` |
+| Windows SDK p10 | `816499be6629179393e20af57e066a295c909a03d3dcc9326ab9568dfce48d75` |
+| Temporary native input, 6,939,220 bytes | `a192c3c71e78cecab52a878890150c1c2d81765e20371253ec2ad462061ca2dc` |
+| Release probe | `7819e6b6469ffc5713e0c7c20c2ec62b93165d8f9aadba8899ce3fb3422f3d72` |
+| ASan and UBSan probe | `f8a5cbb5340e1bb122aee09d9da0a5652e4a8285e9f4ce4d408e151e115a5196` |
+| Focused JUnit | `a7250575fdebc7e89b1ce678fc6e3be3dfcdad231e47398d242c4c59f71fb9ec` |
+| Strict JUnit | `af6b307f20526d8103966103bfb91363f170eeaa17ec8eaff3033e435bb5a20a` |
