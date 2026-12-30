@@ -9,6 +9,7 @@ import io
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import stat
 import subprocess
@@ -364,10 +365,15 @@ class SyntheticLedgerTests(unittest.TestCase):
     def delayed_git_root(temp, delay, marker=False):
         root = isolated_root(temp)
         hook = Path(temp) / "vc5-fsmonitor-hook.sh"
+        # Minimal Git for Windows includes sh but may omit the sleep utility.
+        # Quote the running interpreter for the hook's POSIX shell, including
+        # Windows paths with spaces. Never report completion if the delay fails.
+        wait = shlex.join([Path(sys.executable).as_posix(), "-I", "-B", "-S", "-c",
+                           f"import time; time.sleep({delay!r})"])
         script = (
             "#!/bin/sh\n"
             'if [ "$1" = "version" ]; then echo 1; exit 0; fi\n'
-            "sleep %s\n" % delay)
+            f"{wait} || exit 1\n")
         if marker:
             # The probe is killed before this hook finishes, so nothing reads
             # its output; writing the marker and exiting avoids a broken pipe.
