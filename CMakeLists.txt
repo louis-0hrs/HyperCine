@@ -161,7 +161,7 @@ function(hypercine_register_sdk_free_contracts)
         test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
         PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
     set_tests_properties(test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
-        PROPERTIES TIMEOUT 120)
+        PROPERTIES TIMEOUT 360)
     add_test(NAME test_vc5_artifact_scan COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan.py")
     add_test(NAME test_vc5_artifact_scan_optimized COMMAND "${Python3_EXECUTABLE}" -B -O

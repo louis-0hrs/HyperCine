@@ -196,7 +196,14 @@ aggregate deadline plus startup, hashing and output, while packet-only and
 inspector callers keep their smaller bounds. On timeout the ledger CLI prints
 the fixed `{"error":"LEDGER_REFUSED","reason":"GIT_IDENTITY_TIMEOUT"}` and exits
 1 without emitting a ledger; neither the command nor a path is echoed. The
-registered CTest `TIMEOUT 120` for the ledger pair is unchanged.
+registered CTest timeout for the ledger pair was `TIMEOUT 120` at this slice.
+On 2026-12-30 the real-Git delay fixtures drove two standalone runs of the
+29-test suite to 115.26 s and 119.04 s on a 16-vCPU Windows guest, and a
+two-job strict gate hit `Timeout 120.04 sec` in normal mode while the
+optimized pair passed in 115.79 s. The registered ceiling is now 360 s in
+`CMakeLists.txt`, `ci/run_standalone.py` and `ci/test_standalone_gate.py`,
+about 3x the slowest measured value; the suite, its assertions and its fixture
+deadlines are unchanged.
 
 ### Verify a receipt instead of trusting it
 
@@ -472,7 +479,7 @@ The standalone mandatory list contains all twelve VC-5 names (the ten
 inspector/ledger/scanner names plus the two S4 encoder names), and
 `validate_vc5_commands` binds each name to exactly one CTest entry: the exact
 command array, the `{validation, vc5-structure}` label set and the numeric
-timeout (30 s, 120 s for the ledger pair, 45 s for the mutation pair). The
+timeout (30 s, 360 s for the ledger pair, 45 s for the mutation pair). The
 encoder target is derived from the resolved build directory and compared through
 the path class, `.exe` included on Windows, so no host-specific absolute path
 is hardcoded. A missing or duplicate entry or a wrong option, file, label,
