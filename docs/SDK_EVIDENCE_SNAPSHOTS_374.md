@@ -151,18 +151,17 @@ They do not require or mutate a private corpus.
 
 ## Remaining work and qualification limits
 
-The P6 replay gates still need their own correction. In
-`tools/p6_sdk_gap_gate.py` and `tools/p6_windows_sdk_gate.py`, the encoder receives
-original input paths after verification. A complete repair must copy verified
-input bytes into an exclusively owned staging directory and pass those copies
-to the child process. Reference manifests, traces, packets and transfer indexes
-must likewise be interpreted from hash-bound bounded snapshots. Merely bounding
-a later `read_bytes()` would leave the child-process handoff unprotected.
-
-That separate correction is recorded in
-[the P6 gate snapshot and handoff receipt](validation/P6_GATE_SNAPSHOT_HANDOFF_364_20261210.md);
-it does not extend this document's own snapshot contract to those callers or
-qualify them beyond its stated controls.
+The P6 replay gates now stage their verified inputs. In
+`tools/p6_sdk_gap_gate.py` and `tools/p6_windows_sdk_gate.py`, the encoder
+receives copies written into an exclusively owned staging directory inside the
+run; the verified corpus paths are never handed to the child. Reference
+manifests, traces, packets, transfer indexes and the capture source are read
+once with an explicit budget and interpreted from those same hash-bound bytes,
+so a replacement of the path after the gate started cannot change what it
+consumed. The correction and its controls are recorded in
+[the P6 gate snapshot and handoff receipt](validation/P6_GATE_SNAPSHOT_HANDOFF_364_20261210.md).
+That correction does not extend this document's own snapshot contract to other
+callers or qualify them beyond its stated controls.
 
 Other reader work listed in the parent audit remains open. This patch does not
 import the separate #361/#370 lineage or resolve its historical publication

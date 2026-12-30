@@ -8928,8 +8928,8 @@ class RequiredCommandSafetyContinuationContentTests(_Vc5ContentBase, unittest.Te
     }
     FILES = {
         'docs/SAFETY_CONTINUATION_20261112.md': (
-            11318,
-            '201c8276032fced003e4983d8976e56963ca3b6e04b4f32f48b8b283248f8643',
+            11499,
+            '67fed577c148e8364371ce8b347dce2d02a586a5b99e8e63803445aee74bb8f6',
             153, 'markdown'),
         'docs/FUNDAMENTAL_SAFETY_FOLLOWUP_20261112.md': (
             7917,
@@ -8948,9 +8948,9 @@ class RequiredCommandSafetyContinuationContentTests(_Vc5ContentBase, unittest.Te
             'a3856338ad755842501d739fabeebcd1b1c47eff854aeebf523912799e0c299d',
             138, 'markdown'),
         'docs/SDK_EVIDENCE_SNAPSHOTS_374.md': (
-            9708,
-            '14d766ef094d9a8fab403829774784f9f27cde6ec09c12682a873f55cde05e9d',
-            171, 'markdown'),
+            9720,
+            'cc87f433366932e2ec19ccf2da1c34d2953c7bc9b72647b66d334d2c7accfd3f',
+            170, 'markdown'),
         'docs/validation/SAFETY_CONTINUATION_20261112.json': (
             13057,
             'f2683b145e87c4c1fc02fbed03c9985dfa7825781cbb8cb7b6231290ccc9b75e',
