@@ -859,6 +859,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_property(TARGET benchmark_neon_wavelet PROPERTY INCLUDE_DIRECTORIES
             "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
             "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        # Issue #257 S1 measures real pairs only when requested. The
+        # deterministic admission test below runs without a timed matrix.
+        add_executable(benchmark_hash_cost benchmarks/benchmark_hash_cost.cpp)
+        target_link_libraries(benchmark_hash_cost PRIVATE hypercine_standalone)
+        set_property(TARGET benchmark_hash_cost PROPERTY INCLUDE_DIRECTORIES
+            "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include")
     endif()
     if(HYPERCINE_BUILD_TESTS)
         enable_testing()
@@ -1679,6 +1686,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_quantize_simd PRIVATE hypercine_standalone hypercine_cpu_isa)
         add_test(NAME filmscan3_quantize_simd COMMAND test_quantize_simd)
         set_tests_properties(filmscan3_quantize_simd PROPERTIES LABELS "cpu;simd;filmscan3" TIMEOUT 180)
+        # The standalone CI build disables benchmarks. Exercise the same
+        # sample checks there with fixed inputs and no timing threshold.
+        add_executable(test_hash_cost_samples tests/test_hash_cost_samples.cpp)
+        target_link_libraries(test_hash_cost_samples PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_hash_cost_samples COMMAND test_hash_cost_samples)
+        set_tests_properties(filmscan3_hash_cost_samples PROPERTIES
+            LABELS "cpu;filmscan3;validation" TIMEOUT 30)
         add_executable(test_filmscan3 tests/test_filmscan3.cpp)
         target_link_libraries(test_filmscan3 PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_api COMMAND test_filmscan3)
