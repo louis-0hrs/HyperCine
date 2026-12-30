@@ -76,6 +76,17 @@ if(Python3_Interpreter_FOUND)
     set_tests_properties(reference_corpus_portable_verify_contract
         reference_corpus_portable_verify_contract_optimized
         PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
+    # Issue #10 slice 6: bundle/SHA256SUMS and repository-boundary contracts.
+    # Runner-free and stdlib-only; archive bytes stay PENDING when unavailable.
+    add_test(NAME reference_bundle_boundary_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_verify_reference_bundle.py")
+    add_test(NAME reference_bundle_boundary_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_verify_reference_bundle.py")
+    set_tests_properties(reference_bundle_boundary_contract
+        reference_bundle_boundary_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 300)
 endif()
 
 # Issue #253: every target below links the frozen `CFHDCodecStatic` archive,
