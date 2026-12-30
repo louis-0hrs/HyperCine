@@ -21,6 +21,7 @@ option(HYPERCINE_BUILD_UPSTREAM "Build upstream CineForm SDK reference component
 option(HYPERCINE_BUILD_TESTS "Build HyperCine reference tests" ON)
 option(HYPERCINE_BUILD_BENCHMARKS "Build HyperCine benchmark tool" ON)
 option(HYPERCINE_ENABLE_CUDA "Enable CUDA acceleration backends" OFF)
+option(HYPERCINE_CUDA_TEST_FAULT_INJECTION "Compile test-only CUDA fault-injection hooks into the CUDA path" OFF)
 option(HYPERCINE_ENABLE_METAL "Enable experimental Apple Metal FilmScan3 frontend" OFF)
 option(HYPERCINE_ENABLE_OPENCL "Enable experimental OpenCL stage frontend" OFF)
 option(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION "Register the named Linux NVIDIA A2/Mesa S23 test; requires HYPERCINE_S23_QUALIFIED_ENV=device=22 at test time" OFF)
@@ -29,6 +30,28 @@ option(HYPERCINE_BUILD_QUALITY_STATE_ONLY "Build only the portable quality-state
 # see it. The standalone path itself still lives further down; only the option
 # declaration moved.
 option(HYPERCINE_BUILD_STANDALONE "Build experimental SDK-free fixed-profile encoder" OFF)
+
+# The fault-injection seam is compiled into hypercine_wavelet only to qualify
+# the CUDA allocation/error paths. That artifact is test-instrumented, so an
+# ON configuration must actually have the SDK-backed test tree and its required
+# qualification entry; otherwise reject it instead of emitting an unqualified
+# instrumented library.
+if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+    if(NOT HYPERCINE_ENABLE_CUDA)
+        message(FATAL_ERROR
+            "HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON requires HYPERCINE_ENABLE_CUDA=ON")
+    endif()
+    if(NOT HYPERCINE_BUILD_TESTS)
+        message(FATAL_ERROR
+            "HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON builds a test-instrumented library; "
+            "enable HYPERCINE_BUILD_TESTS=ON or build without fault injection")
+    endif()
+    if(HYPERCINE_BUILD_STANDALONE)
+        message(FATAL_ERROR
+            "HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON is qualified only in the SDK-backed "
+            "test tree; use HYPERCINE_BUILD_STANDALONE=OFF")
+    endif()
+endif()
 
 # Policy guards run BEFORE CUDA compiler detection, and that ordering is the point.
 # If detection ran first, a host without nvcc would fail with "no CUDA compiler was

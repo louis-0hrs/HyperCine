@@ -216,6 +216,15 @@ if(HYPERCINE_ENABLE_CUDA)
     )
     target_link_libraries(test_cuda_wavelet PRIVATE hypercine_core)
     add_test(NAME test_cuda_wavelet COMMAND test_cuda_wavelet)
+
+    add_executable(test_cuda_device_selection
+        test_cuda_device_selection.cpp
+    )
+    target_link_libraries(test_cuda_device_selection PRIVATE hypercine_wavelet CFHDCodecStatic)
+    add_test(NAME test_cuda_device_selection COMMAND test_cuda_device_selection)
+    # Exit 77 is the explicit named single-device skip; a two-device host
+    # (or --require-two-devices) must select every enumerated device and pass.
+    set_tests_properties(test_cuda_device_selection PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 
@@ -230,7 +239,27 @@ if(HYPERCINE_ENABLE_CUDA AND TARGET CFHDCodecStatic)
 
     add_executable(test_hybrid_roundtrip test_hybrid_roundtrip.cpp)
     target_link_libraries(test_hybrid_roundtrip PRIVATE hypercine_wavelet CFHDCodecStatic)
+    if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+        target_compile_definitions(test_hybrid_roundtrip PRIVATE HYPERCINE_CUDA_TEST_FAULT_INJECTION=1)
+    endif()
     add_test(NAME test_hybrid_roundtrip COMMAND test_hybrid_roundtrip)
+    if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+        # Required instrumented qualification entry: fails if the fault-injection
+        # suites are absent or skipped instead of passing as a generic roundtrip.
+        add_test(NAME cuda_fault_injection_qualification
+                 COMMAND test_hybrid_roundtrip --require-fault-injection)
+        set_tests_properties(cuda_fault_injection_qualification PROPERTIES
+            LABELS "cuda;fault-injection")
+    elseif(CMAKE_NM)
+        # Ordinary production archive: no test seam symbols may leak into it.
+        add_test(NAME cuda_production_library_no_test_symbols
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DNM=${CMAKE_NM}"
+                         "-DARCHIVE=$<TARGET_FILE:hypercine_wavelet>"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cuda_prod_symbols.cmake")
+        set_tests_properties(cuda_production_library_no_test_symbols PROPERTIES
+            LABELS "cuda;abi")
+    endif()
 
     add_executable(test_phase2a test_phase2a.cpp)
     target_link_libraries(test_phase2a PRIVATE hypercine_wavelet CFHDCodecStatic)
