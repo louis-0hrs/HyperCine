@@ -139,7 +139,11 @@ def source_inputs(root, index, gap_root, gap_index, frames, destination):
     except BaseException:
         # A pin mismatch raises SystemExit. Hand ownership to the session
         # loop only after the entire set of staged copies is ready.
-        release_staging(staging)
+        try:
+            release_staging(staging)
+        except OSError:
+            # Report a residual directory without replacing the pin or I/O error.
+            print('Warning: failed to remove partially staged inputs', file=sys.stderr)
         raise
 
 

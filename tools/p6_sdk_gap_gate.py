@@ -21,11 +21,15 @@ from p6_output_paths import read_bounded
 from p6_writer_parity import parse_transfer_index, sha_file, first_diff
 from sdk_gap_corpus import PROFILES, FROZEN, packet_tables, sample
 from verify_windows_sdk_corpus import (MAX_ARTIFACT_BYTES, MAX_METADATA_BYTES,
-                                       MAX_PACKET_BYTES, _hash_artifact, _read_snapshot)
+                                       MAX_PACKET_BYTES, _hash_artifact, _read_snapshot,
+                                       class_budget)
 
 # Tool budgets, not CFHD format maxima.
 MAX_INDEX_BYTES = 8 * 1024 * 1024
-MAX_STAGING_BYTES = 1024 * 1024 * 1024
+MAX_INPUT_STAGING_BYTES = 1024 * 1024 * 1024
+# Only the gap gate also retains verified reference packets on disk.
+MAX_PACKET_STAGING_BYTES = 256 * 1024 * 1024
+MAX_STAGING_BYTES = MAX_INPUT_STAGING_BYTES + MAX_PACKET_STAGING_BYTES
 
 
 def _artifact(root, rel, index):
@@ -47,17 +51,18 @@ def _declared_pin(root, rel, index, label):
     """
     path = _artifact(root, rel, index)
     size, digest = index[rel]
-    if size > MAX_ARTIFACT_BYTES:
+    maximum = class_budget(path.relative_to(root).as_posix(), MAX_ARTIFACT_BYTES)
+    if type(size) is not int or not 0 <= size <= maximum:
         raise SystemExit(label + ' exceeds the artifact byte budget')
-    return path, size, digest
+    return path, size, digest, maximum
 
 
 def _pinned_snapshot(root, rel, index, label):
     """Return the one bounded read whose length and SHA-256 are pinned."""
-    path, size, digest = _declared_pin(root, rel, index, label)
+    path, size, digest, maximum = _declared_pin(root, rel, index, label)
     try:
         data = _read_snapshot(root, path.relative_to(root).as_posix(),
-                              MAX_ARTIFACT_BYTES, exact=size)
+                              maximum, exact=size)
     except ValueError:
         raise SystemExit(label + ' byte length mismatch') from None
     actual = hashlib.sha256(data).hexdigest()
@@ -74,10 +79,10 @@ def verified(root, rel, index):
     would allocate each artifact in full, so the pinned bytes are streamed and
     only their digest is kept.
     """
-    path, size, digest = _declared_pin(root, rel, index, 'corpus artifact')
+    path, size, digest, maximum = _declared_pin(root, rel, index, 'corpus artifact')
     try:
         actual = _hash_artifact(root, path.relative_to(root).as_posix(),
-                                MAX_ARTIFACT_BYTES, exact=size)
+                                maximum, exact=size)
     except ValueError:
         raise SystemExit('corpus artifact byte length mismatch') from None
     if actual != digest:
@@ -122,16 +127,22 @@ def staged_name(name):
     return name
 
 
-def staging_budget(sizes):
-    """Return the declared staging total, refusing a request beyond the budget."""
+def _staging_total(sizes, maximum):
     total = 0
     for size in sizes:
         if type(size) is not int or size < 0:
             raise ValueError('invalid staged input size')
         total += size
-        if total > MAX_STAGING_BYTES:
+        if total > maximum:
             raise ValueError('input staging exceeds the scratch byte budget')
     return total
+
+
+def staging_budget(sizes, *, packets=()):
+    """Keep the original input limit even when there are no packet copies."""
+    inputs = _staging_total(sizes, MAX_INPUT_STAGING_BYTES)
+    references = _staging_total(packets, MAX_PACKET_STAGING_BYTES)
+    return _staging_total((inputs, references), MAX_STAGING_BYTES)
 
 
 def available_bytes(path):
@@ -142,7 +153,7 @@ def available_bytes(path):
     return shutil.disk_usage(path).free
 
 
-def staging_directory(destination, sizes=()):
+def staging_directory(destination, sizes=(), *, packets=()):
     """Create the staging directory this run owns, refusing an existing path.
 
     Admission happens before anything is created, so a sequence that cannot fit
@@ -150,7 +161,7 @@ def staging_directory(destination, sizes=()):
     """
     if destination.exists():
         raise ValueError('input staging directory already exists')
-    if staging_budget(sizes) > available_bytes(destination.parent):
+    if staging_budget(sizes, packets=packets) > available_bytes(destination.parent):
         raise ValueError('insufficient free space for input staging')
     try: destination.mkdir(parents=True)
     except FileExistsError: raise ValueError('input staging directory already exists') from None
@@ -234,8 +245,9 @@ def measure(root, index, encoder, work, profile, kind, count):
             index.get(f['packet'])!=(f['sdk_byte_length'],f['sdk_sha256'])):
             raise ValueError('frame/transfer provenance mismatch')
     # The child receives staged copies of the verified inputs, not corpus paths.
-    declared=[size for f in frames for size in (index[f['input']][0],index[f['packet']][0])]
-    staging=staging_directory(work/'staged'/profile/kind,declared)
+    declared = [index[f['input']][0] for f in frames]
+    reference_sizes = [index[f['packet']][0] for f in frames]
+    staging = staging_directory(work/'staged'/profile/kind, declared, packets=reference_sizes)
     try:
         inputs=[];packets=[]
         for number,f in enumerate(frames):

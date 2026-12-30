@@ -122,32 +122,52 @@ addressed here.
 **1. The declared pin was the read budget.** `_pinned_snapshot()` passed
 `max(1, size)` as the read budget, and `parse_transfer_index()` accepts up to
 twenty decimal digits for a size field, so a transient index could authorize an
-allocation of that size. The tool's own ceiling (`MAX_ARTIFACT_BYTES`, 128 MiB)
-now decides admissibility, and it is checked in `_declared_pin()` before the
-artifact is opened. The inventory pass (`verified()`) no longer materializes each
+allocation of that size. The tool's `class_budget()` sets the ceiling at
+4 MiB for `manifest.json` and `trace.tsv` and 128 MiB for other indexed
+artifacts. Both `verified()` and `verified_bytes()` check it in `_declared_pin()`
+before opening the artifact and pass the same ceiling to the reader.
+The inventory pass (`verified()`) no longer materializes each
 artifact: it streams the pinned bytes through `_hash_artifact()` and keeps only
 the digest. One new control builds an index whose declared size is one byte over
 the ceiling and asserts that both `verified_bytes()` and `verified()` refuse with
 `artifact byte budget` while no read happens.
 
-**2. Retention.** The 1 GiB ceiling applies to a single session's declared
-staging bytes. The two gates stage different artifacts.
+**2. Retention.** For one session both gates allow up to 1 GiB of declared
+BGRA input. The gap gate also stages original packet copies and allows up
+to 256 MiB for them. Unused capacity in one class never extends the other.
 
 | Gate | Bytes counted by `staging_budget()` | Cleanup after successful staging |
 | --- | --- | --- |
 | Windows groups | BGRA inputs | Windows session loop after `compare()` |
 | SDK gaps | BGRA inputs and original SDK packet copies | `measure()` after the comparison |
 
-For example, 120 frames of 1920×1080 BGRA account for 995,328,000 bytes
-before adding any packet copies. `staging_directory()` checks the total and
-the current free space before creating the directory. This check reserves
+The [Linux review](https://github.com/louis-0hrs/HyperCine/pull/845#pullrequestreview-6558008393)
+showed that the previous shared 1 GiB cap rejected every recorded HD session.
+The 120 frames of 1920×1080 BGRA account for 995,328,000 bytes. The
+[public report](../SDK_GAP_PARITY_46.json) supplies the 480 packet lengths.
+
+| Profile | SDK packet bytes | Total staged bytes |
+| --- | ---: | ---: |
+| Low | 95,866,084 | 1,091,194,084 |
+| Medium | 106,660,972 | 1,101,988,972 |
+| High | 137,802,148 | 1,133,130,148 |
+| FilmScan 1 | 181,855,216 | 1,177,183,216 |
+
+The separate packet allowance covers the largest recorded total for packets
+while keeping the combined ceiling at 1,342,177,280 bytes. This is a staging
+limit for the existing gate. A different sequence can still exceed it.
+`staging_directory()` checks both classes, their sum and the current free
+space before creating the directory. This check reserves
 no space. The ceiling excludes filesystem overhead, encoder outputs, reports
 and memory. It gives no bound on total disk use or measured peak usage.
 The Windows derivation caches one original hold-ramp base frame. The Windows
 comparison reads and verifies the SDK packet again for each frame.
 
-Controls exercise the two accounting rules, a one-byte overrun, invalid sizes
-and insufficient free space. A failed admission leaves earlier evidence alone.
+Controls build manifests and traces from those lengths, exercise `measure()`
+with one byte too little free space and then exactly enough, and stop at
+the first frame read. No private inputs, SDK or real encoder are needed.
+Separate cases check each class at the limit, one byte over and with invalid
+sizes. A failed admission leaves earlier evidence alone.
 
 **3. Exact CTest totals.** The previous receipt said "105 registered, 104 passed,
 1 skipped, 1 failed", which does not add up. At this head a **freshly
@@ -177,7 +197,9 @@ The [review of #470](https://github.com/louis-0hrs/HyperCine/pull/470#pullreques
 identified two remaining gaps. The Windows gate now releases its exclusively
 created staging directory if preparation fails partway through, including
 on a pin mismatch that raises `SystemExit`. After a successful handoff the
-session loop owns cleanup. Both gates also release their staged copies when
+session loop owns cleanup. If removal itself fails during preparation, the
+gate warns that partial inputs may remain and propagates the original error.
+Both gates also release their staged copies when
 an encoder exits with an error. Encoder output directories remain available
 for diagnosis.
 
@@ -197,8 +219,19 @@ the exact BGRA values of a 50 percent ramp and a correctly pinned ramp with
 one incorrectly derived component. A child process checks for both inputs
 before deliberately returning a nonzero exit code.
 
-Run the controls from a standalone build using
-`ctest --test-dir build -C Release -R '^p6_sdk_snapshot_(contract|optimized)$' --output-on-failure`.
+The strict standalone runner now requires both P6 snapshot commands.
+It checks the interpreter, script, `-B` and the optimized variant's `-O`,
+labels, timeout and execution properties. Missing, disabled, redirected or
+inverted tests fail before execution. The standalone runner's own controls
+exercise both POSIX and Windows command layouts.
+
+Run the six focused CTests in a freshly configured standalone build.
+
+```sh
+ctest --test-dir build -C Release -R '^(windows_sdk_snapshot_(contract|optimized)|p6_sdk_snapshot_(contract|optimized)|p6_sdk_gap_negative_controls|p6_windows_sdk_gate_contract)$' --output-on-failure
+```
+
+The two P6 snapshot commands alone match `^p6_sdk_snapshot_(contract|optimized)$`.
 The 10 December totals above describe that earlier Windows build only.
 
 ## Limits

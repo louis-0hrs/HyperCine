@@ -189,6 +189,47 @@ class TransferIndexBinding(unittest.TestCase):
                             self.assertRaisesRegex(SystemExit, 'artifact byte budget'):
                         verify(root, 'packet.cfhd', index)
 
+    def test_artifact_classes_limit_both_readers_before_io(self):
+        for rel in ('manifest.json', 'low/sequence-120f/manifest.json',
+                    'low/sequence-120f/packets/trace.tsv'):
+            with self.subTest(rel=rel), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                path = root / rel
+                path.parent.mkdir(parents=True, exist_ok=True)
+                maximum = 4 * 1024 * 1024
+                data = b'x' * maximum
+                path.write_bytes(data)
+                index = {rel: (len(data), sha(data))}
+                with mock.patch.object(gate, '_read_snapshot', wraps=gate._read_snapshot) as read, \
+                        mock.patch.object(gate, '_hash_artifact', wraps=gate._hash_artifact) as stream:
+                    self.assertEqual(gate.verified_bytes(root, rel, index), data)
+                    self.assertEqual(gate.verified(root, rel, index), path)
+                    read.assert_called_once_with(root, rel, maximum, exact=maximum)
+                    stream.assert_called_once_with(root, rel, maximum, exact=maximum)
+                    read.reset_mock()
+                    stream.reset_mock()
+                    path.write_bytes(data + b'!')
+                    index[rel] = pin(path)
+                    for verify in (gate.verified_bytes, gate.verified):
+                        with self.assertRaisesRegex(SystemExit, 'artifact byte budget'):
+                            verify(root, rel, index)
+                    read.assert_not_called()
+                    stream.assert_not_called()
+
+    def test_non_metadata_can_exceed_the_metadata_limit(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            data = bytes(gate.MAX_METADATA_BYTES + 1)
+            name = 'frame_0000.cfhd'
+            (root / name).write_bytes(data)
+            index = {name: (len(data), sha(data))}
+            self.assertEqual(gate.verified_bytes(root, name, index), data)
+            self.assertEqual(gate.verified(root, name, index), root / name)
+            with mock.patch.object(gate, 'MAX_ARTIFACT_BYTES', len(data) - 1):
+                for verify in (gate.verified_bytes, gate.verified):
+                    with self.assertRaisesRegex(SystemExit, 'artifact byte budget'):
+                        verify(root, name, index)
+
     def test_inventory_pass_streams_instead_of_allocating(self):
         """The inventory hash must not materialize every artifact in memory."""
         with tempfile.TemporaryDirectory() as tmp:
@@ -312,6 +353,88 @@ class ChildHandoff(unittest.TestCase):
                                  'low', 'sequence-120f', 2)
                 child.assert_not_called()
             self.assertFalse((Path(tmp) / 'work').exists())
+
+    def test_gap_admits_recorded_sequences_with_exact_free_space(self):
+        # Exercise measure() through admission, stopping before any frame read.
+        # Only the public packet sizes are needed. No GB-sized temporary files.
+        report = Path(__file__).resolve().parents[1] / 'docs/SDK_GAP_PARITY_46.json'
+        profiles = json.loads(report.read_bytes())['profiles']
+        totals = {'low': 1091194084, 'medium': 1101988972,
+                  'high': 1133130148, 'filmscan1': 1177183216}
+        self.assertEqual(set(profiles), set(totals))
+        kind = 'sequence-120f'
+        bgra = 1920 * 1080 * 4
+
+        class Admitted(Exception):
+            pass
+
+        for profile, total in totals.items():
+            with self.subTest(profile=profile), tempfile.TemporaryDirectory() as tmp:
+                root = Path(tmp)
+                work = root / 'work'
+                staged = work / 'staged' / profile / kind
+                frames, index, trace = [], {}, []
+                for i, row in enumerate(profiles[profile]['frames']):
+                    self.assertEqual(row['frame_index'], i)
+                    packet = row['sdk_bytes']
+                    source_name = 'inputs/frame_%04d.bgra' % i
+                    packet_name = 'packets/frame_%04d.cfhd' % i
+                    index[source_name] = (bgra, '0' * 64)
+                    index[packet_name] = (packet, '1' * 64)
+                    frames.append(dict(frame_index=i, input=source_name, packet=packet_name,
+                                       input_byte_length=bgra, input_sha256='0' * 64,
+                                       sdk_byte_length=packet, sdk_sha256='1' * 64))
+                    trace.append('%d\t%d\tframe_%d.cfhd' % (i, packet, i))
+                self.assertEqual(len(frames), 120)
+                self.assertEqual(sum(size for size, _ in index.values()), total)
+                manifest = dict(schema_version=1, profile=profile, kind=kind, geometry=[1920, 1080],
+                                timebase='SDK default 30 fps', frames=frames,
+                                sdk=dict(implementation='original CFHD_EncodeSample', frozen_ref=gate.FROZEN))
+                folder = root / profile / kind
+                (folder / 'packets').mkdir(parents=True)
+                (folder / 'manifest.json').write_bytes(json.dumps(manifest).encode())
+                (folder / 'packets/trace.tsv').write_bytes(('\n'.join(trace) + '\n').encode())
+                for path in (folder / 'manifest.json', folder / 'packets/trace.tsv'):
+                    index[path.relative_to(root).as_posix()] = pin(path)
+                verify = gate.verified_bytes
+
+                def observe(root, rel, index):
+                    if rel == frames[0]['input']:
+                        self.assertTrue(staged.is_dir())
+                        raise Admitted
+                    return verify(root, rel, index)
+
+                with mock.patch.object(gate, 'verified_bytes', side_effect=observe), \
+                        mock.patch.object(gate, 'available_bytes', return_value=total - 1) as free, \
+                        mock.patch.object(gate.subprocess, 'run') as child:
+                    args = root, index, root / 'encoder', work, profile, kind, len(frames)
+                    with self.assertRaisesRegex(ValueError, 'insufficient free space'):
+                        gate.measure(*args)
+                    self.assertFalse(work.exists())
+                    free.return_value = total
+                    with self.assertRaises(Admitted):
+                        gate.measure(*args)
+                    self.assertFalse(staged.exists())
+                    child.assert_not_called()
+
+    def test_staging_limits_are_separate_and_finite(self):
+        inputs, packets = 1024 ** 3, 256 * 1024 ** 2
+        with tempfile.TemporaryDirectory() as tmp:
+            target = Path(tmp) / 'new' / 'inputs'
+            with mock.patch.object(gate, 'available_bytes', return_value=inputs + packets):
+                for sizes, refs in (([inputs, 1], []), ([], [packets, 1]),
+                                    ([inputs, 1], [packets]), ([inputs], [packets, 1])):
+                    with self.subTest(sizes=sizes, refs=refs), \
+                            self.assertRaisesRegex(ValueError, 'scratch byte budget'):
+                        gate.staging_directory(target, sizes, packets=refs)
+                    self.assertFalse(target.parent.exists())
+                for bad in (True, -1, 2.5):
+                    with self.assertRaisesRegex(ValueError, 'invalid staged input size'):
+                        gate.staging_directory(target, [1], packets=[bad])
+                    self.assertFalse(target.parent.exists())
+                self.assertEqual(gate.staging_budget([inputs], packets=[packets]), inputs + packets)
+                self.assertEqual(gate.staging_directory(target, [inputs], packets=[packets]), target)
+                self.assertTrue(target.is_dir())
 
     def test_measure_passes_staged_inputs_to_the_encoder(self):
         """The real comparison entry hands the child copies, not corpus paths."""
@@ -511,6 +634,20 @@ class SessionCleanup(unittest.TestCase):
                 self.run_windows()
             child.assert_not_called()
         self.assertFalse(self.destination.exists())
+        self.assertFalse(self.report.exists())
+
+    def test_cleanup_error_preserves_the_original_preparation_failure(self):
+        (self.source / self.frames[1]['input']).write_bytes(b'xxxx')
+        # A partial directory can remain on disk if deletion itself fails.
+        with mock.patch.object(windows, 'release_staging', side_effect=PermissionError) as release, \
+                mock.patch.object(windows.subprocess, 'run') as child, \
+                mock.patch.object(sys, 'stderr') as errors:
+            with self.assertRaisesRegex(SystemExit, 'hash mismatch'):
+                self.run_windows()
+            release.assert_called_once_with(self.destination)
+            child.assert_not_called()
+            errors.write.assert_any_call('Warning: failed to remove partially staged inputs')
+        self.assertEqual(len(list(self.destination.rglob('*.bgra'))), 1)
         self.assertFalse(self.report.exists())
 
     def test_staging_write_failure_removes_only_owned_inputs(self):

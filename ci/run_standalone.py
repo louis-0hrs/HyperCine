@@ -84,6 +84,7 @@ REQUIRED = {
     'filmscan3_api', 'filmscan3_fixture_integrity',
     'profile_enter_contract', 'p6_writer_trace_contract', 'p6_writer_trace_optimized',
     'p6_output_ownership_contract', 'p6_output_ownership_optimized',
+    'p6_sdk_snapshot_contract', 'p6_sdk_snapshot_optimized',
     'filmscan3_output_safety', 'filmscan3_output_transaction',
     'p6_output_cli_integration',
     'filmscan3_cli_4k_ffmpeg_gate',
@@ -568,6 +569,10 @@ REQUIRED_COMMAND_SPECS = {
     'overbitrate_hysteresis_sdk_sequence': (('{target:test_overbitrate_hysteresis}',), ('cpu', 'quality',), 120),
     'p6_output_cli_integration': (('{python}', '{source}/tests/validate_p6_output_integration.py', '--encoder', '{target:hypercine_encode_filmscan3}',), ('negative-control', 'output-safety',), 180),
     'p6_output_ownership_contract': (('{python}', '{source}/tests/test_p6_writer_parity.py',), ('negative-control', 'output-safety',), 180),
+    'p6_sdk_snapshot_contract': (('{python}', '-B', '{source}/tests/test_p6_sdk_snapshot.py'),
+                                 ('validation', 'reference-oracle', 'negative-control'), 120),
+    'p6_sdk_snapshot_optimized': (('{python}', '-B', '-O', '{source}/tests/test_p6_sdk_snapshot.py'),
+                                  ('validation', 'reference-oracle', 'negative-control'), 120),
     'p6_output_ownership_optimized': (('{python}', '-O', '{source}/tests/test_p6_writer_parity.py',), ('negative-control', 'output-safety',), 180),
     'p6_writer_trace_contract': (('{python}', '{source}/tests/test_p6_writer_trace.py',), ('output-safety', 'validation',), 120),
     'p6_writer_trace_optimized': (('{python}', '-O', '{source}/tests/test_p6_writer_trace.py',), ('output-safety', 'validation',), 120),
@@ -734,6 +739,21 @@ def validate_required_commands(document, source, python, build, path_class=Path,
             if not isinstance(got, str) or (path_class(got) != path_class(want)
                                            if path_token else got != want):
                 raise ValueError('invalid required CTest command: ' + name)
+        if name in ('p6_sdk_snapshot_contract', 'p6_sdk_snapshot_optimized'):
+            # A disabled test or exit override could hide a failed snapshot check.
+            properties = matches[0].get('properties')
+            if not isinstance(properties, list):
+                raise ValueError('missing P6 CTest properties: ' + name)
+            seen = set()
+            for entry in properties:
+                key = entry.get('name') if isinstance(entry, dict) else None
+                if key not in ('LABELS', 'TIMEOUT', 'WORKING_DIRECTORY') or key in seen:
+                    raise ValueError('unexpected or duplicate P6 CTest property: ' + name)
+                seen.add(key)
+                if key == 'WORKING_DIRECTORY':
+                    value = entry.get('value')
+                    if not isinstance(value, str) or path_class(value) != build:
+                        raise ValueError('invalid P6 CTest working directory: ' + name)
         _validate_required_properties(name, matches[0], spec['labels'], spec['timeout'])
     for name, (labels, timeout) in COMPAT_COMMAND_PROPERTIES.items():
         matches = [test for test in document['tests'] if test.get('name') == name]
