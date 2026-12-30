@@ -10,10 +10,13 @@ encoder: this only states whether the shared calculator reproduces the bytes
 the SDK actually emitted for every profile, and if not, at which slot. An
 optional report must be a new file outside the corpus in an existing directory.
 Publication leaves its private staging directory in place, including on error.
+
+The inventory digest covers the one bounded index snapshot used to select
+the sequence. Every measured manifest and packet is read once against the
+size and digest in that snapshot. Unselected artifacts are not opened.
 """
 import argparse
 import contextlib
-import hashlib
 import json
 import subprocess
 import struct
@@ -21,19 +24,71 @@ import sys
 from pathlib import Path
 
 from p6_output_paths import Directory, absolute_path, component, within
+import verify_windows_sdk_corpus as verified
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 import reference_sample as sample  # noqa: E402
 
 PROFILES = {"low": 1, "medium": 2, "high": 3, "filmscan1": 4, "filmscan2": 5, "filmscan3": 6}
+INDEX_NAME = "TRANSFER_SHA256.tsv"
 
 
-def sha(path):
-    h = hashlib.sha256()
-    with path.open("rb") as stream:
-        for block in iter(lambda: stream.read(1 << 22), b""):
-            h.update(block)
-    return h.hexdigest()
+def pinned_index(root):
+    """Parse the transfer index from the one bounded read its digest covers.
+
+    Returns (index digest, {relative name: (byte length, SHA-256)}). The digest
+    describes the parsed bytes: a second read of the path could be a different
+    object, and the report would then name a file it did not interpret.
+    """
+    data = verified._read_snapshot(root, INDEX_NAME, verified.MAX_INDEX_BYTES)
+    records, _ = verified.parse_index_rows(data)
+    for name in records:
+        if name.rsplit("/", 1)[-1] in ("manifest.json", "trace.tsv"):
+            verified._pin(records, name, verified.MAX_METADATA_BYTES)
+    return verified.sha(data), records
+
+
+def pinned_manifest(root, name, records):
+    """Parse one manifest from the bytes the corpus inventory pinned."""
+    data = verified.read_verified(root, name, records, verified.MAX_METADATA_BYTES)
+    try:
+        return json.loads(data.decode("utf-8"))
+    except RecursionError:
+        raise ValueError("unsupported metadata nesting") from None
+
+
+def pinned_packet(root, name, records):
+    """Return a packet only if it is exactly its pinned length and digest."""
+    return verified.read_verified(root, name, records, verified.MAX_PACKET_BYTES)
+
+
+def indexed_packets(base_name, manifest, records):
+    """Resolve the whole frame list against one indexed sequence before probing."""
+    prefix = base_name + "/frames/"
+    sequences = {name[len(prefix):].split("/", 1)[0] for name in records
+                 if name.startswith(prefix) and "/" in name[len(prefix):]}
+    if len(sequences) != 1:
+        raise ValueError("expected one indexed sequence")
+    sequence, = sequences
+    frames = manifest.get("frames") if isinstance(manifest, dict) else None
+    if not isinstance(frames, list) or not frames:
+        raise ValueError("missing frame list")
+    packets = {}
+    for frame in frames:
+        idx = frame.get("frame_index") if isinstance(frame, dict) else None
+        if type(idx) is not int or idx < 0 or idx in packets:
+            raise ValueError("invalid or duplicate frame index")
+        name = "%s%s/frame_%04d/sdk.cfhd" % (prefix, sequence, idx)
+        if name not in records:
+            raise ValueError("missing indexed packet")
+        # Some fixtures contain only frame metadata. If the manifest also
+        # declares packet pins, both must agree with the transfer snapshot.
+        if "sdk_byte_length" in frame or "sdk_sha256" in frame:
+            size = frame.get("sdk_byte_length")
+            if type(size) is not int or (size, frame.get("sdk_sha256")) != records[name]:
+                raise ValueError("manifest and index disagree on packet")
+        packets[idx] = name
+    return packets
 
 
 def walk_tags(data, start=0, end=None, depth=0):
@@ -152,35 +207,26 @@ def measure(args, root, destination):
     result = {"geometry": args.geometry, "profiles": {}, "inventory": {}}
 
     # Fail closed on the transfer index before any packet is read.
-    index = root / "TRANSFER_SHA256.tsv"
-    records = {}
-    for line in index.read_text(encoding="ascii").splitlines():
-        rel, size, digest = line.split("\t")
-        records[rel] = (int(size), digest)
+    index_sha, records = pinned_index(root)
     result["inventory"] = {
-        "index_sha256": sha(index),
+        "index_sha256": index_sha,
         "entries": len(records),
-        "bytes": sum(s for s, _ in records.values()),
+        "bytes": sum(size for size, _ in records.values()),
     }
 
     for profile, enum in PROFILES.items():
-        base = root / profile / args.geometry
-        if not (base / "manifest.json").is_file():
+        base_name = "%s/%s" % (profile, args.geometry)
+        manifest_name = base_name + "/manifest.json"
+        if manifest_name not in records:
             result["profiles"][profile] = {"enum": enum, "skipped": "no %s corpus for this profile" % args.geometry}
             print("%-9s SKIPPED: no %s corpus" % (profile, args.geometry), flush=True)
             continue
-        manifest = json.loads((base / "manifest.json").read_text())
-        frames_dir = base / "frames" / f"{profile}-sequence-1920x1080"
-        if not frames_dir.is_dir():
-            frames_dir = next((base / "frames").iterdir())
+        manifest = pinned_manifest(root, manifest_name, records)
+        packets = indexed_packets(base_name, manifest, records)
         rows, prev_bytes, limiter, over = [], 0, (8 if enum == 5 else 4 if enum == 6 else 0), 0
         for frame in manifest["frames"]:
             idx = frame["frame_index"]
-            raw = (frames_dir / ("frame_%04d" % idx) / "sdk.cfhd").read_bytes()
-            rel = str((frames_dir / ("frame_%04d" % idx) / "sdk.cfhd").relative_to(root))
-            size, digest = records[rel]
-            if len(raw) != size or sha_bytes(raw) != digest:
-                raise SystemExit("SDK packet failed its pinned size/SHA: " + rel)
+            raw = pinned_packet(root, packets[idx], records)
             quants, scales, level_scales = extract_band_tables(raw)
             state = probe(args.probe, enum, frame["width"], frame["height"], idx,
                           limiter, prev_bytes, over)
@@ -271,10 +317,6 @@ def measure(args, root, destination):
         print("wrote report")
     else:
         print(text)
-
-
-def sha_bytes(data):
-    return hashlib.sha256(data).hexdigest()
 
 
 if __name__ == "__main__":

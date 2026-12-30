@@ -242,3 +242,72 @@ output:
 - *Mitigation:* the F1 exporter stores `RG24` and `BGRA` sources in the orientation and byte order
   the SDK expects, records that orientation in the manifest, and flips only those source rows in
   the same-layout comparison. `RG48`, `RG64` and `BYR4` are top-down. Upstream remains untouched.
+
+### 17. Legacy GOP1 p10 YU64 lowpass width
+
+For compressed pictures with raw 16-bit lowpass bands in [#16](https://github.com/louis-0hrs/HyperCine/issues/16),
+`DecodeSampleLowPassBand` in the pinned `Codec/decoder.c` selects its read path
+by the width of each deepest LL band. Even widths use signed 16-bit pairs and
+a +4 DC correction. Odd widths use unsigned single words and +5. Both clamp
+the resulting coefficient at 32767 before the inverse. The difference is
+visible at 720 pixels wide, where the luma LL width is 90 and the two
+chroma LL widths are 45.
+
+`EncodeLowPassBand` in `Codec/encoder.c` aligns the whole band to the next
+32-bit tag. An odd count of raw words therefore adds one zero word after
+the last active sample. There is no per-row LL padding.
+
+HyperCine applies this [bounded compatibility rule](validation/CPU_HOST_PICTURE.md#odd-width-lowpass-bands)
+only to its explicit CPU legacy CFHD profile. The generic entropy descriptor
+API keeps its caller-provided offset. Other output formats, temporal coding
+and SMPTE VC-5 require separate evidence.
+
+### 18. Windows Phase 3B-0 regenerated YUY2 fixture lengths
+
+The Windows CPU Reference jobs for [#828](https://github.com/louis-0hrs/HyperCine/actions/runs/52643187630/job/162909815059)
+and [#830](https://github.com/louis-0hrs/HyperCine/actions/runs/52647417237/job/162924057353)
+passed the committed fixture check, then failed the regenerated size gate.
+The 64×64 FilmScan 1 YUY2 gradient measured 3280 vs 3284 bytes progressive
+and 3360 vs 3364 interlaced. Both jobs completed 297 requests. The logs
+alone cannot identify the cause or establish pixel equivalence. The
+[Windows capture](https://github.com/louis-0hrs/HyperCine/issues/16#issuecomment-8208310179)
+found a shorter declared subband at zero-based index 14 in one local launch.
+
+On a size mismatch, `test_decode_phase3b0` flushes a `fixture-delta` line
+before the next request, even if a later row prevents the JSON report.
+It includes the row ID, source, normalized sample, pinned sample and coefficient
+hashes, and the reference output format and hash. These are diagnostics,
+not pixel acceptance criteria. Paired counts are generated/pinned.
+`prefix_bytes` is the offset of the first subband size tag. `first_changed`
+locates the first difference in declared extent or enclosed bytes, while `first_resized`
+locates the first change in extent alone. Both indices start at zero.
+`chunk_bytes` excludes the size tag. For a highpass band, `payload_bytes`
+also excludes the inner header and trailer. A missing or changed retained
+sample, incomplete walk or incompatible band layout leaves the comparison
+unavailable. The size mismatch still fails. The [seven fixture pins and
+matrix checks](DECODE_PHASE3B0.md) remain in force.
+
+### 19. Regular CPU builds without the SDK on Apple Silicon
+
+The legacy spatial wrapper includes `upstream/Codec/spatial.h`. Its
+`image.h` and `allocator.h` include chain reaches x86 intrinsics that
+AppleClang cannot compile for arm64. Even on x86_64, calling the wrapper
+without the SDK archive leaves `FilterSpatialQuant16s` and
+`ForwardSpatialBufferSize` unresolved at link time.
+
+In the regular CPU build, `hypercine_wavelet` selects the real wrapper
+only when the `CFHDCodecStatic` target exists. With the SDK disabled,
+`HyperCine_ForwardSpatial2D_Upstream` returns
+`HYPERCINE_STATUS_NOT_SUPPORTED` without touching any buffer.
+`HyperCine_ForwardSpatial2D_CPU` remains available. The `wavelet_sdk_off`
+test links both entry points and checks the refusal, scalar coefficients
+and output padding. The standalone encoder has a separate build path.
+
+```sh
+cmake -S . -B build-sdk-off -DCMAKE_BUILD_TYPE=Release \
+  -DHYPERCINE_BUILD_UPSTREAM=OFF -DHYPERCINE_BUILD_STANDALONE=OFF \
+  -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_BUILD_TESTS=ON
+cmake --build build-sdk-off --config Release
+ctest --test-dir build-sdk-off -C Release --no-tests=error \
+  -R '^(wavelet_sdk_off|upstream_off_configure_contract)$' --output-on-failure
+```

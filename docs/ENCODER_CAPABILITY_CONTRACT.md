@@ -42,7 +42,9 @@ the CPU scalar session; the admission matrix is backend-dependent (see
 interlaced, YUY2, and RGB48 are different contracts. This prototype reports them
 as valid but not implemented. Legacy fixed-Q2 (`EncodeBgra`,
 `kMaxPixels = 2,097,152`) stays on its own path; this contract does not raise
-that cap.
+that cap. `standalone_geometry` pins the boundary: UHD 4K `EncodeBgra` is refused
+with that budget's `length_error` before conversion, while the separate
+`FilmScan3Encoder` session encodes the same 3840x2160 frame.
 
 What must never be inferred: a profile admitted for CPU scalar is not thereby
 admitted for Metal or CUDA. Those backends keep their own per-profile packet

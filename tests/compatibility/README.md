@@ -112,8 +112,11 @@ What these numbers do and do not say:
   (`ab5fd41c…`, 4 decodes, one distinct digest), with the plane layout, range
   and unasserted chroma siting spelled out in
   `docs/validation/METAL_PACKET_CAPTURE_381.md`. Decoder agreement on those
-  bytes is not a verdict: a comparison still needs committed input or capture
-  bytes.
+  bytes is distinct from a comparison with the source. The optional
+  [Metal picture check](../../docs/validation/METAL_RETAINED_INPUT_381.md)
+  replays both public packets on CpuHost at four resolutions. With access
+  to the retained BGRA8 frames it also verifies the source conversion and
+  component errors. Those private bytes remain outside this matrix.
 
 ## Reproduce
 
