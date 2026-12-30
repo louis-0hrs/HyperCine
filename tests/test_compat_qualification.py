@@ -356,14 +356,14 @@ class Matrix(PristineFixtures, unittest.TestCase):
     def test_template_is_built_once_and_tests_are_isolated(self):
         builds = PristineFixtures.template_builds
         second = type(self)('test_build_passes_its_own_validation')
-        with mock.patch.object(cq, 'inventory', wraps=cq.inventory) as inventory, \
-             mock.patch.object(cq, 'build_matrix', wraps=cq.build_matrix) as build:
-            second.setUp()
-        self.assertEqual(inventory.call_count, 0,
-                         'setUp re-inventoried the shared fixture tree')
-        self.assertEqual(build.call_count, 0,
-                         'setUp rebuilt the compatibility matrix')
         try:
+            with mock.patch.object(cq, 'inventory', wraps=cq.inventory) as inventory, \
+                 mock.patch.object(cq, 'build_matrix', wraps=cq.build_matrix) as build:
+                second.setUp()
+            self.assertEqual(inventory.call_count, 0,
+                             'setUp re-inventoried the shared fixture tree')
+            self.assertEqual(build.call_count, 0,
+                             'setUp rebuilt the compatibility matrix')
             self.assertEqual(PristineFixtures.template_builds, builds)
             self.assertEqual(second.root, self.root)
             saved = copy.deepcopy(second.matrix['rows'][0]['comparisons'][0])
@@ -3280,12 +3280,12 @@ class IndependentReviewControls(PristineFixtures, unittest.TestCase):
  def test_template_is_shared_and_legacy_matrix_is_private(self):
   builds=PristineFixtures.template_builds
   second=type(self)('test_valid_control')
-  with mock.patch.object(cq,'inventory',wraps=cq.inventory) as inventory, mock.patch.object(cq,'build_matrix',wraps=cq.build_matrix) as build:
-   second.setUp()
-   other=second.legacy_external()[0]
-  self.assertEqual(inventory.call_count,0,'setUp or legacy_external re-inventoried the shared fixture tree')
-  self.assertEqual(build.call_count,0,'setUp or legacy_external rebuilt the compatibility matrix')
   try:
+   with mock.patch.object(cq,'inventory',wraps=cq.inventory) as inventory, mock.patch.object(cq,'build_matrix',wraps=cq.build_matrix) as build:
+    second.setUp()
+    other=second.legacy_external()[0]
+   self.assertEqual(inventory.call_count,0,'setUp or legacy_external re-inventoried the shared fixture tree')
+   self.assertEqual(build.call_count,0,'setUp or legacy_external rebuilt the compatibility matrix')
    self.assertEqual(PristineFixtures.template_builds,builds)
    saved=copy.deepcopy(self.matrix['rows'][4])
    second.matrix['rows'][4]['status']='QUALIFIED_IDENTITY'
@@ -3451,6 +3451,35 @@ class IndependentReviewControls(PristineFixtures, unittest.TestCase):
   with DescendantWitness() as witness:
    self.assertEqual(run_bounded(witness.command(),timeout=witness.RUN_TIMEOUT),b'ready')
    witness.assert_contained(self)
+
+
+class TemplateCleanupControls(unittest.TestCase):
+    def test_interrupted_secondary_setup_cleans_scratch(self):
+        setup = PristineFixtures.setUp
+        for cls, method in (
+                (Matrix, 'test_template_is_built_once_and_tests_are_isolated'),
+                (IndependentReviewControls, 'test_template_is_shared_and_legacy_matrix_is_private')):
+            with self.subTest(owner=cls.__name__):
+                owner = cls(method)
+                held = []
+
+                def interrupt(case):
+                    setup(case)
+                    if case is not owner:
+                        # Keep the secondary alive so finalization cannot hide a missed cleanup.
+                        held.append(case)
+                        self.addCleanup(case.doCleanups)
+                        raise RuntimeError('interrupted secondary setup')
+
+                result = unittest.TestResult()
+                with mock.patch.object(PristineFixtures, 'setUp', interrupt):
+                    unittest.TestSuite([owner]).run(result)
+                self.assertEqual(result.testsRun, 1)
+                self.assertEqual(len(result.errors), 1)
+                self.assertIn('interrupted secondary setup', result.errors[0][1])
+                self.assertEqual(len(held), 1)
+                self.assertFalse(held[0].scratch.exists())
+                self.assertFalse(owner.scratch.exists())
 
 
 class Metrics(unittest.TestCase):
