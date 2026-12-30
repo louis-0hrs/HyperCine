@@ -171,8 +171,14 @@ class AdaptiveOrder(unittest.TestCase):
             with self.assertRaises(ValueError):
                 hd.read_file(p, 3)
             (root / "link").symlink_to(p)
-            os.mkfifo(root / "fifo")
-            for f in (root, root / "fifo", root / "link", root / "absent"):
+            refused = [root, root / "link", root / "absent"]
+            if os.name == "nt":
+                with self.assertRaisesRegex(ValueError, "file extent"):
+                    hd.read_file(p, 5, exact=True)
+            else:
+                os.mkfifo(root / "fifo")
+                refused.append(root / "fifo")
+            for f in refused:
                 with self.subTest(path=f.name), self.assertRaises((ValueError, OSError)):
                     hd.read_file(f, 4)
 
@@ -205,8 +211,12 @@ class AdaptiveOrder(unittest.TestCase):
                 hd.crop(root)
             first.rename(root / "bad")
             first.symlink_to("bad")
-            with self.assertRaises(OSError):
-                hd.crop(root)
+            if os.name == "nt":
+                with self.assertRaisesRegex(ValueError, "linked or unexpected filesystem entry"):
+                    hd.crop(root)
+            else:
+                with self.assertRaises(OSError):
+                    hd.crop(root)
 
     @unittest.skipUnless(os.environ.get("HYPERCINE_ADAPTIVE_PROBE"), "optional Mac executable")
     def test_real_packet_and_bad_fresh_decode(self):
