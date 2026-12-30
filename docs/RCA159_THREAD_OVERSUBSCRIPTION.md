@@ -387,6 +387,15 @@ and in this section):
   `<out>/within_process/` and `<out>/fresh_process/`, in the existing probe
   vocabulary consumed by `ci/build_rca159_evidence.py`, plus a sanitized
   `synthetic_control_summary.json`.
+- Report path: `ci/build_rca159_evidence.py` keeps the legacy single-call
+  receipt unchanged and emits a separate synthetic-control document for
+  multi-call sweeps (`evidence_kind = linux_synthetic_control`,
+  `classification = SYNTHETIC_CONTROL`, `original_sdk_oracle = false`,
+  `matched_input_evidence = false`). That document takes the packet pin from
+  the sweep headers, records `measured_utc = null` because the JSONL sweep
+  carries no date, and does not copy the October date, the 900396-byte pin or
+  the one-call-per-process method. A multi-call sweep with zero or conflicting
+  packet pins is rejected (exit 3).
 - Fail-closed: a missing arm, missing/truncated process file, missing
   measurement field, non-zero decode code, skipped call ordinal, timeout, or a
   run whose sample sizes differ from the pre-registered n reports

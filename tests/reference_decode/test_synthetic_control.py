@@ -264,6 +264,26 @@ class SyntheticControlContract(unittest.TestCase):
         self.assertEqual(cells[probe.ARM_WITHIN]['divergent_calls'], 0)
         self.assertIsNone(cells[probe.ARM_WITHIN]['modal_frame_sha256'])
         self.assertEqual(len(cells[probe.ARM_WITHIN]['modal_by_ordinal']), 10)
+        # The generated report itself must not inherit the legacy October
+        # receipt claims for a multi-call synthetic run.
+        self.assertEqual(document['evidence_kind'], 'linux_synthetic_control')
+        self.assertEqual(document['classification'], 'SYNTHETIC_CONTROL')
+        self.assertIs(document['original_sdk_oracle'], False)
+        self.assertIs(document['matched_input_evidence'], False)
+        self.assertIsNone(document['measured_utc'])
+        self.assertIn('measured_utc_note', document)
+        self.assertEqual(document['environment']['packet_bytes'],
+                         len(b'synthetic-fake-packet'))
+        self.assertEqual(document['environment']['packet_sha256'],
+                         hashlib.sha256(b'synthetic-fake-packet').hexdigest())
+        self.assertNotEqual(document['environment']['packet_bytes'], 900396)
+        self.assertNotIn('calls_per_process', document['method'])
+        self.assertEqual(document['method']['calls_per_process_by_cell'],
+                         {probe.ARM_WITHIN: 10, probe.ARM_FRESH: 1})
+        text = destination.read_text(encoding='utf-8')
+        self.assertNotIn('2026-10-18', text)
+        self.assertNotIn(
+            '2b9a28dec5b015bf76a1ba3bce5a458167bd07bd061dbb59a97c00eece4fec52', text)
         # A mixed cell keeps the per-ordinal rate: 5 divergent of 100, not 95.
         out2, report2 = self.complete_run(
             FAKE_PROBE_DIVERGE='1',
@@ -279,6 +299,52 @@ class SyntheticControlContract(unittest.TestCase):
                   for cell in json.loads(destination2.read_text(encoding='utf-8'))['cells']}
         self.assertEqual(cells2[probe.ARM_WITHIN]['divergent_calls'], 5)
         self.assertEqual(cells2[probe.ARM_FRESH]['divergent_calls'], 0)
+
+    def test_legacy_single_call_sweep_keeps_receipt_unchanged(self):
+        sweep = self.root / 'legacy' / 'cellA'
+        sweep.mkdir(parents=True)
+        header = {'packet_bytes': 900396,
+                  'packet_sha256': '2b9a28dec5b015bf76a1ba3bce5a458167bd07bd061dbb59a97c00eece4fec52',
+                  'affinity_cpus': 48, 'cpu_max': 8}
+        call = {'call': 0, 'status': 'ok', 'code': 0, 'width': 1920,
+                'height': 1080, 'pitch': 7680, 'frame_sha256': MODAL_DIGEST,
+                'decoder_threads': 5, 'affinity_cpus': 48, 'cpu_max': 8}
+        for index in range(2):
+            (sweep / ('p%02d.jsonl' % index)).write_text(
+                json.dumps(header) + '\n' + json.dumps(call) + '\n',
+                encoding='utf-8')
+        destination = self.root / 'legacy-builder.json'
+        run = subprocess.run(
+            [sys.executable, '-B', str(REPO / 'ci/build_rca159_evidence.py'),
+             str(destination), str(sweep.parent)],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 0, run.stderr)
+        document = json.loads(destination.read_text(encoding='utf-8'))
+        self.assertEqual(document['measured_utc'], '2026-10-18')
+        self.assertEqual(document['environment']['packet_bytes'], 900396)
+        self.assertEqual(document['method']['calls_per_process'], 1)
+        self.assertIn('One decode call per fresh process', document['method']['note'])
+        self.assertNotIn('evidence_kind', document)
+        self.assertEqual([cell['calls_per_process'] for cell in document['cells']], [1])
+
+    def test_multicall_sweep_without_single_packet_pin_is_rejected(self):
+        out, report = self.complete_run()
+        self.assertTrue(report['complete'])
+        # Two different packet pins in one multi-call sweep: fail closed.
+        for name in sorted((out / probe.ARM_FRESH).glob('*.jsonl'))[:1]:
+            lines = name.read_text(encoding='utf-8').splitlines()
+            header = json.loads(lines[0])
+            header['packet_sha256'] = ALT_DIGEST
+            lines[0] = json.dumps(header)
+            name.write_text('\n'.join(lines) + '\n', encoding='utf-8')
+        destination = self.root / 'builder-pin-conflict.json'
+        run = subprocess.run(
+            [sys.executable, '-B', str(REPO / 'ci/build_rca159_evidence.py'),
+             str(destination), str(out)],
+            capture_output=True, text=True, timeout=60)
+        self.assertEqual(run.returncode, 3)
+        self.assertIn('exactly one packet pin', run.stderr)
+        self.assertFalse(destination.exists())
 
     def test_missing_arm_blocks_never_passes(self):
         out, report = self.complete_run()
