@@ -7,6 +7,8 @@ These tables preserve historical measurements. The Windows records can be checke
 | Phase 3A.2c | Windows, Ryzen 9 7940HS and RTX 4090 Laptop GPU. Upstream CPU and three CUDA input paths, 1080p through 8K | [Encode](windows.md) · [CSV](windows.csv) |
 | 22 Dec 2026 | Apple M2 Pro, native 4K 10-bit 4:2:2. CPU CFHD encode, VideoToolbox ProRes encode and decode, separate CLI roundtrips | [Throughput](m2-speed.md) · [CSV](m2-speed.csv) |
 | 22 Dec 2026 | Apple M2 Pro, 1080p30, four synthetic scenes and ten profiles | [Bitrate and quality](m2-quality.md) · [CSV](m2-quality.csv) |
+| 28 Dec 2026 | Apple M2 Pro, 4K FilmScan 3 BGRA8 to YUV 4:2:2. Repeated serial CPU/Metal encode, controls separate | [4K encode](metal-4k.md) · [CSV](metal-4k.csv) · [Controls](metal-4k-controls.md) · [CSV](metal-4k-controls.csv) |
+| 25 Dec 2026 | AMD EPYC 7601 host and NVIDIA Tesla M4, kernel-only 3-level 2-6 forward wavelet pyramid. Host vs device and pinned vs pageable are separate lanes | [Kernel](wavelet-kernel.md) · [CSV](wavelet-kernel.csv) |
 | Experimental | M2 Pro, 4K BGRA8 FilmScan 1, CPU and Metal, local benchmark changes | [Research notes](RESEARCH.md) |
 
 On the M2 Pro, FilmScan 1 CPU encode measured 14.240 fps and ProRes 422 hardware encode measured 428.342 fps. The profiles, implementations and trial sizes differ. See the [separate quality study](m2-quality.md) for rate and distortion on its own inputs.
@@ -23,13 +25,13 @@ python -B benchmarks/public/test_validate.py
 python -B -O benchmarks/public/test_validate.py
 ```
 
-Use `--write` in place of `--check` to refresh the twelve source records and then the six tables. The generator validates the entire submission set and the research extract before writing. CSV retains the numeric precision of the calculation. Markdown rounds for display. The historical script name `generate_leaderboard.py` refers to the planned index in [#39](https://github.com/louis-0hrs/HyperCine/issues/39). It sorts by workload, never by speed.
+Use `--write` in place of `--check` to refresh the twelve source records and then the generated Markdown and CSV tables. The generator validates the entire submission set and every pinned research evidence copy before writing. CSV retains the numeric precision of the calculation. Markdown rounds for display. The historical script name `generate_leaderboard.py` refers to the planned index in [#39](https://github.com/louis-0hrs/HyperCine/issues/39). It sorts by workload, never by speed.
 
 The validator returns 0 for a valid record, 1 for a refused record with rule and JSON pointer, and 2 for usage or a missing record. The [database workflow](../../.github/workflows/benchmark-database.yml) runs both Python modes and checks the generated files on relevant PRs and main pushes. The repository Privacy workflow checks publication separately.
 
 ## Record contract
 
-The [v1 schema](schema-v1.json) describes a single observed encode path. This adapter accepts only the reviewed Phase 3A.2c artifact. A different producer needs a reviewed adapter, source pin, field mapping and negative controls. The Mac research extract has a separate format.
+The [v1 schema](schema-v1.json) describes a single observed encode path. This adapter accepts only the reviewed Phase 3A.2c artifact. A different producer needs a reviewed adapter, source pin, field mapping and negative controls. The Mac research extract, the Metal 4K projection and the kernel-only wavelet projection have separate reviewed formats in `research.py` and `studies.py`. See [RESEARCH.md](RESEARCH.md) for their pins and exclusions.
 
 - `record_schema` identifies the format. `record_id` matches the filename. `submitted_at` is the editorial submission date. `limits` documents the scope. These fields are editorial.
 - `codec` binds `wire_dialect`, `operation`, `quality`, `quality_setting`, `encoded_format` and `source_format` to the source profile. CFHD is the legacy dialect.
@@ -42,13 +44,25 @@ The [v1 schema](schema-v1.json) describes a single observed encode path. This ad
 
 The adapter requires exactly one headline row per resolution and input mode. The generator rejects repeated source rows and duplicate IDs. `comparison_class` hashes the codec, dataset, source and timing contract, including the memory path, graph, slots and trial window. It excludes device names, build observations and measured values. The one-thread CPU baseline and the three CUDA paths have separate classes. The pageable path includes staging and transfers. Pinned input omits pageable staging. Device input starts with GPU-resident frames. See the [original method](../../docs/PHASE3A1_BENCHMARK_HARDENING.md).
 
+## Comparison classes
+
+The pages never rank one class against another. A class is the measurement contract, not a hardware name:
+
+- **Qualified encode records** use schema-v1 and a verified equivalence window. Only the Phase 3A.2c Windows records are qualified here.
+- **Historical and research encode studies** keep their own provenance. The M2 Pro tables are research. The 28 Dec 2026 Metal 4K table is a research artifact from PR #808, open at import time; its measured source commit and tree are in `main`. CPU and Metal rows for one 4K pattern share a class because their pattern, geometry, input and serial timing contract match. The hash-off control and the overlap pipeline slot have separate classes.
+- **Kernel-only studies** measure one stage, not a complete encode. The Tesla M4 table covers the forward wavelet pyramid only: no entropy, framing, decode or end-to-end path. Host CPU and device CUDA are separate lanes, and pinned and pageable input are separate memory contracts. A harness selection is recorded as context, not as a cross-device ranking.
+- **Decode-only, quality and memory evidence** stay separate. Phase 3B-0 and Phase 3B-2R are capability/correctness receipts with no timing table; the quality matrix and memory receipts have their own scopes. They are not mixed into encode throughput tables. See [RESEARCH.md](RESEARCH.md) for the audit of what was imported and what was left out.
+
+`comparison_class` for the new research tables is derived the same way as for qualified records: a SHA-256 over canonical contract fields, with no device names or measured values. The Markdown view abbreviates the class; the CSV keeps the full value.
+
 ## Device coverage
 
 | Device lane | Recorded | Pending |
 | --- | --- | --- |
 | Windows CPU / NVIDIA CUDA | Phase 3A.2c historical encode | Shared current fixture and verified decode |
 | Apple M2 Pro CPU / VideoToolbox | Native-plane research, quality and throughput | Common cross-device workload |
-| Apple NEON / Metal | Separate experimental Metal BGRA study | NEON measurements and reviewed Metal build |
+| Apple NEON / Metal | Repeated 4K FilmScan 3 research, separate experimental Metal BGRA study | Common cross-device workload and reviewed Metal build |
+| NVIDIA Tesla M4 / CUDA 12.8 | Kernel-only forward wavelet pyramid research | End-to-end encode/decode and shared fixture |
 | AMD OpenCL / Vulkan | Pending | Supported path and device evidence |
 | Linux CPU / CUDA | Pending | Same fixture, quality and timing contract |
 

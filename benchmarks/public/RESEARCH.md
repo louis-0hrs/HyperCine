@@ -21,3 +21,31 @@ The [Metal study](https://github.com/louis-0hrs/HyperCine/issues/45#issuecomment
 | Mixed | 18.03 / 61.26 | 40.39 / 83.45 |
 
 The [later optimization draft](https://github.com/louis-0hrs/HyperCine/pull/736) remains a separate research item. These figures apply only to the measured build and BGRA input.
+
+## 28 December 2026 · Apple M2 Pro 4K encode, repeated Metal study
+
+The [evidence copy](evidence/macos-metal-20261228.json) is the artifact added by the draft PR #808 (`docs(metal): measure 4K encoder timing and memory across nine runs`) at the time this database was extended. Its LF-normalized SHA-256 is `117664df91bd7c2582ac1ad19c9d389f5bac84188eeda603dcc8c5609461f1bc`. The artifact names measured source commit `c40761c08c0f94d2ee0a9fa33b27e655fef0cec6`, tree `8ba3c8668e9ed4bdd2122a2f53067ac06395cec6`; both match `main` at import time. The receipt's `benchmark_cpp_sha256` matches `benchmarks/benchmark_metal_p2.cpp` at that source commit. The receipt's `benchmark_codec_sha256` is not a tracked source blob and was not bound to a source file during import.
+
+The study used one Apple M2 Pro, macOS 26.5.2 arm64, AppleClang 21.0.0.21000101, CMake 3.31.5 and Ninja, Release. It ran three orders of serial, overlap and hash-off passes (nine runs in total) over synthetic BGRA inputs. All 1,704 CPU/Metal packet pairs matched, including 1,008 at 3840×2160. The standalone build passed 270/270 tests with no skips. The four UHD pattern rows are imported into [metal-4k.md](metal-4k.md); the hash-off and overlap-slot receipts are kept in [metal-4k-controls.md](metal-4k-controls.md) under their own classes. The receipt also carries five 1080p scenarios (ids 0–4, from the same benchmark binary); the projection validates their geometry, pattern, frame and warm window, ordered hash digests and CPU/Metal rates against the receipt, but they are not exported to the 4K table. Warm statistics exclude frames 0 through 3. FPS is recalculated from the warm mean and checked against the receipt; MP/s uses the recorded geometry.
+
+Limits: this is a research artifact from a PR that was still open at import time, not a qualified record and not a cross-device ranking. It covers one host, one device, synthetic content and local regression measurements. The overlap slot is not single-frame end-to-end latency. The receipt's own older historical P5 table in `docs/MACOS_METAL_4K_P5.md` was not imported because its exact local measurement commit was never recorded; the 28 December artifact supplies that missing pin.
+
+## 25 December 2026 · Tesla M4 kernel-only forward wavelet pyramid
+
+The [evidence copy](evidence/tesla-m4-20261225.json) is an exact copy of the merged receipt `docs/validation/ISSUE34_S7_MEDIA_MEASUREMENT_20261225.json` from code commit `2eb642b5b3181f2a78bab681e08b8b7683fa9c8f` (tree `f85484f3f442a7842730ad46ba4f58285c68afb2`) and receipt commit `f242e842`; those commits are in `main`. Its LF-normalized SHA-256 is `b6da900896977d7b629485e7a589ba387277348b70ab9cdd9424eee2183fa861`.
+
+The host was Windows 11 x86_64, AMD EPYC 7601 (16 hardware threads), MSVC 19.44.35229.0, CMake 3.31.12, CUDA 12.8.93. The device was an NVIDIA Tesla M4, compute capability 5.2, 8 multiprocessors, 3,953,131,520 bytes of global memory. The operation was a three-level, three-channel 2-6 forward wavelet pyramid, int16, prescale zero, identity quantization. It is kernel-only: no entropy, framing, packet creation or decode. CUDA `total_ms` is host wall time around `HyperCine_GpuSlotLaunch(async=1)` plus `HyperCine_GpuSlotSync`; the CPU path is the scalar reference pyramid. The 12 rows in [wavelet-kernel.md](wavelet-kernel.md) cover four geometries and three separate contracts: CUDA pinned, CUDA pageable and host CPU scalar. Host and device lanes stay separate, as do pinned and pageable memory paths. The harness's `Selected` value is context from its own measured selection, not a cross-device ranking.
+
+Limits: single-host harness measurements on one Tesla M4. Not a product performance claim, original-SDK parity, VC-5 conformance or Linux/Metal evidence. `wait_ms` is a host measurement and is not additive with the event spans.
+
+## Not imported
+
+The following candidates were checked and left out to avoid padding the database with incomparable or incomplete evidence:
+
+- **Decode Phase 3B-0 (`benchmarks/results/decode_phase3b0_*.json`, merged with #16).** Capability, profile and bitstream surveys; no timing table, so it is not a throughput record. It remains decode-only capability evidence.
+- **Decode Phase 3B-2R (#795, open).** FIELDPLUS/GOP-2 reference model and correctness fixtures; no encoder/decode timing table.
+- **Metal profile matrix (#805, open).** Packet, quantizer, coefficient-hash and dispatch-equality checks for six profiles at 1080p and 4K; no wall-clock timing table.
+- **CPU wavelet SIMD #75 S1–S5 (`docs/validation/CPU_WAVELET_SIMD_75_*.md`, merged).** Source-bound microbenchmark documentation for Windows scalar/AVX2 stages and session profiling, but the documents explicitly decline a performance claim because the shared VM's run-to-run spread is large. They are markdown receipts rather than a reviewed machine-readable projection. The older `benchmarks/results/cpu_wavelet_simd_windows*.json` files pre-date #558 and are isolated-kernel microbenchmarks, not end-to-end encode records.
+- **Quality matrix (`docs/validation/ISSUE383_HYPERCINE_QUALITY_MATRIX_20261227.json`).** Quality/control measurements, no throughput contract; it stays a separate quality study.
+- **Metal workspace and memory receipts (`docs/validation/metal-4k-workspace-20261223.json` and the memory rows in the P5 report).** Memory accounting only. They are not encode throughput tables and the P5 historical timings lack the exact local measurement commit.
+- **Older Phase 3A.1/3A.2 benchmark archives.** Superseded by the qualified Phase 3A.2c artifact already imported; the database does not duplicate superseded records.
