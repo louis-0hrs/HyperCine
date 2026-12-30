@@ -6,6 +6,11 @@
 #include "../../src/core/decoder_backend.h"
 #include "hypercine/standalone.h"
 #include <cstdint>
+#ifdef _WIN32
+#include <cstdio>
+#include <fcntl.h>
+#include <io.h>
+#endif
 #include <fstream>
 #include <iostream>
 #include <stdexcept>
@@ -126,6 +131,10 @@ DecodeTicket Refusal(Decoder& d, const Bytes& packet, DecodeResolution level) {
 
 int main(int argc, char** argv) try {
     Require(argc == 2);
+#ifdef _WIN32
+    // The audit checks the two LF-terminated lines byte for byte.
+    Require(_setmode(_fileno(stdout), _O_BINARY) != -1);
+#endif
     std::ifstream input(argv[1], std::ios::binary);
     const auto control = Read(input, 9184);
     const auto golden = Read(input, 65536);

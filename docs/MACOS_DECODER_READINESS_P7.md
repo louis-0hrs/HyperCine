@@ -12,8 +12,11 @@ found 24 parseable packets and **zero native pictures** at each of Full,
 Half, Quarter and Eighth. The first refusal is a required input-format
 tag where the CPU profile accepts an optional advisory. The separate
 128×128 Windows control recovered exactly after every failed ticket.
-The matched SDK pixel reference for the AVI and the P7.B implementation
-gates remain open.
+A [matched Windows Full reference](https://github.com/louis-0hrs/HyperCine/issues/47#issuecomment-8215937066)
+now covers all 24 originals. The [Apple inventory](https://github.com/louis-0hrs/HyperCine/issues/47#issuecomment-8216226608)
+also identifies an encoded channel number outside the current profile.
+CpuHost stops at the earlier input-format field. Native AVI pixel
+comparison and the P7.B implementation gates remain open.
 
 ## October audit and proposed design
 

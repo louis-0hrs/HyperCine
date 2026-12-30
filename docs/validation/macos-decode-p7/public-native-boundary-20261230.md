@@ -41,16 +41,32 @@ has `ff b9 00 0c` at offset 32, **−71, 12**. Changing only that tag to
 control gave the exact [SDK p10 picture](../../../tests/fixtures/windows-oracle/control.sdk-p10).
 No AVI packet was altered to try to obtain a picture. The tag observation
 does not establish that ignoring the field would be safe or sufficient.
-Other profile or reconstruction limits may follow.
+The [subsequent inventory](https://github.com/louis-0hrs/HyperCine/issues/47#issuecomment-8216226608)
+also found **−93, 0** (encoded channel number) at offset 96 in all 24
+originals. The parser stops at +71 before it reaches that field.
+[Separate control copies](https://github.com/louis-0hrs/HyperCine/pull/839#issuecomment-8216204672)
+with −93, 0 inserted before the sample-size tag returned
+`UnsupportedEncodingMode`. The same insertion with −80, 0 succeeded.
+Both fields need profile review. Other limits may follow.
+
+## Matched Full reference
+
+The [Windows SDK observation](https://github.com/louis-0hrs/HyperCine/issues/47#issuecomment-8215937066)
+covers these exact 24 packets. Two fresh-process passes and two persistent
+sessions agreed on every active byte after converting Full YU64 to tight
+top-down Y/Cb/Cr p10LE. The [separate calculation](https://github.com/louis-0hrs/HyperCine/issues/381#issuecomment-8215707090)
+shares the literal codebook and matched all **99,532,800 active values**.
+The [Apple calculation](https://github.com/louis-0hrs/HyperCine/issues/47#issuecomment-8216226608)
+matched the Windows SHA-256 over 199,065,600 bytes. This cross-host
+comparison used digests. CpuHost produced no native AVI pictures to
+compare. The Full observation supplies no reduced-resolution reference.
 
 The [CpuHost picture study](../CPU_HOST_PICTURE.md) and the [separate
 Mac replay](https://github.com/louis-0hrs/HyperCine/pull/829#issuecomment-8205323697)
 cover different packets. The replay measured 336 HD inputs at four
-resolutions, with six UHD inputs outside that profile. None supplies the
-missing original SDK picture for this AVI. An independent SDK capture for
-the identical 24 packets with a verified layout and range mapping is still
-required for pixel parity. FFmpeg is an interoperability observation here.
-The implementation and safety decisions in #13, #14 and #16 remain separate.
+resolutions, with six UHD inputs outside that profile. FFmpeg remains
+a separate interoperability observation. The implementation and safety
+decisions in #13, #14 and #16 remain separate.
 
 ## What the optional audit checks
 
@@ -82,6 +98,35 @@ both parts of the ticket, counts, dimensions, precision, all three plane
 addresses and layouts, host resolution, device number, format, orientation,
 matrix, range and readiness event. The pointer sentinels refer to aligned
 local storage. No device handle is created or used.
+
+## Windows byte checks
+
+On MSVC x64 Release the [original checkout and probe](https://github.com/louis-0hrs/HyperCine/issues/381#issuecomment-8215495942)
+exposed two independent line-ending conversions. With Git
+`core.autocrlf=true`, the JSON expanded from 25,825 to 26,701 bytes.
+The [directory rule](.gitattributes) now preserves this one index exactly.
+The Windows C runtime also expanded two LF bytes on stdout to CRLF.
+The probe now selects binary stdout on Windows. The driver still requires
+the same **93 bytes** and the same JSON digest.
+
+Use a fresh checkout, x64 MSVC developer PowerShell and the CPU-only
+standalone Release configuration below, omitting the macOS architecture.
+With the `hypercine_decoder` target built in `build`, run from the root.
+
+```powershell
+$test = 'tests/macos_decode_portability'
+cl.exe /nologo /std:c++17 /O2 /DNDEBUG /EHsc /MD /W4 /Iinclude `
+    /Fobuild/p7.obj /Febuild/p7.exe "$test/native_public_boundary.cpp" `
+    build/hypercine_decoder.lib build/hypercine_decode_core.lib
+if ($LASTEXITCODE) { throw 'probe build failed' }
+$pin = (Get-FileHash build/p7.exe -Algorithm SHA256).Hash.ToLowerInvariant()
+foreach ($opt in '-B','-BO') {
+    python $opt "$test/test_native_boundary.py"
+    if ($LASTEXITCODE) { throw 'portable controls failed' }
+    python $opt "$test/check_native_boundary.py" --verify-refusal build/p7.exe $pin
+    if ($LASTEXITCODE) { throw 'native observation changed' }
+}
+```
 
 ## Reproduce
 
