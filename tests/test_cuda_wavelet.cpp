@@ -16,7 +16,12 @@
 #include <cmath>
 #include <string>
 #include <cstring>
+#include <limits>
+#include <utility>
 #include <cuda_runtime.h>
+#ifdef HYPERCINE_CUDA_TEST_FAULT_INJECTION
+#include "cuda_fault_injection.h"
+#endif
 
 namespace {
 
@@ -637,6 +642,416 @@ int main() {
         cudaMemcpy(&after_sentinel, d_dummy, sizeof(after_sentinel), cudaMemcpyDeviceToHost);
         check_api(after_sentinel == sentinel,
                   "ForwardPyramid leaves level 0 output untouched on level 1 validation failure");
+
+        // ------------------- Error-path and very-large-dimension checks -------------------
+        constexpr int kIntMax = (std::numeric_limits<int>::max)();
+        const int kOverHalf = kIntMax / 2 + 1;
+
+        // Null argument rejection for every wavelet CUDA entry point.
+        check_api(HyperCine_ForwardHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, nullptr, 16, 16, 16,
+                      d_dummy, 8, d_dummy, 8, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardHorizontal rejects null d_src");
+        check_api(HyperCine_ForwardVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, nullptr, 16, 16, 16,
+                      d_dummy, 16, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardVertical rejects null d_src");
+        check_api(HyperCine_ForwardSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      nullptr, 8, d_dummy, 8, d_dummy, 8, d_dummy, 8, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatial2D rejects null d_ll");
+        check_api(HyperCine_ForwardSpatialQuant2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      d_dummy, 8, d_dummy, 8, d_dummy, 8, nullptr, 8,
+                      1, 1, 1, 1, 0, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatialQuant2D rejects null d_hh");
+        check_api(HyperCine_InverseVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, nullptr, 16, d_dummy, 16,
+                      16, 8, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseVertical rejects null d_low");
+        check_api(HyperCine_InverseHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 8, nullptr, 8,
+                      8, 8, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseHorizontal rejects null d_high");
+        check_api(HyperCine_InverseSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 8, d_dummy, 8,
+                      d_dummy, 8, d_dummy, 8, 8, 8, nullptr, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseSpatial2D rejects null d_dst");
+        check_api(HyperCine_ForwardPyramid_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      1, nullptr, 0, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardPyramid rejects null levels");
+
+        // Minimum dimension / parity checks.
+        check_api(HyperCine_ForwardHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 5, 16, 16,
+                      d_dummy, 8, d_dummy, 8, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardHorizontal rejects width < 6");
+        check_api(HyperCine_ForwardHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 15, 16, 16,
+                      d_dummy, 8, d_dummy, 8, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardHorizontal rejects odd width");
+        check_api(HyperCine_ForwardHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 0, 16,
+                      d_dummy, 8, d_dummy, 8, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardHorizontal rejects zero height");
+        check_api(HyperCine_ForwardVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 5, 16,
+                      d_dummy, 16, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardVertical rejects height < 6");
+        check_api(HyperCine_ForwardVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 15, 16,
+                      d_dummy, 16, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardVertical rejects odd height");
+        check_api(HyperCine_ForwardSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 4, 16,
+                      d_dummy, 8, d_dummy, 8, d_dummy, 8, d_dummy, 8, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatial2D rejects height < 6");
+        check_api(HyperCine_InverseVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, d_dummy, 16,
+                      0, 8, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseVertical rejects width <= 0");
+        check_api(HyperCine_InverseVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, d_dummy, 16,
+                      16, 2, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseVertical rejects height < 3");
+        check_api(HyperCine_InverseHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 8, d_dummy, 8,
+                      2, 8, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseHorizontal rejects width < 3");
+        check_api(HyperCine_InverseSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 8, d_dummy, 8,
+                      d_dummy, 8, d_dummy, 8, 2, 8, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseSpatial2D rejects subband_width < 3");
+
+        // Short-stride coverage for the remaining entry points.
+        check_api(HyperCine_ForwardHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 15,
+                      d_dummy, 8, d_dummy, 8, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardHorizontal rejects src_stride < width");
+        check_api(HyperCine_ForwardHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      d_dummy, 7, d_dummy, 8, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardHorizontal rejects low_stride < width / 2");
+        check_api(HyperCine_ForwardVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 15,
+                      d_dummy, 16, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardVertical rejects src_stride < width");
+        check_api(HyperCine_ForwardVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      d_dummy, 16, d_dummy, 15, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardVertical rejects high_stride < width");
+        check_api(HyperCine_InverseVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 15, d_dummy, 16,
+                      16, 8, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseVertical rejects low_stride < width");
+        check_api(HyperCine_InverseVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, d_dummy, 16,
+                      16, 8, d_dummy, 15, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseVertical rejects dst_stride < width");
+        check_api(HyperCine_InverseHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 7, d_dummy, 8,
+                      8, 8, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseHorizontal rejects low_stride < width");
+        check_api(HyperCine_InverseHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 8, d_dummy, 8,
+                      8, 8, d_dummy, 15, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseHorizontal rejects dst_stride < 2 * width");
+        check_api(HyperCine_InverseSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 8, d_dummy, 7,
+                      d_dummy, 8, d_dummy, 8, 8, 8, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseSpatial2D rejects lh_stride < subband_width");
+        check_api(HyperCine_InverseSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 8, d_dummy, 8,
+                      d_dummy, 8, d_dummy, 7, 8, 8, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseSpatial2D rejects hh_stride < subband_width");
+
+        // Very-large-dimension arithmetic: signed 2 * dim overflow and plane
+        // extent overflow must be rejected before allocation or kernel launch.
+        check_api(HyperCine_ForwardHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, kOverHalf, 2,
+                      kOverHalf, d_dummy, kOverHalf / 2, d_dummy, kOverHalf / 2,
+                      nullptr) == HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardHorizontal rejects plane extent overflow");
+        check_api(HyperCine_ForwardVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 2, kOverHalf, 2,
+                      d_dummy, 2, d_dummy, 2, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardVertical rejects plane extent overflow");
+        check_api(HyperCine_ForwardSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 1000000, 1000000,
+                      1000000, d_dummy, 500000, d_dummy, 500000, d_dummy, 500000,
+                      d_dummy, 500000, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatial2D rejects plane extent overflow before allocation");
+        check_api(HyperCine_ForwardSpatialQuant2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 1000000, 1000000,
+                      1000000, d_dummy, 500000, d_dummy, 500000, d_dummy, 500000,
+                      d_dummy, 500000, 1, 1, 1, 1, 0, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatialQuant2D rejects plane extent overflow before allocation");
+        check_api(HyperCine_InverseVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 2, d_dummy, 2,
+                      2, kOverHalf, d_dummy, 2, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseVertical rejects height > INT_MAX / 2");
+        check_api(HyperCine_InverseVertical26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 2000, d_dummy, 2000,
+                      2000, 600000, d_dummy, 2000, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseVertical rejects output plane extent overflow");
+        check_api(HyperCine_InverseHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, kOverHalf,
+                      d_dummy, kOverHalf, kOverHalf, 8, d_dummy, kIntMax, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseHorizontal rejects width > INT_MAX / 2");
+        check_api(HyperCine_InverseHorizontal26_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 2000, d_dummy, 2000,
+                      2000, 600000, d_dummy, 4000, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseHorizontal rejects output plane extent overflow");
+        check_api(HyperCine_InverseSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, kIntMax, d_dummy, kIntMax,
+                      d_dummy, kIntMax, d_dummy, kIntMax, kOverHalf, 3,
+                      d_dummy, kIntMax, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseSpatial2D rejects subband_width > INT_MAX / 2");
+        check_api(HyperCine_InverseSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 3, d_dummy, 3,
+                      d_dummy, 3, d_dummy, 3, 3, kOverHalf,
+                      d_dummy, 6, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseSpatial2D rejects subband_height > INT_MAX / 2");
+        check_api(HyperCine_InverseSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 100000,
+                      d_dummy, 100000, d_dummy, 100000, d_dummy, 100000,
+                      100000, 100000, d_dummy, 200000, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseSpatial2D rejects plane extent overflow before allocation");
+
+        // Pyramid preflight must catch a later level whose extent overflows,
+        // before launching level 0.
+        levels[1] = { d_dummy, d_dummy, d_dummy, d_dummy, 8, 8,
+                      kIntMax, 4, 4, 4, 1, 1, 1, 1 };
+        const int16_t guard_value = static_cast<int16_t>(0x3C3C);
+        cudaMemcpy(d_dummy, &guard_value, sizeof(guard_value), cudaMemcpyHostToDevice);
+        check_api(HyperCine_ForwardPyramid_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      2, levels, 0, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardPyramid rejects level 1 extent overflow before launching level 0");
+        int16_t after_overflow_guard = 0;
+        cudaMemcpy(&after_overflow_guard, d_dummy, sizeof(after_overflow_guard),
+                   cudaMemcpyDeviceToHost);
+        check_api(after_overflow_guard == guard_value,
+                  "ForwardPyramid leaves level 0 output untouched on level 1 extent overflow");
+
+        // A rejected very-large request must not write the destination.
+        cudaMemcpy(d_dummy, &guard_value, sizeof(guard_value), cudaMemcpyHostToDevice);
+        check_api(HyperCine_InverseSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 100000,
+                      d_dummy, 100000, d_dummy, 100000, d_dummy, 100000,
+                      100000, 100000, d_dummy, 200000, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseSpatial2D rejects overflow extent");
+        int16_t after_overflow_dst = 0;
+        cudaMemcpy(&after_overflow_dst, d_dummy, sizeof(after_overflow_dst),
+                   cudaMemcpyDeviceToHost);
+        check_api(after_overflow_dst == guard_value,
+                  "InverseSpatial2D leaves destination untouched on overflow rejection");
+
+#ifdef HYPERCINE_CUDA_TEST_FAULT_INJECTION
+        // Deterministic allocation failures and async-to-sync fallback in the
+        // wavelet CUDA spatial paths, with cleanup and unchanged-output checks.
+        {
+            int16_t* f_src = nullptr;
+            int16_t* f_ll = nullptr;
+            int16_t* f_lh = nullptr;
+            int16_t* f_hl = nullptr;
+            int16_t* f_hh = nullptr;
+            int16_t* f_dst = nullptr;
+            const size_t src_elems = 16u * 16u;
+            const size_t sub_elems = 8u * 8u;
+            const size_t dst_elems = 16u * 16u;
+            bool alloc_ok = true;
+            alloc_ok = alloc_ok && cudaMalloc(&f_src, src_elems * sizeof(int16_t)) == cudaSuccess;
+            alloc_ok = alloc_ok && cudaMalloc(&f_ll, sub_elems * sizeof(int16_t)) == cudaSuccess;
+            alloc_ok = alloc_ok && cudaMalloc(&f_lh, sub_elems * sizeof(int16_t)) == cudaSuccess;
+            alloc_ok = alloc_ok && cudaMalloc(&f_hl, sub_elems * sizeof(int16_t)) == cudaSuccess;
+            alloc_ok = alloc_ok && cudaMalloc(&f_hh, sub_elems * sizeof(int16_t)) == cudaSuccess;
+            alloc_ok = alloc_ok && cudaMalloc(&f_dst, dst_elems * sizeof(int16_t)) == cudaSuccess;
+            if (!alloc_ok) (void)cudaGetLastError();
+            check_api(alloc_ok, "wavelet fault suite allocates scratch buffers");
+
+            if (alloc_ok) {
+                using Out = std::pair<int16_t*, size_t>;
+                const int16_t kGuard = static_cast<int16_t>(0x6B6B);
+                auto fill_device = [](int16_t* dev, size_t n, int16_t value) {
+                    std::vector<int16_t> tmp(n, value);
+                    (void)cudaMemcpy(dev, tmp.data(), n * sizeof(int16_t),
+                                     cudaMemcpyHostToDevice);
+                };
+                auto snapshot = [](const int16_t* dev, size_t n) {
+                    std::vector<int16_t> tmp(n);
+                    (void)cudaMemcpy(tmp.data(), dev, n * sizeof(int16_t),
+                                     cudaMemcpyDeviceToHost);
+                    return tmp;
+                };
+                auto capture_baseline = [&](const std::vector<Out>& outs) {
+                    std::vector<std::vector<int16_t>> b;
+                    for (const auto& o : outs) b.push_back(snapshot(o.first, o.second));
+                    return b;
+                };
+                auto run_isolated = [&](const char* label, auto&& invoke,
+                                        const std::vector<Out>& outs,
+                                        const std::vector<std::vector<int16_t>>& baseline,
+                                        bool expect_success, bool expect_sync_fallback) {
+                    for (const auto& o : outs) fill_device(o.first, o.second, kGuard);
+                    (void)cudaGetLastError();
+                    const HyperCineStatus st = invoke();
+                    const cudaError_t sticky = cudaGetLastError();
+                    bool ok = expect_success
+                        ? (st == HYPERCINE_STATUS_SUCCESS)
+                        : (st == HYPERCINE_STATUS_OUT_OF_MEMORY);
+                    ok = ok && sticky == cudaSuccess;
+                    ok = ok && HyperCine_CudaTestLiveDeviceAllocs() == 0;
+                    ok = ok && HyperCine_CudaTestLivePinnedAllocs() == 0;
+                    ok = ok && HyperCine_CudaTestLiveStreams() == 0;
+                    ok = ok && HyperCine_CudaTestLiveEvents() == 0;
+                    ok = ok && HyperCine_CudaTestUntrackedFrees() == 0;
+                    if (!expect_success) {
+                        ok = ok &&
+                            HyperCine_CudaTestInjectedFailures(
+                                HYPERCINE_CUDA_TEST_ASYNC_ALLOC) > 0 &&
+                            HyperCine_CudaTestInjectedFailures(
+                                HYPERCINE_CUDA_TEST_DEVICE_ALLOC) > 0;
+                    }
+                    if (expect_sync_fallback) {
+                        ok = ok &&
+                            HyperCine_CudaTestCalls(HYPERCINE_CUDA_TEST_ASYNC_ALLOC) > 0 &&
+                            HyperCine_CudaTestCalls(HYPERCINE_CUDA_TEST_DEVICE_ALLOC) > 0 &&
+                            HyperCine_CudaTestInjectedFailures(
+                                HYPERCINE_CUDA_TEST_ASYNC_ALLOC) == 0 &&
+                            HyperCine_CudaTestInjectedFailures(
+                                HYPERCINE_CUDA_TEST_DEVICE_ALLOC) == 0;
+                    }
+                    for (size_t i = 0; i < outs.size(); ++i) {
+                        const auto actual = snapshot(outs[i].first, outs[i].second);
+                        if (expect_success) {
+                            ok = ok && actual == baseline[i];
+                        } else {
+                            ok = ok && actual ==
+                                std::vector<int16_t>(outs[i].second, kGuard);
+                        }
+                    }
+                    check_api(ok, label);
+                };
+
+                const auto src_pattern = GeneratePattern(PATTERN_H_RAMP, 16, 16, 16);
+                (void)cudaMemcpy(f_src, src_pattern.data(), src_elems * sizeof(int16_t),
+                                 cudaMemcpyHostToDevice);
+                for (int16_t* p : {f_ll, f_lh, f_hl, f_hh}) {
+                    const auto sub = GeneratePattern(PATTERN_CHECKERBOARD, 8, 8, 8);
+                    (void)cudaMemcpy(p, sub.data(), sub_elems * sizeof(int16_t),
+                                     cudaMemcpyHostToDevice);
+                }
+
+                auto invoke_fs = [&]() {
+                    return HyperCine_ForwardSpatial2D_CUDA(
+                        HYPERCINE_BACKEND_CUDA_REFERENCE, f_src, 16, 16, 16,
+                        f_ll, 8, f_lh, 8, f_hl, 8, f_hh, 8, nullptr);
+                };
+                auto invoke_fsq = [&]() {
+                    return HyperCine_ForwardSpatialQuant2D_CUDA(
+                        HYPERCINE_BACKEND_CUDA_REFERENCE, f_src, 16, 16, 16,
+                        f_ll, 8, f_lh, 8, f_hl, 8, f_hh, 8, 1, 1, 1, 1, 0, nullptr);
+                };
+                auto invoke_is = [&]() {
+                    return HyperCine_InverseSpatial2D_CUDA(
+                        HYPERCINE_BACKEND_CUDA_REFERENCE,
+                        f_ll, 8, f_lh, 8, f_hl, 8, f_hh, 8, 8, 8, f_dst, 16, nullptr);
+                };
+
+                auto exercise = [&](const char* name, auto&& invoke,
+                                    const std::vector<Out>& outs) {
+                    HyperCine_CudaTestForceAsyncAllocUnsupported(0);
+                    HyperCine_CudaTestResetFaultInjection();
+                    const HyperCineStatus base_st = invoke();
+                    check_api(base_st == HYPERCINE_STATUS_SUCCESS,
+                              (std::string(name) + " baseline succeeds").c_str());
+                    const auto baseline = capture_baseline(outs);
+
+                    HyperCine_CudaTestResetFaultInjection();
+                    HyperCine_CudaTestFailAsyncAllocFrom(1);
+                    HyperCine_CudaTestFailDeviceAllocFrom(1);
+                    run_isolated((std::string(name) + " first temp allocation failure").c_str(),
+                                 invoke, outs, baseline, false, false);
+
+                    HyperCine_CudaTestResetFaultInjection();
+                    HyperCine_CudaTestFailAsyncAllocFrom(2);
+                    HyperCine_CudaTestFailDeviceAllocFrom(1);
+                    run_isolated((std::string(name) + " second temp allocation failure").c_str(),
+                                 invoke, outs, baseline, false, false);
+
+                    HyperCine_CudaTestResetFaultInjection();
+                    run_isolated((std::string(name) + " retry after failure").c_str(),
+                                 invoke, outs, baseline, true, false);
+
+                    HyperCine_CudaTestResetFaultInjection();
+                    HyperCine_CudaTestForceAsyncAllocUnsupported(1);
+                    run_isolated((std::string(name) + " async-to-sync fallback").c_str(),
+                                 invoke, outs, baseline, true, true);
+                    HyperCine_CudaTestForceAsyncAllocUnsupported(0);
+                };
+
+                const std::vector<Out> spatial_outs = {
+                    {f_ll, sub_elems}, {f_lh, sub_elems},
+                    {f_hl, sub_elems}, {f_hh, sub_elems}
+                };
+                exercise("wavelet spatial forward", invoke_fs, spatial_outs);
+                exercise("wavelet spatial forward quant", invoke_fsq, spatial_outs);
+                exercise("wavelet spatial inverse", invoke_is, {{f_dst, dst_elems}});
+                HyperCine_CudaTestResetFaultInjection();
+            }
+            cudaFree(f_src);
+            cudaFree(f_ll);
+            cudaFree(f_lh);
+            cudaFree(f_hl);
+            cudaFree(f_hh);
+            cudaFree(f_dst);
+        }
+#else
+        std::cout << "  [~] wavelet CUDA allocation fault-injection checks skipped "
+                     "(build without HYPERCINE_CUDA_TEST_FAULT_INJECTION)\n";
+#endif
         cudaFree(d_dummy);
     }
 

@@ -215,6 +215,9 @@ if(HYPERCINE_ENABLE_CUDA)
         test_cuda_wavelet.cpp
     )
     target_link_libraries(test_cuda_wavelet PRIVATE hypercine_core)
+    if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+        target_compile_definitions(test_cuda_wavelet PRIVATE HYPERCINE_CUDA_TEST_FAULT_INJECTION=1)
+    endif()
     add_test(NAME test_cuda_wavelet COMMAND test_cuda_wavelet)
 
     add_executable(test_cuda_device_selection
