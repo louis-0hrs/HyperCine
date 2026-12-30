@@ -379,3 +379,31 @@ compression or decoder result, it does not measure the 64-MiB sized-chunk bound
 as a universal CineForm limit, and it says nothing about an original GoPro
 encoder or FFmpeg decode of these rasters. Those stay `SDK_ORACLE_PENDING` and
 `REFERENCE_PENDING`.
+
+## Metal session limits on Apple silicon, 2026-12-28
+
+The `filmscan3_metal_geometry_matrix` test probes the device, binds a BGRA
+stride and byte count and checks both backend selection and session creation.
+On an Apple M2 Pro the following results held with CPU fallback both disabled
+and enabled for each refusal. The oversized cases describe input sizes
+without allocating those rasters.
+
+| Dimensions | Primary result | Pixel budget | Factory calls |
+|---|---|---|---:|
+| 3840×2160 | Metal admitted | Within limit | 1 |
+| 7680×4320 | Outside qualified geometry | Exceeded | 0 |
+| 12288×8040 | Outside qualified geometry | Exceeded | 0 |
+| 17520×8040 | Invalid three-level shape | Exceeded | 0 |
+| 17536×8040 | Outside qualified geometry | Exceeded | 0 |
+
+The two 17K widths distinguish a shape error from a resource refusal. The
+test submits both widths explicitly. It never rounds, crops or rescales an
+input. The selected 4K frontend stays idle with zero workspace allocations
+and uploads during the refusal checks. A separate 4K encode in the same test
+requires actual Metal dispatch and exact scalar packet and coefficient parity.
+These checks confer no encoding or decoding support above 4K.
+
+```sh
+ctest --test-dir build -C Release --no-tests=error --output-on-failure \
+  -R '^(filmscan3_metal_geometry_matrix|encoder_metal_session_packets|encoder_native_planes_normal|encoder_native_planes_optimized|filmscan3_memory_admission|extreme_geometry_refusal)$'
+```

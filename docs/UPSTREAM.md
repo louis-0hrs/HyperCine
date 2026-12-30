@@ -242,3 +242,22 @@ output:
 - *Mitigation:* the F1 exporter stores `RG24` and `BGRA` sources in the orientation and byte order
   the SDK expects, records that orientation in the manifest, and flips only those source rows in
   the same-layout comparison. `RG48`, `RG64` and `BYR4` are top-down. Upstream remains untouched.
+
+### 17. Legacy GOP1 p10 YU64 lowpass width
+
+For compressed pictures with raw 16-bit lowpass bands in [#16](https://github.com/louis-0hrs/HyperCine/issues/16),
+`DecodeSampleLowPassBand` in the pinned `Codec/decoder.c` selects its read path
+by the width of each deepest LL band. Even widths use signed 16-bit pairs and
+a +4 DC correction. Odd widths use unsigned single words and +5. Both clamp
+the resulting coefficient at 32767 before the inverse. The difference is
+visible at 720 pixels wide, where the luma LL width is 90 and the two
+chroma LL widths are 45.
+
+`EncodeLowPassBand` in `Codec/encoder.c` aligns the whole band to the next
+32-bit tag. An odd count of raw words therefore adds one zero word after
+the last active sample. There is no per-row LL padding.
+
+HyperCine applies this [bounded compatibility rule](validation/CPU_HOST_PICTURE.md#odd-width-lowpass-bands)
+only to its explicit CPU legacy CFHD profile. The generic entropy descriptor
+API keeps its caller-provided offset. Other output formats, temporal coding
+and SMPTE VC-5 require separate evidence.

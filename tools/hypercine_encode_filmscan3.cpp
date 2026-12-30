@@ -122,7 +122,7 @@ int main(int argc,char** argv) {
             retained_parents.push_back(metadata->parent());
         }
 #ifdef HYPERCINE_METAL_AUDIT
-        auto audit=std::make_shared<metal_test::Audit>(geometry);
+        auto audit=std::make_shared<metal_test::Audit>(geometry,input_yuv422p10le);
         detail::FrontendAccess::Use(encoder,audit);
         std::cout<<"Required Metal device: "<<audit->DeviceName()<<'\n';
 #endif

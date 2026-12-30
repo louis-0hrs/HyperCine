@@ -450,6 +450,166 @@ class InspectorTests(unittest.TestCase):
                 fstat.assert_called_once()
             self.assertEqual(reads, [])
 
+    def test_cli_arguments_refused_before_file_access(self):
+        calls = []
+        def record(path, limit):
+            calls.append(path)
+            return stream()
+        output = io.StringIO()
+        with mock.patch.object(v, 'read_bounded', side_effect=record), \
+                contextlib.redirect_stdout(output):
+            code = v.main([])
+        self.assertEqual(code, 2)
+        self.assertEqual(calls, [])
+        self.assertEqual(json.loads(output.getvalue())['error'], 'INSPECTION_REFUSED')
+
+    def emitted(self):
+        return json.loads(json.dumps(v.evidence(stream(), context())))
+
+    def test_report_rederivation_accepts_the_emitted_report(self):
+        r = v.verify_report(self.emitted(), stream(), context())
+        self.assertEqual(r, {'status': 'VERIFIED', 'reason': 'REPORT_REDERIVED'})
+
+    def test_report_rederivation_refuses_doctored_claims(self):
+        base = self.emitted()
+        def changed(path, value):
+            document = json.loads(json.dumps(base))
+            target = document
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            return document
+        cases = [changed(('verdict',), 'PASS'),
+                 changed(('claim_classes', 0, 'status'), 'PASS'),
+                 changed(('checks', 0, 'status'), 'PASS'),
+                 changed(('coverage', 0, 'status'), 'PASS'),
+                 changed(('procedure', 'metadata'), 'COMPLETE'),
+                 changed(('decoder', 'qualified'), False),
+                 changed(('input', 'sha256'), '0'*64),
+                 changed(('inspector_sha256',), '0'*64),
+                 changed(('syntax', 'status'), 'BLOCKED'),
+                 dict(base, added=True),
+                 {key: value for key, value in base.items() if key != 'reason'}]
+        for document in cases:
+            with self.subTest(document=document):
+                with self.assertRaisesRegex(v.Refusal, '^REPORT_REDERIVATION_MISMATCH$'):
+                    v.verify_report(document, stream(), context())
+        for document in ([], 'report', None):
+            with self.subTest(document=document):
+                with self.assertRaisesRegex(v.Refusal, '^REPORT_OBJECT$'):
+                    v.verify_report(document, stream(), context())
+        with self.assertRaisesRegex(v.Refusal, '^REPORT_BUDGET$'):
+            v.verify_report({'x': 'y'*v.MAX_OUTPUT}, stream(), context())
+
+    def test_report_rederivation_rejects_nested_type_substitutions(self):
+        base = self.emitted()
+        expected = v.evidence(stream(), context())
+        def changed(path, value):
+            document = json.loads(json.dumps(base))
+            target = document
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            return document
+        cases = [
+            ('source.dirty true to integer', ('source', 'dirty'), 1),
+            ('decoder.qualified true to integer', ('decoder', 'qualified'), 1),
+            ('decoder.warnings zero to false', ('decoder', 'warnings'), False),
+            ('input.bytes integer to float', ('input', 'bytes'), float(base['input']['bytes'])),
+            ('coverage part one to true', ('coverage', 0, 'part'), True),
+            ('coverage requested true to one', ('coverage', 0, 'requested'), 1),
+        ]
+        for label, path, value in cases:
+            with self.subTest(case=label):
+                document = changed(path, value)
+                with self.assertRaisesRegex(v.Refusal, '^REPORT_REDERIVATION_MISMATCH$'):
+                    v.verify_report(document, stream(), context())
+                self.assertTrue(document == expected,
+                                label + ': Python equality would accept this substitution')
+        with self.assertRaisesRegex(v.Refusal, '^REPORT_BUDGET$'):
+            v.verify_report(dict(base, input=dict(base['input'], bytes=float('nan'))),
+                            stream(), context())
+
+    def verify_cli(self, document, data, c):
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; b = Path(directory)/'context'; r = Path(directory)/'report'
+            a.write_bytes(data); b.write_text(json.dumps(c))
+            r.write_text(document if isinstance(document, str) else json.dumps(document))
+            result = subprocess.run([sys.executable, str(TOOL), '--input', str(a), '--context', str(b),
+                                     '--verify-report', str(r)], capture_output=True, timeout=5)
+        return result, directory.encode()
+
+    def test_report_serialization_failure_is_a_budget_refusal(self):
+        try:
+            v.verify_report({'unserializable': {1, 2}}, stream(), context())
+        except Exception as exc:
+            self.assertEqual((type(exc), str(exc)), (v.Refusal, 'REPORT_BUDGET'))
+        else:
+            self.fail('expected REPORT_BUDGET')
+
+    def test_report_json_refusals_in_process(self):
+        # In process: the mutation harness compiles report parsing in memory,
+        # so a subprocess would only load the unmutated tool file.
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; b = Path(directory)/'context'
+            a.write_bytes(stream()); b.write_text(json.dumps(context()))
+            text = json.dumps(self.emitted(), sort_keys=True, separators=(',', ':'))
+            for label, content in (('nonfinite', text[:-1]+', "extra": NaN}'),
+                                   ('malformed', '{"verdict": ')):
+                with self.subTest(case=label):
+                    r = Path(directory)/(label + '.json')
+                    r.write_text(content)
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        code = v.main(['--input', str(a), '--context', str(b),
+                                       '--verify-report', str(r)])
+                    self.assertEqual(code, 1)
+                    self.assertEqual(json.loads(output.getvalue()),
+                                     {'error': 'REPORT_REJECTED', 'reason': 'REPORT_JSON'})
+                    self.assertNotIn(directory, output.getvalue())
+
+    def test_report_verification_cli(self):
+        r, directory = self.verify_cli(self.emitted(), stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)),
+                         (0, {'status': 'VERIFIED', 'reason': 'REPORT_REDERIVED'}))
+        self.assertFalse(r.stderr)
+        r, directory = self.verify_cli(dict(self.emitted(), verdict='PASS'), stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)),
+                         (1, {'error': 'REPORT_REJECTED', 'reason': 'REPORT_REDERIVATION_MISMATCH'}))
+        self.assertNotIn(directory, r.stdout+r.stderr)
+        doctored = self.emitted()
+        doctored['input']['bytes'] = float(doctored['input']['bytes'])
+        r, directory = self.verify_cli(doctored, stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)),
+                         (1, {'error': 'REPORT_REJECTED', 'reason': 'REPORT_REDERIVATION_MISMATCH'}))
+        self.assertNotIn(directory, r.stdout+r.stderr)
+        text = json.dumps(self.emitted(), sort_keys=True, separators=(',', ':'))
+        r, directory = self.verify_cli(text[:-1]+',"schema":"hypercine.vc5-evidence/1"}', stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)['reason']), (1, 'DUPLICATE_JSON_KEY'))
+        self.assertNotIn(directory, r.stdout+r.stderr)
+        r, directory = self.verify_cli(text[:-1]+', "extra": NaN}', stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)),
+                         (1, {'error': 'REPORT_REJECTED', 'reason': 'REPORT_JSON'}))
+        self.assertNotIn(directory, r.stdout+r.stderr)
+        r, directory = self.verify_cli('{"verdict": ', stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)),
+                         (1, {'error': 'REPORT_REJECTED', 'reason': 'REPORT_JSON'}))
+        self.assertNotIn(directory, r.stdout+r.stderr)
+        r, directory = self.verify_cli(json.dumps({'x': 'y'*(v.MAX_OUTPUT+1)}), stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)['reason']), (1, 'INPUT_BUDGET'))
+        self.assertNotIn(directory, r.stdout+r.stderr)
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; a.write_bytes(stream())
+            b = Path(directory)/'context'; b.write_text(json.dumps(context()))
+            missing = str(Path(directory)/'missing-report')
+            r = subprocess.run([sys.executable, str(TOOL), '--input', str(a), '--context', str(b),
+                                '--verify-report', missing], capture_output=True, timeout=5)
+            self.assertEqual((r.returncode, json.loads(r.stdout)['error']), (2, 'INSPECTION_REFUSED'))
+            self.assertNotIn(directory.encode(), r.stdout+r.stderr)
+            r = subprocess.run([sys.executable, str(TOOL), '--verify-report', missing],
+                               capture_output=True, timeout=5)
+            self.assertEqual((r.returncode, json.loads(r.stdout)['error']), (2, 'INSPECTION_REFUSED'))
+
 
 if __name__ == '__main__':
     unittest.main()

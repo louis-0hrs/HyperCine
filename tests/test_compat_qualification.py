@@ -382,6 +382,7 @@ class DescendantWitness:
     PARENT_GUARD = 2
     OBSERVATION_WINDOW = 10
     PUBLICATION_DEADLINE = 10
+    ANNOUNCEMENT_DEADLINE = 10
     CLEANUP_POLL = .05
 
     def __init__(self, *, inherit_capture=False, answer_delay=0,
@@ -801,11 +802,12 @@ def _report(suffix):
                 break
         return False
 
-    def _accept_until_closing(self, listener):
+    def _accept_until_closing(self, listener, seconds=None):
         # Closing a listening socket from another thread need not interrupt
-        # accept() on every platform. Keep the original admission deadline,
-        # but observe cleanup's closing flag within its shorter join budget.
-        deadline = time.monotonic() + self.run_timeout
+        # accept() on every platform. Keep the admission deadline, but
+        # observe cleanup's closing flag within its shorter join budget.
+        limit = self.run_timeout if seconds is None else seconds
+        deadline = time.monotonic() + limit
         while not self.closing:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -978,17 +980,47 @@ sys.stdout.write('ready')
 
     def _accept_parent(self):
         try:
-            connection, _ = self._accept_until_closing(self.stop_listener)
+            connection, _ = self._accept_until_closing(
+                self.stop_listener, self.ANNOUNCEMENT_DEADLINE)
             with self.lock:
                 if self.closing:
                     connection.close()
                     return
                 self.parent_connection = connection
-                connection.settimeout(self.run_timeout)
+                connection.settimeout(self.ANNOUNCEMENT_DEADLINE)
             self.parent_alive = self.receive(
-                connection, 1, time.monotonic() + self.run_timeout) == b'P'
+                connection, 1,
+                time.monotonic() + self.ANNOUNCEMENT_DEADLINE) == b'P'
         except (OSError, AssertionError):
             pass
+
+    def wait_for_parent_announcement(self, test, process=None, seconds=None):
+        """Wait, bounded, for the synthetic parent to announce itself.
+
+        The announcement is a harness synchronization step, not a cleanup
+        deadline: a parent that is slow to start must not fail as though the
+        channel deadline or the production check had failed. Its bound is
+        ``ANNOUNCEMENT_DEADLINE`` unless ``seconds`` names another one, and
+        the fixture accepts the announcement within the same bound. A
+        ``process`` that already exited without announcing is an early
+        exit, named at once with its status, never reported as a slow
+        startup; a process still alive and silent at the bound fails as a
+        delayed startup. This wait decides no process-exit claim; where an
+        assertion promises the parent's exit, ``stop_parent`` observes that
+        exit directly.
+        """
+        bound = self.ANNOUNCEMENT_DEADLINE if seconds is None else seconds
+        deadline = time.monotonic() + bound
+        while not (self.parent_connection is not None and self.parent_alive):
+            if process is not None:
+                status = process.poll()
+                if status is not None:
+                    test.fail('synthetic parent exited before announcing itself '
+                              '(exit %s)' % status)
+            if time.monotonic() >= deadline:
+                test.fail('synthetic parent did not announce itself within %.2f s'
+                          % bound)
+            time.sleep(.01)
 
     def stop_parent(self, test):
         """Stop the synthetic parent through this fixture's own channel.
@@ -1368,9 +1400,7 @@ class ProcessControls(unittest.TestCase):
         peer = socket.create_connection(witness.stop_listener.getsockname(), timeout=2)
         self.addCleanup(peer.close)
         peer.sendall(b'P')
-        self.assertTrue(DescendantWitness.wait_until(
-            lambda: witness.parent_connection is not None and witness.parent_alive),
-            'fixture did not accept the synthetic parent')
+        witness.wait_for_parent_announcement(self)
         return peer
 
     def start_running_parent(self, witness):
@@ -1386,6 +1416,30 @@ stop.sendall(b'P')
 stop.close()
 time.sleep(10)
 ''' % (witness.stop_listener.getsockname()[1],))
+        process = subprocess.Popen([sys.executable, '-c', script],
+                                   stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait, 10)
+        self.addCleanup(process.kill)
+        return process
+
+    def start_delayed_parent(self, witness, delay):
+        """A parent that announces itself only after ``delay``, then exits on STOP."""
+        script = witness.report_source() + ('''import socket, sys, time
+_report('.parent')
+time.sleep(%r)
+stop = socket.create_connection(('127.0.0.1', %d), timeout=5)
+stop.sendall(b'P')
+stop.settimeout(30)
+while True:
+    try:
+        message = stop.recv(1)
+    except OSError:
+        sys.exit(0)
+    if message in (b'S', b''):
+        sys.exit(0)
+''' % (delay, witness.stop_listener.getsockname()[1],))
         process = subprocess.Popen([sys.executable, '-c', script],
                                    stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL,
@@ -1445,15 +1499,73 @@ time.sleep(10)
         # a process exit and the direct exit observation has to fail it.
         with DescendantWitness() as witness:
             survivor = self.start_running_parent(witness)
-            self.assertTrue(DescendantWitness.wait_until(
-                lambda: witness.parent_connection is not None and witness.parent_alive),
-                'fixture did not accept the running parent')
+            witness.wait_for_parent_announcement(self, process=survivor)
             with self.assertRaisesRegex(AssertionError,
                                         'synthetic parent did not exit after STOP'):
                 witness.stop_parent(self)
             self.assertTrue(witness.parent_closed, 'endpoint close not witnessed')
             self.assertIsNotNone(witness.parent_pid, 'parent identity not reported')
             self.assertIsNone(survivor.poll(), 'the running parent exited on its own')
+
+    @requires_process_identity
+    def test_parent_announcement_accepts_delayed_startup(self):
+        # A parent that announces after more than the former 2 s poll, but
+        # inside the announcement bound, is a delayed startup and not a launch
+        # failure. The whole positive observation path must still accept:
+        # bounded wait, STOP, witnessed endpoint close and directly observed
+        # exit.
+        delay = 2.3
+        with DescendantWitness() as witness:
+            parent = self.start_delayed_parent(witness, delay)
+            started = time.monotonic()
+            witness.wait_for_parent_announcement(self, process=parent)
+            self.assertGreaterEqual(time.monotonic() - started, 2.0,
+                                    'the startup delay was not exercised')
+            self.assertTrue(witness.parent_alive, 'parent announcement not recorded')
+            witness.stop_parent(self)
+            self.assertTrue(witness.parent_closed, 'endpoint close not witnessed')
+            self.assertEqual(witness.close_evidence, 'EOF after STOP')
+            self.assertIsNotNone(witness.parent_pid, 'parent identity not reported')
+
+    def test_parent_announcement_reports_early_exit(self):
+        # A parent that exits before announcing is an early exit, not a slow
+        # startup: the wait names its status at once instead of consuming
+        # the bound.
+        with DescendantWitness() as witness:
+            process = subprocess.Popen(
+                [sys.executable, '-c', 'import sys; sys.exit(7)'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            self.addCleanup(process.wait, 10)
+            self.addCleanup(process.kill)
+            started = time.monotonic()
+            with self.assertRaisesRegex(
+                    AssertionError,
+                    r'synthetic parent exited before announcing itself \(exit 7\)'):
+                witness.wait_for_parent_announcement(self, process=process,
+                                                     seconds=30)
+            self.assertLess(time.monotonic() - started, 15,
+                            'early exit must not consume the bound')
+
+    def test_parent_announcement_bound_fails_silent_startup(self):
+        # A parent still alive and silent at the bound is a delayed startup
+        # that exceeded it, never reported as an early exit.
+        with DescendantWitness() as witness:
+            process = subprocess.Popen(
+                [sys.executable, '-c', 'import time; time.sleep(30)'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            self.addCleanup(process.wait, 10)
+            self.addCleanup(process.kill)
+            started = time.monotonic()
+            with self.assertRaisesRegex(
+                    AssertionError,
+                    r'synthetic parent did not announce itself within 0\.30 s'):
+                witness.wait_for_parent_announcement(self, process=process,
+                                                     seconds=0.3)
+            self.assertGreaterEqual(time.monotonic() - started, 0.3)
+            self.assertIsNone(process.poll(),
+                              'the silent parent exited before the bound')
 
     def start_witness_parent(self, witness, *, hold_after_ready=False,
                               hold_on_stop=False):

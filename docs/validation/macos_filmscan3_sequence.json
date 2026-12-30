@@ -10808,6 +10808,8 @@
   "status": "PASS",
   "copyright": "Copyright (c) 2026 HyperCine Contributors.",
   "license": "MIT OR Apache-2.0",
+  "source_commit": "59483d955c661ae38ab8c27debcce2a8a684b2fa",
+  "source_dirty": false,
   "manifest": "phase3a_1080p_120_manifest.json",
   "inventory": {
     "status": "PASS",
@@ -11540,33 +11542,37 @@
   },
   "machine": "macOS-26.5.2-arm64-arm-64bit",
   "architecture": "arm64",
-  "encoder_sha256": "43fe0f64e7461e3dd106e1b4bb65d6710704443c42ff33018d480d8d0a39c5c9",
-  "compiler": "Apple clang version 21.0.0 (clang-2100.1.1.101)\nTarget: arm64-apple-darwin25.5.0\nThread model: posix\nInstalledDir: /Library/Developer/CommandLineTools/usr/bin",
+  "encoder_sha256": "4c5bec43d18189fe39a6bbfda0b580e8faa58fb04a10b8be9e1fccdb62684817",
+  "probe_sha256": "0889f742092cf579b2a892b31ffe9ed72325d0f8c179234197a6e8e6955341a2",
+  "ffmpeg_sha256": "NOT_USED",
+  "tool_identity_scope": "post-run file hashes; executable snapshots are not bound",
+  "same_input_cpu_encoder_sha256": "NOT_USED",
+  "compiler": "AppleClang 21.0.0",
   "cmake": "cmake version 3.31.5",
   "sources": [
     {
       "path": "include/hypercine/filmscan3.h",
-      "sha256": "a57222829ba5976aa3a409ed80b12cc97eb3d035228823b4547142472181d132"
+      "sha256": "ec83fae53e9a743d64e9f77f5e9b9e5047d855f9d37893cbfd0d9ae133a3a95a"
     },
     {
       "path": "src/cpu/filmscan3_frontend.cpp",
-      "sha256": "4ba3601463e7b8668afe7a5584cabb4fefd674797ed02c02c8dc2b4aba1ce284"
+      "sha256": "49d7519f67c07a2de71988add5f2134bc816fd8c0b66dba9664018e05a8b66c0"
     },
     {
       "path": "src/core/filmscan3_encoder.cpp",
-      "sha256": "aa9818667f87199dd51c1acca472b11a7b1a4e74778e96b1ed960d52281bcafe"
+      "sha256": "abe831b3768deda7f1a4985ec79f42a378559460f79b804acc94dd940229e07c"
     },
     {
       "path": "src/cpu/wavelet_cpu.cpp",
-      "sha256": "2a3afddf41b9d5450c94774f9d32d75eb6eea5a01ee67c09f46f36028dca853e"
+      "sha256": "c00d88201f0a9e5e75301d534b5ad2a1bb09f9b8f105aaa6b02234da5933f83f"
     },
     {
       "path": "src/cpu/standalone_frontend.cpp",
-      "sha256": "1ef5e8861ea26053debca53afbddeac1bef8ef01c267db4dff8e860c8bc77e02"
+      "sha256": "f2d6eb8d7f8f340d583ceb2b5e150640bbf61bc7da88987f96ec3b4b5cddf813"
     },
     {
       "path": "src/core/standalone_encoder.cpp",
-      "sha256": "4f8f2bce9a12896f62481c4a116ecedf2d30f16bd46879c73e9e266e655d182d"
+      "sha256": "1358ef46cfb1961e21bcdc739ce61cc2849b7aa6f51e4d4d2c9e5515b212930e"
     },
     {
       "path": "src/core/standalone_codebook.h",
@@ -11574,27 +11580,35 @@
     },
     {
       "path": "tools/hypercine_encode_filmscan3.cpp",
-      "sha256": "f8243c34a3021cbe0e052520f287f78b0be873e09a979a785757b77d8511fe04"
+      "sha256": "a3669d21ee77df6603efe3e7771f88579b908196e85e538478ca118a09cecb5b"
     },
     {
       "path": "tests/validate_filmscan3.py",
-      "sha256": "63d430fc2892c663b11c662a264cedd9368e3a7d168071d045798ff2b1b64f8b"
+      "sha256": "0cfee1d66c1ddf267956538624ff2938a4af2652cab976e86983ac2ad622cab0"
+    },
+    {
+      "path": "tests/validate_windows_reference.py",
+      "sha256": "aaea4eae9df3460fd4695fee27104e044ac296e72745f02b3a6e783858f953d3"
+    },
+    {
+      "path": "tests/validation_support.py",
+      "sha256": "d0157f885d35f77c8f33dbdf919ff71f2bd7b74634195fec93b1d73c4668b7ea"
     }
   ],
-  "command": [
-    "/Library/Developer/CommandLineTools/usr/bin/python3",
+  "command_template": [
+    "python3",
     "tests/validate_filmscan3.py",
     "--probe",
-    "build/hypercine_reference_probe",
+    "${HYPERCINE_PROBE}",
     "--encoder",
-    "build/hypercine_encode_filmscan3",
+    "${HYPERCINE_ENCODER}",
     "--corpus-root",
-    "/private/tmp/hypercine-nas-sequence/extracted",
+    "${HYPERCINE_GOLDEN_DIR}",
     "--sequence",
     "--output-dir",
-    "/private/tmp/hypercine-fs3-sequence-current",
+    "${HYPERCINE_OUTPUT_DIR}",
     "--report",
-    "docs/validation/macos_filmscan3_sequence.json"
+    "${HYPERCINE_REPORT}"
   ],
   "windows_gopro_decoder": "PENDING: actual one-worker Windows test required",
   "unquantized_windows_intermediates": "PENDING: Windows stage dumps not supplied"

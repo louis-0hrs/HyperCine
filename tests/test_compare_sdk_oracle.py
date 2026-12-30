@@ -5,6 +5,7 @@
 
 """Regression coverage for the Windows SDK-oracle log replay filter."""
 import base64
+import errno
 import hashlib
 import importlib.util
 import inspect
@@ -15,6 +16,7 @@ import struct
 import sys
 import tempfile
 import time
+import types
 from unittest.mock import patch
 from pathlib import Path
 import unittest
@@ -23,6 +25,9 @@ spec = importlib.util.spec_from_file_location(
     "compare_sdk_oracle", Path(__file__).resolve().parent / "compare_sdk_oracle.py")
 compare = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(compare)
+
+from tools import process_identity
+from tools.process_identity import observe_process_exit
 
 
 class ObservationFilter(unittest.TestCase):
@@ -444,6 +449,77 @@ class OraclePublicationPrivacy(unittest.TestCase):
 
 
 
+class LinuxProcfs:
+    """Controlled procfs, clock and sleep for the real observer's Linux arm.
+
+    ``observe_process_exit`` selects its arm from ``sys.platform`` and reads
+    process records and the boot token through the module's ``Path``. Patching
+    those names with this object drives the real observer from a scripted
+    table: a record is a string, an exception to raise, or a callable of the
+    current clock returning either.
+    """
+
+    BOOT_ID = '/proc/sys/kernel/random/boot_id'
+    BOOT = 'abcd1234'
+    BOOT_TEXT = 'abcd1234-0000-4000-8000-000000000000\n'
+
+    def __init__(self, now):
+        self.now = now
+        self.records = {self.BOOT_ID: self.BOOT_TEXT}
+        self.reads = []
+        self.sleeps = []
+
+    def monotonic(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.sleeps.append(seconds)
+        self.now += seconds
+
+    def record(self, path, value):
+        self.records[path] = value
+
+    def read(self, path):
+        self.reads.append((self.now, path))
+        value = self.records.get(path, FileNotFoundError(path))
+        if callable(value):
+            value = value(self)
+        if isinstance(value, BaseException):
+            raise value
+        return value
+
+    def __enter__(self):
+        procfs = self
+
+        class FakePath:
+            def __init__(self, value):
+                self.value = value
+
+            def __truediv__(self, part):
+                return FakePath(self.value.rstrip('/') + '/' + str(part))
+
+            def is_dir(self):
+                return self.value == '/proc/self'
+
+            def read_text(self, encoding=None, errors=None):
+                return procfs.read(self.value)
+
+        self._patch = patch.multiple(
+            process_identity, Path=FakePath,
+            sys=types.SimpleNamespace(platform='linux'), time=self)
+        self._patch.__enter__()
+        return self
+
+    def __exit__(self, *exc):
+        return self._patch.__exit__(*exc)
+
+    @staticmethod
+    def stat(pid, state, ticks=54321):
+        """A complete /proc/<pid>/stat record naming one instance."""
+        fields = [state] + ['0'] * 18 + [str(ticks)] + ['0'] * 3
+        return '%d (oracle-child.py) %s\n' % (pid, ' '.join(fields))
+
+
 class SharedOracleSupervisor(unittest.TestCase):
     """#379 clean forward-port: real synthetic children, no second process manager."""
 
@@ -532,43 +608,92 @@ class SharedOracleSupervisor(unittest.TestCase):
             time.sleep(0.01)
         return path.is_file()
 
-    def settled_heartbeat(self, path, timeout=10.0):
-        """Wait out a beat already in flight before recording the counter.
+    CONTAINMENT_GRACE = 2.0
 
-        A grandchild being killed can publish one last beat after the run was
-        refused. A survivor keeps advancing every heartbeat interval, so an
-        unchanged counter across two samples is settled.
+    @staticmethod
+    def report_instance(identity):
+        """Child-side source publishing its own PID and process-instance token.
+
+        The child reads the observer's own ``instance_token`` definition by
+        path, so both sides agree on the token format without loading the
+        test module in the isolated child.
         """
-        deadline = time.monotonic() + timeout
-        value = self.heartbeat(path)
-        while time.monotonic() < deadline:
-            time.sleep(0.3)
-            current = self.heartbeat(path)
-            if current == value:
-                return current
-            value = current
-        return value
+        return (
+            'import importlib.util, os\n'
+            + 'spec = importlib.util.spec_from_file_location('
+            + "'_process_identity', "
+            + repr(str(Path(process_identity.__file__).resolve())) + ')\n'
+            + 'module = importlib.util.module_from_spec(spec)\n'
+            + 'spec.loader.exec_module(module)\n'
+            + 'token = module.instance_token(os.getpid())\n'
+            + 'identity = Path(' + repr(str(identity)) + ')\n'
+            + 'pending = Path(str(identity) + ".tmp")\n'
+            + 'pending.write_text(str(os.getpid()) + "\\n" + token + "\\n",'
+            + ' encoding="utf-8")\n'
+            + 'os.replace(pending, identity)\n'
+        )
+
+    def reported_identity(self, path):
+        """Read the descendant's own PID and process-instance token."""
+        self.assertTrue(self.wait_for_file(path),
+                        'grandchild never reported its process instance')
+        lines = Path(path).read_text(encoding='utf-8').splitlines()
+        self.assertEqual(len(lines), 2, 'grandchild identity report is incomplete')
+        self.assertTrue(lines[0].isdigit() and int(lines[0]) > 0,
+                        'grandchild identity report names no PID')
+        self.assertTrue(lines[1] and not any(ch.isspace() for ch in lines[1]),
+                        'grandchild identity report names no instance token')
+        return int(lines[0]), lines[1]
+
+    def instance_exited_within(self, identity, refused_at, *,
+                               grace=None, now=time.monotonic,
+                               observe=observe_process_exit):
+        """Whether the reported descendant instance exited inside the grace.
+
+        The deadline is anchored at the refusal and never moved by a later
+        sample or by a quiet heartbeat counter. The observer reads the process
+        instance itself (PID plus its self-reported identity token), so a
+        recycled PID names the started child's exit while a still-running
+        instance is never read as gone. A window already expired when the
+        observation starts is not an exit, and an observation that completes
+        only after the original cutoff is checked against that cutoff once
+        more: a late verdict is not proof of an exit inside the grace.
+        """
+        if grace is None:
+            grace = self.CONTAINMENT_GRACE
+        cutoff = refused_at + grace
+        remaining = cutoff - now()
+        if remaining <= 0:
+            return False
+        if not observe(identity[0], remaining, identity=identity[1]):
+            return False
+        return now() <= cutoff
+
+    def assert_contained(self, identity, refused_at, **options):
+        """The containment decision the positive observation arm uses."""
+        if not self.instance_exited_within(identity, refused_at, **options):
+            self.fail('grandchild survived')
 
     def descendant_pipe_case(self, root, delay=0.0, stop_grace=0.0):
         """An ended parent whose grandchild inherits its captured stdout pipe.
 
         The readiness marker proves the grandchild started and held the pipe
-        before the parent printed valid-prefix JSON. The heartbeat is the
-        liveness witness: a killed grandchild stops advancing it, while a
-        single delayed marker is equally absent for a grandchild the host
-        merely did not schedule inside the observation window. The child also
-        polls the stop file during its initial delay and writes an explicit
-        completion acknowledgement in its finally block, so fixture cleanup
-        can await an owned exit instead of reading a quiet heartbeat while
-        the child has not started beating.
+        before the parent printed valid-prefix JSON. The child reports its own
+        PID and process-instance token before that marker, so fixture cleanup
+        can await an owned exit instead of reading a quiet heartbeat while the
+        child has not started beating. The child also polls the stop file
+        during its initial delay and writes an explicit completion
+        acknowledgement in its finally block.
         """
         ready = Path(root) / 'descendant-started'
         beats = Path(root) / 'descendant-heartbeat'
         stop = Path(root) / 'descendant-stop'
         escaped = Path(root) / 'descendant-escaped'
         done = Path(root) / 'descendant-done'
+        identity = Path(root) / 'descendant-identity'
         descendant = self.child(root,
             'from pathlib import Path\nimport time\n'
+            + self.report_instance(identity)
             + 'beats = Path(' + repr(str(beats)) + ')\n'
             + 'stop = Path(' + repr(str(stop)) + ')\n'
             + 'escaped = Path(' + repr(str(escaped)) + ')\n'
@@ -602,12 +727,7 @@ class SharedOracleSupervisor(unittest.TestCase):
             + ').is_file(): time.sleep(0.01)\n'
             + 'print(\'{"streams":[{"codec_name":"cfhd"}]}\',flush=True)\n',
             'parent.py')
-        return parent, ready, beats, stop, escaped, done
-
-    def assert_stopped(self, beats, stopped):
-        """The witness that the repaired arm actually decides containment."""
-        self.assertEqual(self.heartbeat(beats), stopped,
-                         'owned grandchild survived cleanup')
+        return parent, ready, beats, stop, escaped, done, identity
 
     def stop_descendant(self, stop, done):
         """Stop a deliberately surviving grandchild and await its exit ack.
@@ -657,16 +777,78 @@ class SharedOracleSupervisor(unittest.TestCase):
     def test_ended_parent_with_descendant_pipe_never_yields_partial_json(self):
         """Native runners must reject a valid JSON prefix with missing pipe EOF."""
         with tempfile.TemporaryDirectory() as directory:
-            parent, ready, beats, _, _, done = self.descendant_pipe_case(directory)
+            parent, ready, beats, _, _, done, identity = self.descendant_pipe_case(directory)
             with self.assertRaisesRegex(ValueError, 'external tool rejected'):
                 compare.run_bounded(parent, 1.0, 65536)
+            refused_at = time.monotonic()
             self.assertTrue(ready.is_file(), 'grandchild never entered the held-pipe case')
-            stopped = self.settled_heartbeat(beats)
-            self.assertGreaterEqual(stopped, 1, 'grandchild heartbeat never started')
-            time.sleep(2.0)
-            self.assert_stopped(beats, stopped)
+            self.assertGreaterEqual(self.heartbeat(beats), 1,
+                                    'grandchild heartbeat never started')
+            self.assert_contained(self.reported_identity(identity), refused_at)
             self.assertFalse(done.is_file(),
                              'terminated grandchild acknowledged a graceful stop')
+
+    def test_containment_decision_is_anchored_at_refusal(self):
+        """The positive arm's decision, modelled with a deterministic clock.
+
+        A last beat that lands after refusal and an instance that exits
+        inside the grace pass. A live survivor and a survivor that exits only
+        after the grace both fail, although the removed settled sampling
+        accepted the latter by moving its baseline to 3.3 s. An observation
+        started after the deadline is never read as an exit.
+        """
+        refused_at = 100.0
+        identity = (4242, 'linux:boot:7')
+        cases = (
+            ('late final beat exits inside grace', 0.0, 0.6, True, [2.0]),
+            ('live survivor', 0.0, None, False, [2.0]),
+            ('survivor exits after grace', 0.0, 3.0, False, [2.0]),
+            ('late-started observation keeps refusal anchor', 1.0, 2.5,
+             False, [1.0]),
+            ('observation starts after deadline', 2.0, 0.1, False, []),
+        )
+        for name, started_after, exits_after, contained, windows in cases:
+            with self.subTest(name):
+                seen = []
+                def observe(pid, seconds, identity=None):
+                    seen.append((pid, seconds, identity))
+                    return (exits_after is not None
+                            and exits_after <= started_after + seconds)
+                def now():
+                    return refused_at + started_after
+                if contained:
+                    self.assert_contained(identity, refused_at, now=now, observe=observe)
+                else:
+                    with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
+                        self.assert_contained(identity, refused_at, now=now, observe=observe)
+                self.assertEqual(seen, [(identity[0], seconds, identity[1])
+                                        for seconds in windows])
+
+    def test_observation_completing_after_the_cutoff_is_not_contained(self):
+        """A verdict that arrives after the cutoff is checked against it again.
+
+        The observation starts inside the grace, but an exit reported only
+        after ``refused_at + grace`` is not an exit within it. The witness
+        rejects the late verdict even when the observer reports an exit, and
+        accepts a completion exactly at the cutoff.
+        """
+        refused_at = 100.0
+        identity = (4242, 'linux:boot:7')
+        for completes_at, contained in ((102.0, True), (102.001, False)):
+            with self.subTest(completes_at=completes_at):
+                clock = [refused_at + 0.011]
+
+                def observe(pid, seconds, identity=None):
+                    clock[0] = completes_at
+                    return True
+
+                if contained:
+                    self.assert_contained(identity, refused_at,
+                                          now=lambda: clock[0], observe=observe)
+                else:
+                    with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
+                        self.assert_contained(identity, refused_at,
+                                              now=lambda: clock[0], observe=observe)
 
     def test_fixture_cleanup_awaits_exit_ack_during_initial_delay(self):
         """STOP published before the heartbeat starts must not outlive cleanup.
@@ -679,7 +861,7 @@ class SharedOracleSupervisor(unittest.TestCase):
         corrected cleanup waits for that acknowledgement.
         """
         with tempfile.TemporaryDirectory() as directory:
-            parent, ready, beats, stop, escaped, done = self.descendant_pipe_case(
+            parent, ready, beats, stop, escaped, done, _ = self.descendant_pipe_case(
                 directory, delay=10.0, stop_grace=3.0)
             process = subprocess.Popen(parent, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL,
@@ -715,11 +897,11 @@ class SharedOracleSupervisor(unittest.TestCase):
 
         Descendant containment is omitted in a disposable copy of the actual
         runner, exactly as in the merged positive control, so the grandchild
-        survives. This child is not scheduled inside the old observation
-        window, so the legacy one-shot marker is absent for it as well and
-        that shape reports PASS. Once the delayed writer is active, the same
-        settled-sampling and observation path as the positive arm must reject
-        the survivor.
+        survives. This child is not scheduled inside the refusal-anchored
+        grace, so the legacy one-shot marker is absent for it as well and
+        that shape reports PASS. The positive arm's decision, observing the
+        same process-instance witness, must reject the survivor while it is
+        still alive past the grace.
         """
         source = Path(compare.compat_process.__file__).read_text(encoding='utf-8')
         old, new = (('limits.Basic.Flags = 0x2000', 'limits.Basic.Flags = 0')
@@ -733,13 +915,17 @@ class SharedOracleSupervisor(unittest.TestCase):
             spec = importlib.util.spec_from_file_location('compat_process_omission', path)
             mutant = importlib.util.module_from_spec(spec)
             spec.loader.exec_module(mutant)
-            parent, ready, beats, stop, escaped, done = self.descendant_pipe_case(
+            parent, ready, beats, stop, escaped, done, identity = self.descendant_pipe_case(
                 directory, delay=4.0)
             try:
                 with self.assertRaisesRegex(ValueError, 'tool timeout'):
                     mutant.run_bounded(parent, 1.0, 65536)
+                refused_at = time.monotonic()
                 self.assertTrue(ready.is_file(), 'grandchild never entered the held-pipe case')
-                time.sleep(2.0)
+                # The survivor is still inside its delay, so the legacy shape
+                # would pass it; the anchored witness must reject it.
+                with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
+                    self.assert_contained(self.reported_identity(identity), refused_at)
                 self.assertFalse(escaped.exists(),
                                  'the legacy shape would pass this survivor')
                 deadline = time.monotonic() + 10
@@ -748,50 +934,234 @@ class SharedOracleSupervisor(unittest.TestCase):
                 self.assertGreaterEqual(self.heartbeat(beats), 2,
                                         'delayed survivor writer never became active')
                 self.assertTrue(escaped.is_file(), 'survivor writer never escaped')
-                observed = self.settled_heartbeat(beats)
-                time.sleep(2.0)
-                # The repaired check itself must reject this survivor.
-                with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
-                    self.assert_stopped(beats, observed)
             finally:
                 self.stop_descendant(stop, done)
 
     def test_one_heartbeat_in_flight_is_not_a_survivor(self):
-        """A last beat published during the refusal is not a live grandchild.
+        """A last beat published after refusal is not a live grandchild.
 
-        The first sample can land just before the child publishes its final
-        beat while it is being killed. Comparing that sample with the
-        observation after two seconds reports a survivor for a child that is
-        already gone; the settled sample does not.
+        The writer reports its own instance, publishes one beat and then
+        waits on an explicit release marker. The release is created only
+        after the refusal anchor is recorded, so the final beat and the
+        process exit are synchronized inside the refusal-anchored grace;
+        no sampling interval and no sleep decide the outcome.
         """
         with tempfile.TemporaryDirectory() as directory:
-            beats = Path(directory) / 'beats'
-            ready = Path(directory) / 'ready'
-            writer = self.child(directory,
+            root = Path(directory)
+            beats = root / 'descendant-heartbeat'
+            ready = root / 'descendant-started'
+            release = root / 'descendant-release'
+            identity = root / 'descendant-identity'
+            writer = self.child(root,
                 'from pathlib import Path\nimport time\n'
+                + self.report_instance(identity)
                 + 'beats = Path(' + repr(str(beats)) + ')\n'
+                + 'ready = Path(' + repr(str(ready)) + ')\n'
+                + 'release = Path(' + repr(str(release)) + ')\n'
                 + 'beats.write_bytes(b".")\n'
-                + 'Path(' + repr(str(ready)) + ').write_text("started")\n'
-                + 'time.sleep(0.5)\n'
-                + 'beats.write_bytes(b"..")\n',
+                + 'ready.write_text("started")\n'
+                + 'while not release.exists():\n'
+                + '    time.sleep(0.01)\n'
+                + 'with open(beats, "ab", buffering=0) as handle:\n'
+                + '    handle.write(b".")\n',
                 'in-flight.py')
             process = subprocess.Popen(writer, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL)
             try:
-                deadline = time.monotonic() + 10
-                while not ready.is_file() and time.monotonic() < deadline:
-                    time.sleep(0.01)
-                self.assertTrue(ready.is_file(), 'in-flight writer never started')
-                sampled = self.heartbeat(beats)
-                time.sleep(2.0)
-                with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
-                    self.assert_stopped(beats, sampled)
-                settled = self.settled_heartbeat(beats)
-                time.sleep(0.3)
-                self.assert_stopped(beats, settled)
+                self.assertTrue(self.wait_for_file(ready), 'in-flight writer never started')
+                before = self.heartbeat(beats)
+                refused_at = time.monotonic()
+                release.write_text('release', encoding='utf-8')
+                self.assert_contained(self.reported_identity(identity), refused_at)
+                self.assertEqual(self.heartbeat(beats), before + 1,
+                                 'the final beat did not land inside the grace')
             finally:
+                if process.poll() is None:
+                    process.kill()
                 process.wait(timeout=10)
+
+    def test_survivor_exiting_after_grace_is_rejected_with_cleanup(self):
+        """A survivor that exits on its own after the grace is still RED.
+
+        The writer reports its own instance and exits only when released.
+        It stays alive across the whole refusal-anchored grace, so the
+        decision fails at the anchored deadline. The release is written
+        afterwards, so the child exits naturally rather than being killed,
+        and cleanup sits in finally so a failing assertion cannot leak it.
+        """
+        with tempfile.TemporaryDirectory() as directory:
+            root = Path(directory)
+            ready = root / 'descendant-started'
+            release = root / 'descendant-release'
+            done = root / 'descendant-done'
+            identity = root / 'descendant-identity'
+            writer = self.child(root,
+                'from pathlib import Path\nimport time\n'
+                + self.report_instance(identity)
+                + 'ready = Path(' + repr(str(ready)) + ')\n'
+                + 'release = Path(' + repr(str(release)) + ')\n'
+                + 'done = Path(' + repr(str(done)) + ')\n'
+                + 'ready.write_text("started")\n'
+                + 'while not release.exists():\n'
+                + '    time.sleep(0.01)\n'
+                + 'done.write_text("exited")\n',
+                'late-survivor.py')
+            process = subprocess.Popen(writer, stdin=subprocess.DEVNULL,
+                                       stdout=subprocess.DEVNULL,
+                                       stderr=subprocess.DEVNULL)
+            try:
+                self.assertTrue(self.wait_for_file(ready), 'late survivor never started')
+                refused_at = time.monotonic()
+                with self.assertRaisesRegex(AssertionError, 'grandchild survived'):
+                    self.assert_contained(self.reported_identity(identity), refused_at)
+                self.assertIsNone(process.poll(), 'survivor exited before the grace ended')
+                release.write_text('release', encoding='utf-8')
+                self.assertTrue(self.wait_for_file(done), 'released survivor never exited')
+            finally:
+                release.write_text('release', encoding='utf-8')
+                if process.poll() is None:
+                    process.kill()
+                process.wait(timeout=10)
+
+    def test_real_observer_requires_a_timely_unambiguous_exit(self):
+        """The real procfs observer proves an exit only when it is certain.
+
+        The witness decision and the real ``observe_process_exit`` run
+        against a controlled procfs and clock. A missing entry, a valid
+        instance replacement and a zombie state are exits observed by the
+        original cutoff. Access denial, a malformed or short record, an
+        unavailable boot token or invalid start ticks stay unresolved and
+        never become proof; an exit first seen after the cutoff - an
+        observation started inside the grace but completed late - is not an
+        exit within it. A zombie or dead record is accepted only when it is
+        complete, names the expected identifier and carries valid start
+        ticks; a malformed state, missing PID/command delimiters or a
+        non-numeric field before the start time stay unresolved.
+        """
+        pid = 4242
+        identity = (pid, 'linux:%s:%s' % (LinuxProcfs.BOOT, 54321))
+        refused_at = 1000.0
+        stat = '/proc/%d/stat' % pid
+        live = LinuxProcfs.stat(pid, 'S', 54321)
+        zombie = LinuxProcfs.stat(pid, 'Z', 54321)
+        zombie_replacement = LinuxProcfs.stat(pid, 'Z', 99999)
+        replacement = LinuxProcfs.stat(pid, 'S', 99999)
+        short = '4242 (oracle-child.py) S 1 2 3 4\n'
+        malformed = '4242 (oracle-child.py S 1 2 3 4\n'
+        invalid_ticks = '4242 (oracle-child.py) ' + ' '.join(
+            ['S'] + ['0'] * 18 + ['noticks'] + ['0'] * 3) + '\n'
+        truncated_zombie = '4242 (oracle-child.py) Z\n'
+        truncated_dead = '4242 (oracle-child.py) X\n'
+        malformed_prefix = 'garbage) ' + ' '.join(
+            ['Z'] + ['0'] * 18 + ['54321'] + ['0'] * 3) + '\n'
+        other_pid_zombie = LinuxProcfs.stat(9999, 'Z', 54321)
+        invalid_zombie_ticks = '4242 (oracle-child.py) ' + ' '.join(
+            ['Z'] + ['0'] * 18 + ['noticks'] + ['0'] * 3) + '\n'
+        unknown_state = LinuxProcfs.stat(pid, '?', 99999)
+        missing_delimiter = zombie.replace('4242 (', '4242(', 1)
+        non_numeric_field = '4242 (oracle-child.py) ' + ' '.join(
+            ['Z', 'garbage'] + ['0'] * 17 + ['54321'] + ['0'] * 3) + '\n'
+        valid_comm = '4242 (oracle child (copy).py) ' + ' '.join(
+            ['Z'] + ['0'] * 18 + ['54321'] + ['0'] * 3) + '\n'
+        valid_signed = '4242 (oracle-child.py) ' + ' '.join(
+            ['Z', '0', '0', '0', '0', '-1', '0', '0', '0', '0', '0',
+             '0', '0', '-2', '-3', '-4', '-5', '1', '0', '54321']) + '\n'
+        denials = [1]
+
+        def denied_then_zombie(procfs):
+            if denials[0]:
+                denials[0] -= 1
+                return PermissionError(errno.EACCES, 'synthetic access denial')
+            return zombie
+
+        def run(name, stat_record, contained, *,
+                boot=LinuxProcfs.BOOT_TEXT):
+            with self.subTest(name):
+                procfs = LinuxProcfs(refused_at + 0.011)
+                procfs.record(LinuxProcfs.BOOT_ID, boot)
+                procfs.record(stat, stat_record)
+                with procfs:
+                    if contained:
+                        self.assert_contained(identity, refused_at,
+                                              now=procfs.monotonic)
+                    else:
+                        with self.assertRaisesRegex(
+                                AssertionError, 'grandchild survived'):
+                            self.assert_contained(identity, refused_at,
+                                                  now=procfs.monotonic)
+
+        run('missing entry inside the grace', FileNotFoundError(stat), True)
+        run('valid instance replacement', replacement, True)
+        run('valid zombie replacement', zombie_replacement, True)
+        run('zombie state', zombie, True)
+        run('access denied then zombie', denied_then_zombie, True)
+        run('live survivor', live, False)
+        run('exit first seen after the cutoff',
+            lambda procfs: (live if procfs.now < refused_at + 2.0
+                            else FileNotFoundError(stat)), False)
+        run('access denied throughout',
+            PermissionError(errno.EACCES, 'synthetic access denial'), False)
+        run('malformed record', malformed, False)
+        run('short record', short, False)
+        run('truncated zombie record', truncated_zombie, False)
+        run('truncated dead record', truncated_dead, False)
+        run('malformed zombie prefix', malformed_prefix, False)
+        run('zombie for another identifier', other_pid_zombie, False)
+        run('zombie with invalid start ticks', invalid_zombie_ticks, False)
+        run('unknown state with changed ticks', unknown_state, False)
+        run('missing PID/command delimiter', missing_delimiter, False)
+        run('non-numeric field before start ticks', non_numeric_field, False)
+        run('valid command with spaces and parentheses', valid_comm, True)
+        run('valid signed fields through start ticks', valid_signed, True)
+        run('unavailable boot token', live, False,
+            boot=OSError(errno.EIO, 'boot identity unreadable'))
+        run('invalid start ticks', invalid_ticks, False)
+
+        # The observer itself, not only the witness around it, rejects a
+        # proof that completes after the window it was given and keeps an
+        # unreadable record unresolved until the window ends.
+        for name, stat_record, window, expected in (
+                ('late completion', lambda procfs: (
+                    live if procfs.now < refused_at + 2.0
+                    else FileNotFoundError(stat)), 1.989, False),
+                ('access denied', PermissionError(errno.EACCES, 'denied'),
+                 0.1, False),
+                ('missing entry', FileNotFoundError(stat), 0.1, True)):
+            with self.subTest(observer=name):
+                procfs = LinuxProcfs(refused_at + 0.011)
+                procfs.record(stat, stat_record)
+                with procfs:
+                    self.assertEqual(
+                        observe_process_exit(pid, window, identity=identity[1]),
+                        expected)
+
+        # The inference bug itself: a truncated, malformed-prefix or
+        # foreign-identifier zombie/dead record used to satisfy the Z/X arm
+        # before structure and identity were checked. The exact observer
+        # call with the expected PID and a two-second window must accept a
+        # complete zombie or zombie replacement and leave every incomplete
+        # or foreign record unresolved until the window ends.
+        for name, stat_record, expected in (
+                ('complete zombie', zombie, True),
+                ('zombie replacement', zombie_replacement, True),
+                ('truncated zombie', truncated_zombie, False),
+                ('truncated dead', truncated_dead, False),
+                ('malformed zombie prefix', malformed_prefix, False),
+                ('zombie for another identifier', other_pid_zombie, False),
+                ('zombie with invalid start ticks', invalid_zombie_ticks, False),
+                ('unknown state with changed ticks', unknown_state, False),
+                ('missing PID/command delimiter', missing_delimiter, False),
+                ('non-numeric field before start ticks', non_numeric_field, False),
+                ('valid command with spaces and parentheses', valid_comm, True),
+                ('valid signed fields through start ticks', valid_signed, True)):
+            with self.subTest(observer=name):
+                procfs = LinuxProcfs(refused_at)
+                procfs.record(stat, stat_record)
+                with procfs:
+                    self.assertEqual(
+                        observe_process_exit(pid, 2, identity=identity[1]),
+                        expected, name)
 
     def test_cleanup_before_ready_stops_owned_grandchild(self):
         """Early-failure cleanup stops the child before killing the parent.
@@ -845,7 +1215,7 @@ class SharedOracleSupervisor(unittest.TestCase):
         keeps advancing under the same reader.
         """
         with tempfile.TemporaryDirectory() as directory:
-            parent, ready, beats, stop, _, done = self.descendant_pipe_case(directory)
+            parent, ready, beats, stop, _, done, _ = self.descendant_pipe_case(directory)
             process = subprocess.Popen(parent, stdin=subprocess.DEVNULL,
                                        stdout=subprocess.DEVNULL,
                                        stderr=subprocess.DEVNULL)

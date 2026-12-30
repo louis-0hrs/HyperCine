@@ -41,23 +41,27 @@ struct Inventory {
 };
 } // namespace
 FilmScan3WorkspaceModel ModelFilmScan3Workspace(
-    Size width, Size height, Size padding) noexcept {
+    Size width, Size height, Size padding, FilmScan3WorkspaceInput input) noexcept {
     FilmScan3WorkspaceModel model;
     model.width = width;
     model.height = height;
     model.input_padding_bytes = padding;
     if (width == 0 || height == 0) return model;
-    if (!Mul(width, 4, model.input_row_bytes)) return model;
-    if (!Add(model.input_row_bytes, padding, model.input_stride)) return model;
-    if (model.input_stride % kFilmScan3InputStrideAlignment != 0) return model;
-    Size input_bytes = 0;
-    Size tail_bytes = 0;
-    if (!Mul(model.input_stride, height - 1, tail_bytes) ||
-        !Add(tail_bytes, model.input_row_bytes, input_bytes))
-        return model;
     Inventory inventory;
-    inventory.AddBytes(input_bytes);
-    model.input_buffers = 1;
+    if (input == FilmScan3WorkspaceInput::Bgra) {
+        if (!Mul(width, 4, model.input_row_bytes)) return model;
+        if (!Add(model.input_row_bytes, padding, model.input_stride)) return model;
+        if (model.input_stride % kFilmScan3InputStrideAlignment != 0) return model;
+        Size input_bytes = 0;
+        Size tail_bytes = 0;
+        if (!Mul(model.input_stride, height - 1, tail_bytes) ||
+            !Add(tail_bytes, model.input_row_bytes, input_bytes))
+            return model;
+        inventory.AddBytes(input_bytes);
+        model.input_buffers = 1;
+    } else if (input != FilmScan3WorkspaceInput::NativePlanes || padding != 0) {
+        return model;
+    }
     for (int channel = 0; channel < 3; ++channel) {
         Size cw = channel ? width / 2 : width;
         Size ch = height;
@@ -84,12 +88,14 @@ FilmScan3WorkspaceModel ModelFilmScan3Workspace(
     }
     model.buffer_count = model.input_buffers + model.color_buffers +
         model.band_buffers + model.scratch_buffers;
-    if (!inventory.ok ||
-        model.buffer_count != kFilmScan3WorkspaceBufferCount)
-        return model;
+    const bool native = input == FilmScan3WorkspaceInput::NativePlanes;
+    const Size expected = kFilmScan3WorkspaceBufferCount - (native ? kFilmScan3InputBufferCount : 0);
+    if (!inventory.ok || model.buffer_count != expected) return model;
     model.resident_bytes = inventory.total;
     model.largest_buffer_bytes = inventory.largest;
-    if (!Mul(model.input_stride, height, model.input_index_product))
+    if (native)
+        model.input_index_product = inventory.largest / sizeof(std::int16_t);
+    else if (!Mul(model.input_stride, height, model.input_index_product))
         return model;
     model.input_index_fits_uint32 =
         model.input_index_product <= std::numeric_limits<std::uint32_t>::max();

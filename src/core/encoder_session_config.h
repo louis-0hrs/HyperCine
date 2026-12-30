@@ -130,6 +130,9 @@ struct EncoderDevice {
     // Required for a present CUDA session; zero fails closed. Only a real
     // runtime probe may set this, never a build flag alone.
     std::uint64_t cuda_total_global_memory_bytes = 0;
+    // Process-local ordinal from the runtime probe. Synthetic capability
+    // fixtures can model a budget without binding a physical CUDA device.
+    int cuda_device_ordinal = -1;
 };
 
 enum class CapabilityReason : int {
