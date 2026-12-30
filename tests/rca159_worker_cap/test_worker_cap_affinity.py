@@ -17,6 +17,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+from unittest import mock
 
 import worker_cap_affinity as arms
 
@@ -279,6 +280,80 @@ class NegativeControlTests(FakeProbeMixin, unittest.TestCase):
         self.assertEqual(entry['exit_code'], 3)
         self.assertIs(entry['timed_out'], False)
         self.assertIs(entry['clean_exit'], False)
+
+
+class PrerequisiteSkipTests(FakeProbeMixin, unittest.TestCase):
+    def test_prerequisite_probe_reports_missing_tool_and_small_cpu_set(self):
+        with mock.patch.object(arms.os, 'sched_getaffinity',
+                               return_value=set(range(4))):
+            unmet = arms.probe_prerequisites('/nonexistent/taskset', [1, 2, 4, 8])
+        self.assertTrue(any('taskset executable is not available' in item
+                            for item in unmet))
+        self.assertTrue(any('LP=8 needs 8 allowed CPUs, only 4 available' in item
+                            for item in unmet))
+        taskset = arms.shutil.which('taskset')
+        if taskset:
+            with mock.patch.object(arms.os, 'sched_getaffinity',
+                                   return_value=set(range(8))):
+                self.assertEqual(arms.probe_prerequisites(taskset, [1, 2, 4, 8]), [])
+
+    def test_absent_taskset_skips_only_with_the_flag(self):
+        metadata = ('--probe', str(self.probe), '--out', str(self.out),
+                    '--lp', '1', '--processes', '1')
+        skipped = self.run_cli(*metadata, '--skip-if-unavailable',
+                               '--taskset', '/nonexistent/taskset')
+        self.assertEqual(skipped.returncode, arms.PREREQUISITE_SKIP_EXIT,
+                         skipped.stderr)
+        report = self.read_report()
+        self.assertEqual(report['status'], arms.STATUS_PREREQUISITE_SKIP)
+        self.assertIs(report['complete'], False)
+        self.assertIs(report['prerequisites_met'], False)
+        self.assertEqual(report['arms'], [])
+        self.assertTrue(any('taskset' in item
+                            for item in report['unmet_prerequisites']))
+        self.assertNotEqual(report['status'], 'PASS')
+        self.assertNotEqual(report['classification'], 'PASS')
+        self.assertFalse((self.out / 'lp1').exists())
+        self.assertFalse((self.out / '.synthetic_packet.cfhd').exists())
+        # Without the flag the same host must fail closed, not skip.
+        strict = self.run_cli(*metadata, '--taskset', '/nonexistent/taskset')
+        self.assertEqual(strict.returncode, 1, strict.stderr)
+        report = self.read_report()
+        self.assertEqual(report['status'], 'BLOCKED_INCOMPLETE')
+        self.assertIs(report['complete'], False)
+
+    def test_constrained_cpu_set_skips_before_the_first_arm(self):
+        argv = ['--probe', str(self.probe), '--out', str(self.out),
+                '--lp', '1', '2', '4', '8', '--processes', '1',
+                '--skip-if-unavailable', '--date', '2026-12-25']
+        with mock.patch.object(arms.os, 'sched_getaffinity',
+                               return_value=set(range(4))):
+            code = arms.main(argv)
+        self.assertEqual(code, arms.PREREQUISITE_SKIP_EXIT)
+        report = self.read_report()
+        self.assertEqual(report['status'], arms.STATUS_PREREQUISITE_SKIP)
+        self.assertEqual(report['plan']['requested_lps'], [1, 2, 4, 8])
+        self.assertTrue(any('LP=8 needs 8 allowed CPUs, only 4 available' in item
+                            for item in report['unmet_prerequisites']))
+        self.assertEqual(report['arms'], [])
+        self.assertFalse((self.out / 'lp1').exists())
+        self.assertFalse((self.out / '.synthetic_packet.cfhd').exists())
+        # The same constrained set without the flag is a usage error, never PASS.
+        with mock.patch.object(arms.os, 'sched_getaffinity',
+                               return_value=set(range(4))):
+            self.assertEqual(arms.main(['--probe', str(self.probe),
+                                        '--out', str(self.out), '--lp', '8']), 2)
+
+    def test_started_matrix_still_fails_closed_with_the_flag(self):
+        result = self.run_cli('--probe', str(self.probe), '--out', str(self.out),
+                              '--lp', '1', '--processes', '1',
+                              '--skip-if-unavailable', FAKE_EXIT='3')
+        self.assertEqual(result.returncode, 1, result.stderr)
+        report = self.read_report()
+        self.assertEqual(report['status'], 'BLOCKED_INCOMPLETE')
+        self.assertIs(report['complete'], False)
+        self.assertNotIn('unmet_prerequisites', report)
+        self.assertEqual(report['arms'][0]['exit_codes'], [3])
 
 
 if __name__ == '__main__':

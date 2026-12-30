@@ -1964,10 +1964,11 @@ if(HYPERCINE_BUILD_TESTS)
                 COMMAND "${Python3_EXECUTABLE}" -B
                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/rca159_worker_cap/worker_cap_affinity.py"
                     --probe $<TARGET_FILE:hypercine_decoder_thread_probe>
-                    --out "${CMAKE_BINARY_DIR}/rca159-s4-arms")
+                    --out "${CMAKE_BINARY_DIR}/rca159-s4-arms"
+                    --skip-if-unavailable)
             set_tests_properties(rca159_worker_cap_affinity_positive PROPERTIES
                 LABELS "validation;rca159;worker-cap;synthetic-control"
-                TIMEOUT 600)
+                TIMEOUT 600 SKIP_RETURN_CODE 77)
         endif()
     endif()
 endif()

@@ -126,6 +126,15 @@ bytes or a built probe:
   `clean_exit: false` and exit **1**;
 - a clean fake run emits the expected JSONL and report vocabulary, and
   `ci/build_rca159_evidence.py` consumes all four arms.
+- the optional positive CTest probes its host prerequisites before the first
+  arm (`taskset` executable, and at least `max(LP)` allowed CPUs) and passes
+  `--skip-if-unavailable`, so an unavailable host reports
+  `SKIP_PREREQUISITES` and exit 77 (CTest `SKIP_RETURN_CODE`) with `arms: []`
+  instead of starting a partial matrix. The contract/negative tests keep the
+  strict behaviour: without that flag a missing `taskset` fails closed
+  (`BLOCKED_INCOMPLETE`, exit 1) and a matrix larger than the allowed CPU set
+  is a usage error (exit 2). A matrix that starts and is incomplete still
+  exits 1, never 0 and never PASS.
 
 ## Reproduce
 
@@ -136,6 +145,7 @@ cmake -S . -B <build-dir> -DCMAKE_BUILD_TYPE=Release \
       -DHYPERCINE_BUILD_TESTS=ON
 cmake --build <build-dir> -j8
 ctest --test-dir <build-dir> -R rca159_worker_cap_affinity_contract --output-on-failure
+# Optional positive run: exit 77 = explicit prerequisite skip on a small host.
 ctest --test-dir <build-dir> -R rca159_worker_cap_affinity_positive --output-on-failure
 
 python3 -B tests/rca159_worker_cap/worker_cap_affinity.py \

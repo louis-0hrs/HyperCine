@@ -23,7 +23,10 @@ used, so band valid/started words are not measured here; that is recorded as an
 explicit limit rather than inferred from frame digests.
 
 Exit codes: 0 complete (still SYNTHETIC_CONTROL, never PASS), 1 blocked or
-incomplete (timeout, non-clean exit, missing measurement), 2 usage/invalid plan.
+incomplete (timeout, non-clean exit, missing measurement), 2 usage/invalid plan,
+77 explicit prerequisite skip with ``--skip-if-unavailable`` (unavailable
+taskset or too few allowed CPUs before the first arm). A requested matrix that
+starts and is then incomplete still fails closed with 1.
 """
 import argparse
 from collections import Counter
@@ -34,6 +37,7 @@ import math
 import os
 from pathlib import Path
 import re
+import shutil
 import signal
 import subprocess
 import sys
@@ -49,6 +53,8 @@ CLASSIFICATION = 'SYNTHETIC_CONTROL'
 ORACLE_KIND = 'original_sdk_matched_input'
 STATUS_COMPLETE = 'COMPLETE'
 STATUS_BLOCKED = 'BLOCKED_INCOMPLETE'
+STATUS_PREREQUISITE_SKIP = 'SKIP_PREREQUISITES'
+PREREQUISITE_SKIP_EXIT = 77
 
 DEFAULT_LPS = (1, 2, 4, 8)
 VALID_LPS = frozenset(DEFAULT_LPS)
@@ -202,6 +208,75 @@ def validate_plan(plan):
             or timeout <= 0):
         raise UsageError('child_timeout_seconds must be a positive finite number')
     return plan
+
+
+def probe_prerequisites(taskset, lps):
+    """Return the unmet host prerequisites for the requested LP matrix.
+
+    Checked before the first arm so an optional positive CTest run can report
+    an explicit prerequisite skip. A matrix that passes this probe and then
+    turns out incomplete still fails closed.
+    """
+    unmet = []
+    executable = taskset if os.path.sep in taskset else shutil.which(taskset)
+    if not executable or not (os.path.isfile(executable)
+                              and os.access(executable, os.X_OK)):
+        unmet.append('taskset executable is not available: %s' % taskset)
+    try:
+        allowed = sorted(os.sched_getaffinity(0))
+    except (AttributeError, OSError):
+        allowed = []
+        unmet.append('allowed CPU set is not available')
+    if allowed:
+        need = max(lps)
+        if len(allowed) < need:
+            unmet.append('requested LP=%d needs %d allowed CPUs, only %d available'
+                         % (need, need, len(allowed)))
+    return unmet
+
+
+def prerequisite_skip_report(lps, processes, calls_per_process, timeout,
+                             environment, measured_utc, unmet, bindings=None):
+    """Explicit unavailable-host outcome; never COMPLETE and never PASS."""
+    report = {
+        'schema': SCHEMA,
+        'issue': ISSUE,
+        'slice': SLICE,
+        'license': LICENSE,
+        'measured_utc': measured_utc,
+        'evidence_kind': EVIDENCE_KIND,
+        'classification': CLASSIFICATION,
+        'original_sdk_oracle': False,
+        'oracle_kind': ORACLE_KIND,
+        'never_reported_as_pass': True,
+        'status': STATUS_PREREQUISITE_SKIP,
+        'complete': False,
+        'prerequisites_met': False,
+        'unmet_prerequisites': list(unmet),
+        'scope': ('Host prerequisites for the requested worker-cap / affinity '
+                  'matrix are unavailable; no arm was started. Prerequisite '
+                  'skip only, never COMPLETE and never PASS.'),
+        'host_contended': True,
+        'vm_controlled': False,
+        'band_valid_started_words': 'not_measured_no_private_instrumented_copy',
+        'plan': {
+            'requested_lps': list(lps),
+            'processes_per_arm': processes,
+            'calls_per_process': calls_per_process,
+            'child_timeout_seconds': timeout,
+        },
+        'synthetic_input': None,
+        'environment': environment,
+        'arms': [],
+        'errors': list(unmet),
+        'reproduce': (
+            'python3 -B tests/rca159_worker_cap/worker_cap_affinity.py '
+            '--probe <build-dir>/hypercine_decoder_thread_probe '
+            '--out <out-dir> --lp 1 2 4 8 --processes 20 --timeout 20'),
+    }
+    if bindings:
+        report['source_binding'] = dict(bindings)
+    return report
 
 
 def _parse_probe_jsonl(data, expected_affinity, expected_cpu_max,
@@ -592,6 +667,9 @@ def main(argv=None):
                         help='optional source binding recorded in the report')
     parser.add_argument('--report', default=None,
                         help='report path (default: <out>/report.json)')
+    parser.add_argument('--skip-if-unavailable', action='store_true',
+                        help='exit 77 with an explicit prerequisite skip when '
+                             'taskset or the requested CPU set is unavailable')
     args = parser.parse_args(argv)
 
     try:
@@ -599,9 +677,8 @@ def main(argv=None):
             raise UsageError('probe is not an executable file')
         if args.processes <= 0:
             raise UsageError('--processes must be positive')
-        plan = build_plan(args.lp, args.affinity_map, args.processes,
-                          args.timeout)
-        validate_plan(plan)
+        if any(lp not in VALID_LPS for lp in args.lp):
+            raise UsageError('LP arm must be one of 1, 2, 4, 8')
         bindings = parse_bindings(args.binding)
     except UsageError as error:
         print('error: %s' % error, file=sys.stderr)
@@ -610,6 +687,23 @@ def main(argv=None):
     measured_utc = args.date or (
         datetime.datetime.now(datetime.timezone.utc).date().isoformat())
     report_path = args.report or os.path.join(args.out, 'report.json')
+    if args.skip_if_unavailable:
+        unmet = probe_prerequisites(args.taskset, args.lp)
+        if unmet:
+            report = prerequisite_skip_report(
+                args.lp, args.processes, DEFAULT_CALLS_PER_PROCESS, args.timeout,
+                _environment(), measured_utc, unmet, bindings=bindings)
+            _write_report(report_path, report)
+            print('S4 worker-cap/affinity: status=%s unmet=%d'
+                  % (report['status'], len(unmet)))
+            return PREREQUISITE_SKIP_EXIT
+    try:
+        plan = build_plan(args.lp, args.affinity_map, args.processes,
+                          args.timeout)
+        validate_plan(plan)
+    except UsageError as error:
+        print('error: %s' % error, file=sys.stderr)
+        return 2
     os.makedirs(args.out, exist_ok=True)
 
     packet_path = os.path.join(args.out, '.synthetic_packet.cfhd')
