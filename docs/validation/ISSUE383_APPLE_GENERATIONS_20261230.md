@@ -120,13 +120,17 @@ done
 
 ## Checks on the measured run
 
+The results below record the pre-correction run, before the configure line
+gained `-DCMAKE_EXPORT_COMPILE_COMMANDS=ON`. The corrected-recipe rerun is
+recorded separately in the subsection below.
+
 A three-generation FilmScan 3 ramp and all 30 first pictures passed before
 the full run. Python 3.9.6 with details and optimized 3.12.16 gave the same
 compact result. Wall times were 85.41 s and 72.45 s. The detailed run's
 reported peak RSS was 588,103,680 bytes. These include process launch,
 trace parsing and checking. They are unsuitable for throughput comparisons.
 
-- Strict Release **282/282** in 423.31 s. A separate serial pass of all
+- Strict Release **282/282** in 423.31 s (pre-correction recipe). A separate serial pass of all
   GPU-required cases passed **17/17** in 107.61 s. The ordinary CPU probe
   stayed byte-identical across the guarded source changes. The CPU-only
   configuration passed **264/264** in 324.15 s with both GPU options off.
@@ -143,11 +147,24 @@ trace parsing and checking. They are unsuitable for throughput comparisons.
   off. Separate Release `leaks --atExit` checks on 50 generations of
   FilmScan 3 noise reported zero leaks for each GPU probe.
 
+### Corrected-recipe rerun
+
+On Apple M2 Pro, macOS 26.5.2 arm64, fresh Ninja with the export setting
+unset in the environment, the corrected configure line that includes
+`-DCMAKE_EXPORT_COMPILE_COMMANDS=ON` produced **147** compile-database
+entries, built all three byte-identical probes, and passed strict Release
+**282/282** in **427.28 s**, zero skips. Its Strict JUnit SHA-256 is
+`67afc51458abc03d409c5d1a200c08ba5b23d82cefa55a7153ffc18f99b803ad`.
+The portable parity controls passed **7/7** normal and optimized. The
+measured 50-generation artifact is unchanged. Source: [PR #838 comment
+8207541764](https://github.com/louis-0hrs/HyperCine/pull/838#issuecomment-8207541764).
+
 | Artifact | SHA-256 |
 |---|---|
 | Compact receipt | `f4572c3cd4f6c71d73ef77f78f0d73ce9076052bb0ad48469bf4ec0142a1c8f6` |
 | Local detailed receipt | `0aa0c0b8c15b2039918d87192b58625fe7190bba30ebd0f1e8b0c9c0bd58f5b0` |
 | ASan and UBSan compact receipt | `2b177bde4271685edd94d725e14cc9049afd717ec3e39bcc3df052b37a9cb6ba` |
-| Strict JUnit | `bbb324a7e17cb57ada417270dc7d38aafd84cb729d84ea3d842602a1d6bc6189` |
+| Strict JUnit (pre-correction recipe) | `bbb324a7e17cb57ada417270dc7d38aafd84cb729d84ea3d842602a1d6bc6189` |
+| Strict JUnit (corrected recipe rerun) | `67afc51458abc03d409c5d1a200c08ba5b23d82cefa55a7153ffc18f99b803ad` |
 | CPU-only JUnit | `f629b33ef1cca8a617aca985ea2a24b4749b5c8b4892c82025bc0c538f569631` |
 | Serial GPU JUnit | `f5b017bb6b9d15424bb660e9d4c255dabd3748bcb72e09fa4ccd9ad94b259633` |
