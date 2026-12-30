@@ -387,6 +387,18 @@ function(hypercine_register_sdk_free_contracts)
     set_tests_properties(media_measurement_schema_contract
         media_measurement_schema_contract_optimized
         PROPERTIES LABELS "cpu;measurement;schema" TIMEOUT 120)
+    # #647: the existing S23 failure-diagnostic wrapper already refuses to
+    # echo private values in both Python modes. Register both CPU-only controls
+    # so the default suite cannot silently stop exercising them.
+    add_test(NAME vulkan_s23_diagnostic_privacy
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_vulkan_s23_diagnostic_privacy.py")
+    add_test(NAME vulkan_s23_diagnostic_privacy_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_vulkan_s23_diagnostic_privacy.py")
+    set_tests_properties(vulkan_s23_diagnostic_privacy
+        vulkan_s23_diagnostic_privacy_optimized
+        PROPERTIES LABELS "validation;s23-diagnostic-privacy" TIMEOUT 30)
 endfunction()
 
 # Private synthetic scheduler: no SDK, codec kernels or GPU linkage.
@@ -1392,6 +1404,11 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_filmscan3_cpu_parity PROPERTIES
                 LABELS "vulkan;gpu-required"
                 SKIP_RETURN_CODE 77)
+            # #647: synthetic reopened-session identity decisions, no device needed.
+            add_test(NAME vulkan_filmscan3_identity_self_test
+                COMMAND test_vulkan_filmscan3 --identity-self-test)
+            set_tests_properties(vulkan_filmscan3_identity_self_test PROPERTIES
+                LABELS "vulkan;cpu-control" TIMEOUT 30)
 
             # #419: the admission rules and the per-buffer memory-type selector
             # are plain functions, so this gate runs on every host -- including
