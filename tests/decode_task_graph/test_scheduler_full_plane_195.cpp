@@ -315,6 +315,8 @@ void rule_full_plane_cancel(std::size_t workers) {
     bool refused = false;
     bool closed = false;
     std::size_t attempts = 0;
+    // Bind after construction, before run() starts any worker.
+    DecodeTaskGraph* running = nullptr;
     DecodeTaskGraph graph(kGeneration, GraphProfile::Synthetic, {
         {key, {}, [&](const TaskContext& context) {
              if (!context.publish_plane(band.data, band.bytes, kBandWidth, kBandHeight, kBandPitch))
@@ -328,7 +330,7 @@ void rule_full_plane_cancel(std::size_t workers) {
                                             kBandPitch, band.data) &&
                         matches_full_plane(context.input_plane(0, id), 5, 0, kBandWidth,
                                            kBandHeight, kBandPitch, band.data);
-             canceled = graph.cancel(kGeneration);
+             canceled = running->cancel(kGeneration);
              const auto before = input_wait_attempts_for_test();
              try {
                  context.wait_for_input(0, key, timeout);
@@ -339,6 +341,7 @@ void rule_full_plane_cancel(std::size_t workers) {
              closed = !context.input_published(0, key) && empty_view(context.input(0, key)) &&
                       empty_plane(context.input_plane(0, id));
          }}});
+    running = &graph;
     const bool ran = graph.run(workers);
     char detail[256];
     std::snprintf(detail, sizeof(detail),
