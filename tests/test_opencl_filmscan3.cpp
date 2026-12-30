@@ -280,9 +280,12 @@ void invalid_cases(OpenCLFrontend& cl) {
 
 // Fail either before the final read or after copying its map to staging.
 // No caller buffer may be partially published in either case.
-void final_read_failure_case(DevicePolicy policy, int mode, void (OpenCLFrontend::*inject)()) {
-    constexpr int width = 128, height = 24, stride = 136;
-    const size_t bgra_stride = static_cast<size_t>(width) * 4 + 16;
+void final_read_failure_case(DevicePolicy policy, int mode, void (OpenCLFrontend::*inject)(),
+                             bool tight = false) {
+    constexpr int width = 128, height = 24;
+    const int stride = tight ? width : width + 8;
+    const int half_stride = tight ? width / 2 : stride;
+    const size_t bgra_stride = static_cast<size_t>(width) * 4 + (tight ? 0 : 16);
     AlignedVector<uint8_t> bgra(bgra_stride * height, 0xA5);
     AlignedVector<int16_t> src(static_cast<size_t>(stride) * height, 0);
     for (int y = 0; y < height; ++y) for (int x = 0; x < width; ++x) {
@@ -297,10 +300,10 @@ void final_read_failure_case(DevicePolicy policy, int mode, void (OpenCLFrontend
     auto call = [&] {
         if (mode == 0) {
             cl.ConvertBgra(bgra.data(), bgra.size(), width, height, bgra_stride,
-                           first.data() + kGuard, stride, second.data() + kGuard, third.data() + kGuard, stride);
+                           first.data() + kGuard, stride, second.data() + kGuard, third.data() + kGuard, half_stride);
         } else if (mode == 1) {
             cl.ForwardHorizontal26(src.data(), width, height, stride,
-                                   first.data() + kGuard, stride, second.data() + kGuard, stride);
+                                   first.data() + kGuard, half_stride, second.data() + kGuard, half_stride);
         } else {
             cl.ForwardVertical26(src.data(), width, height, stride,
                                  first.data() + kGuard, stride, second.data() + kGuard, stride);
@@ -322,6 +325,12 @@ void final_read_failure_case(DevicePolicy policy, int mode, void (OpenCLFrontend
         if (v != kSentinel) { std::printf("FAIL %s failed read published output\n", name); ++failures; break; }
     }
     const auto resources = cl.resources();
+#if defined(__APPLE__)
+    if (resources.direct_uploads != (tight ? 1u : 0u) || resources.private_reads ||
+        resources.private_read_bytes) {
+        std::printf("FAIL %s caller buffer staging counters\n", name); ++failures;
+    }
+#endif
     if (resources.buffers_live != 0 || resources.bytes_live != 0 ||
         resources.dispatches != cl.dispatch_count() || resources.reads != cl.successful_read_count()) {
         std::printf("FAIL %s resource accounting after failed read\n", name); ++failures;
@@ -394,6 +403,9 @@ int main(int argc, char** argv) {
             final_read_failure_case(policy, mode, &OpenCLFrontend::fail_next_final_read_for_testing);
 #if defined(__APPLE__)
             final_read_failure_case(policy, mode, &OpenCLFrontend::fail_next_final_unmap_for_testing);
+            // Tight caller buffers must still remain untouched on every failed stage.
+            final_read_failure_case(policy, mode, &OpenCLFrontend::fail_next_final_read_for_testing, true);
+            final_read_failure_case(policy, mode, &OpenCLFrontend::fail_next_final_unmap_for_testing, true);
 #endif
         }
         for (const auto geometry : {std::pair<int,int>{128, 24}, {256, 256}, {1920, 1080},

@@ -83,6 +83,89 @@ void refuse(F call) {
     throw std::runtime_error("OpenCL pyramid unexpectedly accepted a negative control");
 }
 
+#if defined(__APPLE__)
+inline void apple_staging(DevicePolicy policy) {
+    constexpr int w = 128, h = 24;
+    constexpr std::size_t plane_bytes = w * h * 2;
+    const FilmScan3Geometry geometry{w, h};
+    FilmScanFrontend gpu(geometry, policy);
+    const auto cpu = detail::CpuFrontend(geometry, WaveletIsa::Scalar, detail::Cg709Isa::Scalar);
+    HyperCineTest::DeterministicPRNG rng(0x1337beef);
+    for (bool padded : {false, true}) {
+        // The last BGRA row ends at its last active byte.
+        const std::size_t pitch = w * 4 + (padded ? 16 : 0);
+        AlignedVector<uint8_t> bgra(pitch * (h - 1) + w * 4, 0xa5);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w * 4; ++x) bgra[y * pitch + x] = rng.NextByte();
+        const auto saved = bgra;
+        const auto before = gpu.stages().resources();
+        const auto color = gpu.Convert(bgra.data(), bgra.size(), w, h, pitch);
+        const auto expected = cpu->Convert(bgra.data(), bgra.size(), w, h, pitch);
+        dispatches(gpu, before.dispatches, 1);
+        for (int c = 0; c < 3; ++c) exact(expected[c], color[c], c, 0, 0);
+        const auto after = gpu.stages().resources();
+        check(saved == bgra && after.direct_uploads - before.direct_uploads == (padded ? 0u : 1u) &&
+              after.direct_upload_bytes - before.direct_upload_bytes == (padded ? 0 : 2 * plane_bytes) &&
+              after.private_reads - before.private_reads == 3 &&
+              after.private_read_bytes - before.private_read_bytes == 2 * plane_bytes,
+              "Apple BGRA host staging");
+    }
+
+    // Width 24 has a tight input but padded horizontal and vertical outputs.
+    // Width 130 requires padding throughout. Padding may never become active.
+    for (int width : {w, 24, 130}) for (bool padded : {false, true}) {
+        Plane input(width, h);
+        if (padded) input.stride += 8;
+        input.pixels.assign(std::size_t(input.stride) * h, -12345);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < width; ++x)
+                input.pixels[y * input.stride + x] = static_cast<int16_t>(int(rng.Next() % 4096) - 2048);
+        const auto saved = input.pixels;
+        const auto before = gpu.stages().resources();
+        const auto actual = gpu.Forward(input, 2);
+        const auto expected = ForwardLevel(input, 2, WaveletIsa::Scalar);
+        dispatches(gpu, before.dispatches, 3);
+        for (int b = 0; b < 4; ++b) exact(expected.bands[b], actual.bands[b], 0, 2, b);
+        const auto after = gpu.stages().resources();
+        const unsigned horizontal = !padded && width != 130 ? 1 : 0;
+        const unsigned vertical = width == w ? 2 : 0;
+        check(saved == input.pixels && after.direct_uploads - before.direct_uploads == horizontal + vertical &&
+              after.direct_upload_bytes - before.direct_upload_bytes ==
+                  std::size_t(width) * h * (2 * horizontal + vertical) &&
+              after.private_reads - before.private_reads == (width == w ? 6u : 0u) &&
+              after.private_read_bytes - before.private_read_bytes == (width == w ? 2 * plane_bytes : 0),
+              "Apple wavelet host staging");
+    }
+
+    // Reject publication even after the last mapped bytes reached a private plane.
+    for (bool native : {false, true}) {
+        auto pending = std::make_shared<FilmScanFrontend>(geometry, policy);
+        FilmScan3Encoder encoder(geometry);
+        detail::FrontendAccess::Use(encoder, pending);
+        AlignedVector<uint8_t> bgra(2 * plane_bytes, 0x7f);
+        const auto planes = cpu->Convert(bgra.data(), bgra.size(), w, h, w * 4);
+        const auto packet = encoder.Encode(planes);
+        check(!packet.sample.empty(), "Apple rollback precondition");
+        const auto state = encoder.state();
+        const auto before = pending->stages().resources();
+        pending->fail_next_final_unmap_for_testing();
+        for (int attempt = 0; attempt < 2; ++attempt) {
+            refuse<std::runtime_error>([&] {
+                if (native) encoder.Encode(planes);
+                else encoder.Encode(bgra.data(), bgra.size(), w * 4);
+            });
+            dispatches(*pending, before.dispatches, 1);
+            const auto after = pending->stages().resources();
+            check(same(state, encoder.state()) && pending->stages().poisoned() &&
+                  pending->stages().injected_failure_count() == 1 &&
+                  after.reads - before.reads == (native ? 1u : 2u) &&
+                  after.private_reads - before.private_reads == after.reads - before.reads,
+                  "Apple failed private unmap published state or allowed retry");
+        }
+    }
+}
+#endif
+
 inline void rollback(FilmScanFrontend& gpu, FilmScan3Encoder& encoder, const Planes& planes,
                      const AlignedVector<uint8_t>& bgra, std::size_t pitch) {
     const auto saved = encoder.state();
@@ -214,6 +297,9 @@ inline void exercise(FilmScan3Geometry geometry, DevicePolicy policy, bool requi
 }
 
 inline void run(DevicePolicy policy, bool required, bool uhd) {
+#if defined(__APPLE__)
+    apple_staging(policy);
+#endif
     refuse<std::invalid_argument>([&] { FilmScanFrontend bad({4224, 24}, policy); });
     refuse<std::length_error>([&] { FilmScanFrontend bad({7680, 4320}, policy); });
     for (const FilmScan3Geometry g : {FilmScan3Geometry{128, 24}, {256, 256}, {1920, 1080}})

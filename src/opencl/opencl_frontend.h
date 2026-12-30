@@ -46,6 +46,12 @@ struct ResourceCounters {
     std::size_t peak_bytes = 0;
     std::uint64_t dispatches = 0;
     std::uint64_t reads = 0;
+#if defined(__APPLE__)
+    // Successful CL_MEM_COPY_HOST_PTR uploads without host repacking and
+    // completed reads to unpublished session planes. Neither is zero-copy.
+    std::uint64_t direct_uploads = 0, direct_upload_bytes = 0;
+    std::uint64_t private_reads = 0, private_read_bytes = 0;
+#endif
 };
 
 // Thin RAII owner of the discovered device, its in-order command queue, one
@@ -91,6 +97,16 @@ public:
                            std::int16_t* low, int low_stride,
                            std::int16_t* high, int high_stride);
 private:
+    // Only the adapter can mark its own local planes as unpublished.
+    // The callable stage API always preserves caller buffers on failure.
+    friend class FilmScanFrontend;
+    enum class Destination { Caller, PendingSession };
+    void convert(Destination, const std::uint8_t*, std::size_t, int, int, std::size_t,
+                 std::int16_t*, int, std::int16_t*, std::int16_t*, int);
+    void horizontal(Destination, const std::int16_t*, int, int, int, std::int16_t*, int,
+                    std::int16_t*, int, int);
+    void vertical(Destination, const std::int16_t*, int, int, int, std::int16_t*, int,
+                  std::int16_t*, int);
     struct Impl;
     std::unique_ptr<Impl> impl_;
 };
