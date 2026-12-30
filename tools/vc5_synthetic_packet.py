@@ -276,9 +276,22 @@ def verify(document, root=ROOT):
 
 def main(argv=None):
     argv = list(sys.argv[1:] if argv is None else argv)
-    if argv[:1] == ["--verify"]:
-        # argparse would echo argv in an error; a refusal must never do that.
-        if len(argv) != 2:
+    # Dispatch exact forms before reading a receipt. Parsing a malformed
+    # command with argparse can echo its path or accept a stray --help.
+    if argv in (["--help"], ["-h"]):
+        parser = argparse.ArgumentParser(description=__doc__)
+        modes = parser.add_mutually_exclusive_group()
+        modes.add_argument("--packet", action="store_true",
+                           help="write the raw synthetic packet to stdout")
+        modes.add_argument("--verify", metavar="LEDGER", help="check a synthetic ledger")
+        parser.print_help()
+        return 0
+    if argv == ["--packet"]:
+        sys.stdout.buffer.write(packet())
+        return 0
+    if argv:
+        if (len(argv) != 2 or argv[0] != "--verify" or
+                not argv[1] or argv[1].startswith("-")):
             print(json.dumps({"schema": VERIFICATION_SCHEMA, "status": "REFUSED",
                               "reason": "VERIFY_ARGUMENTS"}, sort_keys=True))
             return 1
@@ -290,13 +303,6 @@ def main(argv=None):
             return 1
         print(json.dumps(result, sort_keys=True, separators=(",", ":")))
         return 0 if result["status"] == "VERIFIED" else 1
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--packet", action="store_true",
-                        help="write the raw synthetic packet to stdout")
-    args = parser.parse_args(argv)
-    if args.packet:
-        sys.stdout.buffer.write(packet())
-        return 0
     try:
         document = ledger()
     except subprocess.TimeoutExpired:

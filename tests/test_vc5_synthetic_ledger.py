@@ -116,7 +116,11 @@ def remove_tree(path):
         if not Path(path).exists():
             return
         try:
-            shutil.rmtree(path, onexc=make_writable)
+            # Only the ignored third callback argument differs before 3.12.
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=make_writable)
+            else:
+                shutil.rmtree(path, onerror=make_writable)
             return
         except OSError:
             if attempt == 99:
@@ -370,7 +374,7 @@ class SyntheticLedgerTests(unittest.TestCase):
             script += 'printf done > "vc5-hook-finished"\n'
         else:
             script += 'printf "%s\\0" "$2"\n'
-        hook.write_text(script, encoding="utf-8", newline="\n")
+        hook.write_bytes(script.encode("utf-8"))
         os.chmod(hook, 0o755)
         subprocess.run(["git", "-C", str(root), "config", "--local",
                         "core.fsmonitor", hook.as_posix()],
@@ -872,6 +876,25 @@ class SyntheticLedgerTests(unittest.TestCase):
                 self.assertEqual(json.loads(output.getvalue())["reason"], reason)
                 self.assertNotIn(missing, output.getvalue(),
                                  "a refusal must not echo its argument")
+
+    def test_malformed_verification_never_echoes_arguments_or_emits_a_packet(self):
+        marker = "PROBE_MISSING"
+        cases = [["--verify=" + marker], ["--packet", "--verify", marker],
+                 ["--help", "--verify", marker], [marker, "--verify"],
+                 ["--verify", marker, "--packet"], ["--verify", "--packet"],
+                 ["--verify", "--verify"], ["--verify", "--help"],
+                 ["--verify", ""], ["--verify", marker, "--help"]]
+        command = [sys.executable, "-B"] + (["-O"] if sys.flags.optimize else [])
+        for args in cases:
+            with self.subTest(args=args):
+                result = subprocess.run(command + [str(GENERATOR)] + args,
+                                        capture_output=True, timeout=VERIFY_CLI_TIMEOUT_S)
+                self.assertEqual(result.stderr, b"")
+                self.assertNotIn(marker.encode(), result.stdout)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(json.loads(result.stdout), {
+                    "schema": generator.VERIFICATION_SCHEMA, "status": "REFUSED",
+                    "reason": "VERIFY_ARGUMENTS"})
 
     def test_receipt_reader_bounds_the_read_and_checks_regular_file_first(self):
         reads = []

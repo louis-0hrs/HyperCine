@@ -206,6 +206,11 @@ The same generator re-derives a receipt instead of accepting it as written:
 python3 -B tools/vc5_synthetic_packet.py --verify "$scratch/ledger.json"
 ```
 
+Pass one nonempty path after `--verify`. Prefix a filename that begins with
+`-` with `./`. Use `--help` or `--packet` alone. Mixed modes, missing arguments
+and `--verify=...` return exit 1 and a fixed `VERIFY_ARGUMENTS` refusal on
+stdout. They leave stderr empty and never print the supplied path.
+
 It exits 0 only when the receipt's recomputable claims match this tree again:
 the packet byte count/SHA-256/hex, the six-file working manifest and its
 digest, the expectation rows, the blocked-reference label, the limits, the
