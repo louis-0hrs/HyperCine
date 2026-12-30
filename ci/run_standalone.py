@@ -80,6 +80,8 @@ REQUIRED = {
     # unqualified on the bound original packets.
     'rgba4444_f1_alpha_binding',
     'reference_decode_contract',
+    'reference_corpus_claim_binding_contract',
+    'reference_corpus_claim_binding_contract_optimized',
     'quality_state_unit', 'standalone_gate_guardrails',
     'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',
     'optimized_standalone_acceptance',
@@ -727,6 +729,8 @@ REQUIRED_COMMAND_SPECS = {
     'quality_state_corpus_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_quality_state_corpus.py',), ('oracle-contract', 'quality',), 30),
     'quality_state_unit': (('{target:test_quality_state}',), ('cpu', 'quality',), 60),
     'reference_decode_contract': (('{python}', '-B', '{source}/tests/reference_decode/test_contract.py',), ('reference-decoder-contract', 'synthetic',), 120),
+    'reference_corpus_claim_binding_contract': (('{python}', '-B', '{source}/tests/test_reference_corpus_claims.py',), ('reference-oracle', 'validation',), 120),
+    'reference_corpus_claim_binding_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_reference_corpus_claims.py',), ('reference-oracle', 'validation',), 120),
     # #782: first reduced-resolution geometry and CPU synthetic-band reference.
     'reduced_decode_reference': (('{target:tests/reduced_decode_reference/test_reduced_decode_reference}',), ('scheduler', 'validation',), 60),
     'rgb444_allocation_failure': (('{target:tests/rgb444_boundary/test_rgb444_allocation}',), ('cpu', 'negative-control', 'rgb444',), 20),
@@ -915,8 +919,10 @@ def validate_required_commands(document, source, python, build, path_class=Path,
         if len(matches) != 1:
             raise ValueError('missing/duplicate required CTest registration: ' + name)
         if name in ('cpu_generation_contract', 'cpu_generation_contract_optimized',
-                    'bitexact_oracle_gate', 'bitexact_oracle_gate_optimized'):
-            # Trace and oracle checks must propagate a failed assertion to CTest.
+                    'bitexact_oracle_gate', 'bitexact_oracle_gate_optimized',
+                    'reference_corpus_claim_binding_contract',
+                    'reference_corpus_claim_binding_contract_optimized'):
+            # Trace, oracle and corpus checks must propagate failed assertions to CTest.
             _backend_properties(name, matches[0], build, path_class, ())
         if name in ('vulkan_s23_diagnostic_privacy',
                     'vulkan_s23_diagnostic_privacy_optimized'):
