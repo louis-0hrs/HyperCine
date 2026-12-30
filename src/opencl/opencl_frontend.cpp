@@ -374,10 +374,6 @@ struct Staging {
     AlignedVector<uint8_t> bytes;
     AlignedVector<int16_t> first, second, third;
 };
-
-void copy_out(const AlignedVector<int16_t>& src, int16_t* out, int stride, int width, int height, int source_stride) {
-    for (int row=0; row<height; ++row) std::copy_n(src.data()+size_t(row)*size_t(source_stride), width, out+size_t(row)*size_t(stride));
-}
 } // namespace
 
 std::string detail::ErrorName(cl_int status) {
@@ -435,6 +431,8 @@ struct OpenCLFrontend::Impl {
     bool is_poisoned = false, fail_final_read = false;
 #if defined(__APPLE__)
     bool fail_final_unmap = false;
+    uint64_t direct_uploads = 0, direct_upload_bytes = 0;
+    uint64_t private_reads = 0, private_read_bytes = 0;
 #endif
     unsigned buffers_live = 0, buffers_created = 0;
     size_t bytes_live = 0, peak_bytes = 0;
@@ -499,6 +497,54 @@ struct OpenCLFrontend::Impl {
         peak_bytes = std::max(peak_bytes, bytes_live);
         return Mem(this, m, n);
     }
+    // CL_MEM_COPY_HOST_PTR snapshots the source at creation. Only a
+    // complete, aligned, padding-free plane can be passed as-is.
+    template<class T>
+    Mem upload(const T* src, size_t stride, size_t width, size_t pitch, size_t rows,
+               AlignedVector<T>& staging, const char* what) {
+        const auto count = mul(pitch, rows);
+        const auto bytes = mul(count, sizeof(T));
+#if defined(__APPLE__)
+        if (stride == width && width == pitch && reinterpret_cast<std::uintptr_t>(src) % 16 == 0) {
+            auto buffer = make_buffer(CL_MEM_READ_ONLY, bytes, src, what);
+            ++direct_uploads;
+            direct_upload_bytes += bytes;
+            return buffer;
+        }
+#endif
+        staging.resize(count);
+        for (size_t y = 0; y < rows; ++y)
+            std::copy_n(src + y * stride, width, staging.data() + y * pitch);
+        return make_buffer(CL_MEM_READ_ONLY, bytes, staging.data(), what);
+    }
+
+    struct Output {
+        AlignedVector<int16_t>& staging;
+        int16_t* out;
+        size_t stride, width, rows, pitch;
+        bool private_plane = false;
+
+        Output(Destination destination, AlignedVector<int16_t>& scratch, int16_t* data,
+               size_t step, size_t w, size_t h, size_t gpu_pitch)
+            : staging(scratch), out(data), stride(step), width(w), rows(h), pitch(gpu_pitch) {
+#if defined(__APPLE__)
+            // A failed session drops these planes without publishing them.
+            // Never copy unwritten GPU row padding into an owned Plane.
+            private_plane = destination == Destination::PendingSession && stride == width &&
+                            width == pitch && reinterpret_cast<std::uintptr_t>(out) % 16 == 0;
+#else
+            (void)destination;
+#endif
+            if (!private_plane) staging.resize(mul(pitch, rows));
+        }
+        int16_t* data() const { return private_plane ? out : staging.data(); }
+        void publish() const {
+            if (private_plane) return;
+            for (size_t y = 0; y < rows; ++y)
+                std::copy_n(staging.data() + y * pitch, width, out + y * stride);
+        }
+    };
+
     void arg(cl_kernel k, cl_uint i, size_t n, const void* v) { check(api->clSetKernelArg(k, i, n, v), "kernel argument"); }
     void run(cl_kernel k, size_t x, size_t y) {
         const size_t global[2] = {x, y};
@@ -535,7 +581,12 @@ struct OpenCLFrontend::Impl {
         return api->clFinish(queue);
     }
 #endif
-    void read(cl_mem m, size_t n, void* p, bool final) {
+    void read(const Mem& buffer, const Output& output, bool final) {
+        const auto m = buffer.mem;
+        const auto n = buffer.bytes;
+        if (n != mul(mul(output.pitch, output.rows), sizeof(int16_t)))
+            throw std::logic_error("OpenCL output buffer size mismatch");
+        auto* p = output.data();
         cl_int e;
         if (final && fail_final_read) {
             fail_final_read = false;
@@ -555,6 +606,12 @@ struct OpenCLFrontend::Impl {
             throw std::runtime_error("OpenCL read buffer failed: " + detail::ErrorName(e));
         }
         ++successful_reads;
+#if defined(__APPLE__)
+        if (output.private_plane) {
+            ++private_reads;
+            private_read_bytes += n;
+        }
+#endif
     }
 
     explicit Impl(DevicePolicy policy) {
@@ -627,6 +684,12 @@ ResourceCounters OpenCLFrontend::resources() const noexcept {
     r.peak_bytes = impl_->peak_bytes;
     r.dispatches = impl_->dispatches;
     r.reads = impl_->successful_reads;
+#if defined(__APPLE__)
+    r.direct_uploads = impl_->direct_uploads;
+    r.direct_upload_bytes = impl_->direct_upload_bytes;
+    r.private_reads = impl_->private_reads;
+    r.private_read_bytes = impl_->private_read_bytes;
+#endif
     return r;
 }
 uint64_t OpenCLFrontend::dispatch_count() const noexcept { return impl_->dispatches; }
@@ -646,6 +709,10 @@ bool OpenCLFrontend::poisoned() const noexcept { return impl_->is_poisoned; }
 
 void OpenCLFrontend::ConvertBgra(const uint8_t* data, size_t bytes, int w, int h, size_t stride,
                                  int16_t* y, int ys, int16_t* cr, int16_t* cb, int cs) {
+    convert(Destination::Caller, data, bytes, w, h, stride, y, ys, cr, cb, cs);
+}
+void OpenCLFrontend::convert(Destination dest, const uint8_t* data, size_t bytes, int w, int h,
+                             size_t stride, int16_t* y, int ys, int16_t* cr, int16_t* cb, int cs) {
     impl_->ensure_healthy();
     if (!data || !y || !cr || !cb || w < 2 || (w & 1) || h < 1 || ys < w || cs < w / 2)
         throw std::invalid_argument("invalid color geometry, pointers or strides");
@@ -664,14 +731,11 @@ void OpenCLFrontend::ConvertBgra(const uint8_t* data, size_t bytes, int w, int h
     if (ibytes > kHostLimit - ybytes || cbytes > (kHostLimit - ibytes - ybytes) / 2)
         throw std::length_error("total memory budget exceeded");
     impl_->staging.reset(new Staging);
-    auto& vin = impl_->staging->bytes;
-    auto& vy = impl_->staging->first;
-    auto& vr = impl_->staging->second;
-    auto& vb = impl_->staging->third;
-    vin.resize(ibytes); vy.resize(ybytes / 2); vr.resize(cbytes / 2); vb.resize(cbytes / 2);
-    for (int row = 0; row < h; ++row)
-        std::copy_n(data + size_t(row) * stride, size_t(w) * 4, vin.data() + size_t(row) * is);
-    Impl::Mem a = impl_->make_buffer(CL_MEM_READ_ONLY, ibytes, vin.data(), "convert input");
+    auto& temp = *impl_->staging;
+    Impl::Output vy(dest, temp.first, y, ys, w, h, yst);
+    Impl::Output vr(dest, temp.second, cr, cs, w / 2, h, cst);
+    Impl::Output vb(dest, temp.third, cb, cs, w / 2, h, cst);
+    Impl::Mem a = impl_->upload(data, stride, size_t(w) * 4, is, h, temp.bytes, "convert input");
     Impl::Mem b = impl_->make_buffer(CL_MEM_READ_WRITE, ybytes, nullptr, "convert Y");
     Impl::Mem c = impl_->make_buffer(CL_MEM_READ_WRITE, cbytes, nullptr, "convert Cr");
     Impl::Mem d = impl_->make_buffer(CL_MEM_READ_WRITE, cbytes, nullptr, "convert Cb");
@@ -687,16 +751,20 @@ void OpenCLFrontend::ConvertBgra(const uint8_t* data, size_t bytes, int w, int h
     impl_->arg(k, 7, sizeof(ypitch), &ypitch);
     impl_->arg(k, 8, sizeof(cpitch), &cpitch);
     impl_->run(k, size_t(w), size_t(h));
-    impl_->read(b.mem, ybytes, vy.data(), false);
-    impl_->read(c.mem, cbytes, vr.data(), false);
-    impl_->read(d.mem, cbytes, vb.data(), true);
-    copy_out(vy, y, ys, w, h, ypitch);
-    copy_out(vr, cr, cs, w / 2, h, cpitch);
-    copy_out(vb, cb, cs, w / 2, h, cpitch);
+    impl_->read(b, vy, false);
+    impl_->read(c, vr, false);
+    impl_->read(d, vb, true);
+    vy.publish();
+    vr.publish();
+    vb.publish();
     impl_->staging.reset();
 }
 void OpenCLFrontend::ForwardHorizontal26(const int16_t* src, int w, int h, int ss, int16_t* low,
                                          int ls, int16_t* high, int hs, int prescale) {
+    horizontal(Destination::Caller, src, w, h, ss, low, ls, high, hs, prescale);
+}
+void OpenCLFrontend::horizontal(Destination dest, const int16_t* src, int w, int h, int ss,
+                                int16_t* low, int ls, int16_t* high, int hs, int prescale) {
     impl_->ensure_healthy();
     if (prescale != 0 && prescale != 2)
         throw std::invalid_argument("OpenCL horizontal prescale must be 0 or 2");
@@ -711,13 +779,10 @@ void OpenCLFrontend::ForwardHorizontal26(const int16_t* src, int w, int h, int s
     impl_->budget(inbytes); impl_->budget(outbytes);
     if (outbytes > (kHostLimit - inbytes) / 2) throw std::length_error("total memory budget exceeded");
     impl_->staging.reset(new Staging);
-    auto& input = impl_->staging->first;
-    auto& l = impl_->staging->second;
-    auto& r = impl_->staging->third;
-    input.resize(inbytes / 2); l.resize(outbytes / 2); r.resize(outbytes / 2);
-    for (int row = 0; row < h; ++row)
-        std::copy_n(src + size_t(row) * size_t(ss), w, input.data() + size_t(row) * ip);
-    Impl::Mem a = impl_->make_buffer(CL_MEM_READ_ONLY, inbytes, input.data(), "horizontal input");
+    auto& temp = *impl_->staging;
+    Impl::Output l(dest, temp.second, low, ls, w / 2, h, op);
+    Impl::Output r(dest, temp.third, high, hs, w / 2, h, op);
+    Impl::Mem a = impl_->upload(src, ss, w, ip, h, temp.first, "horizontal input");
     Impl::Mem b = impl_->make_buffer(CL_MEM_READ_WRITE, outbytes, nullptr, "horizontal low");
     Impl::Mem c = impl_->make_buffer(CL_MEM_READ_WRITE, outbytes, nullptr, "horizontal high");
     int vertical = 0, istride = int(ip), ostride = int(op);
@@ -732,14 +797,18 @@ void OpenCLFrontend::ForwardHorizontal26(const int16_t* src, int w, int h, int s
     impl_->arg(k, 7, sizeof(ostride), &ostride);
     impl_->arg(k, 8, sizeof(prescale), &prescale);
     impl_->run(k, size_t(w / 2), size_t(h));
-    impl_->read(b.mem, outbytes, l.data(), false);
-    impl_->read(c.mem, outbytes, r.data(), true);
-    copy_out(l, low, ls, w / 2, h, ostride);
-    copy_out(r, high, hs, w / 2, h, ostride);
+    impl_->read(b, l, false);
+    impl_->read(c, r, true);
+    l.publish();
+    r.publish();
     impl_->staging.reset();
 }
 void OpenCLFrontend::ForwardVertical26(const int16_t* src, int w, int h, int ss, int16_t* low,
                                        int ls, int16_t* high, int hs) {
+    vertical(Destination::Caller, src, w, h, ss, low, ls, high, hs);
+}
+void OpenCLFrontend::vertical(Destination dest, const int16_t* src, int w, int h, int ss,
+                              int16_t* low, int ls, int16_t* high, int hs) {
     impl_->ensure_healthy();
     if (!src || !low || !high || w < 1 || h < 6 || (h & 1) || ss < w || ls < w || hs < w)
         throw std::invalid_argument("invalid vertical geometry, pointers or strides");
@@ -751,13 +820,10 @@ void OpenCLFrontend::ForwardVertical26(const int16_t* src, int w, int h, int ss,
     impl_->budget(inbytes); impl_->budget(outbytes);
     if (outbytes > (kHostLimit - inbytes) / 2) throw std::length_error("total memory budget exceeded");
     impl_->staging.reset(new Staging);
-    auto& input = impl_->staging->first;
-    auto& l = impl_->staging->second;
-    auto& r = impl_->staging->third;
-    input.resize(inbytes / 2); l.resize(outbytes / 2); r.resize(outbytes / 2);
-    for (int row = 0; row < h; ++row)
-        std::copy_n(src + size_t(row) * size_t(ss), w, input.data() + size_t(row) * pitch);
-    Impl::Mem a = impl_->make_buffer(CL_MEM_READ_ONLY, inbytes, input.data(), "vertical input");
+    auto& temp = *impl_->staging;
+    Impl::Output l(dest, temp.second, low, ls, w, h / 2, pitch);
+    Impl::Output r(dest, temp.third, high, hs, w, h / 2, pitch);
+    Impl::Mem a = impl_->upload(src, ss, w, pitch, h, temp.first, "vertical input");
     Impl::Mem b = impl_->make_buffer(CL_MEM_READ_WRITE, outbytes, nullptr, "vertical low");
     Impl::Mem c = impl_->make_buffer(CL_MEM_READ_WRITE, outbytes, nullptr, "vertical high");
     int vertical = 1, istride = int(pitch), ostride = int(pitch), prescale = 0;
@@ -772,10 +838,10 @@ void OpenCLFrontend::ForwardVertical26(const int16_t* src, int w, int h, int ss,
     impl_->arg(k, 7, sizeof(ostride), &ostride);
     impl_->arg(k, 8, sizeof(prescale), &prescale);
     impl_->run(k, size_t(w), size_t(h / 2));
-    impl_->read(b.mem, outbytes, l.data(), false);
-    impl_->read(c.mem, outbytes, r.data(), true);
-    copy_out(l, low, ls, w, h / 2, ostride);
-    copy_out(r, high, hs, w, h / 2, ostride);
+    impl_->read(b, l, false);
+    impl_->read(c, r, true);
+    l.publish();
+    r.publish();
     impl_->staging.reset();
 }
 
@@ -798,8 +864,9 @@ standalone::Planes FilmScanFrontend::Convert(const uint8_t* input, size_t bytes,
     standalone::detail::ValidateFilmScan3Input(input, bytes, w, h, stride);
     using standalone::Plane;
     standalone::Planes color{Plane(w, h), Plane(w / 2, h), Plane(w / 2, h)};
-    stages_.ConvertBgra(input, bytes, w, h, stride, color[0].pixels.data(), color[0].stride,
-                        color[1].pixels.data(), color[2].pixels.data(), color[1].stride);
+    stages_.convert(OpenCLFrontend::Destination::PendingSession, input, bytes, w, h, stride,
+                    color[0].pixels.data(), color[0].stride, color[1].pixels.data(),
+                    color[2].pixels.data(), color[1].stride);
     return color;
 }
 
@@ -808,16 +875,15 @@ standalone::WaveletLevel FilmScanFrontend::Forward(const standalone::Plane& inpu
     using standalone::Plane;
     const int w = input.width / 2, h = input.height / 2;
     Plane low(w, input.height), high(w, input.height);
-    stages_.ForwardHorizontal26(input.pixels.data(), input.width, input.height, input.stride,
-                                low.pixels.data(), low.stride, high.pixels.data(), high.stride, prescale);
+    constexpr auto dest = OpenCLFrontend::Destination::PendingSession;
+    stages_.horizontal(dest, input.pixels.data(), input.width, input.height, input.stride,
+                       low.pixels.data(), low.stride, high.pixels.data(), high.stride, prescale);
     standalone::WaveletLevel level{{Plane(w, h), Plane(w, h), Plane(w, h), Plane(w, h)}};
     auto& bands = level.bands;
-    stages_.ForwardVertical26(low.pixels.data(), w, input.height, low.stride,
-                              bands[0].pixels.data(), bands[0].stride,
-                              bands[2].pixels.data(), bands[2].stride);
-    stages_.ForwardVertical26(high.pixels.data(), w, input.height, high.stride,
-                              bands[1].pixels.data(), bands[1].stride,
-                              bands[3].pixels.data(), bands[3].stride);
+    stages_.vertical(dest, low.pixels.data(), w, input.height, low.stride,
+                     bands[0].pixels.data(), bands[0].stride, bands[2].pixels.data(), bands[2].stride);
+    stages_.vertical(dest, high.pixels.data(), w, input.height, high.stride,
+                     bands[1].pixels.data(), bands[1].stride, bands[3].pixels.data(), bands[3].stride);
     return level;
 }
 
