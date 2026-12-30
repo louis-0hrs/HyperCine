@@ -1793,13 +1793,33 @@ except OSError:
         self.assertTrue(Path(witness.temp.name).exists(),
                         'directory disappeared before the bound')
 
+    def report_witness(self):
+        # Report-only controls never start the witness threads. Its normal
+        # context exit would try to join them before they have started.
+        witness = DescendantWitness()
+        self.addCleanup(witness.temp.cleanup)
+        self.addCleanup(witness.listener.close)
+        self.addCleanup(witness.stop_listener.close)
+        return witness
+
+    def test_report_witness_closes_both_listeners(self):
+        owner = type(self)()
+        witness = owner.report_witness()
+        # Keep both sockets alive while checking the owner's cleanup.
+        with witness.listener, witness.stop_listener:
+            self.assertGreaterEqual(witness.listener.fileno(), 0)
+            self.assertGreaterEqual(witness.stop_listener.fileno(), 0)
+            self.assertTrue(owner.doCleanups())
+            self.assertEqual((witness.listener.fileno(),
+                              witness.stop_listener.fileno()), (-1, -1))
+            self.assertFalse(Path(witness.temp.name).exists())
+
     def test_read_report_requires_one_complete_positive_pair(self):
         # One report is exactly one positive PID line and one instance
         # token line. A truncated numeric prefix, a tokenless, empty,
         # signed, padded, zero, negative or non-canonical report is
         # unresolved: it is never read as a PID or as an identity.
-        witness = DescendantWitness()
-        self.addCleanup(witness.temp.cleanup)
+        witness = self.report_witness()
         path = Path(str(witness.marker) + '.pid')
         cases = ('', '42', '42\n', '\n42\nwindows:x\n', '0\nwindows:x\n',
                  '-42\nwindows:x\n', '+42\nwindows:x\n', ' 42\nwindows:x\n',
@@ -1892,8 +1912,7 @@ pathlib.Path(%r).write_text(
         # prefix or another PID is unresolved within the deadline: its
         # token is never passed to the observer for the recorded child,
         # and the matching pair is what ends the wait.
-        witness = DescendantWitness()
-        self.addCleanup(witness.temp.cleanup)
+        witness = self.report_witness()
         witness.command()
         parent_token = 'windows:parent-instance'
         child_token = 'windows:child-instance'
@@ -1925,8 +1944,7 @@ pathlib.Path(%r).write_text(
         # A child report without its instance token is never an identity
         # and never proof of exit: the number alone is not passed to the
         # observer while the same deadline still runs.
-        witness = DescendantWitness()
-        self.addCleanup(witness.temp.cleanup)
+        witness = self.report_witness()
         witness.command()
         parent_token = 'windows:parent-instance'
         child_pid = 424242
@@ -1949,10 +1967,7 @@ pathlib.Path(%r).write_text(
         # representable range, checked before conversion. Invalid UTF-8,
         # an overlong digit string and a PID above that range are
         # unresolved, never an exception and never an identity.
-        witness = DescendantWitness()
-        self.addCleanup(witness.stop_listener.close)
-        self.addCleanup(witness.listener.close)
-        self.addCleanup(witness.temp.cleanup)
+        witness = self.report_witness()
         path = Path(str(witness.marker) + '.pid')
         state = Path(str(witness.marker) + '.child.state')
         payloads = (
