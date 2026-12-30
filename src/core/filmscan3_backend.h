@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #pragma once
 #include "hypercine/filmscan3.h"
+#include "filmscan3_memory.h"
 #include "../cpu/quantize.h"
 #include <cstdint>
 #include <memory>
@@ -81,6 +82,7 @@ struct MetalTiming {
     double submit_ms=0, wait_ms=0;
     std::size_t peak_buffer_bytes=0, peak_device_allocated_bytes=0;
     unsigned color_dispatches=0, wavelet_dispatches=0;
+    // One upload copy per BGRA frame or per native plane (active rows only).
     unsigned command_buffers=0, waits=0, buffer_allocations=0, upload_copies=0, readback_copies=0;
     unsigned overlapped_upload_copies=0; // staged while the next command is in flight
     std::size_t uploaded_bytes=0, readback_bytes=0;
@@ -127,6 +129,8 @@ std::shared_ptr<Frontend> MetalFrontend(); // throws if disabled/device/pipeline
 // Geometry-carrying Metal frontend. Same failure contract: it throws rather than
 // degrading, so an explicitly requested Metal backend cannot silently become CPU.
 std::shared_ptr<Frontend> MetalFrontend(FilmScan3Geometry);
+// Internal native-plane verification only. No public backend or session selection.
+std::shared_ptr<Frontend> MetalNativePlaneFrontend(FilmScan3Geometry);
 MetalTiming ReadMetalTiming(const Frontend&);
 // S3: per-frontend Metal workspace admission facts. Zero fails closed, except
 // process_available_bytes == 0, which means the OS reports no per-process limit
@@ -182,7 +186,8 @@ struct FilmScan3MemoryAdmission {
 FilmScan3MemoryAdmission CheckFilmScan3MemoryAdmission(
     FilmScan3Geometry geometry,
     std::size_t workspace_budget_bytes = ~std::size_t{0},
-    std::size_t input_padding_bytes = 0) noexcept;
+    std::size_t input_padding_bytes = 0,
+    FilmScan3WorkspaceInput input = FilmScan3WorkspaceInput::Bgra) noexcept;
 const char* FilmScan3MemoryRefusalName(const FilmScan3MemoryAdmission&) noexcept;
 // Encoder-owned geometry snapshot. Factories and BackendSelection keep their
 // original frontend identity for native timing and fault-injection helpers.
