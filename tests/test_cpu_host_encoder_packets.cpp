@@ -230,7 +230,49 @@ void CheckProfile(const Bytes& packet, const std::vector<GpuEntropyBandDescripto
     }
 }
 
-void CheckPacket(const Bytes& packet, const hc::Planes& input, EncodingQuality quality, Counts& counts) {
+// Change one column per chroma ramp. A +1 changes only the three reduced
+// pictures. A -2 changes only Full. Keep the original detailed luma.
+struct RampCheck {
+    int step = 0;
+    std::array<hc::AlignedVector<uint16_t>, 4> luma;
+
+    void Check(const HostOutput& out, int level) {
+        const auto& y = out.planes[0];
+        Require(y.pitch_bytes == size_t(y.width) * 2, "tight ramp luma");
+        const auto end = y.samples + size_t(y.width) * y.height;
+        if (step == 0) luma[level].assign(y.samples, end);
+        else Require(std::equal(y.samples, end, luma[level].begin(), luma[level].end()),
+                     "chroma step changed luma");
+
+        // A unit ramp yields the lower midpoint of each group. The edge
+        // LL changes by +4 or -4 around 16 * base + 60 (including bias).
+        // The inverse rounds that step differently at each resolution.
+        const int scale = 1 << level;
+        for (int p : {1, 2}) {
+            const auto& plane = out.planes[p];
+            for (int row = 0; row < plane.height; ++row) {
+                for (int x = 0; x < plane.width; ++x) {
+                    const int col = p == 1 ? x : plane.width - 1 - x;
+                    int want = (p == 1 ? 128 : 704) + col * scale + (scale - 1) / 2;
+                    if (step == 1 && level > 0 && col < (level == 1 ? 2 : 1)) ++want;
+                    if (step == -2 && level == 0 && col < 4) --want;
+                    Require(plane.samples[row * (plane.pitch_bytes / 2) + x] == want,
+                            "chroma ramp edge");
+                }
+            }
+        }
+    }
+};
+
+void CheckPacket(hc::FilmScan3Geometry size, const hc::Planes& input, EncodingQuality quality,
+                 Counts& counts, RampCheck* ramp = nullptr) {
+    hc::FilmScan3Encoder encoder(size, hc::WaveletIsa::Scalar);
+    encoder.SetSessionQuality(quality);
+    const auto frame = encoder.Encode(input);
+    Require(encoder.session_quality() == quality && encoder.wavelet_isa() == hc::WaveletIsa::Scalar &&
+            frame.state.frame_index == 0 && frame.state.previous_sample_bytes == 0, "fresh quality session");
+    const Bytes packet(frame.sample.begin(), frame.sample.end());
+
     std::vector<GpuEntropyBandDescriptor> bands;
     DecodeError err{};
     Require(ParseCineFormCpuHostSample(packet.data(), packet.size(), bands, &err) && bands.size() == 30,
@@ -281,9 +323,26 @@ void CheckPacket(const Bytes& packet, const hc::Planes& input, EncodingQuality q
                 out.resolution == req.resolution && out.ticket.owner == ticket.owner && out.ticket.value == ticket.value,
                 "host descriptor");
         Compare(out, reference, input, level, quality, counts);
+        if (ramp) ramp->Check(out, level);
         Require(decoder.ReleaseOutput(ticket), "release ticket");
     }
     ++counts.packets;
+}
+
+void CheckRampTriplet(EncodingQuality quality, Counts& counts) {
+    RampCheck ramp;
+    for (int step : {0, 1, -2}) {
+        auto input = Source(128, 72);
+        for (int row = 0; row < 72; ++row) {
+            for (int x = 0; x < 64; ++x) {
+                const int code = x + (x == 0 ? step : 0);
+                input[1].pixels[row * input[1].stride + 63 - x] = int16_t(704 + code); // Cr
+                input[2].pixels[row * input[2].stride + x] = int16_t(128 + code);     // Cb
+            }
+        }
+        ramp.step = step;
+        CheckPacket({128, 72}, input, quality, counts, &ramp);
+    }
 }
 } // namespace
 
@@ -298,12 +357,7 @@ int main() try {
         const auto input = Source(size.width, size.height);
         for (const auto quality : qualities) {
             std::cout << size.width << 'x' << size.height << " q=" << int(quality) << std::endl;
-            hc::FilmScan3Encoder encoder(size, hc::WaveletIsa::Scalar);
-            encoder.SetSessionQuality(quality);
-            const auto frame = encoder.Encode(input);
-            Require(encoder.session_quality() == quality && encoder.wavelet_isa() == hc::WaveletIsa::Scalar &&
-                    frame.state.frame_index == 0 && frame.state.previous_sample_bytes == 0, "fresh quality session");
-            CheckPacket(Bytes(frame.sample.begin(), frame.sample.end()), input, quality, counts);
+            CheckPacket(size, input, quality, counts);
         }
     }
     constexpr std::array<size_t, 4> expected{62312448, 15578112, 3894528, 973632};
@@ -314,6 +368,14 @@ int main() try {
               << " dB, exact Full/Half/Quarter/Eighth";
     for (auto n : counts.samples) std::cout << ' ' << n;
     std::cout << '\n';
+
+    Counts ramps;
+    for (const auto quality : qualities) CheckRampTriplet(quality, ramps);
+    constexpr std::array<size_t, 4> ramp_samples{331776, 82944, 20736, 5184};
+    Require(ramps.packets == 18 && ramps.outputs == 72 && ramps.psnr_planes == 9 &&
+            ramps.samples == ramp_samples, "ramp triplet coverage");
+    std::cout << "PASS chroma ramps packets=" << ramps.packets << " outputs=" << ramps.outputs
+              << " minimum FilmScan3 PSNR=" << ramps.min_psnr << " dB\n";
     return 0;
 } catch (const std::exception& e) {
     std::cerr << "FAIL " << e.what() << '\n';
