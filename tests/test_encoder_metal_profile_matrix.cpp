@@ -2,12 +2,12 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 //
-// Issue #324/#330: CPU session vs qualification-only Metal writer, 1920x1080,
+// Issues #7/#324/#330: CPU session vs measurement-only Metal writer, 1080p and 4K,
 // frames 0..19, all six regular profiles. Each frame compares full packet
 // bytes, 36 quant entries, 36 scale entries, fs_rate_limiter, fs_overbitrate,
 // previous_sample_bytes, the exact frame index, tag -80 and all 30 coefficient
-// hashes. Frames 8 and 17 are named coverage points. Low/Medium/High must also
-// reach overbitrate > 1 and those frames take the same field comparison.
+// hashes. At 1080p Low/Medium/High noise must exceed overbitrate 1 on frames
+// 8 and 17. Above HD the original limiter is disabled on every frame.
 //
 // Non-Darwin hosts cannot execute Metal. They print the reason and return 77
 // so CTest records Skipped. That skip is not a pass. The original SDK is not
@@ -215,7 +215,6 @@ bool SameState(const FilmScan3State& a, const FilmScan3State& b) {
 }
 
 struct ProfileRecord {
-    EncodingQuality quality = EncodingQuality::Low;
     std::array<unsigned, 36> quant{};
     bool frame8_compared = false;
     bool frame17_compared = false;
@@ -261,7 +260,6 @@ void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const 
     FilmScan3Frame first_metal;
     bool first_retained = false;
     bool token_mutant_detected = false;
-    record.quality = quality;
     std::cout << "PROFILE pattern=" << pattern << " name=" << EncodingQualityName(quality)
               << " id=" << static_cast<int>(quality)
               << " geometry=" << width << 'x' << height
@@ -304,6 +302,11 @@ void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const 
                   << " command_buffers=" << after.command_buffers - before.command_buffers
                   << " waits=" << after.waits - before.waits << std::endl;
         CompareFrame(cpu_frame, metal_frame, frame, carried, quality);
+        // Frozen quantize.c disables this limiter above HD. Check the rule
+        // independently of parity, since both encoders share rate control.
+        if (width > 1920 || height > 1080)
+            Require(cpu_frame.state.fs_overbitrate == 0 && metal_frame.state.fs_overbitrate == 0,
+                    "overbitrate limiter active above HD");
         Require(CommittedStateMatches(metal.state(), metal_frame),
                 "post-frame Metal state differs from returned frame");
         if (frame == 0) {
@@ -379,6 +382,9 @@ void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const 
     }
     if (record.max_overbitrate > 0) Require(token_mutant_detected, "missing nonzero token mutation control");
     if (noise && width == kWidth && height == kHeight && UsesOverbitrateCounter(quality)) {
+        Require(record.over_trace.at(8) > 1 && record.over_trace.at(17) > 1,
+                std::string(EncodingQualityName(quality)) + " noise at " + std::to_string(width) +
+                "x" + std::to_string(height) + " missed overbitrate > 1 at frame 8 or 17");
         // Change from high-entropy packets to a deterministic flat field. The
         // already-entered overrate state must remain selected during decay and
         // eventually leave; compare each real Metal frame against scalar.
@@ -471,6 +477,40 @@ void RunProfile(const char* pattern, bool noise, EncodingQuality quality, const 
               << " over_trace=" << JoinInts(record.over_trace)
               << " limiter_trace=" << JoinInts(record.limiter_trace) << '\n';
 }
+void RunOrderedProfiles(const std::array<EncodingQuality,6>& profiles, const EncoderDevice& device,
+                        int width, int height) {
+    std::cout << "PROFILE_MATRIX backend=metal geometry=" << width << 'x' << height
+              << " frames=" << kFrames << " indices=0..19\n";
+    std::set<std::array<unsigned,36>> distinct;
+    unsigned wavelet_dispatches = 0;
+    unsigned ordered_frames = 0;
+    for (const auto quality : profiles) {
+        ProfileRecord gradient, noise;
+        RunProfile("gradient", false, quality, device, gradient, width, height);
+        RunProfile("noise", true, quality, device, noise, width, height);
+        distinct.insert(noise.quant);
+        ordered_frames += static_cast<unsigned>(gradient.over_trace.size() + noise.over_trace.size());
+        wavelet_dispatches += gradient.wavelet_dispatches + noise.wavelet_dispatches;
+        std::cout << "COVERAGE profile=" << EncodingQualityName(quality)
+                  << " geometry=" << width << 'x' << height
+                  << " frames=" << kFrames
+                  << " frame8=" << (noise.frame8_compared ? "compared" : "missing")
+                  << " frame17=" << (noise.frame17_compared ? "compared" : "missing")
+                  << " overbitrate8=" << noise.over_trace.at(8)
+                  << " overbitrate17=" << noise.over_trace.at(17)
+                  << " overbitrate_gt1_frames=" << noise.overbitrate_gt1_frames
+                  << " max_overbitrate=" << noise.max_overbitrate
+                  << " max_noise_packet_bytes=" << noise.max_packet_bytes << '\n';
+    }
+    Require(distinct.size() == profiles.size(), "six profiles did not produce six distinct quant tables");
+    Require(ordered_frames == 2 * profiles.size() * kFrames && wavelet_dispatches == 27 * ordered_frames,
+            "incomplete ordered Metal workload");
+    // Exclude the injected failure, decay, reset and diagnostic-off replays.
+    std::cout << "GPU_EXECUTION backend=metal scope=ordered_frames_only geometry=" << width << 'x' << height
+              << " wavelet_dispatches=" << wavelet_dispatches << " frames_executed=" << ordered_frames << '\n';
+    std::cout << "DISCRIMINATOR distinct_frame0_quant_tables=" << distinct.size()
+              << " backend=metal frame_index=0 geometry=" << width << 'x' << height << '\n';
+}
 }  // namespace
 
 int main() try {
@@ -484,7 +524,7 @@ int main() try {
               << " counted_as_pass=no\n";
     return 77;
 #endif
-    const EncodingQuality profiles[] = {
+    const std::array<EncodingQuality,6> profiles = {
         EncodingQuality::Low, EncodingQuality::Medium, EncodingQuality::High,
         EncodingQuality::FilmScan1, EncodingQuality::FilmScan2, EncodingQuality::FilmScan3};
     for (const auto quality : profiles) {
@@ -502,9 +542,7 @@ int main() try {
     Require(device.metal_available && device.metal_max_buffer_length_bytes != 0 &&
             device.metal_recommended_working_set_bytes != 0,
             "real Metal device facts unavailable");
-    std::cout << "PROFILE_MATRIX backend=metal geometry=" << kWidth << 'x' << kHeight
-              << " frames=" << kFrames << " indices=0..19\n";
-    // Small geometry coverage precedes the existing full 1080p / 20-frame gate.
+    // Small geometry coverage precedes the two 20-frame gates.
     // Do not require high bitrate hysteresis on these intentionally tiny frames.
     for (const auto size : {std::pair<int,int>{128,24}, {256,256}}) {
         for (const auto quality : profiles) {
@@ -513,51 +551,14 @@ int main() try {
             RunProfile("small-noise", true, quality, device, noise, size.first, size.second, 4);
         }
     }
-    std::vector<ProfileRecord> records;
-    unsigned wavelet_dispatches = 0;
-    for (const auto quality : profiles) {
-        ProfileRecord gradient;
-        RunProfile("gradient", false, quality, device, gradient);
-        wavelet_dispatches += gradient.wavelet_dispatches;
-        ProfileRecord record;
-        RunProfile("noise", true, quality, device, record);
-        wavelet_dispatches += record.wavelet_dispatches;
-        records.push_back(record);
-    }
-    Require(records.size() == 6, "profile matrix did not run six profiles");
-    std::set<std::array<unsigned, 36>> distinct;
-    for (const auto& record : records) distinct.insert(record.quant);
-    Require(distinct.size() == 6, "six profiles did not produce six distinct quant tables");
-    std::cout << "GPU_EXECUTION backend=metal scope=1080p_ordered_frames_only wavelet_dispatches=" << wavelet_dispatches
-              << " frames_executed=" << (records.size() * 2 * kFrames) << '\n';
-    std::cout << "DISCRIMINATOR distinct_frame0_quant_tables=" << distinct.size()
-              << " backend=metal frame_index=0\n";
+    RunOrderedProfiles(profiles, device, kWidth, kHeight);
+    RunOrderedProfiles(profiles, device, 3840, 2160);
     std::cout << "SDK_COMPARE status=not_compared"
               << " reason=sdk_free_standalone_encoder_is_linked_original_sdk_is_not"
               << " and_no_source_bound_original_sdk_packet_fixture_is_compiled_in"
               << " counted_as_pass=no\n";
-    std::ostringstream coverage_gap;
-    bool coverage_ok = true;
-    for (const auto& record : records) {
-        std::cout << "COVERAGE profile=" << EncodingQualityName(record.quality)
-                  << " frames=" << kFrames
-                  << " frame8=" << (record.frame8_compared ? "compared" : "missing")
-                  << " frame17=" << (record.frame17_compared ? "compared" : "missing")
-                  << " overbitrate_gt1_frames=" << record.overbitrate_gt1_frames
-                  << " max_overbitrate=" << record.max_overbitrate << '\n';
-        if (!UsesOverbitrateCounter(record.quality)) continue;
-        if (record.overbitrate_gt1_frames == 0 || record.max_overbitrate <= 1) {
-            coverage_ok = false;
-            coverage_gap << EncodingQualityName(record.quality)
-                         << " max_overbitrate=" << record.max_overbitrate << "; ";
-        }
-    }
-    if (!coverage_ok) {
-        throw std::runtime_error(
-            "required overbitrate>1 state was not observed on low/medium/high; " + coverage_gap.str());
-    }
     std::cout << "PASS metal profile matrix 6/6 cpu-vs-metal frames=" << kFrames
-              << " sdk=not_compared\n";
+              << " geometries=1920x1080,3840x2160 sdk=not_compared\n";
     return 0;
 } catch (const std::exception& error) {
     std::cerr << "FAIL " << error.what() << '\n';

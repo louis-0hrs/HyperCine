@@ -5,6 +5,7 @@
 """Run the complete standalone gate; missing or skipped tests are failures."""
 import argparse
 import ast
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -74,6 +75,10 @@ REQUIRED = {
     # #18 S4: the synthetic RGBA4444 p12 reference-model report must stay
     # byte-identical to its fixture regeneration and keep its exclusions named.
     'rgba4444_reference_report',
+    # #18/#36: the three-sample F1 hash binding. Losing it would drop the
+    # only check that channel 3 stays present and the prescale word stays
+    # unqualified on the bound original packets.
+    'rgba4444_f1_alpha_binding',
     'reference_decode_contract',
     'quality_state_unit', 'standalone_gate_guardrails',
     'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',
@@ -137,15 +142,28 @@ REQUIRED = {
     'measured_backend_selection_contract',
     'media_measurement_schema_contract',
     'media_measurement_schema_contract_optimized',
+    # #647: the CPU-only S23 diagnostic privacy controls must stay registered
+    # in both Python modes, or deleting either entry would leave the strict
+    # inventory green while the wrapper stopped being exercised.
+    'vulkan_s23_diagnostic_privacy', 'vulkan_s23_diagnostic_privacy_optimized',
+    # #34 S3: the CPU-only bit-exactness oracle gate (30-band FNV-64, fully
+    # normalized CFHD SHA-256, committed Tier A/Tier C/six-profile evidence)
+    # must stay in the strict standalone inventory in both Python modes, so no
+    # GPU slice can bypass it by dropping its registration.
+    'bitexact_oracle_gate', 'bitexact_oracle_gate_optimized',
     # #16 S1: losing the decoder facade's CPU/CUDA-off contract would let the
     # BackendUnavailable stub disappear without the gate noticing.
-    'test_decoder_cpu',
+    'test_decoder_cpu', 'cpu_host_picture', 'cpu_host_picture_reduced',
+    'cpu_host_encoder_packets',
     # SDK-free Python contracts shared with the regular test tree; they are
     # registered by hypercine_register_sdk_free_contracts(), so their absence
     # from this inventory would let a dropped registration stay green.
     'test_reference_release_inventory', 'test_compare_sdk_oracle',
     'test_compare_sdk_oracle_optimized',
     'test_generation_control', 'test_generation_control_optimized',
+    # #383: the native CPU generation contract drives the probe binary, so
+    # losing either Python-mode registration must leave the gate red.
+    'cpu_generation_contract', 'cpu_generation_contract_optimized',
     'test_rca159_witness_contract', 'test_rca160_all_channel_contract',
     'test_rca160_ledger_audit',
     # #195 S4: lose the band-0 producer relation contract and a loosened
@@ -175,6 +193,9 @@ REQUIRED |= {'standalone_external_' + size for size in
 REQUIRED |= {'scalar_inverse_arithmetic', 'scalar_inverse_rejection', 'scalar_inverse_vectors',
              'scalar_inverse_replay_contract', 'scalar_inverse_oracle_derivation_contract',
              'original_descale_review_contract'} | {'scalar_inverse_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #782: losing the reduced-resolution geometry and CPU band-plan contract would
+# let a reduced request silently fall back to full decode or mis-size its stages.
+REQUIRED |= {'reduced_decode_reference'}
 
 # Mandatory only for a Metal build; checked as commands, not just names.
 METAL_WORKSPACE_COMMAND_SPECS = {
@@ -208,15 +229,34 @@ def cmake_enabled(value):
 
 # Backend-dependent registrations required only when their CMake cache option
 # is enabled. Each entry is (option, command templates, label set, timeout
-# seconds, skip return code). The ordinary registration is optional,
+# seconds, skip return code). The Vulkan registration is optional,
 # software-capable evidence: it may exit 77 when no device is present.
-# Explicit --gpu-required runs remain separate native evidence, so the label
+# Explicit --gpu-required runs remain separate native evidence, so its label
 # set excludes gpu-required and the bound command is the bare target. The
 # 1800 s ceiling keeps software Vulkan (llvmpipe/lavapipe) bounded but viable.
+# The Vulkan identity self-test is a separate CPU-only control bound to the
+# same option; it has no skip escape and must use --identity-self-test.
+# The OpenCL entries use skip=None: no SKIP_RETURN_CODE or other disable/skip
+# escape is allowed, because the registered command already passes
+# --gpu-required and must fail closed when no OpenCL GPU is usable.
 CONDITIONAL_COMMAND_SPECS = {
     'vulkan_packet_parity': (
         'HYPERCINE_ENABLE_VULKAN', ('{target:test_vulkan_packet_parity}',),
         ('encoder', 'vulkan'), 1800, 77),
+    'vulkan_filmscan3_identity_self_test': (
+        'HYPERCINE_ENABLE_VULKAN',
+        ('{target:test_vulkan_filmscan3}', '--identity-self-test'),
+        ('vulkan', 'cpu-control'), 30, None),
+    'opencl_filmscan3_gpu_parity': (
+        'HYPERCINE_ENABLE_OPENCL',
+        ('{target:test_opencl_filmscan3}', '--gpu-required'),
+        ('opencl', 'gpu-required'), 1800, None),
+    'opencl_sdk_free_contract': (
+        'HYPERCINE_ENABLE_OPENCL',
+        ('{python}', '-B', '{source}/tests/test_opencl_sdk_free.py',
+         '--binary', '{target:test_opencl_filmscan3}',
+         '--source-root', '{source}'),
+        ('opencl', 'packaging'), 120, None),
 }
 
 
@@ -261,11 +301,13 @@ def invalidate_results(build):
 
 
 def registered_tests(document, required=None):
-    names = [test['name'] for test in document['tests']]
-    missing = (REQUIRED if required is None else required) - set(names)
-    if missing or len(names) != len(set(names)):
-        raise ValueError('missing/duplicate CTest registrations: ' + str(sorted(missing)))
-    return set(names)
+    counts = Counter(test['name'] for test in document['tests'])
+    names = set(counts)
+    missing = (REQUIRED if required is None else required) - names
+    duplicates = {name for name, count in counts.items() if count > 1}
+    if missing or duplicates:
+        raise ValueError('missing/duplicate CTest registrations: ' + str(sorted(missing | duplicates)))
+    return names
 
 
 def validate_compat_commands(document, source, python, path_class=Path):
@@ -605,7 +647,14 @@ REQUIRED_COMMAND_SPECS = {
         ('cpu', 'measurement', 'selection'), 120),
     'media_measurement_schema_contract': (('{python}', '-B', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
     'media_measurement_schema_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
+    # #647: bind the unconditional S23 diagnostic privacy controls to their
+    # exact Python modes, source file, labels and 30 s ceiling.
+    'vulkan_s23_diagnostic_privacy': (('{python}', '-B', '{source}/tests/test_vulkan_s23_diagnostic_privacy.py',), ('validation', 's23-diagnostic-privacy'), 30),
+    'vulkan_s23_diagnostic_privacy_optimized': (('{python}', '-B', '-O', '{source}/tests/test_vulkan_s23_diagnostic_privacy.py',), ('validation', 's23-diagnostic-privacy'), 30),
     'cpu_isa_selection': (('{target:test_cpu_isa}',), ('cpu', 'isa',), 60),
+    'cpu_host_picture': (('{target:test_cpu_host_picture}',), ('cpu', 'decoder',), 60),
+    'cpu_host_picture_reduced': (('{target:test_cpu_host_picture}', 'reduced'), ('cpu', 'decoder',), 60),
+    'cpu_host_encoder_packets': (('{target:test_cpu_host_encoder_packets}',), ('cpu', 'decoder',), 180),
     'test_decoder_cpu': (('{target:test_decoder_cpu}',), ('cpu', 'decoder',), 60),
     'cuda_output_dir_platform_contract': (('{python}', '-B', '{source}/tests/test_cuda_output_dir_platform.py',), ('cuda', 'no-gpu', 'output-dir', 'platform-required',), 120),
     'dialect_capability_proof': (('{target:test_dialect_capability_proof}',), ('api', 'cpu',), 60),
@@ -681,6 +730,8 @@ REQUIRED_COMMAND_SPECS = {
     'quality_state_corpus_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_quality_state_corpus.py',), ('oracle-contract', 'quality',), 30),
     'quality_state_unit': (('{target:test_quality_state}',), ('cpu', 'quality',), 60),
     'reference_decode_contract': (('{python}', '-B', '{source}/tests/reference_decode/test_contract.py',), ('reference-decoder-contract', 'synthetic',), 120),
+    # #782: first reduced-resolution geometry and CPU synthetic-band reference.
+    'reduced_decode_reference': (('{target:tests/reduced_decode_reference/test_reduced_decode_reference}',), ('scheduler', 'validation',), 60),
     'rgb444_allocation_failure': (('{target:tests/rgb444_boundary/test_rgb444_allocation}',), ('cpu', 'negative-control', 'rgb444',), 20),
     'rgb444_frame_rejection': (('{target:test_rgb444_frame}', 'rejection',), ('cpu', 'negative-control', 'rgb444',), 60),
     'rgb444_frame_storage': (('{target:test_rgb444_frame}', 'storage',), ('cpu', 'rgb444',), 60),
@@ -693,7 +744,10 @@ REQUIRED_COMMAND_SPECS = {
     'rgb444_rg48_import': (('{target:test_rgb444_rg48}', 'import',), ('cpu', 'rg48', 'rgb444',), 60),
     'rgb444_rg48_rejection': (('{target:test_rgb444_rg48}', 'rejection',), ('cpu', 'negative-control', 'rg48', 'rgb444',), 60),
     'rgb444_rg48_replay_contract': (('{python}', '{source}/tests/test_rgb444_rg48_replay.py', '--probe', '{target:test_rgb444_rg48}',), ('rg48', 'rgb444', 'validation',), 120),
+    'bitexact_oracle_gate': (('{python}', '-B', '{source}/tests/test_bitexact_oracle_gate.py', '--probe', '{target:test_bitexact_oracle_probe}',), ('bit-exact', 'reference-oracle', 'validation',), 300),
+    'bitexact_oracle_gate_optimized': (('{python}', '-B', '-O', '{source}/tests/test_bitexact_oracle_gate.py', '--probe', '{target:test_bitexact_oracle_probe}',), ('bit-exact', 'reference-oracle', 'validation',), 300),
     'rgba4444_family_identity': (('{python}', '{source}/tests/reference_formats/test_rgba4444_identity.py',), ('rgba4444', 'validation',), 60),
+    'rgba4444_f1_alpha_binding': (('{python}', '{source}/tests/reference_formats/test_rgba4444_f1_alpha_binding.py',), ('rgba4444', 'validation',), 60),
     'rgba4444_frame_rejection': (('{target:test_rgba4444_frame}', 'rejection',), ('cpu', 'negative-control', 'rgba4444',), 60),
     'rgba4444_frame_storage': (('{target:test_rgba4444_frame}', 'storage',), ('cpu', 'rgba4444',), 60),
     'rgba4444_reference_report': (('{python}', '{source}/tests/reference_formats/test_rgba4444_reference.py',), ('rgba4444', 'validation',), 60),
@@ -736,6 +790,10 @@ REQUIRED_COMMAND_SPECS = {
     # registered ceiling is 300 s, not the 120 s static tier.
     'test_generation_control': (('{python}', '-B', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 300),
     'test_generation_control_optimized': (('{python}', '-B', '-O', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 300),
+    # #383: the native CPU generation contract binds both Python modes to the
+    # built probe executable; the registered ceiling is 120 s.
+    'cpu_generation_contract': (('{python}', '-B', '{source}/tests/test_cpu_generation_control.py', '{target:cpu_generation_probe}',), ('cpu', 'quality-control',), 120),
+    'cpu_generation_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_cpu_generation_control.py', '{target:cpu_generation_probe}',), ('cpu', 'quality-control',), 120),
     'test_rca159_witness_contract': (('{python}', '{source}/tests/test_rca159_witness.py',), ('validation',), 60),
     'test_rca160_all_channel_contract': (('{python}', '-B', '{source}/tests/test_rca160_all_channel_contract.py',), ('validation',), 900),
     'test_rca160_ledger_audit': (('{python}', '-B', '{source}/tests/test_rca160_ledger_audit.py',), ('recorded-ledger', 'validation',), 60),
@@ -860,6 +918,15 @@ def validate_required_commands(document, source, python, build, path_class=Path,
         matches = [test for test in document['tests'] if test.get('name') == name]
         if len(matches) != 1:
             raise ValueError('missing/duplicate required CTest registration: ' + name)
+        if name in ('cpu_generation_contract', 'cpu_generation_contract_optimized',
+                    'bitexact_oracle_gate', 'bitexact_oracle_gate_optimized'):
+            # Trace and oracle checks must propagate a failed assertion to CTest.
+            _backend_properties(name, matches[0], build, path_class, ())
+        if name in ('vulkan_s23_diagnostic_privacy',
+                    'vulkan_s23_diagnostic_privacy_optimized'):
+            # S23 diagnostic controls are CPU-only: reject disabled, skip,
+            # inverted-exit or output-based exit overrides and stray properties.
+            _backend_properties(name, matches[0], build, path_class, ())
         actual = matches[0].get('command')
         if not isinstance(actual, list) or len(actual) != len(spec['command']):
             raise ValueError('invalid required CTest command: ' + name)
@@ -867,6 +934,9 @@ def validate_required_commands(document, source, python, build, path_class=Path,
             if not isinstance(got, str) or (path_class(got) != path_class(want)
                                            if path_token else got != want):
                 raise ValueError('invalid required CTest command: ' + name)
+        if name == 'cpu_host_encoder_packets':
+            # A pixel mismatch must fail even when the executable and labels are correct.
+            _backend_properties(name, matches[0], build, path_class, ())
         if name in METAL_WORKSPACE_COMMAND_SPECS:
             # The peak probe measures shared device allocation in isolation.
             peak = name == 'filmscan3_metal_workspace_peak'
@@ -874,6 +944,12 @@ def validate_required_commands(document, source, python, build, path_class=Path,
                                         ('RUN_SERIAL',) if peak else ())
             if peak and props.get('RUN_SERIAL') is not True:
                 raise ValueError('Metal workspace peak must run serially: ' + name)
+        if name in ('test_decoder_cpu', 'cpu_host_picture', 'cpu_host_picture_reduced',
+                    'reduced_decode_reference'):
+            # All four tests must propagate failures. The reference is
+            # registered in its own build subdirectory beside its executable.
+            directory = path_class(spec['command'][0]).parent
+            _backend_properties(name, matches[0], directory, path_class, ())
         _validate_required_properties(name, matches[0], spec['labels'], spec['timeout'])
     for name, (labels, timeout) in COMPAT_COMMAND_PROPERTIES.items():
         matches = [test for test in document['tests'] if test.get('name') == name]
@@ -908,7 +984,8 @@ def validate_conditional_commands(document, cache, source, python, build,
             if not isinstance(got, str) or (path_class(got) != path_class(want)
                                            if path_token else got != want):
                 raise ValueError('invalid conditional CTest command: ' + name)
-        properties = _backend_properties(name, matches[0], build, path_class, ('SKIP_RETURN_CODE',))
+        extra = () if skip_expected is None else ('SKIP_RETURN_CODE',)
+        properties = _backend_properties(name, matches[0], build, path_class, extra)
         labels = properties.get('LABELS')
         if (not isinstance(labels, list) or len(labels) != len(labels_expected)
                 or any(not isinstance(label, str) for label in labels)
@@ -917,9 +994,78 @@ def validate_conditional_commands(document, cache, source, python, build,
         value = properties.get('TIMEOUT')
         if isinstance(value, bool) or not isinstance(value, (int, float)) or value != timeout_expected:
             raise ValueError('invalid conditional CTest timeout: ' + name)
-        value = properties.get('SKIP_RETURN_CODE')
-        if isinstance(value, bool) or not isinstance(value, (int, float)) or value != skip_expected:
-            raise ValueError('invalid conditional CTest skip return code: ' + name)
+        if skip_expected is None:
+            if 'SKIP_RETURN_CODE' in properties:
+                raise ValueError('unexpected conditional CTest skip return code: ' + name)
+        else:
+            value = properties.get('SKIP_RETURN_CODE')
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or value != skip_expected:
+                raise ValueError('invalid conditional CTest skip return code: ' + name)
+
+
+def validate_metal_encoder_commands(document, cache, source, build, path_class=Path):
+    """Match the encoder tests to actual Metal binaries before trusting a passing JUnit."""
+    source, build = path_class(source), path_class(build)
+    required = required_tests(cache)
+    python = cache.get('_Python3_EXECUTABLE')
+    ffmpeg = cache.get('HYPERCINE_FFMPEG_EXECUTABLE')
+    pair = ['--encoder', str(build / 'hypercine_encode_filmscan3_metal'),
+            '--cpu-encoder', str(build / 'hypercine_encode_filmscan3')]
+
+    def check(name, command, labels=(), timeout=None, *, serial=False, report=False):
+        matches = [t for t in document['tests'] if t.get('name') == name]
+        if name not in required:
+            if matches:
+                raise ValueError('unexpected Metal encoder registration: ' + name)
+            return
+        if len(matches) != 1:
+            raise ValueError('missing or duplicate Metal encoder registration: ' + name)
+        test = matches[0]
+        if not all(isinstance(arg, str) and arg for arg in command) or test.get('command') != command:
+            raise ValueError('invalid Metal encoder command: ' + name)
+        extra = ('ENVIRONMENT',) if report else ('RUN_SERIAL',) if serial else ()
+        props = _backend_properties(name, test, build, path_class, extra)
+        if 'WORKING_DIRECTORY' not in props or (serial and props.get('RUN_SERIAL') is not True):
+            raise ValueError('invalid Metal encoder execution context: ' + name)
+        expected = ('metal', 'gpu-required', *labels)
+        actual = props.get('LABELS')
+        if (not isinstance(actual, list) or len(actual) != len(expected)
+                or any(label not in actual for label in expected)):
+            raise ValueError('invalid Metal encoder labels: ' + name)
+        if (timeout is None and 'TIMEOUT' in props) or (timeout is not None and props.get('TIMEOUT') != timeout):
+            raise ValueError('invalid Metal encoder timeout: ' + name)
+        if report:
+            # CMake supplies ID and version as text, but only the compiler
+            # path is in CMakeCache. Reject any other environment entries.
+            env = props.get('ENVIRONMENT')
+            compiler = cache.get('CMAKE_CXX_COMPILER')
+            if (not compiler or not isinstance(env, list) or len(env) != 1 or not isinstance(env[0], str)
+                    or not re.fullmatch(r'HYPERCINE_TEST_COMPILER=[\w+-]+ \d+(?:\.\d+)* \('
+                                        + re.escape(compiler) + r'\)', env[0])):
+                raise ValueError('invalid Metal report compiler environment: ' + name)
+
+    check('encoder_metal_session_packets', [str(build / 'test_encoder_metal_session')],
+          ('encoder', 'session'), 600, serial=True)
+    check('encoder_metal_profile_matrix', [str(build / 'test_encoder_metal_profile_matrix')],
+          ('encoder', 'profile-measurement'), 1800, serial=True)
+    check('filmscan3_metal_required', [str(build / 'test_metal_filmscan3')])
+    check('filmscan3_metal_multisession', [str(build / 'test_metal_multisession')], ('concurrency',), 3600)
+    check('filmscan3_metal_geometry_matrix', [str(build / 'test_metal_filmscan3_geometry_matrix')], timeout=3600)
+    check('filmscan3_metal_4k_encoder', [str(build / 'test_metal_filmscan3_4k')], timeout=1800)
+    check('filmscan3_metal_4k_ffmpeg_gate',
+          [python, str(source / 'tests/validate_filmscan3_4k_ffmpeg.py'), *pair, '--require-metal',
+           '--frames', '16', '--ffmpeg', ffmpeg, '--ffprobe', cache.get('HYPERCINE_FFPROBE_EXECUTABLE')],
+          ('external-decode',), 1800, serial=True)
+    for gate, args in (
+            ('autonomous_manifest', []),
+            ('sequence_manifest', ['--sequence']),
+            ('actual_tier_a', ['--corpus-root', cache.get('HYPERCINE_REFERENCE_CORPUS_ROOT'), '--inject-metadata']),
+            ('actual_sequence', ['--sequence', '--corpus-root', cache.get('HYPERCINE_FS3_SEQUENCE_ROOT'),
+                                 '--inject-metadata']),
+            ('external_decode', ['--ffmpeg', ffmpeg])):
+        check('filmscan3_metal_' + gate,
+              [python, str(source / 'tests/validate_filmscan3.py'), '--probe', str(build / 'hypercine_reference_probe'),
+               *pair, '--report', str(build / ('metal-' + gate + '.json')), *args], report=True)
 
 
 def completed_tests(path, registered):
@@ -989,6 +1135,7 @@ def main():
                                      'cmake': cache.get('CMAKE_COMMAND', 'cmake')})
     validate_conditional_commands(document, cache, Path(__file__).resolve().parents[1],
                                   cache['_Python3_EXECUTABLE'], build)
+    validate_metal_encoder_commands(document, cache, Path(__file__).resolve().parents[1], build)
     if cache.get('HYPERCINE_SCALAR_ORACLE_ROOT') and 'scalar_inverse_original_six_pairs' not in registered:
         raise ValueError('requested original scalar replay not registered')
     (build / 'registered-tests.json').write_text(json.dumps(document, indent=2) + '\n')

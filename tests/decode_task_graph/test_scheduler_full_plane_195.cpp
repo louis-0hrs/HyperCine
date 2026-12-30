@@ -14,6 +14,8 @@
 // Every rule is required. A BROKEN line exits non-zero. There is no partial pass.
 //   S5-full-plane-band-selection  typed reads select the declared band at full
 //                                 extents regardless of its input position
+//   S5-full-plane-cancel          a typed wait refuses a previously readable
+//                                 band immediately after cancellation
 //   S5-full-plane-plane-view      input_plane returns the named full plane and
 //                                 refuses another band's or generation's
 //   S5-full-plane-limit-refusal   publications above the supported extents or
@@ -295,6 +297,60 @@ void rule_full_plane_band_selection(std::size_t workers, bool delay_observer) {
                  published_hits.load() == 4 && wrong_published.load() == 0 &&
                  empties.load() == 2 && timeouts.load() == 1 && wait_attempts == 0 &&
                  completed == node_count && graph.quiescent(),
+             detail);
+}
+
+// ---------------------------------------------------------------------------
+// Cancel in the consumer so that the same declared, published key is checked
+// on both sides of the stop without a race. A deadline also throws
+// PublicationTimeout, so check the worker's wait counter as well.
+// ---------------------------------------------------------------------------
+void rule_full_plane_cancel(std::size_t workers) {
+    const HeapPlane band(0, 5, kBandHeight, kBandPitch);
+    const auto key = band_key(0);
+    const auto id = identity(kGeneration, 5, 0, kBandWidth, kBandHeight, kBandPitch);
+    // Only the consumer writes these observations. run() joins it before inspection.
+    bool readable = false;
+    bool canceled = false;
+    bool refused = false;
+    bool closed = false;
+    std::size_t attempts = 0;
+    // Bind after construction, before run() starts any worker.
+    DecodeTaskGraph* running = nullptr;
+    DecodeTaskGraph graph(kGeneration, GraphProfile::Synthetic, {
+        {key, {}, [&](const TaskContext& context) {
+             if (!context.publish_plane(band.data, band.bytes, kBandWidth, kBandHeight, kBandPitch))
+                 throw std::runtime_error("band publication failed");
+         }},
+        {lowpass_key(), {key}, [&](const TaskContext& context) {
+             const auto timeout = std::chrono::milliseconds(1000);
+             context.wait_for_input(0, key, timeout);
+             readable = context.input_published(0, key) &&
+                        matches_full_buffer(context.input(0, key), 5, 0, kBandHeight,
+                                            kBandPitch, band.data) &&
+                        matches_full_plane(context.input_plane(0, id), 5, 0, kBandWidth,
+                                           kBandHeight, kBandPitch, band.data);
+             canceled = running->cancel(kGeneration);
+             const auto before = input_wait_attempts_for_test();
+             try {
+                 context.wait_for_input(0, key, timeout);
+             } catch (const PublicationTimeout&) {
+                 refused = true;
+             }
+             attempts = input_wait_attempts_for_test() - before;
+             closed = !context.input_published(0, key) && empty_view(context.input(0, key)) &&
+                      empty_plane(context.input_plane(0, id));
+         }}});
+    running = &graph;
+    const bool ran = graph.run(workers);
+    char detail[256];
+    std::snprintf(detail, sizeof(detail),
+                  "run=%d error=%d readable=%d canceled=%d refused=%d wait_attempts=%zu closed=%d",
+                  ran, static_cast<int>(graph.error()), readable, canceled, refused, attempts, closed);
+    required("S5-full-plane-cancel",
+             readable && canceled && refused && attempts == 0 && closed && !ran &&
+                 graph.error() == GraphError::Canceled && graph.state(0) == TaskState::Completed &&
+                 graph.state(1) == TaskState::Canceled && graph.quiescent(),
              detail);
 }
 
@@ -622,6 +678,7 @@ int main(int argc, char** argv) {
                 "480x270 bands and 960x540 lowpass; not 1080p/4K and not a decoder\n",
                 workers);
     rule_full_plane_band_selection(workers, delay_observer);
+    rule_full_plane_cancel(workers);
     rule_full_plane_plane_view(workers);
     rule_full_plane_limit_refusal(workers);
     rule_full_plane_budget_refusal(workers);

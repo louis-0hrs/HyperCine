@@ -94,13 +94,46 @@ profile"*. A guard that cannot fail is not evidence.
 | 120-frame sequences, low/medium/high/filmscan1 | **NOT AVAILABLE** in corpus |
 | Overbitrate hysteresis, forced trajectory | **PASS** (`profile_enter_contract` 5c) |
 | Overbitrate hysteresis, real packets | **NOT EXERCISED** by this corpus |
-| Metal per-profile | **ABSENT** (blocked by #45) |
-| macOS native execution of this change | **NOT RUN** (Linux x64 only) |
+| Metal per-profile | **Measured against scalar** at 1080p and 4K. Only FilmScan3 is admitted by the Metal session. |
+| macOS native execution | See the Apple silicon matrix below. The original SDK reference run above was on Linux x64. |
 | Decode / PSNR / visual quality | **NOT CLAIMED** |
 
 The 8K blocker is separate and named: `ValidateFilmScan3Geometry` caps the
 pixel budget at 8,294,400 px, which is exactly 4K. Raising it is a memory and
 allocation decision, not a quality-profile one, and is not part of this change.
+
+## Native Metal profile comparison, 2026-12-28
+
+On an Apple M2 Pro, the standalone Release test
+`encoder_metal_profile_matrix` compared gradient and deterministic noise
+sequences for Low, Medium, High and FilmScan 1, 2 and 3. Each sequence used
+20 distinct inputs with 64 bytes of row padding. The CPU and Metal writers
+agreed on complete packets, tag −80, all 36 quantizers and scales, 30
+coefficient hashes and all four state fields.
+
+| Geometry | Ordered frames | Wavelet dispatches | Distinct initial quantizer tables |
+|---|---:|---:|---:|
+| 1920×1080 | 240/240 | 6,480 | 6 |
+| 3840×2160 | 240/240 | 6,480 | 6 |
+
+Each ordered frame requires one color dispatch, 27 wavelet dispatches, one
+command buffer and one wait. The totals exclude failure injection, reset,
+hash-disabled replays, decay frames and the 96 small-geometry controls.
+
+The [frozen limiter guard](../upstream/Codec/quantize.c#L3004-L3013)
+disables the Low/Medium/High bitrate counter above 1920×1080. The test
+therefore checks zero independently for **every** 4K frame. In the 1080p
+noise sequences all three profiles reached 9 at frame 8 and 16 at frame
+17, then decayed to zero on flat frames. The test requires values above 1
+at both named frames and checks decay and exit on each profile.
+
+```sh
+ctest --test-dir build -C Release --no-tests=error -V -R '^encoder_metal_profile_matrix$'
+```
+
+The measurement uses an internal frontend for comparison. The five
+non-FilmScan3 profiles still require a typed production refusal on Metal.
+This test has no SDK comparison and grants no additional product admission.
 
 ## The rate-control hysteresis, and a correction
 

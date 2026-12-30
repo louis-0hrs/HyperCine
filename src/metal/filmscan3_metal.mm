@@ -29,6 +29,11 @@ struct ColorArgs { uint32_t width,height,stride,ys,cs; };
 struct WaveArgs { uint32_t width,height,src_stride,dst_stride,prescale; };
 class Metal final : public Frontend {
     FilmScan3Geometry geometry_;
+    const FilmScan3WorkspaceInput input_;
+    bool NativePlanes() const noexcept { return input_==FilmScan3WorkspaceInput::NativePlanes; }
+    void RequireBgra() const {
+        if(NativePlanes()) throw std::logic_error("native Metal frontend requires planes");
+    }
     id<MTLDevice> device_;
     id<MTLCommandQueue> queue_;
     id<MTLComputePipelineState> color_,horizontal_,vertical_;
@@ -51,7 +56,7 @@ class Metal final : public Frontend {
         int width=0,height=0;
         std::size_t input_stride=0,bytes=0;
         // S1 model: old resident/largest stay available without a second
-        // arithmetic copy of the 42-buffer inventory in the Metal code.
+        // arithmetic copy of the buffer inventory in the Metal code.
         FilmScan3WorkspaceModel model;
         id<MTLBuffer> input=nil;
         std::array<Surface,3> color;
@@ -159,18 +164,20 @@ class Metal final : public Frontend {
             throw std::invalid_argument("Metal workspace requires positive dimensions");
         if(static_cast<std::size_t>(w)>std::numeric_limits<std::size_t>::max()/4u)
             throw std::length_error("Metal workspace refused: workspace-model (row byte overflow)");
-        const std::size_t row_bytes=static_cast<std::size_t>(w)*4u;
+        const std::size_t row_bytes=NativePlanes() ? 0 : static_cast<std::size_t>(w)*4u;
         if(stride<row_bytes)
             throw std::invalid_argument("Metal input stride is shorter than one row");
         const std::size_t padding=stride-row_bytes;
         // S1 model and S2 admission are consumed, not reimplemented. A refusal
         // here happens before the first Buffer() and leaves slots_ untouched.
         const FilmScan3WorkspaceModel next_model=ModelFilmScan3Workspace(
-            static_cast<std::size_t>(w),static_cast<std::size_t>(h),padding);
+            static_cast<std::size_t>(w),static_cast<std::size_t>(h),padding,input_);
         if(!next_model.ok)
-            throw std::length_error("Metal workspace refused: workspace-model (42-buffer model overflow or stride misalignment)");
+            throw std::length_error("Metal workspace refused: workspace-model (overflow or stride misalignment)");
+        if(!next_model.input_index_fits_uint32)
+            throw std::length_error("Metal workspace exceeds 32-bit indexing");
         const auto admission=CheckFilmScan3MemoryAdmission(
-            FilmScan3Geometry{w,h},workspace_budget_bytes_,padding);
+            FilmScan3Geometry{w,h},workspace_budget_bytes_,padding,input_);
         if(!admission.admitted()) {
             const char* reason=FilmScan3MemoryRefusalName(admission);
             if(admission.form)throw std::invalid_argument(reason);
@@ -226,8 +233,10 @@ class Metal final : public Frontend {
         auto next=std::make_shared<Workspace>();
         next->width=w;next->height=h;next->input_stride=stride;
         next->model=next_model;
-        const auto input_bytes=stride*(h-1)+static_cast<std::size_t>(w)*4;
-        next->input=PrepareBuffer(input_bytes);next->bytes=input_bytes;
+        if(!NativePlanes()) {
+            const auto input_bytes=stride*(h-1)+row_bytes;
+            next->input=PrepareBuffer(input_bytes);next->bytes=input_bytes;
+        }
         for(int c=0;c<3;++c) {
             int cw=c?w/2:w,ch=h;
             next->color[c]=AllocateSurface(cw,ch);next->bytes+=next->color[c].Bytes();
@@ -315,7 +324,9 @@ public:
     // Geometry is carried by the frontend, because Encode() derives the frame
     // geometry from frontend->Geometry(). Without this the Metal path could only
     // ever produce the 1080p default (#45).
-    explicit Metal(FilmScan3Geometry geometry = {}) : geometry_(geometry) {
+    explicit Metal(FilmScan3Geometry geometry = {},
+                   FilmScan3WorkspaceInput input = FilmScan3WorkspaceInput::Bgra)
+        : geometry_(geometry),input_(input) {
         @autoreleasepool {
             device_=MTLCreateSystemDefaultDevice();if(!device_)throw Error("No Metal device");
             queue_=[device_ newCommandQueue];if(!queue_)throw Error("No Metal command queue");
@@ -331,7 +342,8 @@ public:
                 id<MTLComputePipelineState> state=[device_ newComputePipelineStateWithFunction:function error:&error];
                 if(!state)throw Error("Metal pipeline failed",error);return state;
             };
-            color_=pipeline(@"color709");horizontal_=pipeline(@"horizontal26");vertical_=pipeline(@"vertical26");
+            if(!NativePlanes()) color_=pipeline(@"color709");
+            horizontal_=pipeline(@"horizontal26");vertical_=pipeline(@"vertical26");
         }
     }
     FrontendBackend Backend() const noexcept override { return FrontendBackend::Metal; }
@@ -359,7 +371,7 @@ public:
             for(auto& slot:slots_) slot.reset();
         }
     }
-    bool OverlapsNextFrame() const noexcept override { return true; }
+    bool OverlapsNextFrame() const noexcept override { return !NativePlanes(); }
     void ReleaseBorrowedFrame() noexcept override { held_=-1; }
     void AbandonTransform() noexcept override {
         // StageGuard has joined the copy. Never consume a staged frame from a failed sequence.
@@ -372,6 +384,7 @@ public:
         }
     }
     void BeginInputStage(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride) override {
+        RequireBgra();
         if(stage_open_ || staged_slot_>=0) throw std::logic_error("Metal input stage is already active");
         ValidateFilmScan3Input(input,bytes,w,h,stride);
         if(stride>UINT32_MAX || stride*static_cast<std::size_t>(h)>UINT32_MAX)
@@ -410,6 +423,7 @@ public:
         timing_.upload_ms+=ms;
     }
     void SubmitTransform(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride,bool audit) override {
+        RequireBgra();
         if(inflight_.active) throw std::logic_error("Metal frame is already in flight");
         if(stage_open_) throw std::logic_error("Metal input stage is still copying");
         ValidateFilmScan3Input(input,bytes,w,h,stride);
@@ -428,43 +442,81 @@ public:
                 ++timing_.upload_copies;timing_.uploaded_bytes+=input_bytes;
                 timing_.upload_ms+=Milliseconds(upload);
             }
-            const auto submitted=Clock::now();
-            id<MTLCommandBuffer> command=[queue_ commandBuffer];
-            if(!command)throw Error("Metal pyramid command allocation failed");
-            id<MTLComputeCommandEncoder> encoder=[command computeCommandEncoder];
+            SubmitPyramid(slot,audit);
+        }
+    }
+    FrontendFrame TransformPlanes(const Planes& planes,bool audit) override {
+        if(!NativePlanes()) return Frontend::TransformPlanes(planes,audit);
+        if(inflight_.active || stage_open_) throw std::logic_error("Metal frame is already in flight");
+        ValidateFilmScan3Planes(planes,geometry_);
+        @autoreleasepool {
+            const int slot=PickSlot();
+            Prepare(slot,geometry_.width,geometry_.height,0);
+            const auto upload=Clock::now();
+            for(int c=0;c<3;++c) {
+                const auto& src=planes[c];
+                const auto& dst=slots_[slot]->color[c];
+                auto* samples=static_cast<int16_t*>(dst.buffer.contents);
+                const auto row_bytes=static_cast<std::size_t>(src.width)*sizeof(int16_t);
+                for(int y=0;y<src.height;++y) {
+                    const auto row=static_cast<std::size_t>(y);
+                    std::memcpy(samples+row*dst.stride,src.pixels.data()+row*src.stride,row_bytes);
+                }
+                ++timing_.upload_copies;
+                timing_.uploaded_bytes+=row_bytes*src.height;
+            }
+            timing_.upload_ms+=Milliseconds(upload);
+            SubmitPyramid(slot,audit);
+        }
+        return CompleteTransform();
+    }
+private:
+    // Both domains share all nine wavelet steps, the completion failure seam
+    // and the borrowed-band lifetime. The native upload already filled color.
+    void SubmitPyramid(int slot,bool audit) {
+        auto& pool=*slots_[slot];
+        const auto submitted=Clock::now();
+        id<MTLCommandBuffer> command=[queue_ commandBuffer];
+        if(!command)throw Error("Metal pyramid command allocation failed");
+        id<MTLComputeCommandEncoder> encoder=nil;
+        if(!NativePlanes()) {
+            const int w=pool.width,h=pool.height;
+            const std::size_t stride=pool.input_stride;
+            encoder=[command computeCommandEncoder];
             if(!encoder)throw Error("Metal pyramid color encoder allocation failed");
             [encoder setBuffer:pool.input offset:0 atIndex:0];
             for(int c=0;c<3;++c)[encoder setBuffer:pool.color[c].buffer offset:0 atIndex:c+1];
             ColorArgs color_args{uint32_t(w),uint32_t(h),uint32_t(stride),uint32_t(pool.color[0].stride),uint32_t(pool.color[1].stride)};
             [encoder setBytes:&color_args length:sizeof(color_args) atIndex:4];
             Dispatch(encoder,color_,w,h);[encoder endEncoding];++timing_.color_dispatches;
-            for(int c=0;c<3;++c)for(int l=0;l<3;++l) {
-                const auto& src=l ? pool.bands[c][l-1][0] : pool.color[c];
-                const auto& dst=pool.bands[c][l];
-                WaveArgs args{uint32_t(src.width),uint32_t(src.height),uint32_t(src.stride),uint32_t(dst[0].stride),uint32_t(l==1 ? 2:0)};
-                encoder=[command computeCommandEncoder];
-                if(!encoder)throw Error("Metal pyramid horizontal encoder allocation failed");
-                [encoder setBuffer:src.buffer offset:0 atIndex:0];
-                [encoder setBuffer:pool.low.buffer offset:0 atIndex:1];[encoder setBuffer:pool.high.buffer offset:0 atIndex:2];
-                [encoder setBytes:&args length:sizeof(args) atIndex:3];
-                Dispatch(encoder,horizontal_,dst[0].width,src.height);[encoder endEncoding];
-                // Tracked buffers and separate encoders establish write/read and
-                // scratch read/write ordering, including across channels/levels.
-                encoder=[command computeCommandEncoder];
-                if(!encoder)throw Error("Metal pyramid vertical encoder allocation failed");
-                args.width=dst[0].width;args.src_stride=dst[0].stride;args.prescale=0;
-                [encoder setBytes:&args length:sizeof(args) atIndex:3];
-                for(int i=0;i<2;++i) {
-                    [encoder setBuffer:i ? pool.high.buffer : pool.low.buffer offset:0 atIndex:0];
-                    [encoder setBuffer:dst[i].buffer offset:0 atIndex:1];[encoder setBuffer:dst[i+2].buffer offset:0 atIndex:2];
-                    Dispatch(encoder,vertical_,dst[0].width,dst[0].height);
-                }
-                [encoder endEncoding];timing_.wavelet_dispatches+=3;
-            }
-            inflight_.command=command;inflight_.audit=audit;inflight_.slot=slot;inflight_.active=true;
-            [command commit];++timing_.command_buffers;timing_.submit_ms+=Milliseconds(submitted);
         }
+        for(int c=0;c<3;++c)for(int l=0;l<3;++l) {
+            const auto& src=l ? pool.bands[c][l-1][0] : pool.color[c];
+            const auto& dst=pool.bands[c][l];
+            WaveArgs args{uint32_t(src.width),uint32_t(src.height),uint32_t(src.stride),uint32_t(dst[0].stride),uint32_t(l==1 ? 2:0)};
+            encoder=[command computeCommandEncoder];
+            if(!encoder)throw Error("Metal pyramid horizontal encoder allocation failed");
+            [encoder setBuffer:src.buffer offset:0 atIndex:0];
+            [encoder setBuffer:pool.low.buffer offset:0 atIndex:1];[encoder setBuffer:pool.high.buffer offset:0 atIndex:2];
+            [encoder setBytes:&args length:sizeof(args) atIndex:3];
+            Dispatch(encoder,horizontal_,dst[0].width,src.height);[encoder endEncoding];
+            // Tracked buffers and separate encoders establish write/read and
+            // scratch read/write ordering, including across channels/levels.
+            encoder=[command computeCommandEncoder];
+            if(!encoder)throw Error("Metal pyramid vertical encoder allocation failed");
+            args.width=dst[0].width;args.src_stride=dst[0].stride;args.prescale=0;
+            [encoder setBytes:&args length:sizeof(args) atIndex:3];
+            for(int i=0;i<2;++i) {
+                [encoder setBuffer:i ? pool.high.buffer : pool.low.buffer offset:0 atIndex:0];
+                [encoder setBuffer:dst[i].buffer offset:0 atIndex:1];[encoder setBuffer:dst[i+2].buffer offset:0 atIndex:2];
+                Dispatch(encoder,vertical_,dst[0].width,dst[0].height);
+            }
+            [encoder endEncoding];timing_.wavelet_dispatches+=3;
+        }
+        inflight_.command=command;inflight_.audit=audit;inflight_.slot=slot;inflight_.active=true;
+        [command commit];++timing_.command_buffers;timing_.submit_ms+=Milliseconds(submitted);
     }
+public:
     FrontendFrame CompleteTransform() override {
         if(!inflight_.active || !inflight_.command) throw std::logic_error("No Metal frame is in flight");
         @autoreleasepool {
@@ -495,6 +547,7 @@ public:
         return CompleteTransform();
     }
     Planes Convert(const uint8_t* input,std::size_t bytes,int w,int h,std::size_t stride) override {
+        RequireBgra();
         ValidateFilmScan3Input(input,bytes,w,h,stride);
         if(stride>UINT32_MAX || stride*static_cast<std::size_t>(h)>UINT32_MAX)
             throw std::length_error("Metal input stride exceeds 32-bit indexing");
@@ -571,6 +624,10 @@ std::shared_ptr<Frontend> MetalFrontend() { return std::make_shared<Metal>(); }
 std::shared_ptr<Frontend> MetalFrontend(FilmScan3Geometry geometry) {
     ValidateFilmScan3Geometry(geometry);
     return std::make_shared<Metal>(geometry);
+}
+std::shared_ptr<Frontend> MetalNativePlaneFrontend(FilmScan3Geometry geometry) {
+    ValidateFilmScan3Geometry(geometry);
+    return std::make_shared<Metal>(geometry,FilmScan3WorkspaceInput::NativePlanes);
 }
 void FailNextMetalCompletion(Frontend& frontend) {
     auto* metal=dynamic_cast<Metal*>(&frontend);

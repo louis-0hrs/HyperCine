@@ -2,14 +2,21 @@
 # Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE.
 """Independent ledger checks against CLI-emitted packets and real inspector output."""
 import atexit
+import contextlib
 import hashlib
 import importlib.util
+import io
 import json
+import os
 from pathlib import Path
+import shlex
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
+import time
+import types
 import unittest
 from unittest.mock import patch
 
@@ -34,12 +41,20 @@ _CLI_ARTIFACTS = None
 _CLI_ARTIFACT_EMISSIONS = 0
 _CLONE_TEMPLATE = None
 _TEMPLATE_CLONES = 0
+# Coherent outer deadlines for child processes. A ledger CLI emission runs the
+# aggregate Git budget plus startup, hashing and output, so it gets more room
+# than packet-only or inspector callers, which run no Git probe.
+LEDGER_CLI_TIMEOUT_S = generator.IDENTITY_TIMEOUT_S + 18
+SELECTED_TEST_TIMEOUT_S = LEDGER_CLI_TIMEOUT_S + 30
+PACKET_CLI_TIMEOUT_S = 8
+INSPECTOR_CLI_TIMEOUT_S = 8
+VERIFY_CLI_TIMEOUT_S = 15
 
 
 def emit_cli_artifacts():
-    ledger = run_json([sys.executable, "-B", str(GENERATOR)])
+    ledger = run_json([sys.executable, "-B", str(GENERATOR)], timeout=LEDGER_CLI_TIMEOUT_S)
     packet = subprocess.run([sys.executable, "-B", str(GENERATOR), "--packet"],
-                            check=True, capture_output=True, timeout=8).stdout
+                            check=True, capture_output=True, timeout=PACKET_CLI_TIMEOUT_S).stdout
     return ledger, packet
 
 
@@ -93,6 +108,27 @@ def isolated_root(temp):
     return root
 
 
+def remove_tree(path):
+    """Remove a temporary tree, clearing Windows read-only bits and retrying."""
+    def make_writable(function, name, error):
+        os.chmod(name, stat.S_IWRITE | stat.S_IREAD)
+        function(name)
+    for attempt in range(100):
+        if not Path(path).exists():
+            return
+        try:
+            # Only the ignored third callback argument differs before 3.12.
+            if sys.version_info >= (3, 12):
+                shutil.rmtree(path, onexc=make_writable)
+            else:
+                shutil.rmtree(path, onerror=make_writable)
+            return
+        except OSError:
+            if attempt == 99:
+                raise
+            time.sleep(0.05)
+
+
 def clean_root(temp):
     """Complete private checkout for repository provenance controls.
 
@@ -112,7 +148,7 @@ def run_selected(root, name, optimized):
     command = [sys.executable, "-B"] + (["-O"] if optimized else []) + [
         "tests/test_vc5_synthetic_ledger.py", name]
     return subprocess.run(command, cwd=str(root), capture_output=True,
-                          text=True, timeout=60)
+                          text=True, timeout=SELECTED_TEST_TIMEOUT_S)
 
 
 def parse_packet(data):
@@ -133,7 +169,7 @@ def parse_packet(data):
             "Width": fields[20], "Height": fields[21],
             "PrescaleShift": fields[109], "chunk": chunk}
 
-def run_json(command, timeout=8):
+def run_json(command, timeout=LEDGER_CLI_TIMEOUT_S):
     result = subprocess.run(command, check=True, capture_output=True, timeout=timeout)
     return json.loads(result.stdout)
 
@@ -195,8 +231,9 @@ class SyntheticLedgerTests(unittest.TestCase):
                          ledger["build"]["manifest_sha256"])
         self.assertEqual(ledger["source"]["files"], generator.working_manifest()[0])
         self.assertEqual(ledger["source"]["dirty"], bool(subprocess.check_output(
-            ["git", "-C", str(ROOT), "status", "--porcelain", "--untracked-files=normal"],
-            text=True, timeout=3).strip()))
+            ["git", "-C", str(ROOT), "--no-optional-locks", "status", "--porcelain",
+             "--untracked-files=normal"], text=True,
+            timeout=generator.IDENTITY_TIMEOUT_S).strip()))
         self.assertEqual(ledger["build"]["python_executable_sha256"],
                          hashlib.sha256(Path(sys.executable).read_bytes()).hexdigest())
 
@@ -261,6 +298,132 @@ class SyntheticLedgerTests(unittest.TestCase):
             self.assertEqual(dirty["packet"], clean["packet"])
             self.assertEqual(dirty["source"], dict(clean["source"], dirty=True))
 
+    def test_identity_probes_share_one_aggregate_deadline(self):
+        calls = []
+        clock = iter([100.0, 100.0, 103.5])
+
+        def record(argv, **kwargs):
+            calls.append((list(argv), kwargs))
+            kwargs["stdout"].write(b"fixture-commit\nfixture-tree\n")
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(subprocess, "run", record), \
+                patch.object(generator.time, "monotonic", lambda: next(clock)):
+            commit, tree, dirty = generator.repository_identity()
+        self.assertEqual((commit, tree, dirty), ("fixture-commit", "fixture-tree", True))
+        self.assertEqual(len(calls), 2)
+        self.assertGreaterEqual(generator.IDENTITY_TIMEOUT_S, 10)
+        self.assertEqual([kwargs.get("timeout") for _, kwargs in calls],
+                         [generator.IDENTITY_TIMEOUT_S, generator.IDENTITY_TIMEOUT_S - 3.5])
+        self.assertTrue(all(kwargs.get("stdout") is not None for _, kwargs in calls),
+                        "probe output must not use a pipe that a child can hold open")
+        rev_parse = [argv for argv, _ in calls if "rev-parse" in argv]
+        self.assertEqual(len(rev_parse), 1, rev_parse)
+        self.assertEqual(rev_parse[0][-2:], ["HEAD", "HEAD^{tree}"], rev_parse)
+        status = [argv for argv, _ in calls if "status" in argv]
+        self.assertEqual(len(status), 1, status)
+        self.assertLess(status[0].index("--no-optional-locks"), status[0].index("status"),
+                        "the global option must precede the subcommand")
+
+    def test_identity_aggregate_budget_exhaustion_refuses_without_second_probe(self):
+        calls = []
+        clock = iter([100.0, 100.0, 100.0 + generator.IDENTITY_TIMEOUT_S + 0.5])
+
+        def record(argv, **kwargs):
+            calls.append(list(argv))
+            kwargs["stdout"].write(b"fixture-commit\nfixture-tree\n")
+            return subprocess.CompletedProcess(argv, 0)
+
+        with patch.object(subprocess, "run", record), \
+                patch.object(generator.time, "monotonic", lambda: next(clock)):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                generator.repository_identity()
+        self.assertEqual(len(calls), 1)
+
+    def test_identity_probe_fails_closed_when_git_times_out(self):
+        def hung(argv, **kwargs):
+            raise subprocess.TimeoutExpired(argv, kwargs.get("timeout"))
+
+        with patch.object(subprocess, "run", hung):
+            with self.assertRaises(subprocess.TimeoutExpired):
+                generator.repository_identity()
+
+    def test_ledger_cli_refuses_identity_timeout_without_emitting_a_ledger(self):
+        class Hung:
+            def __call__(self, command, **kwargs):
+                raise subprocess.TimeoutExpired(command, kwargs.get("timeout"))
+
+        output = io.StringIO()
+        with patch.object(subprocess, "run", Hung()), \
+                contextlib.redirect_stdout(output):
+            code = generator.main([])
+        self.assertEqual(code, 1)
+        self.assertEqual(json.loads(output.getvalue()),
+                         {"error": "LEDGER_REFUSED", "reason": "GIT_IDENTITY_TIMEOUT"})
+
+    @staticmethod
+    def delayed_git_root(temp, delay, marker=False):
+        root = isolated_root(temp)
+        hook = Path(temp) / "vc5-fsmonitor-hook.sh"
+        # Minimal Git for Windows includes sh but may omit the sleep utility.
+        # Quote the running interpreter for the hook's POSIX shell, including
+        # Windows paths with spaces. Never report completion if the delay fails.
+        wait = shlex.join([Path(sys.executable).as_posix(), "-I", "-B", "-S", "-c",
+                           f"import time; time.sleep({delay!r})"])
+        script = (
+            "#!/bin/sh\n"
+            'if [ "$1" = "version" ]; then echo 1; exit 0; fi\n'
+            f"{wait} || exit 1\n")
+        if marker:
+            # The probe is killed before this hook finishes, so nothing reads
+            # its output; writing the marker and exiting avoids a broken pipe.
+            script += 'printf done > "vc5-hook-finished"\n'
+        else:
+            script += 'printf "%s\\0" "$2"\n'
+        hook.write_bytes(script.encode("utf-8"))
+        os.chmod(hook, 0o755)
+        subprocess.run(["git", "-C", str(root), "config", "--local",
+                        "core.fsmonitor", hook.as_posix()],
+                       check=True, capture_output=True, timeout=8)
+        return root
+
+    def test_delayed_git_status_within_aggregate_budget_beats_old_outer_cap(self):
+        """A valid emission above the old 8 s outer cap is accepted."""
+        with tempfile.TemporaryDirectory() as temp:
+            root = self.delayed_git_root(temp, 8.5)
+            command = [sys.executable, "-B", str(root / "tools" / "vc5_synthetic_packet.py")]
+            started = time.monotonic()
+            result = subprocess.run(command, check=True, capture_output=True,
+                                    timeout=LEDGER_CLI_TIMEOUT_S, text=True)
+            elapsed = time.monotonic() - started
+        self.assertGreater(elapsed, 8.0, "the fixture must exceed the old 8 s outer cap")
+        ledger = json.loads(result.stdout)
+        self.assertEqual(ledger["schema"], generator.SCHEMA)
+        self.assertEqual(len(ledger["source"]["commit"]), 40)
+        self.assertEqual(len(ledger["source"]["committed_tree"]), 40)
+        self.assertIsInstance(ledger["source"]["dirty"], bool)
+
+    def test_hung_git_probe_is_killed_at_the_aggregate_deadline(self):
+        holder = tempfile.mkdtemp(prefix="vc5-hung-git-")
+        try:
+            # The hook must start before the aggregate deadline expires so that
+            # the orphan child is real, while its sleep still exceeds the bound.
+            root = self.delayed_git_root(holder, 3.0, marker=True)
+            marker = root / "vc5-hook-finished"
+            started = time.monotonic()
+            with self.assertRaises(subprocess.TimeoutExpired):
+                generator.repository_identity(root, timeout=1.8)
+            elapsed = time.monotonic() - started
+            self.assertGreaterEqual(elapsed, 1.7)
+            self.assertLess(elapsed, 2.6)
+            deadline = time.monotonic() + 5.0
+            while not marker.exists() and time.monotonic() < deadline:
+                time.sleep(0.02)
+            self.assertTrue(marker.exists(),
+                            "the killed probe's hook child did not exit")
+        finally:
+            remove_tree(holder)
+
     def test_manifest_changes_with_working_source_bytes(self):
         self.assertEqual(len(generator.SOURCE_FILES), len(PINNED_SOURCE_FILES))
         self.assertEqual(set(generator.SOURCE_FILES), set(PINNED_SOURCE_FILES))
@@ -302,7 +465,7 @@ class SyntheticLedgerTests(unittest.TestCase):
             context_path.write_text(json.dumps(context), encoding="utf-8")
             result = subprocess.run([sys.executable, "-B", str(INSPECTOR),
                                      "--input", str(packet_path), "--context", str(context_path)],
-                                    capture_output=True, timeout=8)
+                                    capture_output=True, timeout=INSPECTOR_CLI_TIMEOUT_S)
         self.assertEqual(result.returncode, 2, result.stderr)
         report = json.loads(result.stdout)
         self.assertEqual(report["source"]["commit"], ledger["source"]["commit"])
@@ -399,7 +562,7 @@ class SyntheticLedgerTests(unittest.TestCase):
                     inspector_path = root / "tools/vc5_inspect.py"
                     ledger = run_json([sys.executable, "-B", str(gen)])
                     data = subprocess.run([sys.executable, "-B", str(gen), "--packet"],
-                                          check=True, capture_output=True, timeout=8).stdout
+                                          check=True, capture_output=True, timeout=PACKET_CLI_TIMEOUT_S).stdout
                     parsed = parse_packet(data)
                     for field, value in EXPECTED.items():
                         self.assertEqual(parsed[field], value, field)
@@ -415,7 +578,7 @@ class SyntheticLedgerTests(unittest.TestCase):
                         context_path.write_text(json.dumps(ctx), encoding="utf-8")
                         result = subprocess.run([sys.executable, "-B", str(inspector_path),
                             "--input", str(packet_path), "--context", str(context_path)],
-                            capture_output=True, timeout=8)
+                            capture_output=True, timeout=INSPECTOR_CLI_TIMEOUT_S)
                     report = json.loads(result.stdout)
                     self.assertEqual(report["input"]["sha256"], ledger["packet"]["sha256"], "input identity")
                     p = report["syntax"]["prescale"]
@@ -448,7 +611,7 @@ class SyntheticLedgerTests(unittest.TestCase):
                 context_path.write_text(json.dumps(context), encoding="utf-8")
                 result = subprocess.run([sys.executable, "-B", str(INSPECTOR),
                                          "--input", str(packet_path), "--context", str(context_path)],
-                                        capture_output=True, timeout=8)
+                                        capture_output=True, timeout=INSPECTOR_CLI_TIMEOUT_S)
                 report = json.loads(result.stdout)
                 self.assertEqual(result.returncode, expected_exit, result.stderr)
                 self.assertEqual(report["syntax"]["reason"], reason)
@@ -515,6 +678,273 @@ class SyntheticLedgerTests(unittest.TestCase):
                 restored = run_selected(root, name, optimized)
                 self.assertEqual(restored.returncode, 0,
                                  mode + restored.stdout + restored.stderr)
+
+    def test_ledger_receipt_rederives_and_refuses_overclaims(self):
+        """A receipt is a claim: only one re-derived from the tree is accepted."""
+        ledger = cli_artifacts()[0]
+        report = generator.verify(ledger)
+        self.assertEqual(report["schema"], "hypercine.vc5-ledger-verification/1")
+        self.assertEqual((report["status"], report["reason"]),
+                         ("VERIFIED", "CLAIMS_REDERIVED"))
+        statuses = {row["claim"]: row["status"] for row in report["claims"]}
+        self.assertEqual(statuses, {
+            "document": "VERIFIED", "fields": "VERIFIED", "schema": "VERIFIED",
+            "scope": "VERIFIED", "standard": "VERIFIED", "conformance": "VERIFIED",
+            "limits": "VERIFIED", "packet": "VERIFIED", "expectations": "VERIFIED",
+            "source_fields": "VERIFIED", "source_files": "VERIFIED",
+            "source_manifest": "VERIFIED", "source_identity": "SHAPE_ONLY",
+            "build_fields": "VERIFIED", "build_command": "VERIFIED",
+            "build_manifest": "VERIFIED", "build_identity": "SHAPE_ONLY"})
+
+        def edit(document, path, value):
+            target = document
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+
+        cases = [
+            ("overclaimed conformance", ("conformance",), "PASS", "conformance"),
+            ("forged packet digest", ("packet", "sha256"), "0" * 64, "packet"),
+            ("shortened packet", ("packet", "bytes"), 0, "packet"),
+            ("altered inventory hash",
+             ("source", "files", "tools/vc5_inspect.py"), "0" * 64, "source_files"),
+            ("altered manifest", ("source", "manifest_sha256"), "1" * 64,
+             "source_manifest"),
+            ("mutated expectation", ("expectations", 2, "expected"), 49,
+             "expectations"),
+            ("shortened limits", ("limits",), ["No normative bitstream claim"],
+             "limits"),
+            ("mutated edition", ("standard", "edition"), "ST 2073-1:2022", "standard"),
+            ("mutated schema", ("schema",), "hypercine.vc5-synthetic-ledger/2",
+             "schema"),
+            ("claimed full scope", ("scope",), "full_conformance", "scope"),
+            ("unqualified source identity", ("source", "commit"), "not-a-commit",
+             "source_identity"),
+            ("unqualified build identity",
+             ("build", "python_executable_sha256"), "0" * 63, "build_identity"),
+        ]
+        for label, path, value, reason in cases:
+            with self.subTest(case=label):
+                document = json.loads(json.dumps(ledger))
+                edit(document, path, value)
+                tampered = generator.verify(document)
+                self.assertEqual(tampered["status"], "REFUSED")
+                self.assertEqual(tampered["reason"], reason)
+        additions = {
+            "added decoder claim": lambda d: d.update({"decoder": {"qualified": True}}),
+            "missing limits": lambda d: d.pop("limits"),
+        }
+        for label, mutate in additions.items():
+            with self.subTest(case=label):
+                document = json.loads(json.dumps(ledger))
+                mutate(document)
+                self.assertEqual(generator.verify(document)["reason"], "fields")
+        self.assertEqual(generator.verify([])["reason"], "document")
+        self.assertEqual(generator.verify(ledger)["status"], "VERIFIED",
+                         "the unmutated receipt must still verify")
+        with tempfile.TemporaryDirectory() as temp:
+            unreadable = generator.verify(ledger, root=Path(temp) / "absent")
+        self.assertEqual((unreadable["status"], unreadable["reason"]),
+                         ("REFUSED", "tree"))
+
+    def test_ledger_verification_separates_recorded_metadata_from_derived_claims(self):
+        ledger = cli_artifacts()[0]
+        recorded = json.loads(json.dumps(ledger))
+        recorded["source"]["commit"] = "f" * 40
+        recorded["source"]["committed_tree"] = "e" * 40
+        recorded["source"]["dirty"] = not ledger["source"]["dirty"]
+        recorded["build"]["python_version"] = "3.99.0"
+        recorded["build"]["python_executable_sha256"] = "a" * 64
+        report = generator.verify(recorded)
+        self.assertEqual((report["status"], report["reason"]),
+                         ("VERIFIED", "CLAIMS_REDERIVED"))
+        statuses = {row["claim"]: row["status"] for row in report["claims"]}
+        self.assertEqual(statuses["source_identity"], "SHAPE_ONLY")
+        self.assertEqual(statuses["build_identity"], "SHAPE_ONLY")
+        for claim, status in statuses.items():
+            if claim not in ("source_identity", "build_identity"):
+                self.assertEqual(status, "VERIFIED", claim)
+        derived = json.loads(json.dumps(ledger))
+        derived["packet"]["sha256"] = "0" * 64
+        refused = generator.verify(derived)
+        self.assertEqual((refused["status"], refused["reason"]), ("REFUSED", "packet"))
+
+    def test_ledger_verification_rejects_nested_json_type_substitutions(self):
+        ledger = cli_artifacts()[0]
+
+        def row(document, name):
+            return next(item for item in document["expectations"]
+                        if item["field"] == name)
+
+        cases = [
+            ("boolean for integer part", "standard",
+             lambda d: d["standard"].__setitem__("part", True)),
+            ("float for integer bytes", "packet",
+             lambda d: d["packet"].__setitem__("bytes", float(d["packet"]["bytes"]))),
+            ("float for expectation tag", "expectations",
+             lambda d: row(d, "ChannelCount").__setitem__(
+                 "tag", float(row(d, "ChannelCount")["tag"]))),
+            ("float in nested prescale list", "expectations",
+             lambda d: row(d, "PrescaleShift").__setitem__(
+                 "table_b1", [False, 0.0, 8])),
+        ]
+        for label, reason, edit in cases:
+            with self.subTest(case=label):
+                document = json.loads(json.dumps(ledger))
+                edit(document)
+                report = generator.verify(document)
+                self.assertEqual((report["status"], report["reason"]),
+                                 ("REFUSED", reason))
+                with patch.object(generator, "strict_json_equal",
+                                  lambda left, right: left == right):
+                    self.assertEqual(generator.verify(document)["status"], "VERIFIED",
+                                     label + ": old Python equality accepts it")
+        self.assertFalse(generator.strict_json_equal(float("nan"), float("nan")))
+        self.assertFalse(generator.strict_json_equal(float("inf"), float("inf")))
+        self.assertFalse(generator.strict_json_equal(True, 1))
+        self.assertFalse(generator.strict_json_equal(1, 1.0))
+        self.assertFalse(generator.strict_json_equal((1,), [1]))
+
+    def test_strict_json_equality_mutant_restores_old_acceptance(self):
+        """Restoring Python equality must make the strict controls fail."""
+        before = '"VERIFIED" if strict_json_equal(value, reference) else "REFUSED"'
+        source = source_text(GENERATOR)
+        self.assertEqual(source.count(before), 1)
+        mutant_source = source.replace(
+            before, '"VERIFIED" if value == reference else "REFUSED"')
+        mutant = types.ModuleType("mutant_packet")
+        mutant.__file__ = str(GENERATOR)
+        exec(compile(mutant_source, "<in-memory-mutant>", "exec"), mutant.__dict__)
+        document = json.loads(json.dumps(cli_artifacts()[0]))
+        document["standard"]["part"] = True
+        self.assertEqual(generator.verify(document)["status"], "REFUSED")
+        self.assertEqual(mutant.verify(document, root=ROOT)["status"], "VERIFIED",
+                         "the equality-restoring mutant accepts the substitution")
+
+    def test_ledger_receipt_cli_verifies_and_refuses_tampered_inputs(self):
+        ledger = cli_artifacts()[0]
+        text = json.dumps(ledger)
+        with tempfile.TemporaryDirectory() as temp:
+            valid = Path(temp) / "valid.json"
+            valid.write_text(text, encoding="utf-8")
+            accepted = subprocess.run(
+                [sys.executable, "-B", str(GENERATOR), "--verify", str(valid)],
+                capture_output=True, text=True, timeout=VERIFY_CLI_TIMEOUT_S)
+            self.assertEqual(accepted.returncode, 0, accepted.stderr)
+            result = json.loads(accepted.stdout)
+            self.assertEqual((result["status"], result["reason"]),
+                             ("VERIFIED", "CLAIMS_REDERIVED"))
+            forged = Path(temp) / "forged.json"
+            forged.write_text(json.dumps(dict(ledger, conformance="PASS")), encoding="utf-8")
+            rejected = subprocess.run(
+                [sys.executable, "-B", str(GENERATOR), "--verify", str(forged)],
+                capture_output=True, text=True, timeout=VERIFY_CLI_TIMEOUT_S)
+            self.assertEqual(rejected.returncode, 1, rejected.stderr)
+            self.assertEqual(json.loads(rejected.stdout)["reason"], "conformance")
+            self.assertNotIn(str(forged), rejected.stdout + rejected.stderr)
+            receipts = [
+                ("duplicate", text[:-1] + ', "conformance": "PASS"}', "LEDGER_JSON"),
+                ("nonfinite", text[:-1] + ', "extra": NaN}', "LEDGER_JSON"),
+            ]
+            for name, content, reason in receipts:
+                with self.subTest(case=name):
+                    path = Path(temp) / (name + ".json")
+                    path.write_text(content, encoding="utf-8")
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        code = generator.main(["--verify", str(path)])
+                    self.assertEqual(code, 1)
+                    self.assertEqual(json.loads(output.getvalue())["reason"], reason)
+                    self.assertNotIn(str(path), output.getvalue())
+            with self.subTest(case="oversized"):
+                path = Path(temp) / "oversized.json"
+                path.write_text("{" + " " * 64 + "}", encoding="utf-8")
+                output = io.StringIO()
+                with patch.object(generator, "MAX_LEDGER_BYTES", 32), \
+                        contextlib.redirect_stdout(output):
+                    code = generator.main(["--verify", str(path)])
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(output.getvalue())["reason"], "LEDGER_BUDGET")
+                self.assertNotIn(str(path), output.getvalue())
+
+    def test_ledger_receipt_cli_refuses_arguments_without_echo(self):
+        missing = "hypercine-ledger-does-not-exist.json"
+        cases = [([], "VERIFY_ARGUMENTS"),
+                 ([missing, missing], "VERIFY_ARGUMENTS"),
+                 ([missing], "LEDGER_UNREADABLE"),
+                 (["."], "LEDGER_UNREADABLE")]
+        for index, (argv, reason) in enumerate(cases):
+            with self.subTest(case=index, reason=reason):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = generator.main(["--verify", *argv])
+                self.assertEqual(code, 1)
+                self.assertEqual(json.loads(output.getvalue())["reason"], reason)
+                self.assertNotIn(missing, output.getvalue(),
+                                 "a refusal must not echo its argument")
+
+    def test_malformed_verification_never_echoes_arguments_or_emits_a_packet(self):
+        marker = "PROBE_MISSING"
+        cases = [["--verify=" + marker], ["--packet", "--verify", marker],
+                 ["--help", "--verify", marker], [marker, "--verify"],
+                 ["--verify", marker, "--packet"], ["--verify", "--packet"],
+                 ["--verify", "--verify"], ["--verify", "--help"],
+                 ["--verify", ""], ["--verify", marker, "--help"]]
+        command = [sys.executable, "-B"] + (["-O"] if sys.flags.optimize else [])
+        for args in cases:
+            with self.subTest(args=args):
+                result = subprocess.run(command + [str(GENERATOR)] + args,
+                                        capture_output=True, timeout=VERIFY_CLI_TIMEOUT_S)
+                self.assertEqual(result.stderr, b"")
+                self.assertNotIn(marker.encode(), result.stdout)
+                self.assertEqual(result.returncode, 1)
+                self.assertEqual(json.loads(result.stdout), {
+                    "schema": generator.VERIFICATION_SCHEMA, "status": "REFUSED",
+                    "reason": "VERIFY_ARGUMENTS"})
+
+    def test_receipt_reader_bounds_the_read_and_checks_regular_file_first(self):
+        reads = []
+        real_fdopen = os.fdopen
+        class Spy:
+            def __init__(self, fd, mode):
+                self.file = real_fdopen(fd, mode)
+            def __enter__(self):
+                return self
+            def __exit__(self, *args):
+                self.file.close()
+            def fileno(self):
+                return self.file.fileno()
+            def read(self, size=-1):
+                reads.append(size)
+                return self.file.read(size)
+        with tempfile.TemporaryDirectory() as temp:
+            path = Path(temp) / "receipt.json"
+            path.write_bytes(b"{}")
+            with patch.object(generator.os, "fdopen", Spy):
+                self.assertEqual(generator.read_ledger(path), {})
+            self.assertEqual(reads, [generator.MAX_LEDGER_BYTES + 1])
+            reads.clear()
+            with patch.object(generator.os, "fdopen", Spy), \
+                    patch.object(generator.os, "fstat") as fstat:
+                fstat.return_value.st_mode = 0
+                with self.assertRaisesRegex(generator.Refused, "^LEDGER_UNREADABLE$"):
+                    generator.read_ledger(path)
+                fstat.assert_called_once()
+            self.assertEqual(reads, [], "a non-regular file must be refused before read")
+
+    def test_receipt_reader_refuses_fifo_and_directory_without_blocking(self):
+        with tempfile.TemporaryDirectory() as temp:
+            if hasattr(os, "mkfifo"):
+                fifo = Path(temp) / "receipt.fifo"
+                os.mkfifo(fifo)
+                started = time.monotonic()
+                with self.assertRaisesRegex(generator.Refused, "^LEDGER_UNREADABLE$"):
+                    generator.read_ledger(fifo)
+                self.assertLess(time.monotonic() - started, 5.0)
+            directory = Path(temp) / "receipt-dir"
+            directory.mkdir()
+            with self.assertRaisesRegex(generator.Refused, "^LEDGER_UNREADABLE$"):
+                generator.read_ledger(directory)
 
 class ArtifactReuseControls(unittest.TestCase):
     """Per-process reuse must not mask a fresh mutated tree or a shared object."""

@@ -2,12 +2,18 @@
 
 Copyright (c) 2026 HyperCine Contributors. MIT OR Apache-2.0.
 
-**Draft diagnostic milestone; production gate BLOCKED.** This branch is stacked on
-PR #22 (`codex/macos-standalone-variable-size`, `d1c341d`). It does not implement
-an SDK-compatible FilmScan3 encoder or claim Windows bitstream identity. The
-experimental FS3-Q2 encoder and its packet bytes are unchanged.
+## 1080p status on 2026-12-28
 
-## Measured evidence
+The [autonomous CPU encoder](MACOS_FILMSCAN3_CPU.md) at
+[59483d95](https://github.com/louis-0hrs/HyperCine/commit/59483d955c661ae38ab8c27debcce2a8a684b2fa)
+passed 16 Tier A and 120 ordered FilmScan 3 comparisons against the
+Windows SDK packets. The [M1 receipt](validation/macos_filmscan3_checks.json)
+records both original archive hashes, the toolchain and the three reports.
+The older Q2 and frozen-table probes below retain their respective results.
+They measure different encoders and cannot establish the remaining
+unquantized Windows stage comparisons.
+
+## October 2026 diagnostics and December 2026 follow-up
 
 | Gate | Result | Scope |
 |---|---|---|
@@ -17,15 +23,15 @@ experimental FS3-Q2 encoder and its packet bytes are unchanged.
 | Frozen SDK arithmetic replay | PASS, 16/16 | 480/480 coefficient hashes and entropy blocks; reference band headers reused only for diagnostic wrapping |
 | Windows Tier A binary files | PASS | 280/280 actual files verified from the NAS archive |
 | Windows SDK/CUDA Tier A normalized samples | PASS, 16/16 | Actual bytes equal after parsed whitelist normalization; 480/480 framed band pairs equal |
-| Windows 120-frame binary files | BLOCKED | Not included in the supplied Tier A archive |
+| Windows 120-frame binary files | PASS, December | 480/480 verified in the separate sequence archive. October Tier A alone lacked these files. |
 | First differing LL signed coordinate | FAIL | Frame 0: Y L3 LL (0,0), expected 1888, actual 13936; first entropy byte at sample offset 788 |
 | Earliest causal stage | PENDING | Windows conversion/filter dumps still required |
-| SDK-compatible FS3 profile / dynamic state | PENDING | Exported quant/scale/state retained, no state evolution port |
-| Mac vs Windows normalized full sample | BLOCKED | SDK-compatible encoder and actual binaries required |
+| Autonomous FS3 profile and dynamic state | PASS, December | 136/136 frames matched the limiter, preceding size and both 36-entry tables. The frozen-table probe alone left this pending. |
+| Mac vs Windows normalized full sample | PASS, December | 16/16 and 120/120 complete packets. The October diagnostic remained blocked. The separate replay with explicit metadata also matched 120/120 raw packets. |
 | 4K/8K production parity | PENDING | No supported oracle/data or geometry release |
 
-The machine-readable results are in
-[`validation/macos_windows_bitexact.json`](validation/macos_windows_bitexact.json).
+The [October diagnostic](validation/macos_windows_bitexact.json) remains
+unchanged. The following differences refer to that Q2 probe.
 The first *observed* mismatch for all four probed frames is channel 0, subband 0
 (Y L3 LL, 240×135, quant=1). For frame 0 the Mac coefficient FNV is
 `e3e8b01a9160e0d3`. Expected hashes are recorded alongside actual hashes in the
@@ -42,14 +48,19 @@ expected measurement of the compatibility gap, separate from passing CTests.
 
 ## Input provenance and exact generator semantics
 
-`tests/reference_corpus/{manifest.json,manifest.schema.json,
-phase3a_1080p_120_manifest.json}` are byte-for-byte read-only imports from Windows
-branch commit `addd8f46ca78a968b9c235baf3f7e3d53d8238f7`. Their SHA-256 values,
-the complete imported source hash, and the portable helper hash are pinned in
-`tests/reference_corpus/import_provenance.json`. The validator refuses changed
-manifest/helper bytes. Original Windows generator/build provenance, including the
-dirty-tree capture flag and captured source file hashes, stays intact. Imported
-source bytes and captured build hashes are separate provenance facts.
+The two manifests in `tests/reference_corpus/` originate from Windows commit
+`addd8f46ca78a968b9c235baf3f7e3d53d8238f7`. Commit `0ef31af2` changed
+`profile.quality` from `FilmScan3` to `filmscan3` and added
+`profile.quality_sdk_enum = 6`. The frame records, artifact hashes and
+original generator and build provenance stayed unchanged.
+
+`import_provenance.json` pins the updated `manifest.json` and
+`phase3a_1080p_120_manifest.json` and the portable generator. The validator
+checks those hashes before using either manifest. The schema digest in
+that file identifies the **original** `manifest.schema.json`. The checked-in
+schema gained quality constraints in `26ee3e1a`. The separate
+`tests/test_reference_corpus_manifest.py` gate checks the manifests against
+that updated schema.
 
 `tests/reference_frame_generator.h` isolates the real integer generator and
 stamps without SDK/CUDA declarations. Negative arithmetic shifts in the
@@ -67,7 +78,7 @@ All 136 input buffers are regenerated and checked for exact byte length and
 SHA-256. Immediately before any diagnostic codec invocation the input is checked
 again. Input mismatch raises an error and prevents that invocation.
 
-## Reproduce on Apple Silicon without the GoPro SDK
+## Reproduce the October diagnostic on Apple Silicon
 
 Prerequisites: CMake 3.25+, C++17 compiler, Python 3 standard library for the test
 harness. FFmpeg/ffprobe are optional external validation executables; neither is
@@ -75,19 +86,22 @@ linked into the codec. The recorded run used Apple Clang 21.0.0, CMake 3.31.5,
 arm64, and FFmpeg n8.0. Exact compiler version, source hashes, probe executable
 hash, host and diagnostic invocation are included in the result JSON.
 
+Set `HYPERCINE_OUTPUT_DIR` to a fresh scratch directory outside Git and
+`HYPERCINE_TIER_A` to the verified Tier A extraction root.
+
 ```sh
 cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
   -DHYPERCINE_BUILD_STANDALONE=ON -DHYPERCINE_BUILD_UPSTREAM=OFF \
   -DHYPERCINE_ENABLE_CUDA=OFF \
-  -DHYPERCINE_FFMPEG_EXECUTABLE=/private/tmp/hypercine-ffmpeg-validator/ffmpeg \
-  -DHYPERCINE_FFPROBE_EXECUTABLE=/private/tmp/hypercine-ffmpeg-validator/ffprobe
+  -DHYPERCINE_FFMPEG_EXECUTABLE="$(command -v ffmpeg)" \
+  -DHYPERCINE_FFPROBE_EXECUTABLE="$(command -v ffprobe)"
 cmake --build build -j4
 ctest --test-dir build -C Release --output-on-failure
 python3 tests/validate_windows_reference.py \
   --probe build/hypercine_reference_probe --inputs-only
 python3 tests/validate_windows_reference.py \
   --probe build/hypercine_reference_probe \
-  --output docs/validation/macos_windows_bitexact.json
+  --output "$HYPERCINE_OUTPUT_DIR/diagnostic.json"
 ```
 
 The input-only command exits 0 after verifying all inputs. A full diagnostic run
@@ -95,7 +109,7 @@ exits **2** because the production compatibility gate remains blocked, even if
 all inputs pass. Invalid input/provenance/artifacts or a failed subprocess exit
 **1**; these errors must never be converted into a parity PASS.
 
-Retain intermediate files outside Git with `--stage-dir /private/tmp/mac-stages`.
+Keep intermediate files outside Git with `--stage-dir "$HYPERCINE_OUTPUT_DIR/stages"`.
 Each selected Tier A frame gets its own directory. Dumps include converted
 Y/Cr/Cb planes, all four bands at each wavelet level, all 30 quantized bands in
 channel/subband order, and entropy payloads. Signed coefficients use tight
@@ -117,19 +131,20 @@ cmake -S . -B build-sanitized -DCMAKE_BUILD_TYPE=Debug \
   -DHYPERCINE_ENABLE_CUDA=OFF \
   -DCMAKE_CXX_FLAGS='-fsanitize=address,undefined -fno-omit-frame-pointer' \
   -DCMAKE_EXE_LINKER_FLAGS=-fsanitize=address,undefined \
-  -DHYPERCINE_FFMPEG_EXECUTABLE=/private/tmp/hypercine-ffmpeg-validator/ffmpeg \
-  -DHYPERCINE_FFPROBE_EXECUTABLE=/private/tmp/hypercine-ffmpeg-validator/ffprobe
+  -DHYPERCINE_FFMPEG_EXECUTABLE="$(command -v ffmpeg)" \
+  -DHYPERCINE_FFPROBE_EXECUTABLE="$(command -v ffprobe)"
 cmake --build build-sanitized -j4
 ctest --test-dir build-sanitized -C Release --output-on-failure
 python3 tests/validate_windows_reference.py \
   --probe build-sanitized/hypercine_reference_probe \
-  --output /private/tmp/mac-sanitized-reference.json
+  --output "$HYPERCINE_OUTPUT_DIR/sanitized-diagnostic.json"
 ```
 
-## Minimal Windows transfer request
+## Historical transfer request from October 2026
 
-Supply these original files under the paths indexed by the imported Tier A
-manifest, ideally frames **0000 (FlatBlack), 0003 (gradient), 0006 (noise)**:
+The original request covered the following files from the Tier A manifest,
+starting with frames **0000 (FlatBlack), 0003 (gradient), 0006 (noise)**.
+The packet transfer is complete. Signed intermediate stages remain open.
 
 - `frames/tier-a-1080/frame_NNNN/input.bgra`
 - `sdk.cfhd`, `cuda.cfhd`, and the separately exported `*.normalized.cfhd` in each
@@ -143,32 +158,32 @@ The supplied ZIP is also acceptable outside Git: original archive SHA-256
 `fdc9cd0e881db417e23423c8cd3f9f1e27161f2c946e40edfa2bcb8b56d58dcf`.
 No ZIP/BGRA/CFHD files are tracked in the Windows reference branch; its README
 explicitly identifies them as local artifacts. The 120-frame binaries also stay
-outside Git. With an extracted root, add `--corpus-root /path/to/corpus` to the
+outside Git. With an extracted root, add `--corpus-root "$HYPERCINE_TIER_A"` to the
 validator. Existing files must match original artifact lengths/SHA-256; absent
 files remain BLOCKED, corrupt files fail. File verification alone does not
 change the Mac production gate.
 
 `tests/reference_sample.py` now parses size-bounded sample/level/subband chunks,
-raw channel indices and typed metadata records. It normalizes copies of only
-parsed GUID/DATE/TIME/TIMECODE values, checks the exact mask ranges against the
-original manifest, and validates normalized sample SHA-256. Arbitrary mask
+raw channel indices and typed metadata records. It checks the parsed ranges
+against the manifest, zeros 48 bytes in a copy of each sample and validates
+the normalized SHA-256. The four ranges include 45 GUID/DATE/TIME/TIMC value
+bytes and three padding bytes (two for DATE and one for TIMC). The separate
+raw replay injects only the 45 value bytes. Arbitrary mask
 ranges, unexpected types/sizes, truncated records/chunks, malformed band
 trailers and excessive nesting are rejected. Untouched original SHA-256 values
 are verified first. All 16 actual Windows SDK/CUDA normalized samples and all
 480 framed band pairs are byte-identical. This is Windows reference integrity,
 not a Mac encoder parity result.
 
-## NAS acquisition and corrected payload scope (2026-10-15)
+## Original Tier A acquisition and corrected payload scope (2026-10-15)
 
-The provided data was found at
-`smb://TRUENAS/DeDub/HyperCine/golden/windows/fs3/2026-10-14/tier-a`.
-The shell's directory access stalled; Finder successfully copied the ZIP and
-two manifest files to `/private/tmp/hypercine-nas-tier-a`. No NAS files were
-modified. The archive has the exact expected SHA-256 and extracts 280 files,
-276,444,160 bytes. All 280 lengths/SHA-256 values match the pinned Git manifest.
-The transferred manifest is one byte longer (CRLF versus LF at EOF); bytes are
-otherwise identical and parsed JSON is identical. Both file hashes are recorded in `validation/macos_windows_nas.json`;
-the versioned reference manifest is unchanged.
+The original read-only transfer provided 280 files totaling 276,444,160
+bytes. All 280 lengths and hashes matched their pins. The transfer report
+[macos_windows_nas.json](validation/macos_windows_nas.json) documents the
+single trailing line-ending difference observed in the original Tier A
+manifest. For the later sequence archive, the parsed frame records match
+the current manifest. The archive and current manifest need not share the
+same metadata serialization.
 
 **Correction to the initial draft:** Windows `*_payload_sha256` hashes complete
 framed band blocks produced by `BuildLowpassPayloadPtr` /
@@ -203,18 +218,18 @@ Optional binary-backed CTest registration:
 
 ```sh
 cmake -S . -B build \
-  -DHYPERCINE_REFERENCE_CORPUS_ROOT=/private/tmp/hypercine-nas-tier-a/extracted
+  -DHYPERCINE_REFERENCE_CORPUS_ROOT="$HYPERCINE_TIER_A"
 ctest --test-dir build -C Release --output-on-failure
 python3 tests/validate_windows_reference.py \
   --probe build/hypercine_reference_probe \
-  --corpus-root /private/tmp/hypercine-nas-tier-a/extracted \
-  --stage-dir /private/tmp/hypercine-nas-stages \
-  --output docs/validation/macos_windows_bitexact.json
+  --corpus-root "$HYPERCINE_TIER_A" \
+  --stage-dir "$HYPERCINE_OUTPUT_DIR/corpus-stages" \
+  --output "$HYPERCINE_OUTPUT_DIR/corpus-diagnostic.json"
 ```
 
-The Tier A file blocker is resolved. The 120-frame binary corpus, Windows
-conversion/filter/HP-coefficient dumps, SDK-compatible profile/state evolution,
-and genuine Mac full-sample parity remain open.
+This October step resolved the Tier A transfer. The December M1 run also
+verified the separate 120-frame archive and the autonomous encoder.
+The following diagnostic still evaluates only the isolated arithmetic.
 
 ## Frozen-table SDK arithmetic replay
 
@@ -238,9 +253,9 @@ in `validation/macos_windows_sdk_replay.json`.
 ```sh
 python3 tests/validate_windows_reference.py \
   --probe build/hypercine_reference_probe \
-  --corpus-root /private/tmp/hypercine-nas-tier-a/extracted \
+  --corpus-root "$HYPERCINE_TIER_A" \
   --sdk-replay --frames 0 1 2 3 4 5 6 7 8 9 10 11 12 13 14 15 \
-  --output docs/validation/macos_windows_sdk_replay.json
+  --output "$HYPERCINE_OUTPUT_DIR/sdk-replay.json"
 ```
 
 This mode lives in the diagnostic tool, not the public encoder. It does not
@@ -258,34 +273,28 @@ and all 30 reframed payload hashes for each vector. Separate parser tests cover
 bounds, raw index entries, immutable originals, whitelist normalization, corrupt
 trailers/metadata, and explicit diagnostic reframing.
 
-## Remaining implementation and release gates
+## Remaining release gates
 
-1. Tier A original files are now verified. Obtain Windows intermediate dumps
-   and the separate 120-frame binary sequence.
-   Compare BGRA → conversion → horizontal/vertical stages → levels → quantized
-   coefficients to locate the earliest differing signed value. Resolve the
-   conversion/transform gap based on that evidence.
-2. Promote the isolated frozen arithmetic replay into a **separate** tested
-   core FS3 profile with a public stage interface, then add full quantization and FSratelimiter / previous GOP
-   byte-count state machine. Include state trajectory tests; leave FS3-Q2 bytes
-   unchanged. Replay of exported tables is not dynamic rate-control testing.
-3. Port/verify entropy, scale/size tags, channel/frame framing and side metadata.
-   Require 30/30 actual coefficient bands, 30/30 payloads and full normalized
-   sample identity for at least two genuine 1080p samples; then 16 frames and
-   the complete 120-frame stateful sequence in its original order.
-4. Add checked Windows intermediate dump comparisons and metadata parsing tests.
-   CPU mathematics must be usable independently from entropy/framing by future
-   Metal kernels. No Metal implementation is part of this branch.
+The autonomous CPU run covers dynamic rate control, framing and full
+normalized sample identity for both verified 1080p corpora. The machine
+receipts are [Tier A](validation/macos_filmscan3_tier_a.json),
+[ordered frames](validation/macos_filmscan3_sequence.json) and
+[raw replay with explicit metadata](validation/macos_filmscan3_sequence_injected.json).
+
+M2 still needs independently pinned Windows intermediate dumps. Compare
+converted Y/Cr/Cb, horizontal and vertical filter outputs, prescaled levels
+and signed pre-quantization coefficients in order. Record the first differing
+coordinate, storage layout, byte order, frame state and tool hashes. Equality
+of quantized coefficients alone cannot establish unquantized identity.
 
 128×128 SDK/CUDA output remains an unreliable oracle under issues #20/#21:
 possible SIMD out-of-bounds reads at chroma width 16 must never be reproduced.
 The 128/Q2 hashes and the 256/1080 Q2 decoder tests protect the existing Mac
 encoder separately. Pixel-quality/FFmpeg decode PASS does not imply encoder
-bitstream parity. Metal #7 can research CPU-vs-Metal FS3-Q2 parity, but SDK/Windows
-identity and production release remain gated on this issue. No optimization or
-acceleration milestone is claimed, and no Windows/CUDA/upstream files are edited.
+bitstream parity. Metal, application compatibility and production release
+have independent review requirements.
 
-## Validation recorded for the NAS follow-up
+## Historical validation recorded for the October follow-up
 
 Release CTest: **19/19 PASS**. Debug ASan+UBSan CTest: **19/19 PASS**.
 Both include all existing native FFmpeg decode checks, deterministic SDK replay
@@ -294,8 +303,6 @@ regenerates all 136 corpus inputs. Independently compared all **27/27** Q2 sampl
 packet SHA-256 values against `macos_variable_size_2026-10-15.json`; all remain
 unchanged, including 128×128, 256×256 and 1920×1080.
 
-Current checks and exact log/result hashes are recorded in
-`validation/macos_windows_nas.json`. The earlier
-`validation/macos_windows_checks.json` remains the historical initial-draft
-record. Local tests and frozen SDK replay PASS do not release the dynamic
-encoder/full sample/Metal production gates.
+The [original follow-up receipt](validation/macos_windows_nas.json)
+and [initial draft](validation/macos_windows_checks.json) describe those
+October runs. Use the December M1 receipt above for the autonomous encoder.

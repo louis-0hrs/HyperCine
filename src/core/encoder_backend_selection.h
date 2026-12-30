@@ -44,6 +44,10 @@ EncoderDevice ProbeMetalEncoderDevice();
 // from the driver; nothing is allocated and no kernel is launched. A build
 // without CUDA reports the backend absent rather than pretending it is ready.
 EncoderDevice ProbeCudaEncoderDevice();
+#ifdef HYPERCINE_CUDA_AVAILABLE
+// Compare the actual frontend to the facts used for memory preflight.
+bool CudaSessionMatchesProbe(const Frontend&, const EncoderDevice&) noexcept;
+#endif
 BackendSelection SelectBackend(const EncoderSessionConfig&, const EncoderDevice&);
 BackendSelection SelectBackend(const EncoderSessionConfig&, const EncoderDevice&, const BackendFactories&);
 BackendSelection SelectBackend(const EncoderSessionConfig&, const EncoderDevice&, ScalarFrontendFactory);

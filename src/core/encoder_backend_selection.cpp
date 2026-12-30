@@ -90,6 +90,12 @@ BackendSelection SelectBackend(const EncoderSessionConfig& config, const Encoder
         } else if (factories.scalar) {
             result.frontend = factories.scalar(geometry, WaveletIsa::Scalar);
         }
+#ifdef HYPERCINE_CUDA_AVAILABLE
+        // A probe can predate a device switch. Treat a mismatched CUDA
+        // binding like any other failed initialization, without fallback.
+        if (cuda && result.frontend && !CudaSessionMatchesProbe(*result.frontend, device))
+            result.frontend.reset();
+#endif
         // GPU backends are not a CPU ISA: only the scalar session pins Scalar and
         // only Metal claims Auto. Anything else would let one GPU frontend pass
         // for another or for the scalar reference.

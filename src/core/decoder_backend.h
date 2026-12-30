@@ -8,6 +8,8 @@ namespace HyperCine {
 // Private production validation; legacy research entry points retain their ABI.
 bool ParseCineFormSampleValidated(const uint8_t*, size_t, int,
                                   std::vector<GpuEntropyBandDescriptor>&, std::string*, DecodeError* = nullptr);
+bool ParseCineFormCpuHostSample(const uint8_t*, size_t,
+                                std::vector<GpuEntropyBandDescriptor>&, DecodeError*);
 bool GenerateSingleBandCheckpointsValidated(const uint8_t*, size_t,
     const GpuEntropyBandDescriptor&, int, const GpuFsmEntry*, size_t,
     GpuEntropyMode, int, std::vector<GpuEntropySegmentDescriptor>&, std::string*);
