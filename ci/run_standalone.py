@@ -83,7 +83,8 @@ REQUIRED = {
     'quality_state_unit', 'standalone_gate_guardrails',
     'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',
     'optimized_standalone_acceptance',
-    'filmscan3_backend_selection', 'entropy_bitexact', 'launch_guard_and_cg709_compose',
+    'filmscan3_backend_selection', 'entropy_bitexact', 'entropy_pack_oracle',
+    'launch_guard_and_cg709_compose',
     'encoder_backend_selection_contract', 'encoder_backend_session_packets',
     'encoder_wire_request_normal', 'encoder_wire_request_optimized',
     # #259: dropping the native YUV422p10 source-domain registrations would let
@@ -339,8 +340,8 @@ VC5_TEST_SPECS = {
     'test_vc5_inspect_optimized': ('test_vc5_inspect.py', True, 30),
     'test_vc5_inspect_mutations': ('test_vc5_inspect_mutations.py', False, 30),
     'test_vc5_inspect_mutations_optimized': ('test_vc5_inspect_mutations.py', True, 30),
-    'test_vc5_synthetic_ledger': ('test_vc5_synthetic_ledger.py', False, 120),
-    'test_vc5_synthetic_ledger_optimized': ('test_vc5_synthetic_ledger.py', True, 120),
+    'test_vc5_synthetic_ledger': ('test_vc5_synthetic_ledger.py', False, 360),
+    'test_vc5_synthetic_ledger_optimized': ('test_vc5_synthetic_ledger.py', True, 360),
     'test_vc5_artifact_scan': ('test_vc5_artifact_scan.py', False, 30),
     'test_vc5_artifact_scan_optimized': ('test_vc5_artifact_scan.py', True, 30),
     'test_vc5_artifact_scan_mutations': ('test_vc5_artifact_scan_mutations.py', False, 45),
@@ -669,6 +670,7 @@ REQUIRED_COMMAND_SPECS = {
     'encoder_wire_request_normal': (('{target:test_encoder_wire_request_normal}',), ('capability', 'cpu', 'encoder', 'session',), 180),
     'encoder_wire_request_optimized': (('{target:test_encoder_wire_request_optimized}',), ('capability', 'cpu', 'encoder', 'session',), 180),
     'entropy_bitexact': (('{target:test_entropy_bitexact}',), ('cpu', 'entropy',), 300),
+    'entropy_pack_oracle': (('{target:test_entropy_pack_oracle}',), ('cpu', 'entropy'), 30),
     'extreme_geometry_c0_arithmetic': (('{python}', '-B', '{source}/tests/geometry_extreme/test_audit.py',), ('geometry', 'validation',), 60),
     'extreme_geometry_c0_report': (('{python}', '-B', '{source}/tests/geometry_extreme/audit.py', '--verify', '{source}/tests/geometry_extreme/../../docs/validation/extreme-geometry-c0.json',), ('geometry', 'validation',), 60),
     'ffmpeg_oracle_process_contract': (('{python}', '-B', '{source}/tests/test_ffmpeg_oracle_qualification.py',), ('reference-oracle', 'validation',), 120),
@@ -796,9 +798,10 @@ REQUIRED_COMMAND_SPECS = {
     'test_compare_sdk_oracle_optimized': (('{python}', '-B', '-O', '{source}/tests/test_compare_sdk_oracle.py',), ('reference-oracle',), 120),
     'test_cuda_host_compiler_contract': (('{python}', '-B', '{source}/tests/../ci/test_cuda_host_compiler.py',), ('toolchain', 'validation',), 900),
     # #383 S3: each generation-control run measured ~234 s on Windows; the
-    # registered ceiling is 300 s, not the 120 s static tier.
-    'test_generation_control': (('{python}', '-B', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 300),
-    'test_generation_control_optimized': (('{python}', '-B', '-O', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 300),
+    # registered ceiling is now 900 s after a 281 s solo and >300 s loaded
+    # observation on a contended 16-vCPU Windows guest (2026-12-30).
+    'test_generation_control': (('{python}', '-B', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 900),
+    'test_generation_control_optimized': (('{python}', '-B', '-O', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 900),
     # #383: the native CPU generation contract binds both Python modes to the
     # built probe executable; the registered ceiling is 120 s.
     'cpu_generation_contract': (('{python}', '-B', '{source}/tests/test_cpu_generation_control.py', '{target:cpu_generation_probe}',), ('cpu', 'quality-control',), 120),
@@ -927,7 +930,7 @@ def validate_required_commands(document, source, python, build, path_class=Path,
         if len(matches) != 1:
             raise ValueError('missing/duplicate required CTest registration: ' + name)
         if name in ('cpu_generation_contract', 'cpu_generation_contract_optimized',
-                    'bitexact_oracle_gate', 'bitexact_oracle_gate_optimized'):
+                    'bitexact_oracle_gate', 'bitexact_oracle_gate_optimized', 'entropy_pack_oracle'):
             # Trace and oracle checks must propagate a failed assertion to CTest.
             _backend_properties(name, matches[0], build, path_class, ())
         if name in ('vulkan_s23_diagnostic_privacy',

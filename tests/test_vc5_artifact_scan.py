@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import re
+import stat
 import tempfile
 import types
 import unittest
@@ -186,6 +187,135 @@ class ArtifactScanTests(unittest.TestCase):
                 os.symlink(target, link, target_is_directory=True)
                 with self.assertRaisesRegex(s.Refusal, '^ROOT_UNAVAILABLE$'):
                     self.scan(link)
+
+    def test_entry_unavailable_for_lstat_open_and_read_failures(self):
+        sentinel = 'DO_NOT_ECHO_PRIVATE_SENTINEL'
+        with tempfile.TemporaryDirectory() as temp:
+            temp = Path(temp)
+            root = temp / 'root'
+            root.mkdir()
+            entry = root / sentinel
+            entry.write_bytes(b'DATA')
+            real_lstat = os.lstat
+            calls = []
+
+            def lstat_fail(path):
+                calls.append(path)
+                if len(calls) == 1:
+                    return real_lstat(path)
+                raise PermissionError(13, 'denied')
+
+            with mock.patch.object(s.os, 'lstat', side_effect=lstat_fail):
+                with self.assertRaisesRegex(s.Refusal,
+                                            '^ENTRY_UNAVAILABLE$') as caught:
+                    self.scan(root)
+            self.assertNotIn(sentinel, str(caught.exception))
+            self.assertNotIn(str(temp), str(caught.exception))
+            with mock.patch.object(s.os, 'open',
+                                   side_effect=PermissionError(13, 'locked')):
+                with self.assertRaisesRegex(s.Refusal,
+                                            '^ENTRY_UNAVAILABLE$') as caught:
+                    self.scan(root)
+            self.assertNotIn(sentinel, str(caught.exception))
+            descriptors = []
+            real_open = os.open
+
+            def open_spy(path, flags, *args, **kwargs):
+                descriptor = real_open(path, flags, *args, **kwargs)
+                descriptors.append(descriptor)
+                return descriptor
+
+            class ReadFails:
+                def __enter__(self):
+                    return self
+
+                def __exit__(self, *exc):
+                    return False
+
+                def read(self, limit):
+                    raise PermissionError(13, 'read denied')
+
+            with mock.patch.object(s.os, 'open', side_effect=open_spy), \
+                    mock.patch.object(os, 'fdopen',
+                                      side_effect=lambda *a, **k: ReadFails()):
+                with self.assertRaisesRegex(s.Refusal,
+                                            '^ENTRY_UNAVAILABLE$'):
+                    self.scan(root)
+            self.assertEqual(len(descriptors), 1)
+            with self.assertRaises(OSError):
+                os.fstat(descriptors[0])
+            context_file = temp / 'context'
+            context_file.write_text(json.dumps(context()))
+            output = io.StringIO()
+
+            def fail_entry(path, flags, *args, **kwargs):
+                if os.path.abspath(os.fspath(path)) == os.path.abspath(str(entry)):
+                    raise PermissionError(13, 'locked')
+                return real_open(path, flags, *args, **kwargs)
+
+            with contextlib.redirect_stdout(output), \
+                    mock.patch.object(s.os, 'open', side_effect=fail_entry):
+                code = s.main(['--root', str(root), '--context', str(context_file)])
+            self.assertEqual(code, 2)
+            self.assertEqual(json.loads(output.getvalue()),
+                             {'error': 'SCAN_REFUSED'})
+            self.assertNotIn(sentinel, output.getvalue())
+            self.assertNotIn(str(temp), output.getvalue())
+
+    def test_device_root_and_directory_context_refused_portably(self):
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            root = temp / 'root'
+            root.mkdir()
+            (root / 'a').write_bytes(b'x')
+            context_file = temp / 'context'
+            context_file.write_text(json.dumps(context()))
+            sub = temp / 'sub'
+            sub.mkdir()
+            with self.assertRaisesRegex(s.Refusal, '^ROOT_UNAVAILABLE$'):
+                self.scan(os.devnull)
+            if os.name == 'nt':
+                for device in ('NUL', 'CON'):
+                    with self.subTest(device=device):
+                        with self.assertRaisesRegex(s.Refusal, '^ROOT_UNAVAILABLE$'):
+                            self.scan(device)
+            for argv in (['--root', os.devnull, '--context', str(context_file)],
+                         ['--root', str(root), '--context', str(sub)]):
+                output = io.StringIO()
+                with contextlib.redirect_stdout(output):
+                    code = s.main(argv)
+                self.assertEqual(code, 2)
+                self.assertEqual(json.loads(output.getvalue()),
+                                 {'error': 'SCAN_REFUSED'})
+                self.assertNotIn(str(temp), output.getvalue())
+
+    def test_windows_junction_admission_is_explicit(self):
+        if os.name != 'nt':
+            return
+        try:
+            import _winapi
+            create_junction = _winapi.CreateJunction
+        except (ImportError, AttributeError):
+            return
+        with tempfile.TemporaryDirectory() as directory:
+            temp = Path(directory)
+            target = temp / 'target'
+            target.mkdir()
+            (target / 'a').write_bytes(LEGACY)
+            junction = temp / 'junction'
+            try:
+                create_junction(str(target), str(junction))
+            except OSError:
+                return
+            info = os.lstat(junction)
+            self.assertTrue(stat.S_ISDIR(info.st_mode))
+            self.assertFalse(stat.S_ISLNK(info.st_mode))
+            self.assertEqual(self.scan(junction), self.scan(target))
+            entry_root = temp / 'entry-root'
+            entry_root.mkdir()
+            create_junction(str(target), str(entry_root / 'j'))
+            with self.assertRaisesRegex(s.Refusal, '^NONREGULAR_ENTRY$'):
+                self.scan(entry_root)
 
     def test_scan_budgets_refuse_before_read(self):
         with tempfile.TemporaryDirectory() as directory:

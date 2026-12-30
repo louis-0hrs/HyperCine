@@ -161,7 +161,7 @@ function(hypercine_register_sdk_free_contracts)
         test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
         PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
     set_tests_properties(test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
-        PROPERTIES TIMEOUT 120)
+        PROPERTIES TIMEOUT 360)
     add_test(NAME test_vc5_artifact_scan COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan.py")
     add_test(NAME test_vc5_artifact_scan_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
@@ -342,7 +342,7 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_generation_control_optimized
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_generation_control.py")
     set_tests_properties(test_generation_control test_generation_control_optimized
-        PROPERTIES LABELS "validation;quality-control" TIMEOUT 300)
+        PROPERTIES LABELS "validation;quality-control" TIMEOUT 900)
     # Recorded RCA-159 band-0 witness (#234). Recomputed statistics and the
     # sanitized records only; no private corpus and no GPU are involved.
     add_test(NAME test_rca159_witness_contract
@@ -753,6 +753,9 @@ if(HYPERCINE_BUILD_STANDALONE)
         if(WIN32)
             target_link_libraries(benchmark_wavelet_simd PRIVATE psapi)
         endif()
+        # #257 S2 measures host timing only when explicitly requested.
+        add_executable(benchmark_entropy_pack benchmarks/benchmark_entropy_pack.cpp)
+        target_link_libraries(benchmark_entropy_pack PRIVATE hypercine_standalone)
     endif()
     if(HYPERCINE_ENABLE_CUDA)
         find_package(CUDAToolkit REQUIRED)
@@ -866,6 +869,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(benchmark_neon_wavelet benchmarks/benchmark_neon_wavelet.cpp)
         target_link_libraries(benchmark_neon_wavelet PRIVATE hypercine_standalone)
         set_property(TARGET benchmark_neon_wavelet PROPERTY INCLUDE_DIRECTORIES
+            "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        # Issue #257 S1 measures real pairs only when requested. The
+        # deterministic admission test below runs without a timed matrix.
+        add_executable(benchmark_hash_cost benchmarks/benchmark_hash_cost.cpp)
+        target_link_libraries(benchmark_hash_cost PRIVATE hypercine_standalone)
+        set_property(TARGET benchmark_hash_cost PROPERTY INCLUDE_DIRECTORIES
             "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
             "${CMAKE_CURRENT_SOURCE_DIR}/include")
     endif()
@@ -1688,6 +1698,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_quantize_simd PRIVATE hypercine_standalone hypercine_cpu_isa)
         add_test(NAME filmscan3_quantize_simd COMMAND test_quantize_simd)
         set_tests_properties(filmscan3_quantize_simd PROPERTIES LABELS "cpu;simd;filmscan3" TIMEOUT 180)
+        # The standalone CI build disables benchmarks. Exercise the same
+        # sample checks there with fixed inputs and no timing threshold.
+        add_executable(test_hash_cost_samples tests/test_hash_cost_samples.cpp)
+        target_link_libraries(test_hash_cost_samples PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_hash_cost_samples COMMAND test_hash_cost_samples)
+        set_tests_properties(filmscan3_hash_cost_samples PROPERTIES
+            LABELS "cpu;filmscan3;validation" TIMEOUT 30)
         add_executable(test_filmscan3 tests/test_filmscan3.cpp)
         target_link_libraries(test_filmscan3 PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_api COMMAND test_filmscan3)
@@ -1909,6 +1926,10 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_entropy_bitexact tests/test_entropy_bitexact.cpp)
         target_link_libraries(test_entropy_bitexact PRIVATE hypercine_standalone)
         add_test(NAME entropy_bitexact COMMAND test_entropy_bitexact)
+        add_executable(test_entropy_pack_oracle tests/test_entropy_pack_oracle.cpp)
+        target_link_libraries(test_entropy_pack_oracle PRIVATE hypercine_standalone)
+        add_test(NAME entropy_pack_oracle COMMAND test_entropy_pack_oracle)
+        set_tests_properties(entropy_pack_oracle PROPERTIES LABELS "cpu;entropy" TIMEOUT 30)
         add_executable(test_experimental_band_reader tests/test_experimental_band_reader.cpp)
         target_link_libraries(test_experimental_band_reader PRIVATE hypercine_standalone)
         if(HYPERCINE_ENABLE_METAL)

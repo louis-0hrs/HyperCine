@@ -24,6 +24,9 @@ public:
                                                       bool audit = false) override;
     const OpenCLFrontend& stages() const noexcept { return stages_; }
     void fail_next_final_read_for_testing() { stages_.fail_next_final_read_for_testing(); }
+#if defined(__APPLE__)
+    void fail_next_final_unmap_for_testing() { stages_.fail_next_final_unmap_for_testing(); }
+#endif
 
 private:
     const standalone::FilmScan3Geometry geometry_;
