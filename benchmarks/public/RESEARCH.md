@@ -34,7 +34,7 @@ One caller timed synchronous BGRA8 encode calls with default workers. The state 
 
 The adapter reads the existing aggregate directly and pins its LF-normalized SHA-256 `3eac0fce162464f5b121d2216a171ec21b9964f0b4479d06ce791d0866bbbeda`. It validates each window and mode, four equal traces per geometry and quality, 12 distinct trace groups, latency order and a common feasible rate for the independently rounded FPS, MP/s and mean ms. The CSV preserves all original fields and adds a comparison class. Each geometry, profile and coefficient policy has its own class, giving 24 scalar/NEON pairs. The table keeps reported outliers.
 
-The three original reports were checked privately against their published digests and reproduced the 48 rows. Public verification starts at the aggregate. Three processes, a short synthetic sequence, no input-frame hashes and no independent decode of the timed packets keep this in research. The separate Metal control, VideoToolbox and Windows workloads have different measurement contracts. This import adds no new hardware measurement.
+The three original reports were checked privately against their published digests and reproduced the 48 rows. Public verification starts at the aggregate. Three processes, a short synthetic sequence, no input-frame hashes and no independent decode of the timed packets keep this in research. Comparisons are limited to the paired CPU runs within each geometry, quality and diagnostics setting. This import adds no new hardware measurement.
 
 ## 28 December 2026 · Apple M2 Pro 4K encode, repeated Metal study
 
