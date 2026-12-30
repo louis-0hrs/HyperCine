@@ -916,31 +916,60 @@ int main() {
                 const int16_t kGuard = static_cast<int16_t>(0x6B6B);
                 auto fill_device = [](int16_t* dev, size_t n, int16_t value) {
                     std::vector<int16_t> tmp(n, value);
-                    (void)cudaMemcpy(dev, tmp.data(), n * sizeof(int16_t),
-                                     cudaMemcpyHostToDevice);
+                    const cudaError_t err = cudaMemcpy(
+                        dev, tmp.data(), n * sizeof(int16_t), cudaMemcpyHostToDevice);
+                    if (err != cudaSuccess) {
+                        (void)cudaGetLastError();
+                        return false;
+                    }
+                    return true;
                 };
-                auto snapshot = [](const int16_t* dev, size_t n) {
-                    std::vector<int16_t> tmp(n);
-                    (void)cudaMemcpy(tmp.data(), dev, n * sizeof(int16_t),
-                                     cudaMemcpyDeviceToHost);
-                    return tmp;
+                auto snapshot = [](const int16_t* dev, size_t n,
+                                   std::vector<int16_t>* out) {
+                    out->assign(n, 0);
+                    const cudaError_t err = cudaMemcpy(
+                        out->data(), dev, n * sizeof(int16_t), cudaMemcpyDeviceToHost);
+                    if (err != cudaSuccess) {
+                        (void)cudaGetLastError();
+                        return false;
+                    }
+                    return true;
                 };
-                auto capture_baseline = [&](const std::vector<Out>& outs) {
-                    std::vector<std::vector<int16_t>> b;
-                    for (const auto& o : outs) b.push_back(snapshot(o.first, o.second));
-                    return b;
+                auto capture_baseline = [&](const std::vector<Out>& outs,
+                                            std::vector<std::vector<int16_t>>* b) {
+                    b->clear();
+                    b->reserve(outs.size());
+                    for (const auto& o : outs) {
+                        std::vector<int16_t> values;
+                        if (!snapshot(o.first, o.second, &values)) return false;
+                        b->push_back(std::move(values));
+                    }
+                    return true;
+                };
+                struct InjectionCounts {
+                    int async_calls = -1;
+                    int async_injected = -1;
+                    int device_calls = -1;
+                    int device_injected = -1;
+                };
+                auto matches_count = [](int actual, int expected) {
+                    return expected < 0 || actual == expected;
                 };
                 auto run_isolated = [&](const char* label, auto&& invoke,
                                         const std::vector<Out>& outs,
                                         const std::vector<std::vector<int16_t>>& baseline,
-                                        bool expect_success, bool expect_sync_fallback) {
-                    for (const auto& o : outs) fill_device(o.first, o.second, kGuard);
+                                        bool expect_success, bool expect_sync_fallback,
+                                        const InjectionCounts& counts) {
+                    bool fills_ok = true;
+                    for (const auto& o : outs) {
+                        fills_ok = fill_device(o.first, o.second, kGuard) && fills_ok;
+                    }
                     (void)cudaGetLastError();
                     const HyperCineStatus st = invoke();
                     const cudaError_t sticky = cudaGetLastError();
-                    bool ok = expect_success
+                    bool ok = fills_ok && (expect_success
                         ? (st == HYPERCINE_STATUS_SUCCESS)
-                        : (st == HYPERCINE_STATUS_OUT_OF_MEMORY);
+                        : (st == HYPERCINE_STATUS_OUT_OF_MEMORY));
                     ok = ok && sticky == cudaSuccess;
                     ok = ok && HyperCine_CudaTestLiveDeviceAllocs() == 0;
                     ok = ok && HyperCine_CudaTestLivePinnedAllocs() == 0;
@@ -963,26 +992,49 @@ int main() {
                             HyperCine_CudaTestInjectedFailures(
                                 HYPERCINE_CUDA_TEST_DEVICE_ALLOC) == 0;
                     }
+                    ok = ok &&
+                        matches_count(HyperCine_CudaTestCalls(
+                                          HYPERCINE_CUDA_TEST_ASYNC_ALLOC),
+                                      counts.async_calls) &&
+                        matches_count(HyperCine_CudaTestInjectedFailures(
+                                          HYPERCINE_CUDA_TEST_ASYNC_ALLOC),
+                                      counts.async_injected) &&
+                        matches_count(HyperCine_CudaTestCalls(
+                                          HYPERCINE_CUDA_TEST_DEVICE_ALLOC),
+                                      counts.device_calls) &&
+                        matches_count(HyperCine_CudaTestInjectedFailures(
+                                          HYPERCINE_CUDA_TEST_DEVICE_ALLOC),
+                                      counts.device_injected);
+                    bool snapshots_ok = true;
                     for (size_t i = 0; i < outs.size(); ++i) {
-                        const auto actual = snapshot(outs[i].first, outs[i].second);
+                        std::vector<int16_t> actual;
+                        if (!snapshot(outs[i].first, outs[i].second, &actual)) {
+                            snapshots_ok = false;
+                            continue;
+                        }
                         if (expect_success) {
-                            ok = ok && actual == baseline[i];
+                            ok = ok && i < baseline.size() && actual == baseline[i];
                         } else {
                             ok = ok && actual ==
                                 std::vector<int16_t>(outs[i].second, kGuard);
                         }
                     }
+                    ok = ok && snapshots_ok;
                     check_api(ok, label);
                 };
 
                 const auto src_pattern = GeneratePattern(PATTERN_H_RAMP, 16, 16, 16);
-                (void)cudaMemcpy(f_src, src_pattern.data(), src_elems * sizeof(int16_t),
-                                 cudaMemcpyHostToDevice);
+                bool setup_ok = cudaMemcpy(f_src, src_pattern.data(),
+                                           src_elems * sizeof(int16_t),
+                                           cudaMemcpyHostToDevice) == cudaSuccess;
                 for (int16_t* p : {f_ll, f_lh, f_hl, f_hh}) {
                     const auto sub = GeneratePattern(PATTERN_CHECKERBOARD, 8, 8, 8);
-                    (void)cudaMemcpy(p, sub.data(), sub_elems * sizeof(int16_t),
-                                     cudaMemcpyHostToDevice);
+                    setup_ok = cudaMemcpy(p, sub.data(),
+                                          sub_elems * sizeof(int16_t),
+                                          cudaMemcpyHostToDevice) == cudaSuccess && setup_ok;
                 }
+                if (!setup_ok) (void)cudaGetLastError();
+                check_api(setup_ok, "wavelet fault suite uploads inputs");
 
                 auto invoke_fs = [&]() {
                     return HyperCine_ForwardSpatial2D_CUDA(
@@ -1005,30 +1057,49 @@ int main() {
                     HyperCine_CudaTestForceAsyncAllocUnsupported(0);
                     HyperCine_CudaTestResetFaultInjection();
                     const HyperCineStatus base_st = invoke();
-                    check_api(base_st == HYPERCINE_STATUS_SUCCESS,
+                    std::vector<std::vector<int16_t>> baseline;
+                    const bool baseline_ok = capture_baseline(outs, &baseline);
+                    check_api(base_st == HYPERCINE_STATUS_SUCCESS && baseline_ok,
                               (std::string(name) + " baseline succeeds").c_str());
-                    const auto baseline = capture_baseline(outs);
 
                     HyperCine_CudaTestResetFaultInjection();
                     HyperCine_CudaTestFailAsyncAllocFrom(1);
                     HyperCine_CudaTestFailDeviceAllocFrom(1);
                     run_isolated((std::string(name) + " first temp allocation failure").c_str(),
-                                 invoke, outs, baseline, false, false);
+                                 invoke, outs, baseline, false, false, InjectionCounts{});
 
+                    // Native stream-ordered async leg: the second temporary's
+                    // async attempt fails and its sync fallback also fails.
                     HyperCine_CudaTestResetFaultInjection();
                     HyperCine_CudaTestFailAsyncAllocFrom(2);
                     HyperCine_CudaTestFailDeviceAllocFrom(1);
                     run_isolated((std::string(name) + " second temp allocation failure").c_str(),
-                                 invoke, outs, baseline, false, false);
+                                 invoke, outs, baseline, false, false, InjectionCounts{});
+
+                    // Deterministic sync leg: every async attempt fails from 1,
+                    // so the first temporary consumes device allocation 1 and
+                    // succeeds; the second temporary's fallback is device
+                    // allocation 2 and fails. Exact counters prove that the
+                    // second object was attempted rather than the first.
+                    HyperCine_CudaTestResetFaultInjection();
+                    HyperCine_CudaTestFailAsyncAllocFrom(1);
+                    HyperCine_CudaTestFailDeviceAllocFrom(2);
+                    run_isolated((std::string(name) + " sync second temp allocation failure").c_str(),
+                                 invoke, outs, baseline, false, false,
+                                 InjectionCounts{2, 2, 2, 1});
 
                     HyperCine_CudaTestResetFaultInjection();
                     run_isolated((std::string(name) + " retry after failure").c_str(),
-                                 invoke, outs, baseline, true, false);
+                                 invoke, outs, baseline, true, false, InjectionCounts{});
+
+                    HyperCine_CudaTestResetFaultInjection();
+                    run_isolated((std::string(name) + " retry after sync failure").c_str(),
+                                 invoke, outs, baseline, true, false, InjectionCounts{});
 
                     HyperCine_CudaTestResetFaultInjection();
                     HyperCine_CudaTestForceAsyncAllocUnsupported(1);
                     run_isolated((std::string(name) + " async-to-sync fallback").c_str(),
-                                 invoke, outs, baseline, true, true);
+                                 invoke, outs, baseline, true, true, InjectionCounts{});
                     HyperCine_CudaTestForceAsyncAllocUnsupported(0);
                 };
 

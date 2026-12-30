@@ -487,6 +487,14 @@ if(HYPERCINE_BUILD_TESTS)
     add_test(NAME wavelet_cpu_bounds COMMAND test_wavelet_cpu_bounds)
     set_tests_properties(wavelet_cpu_bounds PROPERTIES LABELS "cpu;api;memory-safety")
 
+    # Host-only boundary control for the optimized CUDA tile halo arithmetic.
+    add_executable(test_cuda_wavelet_tile_bounds tests/test_cuda_wavelet_tile_bounds.cpp)
+    target_include_directories(test_cuda_wavelet_tile_bounds PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/cuda")
+    add_test(NAME cuda_wavelet_tile_bounds_host COMMAND test_cuda_wavelet_tile_bounds)
+    set_tests_properties(cuda_wavelet_tile_bounds_host PROPERTIES
+        LABELS "cpu;wavelet;arithmetic;cuda-host" TIMEOUT 60)
+
     # Issue #47: pin the scalar CPU arithmetic witness on a synthetic flat
     # 4:2:2 fixture. No wire-contract or Metal claim.
     add_executable(test_inverse_cpu_arithmetic tests/test_inverse_cpu_arithmetic.cpp src/cpu/wavelet_cpu.cpp)
