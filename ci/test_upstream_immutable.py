@@ -84,6 +84,7 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/validation/S5_NATIVE_QUALIFICATION_364_20261216.md',
     'docs/validation/SCALAR_INVERSE_WINDOWS_REVIEW_144.md',
     'docs/validation/SDK_GAP_CORPUS_SNAPSHOT_364_20261210.md',
+    'docs/validation/WINDOWS_FS3_STAGES_20261230.md',
     'docs/validation/WINDOWS_PROFILE_REFERENCE_PLAN_20261027.md',
     'docs/validation/WINDOWS_QUALIFICATION_20261027.md',
     'docs/validation/frozen_reference_gates_363_windows_20261209.md',
