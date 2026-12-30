@@ -118,7 +118,73 @@ for stage in preflight complete; do
 done
 ```
 
+## Check the Mac decoder capacity
+
+The compact receipt omits per-generation counters. For the operating
+system and compiler above, all 1,500 shared steps reported 37,360 bytes
+of pageable capacity. This is the decoder's reported capacity for this
+build. Allocation sizes can differ on other platforms. Each probe checks
+the second decode against the first and the driver checks both processes
+on every backend before retaining a shared step.
+
+Use the three digests and fresh output directory from the preceding block.
+This repeats the complete measurement with step evidence. The following
+check hashes ASCII rows in pattern, quality and generation order. Each
+line has four space-separated fields and ends with LF. Process times
+play no part in this digest.
+
+```sh
+python3 -B tools/measure_apple_generations.py --details \
+  --cpu build/cpu_generation_probe --cpu-sha256 "$CPU_SHA" \
+  --metal build/metal_generation_probe --metal-sha256 "$METAL_SHA" \
+  --opencl build/opencl_generation_probe --opencl-sha256 "$OPENCL_SHA" \
+  --output "$results/details.json" || exit 1
+python3 -B - "$results/details.json" <<'PY'
+from collections import Counter
+import hashlib
+import itertools
+import json
+from pathlib import Path
+import sys
+
+data = json.loads(Path(sys.argv[1]).read_bytes())
+if not data["full_reference_match"] or data["generations_per_case"] != 50:
+    raise ValueError("use a complete run with --details")
+expected = itertools.product(
+    "flat ramp edges checker noise".split(),
+    "low medium high filmscan1 filmscan2 filmscan3".split(),
+    range(1, 51),
+)
+values = []
+for case in data["records"]:
+    for row in case["rows"]:
+        key = case["pattern"], case["quality"], row["generation"]
+        size = row["step_evidence"]["host_pageable_capacity_bytes"]
+        if next(expected, None) != key or type(size) is not int or size < 32768:
+            raise ValueError("invalid generation or host capacity")
+        values.append((*key, size))
+if len(values) != 1500:
+    raise ValueError("incomplete matrix")
+payload = "".join(f"{p} {q} {g} {v}\n" for p, q, g, v in values)
+print(Counter(v for _, _, _, v in values))
+print(hashlib.sha256(payload.encode("ascii")).hexdigest())
+PY
+```
+
+The measured output was `Counter({37360: 1500})` and
+`2011db373ae0dae7a5e59b94f4eb5245d9d7b77b2344299d36ed9dbfe873202f`.
+
 ## Checks on the measured run
+
+The original measurement used the code at
+`74ea277e255c21d057a0c0f869a1cf1b246663ad`. Its build already exported
+the compilation database. The first published command omitted that option.
+The [fresh Ninja check](https://github.com/louis-0hrs/HyperCine/pull/838#issuecomment-8207541764)
+at `7b404d97f77abbfdd2a63757c79e83ca64291b5a` explicitly enabled it with
+no inherited setting. This produced 147 compilation entries, the same
+three probe binaries and **282/282** in 427.28 s. The clarification at
+`482c1d5ab349fc3e1523d03f75c4071908dad5de` only added explanatory text.
+The two strict JUnit files below identify the runs separately.
 
 A three-generation FilmScan 3 ramp and all 30 first pictures passed before
 the full run. Python 3.9.6 with details and optimized 3.12.16 gave the same
@@ -148,6 +214,7 @@ trace parsing and checking. They are unsuitable for throughput comparisons.
 | Compact receipt | `f4572c3cd4f6c71d73ef77f78f0d73ce9076052bb0ad48469bf4ec0142a1c8f6` |
 | Local detailed receipt | `0aa0c0b8c15b2039918d87192b58625fe7190bba30ebd0f1e8b0c9c0bd58f5b0` |
 | ASan and UBSan compact receipt | `2b177bde4271685edd94d725e14cc9049afd717ec3e39bcc3df052b37a9cb6ba` |
-| Strict JUnit | `bbb324a7e17cb57ada417270dc7d38aafd84cb729d84ea3d842602a1d6bc6189` |
+| Original strict JUnit (423.31 s) | `bbb324a7e17cb57ada417270dc7d38aafd84cb729d84ea3d842602a1d6bc6189` |
+| Fresh Ninja strict JUnit (427.28 s) | `67afc51458abc03d409c5d1a200c08ba5b23d82cefa55a7153ffc18f99b803ad` |
 | CPU-only JUnit | `f629b33ef1cca8a617aca985ea2a24b4749b5c8b4892c82025bc0c538f569631` |
 | Serial GPU JUnit | `f5b017bb6b9d15424bb660e9d4c255dabd3748bcb72e09fa4ccd9ad94b259633` |
