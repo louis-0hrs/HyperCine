@@ -1057,6 +1057,8 @@ class ConditionalCommandBindingTests(unittest.TestCase):
             (root / 'CMakeLists.txt').write_text(
                 'cmake_minimum_required(VERSION 3.25)\nproject(parity NONE)\n'
                 'enable_testing()\n'
+                'file(WRITE "${CMAKE_CURRENT_BINARY_DIR}/fixture-dirs.txt" '
+                '"${CMAKE_CURRENT_SOURCE_DIR}\\n${CMAKE_CURRENT_BINARY_DIR}\\n")\n'
                 'add_test(NAME vulkan_packet_parity COMMAND "${CHILD}" -B '
                 '"${CMAKE_CURRENT_SOURCE_DIR}/probe.py")\n'
                 'set_tests_properties(vulkan_packet_parity PROPERTIES '
@@ -1073,7 +1075,14 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                     (build / 'exit.txt').write_text(str(code), encoding='ascii')
                     doc = json.loads(subprocess.check_output(
                         ctest + ['--show-only=json-v1'], timeout=30))
-                    args = (doc, {option: 'ON'}, root, python, build)
+                    # macOS CMake can shorten a resolved temporary directory alias.
+                    # Take its spellings from the project, independently of CTest,
+                    # and verify both directories before checking the exact command.
+                    source_dir, build_dir = map(Path, (build / 'fixture-dirs.txt').read_text(
+                        encoding='utf-8').splitlines())
+                    self.assertTrue(source_dir.samefile(root))
+                    self.assertTrue(build_dir.samefile(build))
+                    args = (doc, {option: 'ON'}, source_dir, python, build_dir)
                     if extra:
                         with self.assertRaisesRegex(ValueError, self.name):
                             runner.validate_conditional_commands(*args)
