@@ -17,6 +17,7 @@
 // guards; it does not raise either limit and does not touch the capability
 // split that is still open in #266.
 #include "metal_audit.h"
+#include "../src/core/encoder_backend_selection.h"
 #include "reference_frame_generator.h"
 #include <cstdio>
 #include <cstring>
@@ -57,6 +58,88 @@ template <class F> void Reject(F fn, const char* what) {
     catch (const std::length_error&) { return; }
     catch (const std::runtime_error&) { return; }
     throw std::runtime_error(std::string("accepted invalid case: ") + what);
+}
+
+// Exercise the session gate with a real device and declared byte counts only.
+// No oversized raster is needed to prove that selection stops before a factory.
+void CheckDeviceLimits() {
+    const auto device=detail::ProbeMetalEncoderDevice();
+    Require(device.metal_available && device.metal_max_buffer_length_bytes &&
+            device.metal_recommended_working_set_bytes,"missing native Metal device limits");
+    const auto config=[](int width, int height) {
+        EncoderSessionConfig c;
+        c.backend=SessionBackend::Metal;
+        c.width=width;
+        c.height=height;
+        c.input_stride_bytes=static_cast<std::uint64_t>(width)*4;
+        c.input_bytes=c.input_stride_bytes*height;
+        return c;
+    };
+    // The positive control binds the same factory table used for all refusals.
+    // Stop immediately if a rejected shape ever reaches any implementation.
+    detail::BackendFactories factories;
+    static unsigned calls=0;
+    calls=0;
+    factories.metal=[](FilmScan3Geometry geometry) {
+        ++calls;
+        if (geometry.width!=3840 || geometry.height!=2160)
+            throw std::logic_error("oversized request reached the Metal factory");
+        return detail::MetalFrontend(geometry);
+    };
+    factories.scalar=[](FilmScan3Geometry, WaveletIsa) -> std::shared_ptr<detail::Frontend> {
+        throw std::logic_error("oversized request reached a scalar fallback");
+    };
+    factories.cuda=[](FilmScan3Geometry) -> std::shared_ptr<detail::Frontend> {
+        throw std::logic_error("Metal request reached the CUDA factory");
+    };
+    const auto selected=detail::SelectBackend(config(3840,2160),device,factories);
+    Require(selected && calls==1 && selected.frontend->Backend()==detail::FrontendBackend::Metal &&
+            selected.effective.pixel_budget_ok && selected.effective.allocation_permitted &&
+            selected.fallback==detail::ScalarFallbackReason::None,"4K selection control failed");
+    const auto before=detail::ReadMetalTiming(*selected.frontend);
+    Require(!before.buffer_allocations && !before.upload_copies && !before.command_buffers,
+            "4K selection performed frame work");
+    std::cout << "PASS device admission 3840x2160 factories=1 allocations=0 uploads=0\n";
+
+    struct Refusal { int width, height; bool invalid_shape; };
+    const Refusal rows[]={{7680,4320,false},{12288,8040,false},{17520,8040,true},{17536,8040,false}};
+    for (const auto& row : rows) {
+        auto c=config(row.width,row.height);
+        const auto label=std::to_string(row.width)+"x"+std::to_string(row.height);
+        const auto reason=row.invalid_shape ? CapabilityReason::FormatMathematicallyInvalid
+                                            : CapabilityReason::BackendNotQualifiedForGeometry;
+        for (bool fallback : {false,true}) {
+            c.allow_cpu_scalar_fallback=fallback;
+            const auto result=detail::SelectBackend(c,device,factories);
+            const auto& cap=result.effective;
+            Require(!result.frontend && result.status==detail::BackendSelectionStatus::CapabilityRefused &&
+                    result.fallback==detail::ScalarFallbackReason::None && calls==1,
+                    label+" reached a factory or fallback");
+            Require(cap.primary==reason && cap.reasons.format_mathematically_invalid==row.invalid_shape &&
+                    !cap.pixel_budget_ok && cap.reasons.memory_budget_exceeded &&
+                    !cap.geometry_validator_passed && !cap.allocation_permitted,
+                    label+" lost its independent shape or resource refusal");
+            if (!row.invalid_shape)
+                Require(cap.outside_qualified_dimension_envelope && cap.reasons.backend_not_qualified_for_geometry,
+                        label+" lost its geometry envelope refusal");
+            bool refused=false;
+            try { detail::EncoderSession session(c,device); }
+            catch (const detail::BackendSelectionError& error) {
+                refused=error.status()==detail::BackendSelectionStatus::CapabilityRefused &&
+                        error.reason()==reason && !error.capability().allocation_permitted;
+            }
+            Require(refused,label+" session lost the typed refusal");
+        }
+        const auto after=detail::ReadMetalTiming(*selected.frontend);
+        Require(after.buffer_allocations==before.buffer_allocations &&
+                after.workspace_generation==before.workspace_generation &&
+                after.upload_copies==before.upload_copies && after.uploaded_bytes==before.uploaded_bytes &&
+                after.command_buffers==before.command_buffers && after.waits==before.waits,
+                label+" modified the control workspace");
+        std::cout << "PASS device refusal " << label
+                  << (row.invalid_shape ? " primary=shape" : " primary=envelope")
+                  << " over_budget=1 factories=0 allocations=0 uploads=0 fallback=none\n";
+    }
 }
 
 // Everything the sample contract carries, compared field by field.
@@ -157,6 +240,7 @@ int main(int argc, char** argv) try {
         std::cout << "Required Metal device: " << probe->DeviceName() << '\n';
     }
 
+    CheckDeviceLimits();
     for (const auto& geo : kMatrix) RunGeometry(geo, dump);
     std::cout << "PASS geometry matrix: " << (sizeof(kMatrix) / sizeof(kMatrix[0]))
               << " qualified shapes, complete CFHD parity and a real GPU dispatch each\n";

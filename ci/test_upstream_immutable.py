@@ -32,6 +32,7 @@ FROZEN_UPSTREAM_BASELINE = '11574d0295771edccadd17af14af74a539f924c7'
 # project context. A rotation cannot be found by scanning for the right value,
 # so each carrier is named here and checked for the pins it quotes.
 DOCUMENTED_PINS = {
+    "docs/validation/CPU_HOST_PICTURE.md": (FROZEN_UPSTREAM_BASELINE,),
     'README.md': (FROZEN_UPSTREAM_BASELINE,),
     'AGENTS.md': (FROZEN_UPSTREAM_BASELINE,),
     'THIRD_PARTY_NOTICES.md': (FROZEN_UPSTREAM_BASELINE,),
@@ -60,6 +61,7 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/ISSUE321_WINDOWS_CORPUS_VERIFICATION.md',
     'docs/SAFETY_CONTINUATION_20261112.md',
     'docs/SDK_GOLDENS_REFRESH_46.md',
+    'docs/validation/CLAIM_APPROVAL_BOUNDARY_111.md',
     'docs/validation/DESCALE_CONTRACT_ORACLE_144_20261214.md',
     'docs/validation/GOP2_ISSUE189.md',
     'docs/validation/GOP2_ISSUE189_PHASEB.md',
@@ -70,12 +72,19 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/validation/ISSUE321_INDEPENDENT_RECHECK_20261031.md',
     'docs/validation/ISSUE363_DOCUMENTED_BASELINE_20261213.md',
     'docs/validation/ISSUE383_EDGES_CASE_20261211.md',
+    'docs/validation/ISSUE383_PERSISTENT_REPEAT_20261214.md',
     'docs/validation/ISSUE383_QUALITY_MATRIX_20261211.md',
     'docs/validation/ISSUE383_WINDOWS_NATIVE_20261211.md',
     'docs/validation/ISSUE429_WINDOWS_LAUNCH_TIMING_20261212.md',
+    'docs/validation/OUTPUT_OWNERSHIP_367_S5_20261216.md',
     'docs/validation/RGB444_SAMPLE_BOUNDS_364_20261211.md',
+    # S5 native qualification reports one 2026-12-16 Windows run at source
+    # 5778a97; the frozen tree it quotes (837528ef...) is the identity that
+    # run verified, not a restated current policy, so the value stays frozen.
+    'docs/validation/S5_NATIVE_QUALIFICATION_364_20261216.md',
     'docs/validation/SCALAR_INVERSE_WINDOWS_REVIEW_144.md',
     'docs/validation/SDK_GAP_CORPUS_SNAPSHOT_364_20261210.md',
+    'docs/validation/WINDOWS_FS3_STAGES_20261230.md',
     'docs/validation/WINDOWS_PROFILE_REFERENCE_PLAN_20261027.md',
     'docs/validation/WINDOWS_QUALIFICATION_20261027.md',
     'docs/validation/frozen_reference_gates_363_windows_20261209.md',
@@ -104,6 +113,7 @@ COMPILED_PIN_EXTENSIONS = ('.c', '.cc', '.cpp', '.cxx', '.cu', '.cuh',
 # generated evidence, a stale value is wrong, so each must state the current
 # pins it is registered with; a newly quoted pin must be classified too.
 PYTHON_PIN_CARRIERS = {
+    "tools/observe_cpu_host_picture_sdk.py": (FROZEN_UPSTREAM_TREE,),
     'ci/build_rca159_evidence.py': (FROZEN_UPSTREAM_BASELINE,),
     'tests/decoder_differential/compare.py': (FROZEN_UPSTREAM_BASELINE,),
     'tests/test_windows_reference_process.py': (FROZEN_UPSTREAM_BASELINE,),
@@ -155,15 +165,20 @@ def documented_baseline_mismatches(docstring, expected):
     return [] if tokens == [expected] else tokens or ['no documented commit']
 
 
+def tracked_names(root):
+    # Rebuilding the native Windows environment with putenv can drop empty
+    # GIT_CONFIG_VALUE_n entries. Pass the complete Python mapping to Git,
+    # including the index selected by temporary fixtures.
+    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
+                             capture_output=True, check=True, env=os.environ.copy(),
+                             timeout=30).stdout
+    return (raw.decode('utf-8') for raw in listing.split(b'\0') if raw)
+
+
 def unregistered_carriers(root):
     """Markdown that quotes a reference pin without being classified above."""
-    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
-                             capture_output=True, check=True).stdout
     carriers = []
-    for raw in listing.split(b'\0'):
-        if not raw:
-            continue
-        name = raw.decode('utf-8')
+    for name in tracked_names(root):
         if (not name.endswith('.md') or name.startswith('upstream/')
                 or name in DOCUMENTED_PINS or name in RECEIPT_DOCUMENTS):
             continue
@@ -175,13 +190,8 @@ def unregistered_carriers(root):
 
 def unregistered_compiled_carriers(root):
     """C/C++ sources that quote a reference pin without being classified above."""
-    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
-                             capture_output=True, check=True).stdout
     carriers = []
-    for raw in listing.split(b'\0'):
-        if not raw:
-            continue
-        name = raw.decode('utf-8')
+    for name in tracked_names(root):
         if (not name.endswith(COMPILED_PIN_EXTENSIONS)
                 or name.startswith('upstream/') or name in COMPILED_PIN_CARRIERS):
             continue
@@ -193,13 +203,8 @@ def unregistered_compiled_carriers(root):
 
 def unregistered_python_carriers(root):
     """Python sources that quote a reference pin without being classified above."""
-    listing = subprocess.run(['git', '-C', str(root), 'ls-files', '-z'],
-                             capture_output=True, check=True).stdout
     carriers = []
-    for raw in listing.split(b'\0'):
-        if not raw:
-            continue
-        name = raw.decode('utf-8')
+    for name in tracked_names(root):
         if (not name.endswith('.py') or name.startswith('upstream/')
                 or name in PYTHON_PIN_CARRIERS or name in PYTHON_PIN_SOURCES):
             continue
@@ -262,7 +267,7 @@ class FrozenUpstreamTests(unittest.TestCase):
         return result.stdout
 
     def verify(self, repo=None):
-        with patch.dict(os.environ, self.env, clear=True):
+        with patch.object(os, 'environ', self.env):
             return verify_upstream(repo or self.repo, expected_tree=self.tree)
 
     def test_fixture_copy_cannot_mutate_seed_bytes_or_index(self):
@@ -276,6 +281,28 @@ class FrozenUpstreamTests(unittest.TestCase):
         self.assertEqual(seed_index.read_bytes(), original_index)
         with self.assertRaisesRegex(ValueError, 'upstream index'):
             self.verify()
+
+    def test_carrier_scans_use_fixture_index_with_empty_git_config(self):
+        # Only the explicit child environment selects this second, real index.
+        # An inherited process environment would scan the original index instead.
+        env = self.env.copy()
+        env['GIT_INDEX_FILE'] = str(self.repo / '.git' / 'alternate-index')
+        slot = int(env.get('GIT_CONFIG_COUNT', '0'))
+        env['GIT_CONFIG_COUNT'] = str(slot + 1)
+        env[f'GIT_CONFIG_KEY_{slot}'] = 'hypercine.empty'
+        env[f'GIT_CONFIG_VALUE_{slot}'] = ''
+        cases = [('policy.md', unregistered_carriers),
+                 ('policy.cpp', unregistered_compiled_carriers),
+                 ('policy.py', unregistered_python_carriers)]
+        for name, _ in cases:
+            (self.repo / name).write_text(FROZEN_UPSTREAM_BASELINE + '\n', encoding='utf-8')
+        subprocess.run(['git', '-C', str(self.repo), 'add', '--', *(name for name, _ in cases)],
+                       capture_output=True, check=True, env=env, timeout=30)
+        with patch.object(os, 'environ', env):
+            for name, scan in cases:
+                with self.subTest(name=name):
+                    self.assertEqual(scan(self.repo), [name])
+        self.assertEqual(self.git('ls-files', '-z'), b'upstream/reference.txt\0')
 
     def test_clean_reference_passes(self):
         self.assertEqual(self.verify(), self.tree)
@@ -555,7 +582,7 @@ class DocumentedPinTests(unittest.TestCase):
             subprocess.run(['git', '-C', str(root), 'add', '--',
                             historical_name, *policy_names], capture_output=True,
                            check=True, env=environment, timeout=30)
-            with patch.dict(os.environ, environment, clear=True):
+            with patch.object(os, 'environ', environment):
                 self.assertEqual(unregistered_carriers(root), policy_names)
                 # Classifying a current carrier means naming its expected pin.
                 with patch.dict(DOCUMENTED_PINS,

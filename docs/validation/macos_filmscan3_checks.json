@@ -1,50 +1,155 @@
 {
   "copyright": "Copyright (c) 2026 HyperCine Contributors.",
   "license": "MIT OR Apache-2.0",
-  "measured_utc": "2026-10-15T06:50:28.770125+00:00",
+  "measured_utc": "2026-12-28T20:07:40+00:00",
+  "source_commit": "59483d955c661ae38ab8c27debcce2a8a684b2fa",
+  "source_tree": "b1c9a237fc1fe4b4864fe53a024916feee98e2e6",
+  "source_dirty": false,
+  "scope": "Autonomous CPU FilmScan 3, 1920x1080 BGRA8 to progressive YUV422 p10 GOP1",
+  "platform": "macOS 26.5.2 arm64",
+  "device": "Apple M2 Pro",
+  "compiler": "AppleClang 21.0.0",
+  "cmake": "3.31.5",
+  "ninja": "1.13.2",
+  "encoder_sha256": "4c5bec43d18189fe39a6bbfda0b580e8faa58fb04a10b8be9e1fccdb62684817",
+  "probe_sha256": "0889f742092cf579b2a892b31ffe9ed72325d0f8c179234197a6e8e6955341a2",
+  "tool_identity_scope": "File hashes verified before and after each CLI run. No executable snapshots.",
   "legacy_q2_packets_unchanged": 27,
+  "legacy_q2_reference": "docs/validation/macos_variable_size_2026-10-15.json",
   "ctest": {
-    "build": {
-      "passed": 25,
+    "release": {
+      "passed": 256,
       "failed": 0,
-      "log_sha256": "1ae6830967a7bea6c3e4f25e396a66e29e40f2e074bd60d14b70b9b62ec11185"
+      "skipped": 0,
+      "seconds": 340.21,
+      "log_sha256": "6374bb11f3fa34e948d54489aa2f182c6a68d8ce08876d555104815aef1674df",
+      "q2_packets_verified": 27,
+      "junit_sha256": "b59070729b52da5d9fbf564aa9ad2327e344e0e47add8f7981e18fce65501d98",
+      "required_external_decode": true
     },
-    "build-sanitized": {
-      "passed": 25,
+    "relwithdebinfo_asan_ubsan_focused": {
+      "passed": 15,
       "failed": 0,
-      "log_sha256": "22adc356e2c357d75ca56b40f51bfe9a1a543eaa0d152912d3e8fe6504dfa611"
+      "skipped": 0,
+      "seconds": 191.27,
+      "log_sha256": "7dcd7d44cb73f7118cc9d749d1d7ef504776da9f98b2ef06e1a8892306bbfcd5",
+      "q2_packets_verified": 27,
+      "tests": [
+        "filmscan3_planes_domain",
+        "windows_reference_inputs",
+        "filmscan3_autonomous_manifest",
+        "filmscan3_sequence_manifest",
+        "filmscan3_actual_tier_a",
+        "filmscan3_actual_sequence",
+        "filmscan3_external_decode",
+        "standalone_external_decode",
+        "standalone_external_256x256",
+        "standalone_external_1920x1080",
+        "standalone_external_128x24",
+        "standalone_external_384x40",
+        "standalone_external_4096x24",
+        "standalone_external_128x4096",
+        "standalone_external_2048x1024"
+      ],
+      "leak_detection": false
     }
   },
-  "reports": {
-    "tier_a": {
-      "sha256": "2a4b6d3b5723e2eb520114a99e00bfdbefdaa8c5d48f5facf43726631e41d2ac",
-      "frames": 16,
-      "status": "PASS"
+  "archives": {
+    "tier-a": {
+      "bytes": 86987753,
+      "sha256": "fdc9cd0e881db417e23423c8cd3f9f1e27161f2c946e40edfa2bcb8b56d58dcf",
+      "verified_artifacts": 280
     },
     "sequence": {
-      "sha256": "5287a9ea2e41b8aa1a6d92118c399e98d689c2fcec97541aa0333e0ac96f1b9e",
-      "frames": 120,
-      "status": "PASS"
-    },
-    "sequence_injected": {
-      "sha256": "9e6eb651248b36f38887efdf71b46aa58e83b1c307ba95e407fd45f2ccca9126",
-      "frames": 120,
-      "status": "PASS"
+      "bytes": 317566878,
+      "sha256": "9667d078ca54dccaf4f849f0136a5a8aae674c2c5e603e29b6cfc225aab21b06",
+      "verified_artifacts": 480,
+      "verified_checksum_entries": 482
     }
   },
-  "sequence_archive": {
-    "bytes": 317566878,
-    "sha256": "9667d078ca54dccaf4f849f0136a5a8aae674c2c5e603e29b6cfc225aab21b06",
-    "actual_sample_files_verified": 480,
-    "sha256sums_entries_verified": 482
+  "variable_metadata_bytes": {
+    "GUID": 16,
+    "DATE": 10,
+    "TIME": 8,
+    "TIMC": 11
   },
-  "windows_gopro_decoder": {
-    "status": "PASS",
-    "evidence": "macos_filmscan3_windows_decoder.json",
-    "code_commit": "a11fcdd548ef039d686489064c5719bc26582eb9",
-    "ctest_passed": 6,
-    "ctest_failed": 0
+  "normalized_cases": 136,
+  "distinct_input_sha256": 120,
+  "tier_a_input_sha256_matches_sequence_prefix": true,
+  "reports": {
+    "tier_a": {
+      "status": "PASS",
+      "sha256": "29fd7d4c1c5e45f37898164aebfd36f87b7c2a5a4930c3e5923bfd7928eaf603",
+      "trace_sha256": "385b8994330a1c673cff0da192a5bfc6467cea2f296f6a03a4650dca81e8aca3",
+      "frames": 16,
+      "normalized_samples": 16,
+      "coefficient_hashes": 480,
+      "framed_band_pairs": 480,
+      "overbitrate_zero_frames": 16,
+      "injected_raw_matches": null
+    },
+    "sequence": {
+      "status": "PASS",
+      "sha256": "8204fb2fecaeec71d34e9da9fb118cc2cdfc6e73426ccb65e3bf00e29a0b4e13",
+      "trace_sha256": "a64550be6dc7f6c85c358acb4bb2969688cb3e60ef36d767ba2832ad80da6f5e",
+      "frames": 120,
+      "normalized_samples": 120,
+      "coefficient_hashes": 3600,
+      "framed_band_pairs": 3600,
+      "overbitrate_zero_frames": 120,
+      "injected_raw_matches": null
+    },
+    "sequence_injected": {
+      "status": "PASS",
+      "sha256": "2360cc3db25ef4c6aac44ef3dca3a6973c603bab03f9ce6d4d9cd9b16a5dbde0",
+      "trace_sha256": "a64550be6dc7f6c85c358acb4bb2969688cb3e60ef36d767ba2832ad80da6f5e",
+      "frames": 120,
+      "normalized_samples": 120,
+      "coefficient_hashes": 3600,
+      "framed_band_pairs": 3600,
+      "overbitrate_zero_frames": 120,
+      "injected_raw_matches": 120
+    }
   },
-  "unquantized_windows_intermediates": "PENDING; not inferred from quantized hashes",
+  "ffmpeg_compatibility_only": {
+    "version": "7.0",
+    "ffmpeg_sha256": "326895b16940f238d76e902fc71150f10c388c281985756f9850ff800a2f1499",
+    "report_sha256": "d963f82709a1d693c654c0932d3fcb7919f190f4e640a01e6ee1118e8fded2a2",
+    "tier_a": [
+      {
+        "frame_index": 0,
+        "decoded_sha256": "ab5fd41c064b943e53877d0ba6106614e1983d9c0d2701e255a632564b95f774",
+        "yuv_p10_psnr_db": 75.53362692113073
+      },
+      {
+        "frame_index": 3,
+        "decoded_sha256": "254424357dd387cfdb7a1c33d8648e4215b753e897c7e9a7e104922d6de1bb51",
+        "yuv_p10_psnr_db": 62.00706466253006
+      },
+      {
+        "frame_index": 6,
+        "decoded_sha256": "f861aa580c626199c4c2bbc8874c72dc2c68dd51ffefa225d30f9b43b21bed44",
+        "yuv_p10_psnr_db": 56.64457590340334
+      },
+      {
+        "frame_index": 13,
+        "decoded_sha256": "9ddd3b5550d0c01971ae37429ccead94d42f767c86d0b99aec53a99241209b31",
+        "yuv_p10_psnr_db": 59.088665744317204
+      }
+    ]
+  },
+  "negative_controls": {
+    "missing_file": "rejected before encode",
+    "unbound_manifest": "rejected before encode",
+    "rebound_wrong_quant": "rejected after encode",
+    "exit_codes": [
+      1,
+      1,
+      1
+    ],
+    "reports_written": 0
+  },
+  "windows_gopro_decoder": "NOT_RUN on this head. Historical two-packet result in macos_filmscan3_windows_decoder.json.",
+  "unquantized_windows_intermediates": "PENDING",
   "performance_claim": false
 }
