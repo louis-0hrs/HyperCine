@@ -101,8 +101,8 @@ class Vc5CommandBindingTests(unittest.TestCase):
             'test_vc5_inspect_optimized': (command('test_vc5_inspect.py', True), 30),
             'test_vc5_inspect_mutations': (command('test_vc5_inspect_mutations.py', False), 30),
             'test_vc5_inspect_mutations_optimized': (command('test_vc5_inspect_mutations.py', True), 30),
-            'test_vc5_synthetic_ledger': (command('test_vc5_synthetic_ledger.py', False), 120),
-            'test_vc5_synthetic_ledger_optimized': (command('test_vc5_synthetic_ledger.py', True), 120),
+            'test_vc5_synthetic_ledger': (command('test_vc5_synthetic_ledger.py', False), 360),
+            'test_vc5_synthetic_ledger_optimized': (command('test_vc5_synthetic_ledger.py', True), 360),
             'test_vc5_artifact_scan': (command('test_vc5_artifact_scan.py', False), 30),
             'test_vc5_artifact_scan_optimized': (command('test_vc5_artifact_scan.py', True), 30),
             'test_vc5_artifact_scan_mutations': (command('test_vc5_artifact_scan_mutations.py', False), 45),
@@ -794,7 +794,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
             self.assertEqual(registered[name], timeout, name)
         self.assertGreaterEqual(compared, 120)
         for name in ('test_generation_control', 'test_generation_control_optimized'):
-            self.assertEqual(registered[name], 300)
+            self.assertEqual(registered[name], 900)
 
     def test_required_command_coverage_and_runner_order(self):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}

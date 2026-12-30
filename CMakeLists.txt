@@ -161,7 +161,7 @@ function(hypercine_register_sdk_free_contracts)
         test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
         PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
     set_tests_properties(test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
-        PROPERTIES TIMEOUT 120)
+        PROPERTIES TIMEOUT 360)
     add_test(NAME test_vc5_artifact_scan COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan.py")
     add_test(NAME test_vc5_artifact_scan_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
@@ -333,7 +333,7 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_generation_control_optimized
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_generation_control.py")
     set_tests_properties(test_generation_control test_generation_control_optimized
-        PROPERTIES LABELS "validation;quality-control" TIMEOUT 300)
+        PROPERTIES LABELS "validation;quality-control" TIMEOUT 900)
     # Recorded RCA-159 band-0 witness (#234). Recomputed statistics and the
     # sanitized records only; no private corpus and no GPU are involved.
     add_test(NAME test_rca159_witness_contract

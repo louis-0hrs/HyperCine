@@ -335,8 +335,8 @@ VC5_TEST_SPECS = {
     'test_vc5_inspect_optimized': ('test_vc5_inspect.py', True, 30),
     'test_vc5_inspect_mutations': ('test_vc5_inspect_mutations.py', False, 30),
     'test_vc5_inspect_mutations_optimized': ('test_vc5_inspect_mutations.py', True, 30),
-    'test_vc5_synthetic_ledger': ('test_vc5_synthetic_ledger.py', False, 120),
-    'test_vc5_synthetic_ledger_optimized': ('test_vc5_synthetic_ledger.py', True, 120),
+    'test_vc5_synthetic_ledger': ('test_vc5_synthetic_ledger.py', False, 360),
+    'test_vc5_synthetic_ledger_optimized': ('test_vc5_synthetic_ledger.py', True, 360),
     'test_vc5_artifact_scan': ('test_vc5_artifact_scan.py', False, 30),
     'test_vc5_artifact_scan_optimized': ('test_vc5_artifact_scan.py', True, 30),
     'test_vc5_artifact_scan_mutations': ('test_vc5_artifact_scan_mutations.py', False, 45),
@@ -784,9 +784,10 @@ REQUIRED_COMMAND_SPECS = {
     'test_compare_sdk_oracle_optimized': (('{python}', '-B', '-O', '{source}/tests/test_compare_sdk_oracle.py',), ('reference-oracle',), 120),
     'test_cuda_host_compiler_contract': (('{python}', '-B', '{source}/tests/../ci/test_cuda_host_compiler.py',), ('toolchain', 'validation',), 900),
     # #383 S3: each generation-control run measured ~234 s on Windows; the
-    # registered ceiling is 300 s, not the 120 s static tier.
-    'test_generation_control': (('{python}', '-B', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 300),
-    'test_generation_control_optimized': (('{python}', '-B', '-O', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 300),
+    # registered ceiling is now 900 s after a 281 s solo and >300 s loaded
+    # observation on a contended 16-vCPU Windows guest (2026-12-30).
+    'test_generation_control': (('{python}', '-B', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 900),
+    'test_generation_control_optimized': (('{python}', '-B', '-O', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 900),
     # #383: the native CPU generation contract binds both Python modes to the
     # built probe executable; the registered ceiling is 120 s.
     'cpu_generation_contract': (('{python}', '-B', '{source}/tests/test_cpu_generation_control.py', '{target:cpu_generation_probe}',), ('cpu', 'quality-control',), 120),

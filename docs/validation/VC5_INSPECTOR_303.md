@@ -196,7 +196,14 @@ aggregate deadline plus startup, hashing and output, while packet-only and
 inspector callers keep their smaller bounds. On timeout the ledger CLI prints
 the fixed `{"error":"LEDGER_REFUSED","reason":"GIT_IDENTITY_TIMEOUT"}` and exits
 1 without emitting a ledger; neither the command nor a path is echoed. The
-registered CTest `TIMEOUT 120` for the ledger pair is unchanged.
+registered CTest timeout for the ledger pair was `TIMEOUT 120` at this slice.
+On 2026-12-30 the real-Git delay fixtures drove two standalone runs of the
+29-test suite to 115.26 s and 119.04 s on a 16-vCPU Windows guest, and a
+two-job strict gate hit `Timeout 120.04 sec` in normal mode while the
+optimized pair passed in 115.79 s. The registered ceiling is now 360 s in
+`CMakeLists.txt`, `ci/run_standalone.py` and `ci/test_standalone_gate.py`,
+about 3x the slowest measured value; the suite, its assertions and its fixture
+deadlines are unchanged.
 
 ### Verify a receipt instead of trusting it
 
@@ -472,7 +479,7 @@ The standalone mandatory list contains all twelve VC-5 names (the ten
 inspector/ledger/scanner names plus the two S4 encoder names), and
 `validate_vc5_commands` binds each name to exactly one CTest entry: the exact
 command array, the `{validation, vc5-structure}` label set and the numeric
-timeout (30 s, 120 s for the ledger pair, 45 s for the mutation pair). The
+timeout (30 s, 360 s for the ledger pair, 45 s for the mutation pair). The
 encoder target is derived from the resolved build directory and compared through
 the path class, `.exe` included on Windows, so no host-specific absolute path
 is hardcoded. A missing or duplicate entry or a wrong option, file, label,
@@ -1209,8 +1216,10 @@ guard: the newline-root privacy subcase runs only where the host filesystem
 permits newline path components (POSIX), and the symbolic-link controls run
 only where symlinks can be created. On Windows the newline subcase is not
 executed rather than failing the whole suite, and symlink controls run when the
-host allows them. The scanner contract now runs 20 tests in normal and
-optimized Python.
+host allows them. The scanner contract now runs 23 tests in normal and
+optimized Python; see [Windows file admission assessment for the artifact
+scan](#windows-file-admission-assessment-for-the-artifact-scan) for the
+device, directory-context, `ENTRY_UNAVAILABLE` and Windows junction controls.
 
 Run the scanner contract, its mutation suite, the gate mirror and the focused
 CTest selection:
@@ -1542,3 +1551,45 @@ ceiling of about 3x that value, while the rejected 60 s ceiling left no
 headroom for the 60.06 s observation. The fresh strict serial gate on the
 exact final head is recorded on the pull request; the host-specific gate
 log and build directory stay outside the repository.
+
+## Windows file admission assessment for the artifact scan
+
+The [#861](https://github.com/louis-0hrs/HyperCine/pull/861) Windows file
+admission assessment covers the inspector's bounded reader. The sibling
+`tools/vc5_artifact_scan.py` admits its root and entries differently: the root
+and each entry are classified with `os.lstat`/`os.fstat`, and an entry is
+opened only after the regular-file check. The existing POSIX-side contract
+tests already cover a directory entry, a symlink entry, missing/file/symlink
+roots and a context-directory refusal; they run no device root, and the three
+`ENTRY_UNAVAILABLE` raise sites had no control. A Windows x86_64,
+CPython 3.12.10, CPU-only assessment measured:
+
+- **Device roots.** `os.devnull` (`nul`) and `CON` are refused
+  `ROOT_UNAVAILABLE` without reading on Windows; `/dev/null` behaves the same
+  on POSIX. The CLI returns the fixed `{"error":"SCAN_REFUSED"}` with exit 2
+  for `--root` set to the device.
+- **Context directory.** `--context <directory>` returns the same fixed
+  `SCAN_REFUSED` and exit 2 on every platform although the exception class
+  differs: Windows `os.open` raises `PermissionError`, Linux raises
+  `IsADirectoryError` from `os.fdopen`, and an open POSIX directory is refused
+  `REGULAR_FILE_REQUIRED` after `fstat`. All map to the same CLI refusal
+  without echoing the path.
+- **Entry failures.** Injected `PermissionError` or `OSError` from `os.lstat`,
+  `os.open` (the Windows sharing-violation shape), or the read is folded into
+  `ENTRY_UNAVAILABLE`; the opened descriptor is closed on the read-failure
+  path, and the CLI prints the fixed refusal without the entry name or path.
+- **Links.** A symlink entry is refused `SYMLINK_ENTRY` where the host can
+  create one. On Windows a junction is not an `S_IFLNK` in `lstat`: a junction
+  entry is refused `NONREGULAR_ENTRY`, and a junction root is admitted (the
+  scan of the junction equals the scan of its target), whereas a POSIX symlink
+  root is refused `ROOT_UNAVAILABLE`. The junction root admission is measured
+  and bound by a Windows-only control, not a production change; the root
+  remains a static caller-owned directory as stated above.
+
+No production code changed. Six disposable source mutants each turned one new
+control red and were restored byte-identically: re-raise from the `os.open`
+refusal site, re-raise from the read refusal site, drop the `finally` close,
+drop `OSError` from the CLI refusal catch, refuse a junction root, and
+reclassify a junction entry as `SYMLINK_ENTRY`. The scanner contract now runs
+23 tests in normal and optimized Python; the 17 registered scanner mutations
+and their counts are unchanged.
