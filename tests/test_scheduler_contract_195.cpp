@@ -621,7 +621,7 @@ int main(int argc, char** argv) {
         std::printf("SCHEDULER-CONTRACT FAIL usage: %s <workers>\n", argc ? argv[0] : "test");
         return 2;
     }
-    const auto workers = std::stoul(argv[1]);
+    const std::size_t workers = std::stoul(argv[1]);
     if (workers != 1 && workers != 2 && workers != 4 && workers != 16) {
         std::printf("SCHEDULER-CONTRACT FAIL unsupported worker count %zu\n", workers);
         return 2;
