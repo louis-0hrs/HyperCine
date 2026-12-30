@@ -29,6 +29,10 @@ spec.loader.exec_module(t)
 
 # (rule, source text, replacement, test class, test that must fail)
 MUTATIONS = (
+    ('even_sign',
+     'value = sat(before - after)',
+     'value = sat(after - before)',
+     'DocumentedContract', 'test_even_lane_sign_and_rounding'),
     ('rounding',
      'value = sat(value + rules.rounding) >> rules.shift',
      'value = sat(value + 0) >> rules.shift',
@@ -62,9 +66,13 @@ MUTATIONS = (
      'anchor = len(lowlow) - 2',
      'DocumentedContract', 'test_bottom_anchor_is_h1_not_h2'),
     ('vertical',
-     'even = floor_shift(lowlow[row] - lowlow[row + 2] + 4, 3)',
-     'even = floor_shift(lowlow[row] - lowlow[row + 1] + 4, 3)',
-     'DocumentedContract', 'test_documented_vertical_boundary_disagrees_with_source'),
+     '        center = row\n',
+     '        center = row + 1\n',
+     'DocumentedContract', 'test_vertical_lowpass_lags_highpass'),
+    ('vertical_highpass',
+     ' - highlow[row]) >> 1',
+     ' - highlow[row - 1]) >> 1',
+     'DocumentedContract', 'test_vertical_interior_first_and_last_highpass'),
     # The right border has no Rules switch; its scale restore is pinned by the
     # one test that asserts both the doubled and the saturated result.
     ('right_border',

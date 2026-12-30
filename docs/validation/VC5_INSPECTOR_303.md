@@ -29,8 +29,10 @@ their CLI invocations.
 
 Exit **1** means demonstrated syntax/claim/reference failure; **2** means
 blocked/refused input or missing prerequisite; **3** means unqualified or
-not applicable. This first slice never emits top-level PASS or exits zero.
-Argument-parser usage errors produce fixed INSPECTION_REFUSED JSON and exit 2,
+not applicable. This first slice never emits top-level PASS, and its inspection
+mode never exits zero; only a successful report re-derivation below exits **0**,
+and that prints no verdict. Argument-parser usage errors produce fixed
+INSPECTION_REFUSED JSON and exit 2,
 without echoing argv or private values. --help remains usable; long-option
 abbreviations are disabled. Parser diagnostics are independent of argument size.
 Syntax.status PASS
@@ -108,6 +110,41 @@ implied. FAIL takes precedence over BLOCKED, then UNQUALIFIED and NOT_APPLICABLE
 Fixed reasons and constrained context fields prevent diagnostics echoing raw
 input, paths or decoder messages; hashes do not prove semantic correctness.
 
+## Re-derive a recorded report
+
+An emitted report is a claim, so `--verify-report` re-derives it instead of
+believing it. Supply the same immutable packet and context, and the recorded
+report file:
+
+```sh
+python3 -B tools/vc5_inspect.py --input sample.bin --context context.json \
+    --verify-report report.json
+```
+
+`verify_report(document, data, context)` is the pure form. It requires the
+recorded document to be an object within the same 32 KiB serialized output
+budget, recomputes `evidence(data, context)` and compares deterministic compact
+JSON encodings of both documents. The encoding is type-strict: `true` is not
+`1`, `1` is not `1.0`, and the same holds at every nested field, so a nested
+integer-to-boolean or integer-to-float substitution cannot pass as Python
+equality would. A non-finite constant or another unserializable document value
+is refused as `REPORT_BUDGET`. Any difference is refused with
+`REPORT_REDERIVATION_MISMATCH`; a non-object is `REPORT_OBJECT`. The report
+file is parsed with duplicate-key and non-finite-constant rejection
+(`DUPLICATE_JSON_KEY`, `REPORT_JSON`), and malformed JSON is `REPORT_JSON`.
+Because the comparison covers every field, a flipped `verdict`, a rewritten
+`checks`/`coverage`/`claim_classes` row, a mutated `procedure`, a swapped
+`decoder` assertion, an altered `input` hash or size, an added or removed key,
+and an `inspector_sha256` from a different inspector all fail the same way.
+The report is never echoed: the CLI prints only
+`{"error":"REPORT_REJECTED","reason":<code>}` and exits **1**. A successful
+re-derivation prints `{"status":"VERIFIED","reason":"REPORT_REDERIVED"}` and
+exits **0**. An unreadable report file, or a missing `--input`/`--context`,
+stays a prerequisite refusal (INSPECTION_REFUSED, exit 2), and the report path
+never appears in output. This proves reproducibility of the recorded structure
+only; it does not turn any report into conformance, decoder or pixel evidence.
+`evidence()` is unchanged, so an emitted report still re-derives byte-for-byte.
+
 ## Reproduce the synthetic packet and ledger
 
 The [synthetic generator](../../tools/vc5_synthetic_packet.py) from
@@ -142,6 +179,77 @@ interpretations, and a top-level `BLOCKED` verdict (exit 2). The generator's
 `BLOCKED_REFERENCE` label is not a conformance result. Its successful exit means
 only that it emitted an artifact; it has not decoded any pixels.
 
+### Git identity budget
+
+`repository_identity()` gives both read-only Git probes (one `rev-parse` and one
+`status --porcelain --untracked-files=normal` with
+`--no-optional-locks` before the subcommand) one shared aggregate wall-clock
+deadline of `IDENTITY_TIMEOUT_S` = 12 s. The two probes together measured at most
+0.78 s + 1.89 s cold on an 8-vCPU guest, leaving headroom; a hung probe is
+killed at the aggregate deadline instead of stalling the ledger. Probe output
+goes to a temporary regular file rather than a pipe, so a child that inherits
+the handle (for example an fsmonitor hook) cannot hold the timeout open past
+the aggregate deadline. This is a
+wall-clock bound, not a semantic gate: a valid emission can take more than the
+former fixed 8 s test cap, so ledger CLI callers get an outer allowance of the
+aggregate deadline plus startup, hashing and output, while packet-only and
+inspector callers keep their smaller bounds. On timeout the ledger CLI prints
+the fixed `{"error":"LEDGER_REFUSED","reason":"GIT_IDENTITY_TIMEOUT"}` and exits
+1 without emitting a ledger; neither the command nor a path is echoed. The
+registered CTest `TIMEOUT 120` for the ledger pair is unchanged.
+
+### Verify a receipt instead of trusting it
+
+The same generator re-derives a receipt instead of accepting it as written:
+
+```sh
+python3 -B tools/vc5_synthetic_packet.py --verify "$scratch/ledger.json"
+```
+
+Pass one nonempty path after `--verify`. Prefix a filename that begins with
+`-` with `./`. Use `--help` or `--packet` alone. Mixed modes, missing arguments
+and `--verify=...` return exit 1 and a fixed `VERIFY_ARGUMENTS` refusal on
+stdout. They leave stderr empty and never print the supplied path.
+
+It exits 0 only when the receipt's recomputable claims match this tree again:
+the packet byte count/SHA-256/hex, the six-file working manifest and its
+digest, the expectation rows, the blocked-reference label, the limits, the
+standard and the schema/scope. Comparison is type-strict at every nested field
+(`true` is not `1`, `1` is not `1.0`) and rejects non-finite constants. A
+`conformance` value other than `BLOCKED_REFERENCE`, a forged packet digest, an
+altered or dropped inventory entry, an added top-level claim, a missing key, a
+mutated expectation/limit/edition/schema/scope or a malformed identity field is
+refused with a fixed reason code and exit 1. A duplicate JSON key, a non-finite
+constant and invalid JSON are `LEDGER_JSON`; an oversized receipt is
+`LEDGER_BUDGET`; an unreadable, non-regular or directory path is
+`LEDGER_UNREADABLE` and is read through a bounded nonblocking open with a
+same-descriptor `fstat` regular-file check before the 1 MiB read cap, so a POSIX
+FIFO with no writer cannot block it. None of these refusals echoes the receipt
+path or a receipt value.
+
+Each claim row is `VERIFIED`, `REFUSED` or `SHAPE_ONLY`. Derived claims are
+re-derived from the current tree and are `VERIFIED` only on an exact typed
+match. Repository `commit`/`committed_tree`/`dirty` and interpreter identity are
+historical recorded metadata: only their shape is checked, so their rows are
+`SHAPE_ONLY` (or `REFUSED` when malformed), never `VERIFIED`, and a well-formed
+receipt that misstates its checkout or interpreter is not detected here. This
+mode runs no Git probe and starts no second subprocess. A `VERIFIED` receipt is
+still not a conformance, decoder, GoPro or pixel result; equality proves
+identity only. The ledger from #459, the aggregate identity deadline from #456
+and the report re-derivation from #462 are consolidated on one current-main
+branch with these corrected controls.
+
+The ledger suite adds controls for the same contracts: one shared aggregate
+deadline across both probes, refusal when the budget is exhausted before the
+second probe, a real subprocess delayed-Git fixture (a `core.fsmonitor` hook
+sleeping 8.5 s inside the 12 s aggregate budget, whose emission exceeds the old
+8 s outer cap), bounded termination of a hung probe, timeout refusal with no
+emitted ledger, a type-strict receipt re-derivation with nested substitutions
+and an in-memory mutant restoring Python equality, `SHAPE_ONLY` recorded
+metadata versus `VERIFIED` derived claims, bounded regular-file receipt reads
+(nonregular-before-read, POSIX FIFO and directory refusal), and no-path
+stderr/stdout refusals.
+
 ## Tests and CTest registration
 
 Run the inspector suites normally and with `python3 -O`:
@@ -151,13 +259,18 @@ python3 -B tests/test_vc5_inspect.py -v
 python3 -B tests/test_vc5_inspect_mutations.py -v
 ```
 
-41 contract tests cover structure positives, malformed framing/header/chunks,
+48 contract tests cover structure positives, malformed framing/header/chunks,
 PatternWidth context, both prescale interpretations, dialect claims, parts,
 reference false-PASS controls, strict context fields and identities, budgets,
-privacy and finite CLI. Argument errors are refused even when the input and
-context files exist, because the other CLI cases pass missing files and a parser
-that silently accepted an invalid argument would still exit 2 through the later
-file error.
+privacy and finite CLI, plus report re-derivation: the positive re-derivation,
+eleven doctored claims, three non-object documents, an over-budget document, the
+CLI mismatch, nested boolean/integer and integer/float substitutions at six
+locations including the nested CLI rejection, a serialization failure,
+non-finite and malformed report JSON, a duplicate report key, an oversized
+report, a missing report and missing prerequisites. Argument errors are refused
+even when the input and context files exist, because the other CLI cases pass
+missing files and a parser that silently accepted an invalid argument would
+still exit 2 through the later file error.
 Review regressions include unsupported-body UNQUALIFIED, resource BLOCKED,
 known-dialect retention, real CLI unknown/malformed/private/oversized arguments,
 sanitized in-process parser behavior, working help, and a duplicated context key
@@ -172,19 +285,24 @@ partial-syntax coverage reason. The in-process CLI regressions assert the
 verdict-to-exit mapping (FAIL 1, BLOCKED 2, UNQUALIFIED 3), the `BLOCKED` verdict
 of a generic refusal report, and a deeply nested context refused within the
 16 KiB bound instead of escaping as a traceback.
-The 68 backward mutations include blanket-FAIL promotion and restoring default
-argparse argument echo. Among them, **every** refusal check of the inspector is
-removed at least once: 40 sites, 38 `require(...)` calls and 2 direct `raise
-Refusal(...)` refusals, including both `MISSING_HEADER` and both `INPUT_BUDGET`
+The 75 mutations include blanket-FAIL promotion, restoring default
+argparse argument echo and removing the report re-derivation, object, budget,
+strict-parse and CLI-argument checks. Among them, **every** refusal check of the
+inspector is removed at least once: 46 sites, 42 `require(...)` calls and 4
+direct `raise Refusal(...)` refusals, including both `MISSING_HEADER`, both
+`INPUT_BUDGET` and the report object, budget, re-derivation and strict-parse
 sites. Every mutation resolves exactly one source span. The two `MISSING_HEADER`
 removals select their independently indented complete lines and each leaves the
 other site intact. Ten further removals target checks
 that are not refusals: the unknown-dialect and already-FAIL guards of the
 mismatch predicate, the legacy dialect name, the ledger edition, the acceptance
 class, the coverage reason, both exit mappings, the refusal report's verdict and
-the `RecursionError` exception. They need in-process tests, because a mutant is
-never written to the tool file and every subprocess CLI test keeps loading the
-real one.
+the `RecursionError` exception. One further mutation replaces the canonical
+JSON comparison with the old Python-equality comparison instead of removing a
+check; it must fail the nested type-substitution controls, proving that
+restoring equality turns them red. They need in-process tests, because a mutant
+is never written to the tool file and every subprocess CLI test keeps loading
+the real one.
 The `RecursionError` removal is only observable where deep JSON nesting
 overflows the interpreter's recursion. CPython 3.15.2 parses the same input
 without raising it, so the harness probes the parser once and reports that one

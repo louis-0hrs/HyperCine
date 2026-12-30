@@ -1,6 +1,6 @@
 # HyperCine Architecture
 
-HyperCine contains an upstream-compatible **CUDA encoder**, an independent **SDK-free CPU encoder** with an optional experimental Apple **Metal frontend**, and separate decoder research. These paths are not yet one unified cross-platform codec runtime. The frozen GoPro SDK remains an unchanged reference, not an implementation to modify.
+HyperCine has an SDK-backed CUDA encoder, a separate SDK-free encoder with experimental GPU frontends, and an opt-in CPU decoder for a subset of legacy CFHD. The GoPro SDK stays frozen for scoped compatibility checks.
 
 This document distinguishes the general CineForm algorithm from features actually implemented and validated in HyperCine. For tested formats and host limitations, read [Compatibility](COMPATIBILITY.md).
 
@@ -37,10 +37,11 @@ interpretation makes one sample pass is not an acceptance procedure.
 | :--- | :--- | :--- |
 | Phase 3A.2c CUDA encoder | Windows / NVIDIA; BGRA8 → CFHD YUV422 FilmScan 3, GOP 1 | [Canonical reference record](../benchmarks/phase3a2c_release_candidate.json) |
 | Frozen GoPro SDK | CPU encode/decode reference with known decoder reproducibility concerns | [Upstream policy and investigation](UPSTREAM.md) |
-| SDK-free CPU encoder | Standalone fixed FS3-Q2 and stateful FilmScan 3 paths; separately scoped tests | [Standalone](MACOS_STANDALONE_ENCODER.md) · [FilmScan 3](MACOS_FILMSCAN3_CPU.md) |
-| Experimental Metal frontend | Color and forward-wavelet work for SDK-free FilmScan 3; host quantization and packaging remain | [Metal implementation report](MACOS_METAL_BACKEND.md) |
+| SDK-free CPU encoder | Six stateful scalar qualities and a separate fixed FS3-Q2 path | [Session policy](ENCODER_PROFILE_SESSIONS.md) · [Packet tests](P6_SIX_PROFILES_46.md) |
+| Experimental SDK-free GPU frontends | CUDA and Metal sessions admit BGRA8 FilmScan 3 on selected geometries. OpenCL and Vulkan have separate stage tests. | [Backend scope](COMPATIBILITY.md) · [Metal native-plane audit](validation/metal-logs/2026-12-30-native-planes.md) |
+| Native CPU decoder | Explicit `CpuHost` output at four scales | [Full](validation/CPU_HOST_PICTURE.md) · [Half, Quarter and Eighth](validation/CPU_HOST_REDUCED.md) |
 | Portable decode scheduling | Synthetic dependency graph; **not yet a CFHD decoder** | [Task graph](DECODE_TASK_GRAPH_147.md) |
-| Vulkan / complete GPU decode | Not a qualified mainline release feature | [Compatibility](COMPATIBILITY.md) |
+| Complete GPU decode | No qualified device picture path | [Compatibility](COMPATIBILITY.md) |
 
 **Key distinction:** The encoder's bitstream-equivalence benchmark and a decoder's pixel/release-safety gate answer different questions. An identical compressed sample can still trigger a reference-decoder failure; see [#120](https://github.com/louis-0hrs/HyperCine/issues/120).
 
@@ -184,9 +185,37 @@ The upstream reference code (`upstream/`) is organized as follows:
 
 **CUDA Phase 3A.2c (`src/core/phase3a_encoder.cpp`, `src/core/phase2d_encoder.cpp`):** The host handles the reference encoder state, pageable/pinned staging where applicable, scheduling, and final CFHD sample assembly. CUDA kernels perform color conversion, forward 2-6 wavelet decomposition with per-frame quantization, and highpass entropy encoding. Frontend work for frame `k+1` can overlap later stages for frame `k` across frame slots. The entropy stage uses a cached CUDA Graph; rate-control updates occur outside the captured entropy graph.
 
-**Separate SDK-free standalone (`src/cpu/`, `src/core/standalone_encoder.cpp`, `src/core/filmscan3_encoder.cpp`):** This encoder is independent of GoPro SDK linkage. Its scalar CPU routines perform format-specific conversion and wavelet processing. Optional `HYPERCINE_ENABLE_METAL=ON` adds the experimental macOS FilmScan 3 GPU frontend; quantization, stateful rate control, VLC/packet writing and metadata remain host-side. Its validation domain is narrower than the CUDA throughput matrix.
+**SDK-free encoder.** The stateful writer in `src/core/filmscan3_encoder.cpp` serves all six qualities. Experimental GPU frontends can supply wavelet coefficients. Quantization, rate control, entropy coding and packet assembly remain on the host. The [session policy](ENCODER_PROFILE_SESSIONS.md) controls which combinations callers may select.
 
-**Decoder research:** The reference decoder uses the original GoPro SDK. A separate portable decode DAG models producer/consumer dependencies but does **not** yet parse, entropy-decode, reconstruct and output arbitrary CFHD frames. Draft decoder work should not be presented as a shipping backend. See [decoder scheduler design](WAVELET_DEPENDENCY_SCHEDULING_144.md) and [task graph](DECODE_TASK_GRAPH_147.md).
+### HyperCine decoder: opt-in native CPU host output
+
+The in-tree [`HyperCine::Decoder` facade](../include/hypercine/decoder.h) is
+available in SDK and standalone builds. Select `DecoderConfig::backend =
+DecodeBackend::CpuHost` and request `HostYUV422P10`, `TopDown`, `BT709`,
+`VideoSystems`, and the default `Automatic` strategy. `QueueDecode()` then
+completes synchronously. A `Ready` ticket borrows three aligned native-endian
+unsigned-word planes via `GetHostOutput()`: Y, Cb, Cr, with p10 in bits 0..9
+and top-down rows. Width is in samples; pitch is in bytes. No matrix, range,
+chroma resampling or active-metadata conversion is performed. Release the
+ticket after reading the planes, including failed tickets that own no planes.
+
+The [Full picture path](validation/CPU_HOST_PICTURE.md) accepts progressive
+spatial GOP1 legacy CFHD YUV422 p10 within the checked table-17/raw-LL profile.
+`DecodeRequest::resolution` defaults to `Full`. [Half, Quarter and Eighth](validation/CPU_HOST_REDUCED.md)
+stop reconstruction at the requested wavelet level. The coded limits of
+1920×1088 and 32 MiB still apply. The parser checks framing for all 30 bands,
+but skipped payloads receive no entropy validation. Across the three
+channels, Full runs nine inverse stages, Half runs six, Quarter runs three
+and Eighth runs none.
+VC-5, interlaced/FIELDPLUS, RGB/RGBA and other codebooks remain
+outside this profile.
+
+The default device path remains the [S1 foundation](https://github.com/louis-0hrs/HyperCine/pull/758):
+its CUDA stubs do not reconstruct a picture, and CUDA-encoder availability
+does not change this wiring. Without the device backend, the unchanged
+default `Initialize()` returns `BackendUnavailable`; no implicit CPU, GoPro
+SDK, or FFmpeg fallback runs. The portable [decode DAG](DECODE_TASK_GRAPH_147.md)
+is a separate producer/consumer model, not the synchronous CPU picture path.
 
 ### Concurrency and safety distinction
 

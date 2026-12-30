@@ -3,6 +3,23 @@
 
 # macOS decoder readiness — P7.A
 
+## Native audit update · 30 December 2026
+
+The [current CpuHost decoder](validation/CPU_HOST_PICTURE.md) supports a
+bounded legacy CFHD profile. On Apple M2 Pro the [public AVI
+audit](validation/macos-decode-p7/public-native-boundary-20261230.md)
+found 24 parseable packets and **zero native pictures** at each of Full,
+Half, Quarter and Eighth. The first refusal is a required input-format
+tag where the CPU profile accepts an optional advisory. The separate
+128×128 Windows control recovered exactly after every failed ticket.
+A [matched Windows Full reference](https://github.com/louis-0hrs/HyperCine/issues/47#issuecomment-8215937066)
+now covers all 24 originals. The [Apple inventory](https://github.com/louis-0hrs/HyperCine/issues/47#issuecomment-8216226608)
+also identifies an encoded channel number outside the current profile.
+CpuHost stops at the earlier input-format field. Native AVI pixel
+comparison and the P7.B implementation gates remain open.
+
+## October audit and proposed design
+
 Issue [#47](https://github.com/louis-0hrs/HyperCine/issues/47), 2026-10-16.
 Base: `5c87391` (protected main snapshot; decoder snapshots are pinned below).
 Scope: read-only architecture audit and independent public-fixture baseline.
@@ -22,9 +39,9 @@ branches. Findings apply to these revisions, not future PR updates.
 | `decode-phase3b2r` | `f433a7491b12b7e053fec0bab48b4ba784e7d3d9` | Same inspected facade/parser as b1; broader temporal research |
 | `decode-phase3b2a` | `1d78fc183ea28c4268345521e83fb2bca3226381` | FIELDPLUS/GOP2 capability, frame selection, separate fieldplus parser |
 
-The last revision is the detailed dependency reference below. Decoder files
-are absent from current main's SDK-free standalone encoder target. These older
-refs are architectural evidence, not an approved integration base.
+The last revision is the detailed dependency reference below. At the October
+snapshot the SDK-free standalone encoder target omitted the decoder files.
+The following inventory and proposals describe that historical snapshot.
 
 ## Dependency and build matrix
 

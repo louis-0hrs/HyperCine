@@ -130,6 +130,46 @@ jobs:
           python3 ci/check_cuda_build_inventory.py \
             --build-dir build-cuda --log build.log
 
+      - name: Configure SDK-free CUDA encoder compile gate
+        timeout-minutes: 5
+        # The upstream build above excludes the standalone frontend. Keep both
+        # configurations: this one only compiles the three #466 encoder targets.
+        run: |
+          cmake -S . -B build-cuda-standalone -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_CUDA_COMPILER="${CUDA_HOME}/bin/nvcc" \
+            -DCMAKE_CUDA_ARCHITECTURES=86 \
+            -DHYPERCINE_BUILD_UPSTREAM=OFF \
+            -DHYPERCINE_ENABLE_CUDA=ON \
+            -DHYPERCINE_BUILD_TESTS=ON \
+            -DHYPERCINE_BUILD_BENCHMARKS=OFF \
+            -DHYPERCINE_BUILD_STANDALONE=ON \
+            -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=OFF \
+            -DHYPERCINE_ENABLE_METAL=OFF \
+            -DHYPERCINE_ENABLE_VULKAN=OFF
+
+      - name: Compile the three standalone CUDA encoder targets
+        timeout-minutes: 10
+        run: |
+          set -o pipefail
+          cmake --build build-cuda-standalone --parallel 2 --target \
+            test_encoder_cuda_session test_encoder_cuda_native_planes \
+            test_encoder_cuda_profile_matrix 2>&1 | tee standalone-build.log
+
+      - name: Require standalone CUDA encoder inventory
+        timeout-minutes: 2
+        # Show-only reads actual registrations without executing GPU tests.
+        # Keep raw paths local; the checker emits only a portable receipt.
+        run: |
+          set -o pipefail
+          ctest --test-dir build-cuda-standalone -C Release --show-only=json-v1 \
+            > build-cuda-standalone/registered-tests.json
+          python3 ci/check_cuda_standalone_inventory.py \
+            --build-dir build-cuda-standalone \
+            --inventory build-cuda-standalone/registered-tests.json \
+            | tee standalone-inventory.json
+
       - name: Report build inventory
         if: always()
         # These numbers are published, so each one is taken from the artefact
@@ -156,7 +196,10 @@ jobs:
         uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
         with:
           name: cuda-build-log
-          path: build.log
+          path: |
+            build.log
+            standalone-build.log
+            standalone-inventory.json
           if-no-files-found: warn
           retention-days: 7
 
@@ -181,6 +224,8 @@ jobs:
         run: |
           set -o pipefail
           python3 ci/test_cuda_build_inventory.py 2>&1 | tee inventory-gate-selftest.log
+          python3 ci/test_cuda_standalone_inventory.py 2>&1 | tee -a inventory-gate-selftest.log
+          python3 -O ci/test_cuda_standalone_inventory.py 2>&1 | tee -a inventory-gate-selftest.log
 
       - name: Preserve selftest log
         if: always()
@@ -279,5 +324,95 @@ jobs:
         with:
           name: cuda-build-sm52-log
           path: build-sm52.log
+          if-no-files-found: warn
+          retention-days: 7
+
+  cuda-standalone-build:
+    # Issue #33/#759: hypercine_encode_filmscan3_cuda_audit exists only when
+    # HYPERCINE_BUILD_STANDALONE and HYPERCINE_ENABLE_CUDA are both ON, while
+    # both upstream-enabled CUDA compile jobs configure STANDALONE=OFF. Build
+    # only that audit target in the standalone+CUDA configuration and require
+    # its explicit target inventory. No GPU, corpus or FFmpeg is needed.
+    name: Linux GCC (CUDA-ON standalone compile-only)
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
+        with:
+          ref: ${{ inputs.checkout_ref || github.sha }}
+
+      - name: Verify upstream immutability
+        run: python3 ci/check_upstream_immutable.py
+
+      - name: Free runner disk space
+        run: |
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc \
+                      /opt/hostedtoolcache/CodeQL /usr/local/share/boost
+          sudo apt-get clean
+          df -h /
+
+      - name: Install pinned CUDA toolkit and build dependencies
+        run: |
+          wget -q https://developer.download.nvidia.com/compute/cuda/repos/ubuntu2404/x86_64/cuda-keyring_1.1-1_all.deb
+          echo "d2a6b11c096396d868758b86dab1823b25e14d70333f1dfa74da5ddaf6a06dba  cuda-keyring_1.1-1_all.deb" \
+            | sha256sum -c -
+          sudo dpkg -i cuda-keyring_1.1-1_all.deb
+          sudo apt-get update
+          sudo apt-get install --no-install-recommends -y \
+            "${CUDA_TOOLKIT_PACKAGE}" build-essential cmake ninja-build uuid-dev
+          echo "${CUDA_HOME}/bin" >> "$GITHUB_PATH"
+          df -h /
+
+      - name: Publish toolchain versions
+        run: |
+          echo "source_sha=$(git rev-parse HEAD)"
+          "${CUDA_HOME}/bin/nvcc" --version
+          "${CUDA_HOME}/bin/cuobjdump" --version
+          gcc --version | head -1
+          g++ --version | head -1
+          cmake --version | head -1
+          ninja --version
+          nproc
+
+      - name: Configure standalone CUDA-ON build (audit target)
+        run: |
+          cmake -S . -B build-cuda-standalone -G Ninja \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DCMAKE_EXPORT_COMPILE_COMMANDS=ON \
+            -DCMAKE_CUDA_COMPILER="${CUDA_HOME}/bin/nvcc" \
+            -DCMAKE_CUDA_ARCHITECTURES=86 \
+            -DHYPERCINE_BUILD_STANDALONE=ON \
+            -DHYPERCINE_BUILD_UPSTREAM=OFF \
+            -DHYPERCINE_ENABLE_CUDA=ON \
+            -DHYPERCINE_BUILD_TESTS=ON \
+            -DHYPERCINE_BUILD_BENCHMARKS=OFF \
+            -DHYPERCINE_ENABLE_METAL=OFF \
+            -DHYPERCINE_ENABLE_VULKAN=OFF
+
+      - name: Build the standalone CUDA audit target
+        run: |
+          set -o pipefail
+          cmake --build build-cuda-standalone \
+            --target hypercine_encode_filmscan3_cuda_audit \
+            --parallel "$(nproc)" -- -k 0 2>&1 | tee build-standalone.log
+
+      - name: Require the standalone CUDA target inventory
+        # A zero exit proves only that the requested target linked. Assert the
+        # executable, its link line, every translation unit in its compile
+        # closure, the audit compile definition and an embedded CUDA ELF
+        # cubin so narrowing the standalone or CUDA condition cannot stay
+        # green while deleting the #33/#759 coverage.
+        run: |
+          python3 ci/check_cuda_build_inventory.py --standalone-cuda \
+            --build-dir build-cuda-standalone --log build-standalone.log \
+            --cuobjdump "${CUDA_HOME}/bin/cuobjdump"
+
+      - name: Preserve build log
+        if: always()
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: cuda-standalone-build-log
+          path: build-standalone.log
           if-no-files-found: warn
           retention-days: 7
