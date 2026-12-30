@@ -1,0 +1,7 @@
+# Copyright (c) 2026 HyperCine Contributors.
+# Dual-licensed under the MIT License or Apache License, Version 2.0.
+# See LICENSE-MIT and LICENSE-APACHE for details.
+# tests/check_macos_metal_scratch.py checks the exact caller and embedded shader.
+/filmscan3_metal.mm text eol=lf
+/filmscan3.metal text eol=lf
+/filmscan3_msl.h.in text eol=lf
