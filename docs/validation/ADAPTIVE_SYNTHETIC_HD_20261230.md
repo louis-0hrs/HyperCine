@@ -222,3 +222,85 @@ and executable digests identify this run. Rebuilds and measured times
 may differ. Offline CSV validation checks the report, row pins and
 history. It cannot certify who ran a particular executable. No frames,
 packets, private paths or binaries are included.
+
+## Reproduce the synthetic order on Apple Silicon
+
+Use the [Apple build steps](ADAPTIVE_HD_20261230.md#reproduce-on-apple-silicon)
+through the export of `HYPERCINE_ADAPTIVE_PROBE`. Keep the fresh temporary
+directory `out` from that block. Skip the camera setup and the camera
+commands. The four input pictures are generated in memory. The paired
+run requires both Metal and a GPU OpenCL device on this Mac.
+
+```sh
+set -eu
+tool=tools/measure_synthetic_adaptive.py
+table=docs/validation/adaptive_synthetic_hd_20261230.csv
+for opt in -B -BO; do
+  python3 "$opt" tests/test_macos_adaptive.py
+  python3 "$opt" tests/test_synthetic_adaptive.py
+done
+python3 -B "$tool" run "$HYPERCINE_ADAPTIVE_PROBE" > "$out/synthetic-cpu.json"
+python3 -B "$tool" run-apple "$HYPERCINE_ADAPTIVE_PROBE" > "$out/synthetic-apple.json"
+for opt in -B -BO; do
+  python3 "$opt" "$tool" csv "$out/synthetic-cpu.json" > "$out/synthetic-cpu.csv"
+  python3 "$opt" "$tool" csv-apple "$out/synthetic-apple.json" > "$out/synthetic-apple.csv"
+  cmp "$out/synthetic-cpu.csv" "$table"
+  cmp "$out/synthetic-apple.csv" "$table"
+done
+```
+
+`run-apple` encodes the same native planes with scalar CPU wavelets,
+Metal and GPU-only OpenCL in the same child. For every position the
+probe compares complete packet bytes, 30 Full coefficient fingerprints,
+quantizers, scales, rate state and input preservation. It decodes the
+one common packet on CpuHost. All three encoders therefore share one
+checked feedback history. A device failure ends the run.
+
+`csv-apple` requires `synthetic-hd-apple` records. The CPU `csv` command
+requires `synthetic-hd-cpu`. Both validate all 200 rows per profile before
+emitting any CSV. In Apple mode the shared reader checks positive device
+durations and exact cumulative Metal and OpenCL counters, including
+27 wavelet dispatches per device per picture. Only after these checks
+does the driver exclude the two device arrays for comparison with the
+unchanged Windows CPU row pins. Offline checks establish consistency of
+a report. Device execution requires a live run.
+
+## Apple measurement record
+
+M2 Pro, macOS 26.5.2 arm64, AppleClang 21.0.0.21000101 Release.
+The probe and libraries are unchanged from
+[`c55c6dcc`](https://github.com/louis-0hrs/HyperCine/commit/c55c6dcc2c317fbfc41db2b59c4a948ee09cb79e).
+The two modified Python files in this measurement follow the original
+Windows revision identified above. Both CPython 3.9.6 and 3.12.16 passed
+the 12 shared and eight synthetic controls, normally and with `-O`.
+
+The fresh CPU-only run and the paired device run each covered **1,200**
+positions. All three paired paths emitted the same **1,885,793,336**
+packet bytes per path and agreed on 36,000 band fingerprints. The reader
+reproduced the six Windows row digests and all 108 component rows for
+both reports, including the 44.230704 dB FilmScan 3 minimum. No complete
+four-picture order repeated. Device parity does not establish an
+independent reference for the shared decoder.
+
+The Mac decoder reported 8,298,992 bytes of capacity throughout, 16
+bytes less than the Windows observation. Capacity is checked locally
+and excluded from the cross-platform digest as described above. An
+additional local reader compared the two Mac runs with the prior
+[Apple experiment](https://github.com/louis-0hrs/HyperCine/issues/383#issuecomment-8227125329).
+Only times and peak memory were omitted from each like-for-like
+comparison. It also recomputed the component table using 60-digit decimal
+arithmetic. Supplemental negative checks rejected 262 changed reports
+and nine command or input errors in each Python mode.
+
+| Apple artifact | SHA-256 |
+| --- | --- |
+| `tests/test_synthetic_adaptive.py` (LF) | `148f1b6df0e43f2cbfbc17d1ad697b7ec6e95a299f083acf61bc0e713430dc1f` |
+| `tools/measure_synthetic_adaptive.py` (LF) | `ee692bcbd572be5822f2fab85b492f3c8c30af350866e14fde53d136e39b8f73` |
+| ARM64 probe | `3231af8ff0132bcb777d2c3a553845cd50b45f2bd1ebbfe54c5046ab8df8733d` |
+| CPU report | `d3d45ccc243abd64551222f1119516d83d841ee9d69b6c76d459db26fd77a611` |
+| Paired Apple report | `c9e8ec718f2d94d8c310ad02d8db7b17fcd13eb0bb497c7c0975b492b7a1b502` |
+| Independent summary | `698e56592d77c66f764a19c026920ffb2187d192b72b6b204bf9cabf06dff4c7` |
+
+Report and binary hashes identify these runs. Use the row digests and
+the existing component CSV for comparison after rebuilding. No speed or
+product qualification follows from the measurements.

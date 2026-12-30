@@ -53,6 +53,18 @@ def identity_digest(trial):
     return hashlib.sha256("".join(lines).encode("ascii")).hexdigest()
 
 
+def paired_identity():
+    obj = identity_report()
+    pins = tuple(identity_digest(obj["trials"][name]) for name in hd.PROFILES)
+    obj["mode"] = "synthetic-hd-apple"
+    for trial in obj["trials"].values():
+        for step, row in enumerate(trial["rows"], 1):
+            row.update(ns=[10, 10, 20, 30],
+                       metal=[step, 27 * step, hd.FRAME * step, 23328000],
+                       opencl=[27 * step, 54 * step, 81 * step, hd.FRAME])
+    return obj, pins
+
+
 class Synthetic(unittest.TestCase):
     def test_exact_native_order(self):
         raw = synth.order()
@@ -132,6 +144,74 @@ class Synthetic(unittest.TestCase):
                     with mock.patch.dict(target, {key: value}), self.assertRaisesRegex(ValueError, reason):
                         synth.validate(obj)
 
+    def test_apple_command_requires_both_devices_for_every_quality(self):
+        obj, pins = paired_identity()
+        path = Path("unused-probe").absolute()
+        probe = b"synthetic executable identity"
+        obj["probe"] = hashlib.sha256(probe).hexdigest()
+        order = (6, 1, 2, 3, 4, 5)
+        results = [obj["trials"][hd.PROFILES[q-1]] for q in order]
+        with mock.patch.object(synth, "PILOT", pins), \
+                mock.patch.object(hd, "read_file", return_value=probe), \
+                mock.patch.object(synth, "order", return_value=b"native"), \
+                mock.patch.object(hd, "observe_order", side_effect=results) as observe, \
+                mock.patch.object(sys, "stdout") as out, mock.patch.object(sys, "stderr"):
+            synth.main(["run-apple", str(path)])
+            self.assertEqual(observe.call_args_list, [
+                mock.call(path, "apple", q, b"native", synth.FS3_PREFIX, compact=True) for q in order])
+            out.buffer.write.assert_called_once()
+            self.assertEqual(json.loads(out.buffer.write.call_args.args[0]), obj)
+            out.reset_mock()
+            observe.reset_mock()
+            observe.side_effect = ValueError("device unavailable")
+            with self.assertRaisesRegex(ValueError, "device unavailable"):
+                synth.main(["run-apple", str(path)])
+            observe.assert_called_once_with(path, "apple", 6, b"native", synth.FS3_PREFIX, compact=True)
+            out.buffer.write.assert_not_called()
+
+    def test_apple_rows_require_device_evidence_and_cpu_pins(self):
+        obj, pins = paired_identity()
+        with self.assertRaisesRegex(ValueError, "different from pilot"):
+            synth.validate(obj, apple=True)
+        row = obj["trials"]["medium"]["rows"][54]  # Generation 14, outside the CSV.
+        with mock.patch.object(synth, "PILOT", pins):
+            synth.validate(obj, apple=True)
+            for key, value, reason in [
+                ("metal", [55, 27 * 55, 54 * hd.FRAME, 23328000], "device counters"),
+                ("opencl", [27 * 55, 54 * 55, 81 * 55 - 1, hd.FRAME], "device counters"),
+                ("ns", [10, 10, 0, 30], "timers"),
+                ("ns", [10, 10, 20, 0], "timers"),
+                ("packet", "c" * 64, "different from pilot"),
+                ("fnv64", [2] * 30, "different from pilot"),
+                ("quant", [1, 2] + [1] * 34, "different from pilot"),
+            ]:
+                with self.subTest(key=key), mock.patch.dict(row, {key: value}), \
+                        self.assertRaisesRegex(ValueError, reason):
+                    synth.validate(obj, apple=True)
+            for key in ("metal", "opencl"):
+                with self.subTest(missing=key), mock.patch.dict(row):
+                    del row[key]
+                    with self.assertRaisesRegex(ValueError, "fields"):
+                        synth.validate(obj, apple=True)
+
+    def test_apple_csv_cannot_be_substituted_for_a_cpu_run(self):
+        obj, pins = paired_identity()
+        with mock.patch.object(synth, "PILOT", pins), tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "rows.json"
+            path.write_text(json.dumps(obj, separators=(",", ":")))
+            with self.assertRaisesRegex(ValueError, "report identity"):
+                synth.checkpoints(path)
+            with mock.patch.object(sys, "stdout") as out:
+                synth.main(["csv-apple", str(path)])
+            data = out.buffer.write.call_args.args[0]
+            self.assertEqual(data.count(b"\n"), 109)
+            path.write_text(json.dumps(identity_report(), separators=(",", ":")))
+            self.assertEqual(synth.checkpoints(path), data)
+            with self.assertRaisesRegex(ValueError, "report identity"):
+                synth.checkpoints(path, apple=True)
+            with mock.patch.dict(obj, mode=synth.MODE), self.assertRaisesRegex(ValueError, "fields"):
+                synth.validate(obj)
+
     def test_failures_have_no_partial_output(self):
         flags = ["-O"] if sys.flags.optimize else []
         with tempfile.TemporaryDirectory() as folder:
@@ -139,7 +219,9 @@ class Synthetic(unittest.TestCase):
             path.write_bytes(b'{"trials":{},"trials":{}}')
             with self.assertRaisesRegex(ValueError, "duplicate key"):
                 synth.checkpoints(path)
-            for args in [[], ["csv", str(path)], ["run", str(path.with_suffix(".missing"))]]:
+            for args in [[], ["csv", str(path)], ["csv-apple", str(path)],
+                         ["run", str(path.with_suffix(".missing"))],
+                         ["run-apple", str(path.with_suffix(".missing"))]]:
                 cmd = [sys.executable, "-B", *flags, synth.__file__, *args]
                 result = subprocess.run(cmd, capture_output=True, timeout=30)
                 self.assertEqual(result.returncode, 1)
