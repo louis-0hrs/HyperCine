@@ -48,7 +48,7 @@ def main():
             if path.exists() or path.is_symlink():
                 validate._inspect(path)
             if args.write:
-                path.write_text(body, encoding="utf-8", newline="\n")
+                path.write_bytes(body.encode("utf-8"))
             if path.read_text(encoding="utf-8") != body:
                 raise ValueError("stale record " + name)
             if validate.validate(path).errors:

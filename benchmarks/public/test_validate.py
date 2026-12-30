@@ -36,6 +36,7 @@ ARTIFACT = "benchmarks/phase3a2c_release_candidate.json"
 sys.path.insert(0, str(HERE))
 import validate as validator
 import generate_leaderboard as generate_tables
+import neon_sessions
 import phase3a2c
 import research
 import studies
@@ -591,6 +592,29 @@ class SourceBinding(RecordTest):
 
 
 class Database(RecordTest):
+    def test_historical_rates_with_legacy_float_sum(self):
+        def legacy_sum(values):
+            total = 0
+            for value in values:
+                total += value
+            return total
+
+        with mock.patch.object(research, "sum", legacy_sum, create=True):
+            result = generate_tables.outputs()["m2-speed.csv"]
+        self.assertEqual(result, (HERE / "m2-speed.csv").read_text(encoding="utf-8"))
+
+    def test_offline_writers_use_utf8_lf(self):
+        import import_phase3a2c as importer
+        for module, attribute, expected in ((importer, "SUBMISSIONS", importer.records()),
+                                            (generate_tables, "HERE", generate_tables.outputs())):
+            with mock.patch.object(module, attribute, self.root):
+                for flag in ("--write", "--check"):
+                    with mock.patch.object(sys, "argv", ["tool", flag]):
+                        module.main()
+            for name, body in expected.items():
+                self.assertEqual((self.root / name).read_bytes(), body.encode("utf-8"))
+                self.assertNotIn("\r", body)
+
     def test_duplicate_source_and_record_id(self):
         self.build()
         self.build(lambda r: r.update(record_id="another-record"))
@@ -603,7 +627,7 @@ class Database(RecordTest):
     def test_deterministic_outputs_and_separate_classes(self):
         first = generate_tables.outputs()
         self.assertEqual(first, generate_tables.outputs())
-        self.assertEqual(12, len(first))
+        self.assertEqual(14, len(first))
         rows = list(csv.DictReader(io.StringIO(first["windows.csv"])))
         self.assertEqual(12, len(rows))
         self.assertEqual(12, len({r["Class"] for r in rows}))
@@ -643,6 +667,97 @@ class Database(RecordTest):
         data["speed_batches"].append(data["speed_batches"][0])
         with self.assertRaisesRegex(ValueError, "duplicate"):
             research.speed(data)
+
+
+class NeonSessions(RecordTest):
+    def setUp(self):
+        super().setUp()
+        self.source = (REPO_ROOT / neon_sessions.PATH).read_bytes().replace(b"\r\n", b"\n")
+
+    def test_exact_projection_and_comparison_classes(self):
+        files = generate_tables.outputs()
+        self.assertIn("neon-sessions.csv", files)
+        data = list(csv.reader(io.StringIO(files["neon-sessions.csv"])))
+        self.assertEqual([row[1:] for row in data],
+                         list(csv.reader(io.StringIO(self.source.decode("ascii")))))
+        self.assertEqual(49, len(data))
+        classes = {}
+        for label, _, _, width, height, quality, isa, policy, *rest in data[1:]:
+            self.assertRegex(label, r"^session-[0-9a-f]{64}$")
+            classes.setdefault((width, height, quality, policy), []).append((isa, label))
+        self.assertEqual(24, len(classes))
+        self.assertEqual(24, len({r[0] for r in data[1:]}))
+        for pair in classes.values():
+            self.assertEqual(["scalar", "neon"], [isa for isa, _ in pair])
+            self.assertEqual(pair[0][1], pair[1][1])
+            self.assertEqual(1, files["neon-sessions.md"].count(pair[0][1][:15]))
+
+    def test_lf_pin_and_malformed_source(self):
+        path = self.root / neon_sessions.PATH
+        path.parent.mkdir(parents=True)
+        for eol in (b"\n", b"\r\n"):
+            path.write_bytes(self.source.replace(b"\n", eol))
+            self.assertEqual(neon_sessions.table(), neon_sessions.table(self.root))
+        for changed in (self.source + b"\n", self.source.replace(b"64.908707", b"64.908708"),
+                        self.source[:250], b"0" * 32769):
+            path.write_bytes(changed)
+            with self.assertRaises(ValueError):
+                neon_sessions.table(self.root)
+        path.unlink()
+        path.mkdir()
+        with self.assertRaises(ValueError):
+            neon_sessions.table(self.root)
+
+    def test_published_pins_and_session_pairs(self):
+        notes = (HERE / "RESEARCH.md").read_text(encoding="utf-8")
+        for value in (neon_sessions.CODEC, neon_sessions.HARNESS, neon_sessions.DIGEST):
+            self.assertIn(value, notes)
+        page = generate_tables.sessions()[0]
+        pairs = [line.split(" | ") for line in page.splitlines() if line.startswith("| session-")]
+        source = list(csv.DictReader(io.StringIO(self.source.decode("ascii"))))
+        self.assertEqual(len(pairs), 24)
+        for cells, scalar, neon in zip(pairs, source[::2], source[1::2]):
+            self.assertEqual(cells[1:4], [scalar["width"] + "×" + scalar["height"], scalar["quality"],
+                                         "full" if scalar["coefficient_hash"] == "full" else "off"])
+            expected = [format(float(row[key]), precision)
+                        for key, precision in (("fps", ".2f"), ("median_ms", ".3f"), ("p95_ms", ".3f"))
+                        for row in (scalar, neon)]
+            self.assertEqual([cell.rstrip(" |") for cell in cells[4:]], expected)
+
+    def test_schema_window_and_order(self):
+        lines = self.source.splitlines(keepends=True)
+        for bad in (lines[1:], lines[:-1], lines + lines[-1:], lines[:1] + lines[2:3] + lines[1:2] + lines[3:],
+                    lines[:2] + lines[1:2] + lines[3:], [lines[0].replace(b"runs", b"frames")] + lines[1:]):
+            with self.assertRaises(ValueError):
+                neon_sessions.rows(b"".join(bad))
+        for key, value in ((0, "4"), (1, "95"), (2, "3840"), (3, "1088"), (4, "high"),
+                           (5, "neon"), (6, "diagnostic_off"), (14, "0"), (14, "661585921"),
+                           (15, "A" * 64), (15, "a" * 64)):
+            self.change(key, value)
+
+    def change(self, index, value):
+        lines = self.source.splitlines()
+        first = lines[1].decode("ascii").split(",")
+        first[index] = value
+        lines[1] = ",".join(first).encode("ascii")
+        with self.subTest(column=index, value=value), self.assertRaises(ValueError):
+            neon_sessions.rows(b"\n".join(lines) + b"\n")
+
+    def test_rates_and_latency_order(self):
+        for i in range(7, 14):
+            for bad in ("NaN", "inf", "0.0", "-1.0", "1.0012345", "=1+2", "1,2"):
+                self.change(i, bad)
+        for i, bad in ((7, "64.908710"), (8, "134.594699"), (9, "15.0"), (10, "20.0"),
+                       (11, "15.406260"), (12, "13.0"), (13, "17.0")):
+            self.change(i, bad)
+
+    def test_trace_group_identity_and_class_independence(self):
+        a, b = [self.source.splitlines()[i].split(b",")[-1] for i in (1, 5)]
+        with self.assertRaises(ValueError):
+            neon_sessions.rows(self.source.replace(a, b))
+        changed = self.source.replace(a, b"a" * 64).replace(b"38.516625", b"38.616625")
+        self.assertEqual([r[0] for r in neon_sessions.rows(self.source)],
+                         [r[0] for r in neon_sessions.rows(changed)])
 
 
 class Studies(RecordTest):

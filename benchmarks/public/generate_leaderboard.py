@@ -6,6 +6,7 @@ import argparse
 import csv
 import io
 
+import neon_sessions
 import research
 import studies
 import validate
@@ -67,11 +68,41 @@ def render(title, intro, headings, data, precision, links=False, short_first=Fal
     return "\n".join(lines) + "\n", stream.getvalue()
 
 
+def sessions():
+    data = neon_sessions.table()
+    # Pair scalar and NEON only inside the validated geometry, quality and
+    # diagnostic contract. The CSV keeps all original cells for each mode.
+    pairs = []
+    for scalar, neon in zip(data[::2], data[1::2]):
+        require(scalar[0] == neon[0] and (scalar[6], neon[6]) == ("scalar", "neon"),
+                "unpaired CPU session")
+        pairs.append((scalar[0], scalar[3] + "×" + scalar[4], scalar[5],
+                      "full" if scalar[7] == "full" else "off",
+                      *(float(row[i]) for i in (8, 11, 13) for row in (scalar, neon))))
+    page, _ = render("M2 Pro · CPU encode sessions",
+        "29 December 2026 · Research on one Apple M2 Pro. Each row pairs the scalar and NEON "
+        "CG709 and wavelet paths. Both use the same NEON block quantizer and host writer. "
+        "Full and disabled coefficient hashing have separate classes.\n\n"
+        "Each mode pooled 96 timed BGRA8 encodes across three processes after four warmups per process. "
+        "FPS uses total encode time. P50 and P95 are measured call latencies in milliseconds. "
+        "[All 48 rows and full class IDs](neon-sessions.csv) · "
+        "[Method and limits](../../docs/validation/NEON_SESSIONS_20261229.md)",
+        ("Class", "Size", "Quality", "Hash", "Scalar FPS", "NEON FPS",
+         "Scalar P50", "NEON P50", "Scalar P95", "NEON P95"),
+        pairs, {i: 3 for i in range(6, 10)}, short_first=True)
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(["Class", *neon_sessions.HEADER.split(",")])
+    writer.writerows(data)
+    return page, stream.getvalue()
+
+
 def outputs(directory=SUBMISSIONS):
     records = submissions(directory)
     speed, quality = research.tables()
     metal, metal_controls, kernel = studies.tables()
     tables = {
+        "neon-sessions": sessions(),
         "windows": render("Windows · historical CFHD encode",
             "Ryzen 9 7940HS and RTX 4090 Laptop GPU. Phase 3A.2c, FilmScan 3, BGRA8 → YUV 4:2:2. Class prefixes abbreviate the full IDs in CSV. "
             "One row per timing contract. The CPU baseline uses the upstream encoder.",
@@ -129,7 +160,7 @@ def main():
         for name, body in outputs().items():
             path = HERE / name
             if args.write:
-                path.write_text(body, encoding="utf-8", newline="\n")
+                path.write_bytes(body.encode("utf-8"))
             if path.read_text(encoding="utf-8") != body:
                 raise ValueError("stale table " + name)
     except (OSError, ValueError, TypeError, KeyError, RecursionError, OverflowError) as error:

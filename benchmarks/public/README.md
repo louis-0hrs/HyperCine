@@ -1,14 +1,15 @@
 # HyperCine benchmark database
 
-These tables preserve historical measurements. The Windows records can be checked against the committed benchmark artifact. The M2 Pro tables are research results reconstructed from a public extract of archived measurements. There is no qualified cross-device ranking yet.
+These tables preserve historical measurements. The Windows records can be checked against the committed benchmark artifact. The M2 Pro research tables use public extracts, pinned reports and a published session CSV. There is no qualified cross-device ranking yet.
 
 | Study | Device and scope | Results |
 | --- | --- | --- |
 | Phase 3A.2c | Windows, Ryzen 9 7940HS and RTX 4090 Laptop GPU. Upstream CPU and three CUDA input paths, 1080p through 8K | [Encode](windows.md) · [CSV](windows.csv) |
-| 22 Dec 2026 | Apple M2 Pro, native 4K 10-bit 4:2:2. CPU CFHD encode, VideoToolbox ProRes encode and decode, separate CLI roundtrips | [Throughput](m2-speed.md) · [CSV](m2-speed.csv) |
-| 22 Dec 2026 | Apple M2 Pro, 1080p30, four synthetic scenes and ten profiles | [Bitrate and quality](m2-quality.md) · [CSV](m2-quality.csv) |
+| 29 Dec 2026 | Apple M2 Pro, 1080p and UHD BGRA8 encode. Six profiles, scalar and NEON frontends, full and disabled coefficient hashing | [CPU sessions](neon-sessions.md) · [CSV](neon-sessions.csv) |
 | 28 Dec 2026 | Apple M2 Pro, 4K FilmScan 3 BGRA8 to YUV 4:2:2. Repeated serial CPU/Metal encode, controls separate | [4K encode](metal-4k.md) · [CSV](metal-4k.csv) · [Controls](metal-4k-controls.md) · [CSV](metal-4k-controls.csv) |
 | 25 Dec 2026 | AMD EPYC 7601 host and NVIDIA Tesla M4, kernel-only 3-level 2-6 forward wavelet pyramid. Host vs device and pinned vs pageable are separate lanes | [Kernel](wavelet-kernel.md) · [CSV](wavelet-kernel.csv) |
+| 22 Dec 2026 | Apple M2 Pro, native 4K 10-bit 4:2:2. CPU CFHD encode, VideoToolbox ProRes encode and decode, separate CLI roundtrips | [Throughput](m2-speed.md) · [CSV](m2-speed.csv) |
+| 22 Dec 2026 | Apple M2 Pro, 1080p30, four synthetic scenes and ten profiles | [Bitrate and quality](m2-quality.md) · [CSV](m2-quality.csv) |
 | Experimental | M2 Pro, 4K BGRA8 FilmScan 1, CPU and Metal, local benchmark changes | [Research notes](RESEARCH.md) |
 
 On the M2 Pro, FilmScan 1 CPU encode measured 14.240 fps and ProRes 422 hardware encode measured 428.342 fps. The profiles, implementations and trial sizes differ. See the [separate quality study](m2-quality.md) for rate and distortion on its own inputs.
@@ -31,7 +32,7 @@ The validator returns 0 for a valid record, 1 for a refused record with rule and
 
 ## Record contract
 
-The [v1 schema](schema-v1.json) describes a single observed encode path. This adapter accepts only the reviewed Phase 3A.2c artifact. A different producer needs a reviewed adapter, source pin, field mapping and negative controls. The Mac research extract, the Metal 4K projection and the kernel-only wavelet projection have separate reviewed formats in `research.py` and `studies.py`. See [RESEARCH.md](RESEARCH.md) for their pins and exclusions.
+The [v1 schema](schema-v1.json) describes a single observed encode path. This adapter accepts only the reviewed Phase 3A.2c artifact. A different producer needs a reviewed adapter, source pin, field mapping and negative controls. The research projections have separate formats in `research.py`, `studies.py` and `neon_sessions.py`. See [RESEARCH.md](RESEARCH.md) for their pins and exclusions.
 
 - `record_schema` identifies the format. `record_id` matches the filename. `submitted_at` is the editorial submission date. `limits` documents the scope. These fields are editorial.
 - `codec` binds `wire_dialect`, `operation`, `quality`, `quality_setting`, `encoded_format` and `source_format` to the source profile. CFHD is the legacy dialect.
@@ -48,6 +49,7 @@ The adapter requires exactly one headline row per resolution and input mode. The
 
 The pages never rank one class against another. A class is the measurement contract, not a hardware name:
 
+- **CPU sessions** pair scalar and NEON frontends only at the same geometry, quality and coefficient hashing setting. The shared block quantizer uses NEON in both paths. The original 48-row aggregate is pinned directly in `benchmarks/results/`.
 - **Qualified encode records** use schema-v1 and a verified equivalence window. Only the Phase 3A.2c Windows records are qualified here.
 - **Historical and research encode studies** keep their own provenance. The M2 Pro tables are research. The 28 Dec 2026 Metal 4K table is a research artifact from PR #808, open at import time; its measured source commit and tree are in `main`. CPU and Metal rows for one 4K pattern share a class because their pattern, geometry, input and serial timing contract match. The hash-off control and the overlap pipeline slot have separate classes.
 - **Kernel-only studies** measure one stage, not a complete encode. The Tesla M4 table covers the forward wavelet pyramid only: no entropy, framing, decode or end-to-end path. Host CPU and device CUDA are separate lanes, and pinned and pageable input are separate memory contracts. A harness selection is recorded as context, not as a cross-device ranking.
@@ -61,7 +63,7 @@ The pages never rank one class against another. A class is the measurement contr
 | --- | --- | --- |
 | Windows CPU / NVIDIA CUDA | Phase 3A.2c historical encode | Shared current fixture and verified decode |
 | Apple M2 Pro CPU / VideoToolbox | Native-plane research, quality and throughput | Common cross-device workload |
-| Apple NEON / Metal | Repeated 4K FilmScan 3 research, separate experimental Metal BGRA study | Common cross-device workload and reviewed Metal build |
+| Apple NEON / Metal | Six-profile CPU sessions and separate 4K Metal studies | Common cross-device workload and reviewed Metal build |
 | NVIDIA Tesla M4 / CUDA 12.8 | Kernel-only forward wavelet pyramid research | End-to-end encode/decode and shared fixture |
 | AMD OpenCL / Vulkan | Pending | Supported path and device evidence |
 | Linux CPU / CUDA | Pending | Same fixture, quality and timing contract |
