@@ -11,9 +11,8 @@ import sys
 import tempfile
 from pathlib import Path
 from p6_sdk_gap_gate import (verified, verified_bytes, pinned_index, staging_directory,
-                            stage_file, release_staging, trace_contract, packet_tables,
+                            stage_file, release_staging, trace_contract, packet_tables, output_bytes,
                             FROZEN, sample)
-from p6_output_paths import read_bounded
 from p6_writer_parity import first_diff
 from verify_windows_sdk_corpus import MAX_METADATA_BYTES, MAX_PACKET_BYTES
 
@@ -27,12 +26,6 @@ PROFILES = ['low', 'medium', 'high', 'filmscan1']
 LIMITS = dict(zip(PROFILES[:3], [110000000, 130000000, 150000000]))
 STATE = [0, 2, 3, 2, 1, 1, 0]
 STATE_SOURCE = 'original SDK CSampleEncoder::m_encoder->q read immediately after CFHD_EncodeSample; no state injection'
-
-
-def output_bytes(path, maximum=MAX_PACKET_BYTES):
-    """Read one artifact this run emitted under an absolute bound."""
-    with path.open('rb') as stream:
-        return read_bounded(stream, maximum)
 
 
 def inventory(root, pin):
@@ -121,27 +114,37 @@ def source_inputs(root, index, gap_root, gap_index, frames, destination):
         if index.get(f['input']) != (f['input_byte_length'], f['input_sha256']):
             raise ValueError('Windows input provenance disagrees with the transfer index')
     staging = staging_directory(destination, [index[f['input']][0] for f in frames])
-    staged = []
-    for number, f in enumerate(frames):
-        rel = f['input']
-        data = verified_bytes(root, rel, index)
-        if rel.startswith('inputs/sequence-120f/'):
-            expected = original(rel)
-        elif rel.startswith('inputs/hold-ramp/amplitude_'):
-            percent = int(Path(rel).stem.split('_')[1])
-            if not 0 <= percent <= 100:
-                raise ValueError('invalid amplitude')
-            derived = bytearray(original(base_rel))
-            lut = bytes((v*percent+128*(100-percent))//100 for v in range(256))
-            for channel in range(3):
-                derived[channel::4] = derived[channel::4].translate(lut)
-            expected = derived
-        else:
-            raise ValueError('unqualified input provenance')
-        if data != expected:
-            raise ValueError('Windows input derivation differs from pinned original')
-        staged.append(stage_file(staging, number, Path(rel).name, data))
-    return staged
+    try:
+        staged = []
+        for number, f in enumerate(frames):
+            rel = f['input']
+            data = verified_bytes(root, rel, index)
+            if rel.startswith('inputs/sequence-120f/'):
+                expected = original(rel)
+            elif rel.startswith('inputs/hold-ramp/amplitude_'):
+                percent = int(Path(rel).stem.split('_')[1])
+                if not 0 <= percent <= 100:
+                    raise ValueError('invalid amplitude')
+                derived = bytearray(original(base_rel))
+                lut = bytes((v*percent+128*(100-percent))//100 for v in range(256))
+                for channel in range(3):
+                    derived[channel::4] = derived[channel::4].translate(lut)
+                expected = derived
+            else:
+                raise ValueError('unqualified input provenance')
+            if data != expected:
+                raise ValueError('Windows input derivation differs from pinned original')
+            staged.append(stage_file(staging, number, Path(rel).name, data))
+        return staged
+    except BaseException:
+        # A pin mismatch raises SystemExit. Hand ownership to the session
+        # loop only after the entire set of staged copies is ready.
+        try:
+            release_staging(staging)
+        except OSError:
+            # Report a residual directory without replacing the pin or I/O error.
+            print('Warning: failed to remove partially staged inputs', file=sys.stderr)
+        raise
 
 
 def packet_contract(data, frame, code):
@@ -190,7 +193,7 @@ def compare(root, index, session, encoder, directory, state, inputs):
     rows = []
     for i, (f, actual) in enumerate(zip(frames, trace)):
         sdk = verified_bytes(root, f['sdk_packet'], index)
-        ours = output_bytes(directory/('frame_%04d.cfhd'%i))
+        ours = output_bytes(directory/('frame_%04d.cfhd' % i), MAX_PACKET_BYTES)
         q, s = packet_tables(ours)[:2]; sdk_q, sdk_s = packet_tables(sdk)[:2]
         a = sample.normalized_sample(sdk, sample.parse_sample(sdk), f['metadata_mask_ranges'])
         b = sample.normalized_sample(ours, sample.parse_sample(ours), f['metadata_mask_ranges'])
