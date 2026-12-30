@@ -2,6 +2,19 @@
      Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE. -->
 # Experimental Metal FilmScan3 frontend
 
+## Horizontal buffers and native input audit on 2026-12-30
+
+The [Apple Silicon reproduction](validation/METAL_HORIZONTAL_20261230.md)
+checks 18 horizontal planes per picture before the Metal workspace reuses
+them. The ordinary and observed builds agreed on 326 complete packets
+across BGRA and supplied p10. All 2,177,457,408 signed horizontal values
+matched the CPU. The extra blits exist only in the manual probe.
+
+The native test adapter now packs CPU color references with caller padding
+or spare tail storage before comparison. The existing session test verifies
+both cases. All 39 Metal surface layouts and every returned sample still
+have to match exactly. The production library and shader are unchanged.
+
 ## Metal encoder test registration on 2026-12-30
 
 On top of `3ef0e76b33ee811a18071dc166b1634a030fc6b9`, the strict

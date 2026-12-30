@@ -6,6 +6,7 @@
 #include <iostream>
 #include <algorithm>
 #include <sstream>
+#include <utility>
 namespace metal_test {
 using namespace hypercine::standalone;
 inline void Equal(const Plane& cpu,const Plane& metal,int plane,int level,int band) {
@@ -63,7 +64,20 @@ public:
            t.upload_copies!=3*n || t.uploaded_bytes!=4*pixels*n || t.readback_copies!=39*n ||
            t.buffer_allocations!=41 || t.workspace_generation!=1)
             throw std::runtime_error("incomplete native Metal plane audit");
-        const auto cpu=detail::CpuFrontend(geometry_,WaveletIsa::Scalar)->TransformPlanes(planes,true);
+        auto cpu=detail::CpuFrontend(geometry_,WaveletIsa::Scalar)->TransformPlanes(planes,true);
+        // The CPU retains the validated caller storage, including pitch and
+        // any spare tail. Metal uploads only active samples into tight color
+        // surfaces. Pack just the CPU color copies and keep Equal strict on
+        // the entire Metal layout and all 36 unmodified wavelet bands.
+        for (auto& p:cpu.color) {
+            if (p.stride==p.width && p.pixels.size()==static_cast<std::size_t>(p.width)*p.height)
+                continue;
+            Plane packed(p.width,p.height);
+            for (int y=0;y<p.height;++y)
+                std::copy_n(p.pixels.data()+static_cast<std::size_t>(y)*p.stride,p.width,
+                            packed.pixels.data()+static_cast<std::size_t>(y)*packed.stride);
+            p=std::move(packed);
+        }
         Compare(cpu,metal);
         return metal;
     }
