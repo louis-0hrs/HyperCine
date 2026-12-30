@@ -364,6 +364,67 @@ class Fixture(unittest.TestCase):
         with self.assertRaisesRegex(claims.ClaimError, 'supplied archive not found'):
             claims.verify_claims(self.root, self.root / 'missing.zip')
 
+    def _archive_refusal(self, archive, call, message):
+        if call == 'direct':
+            with self.assertRaises(claims.ClaimError) as ctx:
+                claims.verify_claims(self.root, archive)
+            self.assertTrue(ctx.exception.__suppress_context__)
+            diagnostic = str(ctx.exception)
+        else:
+            args = ['--root', str(self.root)]
+            if archive is not None:
+                args.extend(['--archive', str(archive)])
+            if call == 'json':
+                args.append('--json')
+            out, err = io.StringIO(), io.StringIO()
+            with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+                result = claims.main(args)
+            self.assertEqual(result, 1)
+            self.assertEqual(out.getvalue(), '')
+            self.assertTrue(err.getvalue().startswith('FAIL: '))
+            diagnostic = err.getvalue()[6:].rstrip('\n')
+        self.assertTrue(diagnostic.startswith(message), diagnostic)
+        for marker in ('Traceback', 'probe-sentinel', str(self.root)):
+            self.assertNotIn(marker, diagnostic)
+        if archive is not None:
+            self.assertNotIn(str(archive), diagnostic)
+
+    def test_explicit_archive_disappears_after_probe(self):
+        payload = b'temporary external archive'
+        archive, _ = self.configure_external_archive(payload)
+        original = Path.is_file
+
+        def detach(path):
+            present = original(path)
+            if path == archive and present:
+                path.rename(path.with_suffix('.offline'))
+            return present
+
+        for call in ('direct', 'text', 'json'):
+            with self.subTest(call=call):
+                try:
+                    with mock.patch.object(Path, 'is_file', detach):
+                        self._archive_refusal(archive, call, 'archive cannot be read (')
+                finally:
+                    archive.with_suffix('.offline').rename(archive)
+        self.assertEqual(claims.verify_claims(self.root, archive)['archive']['status'],
+                         'REPRODUCED')
+
+    def test_archive_type_probe_errors_are_sanitized(self):
+        original = Path.is_file
+        for archive in (None, self.root / 'explicit.zip'):
+            candidate = self.root / ARCHIVE_PATH if archive is None else archive
+
+            def unavailable(path):
+                if path == candidate:
+                    raise OSError(5, 'probe-sentinel', str(candidate))
+                return original(path)
+
+            with mock.patch.object(Path, 'is_file', unavailable):
+                for call in ('direct', 'text', 'json'):
+                    with self.subTest(explicit=archive is not None, call=call):
+                        self._archive_refusal(archive, call, 'archive cannot be inspected')
+
     def test_cli_json_and_failure_exit_codes(self):
         out = io.StringIO()
         with contextlib.redirect_stdout(out):

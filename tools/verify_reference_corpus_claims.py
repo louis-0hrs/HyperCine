@@ -479,14 +479,17 @@ def verify_claims(root, archive=None):
         'declared_byte_length': parse_count(archive_bytes),
         'declared_sha256': archive_sha,
     }
-    if archive is not None:
-        candidate = Path(archive)
-        if not candidate.is_file():
-            raise ClaimError('supplied archive not found: '
-                             + (candidate.name or '<archive>'))
-    else:
-        candidate = manifest_archive
-    if candidate.is_file():
+    candidate = Path(archive) if archive is not None else manifest_archive
+    try:
+        available = candidate.is_file()
+    except OSError:
+        raise ClaimError('archive cannot be inspected') from None
+    # Only the implicit archive may remain PENDING. Once selected,
+    # a file that disappears must fail the read, even on a removable volume.
+    if archive is not None and not available:
+        raise ClaimError('supplied archive not found: '
+                         + (candidate.name or '<archive>'))
+    if available:
         try:
             actual_length, actual_digest = stream_sha256(candidate)
         except OSError as exc:
