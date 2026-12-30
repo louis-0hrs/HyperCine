@@ -23,9 +23,10 @@ The command above is POSIX; other callers must use their native process timeout
 Network filesystems and OS-level stalled I/O still require the caller deadline.
 Input is at most 4 MiB, context 16 KiB, parsed segments 65,536, JSON output
 32 KiB. On POSIX, nonblocking open plus fstat rejects FIFOs/devices. Windows
-regular-file and CLI behavior must be assessed separately from the POSIX FIFO
-check; the latter does not run on Windows. The inspector contract tests bound
-their CLI invocations.
+regular-file and CLI behavior is assessed separately from the POSIX FIFO
+check, which does not run on Windows; see
+[Windows file admission assessment](#windows-file-admission-assessment).
+The inspector contract tests bound their CLI invocations.
 
 Exit **1** means demonstrated syntax/claim/reference failure; **2** means
 blocked/refused input or missing prerequisite; **3** means unqualified or
@@ -257,6 +258,55 @@ metadata versus `VERIFIED` derived claims, bounded regular-file receipt reads
 (nonregular-before-read, POSIX FIFO and directory refusal), and no-path
 stderr/stdout refusals.
 
+## Windows file admission assessment
+
+The POSIX FIFO branch of `test_nonregular_and_bounded_file` does not run on
+Windows because `os.mkfifo` is absent there and Windows has no `O_NONBLOCK`.
+The following Windows x86_64, CPython 3.12.10, CPU-only assessment closes that
+open item for the inspector's bounded reader (`read_bounded`) and CLI:
+
+- **Directory paths.** On Windows, `os.open` on an existing directory can
+  raise `PermissionError` (errno 13) before `fstat` runs. Appending one or
+  two backslashes to the same directory produced `FileNotFoundError`
+  (errno 2) even though `os.stat` still identified the directory. In either
+  case `read_bounded` checks `os.path.isdir` only after the open fails.
+  A confirmed directory supplied to `--verify-report` produces
+  `REPORT_REJECTED` with `REGULAR_FILE_REQUIRED` and exit 1. Directory
+  inputs and contexts produce `INSPECTION_REFUSED` and exit 2.
+  If the directory check fails, the original open error propagates.
+  Missing paths and regular files held open with exclusive sharing
+  still produce `INSPECTION_REFUSED` and exit 2. A matching regular report
+  verified after the handle was released. The tests pass the literal
+  separator to the CLI because constructing a `Path` would remove it.
+- **Character devices.** `NUL` and `CON`, as well as their device-path form,
+  open successfully, `fstat` reports a character device and `read_bounded`
+  refuses `REGULAR_FILE_REQUIRED` without reading. `os.devnull` behaves the
+  same on POSIX (`/dev/null`); the CLI control asserts `INSPECTION_REFUSED`
+  exit 2 on both platforms.
+- **Named pipes.** With a connected named pipe server instance, `os.open`
+  returned immediately, `fstat` reported a non-regular descriptor and
+  `read_bounded` refused `REGULAR_FILE_REQUIRED` before any read. A missing or
+  unconnected pipe path raises `FileNotFoundError` or `PermissionError`, which
+  maps to `INSPECTION_REFUSED` exit 2. This probe was manual (the automated
+  suite covers directory, device and symlink admission); because Windows has
+  no `O_NONBLOCK`, callers must still enforce their own deadline for stalled
+  opens/reads and network filesystems as stated above.
+- **Links.** A symlink to a regular file is followed and accepted when the
+  platform permits creating one; a junction to a directory behaves like a
+  directory and is refused `REGULAR_FILE_REQUIRED`.
+
+On POSIX, opening a directory for reading can succeed, then `os.fdopen`
+can raise `IsADirectoryError` before a stream is available. The reader
+checks the opened descriptor with `fstat` first on every platform. Only
+regular files reach `fdopen`. The stream borrows the descriptor with
+`closefd=False` and a single `finally` closes it on refusal, success and
+errors from `fstat`, `fdopen` or the bounded read.
+
+The sibling ledger reader folds every open or read `OSError` into
+`LEDGER_UNREADABLE`, and the artifact scan classifies each entry with `lstat`
+before opening, so neither shows the directory divergence; they were inspected
+but left unchanged here.
+
 ## Tests and CTest registration
 
 Run the inspector suites normally and with `python3 -O`:
@@ -266,7 +316,7 @@ python3 -B tests/test_vc5_inspect.py -v
 python3 -B tests/test_vc5_inspect_mutations.py -v
 ```
 
-48 contract tests cover structure positives, malformed framing/header/chunks,
+52 contract tests cover structure positives, malformed framing/header/chunks,
 PatternWidth context, both prescale interpretations, dialect claims, parts,
 reference false-PASS controls, strict context fields and identities, budgets,
 privacy and finite CLI, plus report re-derivation: the positive re-derivation,
@@ -274,7 +324,13 @@ eleven doctored claims, three non-object documents, an over-budget document, the
 CLI mismatch, nested boolean/integer and integer/float substitutions at six
 locations including the nested CLI rejection, a serialization failure,
 non-finite and malformed report JSON, a duplicate report key, an oversized
-report, a missing report and missing prerequisites. Argument errors are refused
+report, a missing report and missing prerequisites. Portable file-admission
+controls assert that a directory is refused `REGULAR_FILE_REQUIRED` (including
+forced `PermissionError` and `FileNotFoundError` on every platform), that
+`os.devnull` is refused without reading, that a symlink to a
+regular file is accepted when the platform can create one, and that directory
+`--verify-report`, `--input` and `--context` paths return the fixed refusal JSON
+without echoing the path. Argument errors are refused
 even when the input and context files exist, because the other CLI cases pass
 missing files and a parser that silently accepted an invalid argument would
 still exit 2 through the later file error.
@@ -292,10 +348,13 @@ partial-syntax coverage reason. The in-process CLI regressions assert the
 verdict-to-exit mapping (FAIL 1, BLOCKED 2, UNQUALIFIED 3), the `BLOCKED` verdict
 of a generic refusal report, and a deeply nested context refused within the
 16 KiB bound instead of escaping as a traceback.
-The 75 mutations include blanket-FAIL promotion, restoring default
-argparse argument echo and removing the report re-derivation, object, budget,
+The 80 mutations include delaying the descriptor check until after stream
+creation, dropping the explicit close, transferring descriptor ownership
+to the stream, dropping the trailing-separator correction,
+blanket-FAIL promotion, restoring default argparse argument echo and
+removing the report re-derivation, object, budget,
 strict-parse and CLI-argument checks. Among them, **every** refusal check of the
-inspector is removed at least once: 46 sites, 42 `require(...)` calls and 4
+inspector is removed at least once: 47 sites, 43 `require(...)` calls and 4
 direct `raise Refusal(...)` refusals, including both `MISSING_HEADER`, both
 `INPUT_BUDGET` and the report object, budget, re-derivation and strict-parse
 sites. Every mutation resolves exactly one source span. The two `MISSING_HEADER`
@@ -1568,12 +1627,12 @@ CPython 3.12.10, CPU-only assessment measured:
   `ROOT_UNAVAILABLE` without reading on Windows; `/dev/null` behaves the same
   on POSIX. The CLI returns the fixed `{"error":"SCAN_REFUSED"}` with exit 2
   for `--root` set to the device.
-- **Context directory.** `--context <directory>` returns the same fixed
-  `SCAN_REFUSED` and exit 2 on every platform although the exception class
-  differs: Windows `os.open` raises `PermissionError`, Linux raises
-  `IsADirectoryError` from `os.fdopen`, and an open POSIX directory is refused
-  `REGULAR_FILE_REQUIRED` after `fstat`. All map to the same CLI refusal
-  without echoing the path.
+- **Context directory.** The scanner uses the inspector's `read_bounded` for
+  `--context`. On POSIX, if `os.open` succeeds on a directory, `fstat` identifies
+  it before `os.fdopen` runs. On Windows, if `os.open` raises `PermissionError`
+  or `FileNotFoundError`, the reader checks `os.path.isdir`. In either case
+  the reader rejects a confirmed directory with `REGULAR_FILE_REQUIRED`.
+  The scanner returns `SCAN_REFUSED` and exit 2 without echoing the path.
 - **Entry failures.** Injected `PermissionError` or `OSError` from `os.lstat`,
   `os.open` (the Windows sharing-violation shape), or the read is folded into
   `ENTRY_UNAVAILABLE`; the opened descriptor is closed on the read-failure
