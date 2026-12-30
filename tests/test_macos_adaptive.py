@@ -143,6 +143,25 @@ class AdaptiveOrder(unittest.TestCase):
             with self.subTest(row=bad), self.assertRaises(ValueError):
                 hd.errors(bad, 4)
 
+    def test_pooled_halfway_values_round_from_exact_totals(self):
+        # Four chroma planes contain 4,147,200 samples. Division as a
+        # binary float can place a true decimal tie just below halfway.
+        def one_plane(v):
+            return {"source": [None, v, None]}
+
+        for changed, signed, sse, peak, field, expected in [
+            (227286, -227286, 227286, 1, 6, "-0.054804688"),
+            (949734, 2849202, 8547606, 3, 7, "2.061054688"),
+            (486, -486, 486, 1, 6, "-0.000117188"),
+            (162, 162, 162, 1, 6, "0.000039062"),
+        ]:
+            with self.subTest(signed=signed, sse=sse):
+                rows = [one_plane([changed, signed, sse, peak, 0, 0])]
+                rows.extend(one_plane([0] * 6) for _ in range(3))
+                result = hd.pooled(rows, 1, "source")
+                self.assertEqual(result[:6], [changed, signed, sse, peak, 0, 0])
+                self.assertEqual(result[field], expected)
+
     def test_bounded_file(self):
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)

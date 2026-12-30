@@ -3,6 +3,7 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Manual #383 bounded adaptive loop. Outputs metrics only. See ADAPTIVE_HD_20261230.md."""
 import csv
+from decimal import Decimal, ROUND_HALF_EVEN, localcontext
 import hashlib
 import json
 import math
@@ -438,9 +439,15 @@ def pooled(rows, c, key):
     # All four positions at this generation, weighted by sample count.
     values = list(zip(*(r[key][c] for r in rows)))
     totals = [(max if j == 3 else sum)(v) for j, v in enumerate(values)]
-    s = errors(totals, 4 * SAMPLES[c])
-    return totals + [f"{s['bias']:.9f}", f"{s['mse']:.9f}",
-                     "inf" if not s["sse"] else f"{s['psnr']:.6f}"]
+    count = 4 * SAMPLES[c]
+    s = errors(totals, count)
+    # Round from integer totals. Converting to binary64 first can move
+    # an exact decimal halfway case to the wrong side of the tie.
+    with localcontext() as context:
+        context.prec = 40
+        context.rounding = ROUND_HALF_EVEN
+        ratios = [format(Decimal(v) / count, ".9f") for v in totals[1:3]]
+    return totals + ratios + ["inf" if not s["sse"] else f"{s['psnr']:.6f}"]
 
 
 def report(cpu):

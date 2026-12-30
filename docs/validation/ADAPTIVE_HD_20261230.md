@@ -10,6 +10,10 @@ and [Apple experiments](https://github.com/louis-0hrs/HyperCine/pull/838).
 It measures the legacy 4:2:2 CFHD path on one Mac. The production
 capability table, presets, decoder profile and release gates are unchanged.
 
+[Results](#results-at-the-measurement-revision) and
+[component checkpoints](adaptive_hd_20261230.csv) show changes in all
+six profiles after generation 1 and no complete repeat through 50.
+
 ## Before the first encode
 
 **Tears of Steel**, Blender Foundation / Blender Institute, 2012.
@@ -167,6 +171,7 @@ python3 -B tools/measure_macos_adaptive.py apple "$HYPERCINE_ADAPTIVE_PROBE" \
 python3 -BO tools/measure_macos_adaptive.py compare "$out/cpu.json" \
   "$out/apple.json" > "$out/checkpoints.csv"
 shasum -a 256 "$out/cpu.json" "$out/apple.json" "$out/checkpoints.csv"
+cmp "$out/checkpoints.csv" docs/validation/adaptive_hd_20261230.csv
 ```
 
 [The tests](../../tests/test_macos_adaptive.py) include a wrong fresh
@@ -179,3 +184,209 @@ paths. No missing device or skipped optional test counts as a pass.
 This bounded result cannot establish stability on other inputs, a
 fixed-quantizer experiment, SDK equivalence, application compatibility,
 standards conformance or general decoder qualification.
+
+## Results at the measurement revision
+
+**All six orders changed again at generation 2.** No profile repeated
+a complete order, reached a fixed point or entered a whole-order cycle
+in the observed window through generation 50. The four positions share
+one adaptive encoder. Counting just the first picture would give a
+different answer for High.
+
+The [checkpoint CSV](adaptive_hd_20261230.csv) has 108 data rows.
+It reports error relative to source, first decode and previous decode
+separately. Each entry pools all four positions for one component.
+The table below instead gives the **lowest individual component PSNR**
+in dB among the indicated comparisons. The location column uses
+generation, zero-based position and component.
+
+| Profile | 1 vs 0 | 2 vs 1 | 2–50 vs 1 | 1–50 vs 0 (location) | 50 vs 49 |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Low | 38.684866 | 70.385495 | 66.150020 | 38.683248 (13/3/Y) | 81.592284 |
+| Medium | 39.277905 | 70.376887 | 66.369368 | 39.275891 (32/3/Y) | 81.307307 |
+| High | 42.911529 | 68.026788 | 64.407085 | 42.885870 (47/1/Y) | 81.448576 |
+| FilmScan 1 | 48.390120 | 61.951554 | 49.303365 | 45.460132 (50/3/Y) | 81.817480 |
+| FilmScan 2 | 53.847010 | 65.840843 | 53.435468 | 50.512738 (50/3/Y) | 77.274157 |
+| FilmScan 3 | 55.769930 | 65.208713 | 52.434158 | 50.502994 (50/3/Y) | 76.158209 |
+
+Each order has 16,588,800 active values. The last two columns capture
+change since the immediately preceding generation. The bias column
+pools all components in code units. A small final step can coexist
+with a large cumulative change.
+
+| Profile | Changed 2 vs 1 | Changed 50 vs 1 | Max 50 vs 1 | Bias 50 vs 1 | Changed 50 vs 49 | Max 50 vs 49 |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Low | 1,488,054 | 2,984,458 | 7 | -0.048246648 | 110,499 | 2 |
+| Medium | 1,484,931 | 2,961,101 | 7 | -0.046647979 | 111,779 | 2 |
+| High | 1,716,890 | 3,371,555 | 15 | -0.045625241 | 108,642 | 2 |
+| FilmScan 1 | 7,241,736 | 11,780,964 | 92 | -0.093186427 | 100,573 | 5 |
+| FilmScan 2 | 4,039,614 | 10,772,833 | 54 | -0.105486413 | 202,784 | 4 |
+| FilmScan 3 | 4,286,327 | 11,300,904 | 38 | -0.106739969 | 249,952 | 4 |
+
+No changed code reached 0 or 1023 in any of the three comparisons.
+The source measurement begins after the crop and color conversion.
+All 600 FilmScan 3 source comparisons exceeded 35 dB. The result
+rejects exact stability despite passing that separate quality check.
+
+### A repeated picture in High
+
+At position 0, outputs 41–50 matched outputs 29–38, respectively.
+The other positions had no repeats. The first pair used different
+inputs and produced **different packets of the same size** (914,220
+bytes). Their Full output SHA-256 was
+`0f74e438c9fcab400e82a21158ff5ea32667270334a8b6a5661de9ac6c42a25c`.
+The next nine packets at that position repeated exactly. All other
+profiles had 200 distinct packets and 200 distinct Full output hashes.
+
+To isolate the difference, repeat the 200 High calls and retain the
+unchanged packets sent to `repeat` on zero-based calls 112 and 160.
+Their SHA-256 values in order are
+`2b77a8ba4ea9ad6a4d9e019c80ddf167671eb3237188e16cc0950148a0c8438e`
+and `674ed737ac17165a389635d986302d01f94ce938e389c134fd24586486220475`.
+Only three bytes differ, each in a different big-endian lowpass word.
+All three are in band index 10 (Cr, 120×135, payload offset 662,048).
+The largest word difference is two.
+
+In a separate check, decode both complete packets at Eighth, Quarter,
+Half and Full, first together and then in separate processes. The
+native decoder and independent inverse agreed at every resolution.
+Quarter, Half and Full each gave identical pictures across the pair.
+At Eighth, exactly one active Cr value changed, from 523 to 524 at
+zero-based (62, 35). The first differing byte at packet offset 670,573
+belongs to that word. With the [lowpass bias](../../src/core/decode_cpu.h)
+of four, the [Eighth output](../../src/cpu/decode_cpu.cpp) uses
+`(8379 + 4) >> 4` and `(8381 + 4) >> 4`. Equal Full outputs therefore
+cannot stand in for reduced-resolution checks. This side experiment
+never fed back a reduced picture.
+
+### Actual adaptive state
+
+Each cell lists values for positions 0 to 3. Only High changed its
+overrate sequence across generations. Its actual quantizer selection
+remained the same. Prior bytes reset to zero at position 0. Positions
+1–3 used the preceding packet length from the same generation.
+
+| Profile | Generations | Limiter | Overrate | Quantizer IDs |
+| --- | ---: | --- | --- | --- |
+| Low | 1–50 | 0/0/0/0 | 0/0/0/0 | 1/1/1/1 |
+| Medium | 1–50 | 0/0/0/0 | 0/2/1/1 | 2/3/3/3 |
+| High | 1–6 | 0/0/0/0 | 0/2/3/4 | 4/5/5/5 |
+| High | 7–50 | 0/0/0/0 | 0/2/2/3 | 4/5/5/5 |
+| FilmScan 1 | 1–50 | 0/0/0/0 | 0/0/0/0 | 6/6/6/6 |
+| FilmScan 2 | 1–50 | 8/11/13/15 | 0/0/0/0 | 7/8/9/10 |
+| FilmScan 3 | 1–50 | 4/5/6/7 | 0/0/0/0 | 11/12/13/14 |
+
+The 36 quantizers are stored in channel order Y, Cr, Cb. Both chroma
+channels used the same twelve entries. These local IDs enumerate
+the actual tables from the trace. Each channel used scales
+`4 2 2 1 16 8 8 4 64 32 32 16` throughout.
+
+| ID | Y | Cr and Cb each |
+| ---: | --- | --- |
+| 1 | `1 128 128 192 1 16 16 12 1 64 64 48` | `1 128 128 192 1 16 16 12 1 64 64 48` |
+| 2 | `1 64 64 96 1 12 12 8 1 48 48 32` | `1 64 64 128 1 12 12 8 1 48 48 32` |
+| 3 | `1 96 96 144 1 14 14 10 1 56 56 40` | `1 96 96 160 1 14 14 10 1 56 56 40` |
+| 4 | `1 32 32 48 1 8 8 6 1 32 32 24` | `1 32 32 64 1 12 12 8 1 48 48 32` |
+| 5 | `1 48 48 72 1 10 10 7 1 40 40 28` | `1 48 48 96 1 12 12 8 1 48 48 32` |
+| 6 | `1 24 24 36 1 6 6 3 1 24 24 12` | `1 24 24 48 1 6 6 3 1 24 24 12` |
+| 7 | `1 8 8 12 1 4 4 2 1 16 16 8` | `1 8 8 16 1 4 4 2 1 16 16 8` |
+| 8 | `1 9 9 14 1 4 4 2 1 16 16 8` | `1 9 9 19 1 4 4 2 1 16 16 8` |
+| 9 | `1 10 10 15 1 4 4 2 1 16 16 8` | `1 10 10 21 1 4 4 2 1 16 16 8` |
+| 10 | `1 11 11 17 1 4 4 2 1 16 16 8` | `1 11 11 23 1 4 4 2 1 16 16 8` |
+| 11 | `1 6 6 9 1 4 4 2 1 16 16 8` | `1 6 6 12 1 4 4 2 1 16 16 8` |
+| 12 | `1 6 6 9 1 4 4 2 1 16 16 8` | `1 6 6 13 1 4 4 2 1 16 16 8` |
+| 13 | `1 7 7 10 1 4 4 2 1 16 16 8` | `1 7 7 14 1 4 4 2 1 16 16 8` |
+| 14 | `1 7 7 11 1 4 4 2 1 16 16 8` | `1 7 7 15 1 4 4 2 1 16 16 8` |
+
+Sizes are full packet bytes. The first two columns sum the four pictures
+in one generation. Minimum and maximum are individual packets.
+
+| Profile | Generation 1 | Generation 50 | All 200 | Minimum | Maximum |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Low | 1,680,508 | 1,680,508 | 84,025,400 | 413,260 | 424,160 |
+| Medium | 2,146,052 | 2,146,040 | 107,302,044 | 495,020 | 651,124 |
+| High | 3,179,352 | 3,174,208 | 158,724,664 | 749,844 | 915,116 |
+| FilmScan 1 | 4,392,552 | 3,976,716 | 200,891,104 | 984,940 | 1,104,004 |
+| FilmScan 2 | 6,793,628 | 6,605,388 | 332,077,544 | 1,536,528 | 1,852,176 |
+| FilmScan 3 | 7,712,660 | 7,394,248 | 373,322,432 | 1,777,788 | 1,985,700 |
+
+### Execution and timing
+
+Measured on Apple M2 Pro, 16 GiB, macOS 26.5.2 arm64,
+AppleClang 21.0.0.21000101, CMake 3.31.5, Ninja 1.13.2, Python 3.9.6.
+The fresh checkout at `697100bd951999ec1e57db8660b4cbb8d9b00b5f`,
+tree `048f9d9947ee787302bfeb8b6a4d73c228af7373`, passed 286/286 Release tests
+without skips. The manual controls passed 11/11 with the executable
+in both Python modes. The precommit run was separate.
+No random sampling or dither was used.
+
+Each row contains 1,200 sequential call measurements, including the
+first call of each profile. FPS and MP/s are reciprocals of the mean
+call duration at 2.0736 MP per picture. The p95 is the nearest rank.
+Setup, fresh-process work and reporting are outside those timers.
+The encoders shared a host, a fixed order and a common writer. These
+numbers describe this diagnostic and do not estimate sustained
+application throughput or establish a backend speed ranking.
+
+| Run and call | FPS | MP/s | Min ms | Median ms | Mean ms | p95 ms | Max ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| CPU only · CPU encode | 83.637 | 173.429 | 10.075 | 11.814 | 11.956 | 13.187 | 14.731 |
+| CPU only · first decode | 21.177 | 43.913 | 26.638 | 44.971 | 47.220 | 73.571 | 76.400 |
+| Apple · CPU encode | 83.555 | 173.260 | 9.960 | 11.861 | 11.968 | 13.226 | 23.450 |
+| Apple · Metal encode | 103.820 | 215.281 | 8.018 | 9.445 | 9.632 | 11.067 | 12.917 |
+| Apple · OpenCL encode | 40.774 | 84.548 | 22.223 | 24.364 | 24.526 | 26.129 | 38.241 |
+| Apple · first decode | 21.100 | 43.754 | 26.656 | 46.174 | 47.393 | 72.111 | 75.503 |
+
+The six trial durations summed to 450.074 s on CPU and 499.399 s
+in the Apple run. Darwin reported peak driver RSS of 2,862,415,872 and
+2,871,263,232 bytes, respectively. Peak child RSS was 237,846,528 and
+279,445,504 bytes. The decoder reported constant capacity of 8,298,992
+bytes. The Metal and OpenCL buffer counters peaked at 23,328,000 and
+8,294,400 bytes, respectively. These counters exclude driver overhead.
+
+All 1,200 CPU-only records agreed with the Apple run on packet and
+pixel digests, tables, coefficients, errors, state and decoder capacity.
+Within the Apple run all 1,200 Metal and 1,200 OpenCL packets also
+matched the CPU bytes directly, with 36,000 band hashes per encoder.
+Each device path executed 32,400 wavelet dispatches. Metal submitted
+1,200 command buffers and uploaded 9,953,280,000 bytes. OpenCL completed
+64,800 reads and released all counted buffers after each picture.
+
+### Independent checks and retention
+
+The [earlier CPU diagnostic](https://github.com/louis-0hrs/HyperCine/issues/383#issuecomment-8215728727)
+used a separate test inverse with shared codebook literals. It matched
+all 4,976,640,000 Full p10 values. A signed histogram reader checked
+all 10,800 per-plane error records on a separate replay. The rate probe
+checked 1,200 transitions and 789 boundary cases. Both the instrumented
+FilmScan 3 runs (ASan with UBSan, and Debug with Metal API and shader
+validation) matched all 200 steps. Local fault injection caught 33
+changes to the input, feedback, packet, output and device evidence.
+
+A 60-digit decimal recalculation found three halfway values that first
+rounded through binary floating point in the original CSV
+(`b91f26cd12e28c7339246c885720f70194016c93bace48f3f03853b60a159bc6`).
+The current driver divides integer totals directly with decimal
+arithmetic and rounds bias and MSE to nine places, ties to even.
+Only the final digit of those three fields changed. Both raw traces
+are the original measurements. Python 3.9.6 and 3.12.16, each in
+normal and optimized mode, reproduced all 108 corrected rows exactly,
+passed 12/12 manual tests and rejected 135/135 altered reports per run.
+
+| Private or public evidence | SHA-256 |
+| --- | --- |
+| Clean JUnit | `4aa80bc4796c3811c2f28a5a5f5efaaf128dbab067218305b1cb6bcd8bf1b08d` |
+| Probe | `a88eaadae8e5346adeb854257beb43994095ed4200a347ce870da3e3d0e63d50` |
+| CPU trace | `c0faa218baeb67e6b528cce2159045fc05fbc03f62fca8fb1cbd32180ac3f3dd` |
+| Apple trace | `9b19186c96a5d3e006f453ae65b85a97cdf3dfcec8c2d26a2435f9c58a4475c3` |
+| Public checkpoint CSV | `d1c18ddc774ee4eb80da8fb623368bbf0cf915e71ced23c513f776606059fb4c` |
+| Ordered packet and Full output digests | `c29641cb1a753f56cbb6c3cc0de9717e27c6aed661c9ee90088c45eef6fb1c26` |
+| Independent error totals | `b4172df99f475877fa5a02f25226c07e86ffc80ca476ddae6e03ac1d1baf22e9` |
+
+The ordered digest hashes the binary packet digest then the binary
+Full output digest for each row in profile order Low to FilmScan 3,
+generation 1 to 50, position 0 to 3. The [error totals](https://github.com/louis-0hrs/HyperCine/issues/383#issuecomment-8218000888)
+use six signed little-endian 64-bit integers per component.
+The camera plates and decoded pixels remain outside Git. Only the
+bounded diagnostic ran. Production decoder qualification and preset
+promotion remain blocked pending their own reviews.
