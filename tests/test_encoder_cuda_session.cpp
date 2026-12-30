@@ -18,6 +18,7 @@
 // caught both by the dispatch counter and by the identity assertions.
 #include "../src/core/encoder_backend_selection.h"
 #include "../src/cuda/filmscan3_cuda_stats.h"
+#include <cuda_runtime.h>
 #include <algorithm>
 #include <fstream>
 #include <future>
@@ -25,6 +26,7 @@
 #include <set>
 #include <string>
 #include <string_view>
+#include <stdexcept>
 #include <utility>
 #include <vector>
 
@@ -236,6 +238,108 @@ void Dispatch(std::uint64_t before, std::uint64_t after, const FilmScan3Frame& f
     Require(after > before, "unified session did not execute real CUDA work");
     Require(after - before == 6u, "unexpected CUDA spatial launch count for one frame");
     Require(!frame.sample.empty(), "empty packet after real CUDA dispatch");
+}
+
+int CurrentDevice() {
+    int ordinal = -1;
+    Require(cudaGetDevice(&ordinal) == cudaSuccess && ordinal >= 0, "cannot query current CUDA device");
+    return ordinal;
+}
+
+// Exercise the caller's device and, where available, a second physical
+// device in the same process. Never rely on CUDA_VISIBLE_DEVICES renumbering.
+void CheckDeviceBinding(bool require_two) {
+    int count = 0;
+    Require(cudaGetDeviceCount(&count) == cudaSuccess && count > 0, "CUDA device count");
+    Require(!require_two || count >= 2, "two visible CUDA devices required");
+    const int original = CurrentDevice();
+    struct Restore {
+        int ordinal;
+        ~Restore() { cudaSetDevice(ordinal); }
+    } restore{original};
+    const int other = original == 0 ? 1 : 0;
+    const auto c = Config(128, 24);
+    AlignedVector<std::uint8_t> input(static_cast<std::size_t>(c.input_bytes), 0xa5);
+    const int devices[] = {original, other};
+    for (int i = 0; i < std::min(count, 2); ++i) {
+        const int active = devices[i];
+        Require(cudaSetDevice(active) == cudaSuccess && CurrentDevice() == active, "select CUDA device");
+        cudaDeviceProp properties{};
+        Require(cudaGetDeviceProperties(&properties, active) == cudaSuccess, "CUDA device properties");
+        const auto facts = ProbeCudaEncoderDevice();
+        EncoderSession session(c, facts);
+        const auto frontend = session.selection().frontend;
+        Require(frontend && frontend->Backend() == FrontendBackend::Cuda, "expected CUDA frontend");
+        std::cout << "CUDA device " << active << " expected=" << properties.name
+                  << " memory=" << properties.totalGlobalMem << " frontend=" << frontend->DeviceName()
+                  << " probed=" << facts.cuda_total_global_memory_bytes << '\n';
+        Require(CurrentDevice() == active && facts.cuda_hardware_observed && facts.cuda_available &&
+                facts.cuda_device_ordinal == active && facts.cuda_total_global_memory_bytes == properties.totalGlobalMem,
+                "CUDA probe did not describe the active device");
+        Require(frontend->DeviceName() == std::string(properties.name) + " CUDA spatial wavelet",
+                "CUDA frontend did not describe the active device");
+        const auto reject_probe = [&](const EncoderDevice& stale, int current) {
+            for (bool fallback : {false, true}) {
+                auto config = c;
+                config.allow_cpu_scalar_fallback = fallback;
+                const auto before = ProcessCudaSpatialDispatchTotal();
+                const auto selected = SelectBackend(config, stale);
+                Require(!selected && !selected.frontend &&
+                        selected.status == BackendSelectionStatus::InitializationFailed &&
+                        selected.fallback == ScalarFallbackReason::None && CurrentDevice() == current &&
+                        ProcessCudaSpatialDispatchTotal() == before,
+                        "stale CUDA probe was not refused before dispatch");
+            }
+        };
+        auto stale = facts;
+        stale.cuda_device_ordinal = -1;
+        reject_probe(stale, active);
+        // Keep the correct memory size even when both devices have the same model.
+        stale.cuda_device_ordinal = active == original ? other : original;
+        reject_probe(stale, active);
+        stale = facts;
+        stale.cuda_hardware_observed = false;
+        reject_probe(stale, active);
+        stale = facts;
+        ++stale.cuda_total_global_memory_bytes;
+        reject_probe(stale, active);
+        FilmScan3Encoder scalar(session.geometry(), WaveletIsa::Scalar);
+        const auto encode = [&] { return session.Encode(input.data(), input.size(), c.input_stride_bytes); };
+        const auto compare = [&] {
+            const auto before = CudaSpatialDispatchCount(*frontend);
+            const auto frame = encode();
+            Require(CurrentDevice() == active, "encode changed caller device");
+            Equal(frame, scalar.Encode(input.data(), input.size(), c.input_stride_bytes), true);
+            Dispatch(before, CudaSpatialDispatchCount(*frontend), frame);
+        };
+        Fill(input, c, 0);
+        compare();
+        if (count < 2) {
+            std::cout << "NOT_RUN CUDA device switch (one visible device)\n";
+            break;
+        }
+        Fill(input, c, 1);
+        const int alternate = active == original ? other : original;
+        Require(cudaSetDevice(alternate) == cudaSuccess, "switch device after CUDA session construction");
+        const auto before = CudaSpatialDispatchCount(*frontend);
+        bool refused = false;
+        try { (void)encode(); }
+        catch (const std::runtime_error& error) {
+            refused = std::string_view(error.what()) == "CUDA FilmScan3 session device changed";
+        }
+        const auto after = CudaSpatialDispatchCount(*frontend);
+        std::cout << "Device switch " << active << " -> " << alternate
+                  << " launches=" << after - before << " refused=" << refused << '\n';
+        Require(refused && CurrentDevice() == alternate && after == before &&
+                cudaPeekAtLastError() == cudaSuccess, "CUDA device switch was not refused cleanly");
+        // The probe can also go stale between preflight and construction.
+        // An explicitly allowed fallback must not hide that binding failure.
+        reject_probe(facts, alternate);
+        Require(cudaSetDevice(active) == cudaSuccess, "restore CUDA session device");
+        compare(); // same next packet, tables, state and hashes as the uninterrupted scalar session
+        std::cout << "PASS CUDA " << active << " -> " << alternate << " refusal and exact retry\n";
+    }
+    Require(cudaSetDevice(original) == cudaSuccess && CurrentDevice() == original, "restore caller device");
 }
 
 void ProfileDiagnosticOff(EncodingQuality quality) {
@@ -498,8 +602,12 @@ int main(int argc, char** argv) try {
             "direct jump to zero falsely counted as positive overbitrate decay");
     Require(CoversOverbitrateRecovery({0, 2, 1, 0}),
             "decreasing positive overbitrate followed by zero was not recognized");
-    if (argc != 1 && argc != 2) throw std::invalid_argument("optional packet dump directory only");
+    if (argc != 1 && argc != 2)
+        throw std::invalid_argument("expected an optional packet dump directory or --require-two-devices");
     const std::string dump = argc == 2 ? argv[1] : "";
+    const bool require_two = dump == "--require-two-devices";
+    CheckDeviceBinding(require_two);
+    if (require_two) return 0;
     const auto device = ProbeCudaEncoderDevice();
     Require(device.cuda_available && device.cuda_hardware_observed &&
             device.cuda_total_global_memory_bytes != 0,
