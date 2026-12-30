@@ -69,6 +69,14 @@ if(HYPERCINE_BUILD_TESTS)
         add_test(NAME rca160_public_evidence
             COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/rca160/test_evidence.py")
         set_tests_properties(rca160_public_evidence PROPERTIES TIMEOUT 30 LABELS "validation;rca160")
+        # #195 S4: the band-0 producer relation is re-derived from the wrapper
+        # task-graph source; a loosened guard or a cited reference-tree path
+        # turns this red. Registered here so the graph-only configuration and
+        # the regular/standalone builds all see the same registration.
+        add_test(NAME test_rca195_band0_relation_contract
+            COMMAND "${Python3_EXECUTABLE}" -B "${PROJECT_SOURCE_DIR}/tests/test_rca195_band0_relation.py")
+        set_tests_properties(test_rca195_band0_relation_contract
+            PROPERTIES TIMEOUT 60 LABELS "validation")
     endif()
     add_executable(test_decode_task_graph ../test_decode_task_graph.cpp)
     target_link_libraries(test_decode_task_graph PRIVATE hypercine_decode_task_graph)
