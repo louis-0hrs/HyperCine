@@ -33,6 +33,9 @@ extern "C" void HyperCine_CudaTestFailStreamFrom(int n) {
 extern "C" void HyperCine_CudaTestFailEventFrom(int n) {
     cuda_test::state.fail_from[cuda_test::kEvent] = n > 0 ? n : 0;
 }
+extern "C" void HyperCine_CudaTestForceAsyncAllocUnsupported(int enabled) {
+    cuda_test::force_async_unsupported = enabled != 0;
+}
 extern "C" int HyperCine_CudaTestLiveDeviceAllocs(void) {
     return cuda_test::state.live[cuda_test::kDeviceAlloc] +
            cuda_test::state.live[cuda_test::kAsyncAlloc];

@@ -425,6 +425,42 @@ static bool RunColorInjectionSuite() {
     return true;
 }
 
+static bool g_force_async_alloc_unsupported = false;
+
+// Probe the stream-ordered allocator once per suite/device with a real
+// cudaMallocAsync/cudaFreeAsync pair. Entering through the CUDA runtime
+// directly keeps the fault-injection seam counters untouched. This is a
+// device capability probe, not a compute-capability guess.
+static bool ProbeStreamOrderedAllocator() {
+    if (g_force_async_alloc_unsupported) {
+        std::cout << "cuda spatial allocator probe: cudaMallocAsync forced unsupported\n";
+        return false;
+    }
+    cudaStream_t stream = nullptr;
+    if (cudaStreamCreate(&stream) != cudaSuccess) {
+        (void)cudaGetLastError();
+        std::cout << "cuda spatial allocator probe: stream creation failed, "
+                     "treating cudaMallocAsync as unsupported\n";
+        return false;
+    }
+    void* ptr = nullptr;
+    const cudaError_t alloc = cudaMallocAsync(&ptr, 256, stream);
+    bool supported = false;
+    if (alloc == cudaSuccess && ptr != nullptr) {
+        const cudaError_t released = cudaFreeAsync(ptr, stream);
+        const cudaError_t synchronized = cudaStreamSynchronize(stream);
+        supported = (released == cudaSuccess && synchronized == cudaSuccess);
+        if (!supported) (void)cudaGetLastError();
+    } else {
+        (void)cudaGetLastError();
+    }
+    if (cudaStreamDestroy(stream) != cudaSuccess) (void)cudaGetLastError();
+    std::cout << "cuda spatial allocator probe: cudaMallocAsync "
+              << (supported ? "supported" : "unsupported")
+              << " (err=" << static_cast<int>(alloc) << ")\n";
+    return supported;
+}
+
 static bool RunSpatialAllocationInjectionSuite() {
     const int width = 64;
     const int height = 32;
@@ -433,6 +469,10 @@ static bool RunSpatialAllocationInjectionSuite() {
     std::vector<int16_t> src(static_cast<size_t>(width) * height);
     for (size_t i = 0; i < src.size(); ++i)
         src[i] = static_cast<int16_t>((static_cast<int>(i % 251) - 125) * 37);
+    if (g_force_async_alloc_unsupported) HyperCine_CudaTestForceAsyncAllocUnsupported(1);
+    const bool async_alloc_supported = ProbeStreamOrderedAllocator();
+    std::cout << "cuda spatial allocator expectations: "
+              << (async_alloc_supported ? "stream-ordered" : "sync-fallback") << "\n";
     const int16_t sentinel = 0x5A5A;
     std::vector<int16_t> host_ll(static_cast<size_t>(half_w) * half_h, sentinel);
     std::vector<int16_t> host_lh(static_cast<size_t>(half_w) * half_h, sentinel);
@@ -512,10 +552,35 @@ static bool RunSpatialAllocationInjectionSuite() {
         return false;
     }
 
-    auto verify_case = [&](const char* label, int async_fail_from, int sync_fail_from,
-                           bool expect_success,
-                           int expect_async_calls, int expect_async_injected,
-                           int expect_sync_calls, int expect_sync_injected) -> bool {
+    struct SpatialAllocationCase {
+        const char* label;
+        int async_fail_from;
+        int sync_fail_from;
+        // cudaMallocAsync supported: faults apply to async attempts, which
+        // fall back to a sync allocation only after an async failure.
+        bool success_async;
+        int async_calls_async;
+        int async_injected_async;
+        int sync_calls_async;
+        int sync_injected_async;
+        // cudaMallocAsync unsupported: every temporary's async attempt fails
+        // naturally (never injected) before its sync fallback allocation.
+        bool success_fallback;
+        int async_calls_fallback;
+        int async_injected_fallback;
+        int sync_calls_fallback;
+        int sync_injected_fallback;
+    };
+
+    auto verify_case = [&](const SpatialAllocationCase& c) -> bool {
+        const char* label = c.label;
+        const int async_fail_from = c.async_fail_from;
+        const int sync_fail_from = c.sync_fail_from;
+        const bool expect_success = async_alloc_supported ? c.success_async : c.success_fallback;
+        const int expect_async_calls = async_alloc_supported ? c.async_calls_async : c.async_calls_fallback;
+        const int expect_async_injected = async_alloc_supported ? c.async_injected_async : c.async_injected_fallback;
+        const int expect_sync_calls = async_alloc_supported ? c.sync_calls_async : c.sync_calls_fallback;
+        const int expect_sync_injected = async_alloc_supported ? c.sync_injected_async : c.sync_injected_fallback;
         (void)cudaGetLastError();
         HyperCine_CudaTestResetFaultInjection();
         if (async_fail_from > 0) HyperCine_CudaTestFailAsyncAllocFrom(async_fail_from);
@@ -579,9 +644,11 @@ static bool RunSpatialAllocationInjectionSuite() {
             std::cerr << label << ": retry outputs do not match CPU reference\n";
             return false;
         }
+        const int expect_retry_sync_calls = async_alloc_supported ? 0 : 2;
         if (HyperCine_CudaTestCalls(HYPERCINE_CUDA_TEST_ASYNC_ALLOC) != 2 ||
             HyperCine_CudaTestInjectedFailures(HYPERCINE_CUDA_TEST_ASYNC_ALLOC) != 0 ||
-            HyperCine_CudaTestCalls(HYPERCINE_CUDA_TEST_DEVICE_ALLOC) != 0) {
+            HyperCine_CudaTestCalls(HYPERCINE_CUDA_TEST_DEVICE_ALLOC) != expect_retry_sync_calls ||
+            HyperCine_CudaTestInjectedFailures(HYPERCINE_CUDA_TEST_DEVICE_ALLOC) != 0) {
             std::cerr << label << ": retry did not take the clean allocation path\n";
             return false;
         }
@@ -599,15 +666,39 @@ static bool RunSpatialAllocationInjectionSuite() {
 
     // Both spatial temporaries succeed; fallback success on the second and on
     // both tempos; failure of the first, failure of the second after the first
-    // succeeds, and the early-success case when sync failure starts at call 2.
-    const bool ok =
-        verify_case("spatial baseline", 0, 0, true, 2, 0, 0, 0) &&
-        verify_case("spatial second-temp async fallback", 2, 0, true, 2, 1, 1, 0) &&
-        verify_case("spatial both-temp async fallback", 1, 0, true, 2, 2, 2, 0) &&
-        verify_case("spatial sync-fail-from-2 early success", 2, 2, true, 2, 1, 1, 0) &&
-        verify_case("spatial second-temp failure", 2, 1, false, 2, 1, 1, 1) &&
-        verify_case("spatial both-temp failure", 1, 1, false, 2, 2, 2, 2) &&
-        verify_case("spatial first fallback then second failure", 1, 2, false, 2, 2, 2, 1);
+    // succeeds, and sync-fail-from-2 (early success only when cudaMallocAsync
+    // works; with sync fallback the first temporary consumes sync call 1, so
+    // the second temporary fails). Counts are exact per allocator mode.
+    const SpatialAllocationCase cases[] = {
+        {"spatial baseline", 0, 0,
+         true, 2, 0, 0, 0,
+         true, 2, 0, 2, 0},
+        {"spatial second-temp async fallback", 2, 0,
+         true, 2, 1, 1, 0,
+         true, 2, 1, 2, 0},
+        {"spatial both-temp async fallback", 1, 0,
+         true, 2, 2, 2, 0,
+         true, 2, 2, 2, 0},
+        {"spatial sync-fail-from-2", 2, 2,
+         true, 2, 1, 1, 0,
+         false, 2, 1, 2, 1},
+        {"spatial second-temp failure", 2, 1,
+         false, 2, 1, 1, 1,
+         false, 2, 1, 2, 2},
+        {"spatial both-temp failure", 1, 1,
+         false, 2, 2, 2, 2,
+         false, 2, 2, 2, 2},
+        {"spatial first fallback then second failure", 1, 2,
+         false, 2, 2, 2, 1,
+         false, 2, 2, 2, 1},
+    };
+    bool ok = true;
+    for (const SpatialAllocationCase& c : cases) {
+        if (!verify_case(c)) {
+            ok = false;
+            break;
+        }
+    }
     cleanup();
     if (!ok) return false;
     std::cout << "cuda spatial injected allocation cleanup passed: "
@@ -622,6 +713,10 @@ int main(int argc, char** argv) {
     for (int i = 1; i < argc; ++i) {
         if (std::string(argv[i]) == "--require-fault-injection") {
             require_fault_injection = true;
+#ifdef HYPERCINE_CUDA_TEST_FAULT_INJECTION
+        } else if (std::string(argv[i]) == "--force-async-alloc-unsupported") {
+            g_force_async_alloc_unsupported = true;
+#endif
         } else {
             std::cerr << "unknown argument: " << argv[i] << "\n";
             return 1;

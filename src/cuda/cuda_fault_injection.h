@@ -27,6 +27,9 @@ void HyperCine_CudaTestFailAsyncAllocFrom(int n);
 void HyperCine_CudaTestFailPinnedAllocFrom(int n);
 void HyperCine_CudaTestFailStreamFrom(int n);
 void HyperCine_CudaTestFailEventFrom(int n);
+// Test-only hook: make cudaMallocAsync return cudaErrorNotSupported without
+// counting an injected fault, reproducing a CC < 6.0 allocator on any device.
+void HyperCine_CudaTestForceAsyncAllocUnsupported(int enabled);
 
 int HyperCine_CudaTestLiveDeviceAllocs(void);
 int HyperCine_CudaTestLivePinnedAllocs(void);
@@ -68,6 +71,7 @@ struct State {
 };
 
 inline thread_local State state;
+inline thread_local bool force_async_unsupported = false;
 
 inline bool ShouldFail(int op) {
     ++state.calls[op];
@@ -101,6 +105,10 @@ inline cudaError_t MallocAsyncRaw(void** ptr, size_t size, cudaStream_t stream) 
     if (ShouldFail(kAsyncAlloc)) {
         if (ptr) *ptr = nullptr;
         return cudaErrorMemoryAllocation;
+    }
+    if (force_async_unsupported) {
+        if (ptr) *ptr = nullptr;
+        return cudaErrorNotSupported;
     }
     const cudaError_t err = cudaMallocAsync(ptr, size, stream);
     if (err == cudaSuccess) ++state.live[kAsyncAlloc];
