@@ -82,7 +82,8 @@ frame order, including for a one-frame group.
 
 | Run | Result | Seconds |
 |---|---:|---:|
-| Strict Release with Metal, OpenCL and six archive settings | 291/291 | 503.92 |
+| Strict Release with Metal, OpenCL and six archive settings | 291/291 | 516.88 |
+| Release 4K contract, mandatory Metal audit and CPU-only gate | 3/3 | 38.28 |
 | Release session, memory, admission, mandatory Metal stages | 4/4 | 14.38 |
 | Debug session, memory and admission with Metal API and shader validation | 3/3 | 137.24 |
 | ASan and UBSan on C++ and Objective-C++, same three tests | 3/3 | 76.33 |
@@ -101,8 +102,17 @@ audited Metal BGRA and audited Metal native all ran the same ordered
 FFmpeg decoded all 48 samples, with ffprobe confirming 3840×2160 and
 yuv422p10le, 33,177,600 bytes per frame. The native input files add up
 to 530,841,600 temporary bytes. A separate CPU-only one-frame invocation
-keeps the existing behavior. The portable contract passed 15/15 with
+keeps the existing behavior. The portable contract passed 18/18 with
 Python 3.9.6 and 3.12.16, both normal and optimized.
+
+The gate checks that every reference file is regular, has the expected
+size and can be read to the exact end before starting the native encoder.
+A missing file, stat error or read error stops the test after the two
+BGRA calls. A rejected or timed-out native encoder stops it after three.
+All five cases exit with status 1 and a fixed diagnostic, without printing
+paths or starting ffprobe or FFmpeg. The four Release artifacts below
+are byte-identical to the first run at `3df94d84`. The updated JUnit
+digests cover the additional failure controls.
 
 The 16 UHD frames are synthetic. The original SDK evidence at UHD is
 one frame per quality. FFmpeg verifies interoperability here. These
@@ -213,5 +223,6 @@ temporary directory context. Keep the original metadata and input checks.
 | Ordinary CLI | `31415397546cd7e90a6e4644065ae50586fad801f72f4d755ec2ddcb6c1ffeaa` |
 | Metal audit CLI | `de515ca61fc84c581c0b2cd237bcf26ea9e803a4f08083a7ef778fd7a8e40996` |
 | Standalone archive | `548ec5e48ec1e086cd4b1a213308edd14b24fe30e2675c056bc6512f18a718b4` |
-| Strict JUnit | `b3470d13580e01ee61eba5cd9e2b139bd56bce19f54e176672b2a8a4eb55805c` |
+| Strict JUnit | `d3ac661c9431ac36c9a7ade914ad9708434cc59b08ef0582a020634d93789cab` |
+| 4K JUnit | `d3f5f0dcf6d3ca48319d83fb06b25b3c8ba4c5b2c7bcef6362c7dca3e6adb967` |
 | Original packet receipt | `31b0b7948af7f1814998f577c0bffe3d3cfed80495afeb960b4ffed16434fbc2` |

@@ -11,6 +11,7 @@ Portable unit tests do not qualify GPU execution.
 import argparse
 import json
 import re
+import stat
 import subprocess
 import tempfile
 from pathlib import Path
@@ -83,6 +84,24 @@ def require_native_audit(stdout, count):
     expected = (f'Native Metal uploads={3*count} wavelets={27*count} '
                 f'readbacks={39*count} commands={count} buffers=41')
     require(counters == [expected], 'missing or incorrect native Metal counters')
+
+
+def check_reference_plane(path):
+    # A size check alone cannot establish readability. Bound each read and
+    # consume the expected extent before passing any file to the native CLI.
+    try:
+        info = path.stat()
+        require(stat.S_ISREG(info.st_mode) and not path.is_symlink(), 'native reference plane unavailable')
+        require(info.st_size == EXPECTED_BYTES, 'invalid native plane size')
+        with path.open('rb') as stream:
+            remaining = EXPECTED_BYTES
+            while remaining:
+                data = stream.read(min(remaining, 1024 * 1024))
+                require(data, 'invalid native plane size')
+                remaining -= len(data)
+            require(not stream.read(1), 'invalid native plane size')
+    except OSError:
+        raise ValueError('native reference plane unavailable') from None
 
 
 def ffprobe_geometry(ffprobe, container):
@@ -164,22 +183,29 @@ def main():
                 require_metal_audit(result.stdout, args.frames)
         if args.cpu_encoder:
             compare_outputs(root / 'cpu-samples', root / 'samples', args.frames)
-            pair = 'CPU/Metal' if args.require_metal else 'encoder/CPU (no GPU qualification)'
-            print('PASS 4K %s comparison: %d complete packets, state, 36 quant/scale and 30 bands' % (pair, args.frames))
         if args.require_metal:
             # Keep the same ordered session. The files are top-down Y/Cb/Cr
             # and take at most 16 * 33,177,600 additional bytes in this run.
             cpu = root / 'cpu-samples'
             planes = [cpu / ('frame_%04d.reference.yuv' % i) for i in range(args.frames)]
-            require(all(p.stat().st_size == EXPECTED_BYTES for p in planes), 'invalid native plane size')
+            for path in planes:
+                check_reference_plane(path)
             native = root / 'native-samples'
-            result = subprocess.run([str(args.encoder), '--geometry', '%dx%d' % (WIDTH, HEIGHT),
-                                     '--coefficient-hash', 'full', '--input-yuv422p10le',
-                                     str(native), *map(str, planes)],
-                                    check=True, capture_output=True, text=True, timeout=900)
+            command = [str(args.encoder), '--geometry', '%dx%d' % (WIDTH, HEIGHT),
+                       '--coefficient-hash', 'full', '--input-yuv422p10le', str(native), *map(str, planes)]
+            try:
+                result = subprocess.run(command, check=True, capture_output=True, text=True, timeout=900)
+            except subprocess.TimeoutExpired:
+                raise ValueError('native Metal encoder timed out') from None
+            except (OSError, subprocess.SubprocessError):
+                raise ValueError('native Metal encoder failed') from None
             require_native_audit(result.stdout, args.frames)
             compare_outputs(cpu, native, args.frames)
             outputs.append(('metal-native', args.encoder, native))
+        if args.cpu_encoder:
+            pair = 'CPU/Metal' if args.require_metal else 'encoder/CPU (no GPU qualification)'
+            print('PASS 4K %s comparison: %d complete packets, state, 36 quant/scale and 30 bands' % (pair, args.frames))
+        if args.require_metal:
             print('PASS 4K CPU/Metal native comparison: %d complete packets, state, tables and bands' % args.frames)
         for label, _, directory in outputs:
             trace = read_trace(directory, args.frames)
@@ -193,9 +219,17 @@ def main():
         print('PASS 4K FFmpeg gate' + (' (required native Metal stage audit)' if args.require_metal else ' (no GPU qualification)'))
 
 
-if __name__ == '__main__':
+def cli():
     try:
         main()
-    except (ValueError, KeyError, TypeError, OSError, subprocess.SubprocessError) as error:
+    except (OSError, subprocess.SubprocessError):
+        # A failed child can include the entire command and its input paths.
+        print('FAIL: 4K gate I/O or child process failed')
+        raise SystemExit(1) from None
+    except (ValueError, KeyError, TypeError) as error:
         print('FAIL:', error)
-        raise SystemExit(1)
+        raise SystemExit(1) from None
+
+
+if __name__ == '__main__':
+    cli()
