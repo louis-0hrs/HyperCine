@@ -44,11 +44,42 @@ void CheckCpuProfile(const Bytes& packet, bool expected) {
 }
 
 void NoOutput(Decoder& d, DecodeTicket t) {
+    // Both getters must replace every field, including the inactive planes.
+    // These aligned local addresses are sentinels, never CUDA resources.
+    alignas(16) uint16_t storage[3][32]{};
     HostOutput host;
     DeviceOutput device;
+    Require(bool(t));
+    host.ticket = device.ticket = t;
     host.plane_count = device.plane_count = 3;
-    Require(!d.GetHostOutput(t, &host) && !host.ticket && !host.plane_count);
-    Require(!d.GetDeviceOutput(t, &device) && !device.ticket && !device.plane_count);
+    host.width = device.width = 16;
+    host.height = device.height = 2;
+    host.precision = device.precision = 10;
+    host.resolution = DecodeResolution::Quarter;
+    device.cuda_device = 1;
+    device.format = DecodePixelFormat::PlanarYUV422Signed16;
+    device.orientation = DecodeOrientation::TopDown;
+    device.matrix = DecodeMatrix::BT601;
+    device.range = DecodeRange::VideoSystems;
+    device.native_ready_event = storage;
+    for (int c = 0; c < 3; ++c) {
+        host.planes[c] = {storage[c], 32, c ? 8 : 16, 2};
+        device.planes[c] = {storage[c], 32, c ? 8 : 16, 2};
+    }
+
+    Require(!d.GetHostOutput(t, &host) && !host.ticket.owner && !host.ticket.value &&
+            !host.plane_count && !host.width && !host.height && !host.precision &&
+            host.resolution == DecodeResolution::Full);
+    for (const auto& p : host.planes)
+        Require(!p.samples && !p.pitch_bytes && !p.width && !p.height);
+    Require(!d.GetDeviceOutput(t, &device) && !device.ticket.owner && !device.ticket.value &&
+            !device.plane_count && !device.width && !device.height && !device.precision &&
+            !device.cuda_device && !device.native_ready_event &&
+            device.format == DecodePixelFormat::DeviceBGRA8 &&
+            device.orientation == DecodeOrientation::BottomUp &&
+            device.matrix == DecodeMatrix::BT709 && device.range == DecodeRange::ComputerGraphics);
+    for (const auto& p : device.planes)
+        Require(!p.device_pointer && !p.pitch_bytes && !p.width && !p.height);
 }
 
 // Use the same single slot immediately after each failure. A decoder which

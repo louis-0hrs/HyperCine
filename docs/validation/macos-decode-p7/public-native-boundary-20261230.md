@@ -67,13 +67,21 @@ checked before starting and after each run.
 The [native probe](../../../tests/macos_decode_portability/native_public_boundary.cpp)
 requests one worker and one slot, planar top-down 10-bit Y/Cb/Cr, BT.709
 VideoSystems. Each refusal must return a ticket with `Failed` and
-`InvalidSample` on both poll and wait. Host and device queries must clear
-their outputs, resubmission must be busy until release, and release must
-succeed exactly once. After each of the 96 refusals and the changed
-control, the original control must get a fresh ticket on that decoder.
+`InvalidSample` on both poll and wait. Resubmission must be busy until
+release, and release must succeed exactly once. After each of the 96
+refusals and the changed control, the original control must get a fresh
+ticket on that decoder.
 The old ticket must have no output. All 32,768 active values per recovery,
 including the last chroma sample, must equal the fixed SDK control.
 The count covers repeated checks of **one** positive picture.
+
+For a failed ticket, after release, during reuse by another ticket and
+after releasing the recovered picture, each output getter must return
+false and replace the entire object with its defaults. The audit seeds
+both parts of the ticket, counts, dimensions, precision, all three plane
+addresses and layouts, host resolution, device number, format, orientation,
+matrix, range and readiness event. The pointer sentinels refer to aligned
+local storage. No device handle is created or used.
 
 ## Reproduce
 
@@ -116,9 +124,9 @@ done
 
 ## Local checks and identities
 
-- Release **8/8** focused in 4.04 s and **266/266** strict in 345.70 s,
-  no skips. Python 3.9.6
-  and 3.12.16 passed **4/4** portable controls in both modes. The observed
+- Release **8/8** focused in 4.10 s and **266/266** strict in 345.16 s,
+  no skips. Python 3.9.6 and 3.12.16 passed **4/4** portable controls in
+  both modes. The observed
   refusal reproduced in both native processes in all four invocations.
 - Release and ASan/UBSan each rejected nine changed input streams. Cases
   covered the control tag, first and last control pixel bytes, excessive
@@ -127,6 +135,12 @@ done
   Four malformed CLI invocations gave a fixed diagnostic without paths.
   LeakSanitizer was disabled. A separate Release `leaks --atExit` run
   reported zero leaks.
+- A local test double retained one field at a time in each output or
+  reset just the plane count. Across four ticket states this gives
+  (19 host fields + 24 device fields + two count-only variants) × 4
+  = 180 substitutions. The first audit detected 8. The revised audit
+  detected **180/180**. Unmodified controls passed before and after each
+  series. The decoder sources in the checkout stayed unchanged.
 
 | Artifact | SHA-256 |
 |---|---|
@@ -135,7 +149,7 @@ done
 | Windows control | `2d9d57e3bd9334eca6e9a2e26b27df8a05555ee910bc673cdf0bd44a2671e411` |
 | Windows SDK p10 | `816499be6629179393e20af57e066a295c909a03d3dcc9326ab9568dfce48d75` |
 | Temporary native input, 6,939,220 bytes | `a192c3c71e78cecab52a878890150c1c2d81765e20371253ec2ad462061ca2dc` |
-| Release probe | `7819e6b6469ffc5713e0c7c20c2ec62b93165d8f9aadba8899ce3fb3422f3d72` |
-| ASan and UBSan probe | `f8a5cbb5340e1bb122aee09d9da0a5652e4a8285e9f4ce4d408e151e115a5196` |
-| Focused JUnit | `a7250575fdebc7e89b1ce678fc6e3be3dfcdad231e47398d242c4c59f71fb9ec` |
-| Strict JUnit | `af6b307f20526d8103966103bfb91363f170eeaa17ec8eaff3033e435bb5a20a` |
+| Release probe | `838a055b8e707dd3535029845d6284eb196097bf69bfbf4bdca83d82bb0a46f6` |
+| ASan and UBSan probe | `aa557c242c2f1d0a519df0f20f7452dcdef7529c9b5d9f0420cea2105b120127` |
+| Focused JUnit | `356f35c0c06e6aab4194706d20f76b681dcaaf5d63b3e84ccd6480d3ff9f346a` |
+| Strict JUnit | `b65465c636ec26adf7f8b7e41190c1b6e62ed2db44ea70599015d7fabb4db5a4` |
