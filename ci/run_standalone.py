@@ -166,6 +166,9 @@ REQUIRED = {
     'cpu_generation_contract', 'cpu_generation_contract_optimized',
     'test_rca159_witness_contract', 'test_rca160_all_channel_contract',
     'test_rca160_ledger_audit',
+    # #195 S4: lose the band-0 producer relation contract and a loosened
+    # task-graph guard would stay green in the standalone gate.
+    'test_rca195_band0_relation_contract',
     'qualification_report_contract', 'cuda_output_dir_platform_contract',
     'windows_reference_process_contract',
     'windows_sdk_corpus_contract', 'windows_sdk_snapshot_contract',
@@ -794,6 +797,7 @@ REQUIRED_COMMAND_SPECS = {
     'test_rca159_witness_contract': (('{python}', '{source}/tests/test_rca159_witness.py',), ('validation',), 60),
     'test_rca160_all_channel_contract': (('{python}', '-B', '{source}/tests/test_rca160_all_channel_contract.py',), ('validation',), 900),
     'test_rca160_ledger_audit': (('{python}', '-B', '{source}/tests/test_rca160_ledger_audit.py',), ('recorded-ledger', 'validation',), 60),
+    'test_rca195_band0_relation_contract': (('{python}', '-B', '{source}/tests/test_rca195_band0_relation.py',), ('validation',), 60),
     'test_reference_release_inventory': (('{python}', '{source}/tests/test_reference_release.py',), ('reference-oracle',), 60),
     'upstream_immutable': (('{python}', '-B', '{source}/ci/check_upstream_immutable.py', '--repo', '{source}',), ('reference-oracle', 'validation',), 120),
     'upstream_immutable_guardrails': (('{python}', '-B', '{source}/ci/test_upstream_immutable.py',), ('reference-oracle', 'validation',), 120),
@@ -930,6 +934,11 @@ def validate_required_commands(document, source, python, build, path_class=Path,
             if not isinstance(got, str) or (path_class(got) != path_class(want)
                                            if path_token else got != want):
                 raise ValueError('invalid required CTest command: ' + name)
+        if name == 'test_rca195_band0_relation_contract':
+            # S4 is registered in the graph subdirectory. A failed contract
+            # must propagate even when the script, labels and timeout match.
+            directory = build / 'tests' / 'decode_task_graph'
+            _backend_properties(name, matches[0], directory, path_class, ())
         if name == 'cpu_host_encoder_packets':
             # A pixel mismatch must fail even when the executable and labels are correct.
             _backend_properties(name, matches[0], build, path_class, ())
