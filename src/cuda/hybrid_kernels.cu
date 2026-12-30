@@ -49,6 +49,14 @@ extern "C" int HyperCine_CudaTestLiveEvents(void) {
 extern "C" int HyperCine_CudaTestUntrackedFrees(void) {
     return cuda_test::state.untracked_frees;
 }
+extern "C" int HyperCine_CudaTestCalls(int resource) {
+    if (resource < 0 || resource >= cuda_test::kOpCount) return -1;
+    return cuda_test::state.calls[resource];
+}
+extern "C" int HyperCine_CudaTestInjectedFailures(int resource) {
+    if (resource < 0 || resource >= cuda_test::kOpCount) return -1;
+    return cuda_test::state.injected[resource];
+}
 #endif  // HYPERCINE_CUDA_TEST_FAULT_INJECTION
 
 extern "C" int g_midpoint_prequant;
@@ -892,7 +900,9 @@ extern "C" int HyperCine_BgraToYuv10_CUDA(const uint8_t* bgra, int width, int he
                                           int color_space, int16_t* y, int16_t* u, int16_t* v,
                                           HyperCineColorTiming* timing) {
     if (!bgra || !y || !u || !v || width < 2 || height < 2 || (width & 1)) return -1;
-    if (pitch < width * 4) return -1;
+    // width is positive here; use division so the guard cannot overflow before
+    // the stream is created (even width INT_MAX / 4 + 1 would overflow width * 4).
+    if (pitch / 4 < width) return -1;
     const size_t bgra_bytes = static_cast<size_t>(pitch) * static_cast<size_t>(height);
     const size_t y_bytes = ElemCount(width, height) * sizeof(int16_t);
     const size_t c_bytes = ElemCount(width / 2, height) * sizeof(int16_t);

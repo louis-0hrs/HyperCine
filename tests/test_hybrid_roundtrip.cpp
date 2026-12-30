@@ -44,6 +44,7 @@ extern "C" {
 #include <vector>
 #include <cmath>
 #include <string>
+#include <limits>
 
 static bool Decode(const std::vector<uint8_t>& sample, int width, int height, std::vector<uint8_t>* image, int* pitch_out) {
     CFHD_DecoderRef decoder = nullptr;
@@ -109,6 +110,18 @@ static bool RunColorPitchGuards() {
     std::vector<int16_t> u(static_cast<size_t>(width / 2) * height);
     std::vector<int16_t> v(static_cast<size_t>(width / 2) * height);
     HyperCineColorTiming timing{};
+    const int16_t sentinel = 0x5A5A;
+    auto fill_sentinel = [&]() {
+        std::fill(y.begin(), y.end(), sentinel);
+        std::fill(u.begin(), u.end(), sentinel);
+        std::fill(v.begin(), v.end(), sentinel);
+    };
+    auto all_sentinel = [&]() {
+        for (int16_t value : y) if (value != sentinel) return false;
+        for (int16_t value : u) if (value != sentinel) return false;
+        for (int16_t value : v) if (value != sentinel) return false;
+        return true;
+    };
 
     // Positive control: a tight pitch must still pass through the CUDA path.
     int rc = HyperCine_BgraToYuv10_CUDA(frame.data(), width, height, tight_pitch, color_space,
@@ -120,23 +133,77 @@ static bool RunColorPitchGuards() {
 
     // A pitch shorter than one BGRA row must be rejected up front, before any
     // device allocation or kernel launch.
+    fill_sentinel();
     rc = HyperCine_BgraToYuv10_CUDA(frame.data(), width, height, tight_pitch - 4, color_space,
                                     y.data(), u.data(), v.data(), &timing);
     if (rc != -1) {
         std::cerr << "cuda short pitch was not rejected: " << rc << "\n";
         return false;
     }
+    if (!all_sentinel()) {
+        std::cerr << "cuda short pitch modified outputs on refusal\n";
+        return false;
+    }
 
     // Negative pitches must take the same early rejection path rather than
     // turning into an allocation failure.
     for (int pitch : {-tight_pitch, -1}) {
+        fill_sentinel();
         rc = HyperCine_BgraToYuv10_CUDA(frame.data(), width, height, pitch, color_space,
                                         y.data(), u.data(), v.data(), &timing);
         if (rc != -1) {
             std::cerr << "cuda negative pitch " << pitch << " was not rejected: " << rc << "\n";
             return false;
         }
+        if (!all_sentinel()) {
+            std::cerr << "cuda negative pitch " << pitch
+                      << " modified outputs on refusal\n";
+            return false;
+        }
     }
+
+    // Even width INT_MAX / 4 + 1 makes width * 4 overflow a signed int. The
+    // division-based guard must reject it before any stream or allocation is
+    // created, and must leave the outputs untouched.
+    const int big_width = std::numeric_limits<int>::max() / 4 + 1;
+    const int big_pitch = std::numeric_limits<int>::max();
+    if ((big_width & 1) != 0 || big_pitch / 4 >= big_width) {
+        std::cerr << "cuda overflow-width guard precondition failed\n";
+        return false;
+    }
+    int streams_before = 0, device_before = 0, pinned_before = 0, events_before = 0;
+#ifdef HYPERCINE_CUDA_TEST_FAULT_INJECTION
+    (void)cudaGetLastError();
+    HyperCine_CudaTestResetFaultInjection();
+    HyperCine_CudaTestFailStreamFrom(1);
+    streams_before = HyperCine_CudaTestLiveStreams();
+    device_before = HyperCine_CudaTestLiveDeviceAllocs();
+    pinned_before = HyperCine_CudaTestLivePinnedAllocs();
+    events_before = HyperCine_CudaTestLiveEvents();
+#endif
+    fill_sentinel();
+    rc = HyperCine_BgraToYuv10_CUDA(frame.data(), big_width, 2, big_pitch, color_space,
+                                    y.data(), u.data(), v.data(), &timing);
+    if (rc != -1) {
+        std::cerr << "cuda overflow-width pitch was not rejected: " << rc << "\n";
+        return false;
+    }
+    if (!all_sentinel()) {
+        std::cerr << "cuda overflow-width refusal modified outputs\n";
+        return false;
+    }
+#ifdef HYPERCINE_CUDA_TEST_FAULT_INJECTION
+    if (HyperCine_CudaTestCalls(HYPERCINE_CUDA_TEST_STREAM) != 0 ||
+        HyperCine_CudaTestInjectedFailures(HYPERCINE_CUDA_TEST_STREAM) != 0 ||
+        HyperCine_CudaTestLiveStreams() != streams_before ||
+        HyperCine_CudaTestLiveDeviceAllocs() != device_before ||
+        HyperCine_CudaTestLivePinnedAllocs() != pinned_before ||
+        HyperCine_CudaTestLiveEvents() != events_before) {
+        std::cerr << "cuda overflow-width refusal created a CUDA resource before rejection\n";
+        return false;
+    }
+    HyperCine_CudaTestResetFaultInjection();
+#endif
 
     std::cout << "cuda pitch guards passed\n";
     return true;
@@ -179,6 +246,12 @@ static bool RunSlotInjectionSuite(bool phase2c) {
         HyperCine_CudaTestFailStreamFrom,
         HyperCine_CudaTestFailEventFrom
     };
+    const int resources[] = {
+        HYPERCINE_CUDA_TEST_DEVICE_ALLOC,
+        HYPERCINE_CUDA_TEST_PINNED_ALLOC,
+        HYPERCINE_CUDA_TEST_STREAM,
+        HYPERCINE_CUDA_TEST_EVENT
+    };
     const char* names[] = {"device alloc", "pinned alloc", "stream", "event"};
     auto create = [&]() -> HyperCineGpuSlot* {
         return phase2c ? HyperCine_GpuSlotCreateForPhase2C(16, 16, 1)
@@ -188,6 +261,8 @@ static bool RunSlotInjectionSuite(bool phase2c) {
     int failure_points = 0;
     for (int kind = 0; kind < 4; ++kind) {
         bool reached_success = false;
+        int class_failures = 0;
+        int class_injected = 0;
         for (int n = 1; n <= 512; ++n) {
             (void)cudaGetLastError();
             HyperCine_CudaTestResetFaultInjection();
@@ -200,15 +275,30 @@ static bool RunSlotInjectionSuite(bool phase2c) {
                 reached_success = true;
                 break;
             }
+            ++class_failures;
             ++failure_points;
+            const int calls = HyperCine_CudaTestCalls(resources[kind]);
+            const int injected = HyperCine_CudaTestInjectedFailures(resources[kind]);
+            if (calls <= 0 || injected <= 0) {
+                std::cerr << label << ": " << names[kind] << " failure n=" << n
+                          << " was not injected (calls=" << calls
+                          << ", injected=" << injected << ")\n";
+                return false;
+            }
+            class_injected += injected;
             if (!StickyCleared(label)) return false;
             if (!LiveResourcesZero(label)) return false;
         }
-        if (!reached_success) {
+        if (!reached_success || class_failures <= 0 || class_injected <= 0) {
             std::cerr << label << ": " << names[kind]
-                      << " failure injection did not reach success within bound\n";
+                      << " fault coverage missing (failures=" << class_failures
+                      << ", injected=" << class_injected
+                      << ", reached_success=" << reached_success << ")\n";
             return false;
         }
+        std::cout << label << ": " << names[kind]
+                  << " injected coverage failures=" << class_failures
+                  << ", injected=" << class_injected << "\n";
     }
 
     (void)cudaGetLastError();
@@ -222,7 +312,7 @@ static bool RunSlotInjectionSuite(bool phase2c) {
     if (!LiveResourcesZero(label)) return false;
     if (!StickyCleared(label)) return false;
     std::cout << label << " injected failure cleanup passed: "
-              << failure_points << " failure points\n";
+              << failure_points << " failure points across 4 resource classes\n";
     return true;
 }
 
@@ -244,6 +334,11 @@ static bool RunColorInjectionSuite() {
         HyperCine_CudaTestFailStreamFrom,
         HyperCine_CudaTestFailEventFrom
     };
+    const int resources[] = {
+        HYPERCINE_CUDA_TEST_DEVICE_ALLOC,
+        HYPERCINE_CUDA_TEST_STREAM,
+        HYPERCINE_CUDA_TEST_EVENT
+    };
     const char* names[] = {"device alloc", "stream", "event"};
     const int16_t sentinel = 0x5A5A;
     auto fill_sentinel = [&]() {
@@ -261,6 +356,8 @@ static bool RunColorInjectionSuite() {
     int failure_points = 0;
     for (int kind = 0; kind < 3; ++kind) {
         bool reached_success = false;
+        int class_failures = 0;
+        int class_injected = 0;
         for (int n = 1; n <= 64; ++n) {
             (void)cudaGetLastError();
             HyperCine_CudaTestResetFaultInjection();
@@ -282,6 +379,16 @@ static bool RunColorInjectionSuite() {
                 return false;
             }
             ++failure_points;
+            ++class_failures;
+            const int calls = HyperCine_CudaTestCalls(resources[kind]);
+            const int injected = HyperCine_CudaTestInjectedFailures(resources[kind]);
+            if (calls <= 0 || injected <= 0) {
+                std::cerr << "color injection " << names[kind] << " n=" << n
+                          << " failure was not injected (calls=" << calls
+                          << ", injected=" << injected << ")\n";
+                return false;
+            }
+            class_injected += injected;
             if (!all_sentinel()) {
                 std::cerr << "color injection " << names[kind] << " n=" << n
                           << " modified output on failure\n";
@@ -290,11 +397,16 @@ static bool RunColorInjectionSuite() {
             if (!StickyCleared("color")) return false;
             if (!LiveResourcesZero("color")) return false;
         }
-        if (!reached_success) {
+        if (!reached_success || class_failures <= 0 || class_injected <= 0) {
             std::cerr << "color injection " << names[kind]
-                      << " did not reach success within bound\n";
+                      << " fault coverage missing (failures=" << class_failures
+                      << ", injected=" << class_injected
+                      << ", reached_success=" << reached_success << ")\n";
             return false;
         }
+        std::cout << "color injection " << names[kind]
+                  << " injected coverage failures=" << class_failures
+                  << ", injected=" << class_injected << "\n";
     }
 
     (void)cudaGetLastError();
@@ -309,7 +421,7 @@ static bool RunColorInjectionSuite() {
     if (!LiveResourcesZero("color")) return false;
     if (!StickyCleared("color")) return false;
     std::cout << "cuda color injected failure cleanup passed: "
-              << failure_points << " failure points\n";
+              << failure_points << " failure points across 3 resource classes\n";
     return true;
 }
 
@@ -326,19 +438,31 @@ static bool RunSpatialAllocationInjectionSuite() {
     std::vector<int16_t> host_lh(static_cast<size_t>(half_w) * half_h, sentinel);
     std::vector<int16_t> host_hl(static_cast<size_t>(half_w) * half_h, sentinel);
     std::vector<int16_t> host_hh(static_cast<size_t>(half_w) * half_h, sentinel);
+    std::vector<int16_t> ref_ll(host_ll.size()), ref_lh(host_lh.size()),
+                         ref_hl(host_hl.size()), ref_hh(host_hh.size());
+    if (HyperCine_ForwardSpatial2D_CPU(
+            src.data(), width, height, width,
+            ref_ll.data(), half_w, ref_lh.data(), half_w,
+            ref_hl.data(), half_w, ref_hh.data(), half_w) != HYPERCINE_STATUS_SUCCESS) {
+        std::cerr << "spatial injection CPU reference failed\n";
+        return false;
+    }
 
     int16_t *d_src = nullptr, *d_ll = nullptr, *d_lh = nullptr, *d_hl = nullptr, *d_hh = nullptr;
+    auto cleanup = [&]() {
+        if (d_src) cudaFree(d_src);
+        if (d_ll) cudaFree(d_ll);
+        if (d_lh) cudaFree(d_lh);
+        if (d_hl) cudaFree(d_hl);
+        if (d_hh) cudaFree(d_hh);
+    };
     if (cudaMalloc(&d_src, src.size() * sizeof(int16_t)) != cudaSuccess ||
         cudaMalloc(&d_ll, host_ll.size() * sizeof(int16_t)) != cudaSuccess ||
         cudaMalloc(&d_lh, host_lh.size() * sizeof(int16_t)) != cudaSuccess ||
         cudaMalloc(&d_hl, host_hl.size() * sizeof(int16_t)) != cudaSuccess ||
         cudaMalloc(&d_hh, host_hh.size() * sizeof(int16_t)) != cudaSuccess) {
         (void)cudaGetLastError();
-        if (d_src) cudaFree(d_src);
-        if (d_ll) cudaFree(d_ll);
-        if (d_lh) cudaFree(d_lh);
-        if (d_hl) cudaFree(d_hl);
-        if (d_hh) cudaFree(d_hh);
+        cleanup();
         std::cerr << "spatial injection setup allocation failed\n";
         return false;
     }
@@ -352,20 +476,30 @@ static bool RunSpatialAllocationInjectionSuite() {
                cudaMemcpy(d_hl, host_hl.data(), host_hl.size() * sizeof(int16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
                cudaMemcpy(d_hh, host_hh.data(), host_hh.size() * sizeof(int16_t), cudaMemcpyHostToDevice) == cudaSuccess;
     };
+    auto read_outputs = [&](std::vector<int16_t>* ll, std::vector<int16_t>* lh,
+                            std::vector<int16_t>* hl, std::vector<int16_t>* hh) {
+        ll->resize(host_ll.size());
+        lh->resize(host_lh.size());
+        hl->resize(host_hl.size());
+        hh->resize(host_hh.size());
+        return cudaMemcpy(ll->data(), d_ll, ll->size() * sizeof(int16_t), cudaMemcpyDeviceToHost) == cudaSuccess &&
+               cudaMemcpy(lh->data(), d_lh, lh->size() * sizeof(int16_t), cudaMemcpyDeviceToHost) == cudaSuccess &&
+               cudaMemcpy(hl->data(), d_hl, hl->size() * sizeof(int16_t), cudaMemcpyDeviceToHost) == cudaSuccess &&
+               cudaMemcpy(hh->data(), d_hh, hh->size() * sizeof(int16_t), cudaMemcpyDeviceToHost) == cudaSuccess;
+    };
     auto outputs_untouched = [&]() {
-        std::vector<int16_t> ll(host_ll.size()), lh(host_lh.size()),
-                             hl(host_hl.size()), hh(host_hh.size());
-        if (cudaMemcpy(ll.data(), d_ll, ll.size() * sizeof(int16_t), cudaMemcpyDeviceToHost) != cudaSuccess ||
-            cudaMemcpy(lh.data(), d_lh, lh.size() * sizeof(int16_t), cudaMemcpyDeviceToHost) != cudaSuccess ||
-            cudaMemcpy(hl.data(), d_hl, hl.size() * sizeof(int16_t), cudaMemcpyDeviceToHost) != cudaSuccess ||
-            cudaMemcpy(hh.data(), d_hh, hh.size() * sizeof(int16_t), cudaMemcpyDeviceToHost) != cudaSuccess) {
-            return false;
-        }
+        std::vector<int16_t> ll, lh, hl, hh;
+        if (!read_outputs(&ll, &lh, &hl, &hh)) return false;
         for (int16_t value : ll) if (value != sentinel) return false;
         for (int16_t value : lh) if (value != sentinel) return false;
         for (int16_t value : hl) if (value != sentinel) return false;
         for (int16_t value : hh) if (value != sentinel) return false;
         return true;
+    };
+    auto outputs_match_cpu = [&]() {
+        std::vector<int16_t> ll, lh, hl, hh;
+        if (!read_outputs(&ll, &lh, &hl, &hh)) return false;
+        return ll == ref_ll && lh == ref_lh && hl == ref_hl && hh == ref_hh;
     };
     auto run = [&]() {
         return HyperCine_ForwardSpatial2D_CUDA(
@@ -374,71 +508,110 @@ static bool RunSpatialAllocationInjectionSuite() {
     };
     if (!upload_src()) {
         std::cerr << "spatial injection upload failed\n";
-        cudaFree(d_src); cudaFree(d_ll); cudaFree(d_lh); cudaFree(d_hl); cudaFree(d_hh);
+        cleanup();
         return false;
     }
 
-    // Async failure with successful synchronous fallback.
-    (void)cudaGetLastError();
-    HyperCine_CudaTestResetFaultInjection();
-    HyperCine_CudaTestFailAsyncAllocFrom(1);
-    if (!fill_outputs()) { std::cerr << "spatial injection fill failed\n"; return false; }
-    HyperCineStatus status = run();
-    if (status != HYPERCINE_STATUS_SUCCESS) {
-        std::cerr << "spatial async fallback failed with status "
-                  << static_cast<int>(status) << "\n";
-        return false;
-    }
-    if (!LiveResourcesZero("spatial fallback")) return false;
-    if (!StickyCleared("spatial fallback")) return false;
-
-    // Fail both async and synchronous allocations from n onward.
-    bool reached_success = false;
-    int failure_points = 0;
-    for (int n = 1; n <= 16; ++n) {
+    auto verify_case = [&](const char* label, int async_fail_from, int sync_fail_from,
+                           bool expect_success,
+                           int expect_async_calls, int expect_async_injected,
+                           int expect_sync_calls, int expect_sync_injected) -> bool {
         (void)cudaGetLastError();
         HyperCine_CudaTestResetFaultInjection();
-        HyperCine_CudaTestFailAsyncAllocFrom(n);
-        HyperCine_CudaTestFailDeviceAllocFrom(n);
-        if (!fill_outputs()) { std::cerr << "spatial injection fill failed\n"; return false; }
-        status = run();
-        if (status == HYPERCINE_STATUS_SUCCESS) {
-            if (!LiveResourcesZero("spatial")) return false;
-            if (!StickyCleared("spatial")) return false;
-            reached_success = true;
-            break;
-        }
-        if (status != HYPERCINE_STATUS_OUT_OF_MEMORY) {
-            std::cerr << "spatial injection n=" << n << " returned status "
-                      << static_cast<int>(status) << " instead of OUT_OF_MEMORY\n";
+        if (async_fail_from > 0) HyperCine_CudaTestFailAsyncAllocFrom(async_fail_from);
+        if (sync_fail_from > 0) HyperCine_CudaTestFailDeviceAllocFrom(sync_fail_from);
+        if (!fill_outputs()) {
+            std::cerr << label << ": fill failed\n";
             return false;
         }
-        ++failure_points;
-        if (!outputs_untouched()) {
-            std::cerr << "spatial injection n=" << n
-                      << " modified outputs on allocation failure\n";
+        const HyperCineStatus status = run();
+        const int async_calls = HyperCine_CudaTestCalls(HYPERCINE_CUDA_TEST_ASYNC_ALLOC);
+        const int async_injected = HyperCine_CudaTestInjectedFailures(HYPERCINE_CUDA_TEST_ASYNC_ALLOC);
+        const int sync_calls = HyperCine_CudaTestCalls(HYPERCINE_CUDA_TEST_DEVICE_ALLOC);
+        const int sync_injected = HyperCine_CudaTestInjectedFailures(HYPERCINE_CUDA_TEST_DEVICE_ALLOC);
+        if (async_calls != expect_async_calls || async_injected != expect_async_injected ||
+            sync_calls != expect_sync_calls || sync_injected != expect_sync_injected) {
+            std::cerr << label << ": injection coverage mismatch: async calls=" << async_calls
+                      << " injected=" << async_injected << " (want " << expect_async_calls
+                      << "/" << expect_async_injected << "), sync calls=" << sync_calls
+                      << " injected=" << sync_injected << " (want " << expect_sync_calls
+                      << "/" << expect_sync_injected << ")\n";
             return false;
         }
-        if (!StickyCleared("spatial")) return false;
-        if (!LiveResourcesZero("spatial")) return false;
-    }
-    if (!reached_success) {
-        std::cerr << "spatial allocation injection did not reach success within bound\n";
-        return false;
-    }
+        if (expect_success) {
+            if (status != HYPERCINE_STATUS_SUCCESS) {
+                std::cerr << label << ": expected success, got status "
+                          << static_cast<int>(status) << "\n";
+                return false;
+            }
+            if (!outputs_match_cpu()) {
+                std::cerr << label << ": outputs do not match CPU reference\n";
+                return false;
+            }
+        } else {
+            if (status != HYPERCINE_STATUS_OUT_OF_MEMORY) {
+                std::cerr << label << ": expected OUT_OF_MEMORY, got status "
+                          << static_cast<int>(status) << "\n";
+                return false;
+            }
+            if (!outputs_untouched()) {
+                std::cerr << label << ": modified outputs on allocation failure\n";
+                return false;
+            }
+        }
+        if (!LiveResourcesZero(label)) return false;
+        if (!StickyCleared(label)) return false;
 
-    (void)cudaGetLastError();
-    HyperCine_CudaTestResetFaultInjection();
-    if (!fill_outputs()) { std::cerr << "spatial injection fill failed\n"; return false; }
-    if (run() != HYPERCINE_STATUS_SUCCESS) {
-        std::cerr << "spatial injection-disarmed run failed\n";
-        return false;
-    }
-    if (!LiveResourcesZero("spatial")) return false;
-    if (!StickyCleared("spatial")) return false;
-    cudaFree(d_src); cudaFree(d_ll); cudaFree(d_lh); cudaFree(d_hl); cudaFree(d_hh);
+        // Retry with injection disarmed must succeed, proving cleanup and reuse.
+        (void)cudaGetLastError();
+        HyperCine_CudaTestResetFaultInjection();
+        if (!fill_outputs()) {
+            std::cerr << label << ": retry fill failed\n";
+            return false;
+        }
+        const HyperCineStatus retry = run();
+        if (retry != HYPERCINE_STATUS_SUCCESS) {
+            std::cerr << label << ": retry failed with status "
+                      << static_cast<int>(retry) << "\n";
+            return false;
+        }
+        if (!outputs_match_cpu()) {
+            std::cerr << label << ": retry outputs do not match CPU reference\n";
+            return false;
+        }
+        if (HyperCine_CudaTestCalls(HYPERCINE_CUDA_TEST_ASYNC_ALLOC) != 2 ||
+            HyperCine_CudaTestInjectedFailures(HYPERCINE_CUDA_TEST_ASYNC_ALLOC) != 0 ||
+            HyperCine_CudaTestCalls(HYPERCINE_CUDA_TEST_DEVICE_ALLOC) != 0) {
+            std::cerr << label << ": retry did not take the clean allocation path\n";
+            return false;
+        }
+        if (!LiveResourcesZero(label)) return false;
+        if (!StickyCleared(label)) return false;
+
+        std::cout << label << ": status=" << static_cast<int>(status)
+                  << " async_calls=" << async_calls
+                  << " async_injected=" << async_injected
+                  << " sync_calls=" << sync_calls
+                  << " sync_injected=" << sync_injected << " retry=ok\n";
+        HyperCine_CudaTestResetFaultInjection();
+        return true;
+    };
+
+    // Both spatial temporaries succeed; fallback success on the second and on
+    // both tempos; failure of the first, failure of the second after the first
+    // succeeds, and the early-success case when sync failure starts at call 2.
+    const bool ok =
+        verify_case("spatial baseline", 0, 0, true, 2, 0, 0, 0) &&
+        verify_case("spatial second-temp async fallback", 2, 0, true, 2, 1, 1, 0) &&
+        verify_case("spatial both-temp async fallback", 1, 0, true, 2, 2, 2, 0) &&
+        verify_case("spatial sync-fail-from-2 early success", 2, 2, true, 2, 1, 1, 0) &&
+        verify_case("spatial second-temp failure", 2, 1, false, 2, 1, 1, 1) &&
+        verify_case("spatial both-temp failure", 1, 1, false, 2, 2, 2, 2) &&
+        verify_case("spatial first fallback then second failure", 1, 2, false, 2, 2, 2, 1);
+    cleanup();
+    if (!ok) return false;
     std::cout << "cuda spatial injected allocation cleanup passed: "
-              << failure_points << " failure points\n";
+              << "async and sync fallback resource classes exercised, retry verified\n";
     return true;
 }
 

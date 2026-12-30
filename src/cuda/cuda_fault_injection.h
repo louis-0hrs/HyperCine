@@ -33,6 +33,16 @@ int HyperCine_CudaTestLivePinnedAllocs(void);
 int HyperCine_CudaTestLiveStreams(void);
 int HyperCine_CudaTestLiveEvents(void);
 int HyperCine_CudaTestUntrackedFrees(void);
+int HyperCine_CudaTestCalls(int resource);
+int HyperCine_CudaTestInjectedFailures(int resource);
+
+enum HyperCineCudaTestResource {
+    HYPERCINE_CUDA_TEST_DEVICE_ALLOC = 0,
+    HYPERCINE_CUDA_TEST_ASYNC_ALLOC = 1,
+    HYPERCINE_CUDA_TEST_PINNED_ALLOC = 2,
+    HYPERCINE_CUDA_TEST_STREAM = 3,
+    HYPERCINE_CUDA_TEST_EVENT = 4
+};
 
 #ifdef __cplusplus
 }
@@ -41,17 +51,18 @@ namespace hypercine {
 namespace cuda_test {
 
 enum Op {
-    kDeviceAlloc = 0,
-    kAsyncAlloc = 1,
-    kPinnedAlloc = 2,
-    kStream = 3,
-    kEvent = 4,
+    kDeviceAlloc = HYPERCINE_CUDA_TEST_DEVICE_ALLOC,
+    kAsyncAlloc = HYPERCINE_CUDA_TEST_ASYNC_ALLOC,
+    kPinnedAlloc = HYPERCINE_CUDA_TEST_PINNED_ALLOC,
+    kStream = HYPERCINE_CUDA_TEST_STREAM,
+    kEvent = HYPERCINE_CUDA_TEST_EVENT,
     kOpCount = 5
 };
 
 struct State {
     int fail_from[kOpCount] = {};
     int calls[kOpCount] = {};
+    int injected[kOpCount] = {};
     int live[kOpCount] = {};
     int untracked_frees = 0;
 };
@@ -65,6 +76,7 @@ inline bool ShouldFail(int op) {
         // A real runtime failure leaves a sticky last-error behind. Reproduce
         // that deterministically without depending on driver allocation state.
         (void)cudaGetDeviceProperties(nullptr, 0);
+        ++state.injected[op];
         return true;
     }
     return false;

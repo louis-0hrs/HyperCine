@@ -193,6 +193,23 @@ bool RunDevice(int dev, uint64_t* result_hash, std::string* identity) {
                "CPU reference failed on device " + std::to_string(dev))) {
         return false;
     }
+    // Deterministic pattern guaranteed to differ from every CPU band. Every
+    // backend call is preceded by uploading it, so a backend that performs no
+    // writes (optimized inheriting the reference outputs) cannot pass.
+    std::vector<int16_t> poison_ll(ref_ll.size()), poison_lh(ref_lh.size()),
+                         poison_hl(ref_hl.size()), poison_hh(ref_hh.size());
+    for (size_t i = 0; i < ref_ll.size(); ++i) {
+        poison_ll[i] = static_cast<int16_t>(ref_ll[i] ^ int16_t{0x5A5A});
+        poison_lh[i] = static_cast<int16_t>(ref_lh[i] ^ int16_t{0x3C3C});
+        poison_hl[i] = static_cast<int16_t>(ref_hl[i] ^ int16_t{0x7E7E});
+        poison_hh[i] = static_cast<int16_t>(ref_hh[i] ^ int16_t{0x1111});
+    }
+    if (!Check(poison_ll != ref_ll && poison_lh != ref_lh &&
+                   poison_hl != ref_hl && poison_hh != ref_hh,
+               "no-write control poison matches a CPU band on device " +
+                   std::to_string(dev))) {
+        return false;
+    }
 
     int16_t *d_src = nullptr, *d_ll = nullptr, *d_lh = nullptr, *d_hl = nullptr, *d_hh = nullptr;
     auto cleanup = [&]() {
@@ -216,6 +233,22 @@ bool RunDevice(int dev, uint64_t* result_hash, std::string* identity) {
         cleanup();
         return Check(false, "device copy failed on device " + std::to_string(dev));
     }
+    auto upload_poison = [&]() {
+        return cudaMemcpy(d_ll, poison_ll.data(), poison_ll.size() * sizeof(int16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
+               cudaMemcpy(d_lh, poison_lh.data(), poison_lh.size() * sizeof(int16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
+               cudaMemcpy(d_hl, poison_hl.data(), poison_hl.size() * sizeof(int16_t), cudaMemcpyHostToDevice) == cudaSuccess &&
+               cudaMemcpy(d_hh, poison_hh.data(), poison_hh.size() * sizeof(int16_t), cudaMemcpyHostToDevice) == cudaSuccess;
+    };
+    auto hash_bands = [](const std::vector<int16_t>& ll, const std::vector<int16_t>& lh,
+                         const std::vector<int16_t>& hl, const std::vector<int16_t>& hh) {
+        std::vector<int16_t> combined;
+        combined.reserve(ll.size() + lh.size() + hl.size() + hh.size());
+        combined.insert(combined.end(), ll.begin(), ll.end());
+        combined.insert(combined.end(), lh.begin(), lh.end());
+        combined.insert(combined.end(), hl.begin(), hl.end());
+        combined.insert(combined.end(), hh.begin(), hh.end());
+        return Fnv1a64(combined.data(), combined.size() * sizeof(int16_t));
+    };
 
     const HyperCineTransformBackend backends[] = {
         HYPERCINE_BACKEND_CUDA_REFERENCE,
@@ -223,7 +256,12 @@ bool RunDevice(int dev, uint64_t* result_hash, std::string* identity) {
     };
     const char* backend_names[] = {"CUDA_REFERENCE", "CUDA_OPTIMIZED"};
     bool ok = true;
+    uint64_t first_backend_hash = 0;
     for (int b = 0; b < 2 && ok; ++b) {
+        if (!upload_poison()) {
+            ok = Check(false, "poison fill failed on device " + std::to_string(dev));
+            break;
+        }
         HyperCineStatus status = HyperCine_ForwardSpatial2D_CUDA(
             backends[b], d_src, width, height, width,
             d_ll, half_w, d_lh, half_w, d_hl, half_w, d_hh, half_w, nullptr);
@@ -249,16 +287,20 @@ bool RunDevice(int dev, uint64_t* result_hash, std::string* identity) {
         ok = Check(ll == ref_ll && lh == ref_lh && hl == ref_hl && hh == ref_hh,
                    std::string(backend_names[b]) + " bit-exact mismatch on device " +
                        std::to_string(dev));
+        if (ok) {
+            const uint64_t actual_hash = hash_bands(ll, lh, hl, hh);
+            if (b == 0) {
+                first_backend_hash = actual_hash;
+            } else {
+                ok = Check(actual_hash == first_backend_hash,
+                           "backend readback digest mismatch on device " +
+                               std::to_string(dev));
+            }
+            *result_hash = actual_hash;
+        }
     }
     if (ok) {
-        // Hash all four CPU-matching bands together for cross-device comparison.
-        std::vector<int16_t> combined;
-        combined.reserve(ref_ll.size() * 4);
-        combined.insert(combined.end(), ref_ll.begin(), ref_ll.end());
-        combined.insert(combined.end(), ref_lh.begin(), ref_lh.end());
-        combined.insert(combined.end(), ref_hl.begin(), ref_hl.end());
-        combined.insert(combined.end(), ref_hh.begin(), ref_hh.end());
-        *result_hash = Fnv1a64(combined.data(), combined.size() * sizeof(int16_t));
+        // result_hash was computed from the actual backend readbacks above.
         *identity = std::string(pci) + ":" +
                     std::to_string(static_cast<unsigned>(prop.uuid.bytes[0])) + "-" +
                     std::to_string(static_cast<unsigned>(prop.uuid.bytes[1]));
