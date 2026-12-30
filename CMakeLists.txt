@@ -1642,6 +1642,22 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_filmscan3 tests/test_filmscan3.cpp)
         target_link_libraries(test_filmscan3 PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_api COMMAND test_filmscan3)
+        # Issue #34 slice S3: CPU-only bit-exactness oracle probe. Emits the
+        # 30-band FNV-64 words and normalized CFHD SHA-256 of the deterministic
+        # Phase 3A sequences; tests/test_bitexact_oracle_gate.py compares them
+        # with the committed corpus manifests.
+        add_executable(test_bitexact_oracle_probe tests/test_bitexact_oracle_probe.cpp)
+        target_link_libraries(test_bitexact_oracle_probe PRIVATE hypercine_standalone)
+        add_test(NAME bitexact_oracle_gate
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bitexact_oracle_gate.py"
+                --probe $<TARGET_FILE:test_bitexact_oracle_probe>)
+        add_test(NAME bitexact_oracle_gate_optimized
+            COMMAND "${Python3_EXECUTABLE}" -B -O
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bitexact_oracle_gate.py"
+                --probe $<TARGET_FILE:test_bitexact_oracle_probe>)
+        set_tests_properties(bitexact_oracle_gate bitexact_oracle_gate_optimized
+            PROPERTIES LABELS "bit-exact;reference-oracle;validation" TIMEOUT 300)
         # Issue #46: the shared six-profile quality mathematics (#29) is the only
         # table producer the encoder consumes. This pins the seam and the
         # fail-closed boundary for the five unqualified profiles.
