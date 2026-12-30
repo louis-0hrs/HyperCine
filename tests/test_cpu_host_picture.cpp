@@ -819,6 +819,64 @@ void CheckPitchedDetails(Decoder& decoder) {
     Require(count == std::array<size_t, 4>{11520, 5760, 1440, 180}, "pitched detail coverage");
     std::cout << "CPU-HOST-PITCHED-DETAIL: 3 packets, 6 pictures, 18900 exact active samples\n";
 }
+// A one-word change across an Eighth rounding boundary need not survive
+// even the first inverse. Compare every output to a closed-form pattern.
+size_t CheckEighthPair(Decoder& decoder, int width, int channel, bool sloped) {
+    constexpr int height = 72;
+    const int w = width / 16, cx = w / 2;
+    const bool odd = w % 2 != 0;
+    const int delta = odd ? -1 : 1;
+    const int target = 3 - channel; // wire Cr/Cb to public Cb/Cr
+    const int dc[] = {383, odd ? 297 : 296, odd ? 670 : 669};
+
+    auto first = SyntheticGeometry(width, height);
+    std::vector<GpuEntropyBandDescriptor> bands;
+    Require(ParseCineFormCpuHostSample(first.data(), first.size(), bands, nullptr) && bands.size() == 30,
+            "Eighth pair framing");
+    const auto& ll = bands[10 * channel];
+    Require(ll.channel == channel && ll.subband == 0 && ll.width == w && ll.height == 9 &&
+            ll.channel_offset == (odd ? 5 : 4) && ll.payload_bytes == size_t(w) * 9 * 2 &&
+            ll.payload_offset <= first.size() && ll.payload_bytes <= first.size() - ll.payload_offset,
+            "Eighth pair tight LL");
+    // After bias the two centres are 16B-1 and 16B (reversed for odd
+    // widths). Only the low byte of each big-endian word needs changing.
+    const size_t at = ll.payload_offset + 2 * (4 * w + cx) + 1;
+    const size_t above = at - 2 * w;
+    Require(first[at] == first[above] && first[at] >= 6 && first[at] <= 249, "Eighth pair low byte");
+    if (sloped) first[above] = uint8_t(first[above] + 6 * delta);
+    auto second = first;
+    second[at] = uint8_t(second[at] + delta);
+
+    constexpr DecodeResolution levels[] = {DecodeResolution::Full, DecodeResolution::Half,
+                                            DecodeResolution::Quarter, DecodeResolution::Eighth};
+    size_t count = 0;
+    for (int shift = 0; shift < 4; ++shift) {
+        auto r = Request();
+        r.resolution = levels[shift];
+        const int span = 8 >> shift;
+        for (bool changed : {false, true}) {
+            const auto& packet = changed ? second : first;
+            DecodeError e{};
+            const auto t = decoder.QueueDecode(packet.data(), packet.size(), r, &e);
+            Require(t && e == DecodeError::None, "Eighth pair queue");
+            count += CheckNativeOutput(decoder, t, r.resolution, width >> shift, height >> shift,
+                [&](int plane, int x, int y) {
+                    if (plane != target || x / span != cx) return dc[plane];
+                    if (span == 1) return dc[plane] + ((sloped && y == 3) || (changed && y == 4) ? delta : 0);
+                    if (!sloped) return dc[plane] + (changed && y / span == 4 ? delta : 0);
+                    // A slope of +/-6 predicts opposite unit offsets. After
+                    // floor division by two both centres give the same pair.
+                    // Quarter rows 5..8 differ from DC by one. The remaining
+                    // inverses simply replicate this small step.
+                    const int row = 2 * y / span;
+                    return dc[plane] + (row >= 5 && row <= 8 ? delta : 0);
+                });
+            Require(decoder.ReleaseOutput(t), "Eighth pair release");
+            NoOutput(decoder, t);
+        }
+    }
+    return count;
+}
 int RunReduced() {
     DecoderConfig c;
     c.backend = DecodeBackend::CpuHost;
@@ -833,6 +891,14 @@ int RunReduced() {
     Require(flat.size() == edge * edge * 4, "flat full capture extent");
     CheckReducedGeometry(decoder);
     CheckPitchedDetails(decoder);
+    size_t pair_samples = 0;
+    for (int width : {80, 96})
+        for (int channel : {1, 2})
+            for (bool sloped : {false, true})
+                pair_samples += CheckEighthPair(decoder, width, channel, sloped);
+    Require(pair_samples == 269280, "Eighth pair coverage");
+    std::cout << "CPU-HOST-EIGHTH: 4 Eighth-only pairs, 4 flat controls, 64 pictures, " << pair_samples
+              << " exact active samples\n";
     for (size_t i = 0; i < std::size(names); ++i) {
         const auto packet = Packet(i);
         ReducedOracle oracle;

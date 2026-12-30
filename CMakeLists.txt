@@ -21,6 +21,7 @@ option(HYPERCINE_BUILD_UPSTREAM "Build upstream CineForm SDK reference component
 option(HYPERCINE_BUILD_TESTS "Build HyperCine reference tests" ON)
 option(HYPERCINE_BUILD_BENCHMARKS "Build HyperCine benchmark tool" ON)
 option(HYPERCINE_ENABLE_CUDA "Enable CUDA acceleration backends" OFF)
+option(HYPERCINE_CUDA_TEST_FAULT_INJECTION "Compile test-only CUDA fault-injection hooks into the CUDA path" OFF)
 option(HYPERCINE_ENABLE_METAL "Enable experimental Apple Metal FilmScan3 frontend" OFF)
 option(HYPERCINE_ENABLE_OPENCL "Enable experimental OpenCL stage frontend" OFF)
 option(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION "Register the named Linux NVIDIA A2/Mesa S23 test; requires HYPERCINE_S23_QUALIFIED_ENV=device=22 at test time" OFF)
@@ -29,6 +30,28 @@ option(HYPERCINE_BUILD_QUALITY_STATE_ONLY "Build only the portable quality-state
 # see it. The standalone path itself still lives further down; only the option
 # declaration moved.
 option(HYPERCINE_BUILD_STANDALONE "Build experimental SDK-free fixed-profile encoder" OFF)
+
+# The fault-injection seam is compiled into hypercine_wavelet only to qualify
+# the CUDA allocation/error paths. That artifact is test-instrumented, so an
+# ON configuration must actually have the SDK-backed test tree and its required
+# qualification entry; otherwise reject it instead of emitting an unqualified
+# instrumented library.
+if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+    if(NOT HYPERCINE_ENABLE_CUDA)
+        message(FATAL_ERROR
+            "HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON requires HYPERCINE_ENABLE_CUDA=ON")
+    endif()
+    if(NOT HYPERCINE_BUILD_TESTS)
+        message(FATAL_ERROR
+            "HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON builds a test-instrumented library; "
+            "enable HYPERCINE_BUILD_TESTS=ON or build without fault injection")
+    endif()
+    if(HYPERCINE_BUILD_STANDALONE)
+        message(FATAL_ERROR
+            "HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON is qualified only in the SDK-backed "
+            "test tree; use HYPERCINE_BUILD_STANDALONE=OFF")
+    endif()
+endif()
 
 # Policy guards run BEFORE CUDA compiler detection, and that ordering is the point.
 # If detection ran first, a host without nvcc would fail with "no CUDA compiler was
@@ -387,6 +410,18 @@ function(hypercine_register_sdk_free_contracts)
     set_tests_properties(media_measurement_schema_contract
         media_measurement_schema_contract_optimized
         PROPERTIES LABELS "cpu;measurement;schema" TIMEOUT 120)
+    # #647: the existing S23 failure-diagnostic wrapper already refuses to
+    # echo private values in both Python modes. Register both CPU-only controls
+    # so the default suite cannot silently stop exercising them.
+    add_test(NAME vulkan_s23_diagnostic_privacy
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_vulkan_s23_diagnostic_privacy.py")
+    add_test(NAME vulkan_s23_diagnostic_privacy_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_vulkan_s23_diagnostic_privacy.py")
+    set_tests_properties(vulkan_s23_diagnostic_privacy
+        vulkan_s23_diagnostic_privacy_optimized
+        PROPERTIES LABELS "validation;s23-diagnostic-privacy" TIMEOUT 30)
 endfunction()
 
 # Private synthetic scheduler: no SDK, codec kernels or GPU linkage.
@@ -1397,6 +1432,11 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_filmscan3_cpu_parity PROPERTIES
                 LABELS "vulkan;gpu-required"
                 SKIP_RETURN_CODE 77)
+            # #647: synthetic reopened-session identity decisions, no device needed.
+            add_test(NAME vulkan_filmscan3_identity_self_test
+                COMMAND test_vulkan_filmscan3 --identity-self-test)
+            set_tests_properties(vulkan_filmscan3_identity_self_test PROPERTIES
+                LABELS "vulkan;cpu-control" TIMEOUT 30)
 
             # #419: the admission rules and the per-buffer memory-type selector
             # are plain functions, so this gate runs on every host -- including

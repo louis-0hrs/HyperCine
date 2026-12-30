@@ -261,3 +261,28 @@ HyperCine applies this [bounded compatibility rule](validation/CPU_HOST_PICTURE.
 only to its explicit CPU legacy CFHD profile. The generic entropy descriptor
 API keeps its caller-provided offset. Other output formats, temporal coding
 and SMPTE VC-5 require separate evidence.
+
+### 18. Windows Phase 3B-0 regenerated YUY2 fixture lengths
+
+The Windows CPU Reference jobs for [#828](https://github.com/louis-0hrs/HyperCine/actions/runs/52643187630/job/162909815059)
+and [#830](https://github.com/louis-0hrs/HyperCine/actions/runs/52647417237/job/162924057353)
+passed the committed fixture check, then failed the regenerated size gate.
+The 64×64 FilmScan 1 YUY2 gradient measured 3280 vs 3284 bytes progressive
+and 3360 vs 3364 interlaced. Both jobs completed 297 requests. The logs
+alone cannot identify the cause or establish pixel equivalence. The
+[Windows capture](https://github.com/louis-0hrs/HyperCine/issues/16#issuecomment-8208310179)
+found a shorter declared subband at zero-based index 14 in one local launch.
+
+On a size mismatch, `test_decode_phase3b0` flushes a `fixture-delta` line
+before the next request, even if a later row prevents the JSON report.
+It includes the row ID, source, normalized sample, pinned sample and coefficient
+hashes, and the reference output format and hash. These are diagnostics,
+not pixel acceptance criteria. Paired counts are generated/pinned.
+`prefix_bytes` is the offset of the first subband size tag. `first_changed`
+locates the first difference in declared extent or enclosed bytes, while `first_resized`
+locates the first change in extent alone. Both indices start at zero.
+`chunk_bytes` excludes the size tag. For a highpass band, `payload_bytes`
+also excludes the inner header and trailer. A missing or changed retained
+sample, incomplete walk or incompatible band layout leaves the comparison
+unavailable. The size mismatch still fails. The [seven fixture pins and
+matrix checks](DECODE_PHASE3B0.md) remain in force.

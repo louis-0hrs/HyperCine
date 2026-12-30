@@ -84,6 +84,7 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/validation/S5_NATIVE_QUALIFICATION_364_20261216.md',
     'docs/validation/SCALAR_INVERSE_WINDOWS_REVIEW_144.md',
     'docs/validation/SDK_GAP_CORPUS_SNAPSHOT_364_20261210.md',
+    'docs/validation/WINDOWS_FS3_STAGES_20261230.md',
     'docs/validation/WINDOWS_PROFILE_REFERENCE_PLAN_20261027.md',
     'docs/validation/WINDOWS_QUALIFICATION_20261027.md',
     'docs/validation/frozen_reference_gates_363_windows_20261209.md',
@@ -484,8 +485,16 @@ class FrozenUpstreamTests(unittest.TestCase):
             self.verify()
 
     def test_nonrepository_fails(self):
-        with self.assertRaisesRegex(ValueError, 'Git verification failed'):
-            self.verify(Path(self.temp.name))
+        # A runner may put its temp directory inside another checkout.
+        # Point Git at an existing empty directory so it cannot discover
+        # a parent. GIT_DIR takes one path even if it contains os.pathsep.
+        for parent in (Path(self.temp.name), self.repo):
+            with self.subTest(inside_fixture=parent == self.repo):
+                empty = parent / 'empty'
+                empty.mkdir()
+                self.env['GIT_DIR'] = str(empty.resolve())
+                with self.assertRaisesRegex(ValueError, 'Git verification failed'):
+                    self.verify(empty)
 
     def test_nested_invocation_cannot_verify_another_root(self):
         with self.assertRaisesRegex(ValueError, 'repository root'):

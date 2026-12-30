@@ -184,6 +184,20 @@ if(TARGET CFHDCodecStatic)
             "${CMAKE_SOURCE_DIR}/tests/fixtures/phase3b0"
             "${CMAKE_SOURCE_DIR}")
         set_tests_properties(test_decode_phase3b0 PROPERTIES TIMEOUT 1800)
+
+        # Issue #16 S4: Phase 3B-2R FIELDPLUS/GOP-2 reference model (research
+        # harness). Runs the temporal arithmetic vectors and compares the frozen
+        # upstream-CPU decoder frame hashes against pinned research fixtures.
+        # It enables no production format and makes no pixel-correctness claim.
+        # No non-Windows run has been measured, so it is registered on Windows
+        # only, as the S2 probe is.
+        add_executable(test_decode_phase3b2r test_decode_phase3b2r.cpp)
+        target_compile_definitions(test_decode_phase3b2r PRIVATE _ALLOCATOR=1)
+        target_link_libraries(test_decode_phase3b2r PRIVATE HyperCine::Decoder hypercine_wavelet CFHDCodecStatic psapi)
+        add_test(NAME test_decode_phase3b2r_math COMMAND test_decode_phase3b2r --math)
+        add_test(NAME test_decode_phase3b2r_reference COMMAND test_decode_phase3b2r --reference-smoke
+            "${CMAKE_SOURCE_DIR}")
+        set_tests_properties(test_decode_phase3b2r_reference PROPERTIES TIMEOUT 180)
     endif()
 else()
     # test_transform_wavelet above deliberately stays: it compiles the frozen
@@ -191,7 +205,7 @@ else()
     hypercine_test_needs_sdk(
         test_codec_roundtrip test_yuy2_stability test_avi_sample)
     if(WIN32)
-        hypercine_test_needs_sdk(test_decode_phase3b0)
+        hypercine_test_needs_sdk(test_decode_phase3b0 test_decode_phase3b2r)
     endif()
 endif()
 
@@ -202,6 +216,15 @@ if(HYPERCINE_ENABLE_CUDA)
     )
     target_link_libraries(test_cuda_wavelet PRIVATE hypercine_core)
     add_test(NAME test_cuda_wavelet COMMAND test_cuda_wavelet)
+
+    add_executable(test_cuda_device_selection
+        test_cuda_device_selection.cpp
+    )
+    target_link_libraries(test_cuda_device_selection PRIVATE hypercine_wavelet CFHDCodecStatic)
+    add_test(NAME test_cuda_device_selection COMMAND test_cuda_device_selection)
+    # Exit 77 is the explicit named single-device skip; a two-device host
+    # (or --require-two-devices) must select every enumerated device and pass.
+    set_tests_properties(test_cuda_device_selection PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 
@@ -216,7 +239,27 @@ if(HYPERCINE_ENABLE_CUDA AND TARGET CFHDCodecStatic)
 
     add_executable(test_hybrid_roundtrip test_hybrid_roundtrip.cpp)
     target_link_libraries(test_hybrid_roundtrip PRIVATE hypercine_wavelet CFHDCodecStatic)
+    if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+        target_compile_definitions(test_hybrid_roundtrip PRIVATE HYPERCINE_CUDA_TEST_FAULT_INJECTION=1)
+    endif()
     add_test(NAME test_hybrid_roundtrip COMMAND test_hybrid_roundtrip)
+    if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+        # Required instrumented qualification entry: fails if the fault-injection
+        # suites are absent or skipped instead of passing as a generic roundtrip.
+        add_test(NAME cuda_fault_injection_qualification
+                 COMMAND test_hybrid_roundtrip --require-fault-injection)
+        set_tests_properties(cuda_fault_injection_qualification PROPERTIES
+            LABELS "cuda;fault-injection")
+    elseif(CMAKE_NM)
+        # Ordinary production archive: no test seam symbols may leak into it.
+        add_test(NAME cuda_production_library_no_test_symbols
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DNM=${CMAKE_NM}"
+                         "-DARCHIVE=$<TARGET_FILE:hypercine_wavelet>"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cuda_prod_symbols.cmake")
+        set_tests_properties(cuda_production_library_no_test_symbols PROPERTIES
+            LABELS "cuda;abi")
+    endif()
 
     add_executable(test_phase2a test_phase2a.cpp)
     target_link_libraries(test_phase2a PRIVATE hypercine_wavelet CFHDCodecStatic)

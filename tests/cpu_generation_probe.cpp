@@ -6,6 +6,10 @@
 // Use coded p10 directly, with no RGB conversion, metadata application or sidecar.
 #include "hypercine/decoder.h"
 #include "hypercine/filmscan3.h"
+#if defined(HYPERCINE_TEST_METAL_GENERATIONS) || defined(HYPERCINE_TEST_OPENCL_GENERATIONS)
+#include "apple_generation_backend.h"
+#define HYPERCINE_TEST_APPLE_GENERATIONS
+#endif
 
 #include <charconv>
 #include <cstdint>
@@ -157,9 +161,15 @@ int main(int argc, char** argv) try {
     Decoder decoder(cfg);
     Require(decoder.Initialize() == DecodeError::None && decoder.Capabilities().host_yuv422_p10,
             "CpuHost unavailable");
+#ifdef HYPERCINE_TEST_APPLE_GENERATIONS
+    const auto device = apple_generation::Open({width, height});
+#endif
     for (int n = 1; n <= count; ++n) {
         hc::FilmScan3Encoder encoder({width, height}, hc::WaveletIsa::Scalar);
         encoder.SetSessionQuality(static_cast<hypercine::EncodingQuality>(quality));
+#ifdef HYPERCINE_TEST_APPLE_GENERATIONS
+        hc::detail::FrontendAccess::Use(encoder, device);
+#endif
         const auto input = Planes(previous);
         const auto frame = encoder.Encode(input);
         Require(frame.coefficient_hash == hc::FilmScan3CoefficientHash::Full, "missing coefficient trace");
@@ -181,6 +191,9 @@ int main(int argc, char** argv) try {
         Array(frame.tables.scale);
         std::cout << ",\"coefficient_fnv64\":";
         Array(frame.coefficient_fnv64);
+#ifdef HYPERCINE_TEST_APPLE_GENERATIONS
+        apple_generation::Trace(std::cout, device, static_cast<unsigned>(n));
+#endif
         std::cout << "}\n";
         Require(bool(std::cout), "trace write failed");
         previous.swap(pixels);

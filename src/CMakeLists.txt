@@ -34,6 +34,13 @@ if(HYPERCINE_ENABLE_CUDA)
         CUDA_STANDARD_REQUIRED ON
         CUDA_SEPARABLE_COMPILATION OFF
     )
+    if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+        set_source_files_properties(
+            cuda/wavelet_cuda_api.cu
+            cuda/hybrid_kernels.cu
+            PROPERTIES COMPILE_DEFINITIONS "HYPERCINE_CUDA_TEST_FAULT_INJECTION=1"
+        )
+    endif()
     # C++ TUs in this target include <cuda_runtime.h>; CMake only injects toolkit includes for CUDA compiles.
     target_include_directories(hypercine_wavelet PUBLIC
         ${CMAKE_SOURCE_DIR}/include

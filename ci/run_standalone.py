@@ -142,6 +142,10 @@ REQUIRED = {
     'measured_backend_selection_contract',
     'media_measurement_schema_contract',
     'media_measurement_schema_contract_optimized',
+    # #647: the CPU-only S23 diagnostic privacy controls must stay registered
+    # in both Python modes, or deleting either entry would leave the strict
+    # inventory green while the wrapper stopped being exercised.
+    'vulkan_s23_diagnostic_privacy', 'vulkan_s23_diagnostic_privacy_optimized',
     # #34 S3: the CPU-only bit-exactness oracle gate (30-band FNV-64, fully
     # normalized CFHD SHA-256, committed Tier A/Tier C/six-profile evidence)
     # must stay in the strict standalone inventory in both Python modes, so no
@@ -227,6 +231,8 @@ def cmake_enabled(value):
 # check still rejects skips. Only explicit GPU-required runs establish
 # native evidence, so the parity entries use the bare targets.
 # 1800 s ceiling keeps software Vulkan (llvmpipe/lavapipe) bounded but viable.
+# The Vulkan identity self-test is a separate CPU-only control bound to the
+# same option; it has no skip escape and must use --identity-self-test.
 # The OpenCL entries use skip=None: no SKIP_RETURN_CODE or other disable/skip
 # escape is allowed, because the registered command already passes
 # --gpu-required and must fail closed when no OpenCL GPU is usable.
@@ -234,6 +240,10 @@ CONDITIONAL_COMMAND_SPECS = {
     'vulkan_packet_parity': (
         'HYPERCINE_ENABLE_VULKAN', ('{target:test_vulkan_packet_parity}',),
         ('encoder', 'vulkan'), 1800, 77),
+    'vulkan_filmscan3_identity_self_test': (
+        'HYPERCINE_ENABLE_VULKAN',
+        ('{target:test_vulkan_filmscan3}', '--identity-self-test'),
+        ('vulkan', 'cpu-control'), 30, None),
     'opencl_filmscan3_gpu_parity': (
         'HYPERCINE_ENABLE_OPENCL',
         ('{target:test_opencl_filmscan3}', '--gpu-required'),
@@ -637,6 +647,10 @@ REQUIRED_COMMAND_SPECS = {
         ('cpu', 'measurement', 'selection'), 120),
     'media_measurement_schema_contract': (('{python}', '-B', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
     'media_measurement_schema_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_measurement_artifact_contract.py',), ('cpu', 'measurement', 'schema'), 120),
+    # #647: bind the unconditional S23 diagnostic privacy controls to their
+    # exact Python modes, source file, labels and 30 s ceiling.
+    'vulkan_s23_diagnostic_privacy': (('{python}', '-B', '{source}/tests/test_vulkan_s23_diagnostic_privacy.py',), ('validation', 's23-diagnostic-privacy'), 30),
+    'vulkan_s23_diagnostic_privacy_optimized': (('{python}', '-B', '-O', '{source}/tests/test_vulkan_s23_diagnostic_privacy.py',), ('validation', 's23-diagnostic-privacy'), 30),
     'cpu_isa_selection': (('{target:test_cpu_isa}',), ('cpu', 'isa',), 60),
     'cpu_host_picture': (('{target:test_cpu_host_picture}',), ('cpu', 'decoder',), 60),
     'cpu_host_picture_reduced': (('{target:test_cpu_host_picture}', 'reduced'), ('cpu', 'decoder',), 60),
@@ -907,6 +921,11 @@ def validate_required_commands(document, source, python, build, path_class=Path,
                     'bitexact_oracle_gate', 'bitexact_oracle_gate_optimized'):
             # Trace and oracle checks must propagate a failed assertion to CTest.
             _backend_properties(name, matches[0], build, path_class, ())
+        if name in ('vulkan_s23_diagnostic_privacy',
+                    'vulkan_s23_diagnostic_privacy_optimized'):
+            # S23 diagnostic controls are CPU-only: reject disabled, skip,
+            # inverted-exit or output-based exit overrides and stray properties.
+            _backend_properties(name, matches[0], build, path_class, ())
         actual = matches[0].get('command')
         if not isinstance(actual, list) or len(actual) != len(spec['command']):
             raise ValueError('invalid required CTest command: ' + name)
@@ -938,10 +957,60 @@ def validate_required_commands(document, source, python, build, path_class=Path,
         _validate_required_properties(name, matches[0], labels, timeout)
 
 
+def _validate_replay_compiler(name, properties, cache):
+    # CMake supplies ID and version as text. Only the compiler path is in
+    # CMakeCache. Report no path or environment value in the diagnostic.
+    env = properties.get('ENVIRONMENT')
+    compiler = cache.get('CMAKE_CXX_COMPILER')
+    if (not isinstance(compiler, str) or not compiler or not isinstance(env, list)
+            or len(env) != 1 or not isinstance(env[0], str)
+            or not re.fullmatch(r'HYPERCINE_TEST_COMPILER=[\w+-]+ \d+(?:\.\d+)* \('
+                                + re.escape(compiler) + r'\)', env[0])):
+        raise ValueError('invalid report compiler environment: ' + name)
+
+
+def _validate_cpu_replays(document, cache, source, python, build, path_class):
+    """Match the optional original-data runs to the selected roots and CPU tools."""
+    tier = cache.get('HYPERCINE_REFERENCE_CORPUS_ROOT')
+    sequence = cache.get('HYPERCINE_FS3_SEQUENCE_ROOT')
+    probe = _required_token('{target:hypercine_reference_probe}', source, python, build, path_class, None)
+    encoder = _required_token('{target:hypercine_encode_filmscan3}', source, python, build, path_class, None)
+    encode = [str(python), str(source / 'tests/validate_filmscan3.py'), '--probe', probe,
+              '--encoder', encoder, '--corpus-root']
+    for name, root, command in (
+            ('windows_reference_binaries', tier,
+             [str(python), str(source / 'tests/test_reference_sample.py'),
+              '--corpus-root', tier, '--probe', probe]),
+            ('filmscan3_actual_tier_a', tier, [*encode, tier, '--inject-metadata']),
+            ('filmscan3_actual_sequence', sequence, [*encode, sequence, '--sequence', '--inject-metadata'])):
+        matches = [t for t in document['tests'] if t.get('name') == name]
+        if not root:
+            if matches:
+                raise ValueError('unexpected CPU replay registration: ' + name)
+            continue
+        if len(matches) != 1:
+            raise ValueError('missing or duplicate CPU replay registration: ' + name)
+        test = matches[0]
+        actual = test.get('command')
+        if not isinstance(root, str) or not isinstance(actual, list) or len(actual) != len(command):
+            raise ValueError('invalid CPU replay command: ' + name)
+        for got, want in zip(actual, command):
+            if not isinstance(got, str) or (got != want if want.startswith('--')
+                                            else path_class(got) != path_class(want)):
+                raise ValueError('invalid CPU replay command: ' + name)
+        extra = () if name == 'windows_reference_binaries' else ('ENVIRONMENT',)
+        properties = _backend_properties(name, test, build, path_class, extra)
+        if set(properties) != {'WORKING_DIRECTORY', *extra}:
+            raise ValueError('invalid CPU replay properties: ' + name)
+        if extra:
+            _validate_replay_compiler(name, properties, cache)
+
+
 def validate_conditional_commands(document, cache, source, python, build,
                                   path_class=Path):
     """Bind enabled conditional registrations to their canonical CTest entries."""
     source, build = path_class(source), path_class(build)
+    _validate_cpu_replays(document, cache, source, python, build, path_class)
     for name, (option, templates, labels_expected, timeout_expected,
                skip_expected) in CONDITIONAL_COMMAND_SPECS.items():
         matches = [test for test in document['tests'] if test.get('name') == name]
@@ -1015,14 +1084,7 @@ def validate_metal_encoder_commands(document, cache, source, build, path_class=P
         if (timeout is None and 'TIMEOUT' in props) or (timeout is not None and props.get('TIMEOUT') != timeout):
             raise ValueError('invalid Metal encoder timeout: ' + name)
         if report:
-            # CMake supplies ID and version as text, but only the compiler
-            # path is in CMakeCache. Reject any other environment entries.
-            env = props.get('ENVIRONMENT')
-            compiler = cache.get('CMAKE_CXX_COMPILER')
-            if (not compiler or not isinstance(env, list) or len(env) != 1 or not isinstance(env[0], str)
-                    or not re.fullmatch(r'HYPERCINE_TEST_COMPILER=[\w+-]+ \d+(?:\.\d+)* \('
-                                        + re.escape(compiler) + r'\)', env[0])):
-                raise ValueError('invalid Metal report compiler environment: ' + name)
+            _validate_replay_compiler(name, props, cache)
 
     check('encoder_metal_session_packets', [str(build / 'test_encoder_metal_session')],
           ('encoder', 'session'), 600, serial=True)

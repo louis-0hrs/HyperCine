@@ -248,7 +248,7 @@ static bool ParseSample(
                     case TAG_WAVELET_LEVEL: expected = level; break;
                     case TAG_NUM_BANDS: expected = 4; break; // LL plus three highpass bands.
                     case TAG_HIGHPASS_WIDTH:
-                        expected = (frame_width >> (current_channel != 0)) >> level;
+                        expected = (current_channel == 0 ? frame_width : frame_width / 2) >> level;
                         break;
                     case TAG_HIGHPASS_HEIGHT: expected = frame_height >> level; break;
                     default: break; // No borders or alternate LL divisor in this profile.

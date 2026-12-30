@@ -367,17 +367,22 @@ void NativeProfiles(int w, int h, const EncoderDevice& device) {
         Require(initial_tables.size()==6,"native profiles collapsed onto the same first quantizer");
     }
 }
-// The audit CLI supplies tightly packed Y/Cr/Cb after reordering the file
-// planes. It must compare all 39 surfaces before returning a frame.
+// The CLI supplies tight rows. The same test adapter must also audit all
+// 39 packed Metal surfaces when the caller provides independent pitches.
 void NativeAudit() {
     const FilmScan3Geometry geometry{128,24};
     auto audit=std::make_shared<metal_test::Audit>(geometry,true);
     FilmScan3Encoder gpu(geometry,WaveletIsa::Scalar), cpu(geometry,WaveletIsa::Scalar);
     FrontendAccess::Use(gpu,audit);
-    for (unsigned f=0;f<2;++f) {
-        const auto input=NativeInput(128,24,f,false);
+    for (unsigned f=0;f<5;++f) {
+        const auto packed=NativeInput(128,24,f,false);
+        auto input=NativeInput(128,24,f,f==2 || f==4);
+        if (f>=3) for (auto& plane:input) plane.pixels.insert(plane.pixels.end(),8,-32768);
+        const auto original=input;
         const auto before=ReadMetalTiming(*audit->gpu);
-        Equal(gpu.Encode(input),cpu.Encode(input),true);
+        Equal(gpu.Encode(input),cpu.Encode(packed),true);
+        for (int c=0;c<3;++c)
+            Require(input[c].pixels==original[c].pixels,"audit changed caller storage");
         const auto after=ReadMetalTiming(*audit->gpu);
         NativeDispatch(before,after,128,24);
         Require(audit->frames==f+1 && audit->levels==9*(f+1) &&

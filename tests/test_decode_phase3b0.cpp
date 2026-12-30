@@ -157,13 +157,14 @@ const PinnedFixture* FindPinnedFixture(const std::string& name) {
     return nullptr;
 }
 
-bool CheckPinnedFixtures(const std::filesystem::path& dir) {
+using FixtureSamples = std::map<std::string, std::vector<uint8_t>>;
+
+bool CheckPinnedFixtures(const std::filesystem::path& dir, FixtureSamples& samples) {
     std::error_code ec;
     if (!std::filesystem::is_directory(dir, ec)) {
         std::cerr << "FAIL: pinned fixture directory missing: " << dir.string() << "\n";
         return false;
     }
-    std::set<std::string> seen;
     for (const auto& entry : std::filesystem::directory_iterator(dir, ec)) {
         if (ec) break;
         if (!entry.is_regular_file()) continue;
@@ -174,21 +175,21 @@ bool CheckPinnedFixtures(const std::filesystem::path& dir) {
             return false;
         }
         std::ifstream file(entry.path(), std::ios::binary);
-        const std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+        std::vector<uint8_t> bytes((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
         const std::string hash = HashBytes(bytes.data(), bytes.size());
         if (bytes.size() != pin->bytes || hash != pin->hash) {
             std::cerr << "FAIL: fixture " << name << " bytes " << bytes.size() << " (pinned " << pin->bytes
                       << ") hash " << hash << " (pinned " << pin->hash << ")\n";
             return false;
         }
-        seen.insert(name);
+        samples.emplace(name, std::move(bytes));
     }
     if (ec) {
         std::cerr << "FAIL: fixture directory unreadable: " << ec.message() << "\n";
         return false;
     }
     for (const auto& pin : kPinnedFixtures) {
-        if (!seen.count(pin.name)) {
+        if (!samples.count(pin.name)) {
             std::cerr << "FAIL: missing pinned fixture " << pin.name << "\n";
             return false;
         }
@@ -323,7 +324,8 @@ struct BandNote {
     int width = 0, height = 0, quant = 0, encoding = -1, codebook = 0;
     int difference = 0, peak = 0;
     int kind = 0; // 1 lowpass, 2 highpass
-    uint32_t payload = 0;
+    size_t tag_offset = 0;
+    uint32_t chunk_bytes = 0, payload = 0;
 };
 struct Walk {
     bool ok = false;
@@ -363,6 +365,8 @@ Walk WalkSample(const uint8_t* data, size_t size) {
             const unsigned sub_tag = sub_raw < 0 ? unsigned(-sub_raw) : unsigned(sub_raw);
             const unsigned sub_val = BE16(data + pos + 2);
             BandNote note;
+            note.tag_offset = pos - 4;
+            note.chunk_bytes = uint32_t(chunk);
             note.channel = channel;
             note.subband = subband;
             note.level = level;
@@ -671,6 +675,116 @@ struct Attempt {
         return o.str();
     }
 };
+
+// Compare the declared chunk extents, not just BandNote::payload. A
+// highpass chunk includes the inner header and trailer but not the size tag.
+void DescribeChunkDelta(std::ostream& out, const std::vector<uint8_t>& generated,
+                        const std::vector<uint8_t>& pinned) {
+    const Walk a = WalkSample(generated.data(), generated.size());
+    const Walk b = WalkSample(pinned.data(), pinned.size());
+    out << " chunks=" << a.bands.size() << "/" << b.bands.size();
+    if (!a.ok || !b.ok || a.bands.empty() || a.bands.size() != b.bands.size() ||
+        a.signature != b.signature) {
+        out << " comparison=unavailable";
+        return;
+    }
+    const size_t count = a.bands.size();
+    size_t changed = count, first = count, resized = 0;
+    for (size_t i = 0; i < count; ++i) {
+        const auto& x = a.bands[i];
+        const auto& y = b.bands[i];
+        if (!x.kind || x.kind != y.kind || (x.kind == 2 && x.encoding != y.encoding)) {
+            out << " comparison=unavailable";
+            return;
+        }
+        if (x.chunk_bytes != y.chunk_bytes) {
+            if (!resized) first = i;
+            ++resized;
+            if (changed == count) changed = i;
+        } else if (changed == count && std::memcmp(generated.data() + x.tag_offset + 4,
+                                                   pinned.data() + y.tag_offset + 4, x.chunk_bytes) != 0) {
+            changed = i;
+        }
+    }
+    out << " prefix_bytes=" << a.bands.front().tag_offset << "/" << b.bands.front().tag_offset
+        << " first_changed=" << (changed == count ? "none" : std::to_string(changed))
+        << " resized=" << resized;
+    if (!resized) return;
+    const auto& x = a.bands[first];
+    const auto& y = b.bands[first];
+    out << " first_resized=" << first << " channel=" << x.channel << " subband=" << x.subband
+        << " chunk_bytes=" << x.chunk_bytes << "/" << y.chunk_bytes
+        << " payload_bytes=" << x.payload << "/" << y.payload;
+}
+
+bool CheckGeneratedSize(const Attempt& a, const PinnedFixture& pin,
+                        const std::vector<uint8_t>& pinned, std::ostream& err) {
+    if (size_t(a.sample_bytes) == pin.bytes) return true;
+    err << "FAIL: generated fixture " << pin.name << " bytes " << a.sample_bytes
+        << " (pinned " << pin.bytes << ")\n";
+    // A later row may stop the probe before the post-loop JSON is written.
+    std::ostringstream line;
+    line << "fixture-delta id=" << a.id << " source_hash=" << a.source_hash
+         << " sample_hash=" << a.sample_hash << " pinned_hash=" << pin.hash
+         << " coeff_hash=" << a.coeff_hash << " output=" << a.output_formats;
+    if (a.sample.size() == size_t(a.sample_bytes) && HashBytes(a.sample.data(), a.sample.size()) == a.sample_hash)
+        DescribeChunkDelta(line, a.sample, pinned);
+    else
+        line << " comparison=unavailable";
+    err << line.str() << "\n" << std::flush;
+    return false;
+}
+
+// Exercise the real size verdict and its failure record without decoding
+// synthetic samples or changing any on-disk fixture. These two layouts are
+// pinned by size and hash before the controls run.
+bool CheckFixtureSizeControls(const FixtureSamples& samples) {
+    int checked = 0;
+    for (const auto& pin : kPinnedFixtures) {
+        if (std::string(pin.name).find("YUV422-p10-ch3-spatial-") != 0) continue;
+        const auto& original = samples.at(pin.name);
+        const Walk walk = WalkSample(original.data(), original.size());
+        if (!walk.ok || walk.bands.size() != 30 || walk.bands[0].chunk_bytes < 8 ||
+            walk.bands[14].chunk_bytes != 52) return false;
+        Attempt a;
+        a.id = "size_control";
+        a.sample = original;
+        auto check = [&](bool expected, const char* detail) {
+            a.sample_bytes = int(a.sample.size());
+            a.sample_hash = HashBytes(a.sample.data(), a.sample.size());
+            std::ostringstream log;
+            const bool result = CheckGeneratedSize(a, pin, original, log);
+            if (result != expected) return false;
+            const std::string text = log.str();
+            if (expected) return text.empty();
+            return text.find("FAIL: generated fixture ") == 0 &&
+                   text.find("id=size_control") != std::string::npos &&
+                   text.find("sample_hash=" + a.sample_hash) != std::string::npos &&
+                   text.find(detail) != std::string::npos;
+        };
+        // A payload change can precede the first length change.
+        a.sample[walk.bands[0].tag_offset + 8] ^= 1;
+        if (!check(true, "")) return false;
+        // Remove one word before the highpass trailer. Adjust INDEX[1]
+        // (bytes), SAMPLE_SIZE, enclosing LEVEL_SIZE and SUBBAND_SIZE (words).
+        const size_t tag = walk.bands[14].tag_offset;
+        if (tag < 40 || BE16(original.data() + tag - 40) != 0xdf00) return false;
+        a.sample[15] -= 4;
+        --a.sample[99];
+        --a.sample[tag - 40 + 3];
+        --a.sample[tag + 3];
+        a.sample.erase(a.sample.begin() + tag + 48, a.sample.begin() + tag + 52);
+        if (!check(false, "first_changed=0 resized=1 first_resized=14 channel=1 subband=4 "
+                          "chunk_bytes=48/52 payload_bytes=40/44")) return false;
+        a.sample = original;
+        a.sample.resize(original.size() + 4, 0);
+        if (!check(false, "first_changed=none resized=0")) return false;
+        a.sample.pop_back();
+        if (!check(false, "comparison=unavailable")) return false;
+        ++checked;
+    }
+    return checked == 2;
+}
 
 int TagOr(const Walk& w, int tag) { return w.seen[tag] ? w.last[tag] : -1; }
 
@@ -1493,7 +1607,12 @@ int RunProbe(int argc, char** argv) {
         std::cerr << "FAIL: lifecycle or outcome control\n";
         return 3;
     }
-    if (!CheckPinnedFixtures(fixtures)) return 2;
+    FixtureSamples pinned;
+    if (!CheckPinnedFixtures(fixtures, pinned)) return 2;
+    if (!CheckFixtureSizeControls(pinned)) {
+        std::cerr << "FAIL: generated fixture size controls\n";
+        return 3;
+    }
     bool pinned_ok = true;
     std::vector<Attempt> done;
     done.reserve(planned.size());
@@ -1531,9 +1650,7 @@ int RunProbe(int argc, char** argv) {
                 if (!pin) {
                     std::cerr << "FAIL: generated fixture " << filename << " is not in the pinned table\n";
                     pinned_ok = false;
-                } else if (size_t(result.sample_bytes) != pin->bytes) {
-                    std::cerr << "FAIL: generated fixture " << filename << " bytes " << result.sample_bytes
-                              << " (pinned " << pin->bytes << ")\n";
+                } else if (!CheckGeneratedSize(result, *pin, pinned.at(filename), std::cerr)) {
                     pinned_ok = false;
                 }
                 result.fixture_name = filename;
