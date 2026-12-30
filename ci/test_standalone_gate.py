@@ -794,7 +794,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
             self.assertEqual(registered[name], timeout, name)
         self.assertGreaterEqual(compared, 120)
         for name in ('test_generation_control', 'test_generation_control_optimized'):
-            self.assertEqual(registered[name], 300)
+            self.assertEqual(registered[name], 900)
 
     def test_required_command_coverage_and_runner_order(self):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
