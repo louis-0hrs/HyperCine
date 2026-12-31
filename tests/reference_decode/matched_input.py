@@ -17,6 +17,13 @@ verified: it is a separate evidence kind and is labelled as such.
 This module authenticates bytes only. It does not run a decoder, certify
 provenance beyond the pinned digests, or promote a synthetic control to an
 oracle. Private paths and raw bytes are never included in the JSON output.
+
+Because no decoder runs here, the default verdict for verified input with an
+``original_sdk_matched_input`` evidence kind is ``MATCHED_INPUT_ONLY``: it
+reports that the pinned bytes are present, not that any observation was made.
+An observation label is reported only when explicitly supplied through a
+supported ``contract`` classification; missing or unsupported labels are
+rejected instead of silently becoming ``PASS``.
 """
 import argparse
 import hashlib
@@ -66,6 +73,17 @@ EVIDENCE_ORACLE = 'original_sdk_matched_input'
 EVIDENCE_SYNTHETIC = 'linux_synthetic_control'
 EVIDENCE_KINDS = (EVIDENCE_ORACLE, EVIDENCE_SYNTHETIC)
 SYNTHETIC_CLASSIFICATION = 'SYNTHETIC_CONTROL'
+# Input-only default: verified bytes, no decode observation yet.
+INPUT_ONLY_CLASSIFICATION = 'MATCHED_INPUT_ONLY'
+# Observation labels this gate may forward; mirrors contract.classify().
+OBSERVATION_CLASSIFICATIONS = (
+    'PASS',
+    'ENCODE_BITSTREAM_MISMATCH',
+    'REFERENCE_EVIDENCE_INCOMPLETE',
+    'REFERENCE_DECODE_ERROR',
+    'REFERENCE_DECODER_NONDETERMINISTIC',
+    'DECODE_QUALITY_FAILURE_STABLE',
+)
 
 
 def _check_pin(pin):
@@ -176,25 +194,32 @@ def gate(packet_path, source_path, pins=PINS, chunk_bytes=CHUNK_BYTES):
     }
 
 
-def classify_claim(evidence_kind, gate_status, observation_classification='PASS'):
+def classify_claim(evidence_kind, gate_status, observation_classification=None):
     """Combine the matched-input gate with an evidence class.
 
-    Only an original-SDK matched-input arm with verified artifacts can carry a
-    PASS observation. A synthetic control stays labelled SYNTHETIC_CONTROL,
-    and an unverified lane is BLOCKED_MATCHED_INPUT or MATCHED_INPUT_MISMATCH.
+    Only an original-SDK matched-input arm with verified artifacts and an
+    explicit supported observation can carry an observation label. Without an
+    observation the verdict is input-only (MATCHED_INPUT_ONLY): this gate
+    verifies bytes and never decodes, so the default cannot be PASS. A
+    synthetic control stays labelled SYNTHETIC_CONTROL, and an unverified lane
+    is BLOCKED_MATCHED_INPUT or MATCHED_INPUT_MISMATCH.
     """
     if evidence_kind not in EVIDENCE_KINDS:
         raise ValueError('unsupported evidence kind')
     if gate_status not in GATE_STATUSES:
         raise ValueError('unsupported gate status')
+    if observation_classification is not None:
+        if (not isinstance(observation_classification, str) or
+                observation_classification not in OBSERVATION_CLASSIFICATIONS):
+            raise ValueError('unsupported observation classification')
     if gate_status == GATE_MISMATCH:
         return GATE_MISMATCH
     if gate_status == GATE_BLOCKED:
         return GATE_BLOCKED
     if evidence_kind == EVIDENCE_SYNTHETIC:
         return SYNTHETIC_CLASSIFICATION
-    if not isinstance(observation_classification, str) or not observation_classification:
-        raise ValueError('observation classification is required')
+    if observation_classification is None:
+        return INPUT_ONLY_CLASSIFICATION
     return observation_classification
 
 
@@ -218,8 +243,9 @@ def main(argv=None):
     parser.add_argument('--packet-name', help='relative packet name under HYPERCINE_GOLDEN_DIR')
     parser.add_argument('--source-name', help='relative source name under HYPERCINE_GOLDEN_DIR')
     parser.add_argument('--evidence-kind', choices=EVIDENCE_KINDS)
-    parser.add_argument('--observation', default='PASS',
-                        help='pre-existing observation classification to gate')
+    parser.add_argument('--observation', default=None,
+                        help='explicit observation classification to gate; '
+                             'omitted reports the input-only verdict')
     args = parser.parse_args(argv)
     try:
         packet, source = _paths_from_arguments(args, os.environ)

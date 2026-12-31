@@ -95,10 +95,10 @@ int main(int argc,char** argv){try{
        after_reuse.command_buffers-before_reuse.command_buffers!=105 ||
        after_reuse.waits-before_reuse.waits!=105 ||
        after_reuse.upload_copies-before_reuse.upload_copies!=105 ||
-       after_reuse.readback_copies-before_reuse.readback_copies!=105*30 ||
+       after_reuse.readback_copies-before_reuse.readback_copies!=0 ||
        after_reuse.wavelet_dispatches-before_reuse.wavelet_dispatches!=105*27)
         throw std::runtime_error("resident allocation/submission/copy contract failed");
-    std::cout<<"PASS 105 sequential changing frames, zero buffer allocations, 1 upload/command/wait and 30 readbacks per frame; completion-failure recovery\n";
+    std::cout<<"PASS 105 sequential changing frames, zero buffer allocations, 1 upload/command/wait and 0 production readbacks per frame; completion-failure recovery\n";
     Reject([&]{timed->Transform(input.data(),input.size(),1920,1080,std::numeric_limits<std::size_t>::max()-15);});
     bool oversized=false;
     try {timed->Transform(input.data(),input.size(),4096,4096,16384);}catch(const std::length_error&){oversized=true;}
@@ -126,6 +126,85 @@ int main(int argc,char** argv){try{
     std::cout<<"\nMetal host quant/entropy/framing + orchestration avg_ms="<<host/5<<'\n';
     const auto t=detail::ReadMetalTiming(*timed);
     std::cout<<"Accumulated production GPU frames: batch_gpu_ms="<<t.batch_gpu_ms<<" upload_ms="<<t.upload_ms<<" readback_ms="<<t.readback_ms<<" submit_ms="<<t.submit_ms<<" wait_ms="<<t.wait_ms<<" waits="<<t.waits<<" buffer_allocations="<<t.buffer_allocations<<" peak_shared_buffer_bytes="<<t.peak_buffer_bytes<<" peak_device_allocated_bytes="<<t.peak_device_allocated_bytes<<'\n';
+    {
+        auto pull=[](void* ctx, const uint8_t*& data, std::size_t& bytes, std::size_t& stride)->bool {
+            auto* s=static_cast<std::pair<int, AlignedVector<uint8_t>*>*>(ctx);
+            if(s->first>=6) return false;
+            GeneratePhase3AFrame(1920,1080,s->first,static_cast<Phase3APattern>(s->first%11),s->second->data(),7680,0x1337beef);
+            data=s->second->data(); bytes=s->second->size(); stride=7680;
+            ++s->first; return true;
+        };
+        cpu.Reset();
+        std::vector<FilmScan3Frame> serial;
+        for(int f=0;f<6;++f) {
+            GeneratePhase3AFrame(1920,1080,f,static_cast<Phase3APattern>(f%11),input.data(),7680,0x1337beef);
+            serial.push_back(cpu.Encode(input.data(),input.size(),7680));
+        }
+        cpu.Reset();
+        std::pair<int, AlignedVector<uint8_t>*> cpu_src{0, &input};
+        auto cpu_seq=cpu.EncodeSequence(+pull, &cpu_src);
+        if(cpu_seq.size()!=serial.size()) throw std::runtime_error("CPU sequence length diverged");
+        for(std::size_t i=0;i<serial.size();++i) {
+            metal_test::EqualPacket(serial[i].sample, cpu_seq[i].sample);
+            if(serial[i].state.frame_index!=cpu_seq[i].state.frame_index || serial[i].state.fs_rate_limiter!=cpu_seq[i].state.fs_rate_limiter || serial[i].state.previous_sample_bytes!=cpu_seq[i].state.previous_sample_bytes)
+                throw std::runtime_error("CPU sequence state diverged");
+            if(!FilmScan3FullCoefficientHashesEqual(serial[i], cpu_seq[i]))
+                throw std::runtime_error("CPU sequence coefficient hashes diverged");
+        }
+        FilmScan3Encoder seq_metal(FilmScan3Backend::Metal);
+        auto seq_gpu=detail::MetalFrontend();
+        detail::FrontendAccess::Use(seq_metal, seq_gpu);
+        std::pair<int, AlignedVector<uint8_t>*> metal_src{0, &input};
+        auto metal_seq=seq_metal.EncodeSequence(+pull, &metal_src);
+        if(metal_seq.size()!=serial.size()) throw std::runtime_error("Metal sequence length diverged");
+        for(std::size_t i=0;i<serial.size();++i) {
+            metal_test::EqualPacket(serial[i].sample, metal_seq[i].sample);
+            if(serial[i].state.frame_index!=metal_seq[i].state.frame_index || serial[i].state.fs_rate_limiter!=metal_seq[i].state.fs_rate_limiter || serial[i].state.previous_sample_bytes!=metal_seq[i].state.previous_sample_bytes)
+                throw std::runtime_error("Metal sequence state diverged");
+            if(!FilmScan3FullCoefficientHashesEqual(serial[i], metal_seq[i]))
+                throw std::runtime_error("Metal sequence coefficient hashes diverged");
+        }
+        const auto once=detail::ReadMetalTiming(*seq_gpu);
+        if(once.command_buffers!=6 || once.waits!=6 || once.upload_copies!=6 || once.readback_copies!=0 || once.wavelet_dispatches!=6*27)
+            throw std::runtime_error("overlapped submission contract failed");
+        const auto allocated=once.buffer_allocations;
+        seq_metal.Reset();
+        metal_src.first=0;
+        auto reused=seq_metal.EncodeSequence(+pull, &metal_src);
+        for(std::size_t i=0;i<serial.size();++i) metal_test::EqualPacket(serial[i].sample, reused[i].sample);
+        const auto twice=detail::ReadMetalTiming(*seq_gpu);
+        if(twice.buffer_allocations!=allocated || twice.command_buffers-once.command_buffers!=6 || twice.waits-once.waits!=6)
+            throw std::runtime_error("overlapped workspace was not reused");
+        // A throwing third pull leaves the second frame staged but not submitted.
+        // A new sequence must consume its own input, not that abandoned frame.
+        seq_metal.Reset();
+        metal_src.first=0;
+        bool interrupted=false;
+        try {
+            seq_metal.EncodeSequence(+[](void* ctx,const uint8_t*& data,std::size_t& bytes,std::size_t& stride) {
+                auto* source=static_cast<std::pair<int, AlignedVector<uint8_t>*>*>(ctx);
+                if(source->first==2) throw std::runtime_error("third pull");
+                GeneratePhase3AFrame(1920,1080,source->first,static_cast<Phase3APattern>(source->first%11),
+                                     source->second->data(),7680,0x1337beef);
+                data=source->second->data(); bytes=source->second->size(); stride=7680;
+                ++source->first;
+                return true;
+            }, &metal_src);
+        } catch(const std::runtime_error& error) {
+            interrupted=std::string(error.what())=="third pull";
+        }
+        if(!interrupted || seq_metal.state().frame_index!=0)
+            throw std::runtime_error("interrupted sequence committed a frame");
+        metal_src.first=0;
+        auto retry=seq_metal.EncodeSequence(+pull, &metal_src);
+        if(retry.size()!=serial.size()) throw std::runtime_error("retry sequence length diverged");
+        for(std::size_t i=0;i<serial.size();++i) {
+            metal_test::EqualPacket(serial[i].sample, retry[i].sample);
+            if(!FilmScan3FullCoefficientHashesEqual(serial[i], retry[i]))
+                throw std::runtime_error("retry sequence coefficient hashes diverged");
+        }
+        std::cout<<"PASS overlapped 6-frame sequence matches serial packets and reuses the Metal workspace\n";
+    }
     rusage usage{};getrusage(RUSAGE_SELF,&usage);std::cout<<"process_peak_rss_bytes="<<usage.ru_maxrss<<"\nPASS exact full-storage planes, 3 wavelet levels, borders/prescale, packets, repeated encode/reset\n";
     return 0;
 }catch(const std::exception& e){std::cerr<<"FAIL "<<e.what()<<'\n';return 1;}}

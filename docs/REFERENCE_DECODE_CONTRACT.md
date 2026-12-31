@@ -90,7 +90,15 @@ The JSON report never includes paths or artifact bytes.
 The claim classifier additionally keeps evidence classes apart: a
 `linux_synthetic_control` is always `SYNTHETIC_CONTROL`, never `PASS`, and an
 `original_sdk_matched_input` claim becomes `BLOCKED_MATCHED_INPUT` or
-`MATCHED_INPUT_MISMATCH` before any observation can pass. Input is resolved
+`MATCHED_INPUT_MISMATCH` before any observation can pass. The gate verifies
+bytes only and does not decode, so verified input without an explicit
+`--observation` yields the input-only verdict `MATCHED_INPUT_ONLY`, never
+`PASS`. An observation label is reported only when it is explicitly supplied
+and is one of the supported `contract.classify()` values (`PASS`,
+`ENCODE_BITSTREAM_MISMATCH`, `REFERENCE_EVIDENCE_INCOMPLETE`,
+`REFERENCE_DECODE_ERROR`, `REFERENCE_DECODER_NONDETERMINISTIC`,
+`DECODE_QUALITY_FAILURE_STABLE`); a missing (empty) or unsupported label is
+rejected as `INVALID_INPUT` (exit 2). Input is resolved
 from `--packet`/`--source`, then `HYPERCINE_MATCHED_INPUT_PACKET` /
 `HYPERCINE_MATCHED_INPUT_SOURCE`, then `HYPERCINE_GOLDEN_DIR` with
 `reference.cfhd` and `source.bgra` (canonical basenames).
@@ -109,6 +117,7 @@ python3 -B tests/reference_decode/test_contract.py
 python3 -B tests/reference_decode/matched_input.py --evidence-kind original_sdk_matched_input
 python3 -B tests/reference_decode/matched_input.py \
     --packet "$PACKET" --source "$SOURCE" --evidence-kind original_sdk_matched_input
+# Only with a real decode observation: add --observation PASS
 ```
 
 ```sh
