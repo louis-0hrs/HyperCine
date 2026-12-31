@@ -409,6 +409,9 @@ class BoundedDocumentTests(unittest.TestCase):
         sidecar.write_bytes(b'0' * 64 + b'  stage.json\n')
         self.assertEqual(contract.bound_sidecar(sidecar, 'SHA sidecar'),
                          '0' * 64 + '  stage.json\n')
+        sidecar.write_bytes(b'0' * 64 + b'  stage.json\r\n')
+        self.assertEqual(contract.bound_sidecar(sidecar, 'SHA sidecar'),
+                         '0' * 64 + '  stage.json\n')
         cold = self.root / 'binary.sha256'
         cold.write_bytes(b'\xff' * 64)
         with self.assertRaises(ValueError) as raised:
@@ -416,6 +419,24 @@ class BoundedDocumentTests(unittest.TestCase):
         self.assertEqual(str(raised.exception), 'SHA sidecar is not a valid sidecar')
         with self.assertRaises(ValueError):
             contract.bound_sidecar(sidecar, 'SHA sidecar', 16)
+
+    def test_sidecar_line_endings_and_digest_name_are_checked(self):
+        path = self.root / 'artifact.bin'
+        path.write_bytes(b'payload')
+        sidecar = self.root / 'artifact.bin.sha256'
+        digest = 'a' * 64
+        for ending in (b'\n', b'\r\n', b'\r'):
+            with self.subTest(ending=ending):
+                sidecar.write_bytes(digest.encode('ascii') + b'  artifact.bin' + ending)
+                contract.check_sha_sidecar(path, digest)
+                sidecar.write_bytes(b'0' * 64 + b'  artifact.bin' + ending)
+                with self.assertRaises(ValueError) as raised:
+                    contract.check_sha_sidecar(path, digest)
+                self.assertEqual(str(raised.exception), 'SHA sidecar differs')
+                sidecar.write_bytes(digest.encode('ascii') + b'  other.bin' + ending)
+                with self.assertRaises(ValueError) as raised:
+                    contract.check_sha_sidecar(path, digest)
+                self.assertEqual(str(raised.exception), 'SHA sidecar differs')
 
     def test_tool_has_no_unbounded_document_read(self):
         source = (ROOT / 'tools/gop2_stage_contract.py').read_text(encoding='utf-8')

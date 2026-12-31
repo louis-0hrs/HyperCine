@@ -103,10 +103,15 @@ def bound_document(path, name, limit=DOCUMENT_LIMIT):
 
 
 def bound_sidecar(path, name, limit=SIDECAR_LIMIT):
-    """Read one Phase-B digest sidecar line at its declared byte ceiling."""
+    """Read one Phase-B digest sidecar line at its declared byte ceiling.
+
+    Sidecars are written in text mode, so on Windows they carry CRLF while the
+    compared line is spelled with LF. Universal newlines keep one portable
+    contract across hosts instead of making the digest depend on the checkout.
+    """
     data = bounded_bytes(path, name, limit)
     try:
-        return data.decode('ascii')
+        return data.decode('ascii').replace('\r\n', '\n').replace('\r', '\n')
     except UnicodeDecodeError:
         raise ValueError('%s is not a valid sidecar' % name)
 
