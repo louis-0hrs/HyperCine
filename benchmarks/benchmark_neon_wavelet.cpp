@@ -10,14 +10,15 @@
 // exact input being timed first, so a speedup can never be reported for a path
 // that computed something different.
 //
-// Two measurements, because they answer different questions:
+// Two measurements in the original no-argument mode:
 //   * the kernel alone: how much faster is the vector path itself
 //   * the whole encode: how much does a caller actually gain
-// The second number is always much smaller, and quoting only the first would
-// overstate the work.
+// The separate --sessions experiment checks each of four explicit CPU
+// configurations on the same sustained stream before publishing timings.
 #include "hypercine/filmscan3.h"
 #include "hypercine/standalone.h"
 #include "hypercine/wavelet.h"
+#include "benchmark_neon_sessions.h"
 
 #include <algorithm>
 #include <chrono>
@@ -25,6 +26,7 @@
 #include <cstdint>
 #include <cstdio>
 #include <cstdlib>
+#include <cstring>
 #include <vector>
 
 using namespace hypercine::standalone;
@@ -90,8 +92,8 @@ Plane make_plane(int w, int h, uint32_t seed) {
     return p;
 }
 
-std::vector<uint8_t> make_bgra(int w, int h, uint32_t seed) {
-    std::vector<uint8_t> bgra(static_cast<std::size_t>(w) * h * 4);
+AlignedVector<uint8_t> make_bgra(int w, int h, uint32_t seed) {
+    AlignedVector<uint8_t> bgra(static_cast<std::size_t>(w) * h * 4);
     uint32_t state = seed;
     for (std::size_t i = 0; i < bgra.size(); i += 4) {
         state = state * 1664525u + 1013904223u;
@@ -197,7 +199,13 @@ void measure_encode(int w, int h) {
 
 } // namespace
 
-int main() {
+int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--sessions") == 0)
+        return neon_sessions::Run();
+    if (argc != 1) {
+        std::fprintf(stderr, "usage: benchmark_neon_wavelet [--sessions]\n");
+        return 2;
+    }
     if (!HyperCine_IsNEONWaveletAvailable()) {
         // Not a skip: on a host without NEON there is nothing to compare, and the
         // standalone matrix treats a skip as a failure.

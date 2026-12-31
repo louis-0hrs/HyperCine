@@ -33,6 +33,8 @@ on:
       - 'ci/test_check_leak_runtime.py'
       - 'ci/action_pins.json'
       - 'ci/compute_policy/tests/**'
+      - 'ci/test_claim_approval_contract.py'
+      - 'AGENTS.md'
   pull_request:
     paths:
       - '.github/workflows/**'
@@ -50,6 +52,8 @@ on:
       - 'ci/test_check_leak_runtime.py'
       - 'ci/action_pins.json'
       - 'ci/compute_policy/tests/**'
+      - 'ci/test_claim_approval_contract.py'
+      - 'AGENTS.md'
   workflow_dispatch:
 
 permissions:
@@ -93,5 +97,9 @@ jobs:
           python ci/leak_scope.py
           python -m unittest ci.test_ci_performance ci.test_check_leak_runtime
           python -O -m unittest ci.test_ci_performance ci.test_check_leak_runtime
+      - name: Verify the claim/approval boundary contract (normal and optimized)
+        run: |
+          python -m unittest ci.test_claim_approval_contract
+          python -O -m unittest ci.test_claim_approval_contract
       - name: Publish the resolved routing table
         run: python ci/workflow_event_matrix.py --list

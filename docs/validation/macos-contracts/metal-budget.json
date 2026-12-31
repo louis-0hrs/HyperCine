@@ -1,7 +1,18 @@
 {
-  "schema": 1,
+  "schema": 2,
   "license": "MIT OR Apache-2.0; Copyright (c) 2026 HyperCine Contributors",
-  "source_sha256": "c1e2448e13ca082919ff646f8b16ae6d9db7bcb5fd39df7f43fc80ef0c90535e",
+  "source_sha256": "836c72115c1167bd6e336756fbdd4d89c6ee73c812b965fc7a2d589c7bdae650",
+  "sources": {
+    "src/metal/filmscan3_metal.mm": "836c72115c1167bd6e336756fbdd4d89c6ee73c812b965fc7a2d589c7bdae650",
+    "src/core/filmscan3_memory.cpp": "41771da004aadd4bc97b1ae6017d0639d307ed071b5a817addfda8a2f7e2edba",
+    "src/core/filmscan3_memory.h": "ad4efb577e1f23f5165c1ec487248b820d3d5be89c9c9998899909769c4f57ec",
+    "src/core/filmscan3_backend.cpp": "63d5a4cf45a82caa275d4b6149cf03390a5fda41a0cd119e5741a1b0c952fc52",
+    "src/core/filmscan3_writer.h": "10c6e13364263b79f092a023acd87e151ae5a883fdc86e2dc220298a964a30a2",
+    "include/hypercine/standalone.h": "5213fc5784f4bc2855c331e63d7312a88b9c16124ea8ed4f6410a2626fc90736",
+    "include/hypercine/filmscan3.h": "9b4dbaf7f291803454e2698e8bff535846b4b4e759b679a9add916fadcbf0ccb"
+  },
+  "pixel_limit": 8294400,
+  "writer_payload_limit_bytes": 67108860,
   "rows": [
     {
       "width": 1920,
@@ -12,6 +23,10 @@
       "largest_buffer_bytes": 8294400,
       "input_index_product": 8294400,
       "input_index_fits_uint32": true,
+      "form_ok": true,
+      "pixel_budget_ok": true,
+      "sample_capacity_bytes": 16605184,
+      "sample_capacity_fits_writer": true,
       "status": "ESTIMATE_ONLY"
     },
     {
@@ -23,6 +38,10 @@
       "largest_buffer_bytes": 33177600,
       "input_index_product": 33177600,
       "input_index_fits_uint32": true,
+      "form_ok": true,
+      "pixel_budget_ok": true,
+      "sample_capacity_bytes": 66371584,
+      "sample_capacity_fits_writer": true,
       "status": "ESTIMATE_ONLY"
     },
     {
@@ -34,6 +53,10 @@
       "largest_buffer_bytes": 132710400,
       "input_index_product": 132710400,
       "input_index_fits_uint32": true,
+      "form_ok": true,
+      "pixel_budget_ok": false,
+      "sample_capacity_bytes": 265437184,
+      "sample_capacity_fits_writer": false,
       "status": "ESTIMATE_ONLY"
     },
     {
@@ -45,6 +68,10 @@
       "largest_buffer_bytes": 395182080,
       "input_index_product": 395182080,
       "input_index_fits_uint32": true,
+      "form_ok": true,
+      "pixel_budget_ok": false,
+      "sample_capacity_bytes": 790380544,
+      "sample_capacity_fits_writer": false,
       "status": "ESTIMATE_ONLY"
     },
     {
@@ -56,6 +83,87 @@
       "largest_buffer_bytes": 563443200,
       "input_index_product": 563443200,
       "input_index_fits_uint32": true,
+      "form_ok": false,
+      "pixel_budget_ok": false,
+      "sample_capacity_bytes": 1126902784,
+      "sample_capacity_fits_writer": false,
+      "status": "ESTIMATE_ONLY"
+    }
+  ],
+  "native_rows": [
+    {
+      "width": 1920,
+      "height": 1080,
+      "stride_bytes": 0,
+      "buffer_count": 41,
+      "resident_bytes": 23328000,
+      "largest_buffer_bytes": 4147200,
+      "input_index_product": 2073600,
+      "input_index_fits_uint32": true,
+      "form_ok": true,
+      "pixel_budget_ok": true,
+      "sample_capacity_bytes": 16605184,
+      "sample_capacity_fits_writer": true,
+      "status": "ESTIMATE_ONLY"
+    },
+    {
+      "width": 3840,
+      "height": 2160,
+      "stride_bytes": 0,
+      "buffer_count": 41,
+      "resident_bytes": 93312000,
+      "largest_buffer_bytes": 16588800,
+      "input_index_product": 8294400,
+      "input_index_fits_uint32": true,
+      "form_ok": true,
+      "pixel_budget_ok": true,
+      "sample_capacity_bytes": 66371584,
+      "sample_capacity_fits_writer": true,
+      "status": "ESTIMATE_ONLY"
+    },
+    {
+      "width": 7680,
+      "height": 4320,
+      "stride_bytes": 0,
+      "buffer_count": 41,
+      "resident_bytes": 373248000,
+      "largest_buffer_bytes": 66355200,
+      "input_index_product": 33177600,
+      "input_index_fits_uint32": true,
+      "form_ok": true,
+      "pixel_budget_ok": false,
+      "sample_capacity_bytes": 265437184,
+      "sample_capacity_fits_writer": false,
+      "status": "ESTIMATE_ONLY"
+    },
+    {
+      "width": 12288,
+      "height": 8040,
+      "stride_bytes": 0,
+      "buffer_count": 41,
+      "resident_bytes": 1111449600,
+      "largest_buffer_bytes": 197591040,
+      "input_index_product": 98795520,
+      "input_index_fits_uint32": true,
+      "form_ok": true,
+      "pixel_budget_ok": false,
+      "sample_capacity_bytes": 790380544,
+      "sample_capacity_fits_writer": false,
+      "status": "ESTIMATE_ONLY"
+    },
+    {
+      "width": 17520,
+      "height": 8040,
+      "stride_bytes": 0,
+      "buffer_count": 41,
+      "resident_bytes": 1585102080,
+      "largest_buffer_bytes": 281721600,
+      "input_index_product": 140860800,
+      "input_index_fits_uint32": true,
+      "form_ok": false,
+      "pixel_budget_ok": false,
+      "sample_capacity_bytes": 1126902784,
+      "sample_capacity_fits_writer": false,
       "status": "ESTIMATE_ONLY"
     }
   ],
@@ -81,10 +189,31 @@
       "minimum_overlap_bytes": 3655176960
     }
   ],
+  "stride_replacement": [
+    {
+      "width": 1920,
+      "height": 1080,
+      "padding_bytes": 16,
+      "two_tight_bytes": 63244800,
+      "padded_bytes": 31639664,
+      "same_slot_overlap_bytes": 63262064,
+      "aggregate_bytes": 94884464
+    },
+    {
+      "width": 3840,
+      "height": 2160,
+      "padding_bytes": 16,
+      "two_tight_bytes": 252979200,
+      "padded_bytes": 126524144,
+      "same_slot_overlap_bytes": 253013744,
+      "aggregate_bytes": 379503344
+    }
+  ],
   "caveats": [
-    "No Metal execution or measured device limits",
-    "CPU planes, downloads, samples and driver allocations excluded",
-    "maxBufferLength and available shared RAM must be queried at runtime",
-    "Current main rejects 4K+ before workspace preparation"
+    "Calculated payloads only. Host copies, packets and driver overhead excluded.",
+    "BGRA index products count bytes. Native products count int16 elements.",
+    "Transitions include only the replaced slot and its successor.",
+    "A geometric writer bound does not predict actual compressed length.",
+    "The 4K geometry has native tests. 8K, 12K and 17K remain blocked."
   ]
 }
