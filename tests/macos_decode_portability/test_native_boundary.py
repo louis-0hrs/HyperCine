@@ -37,7 +37,8 @@ class BoundaryTests(unittest.TestCase):
             run.assert_not_called()
             for bad in (b"", audit.OBSERVATION[:-1], audit.OBSERVATION + b"extra",
                         audit.OBSERVATION.replace(b"96", b"95"),
-                        audit.OBSERVATION.replace(b"pictures=0", b"pictures=1")):
+                        audit.OBSERVATION.replace(b"digests=8", b"digests=7"),
+                        audit.OBSERVATION.replace(b"failed=0", b"failed=1")):
                 run.reset_mock()
                 run.side_effect = [audit.OBSERVATION, bad]
                 with self.assertRaises(ValueError):
@@ -68,7 +69,7 @@ class BoundaryTests(unittest.TestCase):
             self.assertFalse(any(parent.exists() for parent in seen))
 
     def test_cli_has_no_implicit_success_or_path_echo(self):
-        for args in ([], ["missing-marker", "pin"], ["--verify-refusal", "missing-marker", "pin"],
+        for args in ([], ["missing-marker", "pin"], ["--verify-admission", "missing-marker", "pin"],
                      ["--verify-fields", "missing-marker", "pin"]):
             with patch.object(sys, "argv", ["check"] + args), self.assertRaises(SystemExit) as caught:
                 audit.main()
@@ -77,8 +78,8 @@ class BoundaryTests(unittest.TestCase):
     def test_field_inventory_and_error_categories(self):
         rows = [line.split() for line in audit.FIELDS.splitlines()]
         self.assertEqual(len(rows), 41)
-        self.assertEqual(rows.pop(), [b"requests=160", b"accepted=24", b"invalid=80",
-                                      b"unsupported=56", b"recoveries=136", b"exact_values=4456448"])
+        self.assertEqual(rows.pop(), [b"requests=160", b"accepted=120", b"invalid=40",
+                                      b"unsupported=0", b"recoveries=40", b"exact_values=1310720"])
         cases = {(fmt, extra): (size, status) for fmt, extra, size, status in rows}
         self.assertEqual(len(cases), 40)
         for fmt in (b"-71/12", b"-71/120", b"71/12", b"71/120"):
@@ -87,10 +88,8 @@ class BoundaryTests(unittest.TestCase):
                 words = 0 if extra == b"none" else 1 + extra.count(b",")
                 size, status = cases[fmt, extra]
                 self.assertEqual(int(size), 9184 + 4 * words)
-                if not fmt.startswith(b"-"):
+                if fmt == b"71/12":
                     self.assertEqual(status, b"InvalidSample")
-                elif b"-9" in extra:
-                    self.assertEqual(status, b"UnsupportedEncodingMode")
                 else:
                     self.assertEqual(status, b"Ready")
 
@@ -147,9 +146,9 @@ class BoundaryTests(unittest.TestCase):
             run.assert_not_called()
             for bad in (audit.OBSERVATION, b"".join(rows[1:]), b"".join(rows[::-1]),
                         report.replace(b"-93/0", b"-93/1", 1), report.replace(b"9188", b"9192", 1),
-                        report.replace(b"UnsupportedEncodingMode", b"InvalidSample", 1),
+                        report.replace(b"71/120", b"71/12", 1),
                         report.replace(b"Ready", b"InvalidSample", 1),
-                        report.replace(b"recoveries=136", b"recoveries=135"), report + b"x"):
+                        report.replace(b"recoveries=40", b"recoveries=39"), report + b"x"):
                 run.reset_mock()
                 run.side_effect = [report, bad]
                 with self.assertRaises(ValueError):

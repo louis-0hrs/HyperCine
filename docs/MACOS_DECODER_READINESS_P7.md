@@ -3,6 +3,19 @@
 
 # macOS decoder readiness — P7.A
 
+## Native audit update · 31 December 2026
+
+The CpuHost profile now admits the public AVI (#898, `cdac130d`). On
+Windows x86_64 the [admission observation](validation/macos-decode-p7/public-native-admission-20261231.md)
+decoded **96/96** pictures (24 packets at Full, Half, Quarter and Eighth)
+and matched all four published active/ordered digest pairs. The 128×128
+control field matrix admits `+71/120` and the signed channel metadata
+while `+71/12` stays refused. Only Full has the external Windows
+observation. Apple arm64 was not re-run for this revision; the
+[30 December audit](validation/macos-decode-p7/public-native-boundary-20261230.md)
+remains the record of the pre-admission refusal. P7.B implementation
+gates remain open.
+
 ## Native audit update · 30 December 2026
 
 The [current CpuHost decoder](validation/CPU_HOST_PICTURE.md) supports a
