@@ -929,6 +929,9 @@ REQUIRED_COMMAND_SPECS = {
     'wavelet_simd_exact': (('{target:test_wavelet_simd}',), ('cpu', 'simd', 'wavelet',), 300),
     'wavelet_simd_packets': (('{target:test_wavelet_simd_packets}', '{source}/tests/fixtures/macos-filmscan3/flat.cfhd',), ('cpu', 'simd', 'wavelet',), 300),
     'windows_reference_guardrails': (('{python}', '{source}/tests/test_windows_reference.py',), ('reference-oracle', 'validation',), 120),
+    # #364: the bounded corpus-artifact read is registered in both Python modes.
+    'windows_reference_bounds': (('{python}', '-B', '{source}/tests/test_windows_reference_bounds.py',), ('bounded-read', 'reference-oracle', 'validation'), 60),
+    'windows_reference_bounds_optimized': (('{python}', '-B', '-O', '{source}/tests/test_windows_reference_bounds.py',), ('bounded-read', 'reference-oracle', 'validation'), 60),
     'windows_reference_inputs': (('{python}', '{source}/tests/validate_windows_reference.py', '--probe', '{target:hypercine_reference_probe}', '--inputs-only', '--output', '{build}/windows-reference-inputs-report.json',), ('reference-oracle', 'validation',), 120),
     'windows_reference_parser': (('{python}', '{source}/tests/test_reference_sample.py',), ('reference-oracle', 'validation',), 60),
     'windows_reference_process_contract': (('{python}', '-B', '{source}/tests/test_windows_reference_process.py',), ('reference-oracle', 'validation',), 120),
