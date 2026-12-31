@@ -323,7 +323,8 @@ def check_cpp(lines, record):
         "if (data == nullptr || bytes == 0 || width == 0 || height == 0 || pitch == 0) return false;")
     extent = require_anchor(
         joined, starts, "plane-publication",
-        "if (check_signed_plane(claimed, true, key.level == 4) != PlaneStatus::Ok) return false;")
+        "if (check_signed_plane(claimed, true, key.level == 4 || key.level == 2) "
+        "!= PlaneStatus::Ok) return false;")
     budget = require_anchor(
         joined, starts, "plane-publication",
         "if (bytes > generation_budget_ || owned_budget_ > generation_budget_ - bytes) return false;")
@@ -332,7 +333,8 @@ def check_cpp(lines, record):
     key_guard = require_anchor(
         joined, starts, rule,
         "if (key.channel > 2 || key.band > 3 || key.transform != 0 || "
-        "(key.level != 4 && key.level != 5) || (key.level == 4 && key.band != 0)) return false;",
+        "(key.level != 2 && key.level != 4 && key.level != 5) || "
+        "(key.level == 2 && key.band != 0)) return false;",
         note="the plane key guard changed")
     require_before("plane-publication", target, state, "check the selected publication target")
     require_before("plane-publication", state, version,
@@ -348,7 +350,7 @@ def check_cpp(lines, record):
                    "the budget guard must precede the copy commit")
     bounds_pattern = re.compile(
         r"key\.channel > (\d+) \|\| key\.band > (\d+) \|\| key\.transform != (\d+) \|\| "
-        r"\(key\.level != (\d+) && key\.level != (\d+)\) \|\| "
+        r"\(key\.level != (\d+) && key\.level != (\d+) && key\.level != (\d+)\) \|\| "
         r"\(key\.level == (\d+) && key\.band != (\d+)\)")
     match = bounds_pattern.search(joined)
     require(match is not None, "%s: cannot parse the plane key bounds" % rule)
@@ -368,9 +370,10 @@ def check_cpp(lines, record):
         "max_channel": int(match.group(1)),
         "max_band": int(match.group(2)),
         "transform": int(match.group(3)),
-        "levels": sorted({int(match.group(4)), int(match.group(5))}),
-        "lowpass_level": int(match.group(6)),
-        "lowpass_band": int(match.group(7)),
+        "levels": sorted({int(match.group(4)), int(match.group(5)),
+                          int(match.group(6))}),
+        "lowpass_level": int(match.group(7)),
+        "lowpass_band": int(match.group(8)),
     }
 
     rule = "typed-plane"
@@ -767,9 +770,9 @@ def mutation_cases():
         ("plane-key: channel bound loosened", cpp,
          "if (key.channel > 2 || key.band > 3 || key.transform != 0 ||",
          "if (key.channel > 3 || key.band > 3 || key.transform != 0 ||", "plane-key"),
-        ("plane-key: level-4 highpass admitted", cpp,
-         "(key.level != 4 && key.level != 5) || (key.level == 4 && key.band != 0))",
-         "(key.level != 4 && key.level != 5) || (key.level == 4 && key.band != 3))",
+        ("plane-key: level-2 highpass admitted", cpp,
+         "(key.level == 2 && key.band != 0))",
+         "(key.level == 2 && key.band != 3))",
          "plane-key"),
         ("plane-key: band bound loosened", cpp,
          "key.band > 3 || key.transform != 0",
@@ -781,7 +784,8 @@ def mutation_cases():
          "    if (data == nullptr || bytes == 0 || width == 0 || height == 0 || pitch == 0) return false;",
          "plane-publication"),
         ("plane-publication: extent guard removed", cpp,
-         "if (check_signed_plane(claimed, true, key.level == 4) != PlaneStatus::Ok) return false;",
+         "if (check_signed_plane(claimed, true, key.level == 4 || key.level == 2) != PlaneStatus::Ok)\n"
+         "        return false;",
          "if (false) return false;", "plane-publication"),
         ("typed-plane: band check removed", cpp,
          "if (source.task.key.channel != expected.channel || source.task.key.band != expected.band ||",
@@ -805,7 +809,7 @@ def receipt_cases(derived):
                 ("hash", row.replace(source["sha256"], "0" * 64)),
                 ("lines", row.replace("| %d |" % source["lines"], "| 0 |"))):
             yield ("stale %s %s" % (path, field), RECORD_FILE, row, altered, "source receipt")
-    for old, new in (("30 admitted, 530", "31 admitted, 529"),
+    for old, new in (("54 admitted, 506", "55 admitted, 505"),
                      ("3 accepted, 6", "4 accepted, 5"),
                      ("1 admitted state, 11", "1 admitted state, 10")):
         yield ("stale totals " + old, RECORD_FILE, old, new, "enumeration receipt")

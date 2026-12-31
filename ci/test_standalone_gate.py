@@ -427,7 +427,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 183)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 202)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
         self.assertEqual(len(paths), 78)
         self.assertEqual(len(set(paths)), 78)
@@ -955,7 +955,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 183)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 202)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -2082,7 +2082,7 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         return bindings
 
     def test_six_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 183)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 202)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
         self.assertEqual(len(paths), 84)
@@ -2156,7 +2156,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         return paths
 
     def test_six_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 183)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 202)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -3276,7 +3276,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 183
+    specifications = 202
     fixture_files = 4
     fixture_directories = 2
     fixture_paths = 6
@@ -3484,7 +3484,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 183)
+        self.assertEqual(len(specs), 202)
         with_path, roots, other = self.source_token_bindings(specs)
         self.assertEqual((len(with_path), len(roots), other), (123, 2, 0))
         self.assertEqual(len(with_path) + len(roots) + other, 125)
@@ -3549,7 +3549,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (183, 125, 123, 2, 0, 84, 78, 73, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
+            (202, 125, 123, 2, 0, 84, 78, 73, 5, 6, 4, 2, 4, 24, 16, 8, 6, 10, 11))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
             self.assertEqual((len(paths), len(files), len(directories)), (6, 4, 2))
@@ -20389,6 +20389,54 @@ class StandaloneGateTests(unittest.TestCase):
         for name in ('spatial_descale_contract', 'spatial_descale_contract_optimized',
                      'spatial_descale_contract_mutations',
                      'spatial_descale_contract_mutations_optimized'):
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_descale_unit_registrations_are_mandatory(self):
+        # #144 slice 2: the C++ unit's arithmetic, rejection and cancellation
+        # gates and its graph callbacks. Dropping any registration would let
+        # the unit lose a worker width or a rejection gate without noticing.
+        names = ('spatial_descale_arithmetic', 'spatial_descale_rejection',
+                 'spatial_descale_cancellation')
+        names += tuple('spatial_descale_graph_workers_' + str(w) for w in (1, 2, 4, 16))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_temporal_attachment_registrations_are_mandatory(self):
+        # #144 slice 3: the temporal attachment over graph-owned plane
+        # publication at all four worker widths. Dropping a registration would
+        # let an untested fourth band, crossed band or channel swap pass.
+        names = tuple('temporal_attachment_144_workers_' + str(w) for w in (1, 2, 4, 16))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_generation_budget_registrations_are_mandatory(self):
+        # #144 slice 4: the two-stage spatial->temporal generation budget at
+        # all four worker widths. Dropping a registration would let the
+        # two-stage ceiling or the over-budget refusal go green untested.
+        names = tuple('scheduler_generation_budget_144_workers_' + str(w)
+                      for w in (1, 2, 4, 16))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_chain_cancellation_registrations_are_mandatory(self):
+        # #144 slice 5: two-stage chain cancellation and first-error precedence
+        # at all four worker widths. Dropping a registration would let the
+        # between-stage refusal or the worker join go green untested.
+        names = tuple('scheduler_t6_chain_144_workers_' + str(w)
+                      for w in (1, 2, 4, 16))
+        for name in names:
             with self.subTest(name=name):
                 self.assertIn(name, REQUIRED)
                 with self.assertRaisesRegex(ValueError, name):
