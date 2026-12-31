@@ -118,8 +118,9 @@ Decoding the same sample twice does not reconstruct the same pixels. The stock l
 ### 10. Small-width horizontal highpass prefix reads (#21)
 
 On Windows x64 with `_XMMOPT=1`, pristine `FilterHorizontalRow16s` skips
-its SIMD loop for row widths 12/14/16 and enters the scalar interior formula
-at column zero, reading `input[-2]` and `input[-1]`. Controlled aligned prefix
+its SIMD loop for every row width below 18 (12/14/16 were the #21 cases) and
+enters the scalar interior formula at column zero, reading `input[-2]` and
+`input[-1]`. Controlled aligned prefix
 experiments change exactly `highpass[0]`; a poisoned-prefix MSVC ASan run
 reports the read in `upstream/Codec/spatial.c:540`. A flat width-16 row of 512s
 produces 0, +128 or -128 solely from changing prefix values.
@@ -130,6 +131,40 @@ rather than mimic arbitrary memory content. Production code and upstream
 remain unchanged. The test-only negative regression preserves this oracle
 limitation and checks prefix independence at larger tested widths, without
 granting new full-frame parity claims. See [diagnosis and reproduction](SMALL_CHROMA_ORACLE.md).
+
+The same read explains the periodic Windows Phase 3B-0 regenerated fixture
+length deviations in quirk 18. `post_column` is zero for every row width below
+18, not only 12/14/16, so the scalar border loop starts at column zero and reads
+`input[-2]` and `input[-1]` on the first row of each affected band. That is a
+read four bytes before the aligned band allocation. Windows defaults to
+`DEBUG_ALLOCS=1`, whose `_mm_malloc22` stores the heap base pointer twice
+immediately before the returned aligned pointer; those four bytes, the first
+highpass coefficient and the encoded length therefore depend on the
+ASLR-selected heap address. The [source analysis and Linux
+evidence](https://github.com/louis-0hrs/HyperCine/issues/16#issuecomment-8235460502)
+report a two-byte ASan read at `spatial.c:537`, launch-dependent `DEBUG_ALLOCS`
+lengths in fresh processes, and length changes when only the four prefix bytes
+are varied.
+
+A Windows x86_64 check at main `1d6ee115` (MSVC 19.44 Release, unmodified
+`test_decode_phase3b0`) reproduced the effect in 150 fresh launches: 114 exited
+0, 35 stopped at the separate `FAIL: isolated conversion` row (exit 4), and one
+exited 1 on the fixture length gate; one early-exiting launch also printed the
+same two size failures. In the 115 completed runs, every 64×64 FilmScan 1
+row measuring the pinned 3284 or 3364 bytes split 114/1 between that length and
+3280/3360. The failing launch's `fixture-delta` had `first_resized=14 channel=1
+subband=4 chunk_bytes=48/52 payload_bytes=40/44`. The 48×48 and 32×32 YUV422
+rows, also below width 18, produced 16–23 distinct lengths per row with
+constant source hashes, while `yu64_yuv_prog_1920x1080_filmscan1_gradient`
+stayed at one length (`190276`) in all 115 completed runs.
+A private diagnostic build writing a chosen 32-bit word at `ptr-4` for every
+aligned allocation reproduced that exact band-14 `48/52` delta for reachable
+heap high-word values `0x2e5` and `0x2f3` (both gave 3280/3360); the build
+leaks because `_mm_free22` no longer matches its stored pointer, and it was not
+committed. No tracked repository source, fixture, pin, tolerance or gate
+changed. Avoiding the read changes the pinned bytes (a 64×64 FilmScan 1
+gradient became 3224 bytes on Linux), so any re-pin is a separate reviewed
+change.
 
 ### 11. Position-dependent signed narrowing in inverse horizontal synthesis
 
@@ -269,7 +304,10 @@ and [#830](https://github.com/louis-0hrs/HyperCine/actions/runs/52647417237/job/
 passed the committed fixture check, then failed the regenerated size gate.
 The 64×64 FilmScan 1 YUY2 gradient measured 3280 vs 3284 bytes progressive
 and 3360 vs 3364 interlaced. Both jobs completed 297 requests. The logs
-alone cannot identify the cause or establish pixel equivalence. The
+alone do not establish pixel equivalence; the cause is the width-below-18
+prefix read in quirk 10, which the [root-cause analysis and Windows
+check](https://github.com/louis-0hrs/HyperCine/issues/16#issuecomment-8235460502)
+confirm. The
 [Windows capture](https://github.com/louis-0hrs/HyperCine/issues/16#issuecomment-8208310179)
 found a shorter declared subband at zero-based index 14 in one local launch.
 
