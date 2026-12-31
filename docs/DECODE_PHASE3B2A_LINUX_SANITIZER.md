@@ -7,6 +7,16 @@ windows-side decoder result stayed unproven. This report covers the Linux side.
 
 **Evidence archive (Issue #2 S2).** The `benchmarks/results/` logs and the `decode_phase3b2a_head_b11b3da_linux_sanitizer/` receipt cited below (the S1-pinned eight-path receipt) were moved out of the PR #12 diff without changing their bytes. Retrieve them from the pre-archive commit `c4a5e913054819d73dc40d15fde4ffd9f104b5a4` (tree `5e421eefe78002559c0dd0e229c8927ac3f8324e`) with `git show c4a5e913054819d73dc40d15fde4ffd9f104b5a4:<path>`.
 
+**Issue #38 S1 receipt archive.** The updated 16-file
+`benchmarks/results/decode_phase3b2a_head_b11b3da_linux_sanitizer/` receipt cited
+below (the earlier seven S1 files with normalized paths plus the nine
+`initcheck`/`synccheck` and in-tree-control logs) is preserved outside the PR #12
+diff at archive commit `a8532df6a528a245eef9896140ea9d9e6be60728` (tree
+`e0e41ecba3f1ffdf2c32e061045d2ddcd88bd89e`; tag
+`archive/issue38-s1-b11b3da-20261231`). Retrieve any path with
+`git show a8532df6a528a245eef9896140ea9d9e6be60728:<path>`; its blobs are
+byte-identical to the original PR head `41da74871290121f58e6738d2576c4d5ec39bbc3`.
+
 ## Exact source under test
 
 | Item | Value |
