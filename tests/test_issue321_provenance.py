@@ -300,6 +300,185 @@ class Provenance(unittest.TestCase):
                 index.assert_not_called()
             self.assertFalse((historical / 'new-replay').exists())
 
+    def test_provenance_cli_refuses_sdk_source_replay_before_private_reads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            golden, historical = base / 'private-golden', base / 'retained-sdk'
+            sdk = base / 'retained-sdk-source'
+            for root in (golden, historical, sdk):
+                root.mkdir()
+            for suffix in ('replay', 'unused/../replay'):
+                replay_dir = sdk / suffix
+                with self.subTest(suffix=suffix), \
+                        patch.object(sys, 'argv', ['verify', '--golden-root', str(golden),
+                            '--historical-root', str(historical),
+                            '--sdk-library', str(base / 'library.lib'),
+                            '--sdk-source-root', str(sdk),
+                            '--replay-dir', str(replay_dir),
+                            '--output', str(base / 'receipt.json')]), \
+                        patch.object(v, 'run') as audit:
+                    self.assertEqual(v.main(), 1)
+                    audit.assert_not_called()
+                self.assertFalse((sdk / 'replay').exists())
+            self.assertFalse((base / 'receipt.json').exists())
+
+    def test_provenance_cli_refuses_sdk_source_output_before_audit(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            golden, historical = base / 'private-golden', base / 'retained-sdk'
+            sdk = base / 'retained-sdk-source'
+            for root in (golden, historical, sdk):
+                root.mkdir()
+            for suffix in ('receipt.json', 'unused/../receipt.json'):
+                report = sdk / suffix
+                with self.subTest(suffix=suffix), \
+                        patch.object(sys, 'argv', ['verify', '--golden-root', str(golden),
+                            '--historical-root', str(historical),
+                            '--sdk-library', str(base / 'library.lib'),
+                            '--sdk-source-root', str(sdk), '--output', str(report)]), \
+                        patch.object(v, 'run') as audit:
+                    self.assertEqual(v.main(), 1)
+                    audit.assert_not_called()
+                self.assertFalse((sdk / 'receipt.json').exists())
+
+    def test_provenance_run_refuses_sdk_source_replay_before_private_reads(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            golden, historical = base / 'private-golden', base / 'retained-sdk'
+            sdk = base / 'retained-sdk-source'
+            for root in (golden, historical, sdk):
+                root.mkdir()
+            with patch.object(v, 'verify_index') as index:
+                with self.assertRaisesRegex(ValueError, 'replay inside protected evidence'):
+                    v.run(golden, historical, base / 'library.lib',
+                          sdk / 'new-replay', sdk_source=sdk)
+                index.assert_not_called()
+            self.assertFalse((sdk / 'new-replay').exists())
+
+    def test_provenance_cli_additional_root_cannot_override_repository_sdk_source(self):
+        repo = v.repository_sdk_source()
+        self.assertTrue(repo.is_dir())
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            golden, historical = base / 'private-golden', base / 'retained-sdk'
+            disjoint = base / 'other-sdk-source'
+            for root in (golden, historical, disjoint):
+                root.mkdir()
+            unique = '.hc552-cli-' + base.name
+            self.assertFalse((repo / unique).exists())
+            for report, replay_dir in ((repo / unique / 'receipt.json', None),
+                                       (base / 'receipt.json', repo / unique / 'replay')):
+                with self.subTest(report=report, replay_dir=replay_dir):
+                    self.assertFalse(report.exists())
+                    if replay_dir is not None:
+                        self.assertFalse(replay_dir.exists())
+                    with patch.object(sys, 'argv', ['verify', '--golden-root', str(golden),
+                            '--historical-root', str(historical),
+                            '--sdk-library', str(base / 'library.lib'),
+                            '--sdk-source-root', str(disjoint),
+                            '--output', str(report)] +
+                            (['--replay-dir', str(replay_dir)] if replay_dir else [])), \
+                            patch.object(v, 'run') as audit:
+                        self.assertEqual(v.main(), 1)
+                        audit.assert_not_called()
+                    self.assertFalse(report.exists())
+                    if replay_dir is not None:
+                        self.assertFalse(replay_dir.exists())
+            self.assertFalse((repo / unique).exists())
+
+    def test_provenance_run_default_protects_repository_sdk_source(self):
+        repo = v.repository_sdk_source()
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            golden, historical = base / 'private-golden', base / 'retained-sdk'
+            for root in (golden, historical):
+                root.mkdir()
+            unique = '.hc552-default-' + base.name
+            replay_dir = repo / unique / 'new-replay'
+            with patch.object(v, 'verify_index') as index:
+                with self.assertRaisesRegex(ValueError, 'replay inside protected evidence'):
+                    v.run(golden, historical, base / 'library.lib', replay_dir)
+                index.assert_not_called()
+            self.assertFalse(replay_dir.exists())
+            self.assertFalse((repo / unique).exists())
+
+    def test_provenance_run_additional_root_cannot_override_repository_sdk_source(self):
+        repo = v.repository_sdk_source()
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            golden, historical = base / 'private-golden', base / 'retained-sdk'
+            disjoint = base / 'other-sdk-source'
+            for root in (golden, historical, disjoint):
+                root.mkdir()
+            unique = '.hc552-override-' + base.name
+            replay_dir = repo / unique / 'new-replay'
+            with patch.object(v, 'verify_index') as index:
+                with self.assertRaisesRegex(ValueError, 'replay inside protected evidence'):
+                    v.run(golden, historical, base / 'library.lib', replay_dir,
+                          sdk_source=disjoint)
+                index.assert_not_called()
+            self.assertFalse(replay_dir.exists())
+            self.assertFalse((repo / unique).exists())
+
+    def test_provenance_cli_accepts_destination_outside_protected_roots(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            golden, historical = base / 'private-golden', base / 'retained-sdk'
+            additional = base / 'other-sdk-source'
+            for root in (golden, historical, additional):
+                root.mkdir()
+            output, replay_dir = base / 'receipt.json', base / 'playback'
+            with patch.object(sys, 'argv', ['verify', '--golden-root', str(golden),
+                    '--historical-root', str(historical),
+                    '--sdk-library', str(base / 'library.lib'),
+                    '--sdk-source-root', str(additional),
+                    '--replay-dir', str(replay_dir), '--output', str(output)]), \
+                    patch.object(v, 'run', return_value={'replay': {'status': 'NOT_RUN'}}) as audit:
+                self.assertEqual(v.main(), 0)
+                audit.assert_called_once()
+                self.assertEqual(audit.call_args.args[3], replay_dir)
+            self.assertEqual(json.loads(output.read_text()), {'replay': {'status': 'NOT_RUN'}})
+
+    def test_provenance_missing_sdk_source_roots_fail_closed(self):
+        with tempfile.TemporaryDirectory() as directory:
+            base = Path(directory).resolve()
+            golden, historical = base / 'private-golden', base / 'retained-sdk'
+            for root in (golden, historical):
+                root.mkdir()
+            missing = base / 'absent-sdk-source'
+            output = base / 'receipt.json'
+            with patch.object(sys, 'argv', ['verify', '--golden-root', str(golden),
+                    '--historical-root', str(historical),
+                    '--sdk-library', str(base / 'library.lib'),
+                    '--sdk-source-root', str(missing), '--output', str(output)]), \
+                    patch.object(v, 'run') as audit:
+                self.assertEqual(v.main(), 1)
+                audit.assert_not_called()
+            self.assertFalse(output.exists())
+            absent_upstream = base / 'absent-upstream'
+            output2 = base / 'receipt2.json'
+            with patch.object(v, 'repository_sdk_source', return_value=absent_upstream), \
+                    patch.object(sys, 'argv', ['verify', '--golden-root', str(golden),
+                        '--historical-root', str(historical),
+                        '--sdk-library', str(base / 'library.lib'),
+                        '--output', str(output2)]), \
+                    patch.object(v, 'run') as audit:
+                self.assertEqual(v.main(), 1)
+                audit.assert_not_called()
+            self.assertFalse(output2.exists())
+            with patch.object(v, 'repository_sdk_source', return_value=absent_upstream), \
+                    patch.object(v, 'verify_index') as index:
+                with self.assertRaisesRegex(ValueError, 'missing SDK source tree'):
+                    v.run(golden, historical, base / 'library.lib', base / 'replay')
+                index.assert_not_called()
+            self.assertFalse((base / 'replay').exists())
+            with patch.object(v, 'verify_index') as index:
+                with self.assertRaisesRegex(ValueError, 'missing SDK source tree'):
+                    v.run(golden, historical, base / 'library.lib', base / 'replay2',
+                          sdk_source=missing)
+                index.assert_not_called()
+            self.assertFalse((base / 'replay2').exists())
+
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
         self.addCleanup(self.temp.cleanup)

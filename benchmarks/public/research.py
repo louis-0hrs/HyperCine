@@ -56,7 +56,8 @@ def speed(data):
             else:
                 operations = [("CPU encode", "seconds")]
             for operation, field in operations:
-                fps = [24 * count / sum(batch[field] for batch in group) for group in rounds]
+                # Keep the archived last digits stable across Python's float sum implementations.
+                fps = [24 * count / math.fsum(batch[field] for batch in group) for group in rounds]
                 results.append((operation, "ProRes" if hardware else "CFHD", PROFILES[profile],
                                 24 * count, median(fps), min(fps), max(fps)))
     require(not batches, "unexpected speed batch")

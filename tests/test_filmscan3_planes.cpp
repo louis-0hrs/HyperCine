@@ -56,6 +56,45 @@ bool SamePlanes(const Planes& a,const Planes& b) {
     }
     return true;
 }
+void CheckActiveSampleRange() {
+    const FilmScan3Geometry geometry{128,24};
+    Planes planes{Plane(128,24),Plane(64,24),Plane(64,24)};
+    // Different pitches, invalid padding and adjacent valid codes whose
+    // bitwise OR exceeds 1024. Only active samples determine acceptance.
+    for (int c=0;c<3;++c) {
+        auto& p=planes[c];
+        p.stride+=8*(c+1);
+        p.pixels.assign(static_cast<std::size_t>(p.stride)*p.height,-32768);
+        for (int y=0;y<p.height;++y)
+            for (int x=0;x<p.width;++x)
+                p.pixels[static_cast<std::size_t>(y)*p.stride+x]=(x+y)%2 ? 1023 : 1024;
+    }
+    const auto original=planes;
+    ValidateFilmScan3Planes(planes,geometry);
+    // Exercise every column of every row as the sole invalid code. Rotate
+    // the values between rows so each lane sees both signs and both limits.
+    constexpr int16_t invalid[]{-32768,32767,-1,1025};
+    for (auto& p:planes) {
+        for (int y=0;y<p.height;++y) {
+            for (int x=0;x<p.width;++x) {
+                auto& sample=p.pixels[static_cast<std::size_t>(y)*p.stride+x];
+                const auto saved=sample;
+                sample=invalid[(x+y)%4];
+                try {
+                    ValidateFilmScan3Planes(planes,geometry);
+                    throw std::runtime_error("invalid active plane sample accepted");
+                } catch (const std::invalid_argument& e) {
+                    Require(std::strcmp(e.what(),
+                        "FilmScan3 plane sample is outside the 10-bit code range [0,1024]")==0,
+                        "unexpected plane refusal");
+                }
+                sample=saved;
+            }
+        }
+    }
+    Require(SamePlanes(planes,original),"validation mutated the input planes");
+    ValidateFilmScan3Planes(planes,geometry);
+}
 class ConvertOnly final : public detail::Frontend {
     FilmScan3Geometry geometry_;
 public:
@@ -100,6 +139,7 @@ int main() {
         auto planes=Converted(input,128,24);
         const FilmScan3Geometry geometry{128,24};
         ValidateFilmScan3Planes(planes,geometry);
+        CheckActiveSampleRange();
 
         // The same 1..3-frame sequence must produce byte-identical packets and
         // the same evolving rate state on a non-canonical geometry and on a
