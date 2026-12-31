@@ -82,6 +82,7 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/validation/ISSUE383_PERSISTENT_REPEAT_20261214.md',
     'docs/validation/ISSUE383_QUALITY_MATRIX_20261211.md',
     'docs/validation/ISSUE383_WINDOWS_NATIVE_20261211.md',
+    'docs/validation/ISSUE429_LAUNCH_MARGIN_REVIEW_20261213.md',
     'docs/validation/ISSUE429_WINDOWS_LAUNCH_TIMING_20261212.md',
     'docs/validation/OUTPUT_OWNERSHIP_367_S5_20261216.md',
     'docs/validation/RGB444_SAMPLE_BOUNDS_364_20261211.md',
