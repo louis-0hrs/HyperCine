@@ -43,6 +43,17 @@ run IDs. Do not generalize this to CPU Reference, RCA160 Python, or CUDA:
 those workflows use event/ref-based groups (CUDA also keys on the checkout
 input). An obsolete cancelled run is not a PASS.
 
+The **Installed privacy hooks (Windows)** job uses job-level `concurrency`
+keyed on the PR number or ref with cancellation. It inspects no commit
+history, so superseded main-push or PR runs of that Windows unit test may
+be cancelled. **Publication privacy (all new commits)** has no
+workflow-level or job-level `concurrency`: cancellation of a superseded
+push run would leave the commits in its range scanned by no run at all.
+`R16` in `ci/workflow_event_matrix.py` rejects a workflow-level
+`concurrency:` in `privacy-guard.yml` and any nonempty job-level
+`concurrency` on `publication-privacy`, independently of each other; the
+exact Windows-only hook block is the only allowed job-level concurrency.
+
 ## macOS and workflow activation are separate
 
 For eligible automatic events, hosted Standalone has three rows (Windows

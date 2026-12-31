@@ -32,7 +32,9 @@ using MetalSessionFactory = std::shared_ptr<Frontend>(*)(FilmScan3Geometry);
 // test CUDA injection cannot reach a fault-injection mode through this table.
 using CudaSessionFactory = std::shared_ptr<Frontend>(*)(FilmScan3Geometry);
 struct BackendFactories {
-    ScalarFrontendFactory scalar = CpuFrontend;
+    ScalarFrontendFactory scalar = [](FilmScan3Geometry geometry, WaveletIsa isa) {
+        return CpuFrontend(geometry, isa, Cg709Isa::Scalar);
+    };
     MetalSessionFactory metal = MetalFrontend;
     CudaSessionFactory cuda = CudaSessionFrontend;
 };
@@ -42,6 +44,10 @@ EncoderDevice ProbeMetalEncoderDevice();
 // from the driver; nothing is allocated and no kernel is launched. A build
 // without CUDA reports the backend absent rather than pretending it is ready.
 EncoderDevice ProbeCudaEncoderDevice();
+#ifdef HYPERCINE_CUDA_AVAILABLE
+// Compare the actual frontend to the facts used for memory preflight.
+bool CudaSessionMatchesProbe(const Frontend&, const EncoderDevice&) noexcept;
+#endif
 BackendSelection SelectBackend(const EncoderSessionConfig&, const EncoderDevice&);
 BackendSelection SelectBackend(const EncoderSessionConfig&, const EncoderDevice&, const BackendFactories&);
 BackendSelection SelectBackend(const EncoderSessionConfig&, const EncoderDevice&, ScalarFrontendFactory);

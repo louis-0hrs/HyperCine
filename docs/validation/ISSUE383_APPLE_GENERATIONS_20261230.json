@@ -1,0 +1,46 @@
+{
+  "active_values_per_backend_per_pass": 24576000,
+  "cases": 30,
+  "cpu_reference_sha256": "49353d24fb69a29335f8dbe2e08f81c10b65420af9616822f43fcdcde017bc48",
+  "decoder": "CpuHost Full, one slot, one host worker requested, synchronous",
+  "full_reference_match": true,
+  "generations_per_case": 50,
+  "last_device_counters_per_process": {
+    "metal": {
+      "backend": "metal",
+      "buffers": 41,
+      "color": 0,
+      "commands": 50,
+      "dispatches": 1350,
+      "overlap": 0,
+      "peak_bytes": 92160,
+      "readback_bytes": 0,
+      "readbacks": 0,
+      "uploaded_bytes": 1638400,
+      "uploads": 150,
+      "waits": 50,
+      "workspace": 1
+    },
+    "opencl": {
+      "backend": "opencl",
+      "buffers": 4050,
+      "buffers_live": 0,
+      "bytes_live": 0,
+      "dispatches": 1350,
+      "peak_bytes": 32768,
+      "reads": 2700
+    }
+  },
+  "minimum_filmscan3_plane_psnr_db": 38.137454,
+  "packet_and_picture_sha256": "cfb2e3c500fa38cc6e345cd50e1bfef78ce17021cad9eade515cfc7320bcf793",
+  "pattern_seed": 322420463,
+  "probe_sha256": {
+    "cpu": "e47f4f2f92a6d11950522e4d82776b33bff0a5d47e4b196a0a3d7ae9943a1908",
+    "metal": "28dfa8a5e39021b6f47216f543825f8dfc7937d60a0cfc57423bdc9b358dad1b",
+    "opencl": "d29d56a5fdfd44c73102017466b807094d61d243beeef44fb7e16b3f2316f9f2"
+  },
+  "processes_per_backend_per_case": 2,
+  "profile": "legacy CFHD, progressive GOP1, 128x64 yuv422p10le",
+  "qualification": "synthetic single-picture measurement only",
+  "schema": "hypercine.apple-generations.v1"
+}

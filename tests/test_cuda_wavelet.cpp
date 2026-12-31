@@ -15,6 +15,7 @@
 #include <cstdlib>
 #include <cmath>
 #include <string>
+#include <cstring>
 #include <cuda_runtime.h>
 
 namespace {
@@ -172,6 +173,34 @@ MismatchReport CompareBuffers(
     return r;
 }
 
+bool CheckOldDeviceInfoGuardBytes() {
+    constexpr size_t kGuardBytes = 64;
+    constexpr unsigned char kCanary = 0xA5;
+    alignas(HyperCineCUDADeviceInfo)
+        unsigned char storage[kGuardBytes + sizeof(HyperCineCUDADeviceInfo) + kGuardBytes];
+    std::memset(storage, kCanary, sizeof(storage));
+    HyperCineCUDADeviceInfo* info =
+        reinterpret_cast<HyperCineCUDADeviceInfo*>(storage + kGuardBytes);
+    if (HyperCine_GetCUDADeviceInfo(info) != HYPERCINE_STATUS_SUCCESS) {
+        std::cerr << "[-] FAIL: GetCUDADeviceInfo failed inside guard-byte buffer\n";
+        return false;
+    }
+    for (size_t i = 0; i < kGuardBytes; ++i) {
+        if (storage[i] != kCanary) {
+            std::cerr << "[-] FAIL: GetCUDADeviceInfo wrote before the original struct at byte "
+                      << i << "\n";
+            return false;
+        }
+        const size_t back = kGuardBytes + sizeof(HyperCineCUDADeviceInfo) + i;
+        if (storage[back] != kCanary) {
+            std::cerr << "[-] FAIL: GetCUDADeviceInfo wrote past sizeof(original struct) at "
+                      "offset " << i << "\n";
+            return false;
+        }
+    }
+    return true;
+}
+
 } // anonymous namespace
 
 int main() {
@@ -212,6 +241,8 @@ int main() {
         { 66, 64, 0, "66x64 (block + 2)" },
         { 128, 128, 32, "128x128 (large block)" },
         { 130, 128, 0, "130x128 (large + 2)" },
+        { 258, 34, 0, "258x34 (opt tile + 2 horiz/vert)" },
+        { 514, 66, 16, "514x66 (2x opt tile + 2 padded)" },
         { 1920, 1080, 0, "1920x1080 (1080p CineForm frame)" }
     };
 
@@ -448,6 +479,165 @@ int main() {
             std::cout << "  [+] Dimension " << std::setw(12) << std::left << (std::to_string(W) + "x" + std::to_string(H))
                       << " (" << td.note << "): ALL 13 PATTERNS BIT-EXACT\n";
         }
+    }
+
+    // -----------------------------------------------------------------
+    // 5. API Safety & Multi-GPU Device Selection Regression Checks
+    // -----------------------------------------------------------------
+    {
+        std::cout << "\n-------------------------------------------------------------------------\n";
+        std::cout << " Testing CUDA Wavelet API Validation & Multi-GPU Device Info\n";
+        std::cout << "-------------------------------------------------------------------------\n";
+
+        auto check_api = [&](bool cond, const char* label) {
+            total_tests_run++;
+            if (cond) {
+                total_tests_passed++;
+            } else {
+                all_passed = false;
+                std::cerr << "[-] FAIL: API check: " << label << "\n";
+            }
+        };
+
+        check_api(HyperCine_GetCUDADeviceInfo(nullptr) == HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "GetCUDADeviceInfo(nullptr) returns INVALID_ARGUMENT");
+
+        int dev_count = 0;
+        if (cudaGetDeviceCount(&dev_count) == cudaSuccess && dev_count > 0) {
+            int saved_dev = 0;
+            cudaGetDevice(&saved_dev);
+            int selected_devices = 0;
+            for (int dev = 0; dev < dev_count; ++dev) {
+                const cudaError_t set_err = cudaSetDevice(dev);
+                check_api(set_err == cudaSuccess, "cudaSetDevice selects enumerated device");
+                if (set_err != cudaSuccess) {
+                    (void)cudaGetLastError();
+                    continue;
+                }
+                int active_dev = -1;
+                const bool active_ok = cudaGetDevice(&active_dev) == cudaSuccess &&
+                                       active_dev == dev;
+                if (!active_ok) (void)cudaGetLastError();
+                check_api(active_ok, "cudaGetDevice reports the selected device");
+                if (!active_ok) continue;
+                cudaDeviceProp prop{};
+                const bool prop_ok = cudaGetDeviceProperties(&prop, dev) == cudaSuccess;
+                if (!prop_ok) (void)cudaGetLastError();
+                check_api(prop_ok, "cudaGetDeviceProperties succeeds for enumerated device");
+                if (!prop_ok) continue;
+                char runtime_pci[64] = {};
+                const bool pci_ok = cudaDeviceGetPCIBusId(
+                    runtime_pci, static_cast<int>(sizeof(runtime_pci)), dev) == cudaSuccess;
+                if (!pci_ok) (void)cudaGetLastError();
+                check_api(pci_ok, "cudaDeviceGetPCIBusId succeeds for enumerated device");
+                HyperCineCUDADeviceInfo info{};
+                HyperCineCUDADeviceInfoEx info_ex{};
+                const HyperCineStatus st = HyperCine_GetCUDADeviceInfo(&info);
+                const HyperCineStatus st_ex = HyperCine_GetCUDADeviceInfoEx(&info_ex);
+                const bool base_match = st == HYPERCINE_STATUS_SUCCESS &&
+                    st_ex == HYPERCINE_STATUS_SUCCESS &&
+                    std::memcmp(&info, &info_ex.base, sizeof(info)) == 0;
+                const bool name_match = base_match &&
+                    std::string(info_ex.base.device_name) == std::string(prop.name);
+                const bool cc_match = base_match &&
+                    (info_ex.base.major == prop.major && info_ex.base.minor == prop.minor);
+                const bool sm_match = base_match &&
+                    info_ex.base.multiprocessor_count == prop.multiProcessorCount;
+                const bool mem_match = base_match &&
+                    info_ex.base.total_global_mem == prop.totalGlobalMem;
+                const bool pci_match = pci_ok &&
+                    std::string(info_ex.pci_bus_id) == std::string(runtime_pci);
+                const bool uuid_match =
+                    std::memcmp(info_ex.uuid, prop.uuid.bytes, sizeof(info_ex.uuid)) == 0;
+                check_api(st == HYPERCINE_STATUS_SUCCESS && st_ex == HYPERCINE_STATUS_SUCCESS &&
+                              name_match && cc_match &&
+                              sm_match && mem_match && pci_match && uuid_match,
+                          "GetCUDADeviceInfo matches active cudaSetDevice");
+                check_api(CheckOldDeviceInfoGuardBytes(),
+                          "GetCUDADeviceInfo leaves canary bytes around the original struct unchanged");
+                if (st == HYPERCINE_STATUS_SUCCESS && st_ex == HYPERCINE_STATUS_SUCCESS &&
+                    name_match && cc_match &&
+                    sm_match && mem_match && pci_match && uuid_match) {
+                    ++selected_devices;
+                }
+                std::cout << "  [+] Device " << dev << ": " << info_ex.base.device_name
+                          << " (Compute " << info_ex.base.major << "." << info_ex.base.minor
+                          << ", PCI " << info_ex.pci_bus_id << ") verified\n";
+            }
+            const bool restored = cudaSetDevice(saved_dev) == cudaSuccess;
+            if (!restored) (void)cudaGetLastError();
+            check_api(restored, "cudaSetDevice restores the caller's device");
+            check_api(selected_devices == dev_count,
+                      "every enumerated CUDA device was selected and verified");
+            std::cout << "  [+] Selected and verified " << selected_devices << " / "
+                      << dev_count << " CUDA device(s)\n";
+            if (dev_count < 2) {
+                std::cout << "  [~] TWO_GPU_SELECTION: SKIP (named) selected="
+                          << selected_devices << " total=" << dev_count
+                          << "; second-device selection not natively exercised\n";
+            } else {
+                std::cout << "  [+] TWO_GPU_SELECTION: RAN selected=" << selected_devices
+                          << " total=" << dev_count << "\n";
+            }
+        }
+
+        int16_t* d_dummy = nullptr;
+        cudaMalloc(&d_dummy, 16 * 16 * sizeof(int16_t));
+        check_api(HyperCine_ForwardSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 15,
+                      d_dummy, 8, d_dummy, 8, d_dummy, 8, d_dummy, 8, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatial2D rejects src_stride < width");
+        check_api(HyperCine_ForwardSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      d_dummy, 7, d_dummy, 8, d_dummy, 8, d_dummy, 8, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatial2D rejects ll_stride < half_w");
+        check_api(HyperCine_ForwardSpatialQuant2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      d_dummy, 8, d_dummy, 8, d_dummy, 7, d_dummy, 8,
+                      1, 1, 1, 1, 0, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatialQuant2D rejects hl_stride < half_w");
+        check_api(HyperCine_ForwardSpatialQuant2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      d_dummy, 8, d_dummy, 8, d_dummy, 8, d_dummy, 7,
+                      1, 1, 1, 1, 0, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardSpatialQuant2D rejects hh_stride < half_w");
+        check_api(HyperCine_InverseSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE,
+                      d_dummy, 7, d_dummy, 8, d_dummy, 8, d_dummy, 8,
+                      8, 8, d_dummy, 16, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseSpatial2D rejects ll_stride < subband_width");
+        check_api(HyperCine_InverseSpatial2D_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE,
+                      d_dummy, 8, d_dummy, 8, d_dummy, 8, d_dummy, 8,
+                      8, 8, d_dummy, 15, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "InverseSpatial2D rejects dst_stride < recon_w");
+
+        HyperCinePyramidLevel levels[2]{};
+        levels[0] = { d_dummy, d_dummy, d_dummy, d_dummy, 16, 16, 8, 8, 8, 8, 1, 1, 1, 1 };
+        levels[1] = { d_dummy, d_dummy, d_dummy, d_dummy, 8, 8, 3, 4, 4, 4, 1, 1, 1, 1 }; // invalid stride_ll < 4
+        check_api(HyperCine_ForwardPyramid_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, nullptr, 16, 16, 16,
+                      1, levels, 0, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardPyramid rejects null d_src");
+        const int16_t sentinel = 0x5A5A;
+        cudaMemcpy(d_dummy, &sentinel, sizeof(sentinel), cudaMemcpyHostToDevice);
+        check_api(HyperCine_ForwardPyramid_CUDA(
+                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                      2, levels, 0, nullptr) ==
+                  HYPERCINE_STATUS_INVALID_ARGUMENT,
+                  "ForwardPyramid rejects invalid level 1 before launching level 0");
+        int16_t after_sentinel = 0;
+        cudaMemcpy(&after_sentinel, d_dummy, sizeof(after_sentinel), cudaMemcpyDeviceToHost);
+        check_api(after_sentinel == sentinel,
+                  "ForwardPyramid leaves level 0 output untouched on level 1 validation failure");
+        cudaFree(d_dummy);
     }
 
     std::cout << "=========================================================================\n";
