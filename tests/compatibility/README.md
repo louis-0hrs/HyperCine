@@ -10,8 +10,10 @@ an artifact-role inventory plus one small reproducible runner.
 `matrix.json` is the record. `tools/compat_qualification.py` rebuilds and
 verifies it.
 
-**What this is not:** a global compatibility claim, a codec test, or a
-replacement for the gates in `docs/COMPATIBILITY.md`. A row bounds one packet,
+**What this is not:** a global compatibility claim, a codec test, a quality
+oracle, or a replacement for the gates in `docs/COMPATIBILITY.md`. These are
+compatibility and smoke checks: they bind manifests, digests, decoder builds
+and sample counts, not encoding or visual quality. A row bounds one packet,
 one geometry and one decoder build. Nothing here is merged or released.
 
 ## Admitted domain
