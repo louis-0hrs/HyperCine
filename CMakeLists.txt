@@ -243,7 +243,9 @@ function(hypercine_register_sdk_free_contracts)
             "${PROJECT_SOURCE_DIR}/tests/test_metal_packet_capture.py"
             "${PROJECT_SOURCE_DIR}/docs/validation/metal-packet-capture-381-20261117.json"
             "${PROJECT_SOURCE_DIR}/docs/validation/metal-packet-capture-381-20261118.json"
-            "${PROJECT_SOURCE_DIR}/tests/compatibility/matrix.json")
+            "${PROJECT_SOURCE_DIR}/tests/compatibility/matrix.json"
+            "${PROJECT_SOURCE_DIR}/tests/compatibility/matrix-windows-ffmpeg-9.0.2.json"
+            "${PROJECT_SOURCE_DIR}/tests/test_compat_windows_matrix.py")
         if(NOT EXISTS "${required_file}" OR IS_DIRECTORY "${required_file}")
             message(FATAL_ERROR "Required compatibility contract file missing: ${required_file}")
         endif()
@@ -257,6 +259,14 @@ function(hypercine_register_sdk_free_contracts)
             --verify "${contracts}/compatibility/matrix.json" --fixtures "${contracts}/fixtures")
     set_tests_properties(compat_qualification_matrix compat_qualification_matrix_optimized
         compat_qualification_committed_matrix PROPERTIES LABELS "contract" TIMEOUT 300)
+    # #381: the Windows FFmpeg 9.0.2 record is re-derived, never regenerated.
+    add_test(NAME compat_qualification_windows_record
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_compat_windows_matrix.py")
+    add_test(NAME compat_qualification_windows_record_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_compat_windows_matrix.py")
+    set_tests_properties(compat_qualification_windows_record
+        compat_qualification_windows_record_optimized PROPERTIES
+        LABELS "contract" TIMEOUT 120)
     # #34 S6: fixed-function video ASIC adapters (NVENC/AMF/oneVPL/VideoToolbox)
     # stay outside the CFHD sample path. The contract binds the architecture
     # page to tests/compatibility/asic-boundary.json and scans the product and
@@ -512,6 +522,13 @@ if(HYPERCINE_BUILD_TESTS)
     add_test(NAME wavelet_cpu_bounds COMMAND test_wavelet_cpu_bounds)
     set_tests_properties(wavelet_cpu_bounds PROPERTIES LABELS "cpu;api;memory-safety")
 
+    # Host-only boundary control for the optimized CUDA tile halo arithmetic.
+    add_executable(test_cuda_wavelet_tile_bounds tests/test_cuda_wavelet_tile_bounds.cpp)
+    target_include_directories(test_cuda_wavelet_tile_bounds PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/cuda")
+    add_test(NAME cuda_wavelet_tile_bounds_host COMMAND test_cuda_wavelet_tile_bounds)
+    set_tests_properties(cuda_wavelet_tile_bounds_host PROPERTIES
+        LABELS "cpu;wavelet;arithmetic;cuda-host" TIMEOUT 60)
     # Issue #542: the multilevel composition of the frozen one-level 2-6
     # spatial inverse, pinned for the opt-in backend comparison. Same local
     # translation unit, no SDK, GPU or driver in the test process.

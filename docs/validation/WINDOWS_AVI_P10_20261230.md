@@ -4,6 +4,9 @@ See LICENSE-MIT and LICENSE-APACHE for details. -->
 
 # Full p10 comparison for the public 24-packet AVI
 
+> **Later status · 31 December 2026.** The "zero pictures" sentence below
+> describes the pre-admission parser; see the [admission observation](macos-decode-p7/public-native-admission-20261231.md).
+
 [Issue #381](https://github.com/louis-0hrs/HyperCine/issues/381#issuecomment-8215707090)
 needed a matched expectation for the [P7.A refusal](https://github.com/louis-0hrs/HyperCine/pull/839).
 The original Windows Full YU64 observation agrees with a separate arithmetic

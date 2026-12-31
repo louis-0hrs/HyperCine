@@ -9,10 +9,27 @@
 #include "cuda_fault_injection.h"
 #include <cuda_runtime.h>
 #include <string.h>
+#include <cstddef>
+#include <limits>
 
 namespace {
 
 namespace cuda_test = hypercine::cuda_test;
+
+// Match the scalar CPU plane-extent preflight so very large dimensions and
+// strides are rejected before any int row offset, launch grid or allocation.
+bool CudaPlaneExtentFits(int columns, int rows, int stride) noexcept {
+    if (columns <= 0 || rows <= 0 || stride < columns) return false;
+    constexpr auto int_limit =
+        static_cast<std::size_t>((std::numeric_limits<int>::max)());
+    constexpr auto pointer_limit = static_cast<std::size_t>(
+        (std::numeric_limits<std::ptrdiff_t>::max)()) / sizeof(int16_t);
+    constexpr auto limit = int_limit < pointer_limit ? int_limit : pointer_limit;
+    return static_cast<std::size_t>(columns) <= limit &&
+        static_cast<std::size_t>(rows - 1) <=
+            (limit - static_cast<std::size_t>(columns)) /
+                static_cast<std::size_t>(stride);
+}
 
 struct ScopedDeviceBuffer {
     int16_t* ptr = nullptr;
@@ -123,7 +140,9 @@ HyperCineStatus HyperCine_ForwardHorizontal26_CUDA(
 ) {
     if (!d_src || !d_low || !d_high) return HYPERCINE_STATUS_INVALID_ARGUMENT;
     if (width < 6 || (width % 2) != 0 || height <= 0) return HYPERCINE_STATUS_INVALID_ARGUMENT;
-    if (src_stride < width || low_stride < (width / 2) || high_stride < (width / 2)) {
+    if (!CudaPlaneExtentFits(width, height, src_stride) ||
+        !CudaPlaneExtentFits(width / 2, height, low_stride) ||
+        !CudaPlaneExtentFits(width / 2, height, high_stride)) {
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     }
 
@@ -145,7 +164,9 @@ HyperCineStatus HyperCine_ForwardVertical26_CUDA(
 ) {
     if (!d_src || !d_low || !d_high) return HYPERCINE_STATUS_INVALID_ARGUMENT;
     if (height < 6 || (height % 2) != 0 || width <= 0) return HYPERCINE_STATUS_INVALID_ARGUMENT;
-    if (src_stride < width || low_stride < width || high_stride < width) {
+    if (!CudaPlaneExtentFits(width, height, src_stride) ||
+        !CudaPlaneExtentFits(width, height / 2, low_stride) ||
+        !CudaPlaneExtentFits(width, height / 2, high_stride)) {
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     }
 
@@ -173,8 +194,13 @@ HyperCineStatus HyperCine_ForwardSpatial2D_CUDA(
     }
 
     const int half_w = width / 2;
-    if (src_stride < width || ll_stride < half_w || lh_stride < half_w ||
-        hl_stride < half_w || hh_stride < half_w) {
+    const int half_h = height / 2;
+    if (!CudaPlaneExtentFits(width, height, src_stride) ||
+        !CudaPlaneExtentFits(half_w, half_h, ll_stride) ||
+        !CudaPlaneExtentFits(half_w, half_h, lh_stride) ||
+        !CudaPlaneExtentFits(half_w, half_h, hl_stride) ||
+        !CudaPlaneExtentFits(half_w, half_h, hh_stride) ||
+        !CudaPlaneExtentFits(half_w, height, half_w)) {
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     }
 
@@ -232,8 +258,13 @@ HyperCineStatus HyperCine_ForwardSpatialQuant2D_CUDA(
     }
 
     const int half_w = width / 2;
-    if (src_stride < width || ll_stride < half_w || lh_stride < half_w ||
-        hl_stride < half_w || hh_stride < half_w) {
+    const int half_h = height / 2;
+    if (!CudaPlaneExtentFits(width, height, src_stride) ||
+        !CudaPlaneExtentFits(half_w, half_h, ll_stride) ||
+        !CudaPlaneExtentFits(half_w, half_h, lh_stride) ||
+        !CudaPlaneExtentFits(half_w, half_h, hl_stride) ||
+        !CudaPlaneExtentFits(half_w, half_h, hh_stride) ||
+        !CudaPlaneExtentFits(half_w, height, half_w)) {
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     }
 
@@ -297,9 +328,13 @@ HyperCineStatus HyperCine_ForwardPyramid_CUDA(
             return HYPERCINE_STATUS_INVALID_ARGUMENT;
         }
         const int half_w = check_width / 2;
-        if (check_stride < check_width || lvl.stride_ll < half_w ||
-            lvl.stride_lh < half_w || lvl.stride_hl < half_w ||
-            lvl.stride_hh < half_w) {
+        const int half_h = check_height / 2;
+        if (!CudaPlaneExtentFits(check_width, check_height, check_stride) ||
+            !CudaPlaneExtentFits(half_w, half_h, lvl.stride_ll) ||
+            !CudaPlaneExtentFits(half_w, half_h, lvl.stride_lh) ||
+            !CudaPlaneExtentFits(half_w, half_h, lvl.stride_hl) ||
+            !CudaPlaneExtentFits(half_w, half_h, lvl.stride_hh) ||
+            !CudaPlaneExtentFits(half_w, check_height, half_w)) {
             return HYPERCINE_STATUS_INVALID_ARGUMENT;
         }
         check_width /= 2;
@@ -345,8 +380,13 @@ HyperCineStatus HyperCine_InverseVertical26_CUDA(
     void* cuda_stream
 ) {
     if (!d_low || !d_high || !d_dst) return HYPERCINE_STATUS_INVALID_ARGUMENT;
-    if (width <= 0 || height < 3) return HYPERCINE_STATUS_INVALID_ARGUMENT;
-    if (low_stride < width || high_stride < width || dst_stride < width) {
+    if (width <= 0 || height < 3 ||
+        height > (std::numeric_limits<int>::max)() / 2) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+    if (!CudaPlaneExtentFits(width, height, low_stride) ||
+        !CudaPlaneExtentFits(width, height, high_stride) ||
+        !CudaPlaneExtentFits(width, 2 * height, dst_stride)) {
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     }
 
@@ -368,8 +408,13 @@ HyperCineStatus HyperCine_InverseHorizontal26_CUDA(
     void* cuda_stream
 ) {
     if (!d_low || !d_high || !d_dst) return HYPERCINE_STATUS_INVALID_ARGUMENT;
-    if (width < 3 || height <= 0) return HYPERCINE_STATUS_INVALID_ARGUMENT;
-    if (low_stride < width || high_stride < width || dst_stride < (2 * width)) {
+    if (width < 3 || height <= 0 ||
+        width > (std::numeric_limits<int>::max)() / 2) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+    if (!CudaPlaneExtentFits(width, height, low_stride) ||
+        !CudaPlaneExtentFits(width, height, high_stride) ||
+        !CudaPlaneExtentFits(2 * width, height, dst_stride)) {
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     }
 
@@ -393,13 +438,20 @@ HyperCineStatus HyperCine_InverseSpatial2D_CUDA(
     void* cuda_stream
 ) {
     if (!d_ll || !d_lh || !d_hl || !d_hh || !d_dst) return HYPERCINE_STATUS_INVALID_ARGUMENT;
-    if (subband_width < 3 || subband_height < 3) return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    if (subband_width < 3 || subband_height < 3 ||
+        subband_width > (std::numeric_limits<int>::max)() / 2 ||
+        subband_height > (std::numeric_limits<int>::max)() / 2) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
 
     const int recon_h = subband_height * 2;
     const int recon_w = subband_width * 2;
-    if (ll_stride < subband_width || lh_stride < subband_width ||
-        hl_stride < subband_width || hh_stride < subband_width ||
-        dst_stride < recon_w) {
+    if (!CudaPlaneExtentFits(subband_width, subband_height, ll_stride) ||
+        !CudaPlaneExtentFits(subband_width, subband_height, lh_stride) ||
+        !CudaPlaneExtentFits(subband_width, subband_height, hl_stride) ||
+        !CudaPlaneExtentFits(subband_width, subband_height, hh_stride) ||
+        !CudaPlaneExtentFits(recon_w, recon_h, dst_stride) ||
+        !CudaPlaneExtentFits(subband_width, recon_h, subband_width)) {
         return HYPERCINE_STATUS_INVALID_ARGUMENT;
     }
 
