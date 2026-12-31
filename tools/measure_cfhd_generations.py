@@ -4,10 +4,12 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """Bounded FFmpeg/CFHD control, NOT a HyperCine/GoPro/VC-5 qualification.
 
-Trusted local FFmpeg only; no user media. Native YUV422p10le, 128x64,
-one admitted encoder quality option (default film3), fresh single-frame
-encoder/decoder processes at every generation. Run the independent unit
-tests before interpreting a real experiment.
+Trusted local FFmpeg only; no user media. 128x64, one admitted encoder
+quality option (default film3), fresh single-frame encoder/decoder
+processes at every generation. The unchanged default is native
+yuv422p10le; the native 12-bit gbrp12le/gbrap12le layouts are admitted
+only by those exact names. Run the independent unit tests before
+interpreting a real experiment.
 """
 import argparse
 import hashlib
@@ -47,31 +49,117 @@ _MAX_RETAINED_HISTORY_BYTES = 64 * 1024 * 1024
 # one byte over the accepted limit, and -fs is not a hard write limit.
 _BOUNDED_READ_SENTINEL_BYTES = 1
 
+# Explicit pixel-format table. yuv422p10le stays the unchanged default; the
+# two 12-bit GBR layouts are admitted only by these exact names, never by an
+# alias such as gbrp/gbrap or a guessed bit depth. Planes are listed in the
+# stored raw-frame order and are never renamed to Y/U/V. Only yuv422p10le
+# has TV-range counter limits; an RGB report never emits them.
+PIXEL_FORMATS = {
+    "yuv422p10le": {
+        "planes": ("Y", "U", "V"),
+        "counts": COUNTS,
+        "widths": (WIDTH, WIDTH // 2, WIDTH // 2),
+        "sample_max": 1023,
+        "tv_ranges": TV_RANGES,
+        "patterns": ("flat", "ramp", "edges", "checker", "noise"),
+        "pixel_format": "yuv422p10le",
+        "input_color_args": (
+            "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709",
+            "-color_trc", "bt709", "-chroma_sample_location", "left"),
+        "output_color_args": (
+            "-color_range", "tv", "-colorspace", "bt709", "-color_primaries", "bt709",
+            "-color_trc", "bt709", "-chroma_sample_location", "left"),
+        "pix_fmt": "+yuv422p10le",
+        "range": "tv",
+        "matrix": "bt709",
+        "chroma_location": "left",
+    },
+    "gbrp12le": {
+        "planes": ("G", "B", "R"),
+        "counts": (WIDTH * HEIGHT,) * 3,
+        "widths": (WIDTH,) * 3,
+        "sample_max": 4095,
+        "tv_ranges": None,
+        "patterns": ("flat", "ramp", "edges", "checker", "noise"),
+        "pixel_format": "gbrp12le",
+        "input_color_args": (),
+        "output_color_args": (),
+        "pix_fmt": "+gbrp12le",
+        # ffprobe reports these states for the measured RGB CFHD AVIs; no
+        # color flags are requested for a full-range GBR frame.
+        "range": "unknown",
+        "matrix": "unknown",
+        "chroma_location": "unspecified",
+    },
+    "gbrap12le": {
+        "planes": ("G", "B", "R", "A"),
+        "counts": (WIDTH * HEIGHT,) * 4,
+        "widths": (WIDTH,) * 4,
+        "sample_max": 4095,
+        "tv_ranges": None,
+        "patterns": ("flat", "ramp", "edges", "checker", "alpha-ramp"),
+        "pixel_format": "gbrap12le",
+        "input_color_args": (),
+        "output_color_args": (),
+        "pix_fmt": "+gbrap12le",
+        "range": "unknown",
+        "matrix": "unknown",
+        "chroma_location": "unspecified",
+    },
+}
 
-def scratch_generation_bytes(generation, counts=COUNTS):
+_PLANE_COUNT_ERRORS = {
+    "yuv422p10le": "invalid 4:2:2 plane counts",
+    "gbrp12le": "invalid 12-bit RGB plane counts",
+    "gbrap12le": "invalid 12-bit RGBA plane counts",
+}
+
+# Distinct from None: an omitted partition selects the table's canonical
+# counts, while an explicitly passed None remains an invalid partition.
+_USE_FORMAT_COUNTS = object()
+
+
+def _validated_pixel_format(pixel_format):
+    # Admit the three layouts only by their exact table name.
+    if type(pixel_format) is not str or pixel_format not in PIXEL_FORMATS:
+        raise ValueError("unadmitted pixel format")
+    return PIXEL_FORMATS[pixel_format]
+
+
+def _admitted_counts(counts, pixel_format):
+    if counts is _USE_FORMAT_COUNTS:
+        counts = _validated_pixel_format(pixel_format)["counts"]
+    return _validated_plane_counts(counts, pixel_format)
+
+
+def scratch_generation_bytes(generation, counts=_USE_FORMAT_COUNTS, pixel_format="yuv422p10le"):
     """Scratch plan for one generation of the fixed one-frame experiment.
 
     A generation keeps its input frame (written here), its encoded AVI and its
     decoded frame; both files come from a bounded child that may legitimately
-    add one sentinel byte beyond its own limit. Generation 1 also keeps four
-    decoder repeat frames. These are planned bytes for this control, not a
+    add one sentinel byte beyond its own limit. Generation 1 also keeps its
+    four fresh-process decoder repeat frames and the two outputs of the
+    same-process pair. These are planned bytes for this control, not a
     filesystem quota and not a bound on what a child writes before the
     post-child accounting observes it.
     """
     if type(generation) is not int or generation < 1:
         raise ValueError("generation must be positive")
-    frame_bytes = 2 * sum(_validated_plane_counts(counts))
+    frame_bytes = 2 * sum(_admitted_counts(counts, pixel_format))
     planned = 2 * frame_bytes + 2 * _BOUNDED_READ_SENTINEL_BYTES + _MAX_AVI_BYTES
     if generation == 1:
-        planned += 4 * (frame_bytes + _BOUNDED_READ_SENTINEL_BYTES)
+        planned += 6 * (frame_bytes + _BOUNDED_READ_SENTINEL_BYTES)
     return planned
 
 
-def scratch_budget_bytes(generations, counts=COUNTS):
+def scratch_budget_bytes(generations, counts=_USE_FORMAT_COUNTS, pixel_format="yuv422p10le"):
     """Completed-chain fail-closed admission budget for the fixed experiment."""
     if type(generations) is not int or not 1 <= generations <= 50:
         raise ValueError("generations must be 1..50")
-    return sum(scratch_generation_bytes(n, counts) for n in range(1, generations + 1))
+    # Validate the partition once for the documented empty chain as well.
+    _admitted_counts(counts, pixel_format)
+    return sum(scratch_generation_bytes(n, counts, pixel_format)
+               for n in range(1, generations + 1))
 
 
 # The six SDK encoder quality levels this control admits, by the local
@@ -103,26 +191,31 @@ def _executable_sha256(path):
     return digest.hexdigest()
 
 
-def _validated_plane_counts(counts):
+def _validated_plane_counts(counts, pixel_format="yuv422p10le"):
     # Snapshot a list so a step cannot change the measured geometry after preflight.
-    if type(counts) is list and len(counts) == 3:
+    spec = _validated_pixel_format(pixel_format)
+    message = _PLANE_COUNT_ERRORS[pixel_format]
+    if type(counts) is list:
         counts = tuple(counts)
-    if (type(counts) is not tuple or len(counts) != 3
+    if (type(counts) is not tuple or len(counts) != len(spec["counts"])
             or any(type(count) is not int or count <= 0 for count in counts)
-            or counts[0] != 2 * counts[1] or counts[1] != counts[2]):
-        raise ValueError("invalid 4:2:2 plane counts")
+            or (pixel_format == "yuv422p10le"
+                and (counts[0] != 2 * counts[1] or counts[1] != counts[2]))
+            or (pixel_format != "yuv422p10le"
+                and any(count != counts[0] for count in counts))):
+        raise ValueError(message)
     return counts
 
 
-def _unpack_planes(view, counts):
+def _unpack_planes(view, counts, sample_max=1023):
     # The buffer's element count can differ from its byte length.
     if view.nbytes != sum(counts) * 2:
         raise ValueError("invalid frame length")
     if not view.c_contiguous:
         raise ValueError("frame buffer must be C-contiguous")
     values = tuple(v[0] for v in struct.iter_unpack("<H", view))
-    if any(v > 1023 for v in values):
-        raise ValueError("sample outside 10-bit domain")
+    if any(v > sample_max for v in values):
+        raise ValueError("sample outside admitted sample domain")
     planes, start = [], 0
     for count in counts:
         planes.append(values[start:start + count])
@@ -130,21 +223,24 @@ def _unpack_planes(view, counts):
     return planes
 
 
-def unpack_frame(raw, counts=COUNTS):
-    counts = _validated_plane_counts(counts)
+def unpack_frame(raw, counts=_USE_FORMAT_COUNTS, pixel_format="yuv422p10le"):
+    counts = _admitted_counts(counts, pixel_format)
+    spec = _validated_pixel_format(pixel_format)
     with memoryview(raw) as view:
-        return _unpack_planes(view, counts)
+        return _unpack_planes(view, counts, spec["sample_max"])
 
 
-def _snapshot_frame(raw, counts):
+def _snapshot_frame(raw, counts=_USE_FORMAT_COUNTS, pixel_format="yuv422p10le"):
     # Validate and copy through the same view so the admitted byte extent
     # is also the extent of the immutable snapshot.
+    counts = _admitted_counts(counts, pixel_format)
+    spec = _validated_pixel_format(pixel_format)
     with memoryview(raw) as view:
-        _unpack_planes(view, counts)
+        _unpack_planes(view, counts, spec["sample_max"])
         return raw if type(raw) is bytes else view.tobytes()
 
 
-def plane_metrics(reference, observed):
+def plane_metrics(reference, observed, sample_max=1023):
     if not reference or len(reference) != len(observed):
         raise ValueError("mismatched or empty planes")
     errors = [b - a for a, b in zip(reference, observed)]
@@ -155,45 +251,58 @@ def plane_metrics(reference, observed):
         "signed_bias": sum(errors) / len(errors),
         "mse": mse,
         # JSON has no portable numeric infinity; never invent a finite score.
-        "psnr_db": "Infinity" if mse == 0 else 10 * math.log10(1023 ** 2 / mse),
+        "psnr_db": "Infinity" if mse == 0 else 10 * math.log10(sample_max ** 2 / mse),
     }
 
 
-def compare_frames(reference, observed, counts=COUNTS):
-    a, b = unpack_frame(reference, counts), unpack_frame(observed, counts)
-    return {name: plane_metrics(x, y) for name, x, y in zip(("Y", "U", "V"), a, b)}
+def compare_frames(reference, observed, counts=_USE_FORMAT_COUNTS, pixel_format="yuv422p10le"):
+    counts = _admitted_counts(counts, pixel_format)
+    spec = _validated_pixel_format(pixel_format)
+    a, b = (unpack_frame(reference, counts, pixel_format),
+            unpack_frame(observed, counts, pixel_format))
+    return {name: plane_metrics(x, y, spec["sample_max"])
+            for name, x, y in zip(spec["planes"], a, b)}
 
 
-def _component_extrema(plane, low, high):
+def _component_extrema(plane, low, high, sample_max=1023):
     # Excursions outside the declared TV range do not by themselves prove
     # clipping. Keep the 10-bit rail counts separate and never clamp samples.
-    return {
+    extrema = {
         "min": min(plane), "max": max(plane),
-        "at_zero": plane.count(0), "at_1023": plane.count(1023),
-        "below_tv_min": sum(v < low for v in plane),
-        "above_tv_max": sum(v > high for v in plane),
+        "at_zero": plane.count(0), "at_%d" % sample_max: plane.count(sample_max),
     }
+    if low is not None and high is not None:
+        extrema["below_tv_min"] = sum(v < low for v in plane)
+        extrema["above_tv_max"] = sum(v > high for v in plane)
+    return extrema
 
 
-def run_chain(source, step, generations=50, counts=COUNTS):
+def run_chain(source, step, generations=50, counts=_USE_FORMAT_COUNTS, pixel_format="yuv422p10le"):
     if type(generations) is not int or not 1 <= generations <= 50:
         raise ValueError("generations must be 1..50")
-    counts = _validated_plane_counts(counts)
+    spec = _validated_pixel_format(pixel_format)
+    counts = _admitted_counts(counts, pixel_format)
     # Preflight the source plus one distinct full frame per generation, even
     # if some frames might ultimately repeat. Samples occupy two bytes each.
     if (generations + 1) * 2 * sum(counts) > _MAX_RETAINED_HISTORY_BYTES:
         raise ValueError("retained frame history exceeds byte budget")
-    source = _snapshot_frame(source, counts)
+    source = _snapshot_frame(source, counts, pixel_format)
     previous, first = source, None
     # Keep one immutable frame per distinct result (at most 51 frames).
     # Digests are evidence identifiers, not the equality oracle.
     seen = {source: 0}
     rows = []
     stable_since = None
+    names = spec["planes"]
+    sample_max = spec["sample_max"]
+    # TV-range limits exist for the YUV path only; a GBR frame keeps the full
+    # 12-bit domain and its extrema report no TV-range counters.
+    limits = (spec["tv_ranges"] if spec["tv_ranges"] is not None
+              else ((None, None),) * len(names))
     for generation in range(1, generations + 1):
         # Critical: pass the PREVIOUS decoded result, not the original source.
         output, evidence = step(previous, generation)
-        output = _snapshot_frame(output, counts)
+        output = _snapshot_frame(output, counts, pixel_format)
         if first is None:
             first = output
         digest = sha256(output)
@@ -206,12 +315,13 @@ def run_chain(source, step, generations=50, counts=COUNTS):
             "equals_previous": same_previous,
             "equals_first": output == first,
             "earlier_equal_generation": seen.get(output),
-            "versus_original": compare_frames(source, output, counts),
-            "versus_first": compare_frames(first, output, counts),
-            "versus_previous": compare_frames(previous, output, counts),
+            "versus_original": compare_frames(source, output, counts, pixel_format),
+            "versus_first": compare_frames(first, output, counts, pixel_format),
+            "versus_previous": compare_frames(previous, output, counts, pixel_format),
             "component_extrema": {
-                name: _component_extrema(plane, *limits)
-                for name, plane, limits in zip(("Y", "U", "V"), unpack_frame(output, counts), TV_RANGES)
+                name: _component_extrema(plane, low, high, sample_max)
+                for name, plane, (low, high) in
+                zip(names, unpack_frame(output, counts, pixel_format), limits)
             },
             "step_evidence": evidence,
         }
@@ -227,17 +337,23 @@ def run_chain(source, step, generations=50, counts=COUNTS):
     }
 
 
-def pattern(name):
+def pattern(name, pixel_format="yuv422p10le"):
+    spec = _validated_pixel_format(pixel_format)
+    if name not in spec["patterns"]:
+        raise ValueError("pattern not admitted for this pixel format")
     rng = random.Random(0x1337BEEF)
     planes = []
-    for channel, count in enumerate(COUNTS):
-        width = WIDTH if channel == 0 else WIDTH // 2
-        low, high = TV_RANGES[channel]
+    flat = (spec["sample_max"] + 1) // 2
+    for channel, (count, width) in enumerate(zip(spec["counts"], spec["widths"])):
+        if spec["tv_ranges"] is None:
+            low, high = 0, spec["sample_max"]
+        else:
+            low, high = spec["tv_ranges"][channel]
         values = []
         for index in range(count):
             x, y = index % width, index // width
             if name == "flat":
-                value = 512
+                value = flat
             elif name == "ramp":
                 value = low + ((x * 13 + y * 7 + channel * 29) % (high - low + 1))
             elif name == "edges":
@@ -252,6 +368,10 @@ def pattern(name):
                 value = high if (x + y) % 2 else low
             elif name == "noise":
                 value = rng.randrange(low, high + 1)
+            elif name == "alpha-ramp":
+                # The fourth plane is the only ramped component; G/B/R stay
+                # flat so alpha drift is visible on its own.
+                value = flat if channel < 3 else ((17 * x + 31 * y) % (high - low + 1))
             else:
                 raise ValueError("unknown pattern")
             values.append(value)
@@ -339,11 +459,23 @@ def require_scratch_space(directory, budget):
     return usage.free
 
 
+def worker_configuration(repeat):
+    """Report requested FFmpeg settings and the extra work for this scope."""
+    return {"thread_counts": "REQUESTED", "encode_threads": 1, "decode_threads": 1,
+            "fresh_process_decoder_repeats": 4 if repeat else 0,
+            "same_process_decoder_instances": 2 if repeat else 0}
+
+
 class FFmpegControl:
     """Fixed trusted-binary experiment; not a hostile subprocess sandbox."""
     def __init__(self, executable, expected_sha256, directory, quality="film3",
-                 *, scratch_limit=None):
+                 *, scratch_limit=None, pixel_format="yuv422p10le"):
         self.quality = _validated_quality(quality)
+        self.pixel_format = pixel_format
+        self.format = _validated_pixel_format(pixel_format)
+        self.planes = self.format["planes"]
+        self.counts = self.format["counts"]
+        self.frame_bytes = 2 * sum(self.counts)
         self.exe = Path(executable).resolve(strict=True)
         if not re.fullmatch(r"[0-9a-f]{64}", expected_sha256):
             raise ValueError("invalid executable digest")
@@ -356,10 +488,13 @@ class FFmpegControl:
         # read. This is bounded defense in depth, not a hostile sandbox.
         self.pinned = Directory.open(self.directory)
         self.decoder_repeat_checks = []
+        self.same_process_repeat_checks = []
         # Default to the documented completed 50-generation plan; a caller may
         # pass a stricter limit, never a looser one than its own experiment.
         self.scratch = ScratchLedger(
-            self.directory, scratch_budget_bytes(50) if scratch_limit is None else scratch_limit)
+            self.directory,
+            scratch_budget_bytes(50, pixel_format=pixel_format)
+            if scratch_limit is None else scratch_limit)
 
     def command(self, args):
         # Fixed synthetic small inputs, one frame, bounded output and wall time.
@@ -377,30 +512,52 @@ class FFmpegControl:
 
     def decode(self, encoded, output):
         self.command(["-threads", "1", "-i", str(encoded), "-map", "0:v:0", "-frames:v", "1",
-                      "-pix_fmt", "+yuv422p10le", "-c:v", "rawvideo", "-threads", "1",
-                      "-f", "rawvideo", "-fs", str(FRAME_BYTES + 1), str(output)])
+                      "-pix_fmt", self.format["pix_fmt"], "-c:v", "rawvideo", "-threads", "1",
+                      "-f", "rawvideo", "-fs", str(self.frame_bytes + 1), str(output)])
         # Account what the decoder child actually wrote before opening its
         # expected output, so an unexpected entry is refused, not read.
         self.scratch.settle()
-        raw = self._read_child_output(output.name, FRAME_BYTES + 1)
-        unpack_frame(raw)
+        raw = self._read_child_output(output.name, self.frame_bytes + 1)
+        unpack_frame(raw, self.counts, self.pixel_format)
         return raw
 
+    def decode_pair(self, encoded, first, second):
+        """Decode one immutable packet twice inside a single child process.
+
+        Each input uses its own decoder instance. This measures agreement
+        within a process and leaves decoder handle reuse untested.
+        """
+        self.command(["-threads", "1", "-i", str(encoded), "-threads", "1", "-i", str(encoded),
+                      "-map", "0:v:0", "-frames:v", "1", "-pix_fmt", self.format["pix_fmt"],
+                      "-c:v", "rawvideo", "-threads", "1", "-f", "rawvideo",
+                      "-fs", str(self.frame_bytes + 1), str(first),
+                      "-map", "1:v:0", "-frames:v", "1", "-pix_fmt", self.format["pix_fmt"],
+                      "-c:v", "rawvideo", "-threads", "1", "-f", "rawvideo",
+                      "-fs", str(self.frame_bytes + 1), str(second)])
+        # Account what the pair child actually wrote before opening either
+        # expected output, so an unexpected entry is refused, not read.
+        self.scratch.settle()
+        frames = (self._read_child_output(first.name, self.frame_bytes + 1),
+                  self._read_child_output(second.name, self.frame_bytes + 1))
+        for frame in frames:
+            unpack_frame(frame, self.counts, self.pixel_format)
+        return frames
+
     def __call__(self, raw, generation):
-        unpack_frame(raw)
+        unpack_frame(raw, self.counts, self.pixel_format)
         # Admit the whole generation before its first byte reaches the disk.
-        self.scratch.admit(scratch_generation_bytes(generation))
+        self.scratch.admit(
+            scratch_generation_bytes(generation, self.counts, self.pixel_format))
         source = self.directory / ("g%02d-input.raw" % generation)
         encoded = self.directory / ("g%02d.avi" % generation)
         decoded = self.directory / ("g%02d-output.raw" % generation)
         source.write_bytes(raw)
-        self.command(["-f", "rawvideo", "-pixel_format", "yuv422p10le", "-video_size", "128x64",
-                      "-framerate", "30", "-color_range", "tv", "-colorspace", "bt709",
-                      "-color_primaries", "bt709", "-color_trc", "bt709", "-chroma_sample_location", "left",
+        self.command(["-f", "rawvideo", "-pixel_format", self.format["pixel_format"],
+                      "-video_size", "128x64",
+                      "-framerate", "30", *self.format["input_color_args"],
                       "-i", str(source), "-map", "0:v:0", "-frames:v", "1",
-                      "-c:v", "cfhd", "-quality", self.quality, "-pix_fmt", "+yuv422p10le",
-                      "-threads", "1", "-color_range", "tv", "-colorspace", "bt709",
-                      "-color_primaries", "bt709", "-color_trc", "bt709", "-chroma_sample_location", "left",
+                      "-c:v", "cfhd", "-quality", self.quality, "-pix_fmt", self.format["pix_fmt"],
+                      "-threads", "1", *self.format["output_color_args"],
                       "-f", "avi", "-fs", str(_MAX_AVI_BYTES), str(encoded)])
         # The muxer's -fs limit can overshoot. Account what the encoder
         # child actually wrote before opening its output, then read at most
@@ -421,10 +578,16 @@ class FFmpegControl:
                     raise RuntimeError("unstable decoder; control is unqualified")
                 hashes.append(sha256(repeated))
             self.decoder_repeat_checks = hashes
+            pair = self.decode_pair(encoded, self.directory / "persistent-0.raw",
+                                    self.directory / "persistent-1.raw")
+            if any(frame != output for frame in pair):
+                raise RuntimeError("unstable decoder; control is unqualified")
+            self.same_process_repeat_checks = [sha256(frame) for frame in pair]
         return output, {"avi_sha256": sha256(data), "avi_bytes": len(data),
                         "encoder_quality_option": self.quality,
                         "sdk_quality_level": QUALITY_LEVELS[self.quality],
-                        "quant_prescale_state": "NOT_MEASURED"}
+                        "quant_prescale_state": "NOT_MEASURED",
+                        "worker_configuration": worker_configuration(repeat=generation == 1)}
 
     def verify_unchanged(self):
         if _executable_sha256(self.exe) != self.pin:
@@ -454,36 +617,60 @@ def main():
     parser.add_argument("--ffmpeg", required=True)
     parser.add_argument("--ffmpeg-sha256", required=True)
     parser.add_argument("--output", type=Path, required=True)
-    parser.add_argument("--case", choices=("flat", "ramp", "edges", "checker", "noise"), default="ramp")
+    parser.add_argument("--case", choices=("flat", "ramp", "edges", "checker", "noise", "alpha-ramp"),
+                        default="ramp")
     parser.add_argument("--quality", choices=tuple(QUALITY_LEVELS), default="film3")
+    parser.add_argument("--pixel-format", choices=tuple(PIXEL_FORMATS), default="yuv422p10le")
     args = parser.parse_args()
     if args.output.exists():
         raise ValueError("report already exists")
+    spec = _validated_pixel_format(args.pixel_format)
+    limits = [
+        "FFmpeg encoder/decoder only; no HyperCine or GoPro result",
+        "no normative VC-5 qualification",
+        "fresh single-frame encodes plus one two-instance same-process decode; no adaptive-sequence or "
+        "multi-frame sequence-state proof",
+        "one fixed quality option per run; actual quant/prescale tables NOT_MEASURED",
+        "one thread requested per encode/decode; a one-worker setting or majority output is not an independent oracle",
+        "repeatability is not independent pixel correctness",
+        "binary pinned; dynamic-library hashes not recorded",
+    ]
+    if args.pixel_format == "yuv422p10le":
+        limits.append("no RGB conversion requested; no coefficient-domain instrumentation")
+    else:
+        limits.append(
+            "native 12-bit RGB path only; no Bayer format, GPU/CUDA/Metal/Vulkan or 8-bit gbrp/gbrap admitted")
+        limits.append(
+            "alpha is a separate fourth plane for gbrap12le; no claim that alpha is lossless")
+    limits.append(
+        "scratch budget is a fail-closed admission plan for this control, not a filesystem quota")
     report = {
         "schema": "cfhd-generation-control/v1", "status": "CONTROL_ONLY",
         "runner_sha256": sha256(Path(__file__).read_bytes()), "ffmpeg_sha256": args.ffmpeg_sha256,
-        "width": WIDTH, "height": HEIGHT, "pixel_format": "yuv422p10le", "range": "tv",
-        "matrix": "bt709", "chroma_location": "left", "seed": "0x1337BEEF", "checkpoints": CHECKPOINTS,
+        "width": WIDTH, "height": HEIGHT, "pixel_format": args.pixel_format,
+        "range": spec["range"], "matrix": spec["matrix"],
+        "chroma_location": spec["chroma_location"], "seed": "0x1337BEEF", "checkpoints": CHECKPOINTS,
         "encoder_quality_option": args.quality, "sdk_quality_level": QUALITY_LEVELS[args.quality],
-        "limits": ["FFmpeg encoder/decoder only; no HyperCine or GoPro result", "no normative VC-5 qualification",
-                   "fresh single-frame sessions; no persistent-session/adaptive-sequence proof",
-                   "one fixed quality option per run; actual quant/prescale tables NOT_MEASURED",
-                   "repeatability is not independent pixel correctness", "binary pinned; dynamic-library hashes not recorded",
-                   "no RGB conversion requested; no coefficient-domain instrumentation",
-                   "scratch budget is a fail-closed admission plan for this control, not a filesystem quota"],
+        "worker_configuration": worker_configuration(repeat=True),
+        "sdk_session_reuse": "NOT_RUN",
+        "limits": limits,
         "cases": {},
     }
-    budget = scratch_budget_bytes(50)
+    budget = scratch_budget_bytes(50, pixel_format=args.pixel_format)
     for name in (args.case,):
         with tempfile.TemporaryDirectory(prefix="cfhd-generation-control-") as directory:
             require_scratch_space(directory, budget)
             step = FFmpegControl(args.ffmpeg, args.ffmpeg_sha256, directory,
-                                 quality=args.quality, scratch_limit=budget)
-            report["cases"][name] = run_chain(pattern(name), step)
+                                 quality=args.quality, scratch_limit=budget,
+                                 pixel_format=args.pixel_format)
+            report["cases"][name] = run_chain(pattern(name, args.pixel_format), step,
+                                              pixel_format=args.pixel_format)
             step.verify_unchanged()
             report["cases"][name]["scratch_budget_bytes"] = budget
             report["cases"][name]["scratch_peak_bytes"] = step.scratch.peak
             report["cases"][name]["fresh_process_decoder_repeat_sha256"] = step.decoder_repeat_checks
+            report["cases"][name]["same_process_decoder_repeat_sha256"] = \
+                step.same_process_repeat_checks
     # Serialize and validate the complete document before touching the
     # destination; a nonfinite value or encoding error must never leave a
     # partial file at the final path.

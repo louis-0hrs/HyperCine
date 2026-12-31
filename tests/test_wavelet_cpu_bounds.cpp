@@ -113,7 +113,20 @@ void ExactGeometryBounds() {
             "row doubling cap must be rejected");
     Require(!CpuScaledPlaneExtentFits(2, 2, int_max, 2, 2),
             "unrepresentable doubled stride must be rejected");
-    std::puts("PASS: exact scaled extent caps accepted; caps + 1 and doubling overflow rejected");
+
+    // 6x6 forward, with only the LL stride large. Intercept scratch allocation
+    // before data access; reaching it proves the public preflight accepted LL.
+    Buffers b;
+    constexpr int ll_stride = (cap - 3) / 2;
+    {
+        AllocationFailure failure(0);
+        Require(Forward2D(b, 6, 6, 8, ll_stride) == HYPERCINE_STATUS_OUT_OF_MEMORY,
+                "public forward refused the largest representable LL stride before scratch");
+        Require(allocation_attempts == 1 && b.Untouched(), "accepted LL must reach scratch without stores");
+    }
+    Rejected(b, [&] { return Forward2D(b, 6, 6, 8, ll_stride + 1); });
+    std::puts("PASS: exact scaled extent caps accepted; caps + 1 and doubling overflow rejected; "
+              "public forward LL boundary checked before scratch/stores");
 }
 void InvalidCalls() {
     Buffers b;

@@ -130,6 +130,9 @@ struct EncoderDevice {
     // Required for a present CUDA session; zero fails closed. Only a real
     // runtime probe may set this, never a build flag alone.
     std::uint64_t cuda_total_global_memory_bytes = 0;
+    // Process-local ordinal from the runtime probe. Synthetic capability
+    // fixtures can model a budget without binding a physical CUDA device.
+    int cuda_device_ordinal = -1;
 };
 
 enum class CapabilityReason : int {
@@ -201,8 +204,8 @@ EncoderCapabilityResult CheckEncoderCapability(const EncoderSessionConfig& confi
 // ValidButNotImplemented unconditionally, before the geometry validator, any
 // factory or any allocation -- geometry_validator_invoked stays false, and a
 // co-existing geometry/budget flag is carried on the result without changing
-// that primary reason. No GPU planes frontend exists and BGRA substitution is
-// not a fallback. An explicitly permitted absent-backend fallback is still
+// that primary reason. Native GPU frontend experiments are outside this
+// session gate. An explicitly permitted absent-backend fallback is still
 // observable through fell_back_to_cpu_scalar. Never allocates.
 EncoderCapabilityResult CheckNativePlaneCapability(const EncoderSessionConfig& config,
                                                    const EncoderDevice& device);

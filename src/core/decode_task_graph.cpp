@@ -16,8 +16,22 @@ static_assert(kOwnedBufferAlign == kS3PlaneAlign,
               "graph-owned copies must satisfy the signed-plane alignment");
 #ifdef HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK
 std::atomic<void (*)()> publish_seam{nullptr};
+thread_local std::size_t input_wait_attempts = 0;
 #endif
+
+void wait_for_publication(std::condition_variable& changed,
+                          std::unique_lock<std::mutex>& lock,
+                          std::chrono::steady_clock::time_point deadline) {
+#ifdef HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK
+    ++input_wait_attempts;
+#endif
+    changed.wait_until(lock, deadline);
 }
+}
+
+#ifdef HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK
+std::size_t input_wait_attempts_for_test() noexcept { return input_wait_attempts; }
+#endif
 
 // Admission control (T1). Runs to completion before any node state exists and
 // therefore before any worker thread can be created. Every violation is
@@ -138,6 +152,16 @@ bool TaskContext::input_published(std::size_t index) const {
     return graph_.input_published(node_, index);
 }
 BufferVersion TaskContext::input(std::size_t index) const { return graph_.input(node_, index); }
+void TaskContext::wait_for_input(std::size_t index, const TaskKey& expected,
+                                 std::chrono::milliseconds timeout) const {
+    graph_.wait_for_input(node_, index, expected, timeout);
+}
+bool TaskContext::input_published(std::size_t index, const TaskKey& expected) const {
+    return graph_.input_published(node_, index, expected);
+}
+BufferVersion TaskContext::input(std::size_t index, const TaskKey& expected) const {
+    return graph_.input(node_, index, expected);
+}
 bool DecodeTaskGraph::cancellation_requested() const {
     std::lock_guard<std::mutex> lock(mutex_);
     return stop_;
@@ -228,10 +252,12 @@ bool DecodeTaskGraph::publish_plane(std::size_t node, const void* data, std::siz
     if (target.version.load(std::memory_order_relaxed) != 0) return false;
     if (data == nullptr || bytes == 0 || width == 0 || height == 0 || pitch == 0) return false;
     const TaskKey& key = target.task.key;
-    // Guard (T4-KEY): only Y/V/U, wavelet5 bands 0..3, or the wavelet4 lowpass
-    // (level 4, band 0). A control record or a foreign channel is not a plane.
+    // Guard (T4-KEY): only Y/V/U, wavelet5 and wavelet4 bands 0..3, or the
+    // wavelet2 lowpass (level 2, band 0). A control record or a foreign
+    // channel is not a plane.
     if (key.channel > 2 || key.band > 3 || key.transform != 0 ||
-        (key.level != 4 && key.level != 5) || (key.level == 4 && key.band != 0))
+        (key.level != 2 && key.level != 4 && key.level != 5) ||
+        (key.level == 2 && key.band != 0))
         return false;
     SignedPlaneDesc claimed;
     claimed.data = static_cast<const std::int16_t*>(data);
@@ -241,7 +267,8 @@ bool DecodeTaskGraph::publish_plane(std::size_t node, const void* data, std::siz
     claimed.bytes = bytes;
     // Guard (T4-EXTENT): alignment, geometry, stride and the pitched byte count
     // are one decision. A short span does not become a version.
-    if (check_signed_plane(claimed, true, key.level == 4) != PlaneStatus::Ok) return false;
+    if (check_signed_plane(claimed, true, key.level == 4 || key.level == 2) != PlaneStatus::Ok)
+        return false;
     // The budget is decided and charged inside commit_copy_locked(), which every
     // publication path goes through. Checked here only as a fast refusal so the
     // geometry fields are not written for a copy that cannot be paid for.
@@ -360,6 +387,68 @@ BufferVersion DecodeTaskGraph::input(std::size_t node, std::size_t input) const 
     if (node >= nodes_.size() || input >= nodes_[node].sources.size()) return {};
     return admitted_input(nodes_[nodes_[node].sources[input]]);
 }
+// S1 (issue #195). One declared input, admitted by the producer relation
+// instead of by the declared position. The ordinal only bounds the request and
+// keeps the call shape; the key is the edge. `declared` and `sources` are built
+// together in the constructor and have one entry per declared input, so the same
+// index reads both.
+std::size_t DecodeTaskGraph::source_of_locked(std::size_t node, std::size_t input,
+                                             const TaskKey& expected) const {
+    if (node >= nodes_.size()) return no_node;
+    const Node& consumer = nodes_[node];
+    // Ordinal bound: a caller cannot probe an edge this consumer never declared.
+    if (input >= consumer.sources.size()) return no_node;
+    // Key relation: the declared key selects the producer. An ordinal that holds
+    // another key does not veto it -- the order of TaskSpec::inputs was the
+    // reported defect, not an admission rule.
+    const auto& declared = consumer.task.inputs;
+    for (std::size_t k = 0; k < declared.size(); ++k)
+        if (declared[k] == expected) return consumer.sources[k];
+    return no_node;
+}
+BufferVersion DecodeTaskGraph::input(std::size_t node, std::size_t input,
+                                     const TaskKey& expected) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::size_t source = source_of_locked(node, input, expected);
+    // Fail-closed: an undeclared key is not an edge of this consumer, so it
+    // has no payload to expose under that name.
+    if (source == no_node) return {};
+    return admitted_input(nodes_[source]);
+}
+// Bounded typed wait (S1). Same precedence as the untyped gate: stop or the
+// first error throws before any version is considered. A key that no declared
+// input names is not an edge and never becomes published for it, so it throws
+// without parking. A version that source_of_locked() admits but admitted_input()
+// refuses is not a readable input of this generation, so the caller keeps
+// waiting instead of receiving bytes the typed read would refuse.
+void DecodeTaskGraph::wait_for_input(std::size_t node, std::size_t input,
+                                    const TaskKey& expected,
+                                    std::chrono::milliseconds timeout) const {
+    std::unique_lock<std::mutex> lock(mutex_);
+    if (node >= nodes_.size() || input >= nodes_[node].sources.size())
+        throw std::out_of_range("no such input");
+    const std::size_t source_index = source_of_locked(node, input, expected);
+    if (source_index == no_node) throw PublicationTimeout();
+    const Node& source = nodes_[source_index];
+    const auto deadline = std::chrono::steady_clock::now() + timeout;
+    for (;;) {
+        // Precedence: stop or a recorded error is terminal even when this
+        // source already published a version. The caller has read no payload
+        // byte when this throws.
+        if (stop_ || error_ != GraphError::None) throw PublicationTimeout();
+        if (admitted_input(source).valid()) return;
+        if (std::chrono::steady_clock::now() >= deadline) throw PublicationTimeout();
+        // Releases the mutex; publish()/fail_locked() can then take it.
+        wait_for_publication(changed_, lock, deadline);
+    }
+}
+bool DecodeTaskGraph::input_published(std::size_t node, std::size_t input,
+                                     const TaskKey& expected) const {
+    std::lock_guard<std::mutex> lock(mutex_);
+    const std::size_t source = source_of_locked(node, input, expected);
+    if (source == no_node) return false;
+    return admitted_input(nodes_[source]).valid();
+}
 // Bounded consumer wait (T2/T4). One mutex, one condition variable, no spin and
 // no polling loop over the version word: every unproductive iteration is parked
 // in wait_until. A deadline, a cancel or an earlier error is fail-closed -- the
@@ -382,7 +471,7 @@ void DecodeTaskGraph::wait_for_input(std::size_t node, std::size_t input,
         if (source.version.load(std::memory_order_acquire) != 0) return;
         if (std::chrono::steady_clock::now() >= deadline) throw PublicationTimeout();
         // Releases the mutex; publish()/fail_locked() can then take it.
-        changed_.wait_until(lock, deadline);
+        wait_for_publication(changed_, lock, deadline);
     }
 }
 void DecodeTaskGraph::fail_locked(GraphError error, std::size_t cause) {

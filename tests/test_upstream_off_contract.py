@@ -87,14 +87,19 @@ def _configure(build_dir, **defines):
     return completed.returncode, log
 
 
-def _tool_is_built(build_dir, name):
-    """Inspect exact executable targets for VS, Ninja and Make alike."""
+def _codemodel(build_dir):
     reply = Path(build_dir) / '.cmake/api/v1/reply'
     models = list(reply.glob('codemodel-v2-*.json'))
     if len(models) != 1:
         raise AssertionError('expected one fresh CMake codemodel reply')
     model = json.loads(models[0].read_text())
-    for config in model['configurations']:
+    return reply, model['configurations']
+
+
+def _tool_is_built(build_dir, name):
+    """Inspect exact executable targets for VS, Ninja and Make alike."""
+    reply, configs = _codemodel(build_dir)
+    for config in configs:
         for target in config.get('targets', []):
             if target['name'] == name:
                 details = json.loads((reply / target['jsonFile']).read_text())
@@ -112,7 +117,7 @@ def _registered_tests(build_dir):
             'ctest -N failed in {}:\n{}{}'.format(
                 build_dir, completed.stdout, completed.stderr))
     listed = completed.stdout + completed.stderr
-    return {name for name in SDK_BACKED_TARGETS + SDK_FREE_TESTS
+    return {name for name in SDK_BACKED_TARGETS + SDK_FREE_TESTS + ('wavelet_sdk_off',)
             if re.search(r'\b{}\b'.format(re.escape(name)), listed)}
 
 
@@ -249,6 +254,23 @@ class UpstreamOffContractTests(unittest.TestCase):
             hits, [],
             'generated build tree still links the frozen archive without the '
             'SDK built:\n' + '\n'.join(hits))
+
+    def test_wavelet_wrapper_matches_sdk_availability(self):
+        # A static archive can hide an unresolved SDK dependency until a
+        # consumer calls the wrapper. Check every generated configuration.
+        for directory, enabled in ((self.off_dir, False), (self.on_dir, True)):
+            reply, configs = _codemodel(directory)
+            self.assertTrue(configs)
+            self.assertEqual('wavelet_sdk_off' in _registered_tests(directory), not enabled)
+            for config in configs:
+                targets = [t for t in config['targets'] if t['name'] == 'hypercine_wavelet']
+                self.assertEqual(len(targets), 1)
+                target = json.loads((reply / targets[0]['jsonFile']).read_text())
+                # HEADER_FILE_ONLY entries also appear in the source list.
+                sources = [Path(s['path']).as_posix() for s in target['sources']
+                           if 'compileGroupIndex' in s]
+                self.assertEqual(sources.count('src/cpu/upstream_wrapper.cpp'), int(enabled))
+                self.assertEqual(sources.count('src/cpu/upstream_stub.cpp'), int(not enabled))
 
     def test_upstream_off_reports_the_omission(self):
         self.assertIn('HYPERCINE_BUILD_UPSTREAM=OFF', self.off_log)
