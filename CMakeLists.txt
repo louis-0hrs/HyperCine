@@ -1955,6 +1955,17 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_entropy_bitexact tests/test_entropy_bitexact.cpp)
         target_link_libraries(test_entropy_bitexact PRIVATE hypercine_standalone)
         add_test(NAME entropy_bitexact COMMAND test_entropy_bitexact)
+        # CPU-only GPU diagnostic report schema (#115/#168). No hypercine_core,
+        # CFHDCodecStatic or CUDA; tests/CMakeLists.txt registers the same
+        # target for non-standalone builds, which never share this configure.
+        add_executable(test_gpu_diagnostic_report
+            tests/test_gpu_diagnostic_report.cpp
+            ${CMAKE_SOURCE_DIR}/benchmarks/gpu_diagnostic_report.cpp)
+        target_include_directories(test_gpu_diagnostic_report PRIVATE
+            ${CMAKE_SOURCE_DIR}/benchmarks)
+        add_test(NAME test_gpu_diagnostic_report COMMAND test_gpu_diagnostic_report)
+        set_tests_properties(test_gpu_diagnostic_report PROPERTIES
+            LABELS "cpu;diagnostics" TIMEOUT 60)
         add_executable(test_entropy_pack_oracle tests/test_entropy_pack_oracle.cpp)
         target_link_libraries(test_entropy_pack_oracle PRIVATE hypercine_standalone)
         add_test(NAME entropy_pack_oracle COMMAND test_entropy_pack_oracle)

@@ -104,6 +104,8 @@ REQUIRED = {
     # leaving a green strict run with no telemetry coverage.
     'phase3a_telemetry', 'phase3a_telemetry_json',
     'phase3a_telemetry_json_optimized',
+    # #168: bounded GPU diagnostic report schema; must not drop silently.
+    'test_gpu_diagnostic_report',
     'encoder_profile_session_matrix', 'overbitrate_hysteresis_sdk_sequence',
     'wavelet_simd_exact', 'wavelet_simd_packets',
     'wavelet_cpu_bounds',
@@ -771,6 +773,7 @@ REQUIRED_COMMAND_SPECS = {
     'phase3a_telemetry': (('{target:test_phase3a_telemetry}',), ('cpu', 'diagnostics', 'telemetry'), 120),
     'phase3a_telemetry_json': (('{python}', '-B', '{source}/tests/test_phase3a_telemetry_json.py', '{target:test_phase3a_telemetry}'), ('cpu', 'diagnostics', 'telemetry'), 120),
     'phase3a_telemetry_json_optimized': (('{python}', '-B', '-O', '{source}/tests/test_phase3a_telemetry_json.py', '{target:test_phase3a_telemetry}'), ('cpu', 'diagnostics', 'telemetry'), 120),
+    'test_gpu_diagnostic_report': (('{target:test_gpu_diagnostic_report}',), ('cpu', 'diagnostics'), 60),
     'profile_enter_contract': (('{target:test_profile_enter_contract}',), ('cpu', 'encoder', 'profile',), 120),
     'qualification_report_contract': (('{python}', '-B', '{source}/ci/test_summarize_qualification.py',), ('reference-oracle', 'validation',), 120),
     'quality_state_corpus_contract': (('{python}', '-B', '{source}/tests/test_quality_state_corpus.py',), ('oracle-contract', 'quality',), 30),
