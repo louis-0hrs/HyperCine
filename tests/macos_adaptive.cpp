@@ -2,13 +2,23 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 
-// Manual Apple #383 measurement. Private stdin/stdout protocol with
-// tools/measure_macos_adaptive.py. No output file or GPU fallback.
+// Manual #383 measurement. The Apple device pair and the synthetic CPU
+// experiment share one binary protocol. No output file or GPU fallback.
 #include "hypercine/decoder.h"
 #include "../src/core/filmscan3_backend.h"
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#include <bcrypt.h>
+#include <psapi.h>
+#include <cstdio>
+#include <fcntl.h>
+#include <io.h>
+#else
 #include "../src/opencl/filmscan3_opencl.h"
 #include <CommonCrypto/CommonDigest.h>
 #include <sys/resource.h>
+#endif
 #include <algorithm>
 #include <array>
 #include <chrono>
@@ -22,7 +32,9 @@
 
 namespace {
 namespace hc = hypercine::standalone;
+#ifndef _WIN32
 namespace cl = hypercine::opencl;
+#endif
 using namespace HyperCine;
 using Bytes = hc::AlignedVector<uint8_t>;
 using Image = hc::AlignedVector<uint16_t>; // active Y, Cb, Cr
@@ -51,8 +63,16 @@ void Write(const void* data, size_t n) {
 }
 
 std::string Sha(const void* data, size_t n) {
+#ifdef _WIN32
+    unsigned char hash[32];
+    Check(n && n <= UINT32_MAX &&
+          BCryptHash(BCRYPT_SHA256_ALG_HANDLE, nullptr, 0,
+                     const_cast<PUCHAR>(static_cast<const unsigned char*>(data)),
+                     static_cast<ULONG>(n), hash, sizeof(hash)) == 0, "SHA");
+#else
     unsigned char hash[CC_SHA256_DIGEST_LENGTH];
     Check(n && n <= UINT32_MAX && CC_SHA256(data, CC_LONG(n), hash), "SHA");
+#endif
     std::ostringstream s;
     s << std::hex << std::setfill('0');
     for (auto v : hash) s << std::setw(2) << unsigned(v);
@@ -176,6 +196,20 @@ long long Ns(Clock::time_point start) {
     return std::chrono::duration_cast<std::chrono::nanoseconds>(Clock::now() - start).count();
 }
 
+uint64_t PeakResidentBytes() {
+#ifdef _WIN32
+    PROCESS_MEMORY_COUNTERS usage{};
+    Check(GetProcessMemoryInfo(GetCurrentProcess(), &usage, sizeof(usage)) &&
+          usage.PeakWorkingSetSize > 0, "working set");
+    return usage.PeakWorkingSetSize;
+#else
+    rusage usage{};
+    Check(getrusage(RUSAGE_SELF, &usage) == 0 && usage.ru_maxrss > 0, "RSS");
+    return static_cast<uint64_t>(usage.ru_maxrss);
+#endif
+}
+
+#ifndef _WIN32
 void Equal(const hc::FilmScan3Frame& a, const hc::FilmScan3Frame& b) {
     Check(a.sample == b.sample && a.tables.quant == b.tables.quant && a.tables.scale == b.tables.scale &&
           Rate(a.state) == Rate(b.state) && hc::FilmScan3FullCoefficientHashesEqual(a, b), "encoder parity");
@@ -206,28 +240,39 @@ struct Devices {
                   << c.dispatches << ',' << c.reads << ',' << c.buffers_created << ',' << c.peak_bytes << ']';
     }
 };
+#endif
 
 void Run(Decoder& decoder, hypercine::EncodingQuality quality, bool gpu) {
+#ifdef _WIN32
+    Check(!gpu, "Apple GPU mode unavailable");
+#endif
     Order source, first;
     for (auto& f : source) {
         f.resize(2 * pixels);
         Read(f.data(), length);
     }
     Order previous = source;
+#ifndef _WIN32
     Devices devices;
     if (gpu) devices.Open();
+#endif
     for (unsigned n = 1; n <= generations; ++n) {
         // Recreate rate state once for each *complete* order. The devices
         // retain their allocations. Every encode and decode is synchronous.
-        hc::FilmScan3Encoder cpu(geometry, hc::WaveletIsa::Scalar), metal, opencl;
+        hc::FilmScan3Encoder cpu(geometry, hc::WaveletIsa::Scalar);
+#ifndef _WIN32
+        hc::FilmScan3Encoder metal, opencl;
+#endif
         cpu.SetSessionQuality(quality);
         Check(cpu.wavelet_isa() == hc::WaveletIsa::Scalar, "CPU wavelet");
+#ifndef _WIN32
         if (gpu) {
             hc::detail::FrontendAccess::Use(metal, devices.metal);
             hc::detail::FrontendAccess::Use(opencl, devices.opencl);
             metal.SetSessionQuality(quality);
             opencl.SetSessionQuality(quality);
         }
+#endif
         Order next;
         for (unsigned i = 0; i < previous.size(); ++i) {
             const auto planes = Planes(previous[i]);
@@ -239,6 +284,7 @@ void Run(Decoder& decoder, hypercine::EncodingQuality quality, bool gpu) {
             Check(frame.coefficient_hash == hc::FilmScan3CoefficientHash::Full && !frame.sample.empty() &&
                   frame.sample.size() <= limit && Submitted(planes) == previous[i], "CPU encode");
             long long metalNs = 0, openclNs = 0;
+#ifndef _WIN32
             if (gpu) {
                 Check(Rate(metal.state()) == before && Rate(opencl.state()) == before, "initial state");
                 start = Clock::now();
@@ -253,6 +299,7 @@ void Run(Decoder& decoder, hypercine::EncodingQuality quality, bool gpu) {
                 Check(Rate(metal.state()) == after && Rate(opencl.state()) == after &&
                       Submitted(planes) == previous[i], "GPU state or input");
             }
+#endif
             // All enabled encoders emitted this same complete packet. Decode
             // it twice here and compare a new process before accepting pixels.
             const Bytes packet(frame.sample.begin(), frame.sample.end());
@@ -263,11 +310,10 @@ void Run(Decoder& decoder, hypercine::EncodingQuality quality, bool gpu) {
             Check(Decode(decoder, packet, again) == cur && capacity == again &&
                   std::equal(packet.begin(), packet.end(), frame.sample.begin()), "persistent decoder");
             if (n == 1) first[i] = cur;
-            rusage usage{};
-            Check(getrusage(RUSAGE_SELF, &usage) == 0 && usage.ru_maxrss > 0, "RSS");
+            const auto peakBytes = PeakResidentBytes();
             std::cout << "{\"n\":" << n << ",\"position\":" << i << ",\"quality\":" << int(cpu.session_quality())
                       << ",\"size\":" << packet.size() << ",\"capacity\":" << capacity
-                      << ",\"rss\":" << usage.ru_maxrss << ",\"ns\":[" << cpuNs << ',' << decodeNs << ','
+                      << ",\"rss\":" << peakBytes << ",\"ns\":[" << cpuNs << ',' << decodeNs << ','
                       << metalNs << ',' << openclNs << "],\"input\":\"" << Sha(previous[i].data(), length)
                       << "\",\"output\":\"" << Sha(cur.data(), length) << "\",\"before\":";
             Array(before);
@@ -287,7 +333,9 @@ void Run(Decoder& decoder, hypercine::EncodingQuality quality, bool gpu) {
             Errors(cur, first[i]);
             std::cout << ",\"previous\":";
             Errors(cur, previous[i]);
+#ifndef _WIN32
             if (gpu) devices.Report(4 * (n - 1) + i + 1);
+#endif
             std::cout << "}\n";
             Write(packet.data(), packet.size());
             Image fresh(2 * pixels);
@@ -302,6 +350,12 @@ void Run(Decoder& decoder, hypercine::EncodingQuality quality, bool gpu) {
 } // namespace
 
 int main(int argc, char** argv) try {
+#ifdef _WIN32
+    // Do not translate CR/LF pairs or stop on 0x1a in a picture or packet.
+    Check(_setmode(_fileno(stdin), _O_BINARY) != -1 &&
+          _setmode(_fileno(stdout), _O_BINARY) != -1 &&
+          _setmode(_fileno(stderr), _O_BINARY) != -1, "binary stdio");
+#endif
     Check(argc >= 2, "mode");
     const std::string mode(argv[1]);
     if (mode == "controls" && argc == 2) {

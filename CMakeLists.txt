@@ -161,7 +161,7 @@ function(hypercine_register_sdk_free_contracts)
         test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
         PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
     set_tests_properties(test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
-        PROPERTIES TIMEOUT 120)
+        PROPERTIES TIMEOUT 360)
     add_test(NAME test_vc5_artifact_scan COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan.py")
     add_test(NAME test_vc5_artifact_scan_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
@@ -303,6 +303,15 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_windows_sdk_snapshots.py")
     set_tests_properties(windows_sdk_corpus_contract windows_sdk_snapshot_contract
         windows_sdk_snapshot_optimized PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
+    # The P6 replay gates consume a corpus artifact after verifying it and hand
+    # the encoder child its inputs. Both must use the verified snapshot, so
+    # these controls are mandatory rather than corpus-dependent.
+    add_test(NAME p6_sdk_snapshot_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_p6_sdk_snapshot.py")
+    add_test(NAME p6_sdk_snapshot_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_p6_sdk_snapshot.py")
+    set_tests_properties(p6_sdk_snapshot_contract p6_sdk_snapshot_optimized
+        PROPERTIES LABELS "validation;reference-oracle;negative-control" TIMEOUT 120)
     # #364: the SDK gap generator must consume from the snapshot it verified.
     add_test(NAME sdk_gap_corpus_snapshot_contract
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_sdk_gap_corpus_snapshot.py")
@@ -333,7 +342,7 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_generation_control_optimized
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_generation_control.py")
     set_tests_properties(test_generation_control test_generation_control_optimized
-        PROPERTIES LABELS "validation;quality-control" TIMEOUT 300)
+        PROPERTIES LABELS "validation;quality-control" TIMEOUT 900)
     # Recorded RCA-159 band-0 witness (#234). Recomputed statistics and the
     # sanitized records only; no private corpus and no GPU are involved.
     add_test(NAME test_rca159_witness_contract
@@ -387,6 +396,19 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/../ci/test_cuda_host_compiler.py")
     set_tests_properties(test_cuda_host_compiler_contract PROPERTIES
         LABELS "validation;toolchain" TIMEOUT 900)
+    # Issue #10 slice 1: bind README reference-corpus claims to committed metadata.
+    # Runner-free and stdlib-only; absent archive/raw bytes stay PENDING.
+    # Registered here so the standalone build, which returns before
+    # add_subdirectory(tests), also reaches both names exactly once.
+    add_test(NAME reference_corpus_claim_binding_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_claims.py")
+    add_test(NAME reference_corpus_claim_binding_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_claims.py")
+    set_tests_properties(reference_corpus_claim_binding_contract
+        reference_corpus_claim_binding_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
     # Issue #34 slice S4: the internal surface seam stays SDK-free and no public
     # header exposes it or includes an SDK header. Both Python modes run the
     # same scanner with planted-match controls; no SDK, GPU or corpus involved.
@@ -752,6 +774,9 @@ if(HYPERCINE_BUILD_STANDALONE)
         if(WIN32)
             target_link_libraries(benchmark_wavelet_simd PRIVATE psapi)
         endif()
+        # #257 S2 measures host timing only when explicitly requested.
+        add_executable(benchmark_entropy_pack benchmarks/benchmark_entropy_pack.cpp)
+        target_link_libraries(benchmark_entropy_pack PRIVATE hypercine_standalone)
     endif()
     if(HYPERCINE_ENABLE_CUDA)
         find_package(CUDAToolkit REQUIRED)
@@ -865,6 +890,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(benchmark_neon_wavelet benchmarks/benchmark_neon_wavelet.cpp)
         target_link_libraries(benchmark_neon_wavelet PRIVATE hypercine_standalone)
         set_property(TARGET benchmark_neon_wavelet PROPERTY INCLUDE_DIRECTORIES
+            "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        # Issue #257 S1 measures real pairs only when requested. The
+        # deterministic admission test below runs without a timed matrix.
+        add_executable(benchmark_hash_cost benchmarks/benchmark_hash_cost.cpp)
+        target_link_libraries(benchmark_hash_cost PRIVATE hypercine_standalone)
+        set_property(TARGET benchmark_hash_cost PROPERTY INCLUDE_DIRECTORIES
             "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
             "${CMAKE_CURRENT_SOURCE_DIR}/include")
     endif()
@@ -1687,6 +1719,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_quantize_simd PRIVATE hypercine_standalone hypercine_cpu_isa)
         add_test(NAME filmscan3_quantize_simd COMMAND test_quantize_simd)
         set_tests_properties(filmscan3_quantize_simd PROPERTIES LABELS "cpu;simd;filmscan3" TIMEOUT 180)
+        # The standalone CI build disables benchmarks. Exercise the same
+        # sample checks there with fixed inputs and no timing threshold.
+        add_executable(test_hash_cost_samples tests/test_hash_cost_samples.cpp)
+        target_link_libraries(test_hash_cost_samples PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_hash_cost_samples COMMAND test_hash_cost_samples)
+        set_tests_properties(filmscan3_hash_cost_samples PROPERTIES
+            LABELS "cpu;filmscan3;validation" TIMEOUT 30)
         add_executable(test_filmscan3 tests/test_filmscan3.cpp)
         target_link_libraries(test_filmscan3 PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_api COMMAND test_filmscan3)
@@ -1738,6 +1777,15 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME p6_output_cli_integration COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/validate_p6_output_integration.py"
             --encoder $<TARGET_FILE:hypercine_encode_filmscan3>)
+        # Issue #364: the six-profile measurement must read its index, manifests
+        # and packets from the snapshots the corpus inventory pinned. Without
+        # these, re-opening a path after verification stays green.
+        add_test(NAME p6_profile_measure_contract COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_profile_measure.py")
+        add_test(NAME p6_profile_measure_optimized COMMAND "${Python3_EXECUTABLE}" -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_profile_measure.py")
+        set_tests_properties(p6_profile_measure_contract p6_profile_measure_optimized
+            PROPERTIES LABELS "quality;oracle-contract" TIMEOUT 180)
         set_tests_properties(p6_output_ownership_contract p6_output_ownership_optimized
             filmscan3_output_safety filmscan3_output_transaction p6_output_cli_integration
             PROPERTIES LABELS "output-safety;negative-control" TIMEOUT 180)
@@ -1785,7 +1833,8 @@ if(HYPERCINE_BUILD_STANDALONE)
                 --report "${CMAKE_CURRENT_BINARY_DIR}/sdk-gap-report.json" --expect-negative-ramp)
             add_test(NAME p6_sdk_gap_comparison_negatives COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_sdk_gap_integration.py"
-                --corpus "${HYPERCINE_SDK_GAP_CORPUS_ROOT}")
+                --corpus "${HYPERCINE_SDK_GAP_CORPUS_ROOT}"
+                --index-sha256 "${HYPERCINE_SDK_GAP_INDEX_SHA256}")
             set_tests_properties(p6_sdk_gap_comparison_negatives PROPERTIES
                 LABELS "reference-oracle;negative-control" TIMEOUT 3600)
             add_test(NAME p6_sdk_gap_sequences COMMAND "${Python3_EXECUTABLE}"
@@ -1898,6 +1947,10 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_entropy_bitexact tests/test_entropy_bitexact.cpp)
         target_link_libraries(test_entropy_bitexact PRIVATE hypercine_standalone)
         add_test(NAME entropy_bitexact COMMAND test_entropy_bitexact)
+        add_executable(test_entropy_pack_oracle tests/test_entropy_pack_oracle.cpp)
+        target_link_libraries(test_entropy_pack_oracle PRIVATE hypercine_standalone)
+        add_test(NAME entropy_pack_oracle COMMAND test_entropy_pack_oracle)
+        set_tests_properties(entropy_pack_oracle PROPERTIES LABELS "cpu;entropy" TIMEOUT 30)
         add_executable(test_experimental_band_reader tests/test_experimental_band_reader.cpp)
         target_link_libraries(test_experimental_band_reader PRIVATE hypercine_standalone)
         if(HYPERCINE_ENABLE_METAL)

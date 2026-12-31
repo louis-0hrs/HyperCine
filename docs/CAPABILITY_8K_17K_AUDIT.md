@@ -2,6 +2,10 @@
 
 Related: #48, #34, #259. **Source/measurement audit, not a 8K/12K/17K codec qualification.**
 
+The [updated Metal workspace estimates](validation/macos-contracts/README.md#metal-memory-model-for-45-2026-12-30)
+include both input layouts and the peak when replacing one of two
+resident slots. The CPU measurements below retain their original scope.
+
 ## Evidence and precise limits
 
 On Linux x86_64 with NVIDIA A2 present, the *SDK-free CPU* `hypercine_encode_filmscan3` CLI was exercised using deterministic synthetic BGRA:

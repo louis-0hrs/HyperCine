@@ -2,11 +2,21 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 //
-// Manual macOS probe for #782. One 1920x1080 packet and one resolution
+// Manual macOS and Windows probe for #782. One HD packet and one resolution
 // per process. No file I/O, hashing or observation in the decode interval.
 #include "../src/core/decode_cpu.h"
+#if defined(_WIN32)
+#ifndef NOMINMAX
+#define NOMINMAX
+#endif
+#include <windows.h>
+#include <bcrypt.h>
+#include <psapi.h>
+#include <memory>
+#else
 #include <CommonCrypto/CommonDigest.h>
 #include <sys/resource.h>
+#endif
 
 #include <array>
 #include <chrono>
@@ -21,7 +31,7 @@ namespace {
 using namespace HyperCine;
 using Bytes = hypercine::standalone::AlignedVector<std::uint8_t>;
 using Clock = std::chrono::steady_clock;
-using Digest = std::array<unsigned char, CC_SHA256_DIGEST_LENGTH>;
+using Digest = std::array<unsigned char, 32>;
 using Times = std::array<long long, 16>; // First call, three warmups, twelve warm calls.
 
 struct Mode {
@@ -52,10 +62,68 @@ Bytes Read(const char* path) {
     return packet;
 }
 
-long PeakBytes() {
+// Lifetime process high-water marks sampled at the same three points.
+// Windows reports peak working set and macOS reports peak resident bytes.
+std::size_t PeakBytes() {
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS usage{};
+    Require(GetProcessMemoryInfo(GetCurrentProcess(), &usage, sizeof(usage)) &&
+            usage.PeakWorkingSetSize > 0, "Windows peak working set");
+    return usage.PeakWorkingSetSize;
+#else
     rusage usage{};
     Require(getrusage(RUSAGE_SELF, &usage) == 0 && usage.ru_maxrss > 0, "macOS peak RSS");
-    return usage.ru_maxrss;
+    return static_cast<std::size_t>(usage.ru_maxrss);
+#endif
+}
+
+// Feed the three planes in order, without allocating a contiguous copy.
+class Sha256 {
+#if defined(_WIN32)
+    std::unique_ptr<void, decltype(&BCryptDestroyHash)> handle_{nullptr, BCryptDestroyHash};
+#else
+    CC_SHA256_CTX state_{};
+    static_assert(CC_SHA256_DIGEST_LENGTH == Digest{}.size(), "digest size");
+#endif
+
+public:
+    Sha256() {
+#if defined(_WIN32)
+        BCRYPT_HASH_HANDLE handle = nullptr;
+        Require(BCryptCreateHash(BCRYPT_SHA256_ALG_HANDLE, &handle, nullptr, 0,
+                                 nullptr, 0, 0) == 0, "digest init");
+        handle_.reset(handle);
+#else
+        Require(CC_SHA256_Init(&state_) == 1, "digest init");
+#endif
+    }
+
+    void Add(const void* data, std::size_t bytes) {
+        Require(bytes <= UINT32_MAX, "digest extent");
+#if defined(_WIN32)
+        auto* p = const_cast<PUCHAR>(static_cast<const unsigned char*>(data));
+        Require(BCryptHashData(handle_.get(), p, static_cast<ULONG>(bytes), 0) == 0, "digest update");
+#else
+        Require(CC_SHA256_Update(&state_, data, static_cast<CC_LONG>(bytes)) == 1, "digest update");
+#endif
+    }
+
+    Digest Finish() {
+        Digest result{};
+#if defined(_WIN32)
+        Require(BCryptFinishHash(handle_.get(), result.data(), static_cast<ULONG>(result.size()), 0)
+                    == 0, "digest final");
+#else
+        Require(CC_SHA256_Final(result.data(), &state_) == 1, "digest final");
+#endif
+        return result;
+    }
+};
+
+Digest PacketDigest(const Bytes& packet) {
+    Sha256 hash;
+    hash.Add(packet.data(), packet.size());
+    return hash.Finish();
 }
 
 long long Elapsed(Clock::time_point start, Clock::time_point end) {
@@ -75,8 +143,7 @@ Digest Inspect(const HostOutput& out, DecodeTicket t, const Mode& mode) {
     Require(out.ticket.owner == t.owner && out.ticket.value == t.value &&
             out.resolution == mode.resolution && out.width == mode.width && out.height == mode.height &&
             out.precision == 10 && out.plane_count == 3, "output descriptor");
-    CC_SHA256_CTX ctx{};
-    Require(CC_SHA256_Init(&ctx) == 1, "digest init");
+    Sha256 hash;
     for (int c = 0; c < 3; ++c) {
         const auto& p = out.planes[c];
         const int width = mode.width / (c == 0 ? 1 : 2);
@@ -86,11 +153,9 @@ Digest Inspect(const HostOutput& out, DecodeTicket t, const Mode& mode) {
         const auto words = std::size_t(width) * mode.height;
         for (std::size_t j = 0; j < words; ++j)
             Require(p.samples[j] <= 1023, "p10 sample");
-        Require(CC_SHA256_Update(&ctx, p.samples, static_cast<CC_LONG>(words * 2)) == 1, "digest update");
+        hash.Add(p.samples, words * 2);
     }
-    Digest result{};
-    Require(CC_SHA256_Final(result.data(), &ctx) == 1, "digest final");
-    return result;
+    return hash.Finish();
 }
 
 // This is an extra, untimed call to the existing internal worker. It checks
@@ -124,8 +189,7 @@ void Print(const Times& values) {
 }
 
 void Measure(const Bytes& packet, const Mode& mode) {
-    Digest input{};
-    Require(CC_SHA256(packet.data(), static_cast<CC_LONG>(packet.size()), input.data()), "input digest");
+    const auto input = PacketDigest(packet);
     const auto rss_input = PeakBytes();
     DecoderConfig cfg;
     cfg.backend = DecodeBackend::CpuHost;
@@ -147,7 +211,7 @@ void Measure(const Bytes& packet, const Mode& mode) {
             !caps.device_backend_available && decoder.SlotCount() == 1, "CPU initialization");
     const auto base = Capacity(decoder);
     const std::size_t retained = std::size_t(mode.width) * mode.height * 4;
-    long rss_cold = 0, rss_warm = 0;
+    std::size_t rss_cold = 0, rss_warm = 0;
     Digest active{};
     Times view{}, release{};
     for (std::size_t i = 0; i <= view.size(); ++i) {
@@ -185,7 +249,7 @@ void Measure(const Bytes& packet, const Mode& mode) {
     Print(active);
     std::printf(R"(","entropy_mask":%u,"inverse_mask":%u,"base_bytes":%zu,"retained_bytes":%zu,)",
                 mode.entropy, mode.inverse, base, retained);
-    std::printf(R"("rss_input":%ld,"rss_cold":%ld,"rss_warm":%ld,"init_ns":%lld,"view_ns":[)",
+    std::printf(R"("rss_input":%zu,"rss_cold":%zu,"rss_warm":%zu,"init_ns":%lld,"view_ns":[)",
                 rss_input, rss_cold, rss_warm, init_ns);
     Print(view);
     std::printf(R"(],"release_ns":[)");

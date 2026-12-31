@@ -306,6 +306,49 @@ not skip the gap and still report success. `environment.logical_cpus` is
 records do not contain the measurement host's logical CPU count; a previous
 revision stamped the integer 48 anyway.
 
+## CPU-only Linux lane baseline receipt (S1, 2026-12-25)
+
+**Evidence:** [`docs/validation/rca159_cpu_baseline_2026-12-25.json`](validation/rca159_cpu_baseline_2026-12-25.json).
+
+This section and the JSON are the S1 receipt for the Linux x86-64 CPU-only lane:
+one documented command set and one committed sanitized JSON, so later slices cite a
+receipt instead of a plan comment. All values below were measured on 2026-12-25 at
+base commit `34cb6583bb83640f8bb61cc0fdb16f42393ee4e9`, tree
+`d0299bbaac82b552ba8771aafc3b0e8c6e23c744` (clean shallow clone of `origin/main`),
+not transcribed from the 2026-12-13 slice-plan numbers.
+
+- **Host class:** AMD EPYC 7601, 48 logical CPUs (4 sockets x 6 cores x 2 threads),
+  no GPU, no AVX-512 flags, Debian GNU/Linux 13, GCC 14.2.0, CMake 3.31.6,
+  Python 3.13.5.
+- **Configure:** exit 0, 5.76 s wall; options listed in the command below.
+  Vulkan, Vulkan-inverse and standalone stay at their default `OFF`, which is what
+  makes the lane GPU-free without any extra flag.
+- **Build:** exit 0, 30.8 s wall with `-j8`, 39 targets linked, 2 warnings — both
+  in frozen `upstream/` sources (`DemoasicFrames.cpp`, `convert.c`).
+- **Inventory:** `ctest -N` reports 118 tests.
+- **Suite:** 118/118 passed, 0 failed, 96.36 s wall with `-j8`.
+
+Reproduce from the repository root:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+      -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_METAL=OFF \
+      -DPython3_EXECUTABLE=/usr/bin/python3 -DHYPERCINE_BUILD_TESTS=ON
+cmake --build build -j8
+ctest --test-dir build -N
+TMPDIR=/tmp ctest --test-dir build -j8 --output-on-failure
+```
+
+A neutral `TMPDIR` matters for the negative subtest `test_nonrepository_fails` of
+`upstream_immutable_guardrails`: if the caller's `TMPDIR` is itself inside a git
+checkout, that subtest fails while the other 117 pass. With a neutral `TMPDIR` the
+suite is 118/118. This is a shell-environment effect, not a repository defect.
+
+**Scope:** build and CPU-only test suite only. No packet, no original-SDK
+matched-packet parity, no decode-output oracle and no GPU backend were exercised;
+the numbers bind to the commit/tree above and do not transfer to another SHA.
+The gate stays `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
+
 ## Suggested next step
 
 The ratio walk requested by the previous pass is done, and it replaced the "sharp at
