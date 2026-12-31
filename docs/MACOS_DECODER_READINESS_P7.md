@@ -11,7 +11,9 @@ decoded **96/96** pictures (24 packets at Full, Half, Quarter and Eighth)
 and matched all four published active/ordered digest pairs. The 128×128
 control field matrix admits `+71/120` and the signed channel metadata
 while `+71/12` stays refused. Only Full has the external Windows
-observation. Apple arm64 was not re-run for this revision; the
+observation. The same manual checks were re-run on Linux x86_64 and
+Apple arm64 and reproduced the 100-byte observation, the 1,218-byte
+field report and all eight pinned digests. The
 [30 December audit](validation/macos-decode-p7/public-native-boundary-20261230.md)
 remains the record of the pre-admission refusal. P7.B implementation
 gates remain open.
