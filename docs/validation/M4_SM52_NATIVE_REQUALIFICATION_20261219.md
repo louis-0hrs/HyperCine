@@ -113,7 +113,7 @@ evidence, not Linux/A2 and not a reuse of the 2026-12-19 M4 numbers.
 | Current `main` at report time | `c6c468ed55a0c213429eb633471f0da8c05b3007` / `aa825e82e746d051c4ea2aea89e2877622a13943`; advance `4a024281..c6c468ed` has no CUDA source, CUDA test or CUDA build-path change |
 | Device | NVIDIA Tesla M4, compute capability `5.2`, `8` multiprocessors, `3,953,131,520` B total |
 | `nvidia-smi` before | driver `582.78`, CUDA driver API version `13.0`, `3,840` MiB total, `10` MiB used, `0 %` utilization |
-| Host | Windows 11 Pro `10.0.26100` x64 guest, AMD EPYC 7601, 16 logical processors, 11 GiB RAM |
+| Host | Windows 11 `10.0.26100` x64 guest |
 | Host compiler | MSVC `19.44.35229.0`; `nvcc` 12.8.93 reports host compiler MSVC `19.44.35229.0`. The `cmake/cuda_host_compiler.cmake` guard only refuses a GNU C++ compiler newer than nvcc's GNU host compiler, so this MSVC path configures without a GNU toolchain. |
 | Build system | CMake `3.31.12`, Ninja `1.13.2` |
 | Configure | Release, `HYPERCINE_ENABLE_CUDA=ON`, `CMAKE_CUDA_ARCHITECTURES=52`, `HYPERCINE_BUILD_UPSTREAM=ON`, `HYPERCINE_BUILD_TESTS=ON`, `HYPERCINE_BUILD_BENCHMARKS=OFF`, CUDA 12.8 `nvcc` |
@@ -146,7 +146,7 @@ Focused subset details:
 - One fresh-process `hypercine_m4_resolution_probe identity 1920 1080` run:
   `ok=0` (`decoder_pixels=0`, `max_diff=219`, `psnr=44.465986`). The encoded
   packet stages were all `1` (`coeff=len=payload=sample=streamed=multistream=
-  gpulowpass=1`, `mismatch_at=-1`); `gpu_decoded` was the known-correct
+  gpulowpass=1`, `mismatch_at=-1`); `gpu_decoded` was the previously observed matching
   `c5e0e052be84a807a899d0501fa73f93bbe9d67e0f1c9e5cfdef97a3ffee54a0` while
   `cpu_decoded` was `d3c31a09448d2912ab769ca67092bb9030df961057f0635efd9b4f0509a115c4`.
   This is one diagnostic sample of the decoder-pixel instability, not a rate.
@@ -166,7 +166,7 @@ rerun here; §1–§10 remain the dated 2026-12-19 full M4 record for `58e43ae9`
 | `cuobjdump` | CUDA 12.8 build (`V12.8.90`) |
 | Host compiler | MSVC 19.44.35229.0, Release |
 | Build system | CMake 3.31.12, Ninja 1.13.2 |
-| Host | Windows 11 Pro `10.0.26100` x64 guest, AMD EPYC 7601, 16 logical processors |
+| Host | Windows 11 `10.0.26100` x64 guest |
 
 The build configured with `HYPERCINE_ENABLE_CUDA=ON`,
 `CMAKE_CUDA_ARCHITECTURES=52`, `HYPERCINE_BUILD_UPSTREAM=ON`,
@@ -240,7 +240,7 @@ Across all 20 runs:
 - Device memory used is `53,542,912` B before and `57,737,216` B after
   (`free 3,899,588,608` B before, `3,895,394,304` B after). No CUDA error or
   allocation failure occurred in any run.
-- Correct decoded pixel hash:
+- Matching decoded pixel hash in repeatability controls (not an independent SDK oracle):
   `c5e0e052be84a807a899d0501fa73f93bbe9d67e0f1c9e5cfdef97a3ffee54a0`.
 
 Every failing run still had byte-identical encoded packets (`sample=1`), and
@@ -325,14 +325,14 @@ was not used as a gate source for this bounded receipt; the bounded probes in
 ## 8. Gate status for this measured slice (base 58e43ae9, 2026-12-19)
 
 These gate rows are the 2026-12-19 M4 measurements and are not a gate
-result for current main (`4a024281`); see §0.
+result for the later main snapshots in §0; the focused 2026-12-31 result is separate.
 
 | Gate | Status | Basis |
 | --- | --- | --- |
 | **G0 buildable** | **PASS** for pinned CUDA 12.8 and explicit `sm_52` | 213/213 Ninja steps, `sm_52` ELF and PTX present (§1–§2) |
 | **G1 launches kernels** | **PASS** | Probe kernels and focused CUDA tests execute on the device (§4–§7) |
 | **G2 strict encode equivalence** | **PASS** for the exercised 1080p synthetic configurations | `coeff`/`len`/`payload`/`sample`/`streamed`/`multistream`/`gpulowpass` all `1` in 20/20 identity runs; `bitstream_match=1` in 4/4 pipeline runs |
-| **G2P original-SDK pixel equality** | **NOT QUALIFIED** | Frozen decoder pixels differ in 6/20 identity runs and 1/4 pipeline runs on identical packets |
+| **G2P original-SDK pixel equality** | **NOT QUALIFIED** | Frozen-decoder repeatability fails in 6/20 identity runs; 1/4 pipeline runs fails its PSNR gate despite packet equality. Neither is an independent original-SDK pixel oracle. |
 | **G3 repeated stateful 1080p** | **NOT QUALIFIED** | Depends on the unstable pixel gate above |
 | **G4 4K** | **NOT_RUN** in this bounded slice | No 4K configuration was measured here |
 | **G5 8K 3 slots x 4 streams** | **FAIL (hard)** | `UNSUPPORTED_RESOURCE_BOUND`, requested `33178624` B vs free `24838144` B (§6) |
