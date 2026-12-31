@@ -1485,6 +1485,11 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                 python_text, '-B', str(source / 'tools/compat_qualification.py'),
                 '--verify', str(source / 'tests/compatibility/matrix.json'),
                 '--fixtures', str(source / 'tests/fixtures')],
+            'compat_qualification_windows_record': [
+                python_text, '-B', str(source / 'tests/test_compat_windows_matrix.py')],
+            'compat_qualification_windows_record_optimized': [
+                python_text, '-B', '-O',
+                str(source / 'tests/test_compat_windows_matrix.py')],
         }
         for name, command in compat.items():
             labels, timeout = runner.COMPAT_COMMAND_PROPERTIES[name]
