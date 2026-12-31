@@ -120,10 +120,13 @@ validator). Geometries include 128, 256 and 1920x1088 (the 1088 height carries
 the odd L3 geometry already present in the 1080p reference).
 
 `--gpu-required` makes a missing device a hard failure; without it a missing
-device is a CTest skip (`SKIP_RETURN_CODE 77`). It is also a hard failure when
-the selected device is **software**: `DeviceInfo::software_device` is derived from
-`VkPhysicalDeviceType`, so a CPU implementation (Mesa `llvmpipe`, a virtual GPU)
-cannot satisfy a GPU-required run. The device line prints the type explicitly:
+device is a CTest skip (`SKIP_RETURN_CODE 77`). It is also a hard failure unless
+the selected device is an explicit **physical GPU type**: only
+`VK_PHYSICAL_DEVICE_TYPE_DISCRETE_GPU` or
+`VK_PHYSICAL_DEVICE_TYPE_INTEGRATED_GPU` with `software=0` satisfy a
+GPU-required run. A CPU implementation (Mesa `llvmpipe`), a virtual GPU, an
+other/unknown type, or any device flagged `software=1` is refused. The device
+line prints the type explicitly (one unambiguous line per device-bearing run):
 
 ```
 Vulkan device: NVIDIA A2 (vendor 0x10de, device 0x25b6, api 1.3.277, compute family 0)
