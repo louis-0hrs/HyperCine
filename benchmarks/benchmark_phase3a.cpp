@@ -214,11 +214,21 @@ void WritePhase3AResultJson(std::ostringstream& json, const hypercine::Phase3ARe
          << indent << "    \"cpu_core_sec_per_wall_sec\": " << r.cpu.cpu_core_sec_per_wall_sec << "\n"
          << indent << "  },\n"
          << indent << "  \"memory_bytes\": {\n"
-         << indent << "    \"vram_before_bytes\": " << r.vram_before_bytes << ",\n"
-         << indent << "    \"vram_after_init_bytes\": " << r.vram_after_init_bytes << ",\n"
-         << indent << "    \"vram_mid_run_bytes\": " << r.vram_mid_run_bytes << ",\n"
-         << indent << "    \"vram_end_run_bytes\": " << r.vram_end_run_bytes << ",\n"
-         << indent << "    \"vram_after_destroy_bytes\": " << r.vram_after_destroy_bytes << ",\n"
+         << indent << "    \"vram_before_bytes\": ";
+    hypercine::detail::WriteVramSnapshotBytes(json, r.vram_before_bytes);
+    json << ",\n"
+         << indent << "    \"vram_after_init_bytes\": ";
+    hypercine::detail::WriteVramSnapshotBytes(json, r.vram_after_init_bytes);
+    json << ",\n"
+         << indent << "    \"vram_mid_run_bytes\": ";
+    hypercine::detail::WriteVramSnapshotBytes(json, r.vram_mid_run_bytes);
+    json << ",\n"
+         << indent << "    \"vram_end_run_bytes\": ";
+    hypercine::detail::WriteVramSnapshotBytes(json, r.vram_end_run_bytes);
+    json << ",\n"
+         << indent << "    \"vram_after_destroy_bytes\": ";
+    hypercine::detail::WriteVramSnapshotBytes(json, r.vram_after_destroy_bytes);
+    json << ",\n"
          << indent << "    ";
     hypercine::detail::WriteVramUsageJson(json, r);
     json << ",\n"
@@ -421,27 +431,37 @@ int main(int argc, char** argv) {
     const auto stab1080 = run_stability(1920, 1080, 1000);
     const auto stab4k = run_stability(3840, 2160, 300);
     const auto stab8k = run_stability(7680, 4320, 100);
+    const auto leak_after_destroy = [](const hypercine::Phase3AResult& r)
+        -> std::optional<int64_t> {
+        if (!r.vram_before_bytes || !r.vram_after_destroy_bytes) return std::nullopt;
+        return static_cast<int64_t>(*r.vram_after_destroy_bytes) -
+               static_cast<int64_t>(*r.vram_before_bytes);
+    };
+    const auto print_leak = [](const std::optional<int64_t>& leak) {
+        if (leak) std::cout << *leak;
+        else std::cout << "unavailable";
+    };
     std::cout << "  1080p (1000 frames): ok=" << stab1080.ok
               << " fps=" << stab1080.sustained_fps
               << " first_q_fps=" << stab1080.first_quarter_fps
               << " last_q_fps=" << stab1080.last_quarter_fps
-              << " vram_leak_after_destroy="
-              << (static_cast<int64_t>(stab1080.vram_after_destroy_bytes) - static_cast<int64_t>(stab1080.vram_before_bytes))
-              << " bytes\n";
+              << " vram_leak_after_destroy=";
+    print_leak(leak_after_destroy(stab1080));
+    std::cout << " bytes\n";
     std::cout << "  4K    (300 frames):  ok=" << stab4k.ok
               << " fps=" << stab4k.sustained_fps
               << " first_q_fps=" << stab4k.first_quarter_fps
               << " last_q_fps=" << stab4k.last_quarter_fps
-              << " vram_leak_after_destroy="
-              << (static_cast<int64_t>(stab4k.vram_after_destroy_bytes) - static_cast<int64_t>(stab4k.vram_before_bytes))
-              << " bytes\n";
+              << " vram_leak_after_destroy=";
+    print_leak(leak_after_destroy(stab4k));
+    std::cout << " bytes\n";
     std::cout << "  8K    (100 frames):  ok=" << stab8k.ok
               << " fps=" << stab8k.sustained_fps
               << " first_q_fps=" << stab8k.first_quarter_fps
               << " last_q_fps=" << stab8k.last_quarter_fps
-              << " vram_leak_after_destroy="
-              << (static_cast<int64_t>(stab8k.vram_after_destroy_bytes) - static_cast<int64_t>(stab8k.vram_before_bytes))
-              << " bytes" << std::endl;
+              << " vram_leak_after_destroy=";
+    print_leak(leak_after_destroy(stab8k));
+    std::cout << " bytes" << std::endl;
 
     // Write JSON report
     std::ostringstream json;

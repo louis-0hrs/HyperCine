@@ -2364,7 +2364,7 @@ Phase3AResult RunPhase3A(const Phase3AConfig& cfg,
         return total_bytes - free_bytes;
     };
     const auto vram_before = query_used_vram();
-    res.vram_before_bytes = vram_before.value_or(0);
+    res.vram_before_bytes = vram_before;
     res.host_rss_before_bytes = QueryProcessWorkingSetBytes();
 
     res.slot_selection = SelectPhase2DFrameSlots(
@@ -2552,7 +2552,7 @@ Phase3AResult RunPhase3A(const Phase3AConfig& cfg,
     }
 
     const auto vram_after_init = query_used_vram();
-    res.vram_after_init_bytes = vram_after_init.value_or(0);
+    res.vram_after_init_bytes = vram_after_init;
     detail::SetMeasuredVramUsage(res, vram_before, vram_after_init);
     res.slot_vram_bytes = res.slot_selection.per_slot_vram_bytes * static_cast<size_t>(num_slots);
     const size_t max_px = static_cast<size_t>(width) * static_cast<size_t>(height);
@@ -2922,7 +2922,7 @@ Phase3AResult RunPhase3A(const Phase3AConfig& cfg,
                     nvml_sampler.Start();
                 }
                 if (next_submit_frame == eff_warmup + cfg.frames / 2) {
-                    res.vram_mid_run_bytes = HyperCine_QueryUsedVramBytes();
+                    res.vram_mid_run_bytes = query_used_vram();
                     res.host_rss_mid_bytes = QueryProcessWorkingSetBytes();
                 }
 
@@ -3283,12 +3283,12 @@ Phase3AResult RunPhase3A(const Phase3AConfig& cfg,
     const double main_cpu_s1 = CurrentThreadCpuSeconds();
     res.nvml = nvml_sampler.Stop();
 
-    res.vram_end_run_bytes = HyperCine_QueryUsedVramBytes();
+    res.vram_end_run_bytes = query_used_vram();
     res.host_rss_end_bytes = QueryProcessWorkingSetBytes();
 
     cleanup_all();
 
-    res.vram_after_destroy_bytes = HyperCine_QueryUsedVramBytes();
+    res.vram_after_destroy_bytes = query_used_vram();
     res.host_rss_after_destroy_bytes = QueryProcessWorkingSetBytes();
 
     if (asm_failed.load() || !res.error.empty()) {

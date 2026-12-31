@@ -25,6 +25,7 @@
 namespace {
 
 using hypercine::diag::CudaMemInfoSnapshot;
+using hypercine::diag::ComputeMeasuredPeakDeviceDelta;
 using hypercine::diag::GpuDiagnosticReport;
 using hypercine::diag::UnavailableMetric;
 using hypercine::diag::VramUsedSnapshot;
@@ -112,11 +113,13 @@ CudaMemInfoSnapshot TakeMemInfo(const std::string& label) {
     return snap;
 }
 
-void AddResultSnapshot(GpuDiagnosticReport* report, const char* label, size_t used_bytes,
-                       bool run_ok) {
-    if (run_ok || used_bytes != 0) {
-        report->result_vram_used_snapshots.push_back({label, static_cast<uint64_t>(used_bytes)});
-    }
+void AddResultSnapshot(GpuDiagnosticReport* report, const char* label,
+                       const std::optional<size_t>& used_bytes) {
+    VramUsedSnapshot snap;
+    snap.label = label;
+    snap.available = used_bytes.has_value();
+    if (used_bytes) snap.used_bytes = static_cast<uint64_t>(*used_bytes);
+    report->result_vram_used_snapshots.push_back(snap);
 }
 
 void FillProvenance(GpuDiagnosticReport* report) {
@@ -343,11 +346,11 @@ int main(int argc, char** argv) {
         std::max({result.host_rss_before_bytes, result.host_rss_mid_bytes,
                   result.host_rss_end_bytes, result.host_rss_after_destroy_bytes});
 
-    AddResultSnapshot(&report, "before_alloc", result.vram_before_bytes, result.ok);
-    AddResultSnapshot(&report, "after_init", result.vram_after_init_bytes, result.ok);
-    AddResultSnapshot(&report, "mid_run", result.vram_mid_run_bytes, result.ok);
-    AddResultSnapshot(&report, "end_run", result.vram_end_run_bytes, result.ok);
-    AddResultSnapshot(&report, "after_destroy", result.vram_after_destroy_bytes, result.ok);
+    AddResultSnapshot(&report, "before_alloc", result.vram_before_bytes);
+    AddResultSnapshot(&report, "after_init", result.vram_after_init_bytes);
+    AddResultSnapshot(&report, "mid_run", result.vram_mid_run_bytes);
+    AddResultSnapshot(&report, "end_run", result.vram_end_run_bytes);
+    AddResultSnapshot(&report, "after_destroy", result.vram_after_destroy_bytes);
     if (result.ok && result.measured_global_vram_delta_bytes) {
         report.measured_vram_delta_available = true;
         report.measured_vram_delta_bytes = *result.measured_global_vram_delta_bytes;
@@ -357,15 +360,15 @@ int main(int argc, char** argv) {
              "before/init cudaMemGetInfo query failed or the signed delta was "
              "outside the int64 range; no estimate is substituted"});
     }
-    if (result.ok && !report.result_vram_used_snapshots.empty()) {
-        const uint64_t baseline = report.result_vram_used_snapshots.front().used_bytes;
-        uint64_t peak = baseline;
-        for (const VramUsedSnapshot& snap : report.result_vram_used_snapshots) {
-            peak = std::max(peak, snap.used_bytes);
-        }
-        if (baseline > 0 && peak >= baseline) {
+    if (result.ok) {
+        uint64_t peak_delta = 0;
+        if (ComputeMeasuredPeakDeviceDelta(report.result_vram_used_snapshots, &peak_delta)) {
             report.measured_peak_device_delta_available = true;
-            report.measured_peak_device_delta_bytes = peak - baseline;
+            report.measured_peak_device_delta_bytes = peak_delta;
+        } else {
+            report.unavailable_metrics.push_back(
+                {"measured_peak_device_delta_bytes",
+                 "before_alloc snapshot unavailable; no estimate is substituted"});
         }
     }
 

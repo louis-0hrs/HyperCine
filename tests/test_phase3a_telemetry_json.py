@@ -45,6 +45,14 @@ MEMORY_KEYS = {
     "total_estimated_vram_bytes",
 }
 
+SNAPSHOT_KEYS = (
+    "vram_before_bytes",
+    "vram_after_init_bytes",
+    "vram_mid_run_bytes",
+    "vram_end_run_bytes",
+    "vram_after_destroy_bytes",
+)
+
 TELEMETRY_MINIMUM_KEYS = {
     "available",
     "sample_count",
@@ -62,6 +70,13 @@ TELEMETRY_MINIMUM_KEYS = {
 # 50, 0, -50 and one failed query, in writer order.
 EXPECTED_DELTAS = (50, 0, -50, None)
 EXPECTED_LEGACY_POSITIVE = (50, 0, 0, None)
+# Positive readings, a measured all-zero set, and two unmeasured sets.
+EXPECTED_SNAPSHOTS = (
+    (100, 150, 150, 150, 150),
+    (0, 0, 0, 0, 0),
+    None,
+    None,
+)
 EXPECTED_ESTIMATE_BYTES = 9999
 
 
@@ -112,6 +127,22 @@ def verify_telemetry(live, partial, failed, missing):
                 "counter status must distinguish no-sample from no-provider")
 
 
+def verify_detailed_snapshots(memory, expected, where):
+    """Detailed writer only: measured zero stays numeric, missing stays null."""
+    missing = set(SNAPSHOT_KEYS) - set(memory)
+    require(not missing, where + ": missing snapshot keys " + repr(sorted(missing)))
+    for offset, key in enumerate(SNAPSHOT_KEYS):
+        value = memory[key]
+        if expected is None:
+            require(value is None, where + ": unmeasured snapshot must be null: " + key)
+        else:
+            require(isinstance(value, int) and not isinstance(value, bool) and
+                    value == expected[offset],
+                    where + ": measured snapshot (including zero) must be numeric: " + key)
+            require(value != memory["total_estimated_vram_bytes"],
+                    where + ": measured snapshot must not be the estimate: " + key)
+
+
 def verify_cases(cases):
     require(isinstance(cases, list), "writer output must be a JSON array")
     require(len(cases) == len(EXPECTED_DELTAS),
@@ -131,6 +162,8 @@ def verify_cases(cases):
         legacy = EXPECTED_LEGACY_POSITIVE[index]
         verify_memory(phase3a["memory_bytes"], delta, legacy, where + " detailed")
         verify_memory(canonical["memory_bytes"], delta, legacy, where + " canonical")
+        verify_detailed_snapshots(phase3a["memory_bytes"],
+                                  EXPECTED_SNAPSHOTS[index], where + " detailed")
     live, partial, failed, missing = [case["phase3a"]["nvml_telemetry"] for case in cases]
     verify_telemetry(live, partial, failed, missing)
 
@@ -188,6 +221,17 @@ def negative_controls(cases):
     erased_clocks[1]["phase3a"]["nvml_telemetry"]["graphics_clock_mhz_mean"] = None
     expect_rejected(erased_clocks, "independent counter failure erases a valid counter")
 
+    zero_snapshot_as_missing = copy.deepcopy(cases)
+    zero_snapshot_as_missing[1]["phase3a"]["memory_bytes"]["vram_before_bytes"] = None
+    expect_rejected(zero_snapshot_as_missing,
+                    "measured zero snapshot reported as missing")
+
+    snapshot_as_estimate = copy.deepcopy(cases)
+    snapshot_as_estimate[3]["phase3a"]["memory_bytes"]["vram_mid_run_bytes"] = \
+        EXPECTED_ESTIMATE_BYTES
+    expect_rejected(snapshot_as_estimate,
+                    "unmeasured snapshot replaced by an estimate")
+
 
 def main():
     require(len(sys.argv) == 2, "usage: test_phase3a_telemetry_json.py <telemetry-binary>")
@@ -199,9 +243,9 @@ def main():
     print("8 real-writer memory records PASS: signed/zero/null deltas kept distinct from "
           "the unchanged slot estimate")
     negative_controls(cases)
-    print("9 negative controls PASS: duplicate, missing, sign-flipped, estimate-as-measured, "
+    print("11 negative controls PASS: duplicate, missing, sign-flipped, estimate-as-measured, "
           "removed field, silent provider, wrong missing-provider reason, zero-as-missing, "
-          "erased counter")
+          "erased counter, zero-snapshot-as-missing, snapshot-as-estimate")
     return 0
 
 

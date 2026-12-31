@@ -15,7 +15,7 @@ namespace diag {
 // Versioned diagnostic sidecar for a bounded Phase3A run. Field names reuse
 // the existing Phase3A vocabulary; estimated values are never presented as
 // measured ones.
-constexpr int kGpuDiagnosticSchemaVersion = 2;
+constexpr int kGpuDiagnosticSchemaVersion = 3;
 
 struct CudaMemInfoSnapshot {
     std::string label;
@@ -28,6 +28,10 @@ struct CudaMemInfoSnapshot {
 
 struct VramUsedSnapshot {
     std::string label;
+    // false when the corresponding Phase3A cudaMemGetInfo query failed.
+    // used_bytes is then emitted as null, never as zero; available + zero is a
+    // real zero-byte reading.
+    bool available = false;
     uint64_t used_bytes = 0;
 };
 
@@ -102,6 +106,12 @@ struct GpuDiagnosticReport {
 };
 
 std::string BuildGpuDiagnosticJson(const GpuDiagnosticReport& report);
+
+// Span of the available Phase3A used-byte snapshots above the available
+// pre-allocation baseline. Returns false when "before_alloc" is missing or
+// unavailable; a measured baseline of 0 bytes is a valid baseline.
+bool ComputeMeasuredPeakDeviceDelta(const std::vector<VramUsedSnapshot>& snapshots,
+                                    uint64_t* out_bytes);
 
 enum class ReportWritePolicy {
     // Fail closed: refuse to touch a path that already exists.

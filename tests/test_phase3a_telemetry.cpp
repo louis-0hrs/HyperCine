@@ -197,20 +197,26 @@ int main() {
         detail::SetMeasuredVramUsage(memory, 100, 150);
         Check(memory.measured_global_vram_delta_bytes == 50 && memory.vram_used_bytes == 50, "positive measured delta");
         detail::SetMeasuredVramUsage(memory, 100, 100);
-        Check(memory.measured_global_vram_delta_bytes == 0 && memory.vram_used_bytes == 0, "measured zero is not estimate");
+        Check(memory.measured_global_vram_delta_bytes == 0 && memory.vram_used_bytes &&
+              *memory.vram_used_bytes == 0, "measured zero is present and not estimate");
         detail::SetMeasuredVramUsage(memory, 150, 100);
-        Check(memory.measured_global_vram_delta_bytes == -50 && memory.vram_used_bytes == 0, "negative global delta preserved");
+        Check(memory.measured_global_vram_delta_bytes == -50 && memory.vram_used_bytes &&
+              *memory.vram_used_bytes == 0, "negative global delta preserved");
         for (auto before : {std::optional<size_t>{}, std::optional<size_t>{100}}) {
             detail::SetMeasuredVramUsage(memory, before, std::nullopt);
-            Check(!memory.measured_global_vram_delta_bytes && memory.vram_used_bytes == 0, "missing after snapshot");
+            Check(!memory.measured_global_vram_delta_bytes && !memory.vram_used_bytes,
+                  "missing after snapshot leaves values absent, not zero");
         }
         detail::SetMeasuredVramUsage(memory, std::nullopt, 100);
-        Check(!memory.measured_global_vram_delta_bytes, "missing before snapshot");
+        Check(!memory.measured_global_vram_delta_bytes && !memory.vram_used_bytes,
+              "missing before snapshot leaves values absent, not zero");
         detail::SetMeasuredVramUsage(memory, 0, 0);
-        Check(memory.measured_global_vram_delta_bytes == 0, "two successful zero snapshots");
+        Check(memory.measured_global_vram_delta_bytes == 0 && memory.vram_used_bytes &&
+              *memory.vram_used_bytes == 0, "two successful zero snapshots");
         if (std::numeric_limits<size_t>::max() > static_cast<uint64_t>(std::numeric_limits<int64_t>::max())) {
             detail::SetMeasuredVramUsage(memory, 0, std::numeric_limits<size_t>::max());
-            Check(!memory.measured_global_vram_delta_bytes, "unrepresentable delta unavailable");
+            Check(!memory.measured_global_vram_delta_bytes && !memory.vram_used_bytes,
+                  "unrepresentable delta unavailable");
         }
 
         for (const char* symbol : {"nvmlInit_v2", "nvmlShutdown", "nvmlDeviceGetHandleByIndex_v2",
@@ -396,6 +402,22 @@ int main() {
             if (index == 1) detail::SetMeasuredVramUsage(result, 100, 100);
             if (index == 2) detail::SetMeasuredVramUsage(result, 150, 100);
             if (index == 3) detail::SetMeasuredVramUsage(result, std::nullopt, 100);
+            // Legacy snapshot validity: positive readings, a measured all-zero
+            // snapshot set, and two unmeasured sets. Writers must preserve
+            // numeric zero vs null; estimates never fill a missing snapshot.
+            if (index == 0) {
+                result.vram_before_bytes = 100;
+                result.vram_after_init_bytes = 150;
+                result.vram_mid_run_bytes = 150;
+                result.vram_end_run_bytes = 150;
+                result.vram_after_destroy_bytes = 150;
+            } else if (index == 1) {
+                result.vram_before_bytes = 0;
+                result.vram_after_init_bytes = 0;
+                result.vram_mid_run_bytes = 0;
+                result.vram_end_run_bytes = 0;
+                result.vram_after_destroy_bytes = 0;
+            }
             result.mean_latency_ms = 3; result.median_latency_ms = 2;
             result.p95_latency_ms = 7; result.p99_latency_ms = 9.125;
             std::ostringstream json;

@@ -4,6 +4,7 @@
 
 #include "gpu_diagnostic_report.h"
 
+#include <algorithm>
 #include <cerrno>
 #include <cstdio>
 #include <iomanip>
@@ -78,6 +79,28 @@ bool StreamIsRegularFile(std::FILE* file) {
 }
 
 }  // namespace
+
+bool ComputeMeasuredPeakDeviceDelta(const std::vector<VramUsedSnapshot>& snapshots,
+                                    uint64_t* out_bytes) {
+    if (!out_bytes) return false;
+    bool baseline_found = false;
+    uint64_t baseline = 0;
+    for (const VramUsedSnapshot& snap : snapshots) {
+        if (snap.available && snap.label == "before_alloc") {
+            baseline_found = true;
+            baseline = snap.used_bytes;
+            break;
+        }
+    }
+    if (!baseline_found) return false;
+    uint64_t peak = baseline;
+    for (const VramUsedSnapshot& snap : snapshots) {
+        if (!snap.available) continue;
+        peak = std::max(peak, snap.used_bytes);
+    }
+    *out_bytes = peak - baseline;
+    return true;
+}
 
 std::string BuildGpuDiagnosticJson(const GpuDiagnosticReport& report) {
     std::ostringstream json;
@@ -164,7 +187,10 @@ std::string BuildGpuDiagnosticJson(const GpuDiagnosticReport& report) {
     for (size_t i = 0; i < report.result_vram_used_snapshots.size(); ++i) {
         const VramUsedSnapshot& snap = report.result_vram_used_snapshots[i];
         json << "      {\"label\": \"" << Escape(snap.label)
-             << "\", \"used_bytes\": " << snap.used_bytes << "}";
+             << "\", \"available\": " << (snap.available ? "true" : "false")
+             << ", \"used_bytes\": ";
+        WriteNullableU64(json, snap.available, snap.used_bytes);
+        json << "}";
         if (i + 1 < report.result_vram_used_snapshots.size()) json << ",";
         json << "\n";
     }
@@ -196,9 +222,9 @@ std::string BuildGpuDiagnosticJson(const GpuDiagnosticReport& report) {
 
     json << "  \"measurement_sources\": {\n";
     json << "    \"cuda_mem_get_info\": \"cudaMemGetInfo device-wide free/total snapshots\",\n";
-    json << "    \"result_vram_used_snapshots\": \"Phase3AResult legacy before/init/mid/end/destroy unsigned snapshots; zero does not prove a successful query\",\n";
+    json << "    \"result_vram_used_snapshots\": \"Phase3AResult before/init/mid/end/destroy device-wide snapshots; per-snapshot available flag, used_bytes is null when the query failed and numeric (including 0) when measured\",\n";
     json << "    \"measured_vram_delta_bytes\": \"Phase3AResult::measured_global_vram_delta_bytes (signed before/init cudaMemGetInfo delta); null when either query failed\",\n";
-    json << "    \"measured_peak_device_delta_bytes\": \"span of Phase3A result snapshots; device-wide observation, not a sampled peak or process-owned allocation\",\n";
+    json << "    \"measured_peak_device_delta_bytes\": \"span of available Phase3A result snapshots above the available before_alloc baseline; device-wide observation, not a sampled peak or process-owned allocation\",\n";
     json << "    \"nvml\": \"optional NVML sampler in Phase3A; per-counter valid sample counts are reported, unavailable counters are null in benchmark JSON\",\n";
     json << "    \"estimated\": \"Phase2D slot-selection arithmetic estimates, never measurements\"\n";
     json << "  },\n";

@@ -466,16 +466,22 @@ struct Phase3AResult {
     size_t min_bitstream_bytes = 0;
     size_t max_bitstream_bytes = 0;
 
-    size_t vram_before_bytes = 0;
-    size_t vram_after_init_bytes = 0;
-    size_t vram_mid_run_bytes = 0;
-    size_t vram_end_run_bytes = 0;
-    size_t vram_after_destroy_bytes = 0;
+    // Device-wide used-byte snapshots. nullopt means the corresponding
+    // cudaMemGetInfo query failed; a present zero is a real measurement.
+    // Writers must emit null for nullopt and the number (including 0) for a
+    // reading, so "not measured" and "measured zero" cannot be confused.
+    std::optional<size_t> vram_before_bytes;
+    std::optional<size_t> vram_after_init_bytes;
+    std::optional<size_t> vram_mid_run_bytes;
+    std::optional<size_t> vram_end_run_bytes;
+    std::optional<size_t> vram_after_destroy_bytes;
     // Global device-use delta, not process-owned allocations or a peak.
     // Unavailable if either cudaMemGetInfo snapshot failed.
     std::optional<int64_t> measured_global_vram_delta_bytes;
     // Compatibility field: positive part of the measured delta, never estimate.
-    size_t vram_used_bytes = 0;
+    // Present iff measured_global_vram_delta_bytes is present; a measured zero
+    // or a negative global delta stores 0 (present, not missing).
+    std::optional<size_t> vram_used_bytes;
     size_t slot_vram_bytes = 0;
     size_t slot_pinned_host_bytes = 0;
 

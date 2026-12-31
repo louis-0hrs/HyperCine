@@ -37,7 +37,7 @@ Explicitly **not** collected here:
   NVML availability and valid-sample counts from the same `Phase3ANvmlTelemetry`
   record.
 
-## Schema (version 2)
+## Schema (version 3)
 
 Top-level keys: `schema`, `schema_version`, `status`, `ok`, `provenance`,
 `device`, `workload`, `memory`, `measurement_sources`, `telemetry`, `failure`,
@@ -46,19 +46,27 @@ Top-level keys: `schema`, `schema_version`, `status`, `ok`, `provenance`,
 Unavailable values are emitted as JSON `null` with an entry in
 `unavailable_metrics`; they are never reported as zero. Estimated values live
 under `memory.estimated` and use the `*_vram_bytes` names, while measured
-values are named `measured_*`.
+values are named `measured_*`. Individual memory entries (`cuda_mem_get_info[]`
+and `result_vram_used_snapshots[]`) carry their own `available` flag instead of
+duplicating per-entry `unavailable_metrics` rows.
 
 `memory` contains:
 
 - `cuda_mem_get_info[]`: device-wide free/total/used at probe boundaries;
-- `result_vram_used_snapshots[]`: Phase3A used-byte snapshots;
+- `result_vram_used_snapshots[]`: Phase3A device-wide used-byte snapshots as
+  `{label, available, used_bytes}`. A successful query has `available: true`
+  and a numeric `used_bytes` (a measured `0` stays numeric); a failed query
+  has `available: false` and `used_bytes: null`, never a zero substitute and
+  never an estimate;
 - `measured_vram_delta_bytes`: the result-reported signed global
   `after_init − before` delta from `Phase3AResult::measured_global_vram_delta_bytes`;
   `null` when either `cudaMemGetInfo` query failed, never an estimate;
 - `measured_vram_delta_scope`: `global_device_usage_delta`;
-- `measured_peak_device_delta_bytes`: maximum legacy result snapshot minus the
-  pre-allocation snapshot; `measured_peak_device_delta_scope` marks it as a
-  snapshot span. This is **device-wide** (includes the probe context and any
+- `measured_peak_device_delta_bytes`: maximum available result snapshot minus
+  the available `before_alloc` snapshot; `measured_peak_device_delta_scope`
+  marks it as a snapshot span. An available baseline of `0` bytes is a valid
+  measurement, not "unavailable"; the value is `null` only when the baseline
+  query failed. This is **device-wide** (includes the probe context and any
   other device user), not process-owned and not a sampled high-water peak;
 - `estimated.*`, `slot_vram_bytes`, `slot_pinned_host_bytes`,
   `host_rss_before_bytes`, `host_rss_peak_observed_bytes`.
@@ -161,8 +169,9 @@ deltas, message escaping and deterministic output.
 ## Tests
 
 `test_gpu_diagnostic_report` (CPU-only, registered with CTest) validates the
-schema names, null-vs-zero semantics, measured/estimated separation, partial
-failure reports, escaping and determinism. It also covers the writer contract
+schema names, null-vs-zero semantics (including a measured-zero snapshot and a
+zero-byte peak baseline), measured/estimated separation, partial failure
+reports, escaping and determinism. It also covers the writer contract
 directly: create-new refuses a pre-existing file byte-identically, explicit
 overwrite replaces it, an empty path and a missing parent fail without creating
 an artifact, a directory is never replaced, and a device path is refused rather

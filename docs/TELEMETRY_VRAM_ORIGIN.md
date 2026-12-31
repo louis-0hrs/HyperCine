@@ -22,25 +22,37 @@ Both real JSON writers share the same memory serializer:
 - `vram_measurement_scope`: `global_device_usage_delta`.
 - `total_estimated_vram_bytes`: unchanged mathematical slot-selection estimate,
   always distinct from measured data.
+- `vram_before_bytes`, `vram_after_init_bytes`, `vram_mid_run_bytes`,
+  `vram_end_run_bytes`, `vram_after_destroy_bytes`: each is a device-wide
+  used-byte reading (a number, including `0`) or `null` when its own
+  `cudaMemGetInfo` query failed. In memory these five fields are
+  `std::optional<size_t>`; only `std::nullopt` means "not measured".
 - Compatibility `vram_used_bytes`: positive part of the measured delta, or null
-  when unavailable; **never** a fallback estimate. In-memory legacy storage
-  remains unsigned/zero when unavailable; consumers must check the optional.
+  when unavailable; **never** a fallback estimate. In memory it is
+  `std::optional<size_t>`: a measured zero or negative global delta stores a
+  present `0`, while a failed query is `std::nullopt`.
 
 Canonical trial summaries count successful measurements only and replace the
 misleading `measured_vram_used_bytes_median` key with
 `measured_global_vram_delta_bytes_median` (signed, null if no valid trials),
 plus `measured_vram_trial_count`. Consumers of the experimental JSON must adopt
 the new summary key and handle nullable memory readings. Historical JSON is not
-rewritten. Legacy raw before/mid/end snapshot fields retain their existing
-zero/error ambiguity; this change qualifies only the before/init delta.
+rewritten. The raw before/init/mid/end/destroy snapshot fields no longer carry
+the zero/error ambiguity: the encoder stores the query result directly instead
+of `value_or(0)`, and both writers emit `null` only for a failed query. A
+present `0` is therefore always a measured zero, distinct from both a missing
+measurement and the estimated `total_estimated_vram_bytes`.
 
 ## Verification
 
 The actual production helper and both extracted real writers are compiled in
 the existing synthetic-provider test. It verifies positive/zero/negative
 changes, successful zero snapshots, independently missing endpoints, stale
-state reset and signed-range bounds. Strict Python parsing checks eight memory
-records, including separate estimates, nullable values and unique JSON keys.
+state reset and signed-range bounds. The extracted detailed writer is driven
+with positive snapshot readings, an all-zero measured snapshot set and two
+unmeasured sets. Strict Python parsing checks eight memory records plus the
+snapshot contract, including measured zero (numeric), not measured (`null`),
+the separate estimate, nullable values and unique JSON keys.
 The existing NVML/p99 coverage remains binding.
 
 ## Cross-trial aggregation and consumer scope (review `6048815961`, item 2)

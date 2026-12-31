@@ -14,6 +14,7 @@
 namespace {
 
 using hypercine::diag::BuildGpuDiagnosticJson;
+using hypercine::diag::ComputeMeasuredPeakDeviceDelta;
 using hypercine::diag::CudaMemInfoSnapshot;
 using hypercine::diag::GpuDiagnosticReport;
 using hypercine::diag::ReportWritePolicy;
@@ -67,8 +68,10 @@ GpuDiagnosticReport PassingReport() {
     unavailable.unavailable_reason = "sampling skipped";
     report.cuda_mem_get_info.push_back(unavailable);
 
-    report.result_vram_used_snapshots.push_back({"after_init", 50});
-    report.result_vram_used_snapshots.push_back({"after_destroy", 0});
+    report.result_vram_used_snapshots.push_back({"before_alloc", true, 0});
+    report.result_vram_used_snapshots.push_back({"after_init", true, 50});
+    report.result_vram_used_snapshots.push_back({"mid_run", false, 0});
+    report.result_vram_used_snapshots.push_back({"after_destroy", true, 0});
     report.measured_vram_delta_available = true;
     report.measured_vram_delta_bytes = -50;
     report.measured_peak_device_delta_available = true;
@@ -92,7 +95,7 @@ GpuDiagnosticReport PassingReport() {
 void PassingReportContract() {
     const std::string json = BuildGpuDiagnosticJson(PassingReport());
     Check(Contains(json, "\"schema\": \"hypercine.gpu_diagnostic\""), "schema name");
-    Check(Contains(json, "\"schema_version\": 2"), "schema version");
+    Check(Contains(json, "\"schema_version\": 3"), "schema version");
     Check(Contains(json, "\"status\": \"PASSED\""), "status");
     Check(Contains(json, "\"available\": true"), "available snapshot");
     Check(Contains(json, "\"free_bytes\": 100"), "free bytes");
@@ -111,6 +114,12 @@ void PassingReportContract() {
     Check(Contains(json, "\"power\": {\"valid_sample_count\": 3}"),
           "partial counter validity");
     Check(Contains(json, "\"measured_peak_device_delta_bytes\": 250"), "measured peak delta");
+    Check(Contains(json, "{\"label\": \"after_destroy\", \"available\": true, "
+                         "\"used_bytes\": 0}"),
+          "measured zero snapshot stays numeric");
+    Check(Contains(json, "{\"label\": \"mid_run\", \"available\": false, "
+                         "\"used_bytes\": null}"),
+          "unavailable snapshot is null, not zero");
     Check(Contains(json, "\"per_slot_vram_bytes\": 10"), "estimated per slot");
     Check(Contains(json, "\"session_workspace_vram_bytes\": 20"), "estimated workspace");
     Check(Contains(json, "\"total_vram_bytes\": 30"), "estimated total");
@@ -161,6 +170,31 @@ void InvalidArgumentsContract() {
     Check(Contains(json, "\"status\": \"INVALID_ARGUMENTS\""), "invalid status");
     Check(Contains(json, "\"message\": \"invalid --width\""), "invalid message");
     Check(Contains(json, "\"code\": null"), "invalid run has no CUDA code");
+}
+
+void PeakDeltaValidityContract() {
+    uint64_t bytes = 0;
+    // A measured zero baseline is valid and must not be treated as "unmeasured".
+    const std::vector<VramUsedSnapshot> zero_baseline = {
+        {"before_alloc", true, 0}, {"after_init", true, 0}, {"after_destroy", true, 0}};
+    Check(ComputeMeasuredPeakDeviceDelta(zero_baseline, &bytes) && bytes == 0,
+          "zero baseline and zero peak are a valid zero delta");
+    const std::vector<VramUsedSnapshot> zero_baseline_peak = {
+        {"before_alloc", true, 0}, {"after_init", true, 100}, {"after_destroy", true, 50}};
+    Check(ComputeMeasuredPeakDeviceDelta(zero_baseline_peak, &bytes) && bytes == 100,
+          "zero baseline still measures the peak");
+    const std::vector<VramUsedSnapshot> unavailable_baseline = {
+        {"before_alloc", false, 0}, {"after_init", true, 100}};
+    Check(!ComputeMeasuredPeakDeviceDelta(unavailable_baseline, &bytes),
+          "unavailable baseline leaves the peak unavailable, never estimated");
+    const std::vector<VramUsedSnapshot> missing_baseline = {
+        {"after_init", true, 100}, {"after_destroy", true, 100}};
+    Check(!ComputeMeasuredPeakDeviceDelta(missing_baseline, &bytes),
+          "missing before_alloc label is not replaced by another snapshot");
+    const std::vector<VramUsedSnapshot> unknown_snapshot = {
+        {"before_alloc", true, 100}, {"mid_run", false, 9999}, {"end_run", true, 150}};
+    Check(ComputeMeasuredPeakDeviceDelta(unknown_snapshot, &bytes) && bytes == 50,
+          "unavailable snapshot never inflates the measured peak");
 }
 
 class TempDirectory {
@@ -288,6 +322,7 @@ int main() {
         FailureReportContract();
         UnavailableMeasuredDeltaContract();
         InvalidArgumentsContract();
+        PeakDeltaValidityContract();
         CreateNewRefusesToOverwrite();
         CreateNewWritesFreshFile();
         OverwriteReplacesExisting();
