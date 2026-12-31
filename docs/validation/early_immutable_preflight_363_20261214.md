@@ -13,20 +13,24 @@ when the branch was created). Source commit
 `2648596171c2e5bc4df1f4f2e328cb7b2596ecc1` adds the workflow step and the
 ordering controls; `f853a02d4249153d0abf5d3d1f83e8a387cbc12b` binds the reviewed
 whole-step inverse to that commit. The table fingerprints the three files that
-carry the change and were the measured source.
+carry the change at the measured source commit `2648596`, using canonical Git
+blob bytes (`git show 2648596:<path>`).
 
 | File | SHA-256 |
 | --- | --- |
-| `.github/workflows/ci-standalone.yml` | `8dd209dea28cf152a45547ebdb6630c605d898296f6439ba688a6a01253fab3d` |
-| `ci/compute_policy/tests/reviewed_step_changes.json` | `0fcfa64051a6db7ea9e1ac5f8c267f4ecdd981066fbdeee9668a631ffecacd18` |
-| `ci/test_standalone_gate.py` | `e736da93cdc8e400cf456ac49df9e6b60b6624f39fb606c6a20d8fb3e1374b10` |
+| `.github/workflows/ci-standalone.yml` | `9dad3f207fa5b6f5088b80922f3ac89affa81dc828c8eeabfbf9f7726d758b76` |
+| `ci/compute_policy/tests/reviewed_step_changes.json` | `dc69d9f2be29d27c53b862d4eae5c3b27e0ed626740f17abd3b19fbec6984605` |
+| `ci/test_standalone_gate.py` | `ea783f20880734dcc679375b56c36283aac86b86abe1c8dbae55b2217dec0496` |
 
 `git diff origin/main..2648596 -- upstream/` is empty, and the direct verifier
 reports **PASS** on `837528ef9e9a55c416e9592ecb54e1c8f1ff9cf8`, the 222-file
 root tree of original SDK commit `11574d0295771edccadd17af14af74a539f924c7`.
 
-This documentation file was added after the measured run. It changed no bound
-source file; the fingerprints above still describe the tested tree.
+This documentation file was added after the measured run. The binding commit
+`f853a02` also postdates the measured source and changes
+`ci/compute_policy/tests/reviewed_step_changes.json`; the fingerprints above
+describe the measured source tree at `2648596`, not later registry or
+documentation commits.
 
 ## Change
 
