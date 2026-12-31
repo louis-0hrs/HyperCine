@@ -525,12 +525,17 @@ llvmpipe, 8 frames, 1920x1088
 Reading these numbers honestly:
 
 - Batching cuts 32 submits/32 waits to 1/1, and P1's 104 per-frame host copies
-  to 16 for eight frames. The device-resident batch's GPU window is 4.8 ms
-  (32 dispatches), but the reported 81.2 fps is end to end: it includes the
-  one-time upload/seed (`setup_ms`) and the batch (`batch_ms`), not the batch
-  alone. **No zero-copy claim is derived**: the batch's `host_transfer_bytes` is
-  0 only once the input is already resident, and the seed that put it there is
-  counted.
+  to 16 for eight frames. The reported `batch` value, 4.800 ms for the
+  device-resident row (32 dispatches), is the harness `batch_ms`: host wall
+  time around one `RunBatch()` submit and its completion wait
+  (`steady_clock`), not a GPU timestamp interval. The harness prints any GPU
+  timestamp window separately as `gpu_batch_ms` (`gpu_batch_ns`, `-1` when
+  timestamps are unavailable); this table does not report that field, so no
+  GPU-time measurement is claimed here. The reported 81.2 fps is end to end:
+  it includes the one-time upload/seed (`setup_ms`) and the batch (`batch_ms`),
+  not the batch alone. **No zero-copy claim is derived**: the batch's
+  `host_transfer_bytes` is 0 only once the input is already resident, and the
+  seed that put it there is counted.
 - With hashing off, `download_color` and `download_bands` are both disabled, so
   no diagnostic read-back occurs. The printed `hash` is then only the unchanged
   FNV-1a initial accumulator (`14650fb0739d0383`), not a digest of the output.
