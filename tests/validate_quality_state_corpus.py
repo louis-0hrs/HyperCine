@@ -74,6 +74,19 @@ def read_manifest(root, profile, suite, records):
     return json.loads(data.decode("utf-8"))
 
 
+def probe_identity(path):
+    """Hash the probe through one bounded snapshot; these bytes are what ran."""
+    try:
+        return verified._hash_artifact(path.parent, path.name, verified.MAX_ARTIFACT_BYTES)
+    except ValueError:
+        raise ValueError("probe missing or unsafe") from None
+
+
+def require_unchanged_probe(path, expected):
+    if probe_identity(path) != expected:
+        raise ValueError("probe binary changed during the replay")
+
+
 def run_probe(argv):
     """Bound retained stdout, discard stderr, and terminate a stuck probe."""
     process = subprocess.Popen(argv, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL)
@@ -150,6 +163,26 @@ def replay_manifest(root, profile, enum_value, suite, records, probe):
     return len(frames), transitions
 
 
+def replay_corpus(root, selected, records, probe):
+    """Replay every selected manifest; the probe identity is fixed before frame 1.
+
+    The recorded `probe_sha256` must describe the binary that produced the
+    observations, so it is taken before the first probe launch and re-derived
+    afterwards. A probe replaced mid-run is refused instead of being reported
+    under the digest of its replacement.
+    """
+    probe_sha256 = probe_identity(probe)
+    checked_frames = 0
+    rate_state_transitions = {}
+    for profile, enum_value, suite in selected:
+        count, transitions = replay_manifest(root, profile, enum_value, suite, records, probe)
+        checked_frames += count
+        if suite == "sequence-120f":
+            rate_state_transitions[profile] = transitions
+    require_unchanged_probe(probe, probe_sha256)
+    return checked_frames, rate_state_transitions, probe_sha256
+
+
 class QuietArgumentParser(argparse.ArgumentParser):
     def error(self, message):
         super().error("invalid quality-state arguments")
@@ -196,6 +229,7 @@ def main():
         ["git", "rev-parse", "HEAD"], cwd=source_root, text=True, stderr=subprocess.DEVNULL
     ).strip()
     root = args.corpus.resolve()
+    probe = args.probe.resolve()
     records, transfer_sha = read_transfer(root)
     selected = manifest_selection(records)
     for index, (rel, (size, expected)) in enumerate(records.items(), 1):
@@ -211,17 +245,12 @@ def main():
                     "tests/validate_windows_reference.py", "tools/verify_windows_sdk_corpus.py",
                     "tools/p6_output_paths.py"]
     source_hashes = {name: digest(source_root / name) for name in source_paths}
-    checked_frames = 0
-    rate_state_transitions = {}
-    for profile, enum_value, suite in selected:
-        count, transitions = replay_manifest(root, profile, enum_value, suite, records, args.probe)
-        checked_frames += count
-        if suite == "sequence-120f":
-            rate_state_transitions[profile] = transitions
+    checked_frames, rate_state_transitions, probe_sha256 = replay_corpus(
+        root, selected, records, probe)
 
     print(json.dumps({"status": "PASS", "manifest_count": len(selected), "checked_frames": checked_frames,
                       "transfer_sha256": transfer_sha, "transfer_files": len(records),
-                      "transfer_bytes": sum(size for size, _ in records.values()), "probe_sha256": digest(args.probe), "compiler": compiler,
+                      "transfer_bytes": sum(size for size, _ in records.values()), "probe_sha256": probe_sha256, "compiler": compiler,
                       "source_commit": source_commit,
                       "rate_state_transitions_observed": rate_state_transitions,
                       "source_sha256": source_hashes}, indent=2))

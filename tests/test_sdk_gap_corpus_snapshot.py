@@ -13,10 +13,12 @@ import contextlib
 import hashlib
 import importlib.util
 import json
+import os
 from pathlib import Path
 import sys
 import tempfile
 import unittest
+from unittest import mock
 from unittest.mock import patch
 
 TOOLS = Path(__file__).resolve().parents[1] / 'tools'
@@ -102,6 +104,88 @@ class Fixture(unittest.TestCase):
 
         with patch.object(paths.Directory, 'file', controlled):
             yield state
+
+
+class SymlinkBoundary(Fixture):
+    """A path resolved through a link is refused even when its bytes match."""
+
+    def symlink(self, target, link, directory=False):
+        # The link is fixture plumbing. A Windows host without the symlink
+        # privilege cannot run these controls at all, so that one error is a
+        # skip; every other OSError is a real fixture failure and propagates.
+        try:
+            os.symlink(target, link, target_is_directory=directory)
+        except OSError as error:
+            if os.name == 'nt' and getattr(error, 'winerror', None) == 1314:
+                self.skipTest('Windows symlink privilege is unavailable')
+            raise
+
+    def test_artifact_resolving_through_a_symlink_is_refused(self):
+        """The pinned bytes come from the snapshot read, not from the path."""
+        target = self.root / MANIFEST
+        data = target.read_bytes()
+        pin = self.index[MANIFEST]
+        self.assertEqual(pin, (len(data), digest(data)))
+        aside = self.root / 'elsewhere' / 'manifest.json'
+        aside.parent.mkdir()
+        aside.write_bytes(data)
+        target.unlink()
+        self.symlink(aside, target)
+        # A plain path read still finds the exact pinned bytes; only the
+        # no-follow snapshot read can refuse this artifact.
+        self.assertEqual(digest(target.read_bytes()), pin[1])
+        with self.assertRaises(SystemExit) as caught:
+            corpus.load_source_manifest(self.root, self.index)
+        self.assertNotIn(str(self.root), str(caught.exception))
+
+    def test_artifact_under_a_linked_parent_directory_is_refused(self):
+        """A linked parent directory is path syntax, not a retained artifact."""
+        parent = self.root / 'low'
+        moved = self.root / 'real' / 'low'
+        moved.parent.mkdir()
+        parent.rename(moved)
+        self.symlink(moved, parent, directory=True)
+        target = self.root / MANIFEST
+        pin = self.index[MANIFEST]
+        self.assertEqual(digest(target.read_bytes()), pin[1])
+        with self.assertRaises(SystemExit) as caught:
+            corpus.load_source_manifest(self.root, self.index)
+        self.assertNotIn(str(self.root), str(caught.exception))
+
+    def test_unrelated_link_in_the_corpus_root_is_accepted(self):
+        """Refusal follows the opened path components, not any link in the tree."""
+        aside = self.root / 'elsewhere'
+        aside.mkdir()
+        (aside / 'note.txt').write_bytes(b'not on the opened path')
+        self.symlink(aside, self.root / 'unrelated', directory=True)
+        manifest = corpus.load_source_manifest(self.root, self.index)
+        self.assertEqual(manifest['note'], 'original')
+
+    def test_only_a_missing_link_privilege_is_skipped(self):
+        """A denied privilege is an environment limit; any other error is not."""
+        target = self.root / 'real'
+        target.mkdir()
+        denial = OSError(13, 'symlink', str(target))
+        denial.winerror = 1314
+        with mock.patch.object(os, 'name', 'nt'), \
+                mock.patch.object(os, 'symlink', side_effect=denial):
+            with self.assertRaises(unittest.SkipTest) as caught:
+                self.symlink(target, self.root / 'link')
+        self.assertIn('symlink privilege', str(caught.exception))
+        with mock.patch.object(os, 'name', 'nt'), \
+                mock.patch.object(os, 'symlink', side_effect=OSError(2, 'symlink')):
+            try:
+                with self.assertRaises(OSError):
+                    self.symlink(target, self.root / 'link')
+            except unittest.SkipTest:
+                self.fail('only a missing symlink privilege may be skipped')
+        with mock.patch.object(os, 'name', 'posix'), \
+                mock.patch.object(os, 'symlink', side_effect=denial):
+            try:
+                with self.assertRaises(OSError):
+                    self.symlink(target, self.root / 'link')
+            except unittest.SkipTest:
+                self.fail('the privilege skip is Windows-only')
 
 
 class SnapshotIdentity(Fixture):
