@@ -2,9 +2,11 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "encoder_session_config.h"
+#include "filmscan3_backend.h"
 
 #include "hypercine/filmscan3.h"
 
+#include <algorithm>
 #include <limits>
 #include <stdexcept>
 
@@ -362,10 +364,9 @@ EncoderCapabilityResult Evaluate(const EncoderSessionConfig& config, const Encod
 
     // Native planes on a GPU backend this revision cannot serve are refused here,
     // before the geometry validator, the profile matrix, any factory and any
-    // allocation. There is no Metal/CUDA/Vulkan planes frontend, and the base
-    // Frontend::TransformPlanes refuses: answering such a request with BGRA
-    // (reinterpreting plane storage) or with the CPU scalar frontend would change
-    // the source domain the caller asked for, so it is a typed refusal instead.
+    // allocation. A direct frontend experiment does not establish a native
+    // GPU session contract. Reinterpreting planes as BGRA or selecting CPU for
+    // a present GPU would bypass the requested source or backend policy.
     //
     // The refusal is unconditional: a GPU-native request never reads a geometry
     // that this revision cannot serve that way. Cheap pre-checks that already ran
@@ -384,7 +385,7 @@ EncoderCapabilityResult Evaluate(const EncoderSessionConfig& config, const Encod
         result.primary = CapabilityReason::ValidButNotImplemented;
         result.detail =
             "native YUV422p10 plane input is implemented for the CPU scalar session only; "
-            "this backend has no planes frontend and BGRA substitution is refused";
+            "this backend has no admitted native session and BGRA substitution is refused";
         result.allocation_permitted = false;
         return result;
     }
@@ -466,6 +467,42 @@ EncoderCapabilityResult Evaluate(const EncoderSessionConfig& config, const Encod
     const bool gpu_attempt = metal_attempt || cuda_attempt;
     const bool gpu_effective = effective == SessionBackend::Metal || effective == SessionBackend::Cuda ||
                                effective == SessionBackend::Vulkan;
+    // S2: consult the S1 workspace model before any allocation or backend
+    // factory. Its axes keep 8K/12K/17K refusals separate (form, pixel-budget,
+    // sample-cap, workspace-budget) without adding a capability enum. It never
+    // widens admission: kMaxPlaneElements and the existing planning ceiling
+    // remain authoritative. The Metal-only uint32 extent check stays below,
+    // after effective-backend selection and independent of host byte counting.
+    detail::FilmScan3MemoryAdmission memory_admission{};
+    const char* memory_admission_detail = nullptr;
+    if (filmscan3 && FitsInt(config.width) && FitsInt(config.height) &&
+        config.width > 0 && config.height > 0) {
+        std::size_t padding = 0;
+        if (!native_planes && storage_bound) {
+            const auto row = static_cast<std::uint64_t>(config.width) * 4u;
+            if (config.input_stride_bytes >= row &&
+                config.input_stride_bytes - row <= std::numeric_limits<std::size_t>::max())
+                padding = static_cast<std::size_t>(config.input_stride_bytes - row);
+        }
+        std::uint64_t workspace_budget = gpu_effective ? config.gpu_memory_budget_bytes
+                                                       : config.cpu_memory_budget_bytes;
+        if (metal_attempt && device.metal_recommended_working_set_bytes != 0)
+            workspace_budget = std::min(workspace_budget, device.metal_recommended_working_set_bytes);
+        if (cuda_attempt && device.cuda_total_global_memory_bytes != 0)
+            workspace_budget = std::min(workspace_budget, device.cuda_total_global_memory_bytes);
+        const auto budget = workspace_budget > std::numeric_limits<std::size_t>::max()
+            ? std::numeric_limits<std::size_t>::max()
+            : static_cast<std::size_t>(workspace_budget);
+        const FilmScan3Geometry admission_geometry{static_cast<int>(config.width),
+                                                   static_cast<int>(config.height), 0};
+        memory_admission = detail::CheckFilmScan3MemoryAdmission(admission_geometry, budget, padding);
+        if (memory_admission.arithmetic || memory_admission.workspace_budget ||
+            memory_admission.sample_cap || memory_admission.pixel_budget) {
+            result.reasons.memory_budget_exceeded = true;
+            memory_admission_detail = detail::FilmScan3MemoryRefusalName(memory_admission);
+            memory_detail = memory_admission_detail;
+        }
+    }
     const bool backend_blocks_early = result.reasons.backend_not_present && !result.fell_back_to_cpu_scalar;
     if (!backend_blocks_early && (result.outside_qualified_dimension_envelope || (gpu_effective && !gpu_attempt) ||
         ((cpu_attempt || gpu_attempt) && result.geometry_validator_passed && !result.evidence_record))) {
@@ -559,6 +596,8 @@ EncoderCapabilityResult Evaluate(const EncoderSessionConfig& config, const Encod
         }
     }
 
+    if (memory_admission_detail && result.reasons.memory_budget_exceeded)
+        memory_detail = memory_admission_detail;
     const bool reference_blocks = config.require_reference_oracle && !result.reference_qualified;
     const bool backend_blocks = result.reasons.backend_not_present && !result.fell_back_to_cpu_scalar;
     const bool blocked = result.reasons.format_mathematically_invalid ||
@@ -585,7 +624,9 @@ EncoderCapabilityResult Evaluate(const EncoderSessionConfig& config, const Encod
     } else if (result.outside_qualified_dimension_envelope &&
                result.reasons.backend_not_qualified_for_geometry) {
         result.primary = CapabilityReason::BackendNotQualifiedForGeometry;
-        result.detail = "dimensions are outside the qualified implementation envelope";
+        result.detail = memory_admission_detail
+            ? memory_admission_detail
+            : "dimensions are outside the qualified implementation envelope";
     } else if (result.reasons.memory_budget_exceeded) {
         result.primary = CapabilityReason::MemoryBudgetExceeded;
         result.detail = memory_detail;

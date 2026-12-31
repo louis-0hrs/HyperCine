@@ -75,9 +75,13 @@ teardown. Hard termination would require a separately reviewed process boundary.
 
 ## Deterministic verification
 
-Each of the four CTests executes **20 scenarios**, at worker counts **1/2/4/16**
-(80 scenario executions total). No random data or timing-based success oracle is
-used. Negative scenarios require explicit rejection/failure classifications.
+Four `decode_task_graph_workers_*` CTest entries invoke the same
+`test_decode_task_graph` executable at worker counts **1/2/4/16**. Each runs
+**20 scenarios**, for 80 scenario executions across the four entries. These
+entries were the module's full registration at this delivery. See "Current
+registration" for the later gates. No random data or timing-based success
+oracle is used. Negative scenarios require explicit rejection/failure
+classifications.
 
 - A producer is held before writing a non-atomic output-valid flag and value.
   The controller observes the consumer Pending and untouched, then releases the
@@ -163,6 +167,44 @@ reproduction instructions, not results obtained on this Windows host.
 The native MSVC ASan build used `/EHsc /fsanitize=address /Zi` and executable
 linker flags `/INCREMENTAL:NO /DEBUG`, with the toolchain's ASan runtime directory
 on PATH and `ASAN_OPTIONS=halt_on_error=1`.
+
+## Current registration and evidence (2026-12-12)
+
+The tables above are dated host records and stay as written. The graph-only
+configuration (`-DHYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY=ON
+-DHYPERCINE_BUILD_UPSTREAM=OFF`) registered **31 tests** in the independent
+Linux x86_64 audit of PR #504 at
+`b516bdb5eae3e65fc9b074f0856360a597cff4d4`. All 31 passed with zero skips.
+[Independent Linux receipt](https://github.com/louis-0hrs/HyperCine/pull/504#issuecomment-7656757872)
+
+The Windows x86_64 author separately reported 31 registered and 31 passing on
+a graph-only Release build.
+[Windows author receipt](https://github.com/louis-0hrs/HyperCine/issues/147#issuecomment-7655681653)
+
+| Group | Tests |
+| --- | --- |
+| `decode_task_graph_workers_1/2/4/16` | 4 |
+| `decoder_attachment_292_workers_1/2/4/16` | 4 |
+| `scheduler_contract_195_workers_1/2/4/16` | 4 |
+| `scheduler_t1_t2_144_workers_1/2/4/16` | 4 |
+| `scheduler_s2_output_144_workers_1/2/4/16` | 4 |
+| `scheduler_t4_plane_144_workers_1/2/4/8` | 4 |
+| `scheduler_t5_publish_after_stop_144_workers_1/2/4/16` | 4 |
+| `decode_s3_plane` | 1 |
+| `s3_original_replay_protocol` | 1 |
+| `rca160_public_evidence` | 1 |
+
+`s3_original_stage_144` is registered when `HYPERCINE_S3_ORIGINAL_ROOT` is
+configured with a corpus path and Python validation tooling is available. The
+test requires the corpus at runtime. The 31-test inventory leaves the root
+unset. The groups beyond
+the four original tests gate the S3 signed-plane attachment (#292), the RCA-195
+scheduler contract, T1/T2 topology and publication, S2 output completion, T4
+plane dependency with its generation budget, and T5 publication after a
+stop/error decision.
+
+These graph-only results cover synthetic scheduling on the reported Linux and
+Windows hosts. macOS, TSan, GPU and SDK-corpus execution are outside this receipt.
 
 ## Downstream handoff
 

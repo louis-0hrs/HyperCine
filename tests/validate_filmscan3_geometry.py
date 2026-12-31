@@ -10,6 +10,7 @@ import sys
 import hashlib
 import json
 import math
+import operator
 import os
 from pathlib import Path
 import platform
@@ -144,13 +145,16 @@ def probe(executable, path, frames):
 def decoded_psnr(actual_bytes, reference_bytes):
     if not actual_bytes or len(actual_bytes) % 2 or len(reference_bytes) % 2:
         raise ValueError('empty or odd p10 storage')
+    # In little-endian p10 storage the high byte is at most 3. Check both
+    # inputs before allocating the native-endian arrays.
+    if (len(actual_bytes) != len(reference_bytes)
+            or max(actual_bytes[1::2]) > 3 or max(reference_bytes[1::2]) > 3):
+        raise ValueError('invalid decoded p10 values/length')
     actual = array.array('H', actual_bytes)
     expected = array.array('H', reference_bytes)
     if sys.byteorder != 'little':
         actual.byteswap();expected.byteswap()
-    if len(actual) != len(expected) or any(value > 1023 for value in actual) or any(value > 1023 for value in expected):
-        raise ValueError('invalid decoded p10 values/length')
-    square = sum((int(a)-int(b))**2 for a, b in zip(actual, expected))
+    square = sum(delta * delta for delta in map(operator.sub, actual, expected))
     psnr = 10*math.log10(1023.0**2*len(actual)/square) if square else math.inf
     if psnr <= 35:
         raise ValueError('4K p10 PSNR <=35 dB: ' + str(psnr))

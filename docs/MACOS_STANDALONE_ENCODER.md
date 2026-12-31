@@ -231,10 +231,13 @@ The implemented conservative contract is:
 - Height in [24,4096], divisible by **8**. Every forward input height is even;
   the last input has >=6 rows and the final LL has >=3. Final band heights may
   be odd. Other widths/heights are rejected with a diagnostic, not rounded.
-- `width*height <= 2,097,152` pixels. Individual padded plane storage has the
-  same element cap. This intentional resource budget permits 1920x1080 and
-  2048x1024; UHD 4K/8K are rejected rather than advertised. There is no claimed
-  production certification for all legal geometry combinations.
+- The legacy fixed-Q2 frame budget of `width*height <= 2,097,152` pixels
+  permits 1920x1080 and 2048x1024 and rejects UHD 4K and 8K.
+  Padded plane storage has a separate limit of 8,294,400 elements per plane
+  (`kMaxPlaneElements`, including stride padding). The
+  `standalone_geometry` stage pins the 3840x2160 refusal of the legacy
+  `EncodeBgra` path with its exact message and the successful separate
+  `FilmScan3Encoder` session on the same frame.
 - Stride and supplied bytes must cover `(height-1)*stride + width*4`, with
   explicit `size_t` overflow checks. Last-row trailing padding is optional.
   Plane storage remains 32-byte aligned and row strides multiples of 16 bytes.

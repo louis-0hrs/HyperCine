@@ -3,6 +3,9 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #pragma once
 #include "hypercine/filmscan3.h"
+#include "filmscan3_memory.h"
+#include "../cpu/quantize.h"
+#include <cstdint>
 #include <memory>
 #include <string>
 #include <stdexcept>
@@ -45,6 +48,32 @@ struct Frontend {
     // The base implementation refuses, so a backend without a native planes
     // path cannot silently treat BGRA storage as 10-bit planes.
     virtual FrontendFrame TransformPlanes(const Planes&, bool audit=false);
+    // True only when a second frame's wavelet can run while the first is packed.
+    // Submit/Complete throw unless an implementation overrides both.
+    virtual bool OverlapsNextFrame() const noexcept { return false; }
+    virtual void SubmitTransform(const uint8_t*, std::size_t, int, int, std::size_t, bool audit=false) {
+        (void)audit;
+        throw std::logic_error("frontend cannot overlap a following frame");
+    }
+    virtual FrontendFrame CompleteTransform() {
+        throw std::logic_error("frontend cannot overlap a following frame");
+    }
+    // Waits out a submit and discards any staged input and borrowed frame.
+    // Safe after FinishInputStage, even when no command is in flight.
+    virtual void AbandonTransform() noexcept {}
+    // A new encode call may drop a completed borrow before its first submission.
+    // Do not release between overlapping submissions while the host packs it.
+    virtual void ReleaseBorrowedFrame() noexcept {}
+    // Copy the next input into the idle Metal buffer without committing it.
+    // The source must stay unchanged until FinishInputStage. A frontend that
+    // does not overlap throws. Finish is a no-op when nothing is staged.
+    virtual void BeginInputStage(const uint8_t*, std::size_t, int, int, std::size_t) {
+        throw std::logic_error("frontend cannot stage an input");
+    }
+    virtual void FinishInputStage() {}
+    // A session binds its host quantizer before any packet is prepared.
+    // The writer retrieves it once per frame, outside the band loop.
+    virtual BlockQuantizer Quantizer() const noexcept { return QuantizeFilmScan3Block; }
     virtual bool ProfileHost() const { return false; }
     virtual void RecordHostTiming(const HostTiming&) {}
 };
@@ -53,16 +82,42 @@ struct MetalTiming {
     double submit_ms=0, wait_ms=0;
     std::size_t peak_buffer_bytes=0, peak_device_allocated_bytes=0;
     unsigned color_dispatches=0, wavelet_dispatches=0;
+    // One upload copy per BGRA frame or per native plane (active rows only).
     unsigned command_buffers=0, waits=0, buffer_allocations=0, upload_copies=0, readback_copies=0;
+    unsigned overlapped_upload_copies=0; // staged while the next command is in flight
     std::size_t uploaded_bytes=0, readback_bytes=0;
     double allocation_ms=0, batch_gpu_ms=0;
+    // Internal workspace-replacement observation. Zero until the first
+    // successful geometry/stride change; a refused replacement leaves the last
+    // successful values untouched. Device sizes are device-wide, not a session sum.
+    std::size_t replacement_overlap_bytes=0, peak_replacement_overlap_bytes=0;
+    std::size_t replacement_device_allocated_bytes=0, replacement_device_delta_bytes=0;
+    std::size_t post_switch_device_allocated_bytes=0;
+    unsigned workspace_generation=0;
     HostTiming host;
 };
 std::shared_ptr<Frontend> CpuFrontend();
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry);
-// Session-bound ISA policy: the requested value is resolved exactly once here, so
-// the session keeps its kernel even if the process-global NEON default changes.
+// Explicit wavelet choices are session-bound; Auto follows the global preference.
 std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry, WaveletIsa);
+// Color conversion is independent of the wavelet policy. On an Apple CPU the
+// ordinary session uses the NEON kernel. Every other build stays scalar, and
+// an explicit Cg709Isa::Scalar still selects the scalar kernel.
+enum class Cg709Isa { Scalar, Neon };
+inline Cg709Isa DefaultCpuCg709() noexcept {
+#if defined(__APPLE__) && defined(__ARM_NEON)
+    return Cg709Isa::Neon;
+#else
+    return Cg709Isa::Scalar;
+#endif
+}
+std::shared_ptr<Frontend> CpuFrontend(FilmScan3Geometry, WaveletIsa, Cg709Isa);
+#if defined(__ARM_NEON)
+Planes ConvertFilmScan3BgraNeon(const uint8_t*, std::size_t, int, int, std::size_t);
+// Internal row kernel; callers supply one complete BGRA row of even width
+// and destination space for width Y and width/2 samples per chroma plane.
+void ConvertCg709NeonRow(const uint8_t*, int width, int16_t* y, int16_t* cr, int16_t* cb);
+#endif
 // Internal test modes exercise the parity gate itself; neither is a production
 // selection API and both must make the complete-sample comparison fail.
 enum class CudaTestMode { Normal, SkipKernel, AlterOutput };
@@ -74,7 +129,32 @@ std::shared_ptr<Frontend> MetalFrontend(); // throws if disabled/device/pipeline
 // Geometry-carrying Metal frontend. Same failure contract: it throws rather than
 // degrading, so an explicitly requested Metal backend cannot silently become CPU.
 std::shared_ptr<Frontend> MetalFrontend(FilmScan3Geometry);
+// Internal native-plane verification only. No public backend or session selection.
+std::shared_ptr<Frontend> MetalNativePlaneFrontend(FilmScan3Geometry);
 MetalTiming ReadMetalTiming(const Frontend&);
+// S3: per-frontend Metal workspace admission facts. Zero fails closed, except
+// process_available_bytes == 0, which means the OS reports no per-process limit
+// (os_proc_available_memory is unavailable on macOS); the precheck then falls
+// back to physical_memory_bytes. current_allocated_bytes is device-wide, so it
+// is only a conservative guard, not an exact session total. Internal only.
+struct MetalWorkspaceFacts {
+    std::uint64_t max_buffer_length_bytes = 0;
+    std::uint64_t recommended_working_set_bytes = 0;
+    std::uint64_t physical_memory_bytes = 0;
+    std::uint64_t current_allocated_bytes = 0;
+    std::uint64_t process_available_bytes = 0;
+};
+// Installs the already-admitted caller ceiling for the next workspace
+// replacement. ~0 means no tighter caller ceiling than the device recommendation.
+// Per-frontend only: no process-global switch, no public API/ABI change.
+void SetMetalWorkspaceBudget(Frontend&, std::uint64_t);
+MetalWorkspaceFacts ReadMetalWorkspaceFacts(const Frontend&);
+// Test seams: replace the effective facts (complete snapshot), return to live
+// device facts, or let the next n Prepare buffer allocations succeed before
+// allocation n+1 throws std::bad_alloc without allocating. Zero disables.
+void SetMetalWorkspaceLimitsForTests(Frontend&, const MetalWorkspaceFacts&);
+void ClearMetalWorkspaceLimitsForTests(Frontend&);
+void FailMetalWorkspaceAllocationAfter(Frontend&, unsigned);
 // Shared pyramid construction for the BGRA and native-planes entries. Keeps a
 // single wavelet chain: a second copy would let the two entries drift.
 FrontendFrame WaveletPyramid(Frontend&, Planes, bool audit=false);
@@ -87,20 +167,44 @@ std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend, MetalFactory = MetalF
 // Geometry-aware selection. MetalOrCpu keeps the requested geometry in its CPU
 // fallback instead of reverting to the 1080p default.
 std::shared_ptr<Frontend> SelectFrontend(FilmScan3Backend, FilmScan3Geometry);
+// S2: checked S1 workspace admission, evaluated before any allocation and
+// before any backend factory. It reports the separate refusal axes without a
+// new capability enum; `workspace_budget_bytes` is the declared resident
+// ceiling and SIZE_MAX means no tighter caller ceiling. Never allocates.
+struct FilmScan3MemoryAdmission {
+    bool form = false;
+    bool arithmetic = false;
+    bool workspace_budget = false;
+    bool sample_cap = false;
+    bool pixel_budget = false;
+    std::size_t resident_bytes = 0;
+    std::size_t sample_capacity_bytes = 0;
+    bool admitted() const noexcept {
+        return !form && !arithmetic && !workspace_budget && !sample_cap && !pixel_budget;
+    }
+};
+FilmScan3MemoryAdmission CheckFilmScan3MemoryAdmission(
+    FilmScan3Geometry geometry,
+    std::size_t workspace_budget_bytes = ~std::size_t{0},
+    std::size_t input_padding_bytes = 0,
+    FilmScan3WorkspaceInput input = FilmScan3WorkspaceInput::Bgra) noexcept;
+const char* FilmScan3MemoryRefusalName(const FilmScan3MemoryAdmission&) noexcept;
 // Encoder-owned geometry snapshot. Factories and BackendSelection keep their
 // original frontend identity for native timing and fault-injection helpers.
 // Only the encoder's private shared_ptr holds this internal adapter; the adapter
 // needs no additional public fields. A later declaration change fails before Transform.
-std::shared_ptr<Frontend> BindFrontend(std::shared_ptr<Frontend>);
+std::shared_ptr<Frontend> BindFrontend(std::shared_ptr<Frontend>,
+    hypercine::detail::CpuIsa quantization = hypercine::detail::CpuIsa::Auto);
 struct FrontendAccess {
-    static void Use(FilmScan3Encoder& encoder, std::shared_ptr<Frontend> frontend) {
+    static void Use(FilmScan3Encoder& encoder, std::shared_ptr<Frontend> frontend,
+                    hypercine::detail::CpuIsa quantization = hypercine::detail::CpuIsa::Auto) {
         if (!encoder.active_) throw std::logic_error("moved-from FilmScan3 encoder is inactive");
         // Injecting is a session-binding operation, not a way to change the
         // session geometry. The declaration is validated on its own first, so a
         // frontend that answers with an impossible shape cannot be installed even
         // into a fresh encoder; then a width/height change against an already
         // bound session is refused while the original frontend stays in place.
-        auto candidate=BindFrontend(std::move(frontend));
+        auto candidate=BindFrontend(std::move(frontend),quantization);
         const FilmScan3Geometry declared=candidate->Geometry();
         if (encoder.frontend_) {
             const FilmScan3Geometry bound=encoder.frontend_->Geometry();

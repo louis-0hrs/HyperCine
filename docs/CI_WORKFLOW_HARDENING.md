@@ -106,9 +106,13 @@ Missing PyYAML or an unusable manifest stops the verifier with status 2 and neve
 
 `ci/compute_policy/tests/test_routing_scope.py` freezes the whole step list of
 six non-Mac jobs and only inverts changes registered in
-`reviewed_step_changes.json`. This work registers **14 whole-step inverses**
+`reviewed_step_changes.json`. This work registers **15 whole-step inverses**
 (one per changed step; `before` is the `main` step, `after` is this head), so the
 frozen digests still reproduce the reviewed baseline rather than being replaced.
+The CPU reference-interpreter pin added `Set up Python` at index 1 of
+`ci-cpu.yml`/`cpu-only-windows-msvc`; registering it as a `before: null`
+inverse keeps the frozen 18-test gate green without touching any baseline hash,
+and an unregistered step, deletion or command drift is still red.
 
 Seven unnamed `uses:` steps in those jobs gained an explicit `name` (and the same
 for the unnamed siblings in `ci-workflow-routing.yml` and `python-compat.yml`).
