@@ -315,9 +315,17 @@ if(HYPERCINE_BUILD_TESTS)
     target_link_libraries(test_scheduler_generation_budget_144
         PRIVATE hypercine_descale_research hypercine_decode_spatial_attachment
                 hypercine_decode_task_graph)
+    # PASS_REGULAR_EXPRESSION alone masks a non-zero exit once the marker
+    # matches. Route these four through the wrapper that prints the marker only
+    # after exit 0 and the marker hit (same gate as #653).
     foreach(workers 1 2 4 16)
         add_test(NAME scheduler_generation_budget_144_workers_${workers}
-                 COMMAND test_scheduler_generation_budget_144 ${workers})
+                 COMMAND "${CMAKE_COMMAND}"
+                     "-DTEST_EXECUTABLE=$<TARGET_FILE:test_scheduler_generation_budget_144>"
+                     "-DTEST_ARGUMENTS=${workers}"
+                     "-DTEST_MARKER=SCHEDULER-GENERATION-BUDGET PASS"
+                     "-DTEST_NAME=scheduler_generation_budget_144_workers_${workers}"
+                     -P "${PROJECT_SOURCE_DIR}/cmake/require_success_marker.cmake")
         set_tests_properties(scheduler_generation_budget_144_workers_${workers} PROPERTIES
             TIMEOUT 180 LABELS "scheduler;validation"
             PASS_REGULAR_EXPRESSION "SCHEDULER-GENERATION-BUDGET PASS")
@@ -330,9 +338,16 @@ if(HYPERCINE_BUILD_TESTS)
     add_executable(test_scheduler_t6_chain_144 test_scheduler_t6_chain_144.cpp)
     target_link_libraries(test_scheduler_t6_chain_144
         PRIVATE hypercine_decode_task_graph)
+    # Same exit-zero-checking marker wrapper as the generation-budget gate:
+    # a T6 binary that prints PASS and exits 1 must fail CTest.
     foreach(workers 1 2 4 16)
         add_test(NAME scheduler_t6_chain_144_workers_${workers}
-                 COMMAND test_scheduler_t6_chain_144 ${workers})
+                 COMMAND "${CMAKE_COMMAND}"
+                     "-DTEST_EXECUTABLE=$<TARGET_FILE:test_scheduler_t6_chain_144>"
+                     "-DTEST_ARGUMENTS=${workers}"
+                     "-DTEST_MARKER=SCHEDULER-T6 PASS"
+                     "-DTEST_NAME=scheduler_t6_chain_144_workers_${workers}"
+                     -P "${PROJECT_SOURCE_DIR}/cmake/require_success_marker.cmake")
         set_tests_properties(scheduler_t6_chain_144_workers_${workers} PROPERTIES
             TIMEOUT 120 LABELS "scheduler;validation"
             PASS_REGULAR_EXPRESSION "SCHEDULER-T6 PASS")
