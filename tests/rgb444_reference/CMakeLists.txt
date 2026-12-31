@@ -35,3 +35,15 @@ add_test(NAME rgb444_p12_entropy
         "${PROJECT_SOURCE_DIR}/benchmarks/results/issue17_rgb444_p12_entropy_model.json")
 set_tests_properties(rgb444_p12_entropy PROPERTIES
     LABELS "cpu;rgb444;entropy;reference" TIMEOUT 300)
+# Issue #17 S4: six malformed inputs must be refused by the S2 reference
+# model and the S3 entropy frontend: truncated payload, one extra payload
+# byte, num_channels=4, precision=10, wrong subband count and wrong band
+# geometry. The unmodified inputs are accepted first.
+add_executable(test_rgb444_p12_negative test_rgb444_p12_negative.cpp)
+target_link_libraries(test_rgb444_p12_negative PRIVATE
+    hypercine_rgb444_reference hypercine_rgb444_entropy hypercine_standalone)
+add_test(NAME rgb444_p12_negative
+    COMMAND test_rgb444_p12_negative
+        "${PROJECT_SOURCE_DIR}/upstream/Example/videos/CFHDsample444.AVI")
+set_tests_properties(rgb444_p12_negative PROPERTIES
+    LABELS "cpu;negative-control;rgb444;reference" TIMEOUT 120)
