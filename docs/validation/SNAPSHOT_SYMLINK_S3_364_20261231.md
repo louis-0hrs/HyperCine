@@ -130,16 +130,23 @@ Native versus mock coverage at this head:
   checks the skip predicate and the fail-closed generic error arm, not a real
   `SeCreateSymbolicLinkPrivilege` denial, and it does not exercise
   `_win_open`, `CreateFileW` or NTFS reparse-point refusal.
-- Native Windows: NOT RUN. A short `exec host=node` attempt against the
-  paired Windows node AgentiVM failed with `gateway request timeout for
-  node.invoke` (node last connected about 24 hours earlier). No native
-  Windows result is claimed, and the Windows reparse-point and privilege paths
-  remain a remaining blocker.
+- Native Windows: RUN on the paired Windows node AgentiVM (Windows x64,
+  Python 3.12.10, git 2.56.0.windows.2, Developer Mode
+  `AllowDevelopmentWithoutDevLicense=1`, medium integrity). `os.symlink`
+  created a real symlink, and direct module runs passed with no skips: SDK
+  gap 12, quality state 16, issue46 28, each normal and `-O`. The three symlink controls therefore ran against real
+  NTFS symlinks and exercised the Windows `Directory`/`_win_open`
+  reparse-point refusal and linked-parent refusal natively. No CTest entry
+  was run on Windows.
+- Still mock only: the denied-privilege arm (a real `winerror` 1314 from
+  `os.symlink`) was not triggered natively because this host has Developer
+  Mode; its skip predicate is covered by the patched test only.
 
 ## Executed evidence
 
-Linux x86_64 CPU/Python lane, Python 3.13.5, CMake 3.31.6, Ninja 1.13,
-31 December 2026. Direct module runs and the registered CTest commands:
+Linux x86_64 CPU/Python lane, CMake 3.31.6, Ninja 1.13, 31 December 2026.
+Direct module runs used Python 3.13.5; the minimal CTest tree resolved Python
+3.12.13. Direct module runs and the registered CTest commands:
 
 - `tests/test_sdk_gap_corpus_snapshot.py`: 12 passed, normal and `-O`;
 - `tests/test_quality_state_corpus.py`: 16 passed, normal and `-O`;
@@ -147,9 +154,14 @@ Linux x86_64 CPU/Python lane, Python 3.13.5, CMake 3.31.6, Ninja 1.13,
 - CTest `quality_state_corpus_contract` (+ `_optimized`) and
   `sdk_gap_corpus_snapshot_contract` (+ `_optimized`): 4/4 passed.
 
+Windows x64 direct-module lane on node AgentiVM, Python 3.12.10, 31 December
+2026: `test_sdk_gap_corpus_snapshot.py` 12 passed, `test_quality_state_corpus.py`
+16 passed, `test_issue46_group_a_verifier.py` 28 passed, each normal and `-O`,
+no skips. CTest was not run on Windows.
+
 Baseline on the same host: the SDK gap module had 8 tests and the quality
 state module had 11; the candidate adds 4 and 5 respectively. No full CTest
-suite, native Windows run, corpus-backed oracle, codec, pixel, GPU or
+suite, Windows CTest run, corpus-backed oracle, codec, pixel, GPU or
 performance result is claimed. The real quality-state oracle and SDK gap
 capture remain `NOT_RUN` without their private corpus. The probe identity
 check is non-atomic as described above; no claim is made that it binds every
@@ -161,7 +173,7 @@ Draft only: no merge, Ready transition, force-push or release. The old stack
 branches and their PRs keep their own owners; #463/#464/#469/#472 are
 superseded by this consolidated candidate where main already covers them.
 
-Remaining blockers: a native Windows run of the new controls on a host where
-the Windows node is connected and the symlink privilege is available; the
-real quality-state oracle and SDK gap capture (`NOT_RUN` without their corpus);
-and a full strict CTest aggregate for this draft.
+Remaining blockers: a native Windows run of the real denied-privilege skip arm
+(host without Developer Mode or elevation); the real quality-state oracle and
+SDK gap capture (`NOT_RUN` without their corpus); CTest registration runs on
+Windows; and a full strict CTest aggregate for this draft.
