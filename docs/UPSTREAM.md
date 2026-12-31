@@ -305,9 +305,11 @@ passed the committed fixture check, then failed the regenerated size gate.
 The 64×64 FilmScan 1 YUY2 gradient measured 3280 vs 3284 bytes progressive
 and 3360 vs 3364 interlaced. Both jobs completed 297 requests. The logs
 alone do not establish pixel equivalence; the cause is the width-below-18
-prefix read in quirk 10, which the [root-cause analysis and Windows
-check](https://github.com/louis-0hrs/HyperCine/issues/16#issuecomment-8235460502)
-confirm. The
+prefix read in quirk 10. The [root-cause
+analysis](https://github.com/louis-0hrs/HyperCine/issues/16#issuecomment-8235460502)
+identifies the upstream out-of-bounds read and reports Linux evidence; it
+includes no new Windows run (the AgentiVM invoke timed out). The Windows check
+is the paragraph in quirk 10 above. The
 [Windows capture](https://github.com/louis-0hrs/HyperCine/issues/16#issuecomment-8208310179)
 found a shorter declared subband at zero-based index 14 in one local launch.
 
