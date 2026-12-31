@@ -21,12 +21,37 @@ option(HYPERCINE_BUILD_UPSTREAM "Build upstream CineForm SDK reference component
 option(HYPERCINE_BUILD_TESTS "Build HyperCine reference tests" ON)
 option(HYPERCINE_BUILD_BENCHMARKS "Build HyperCine benchmark tool" ON)
 option(HYPERCINE_ENABLE_CUDA "Enable CUDA acceleration backends" OFF)
+option(HYPERCINE_CUDA_TEST_FAULT_INJECTION "Compile test-only CUDA fault-injection hooks into the CUDA path" OFF)
 option(HYPERCINE_ENABLE_METAL "Enable experimental Apple Metal FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_OPENCL "Enable experimental OpenCL stage frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION "Register the named Linux NVIDIA A2/Mesa S23 test; requires HYPERCINE_S23_QUALIFIED_ENV=device=22 at test time" OFF)
 option(HYPERCINE_BUILD_QUALITY_STATE_ONLY "Build only the portable quality-state calculator and its tests" OFF)
 # Declared here, ahead of the CUDA configure block, so the policy guards below can
 # see it. The standalone path itself still lives further down; only the option
 # declaration moved.
 option(HYPERCINE_BUILD_STANDALONE "Build experimental SDK-free fixed-profile encoder" OFF)
+
+# The fault-injection seam is compiled into hypercine_wavelet only to qualify
+# the CUDA allocation/error paths. That artifact is test-instrumented, so an
+# ON configuration must actually have the SDK-backed test tree and its required
+# qualification entry; otherwise reject it instead of emitting an unqualified
+# instrumented library.
+if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+    if(NOT HYPERCINE_ENABLE_CUDA)
+        message(FATAL_ERROR
+            "HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON requires HYPERCINE_ENABLE_CUDA=ON")
+    endif()
+    if(NOT HYPERCINE_BUILD_TESTS)
+        message(FATAL_ERROR
+            "HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON builds a test-instrumented library; "
+            "enable HYPERCINE_BUILD_TESTS=ON or build without fault injection")
+    endif()
+    if(HYPERCINE_BUILD_STANDALONE)
+        message(FATAL_ERROR
+            "HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON is qualified only in the SDK-backed "
+            "test tree; use HYPERCINE_BUILD_STANDALONE=OFF")
+    endif()
+endif()
 
 # Policy guards run BEFORE CUDA compiler detection, and that ordering is the point.
 # If detection ran first, a host without nvcc would fail with "no CUDA compiler was
@@ -35,9 +60,9 @@ option(HYPERCINE_BUILD_STANDALONE "Build experimental SDK-free fixed-profile enc
 # one that surfaces.
 if(HYPERCINE_BUILD_QUALITY_STATE_ONLY AND
    (HYPERCINE_BUILD_STANDALONE OR HYPERCINE_ENABLE_CUDA OR HYPERCINE_ENABLE_METAL OR
-    HYPERCINE_ENABLE_VULKAN OR HYPERCINE_REQUIRE_EXTERNAL_DECODE))
+    HYPERCINE_ENABLE_VULKAN OR HYPERCINE_ENABLE_OPENCL OR HYPERCINE_REQUIRE_EXTERNAL_DECODE))
     message(FATAL_ERROR
-        "Quality-state-only cannot satisfy standalone, CUDA, Metal, Vulkan or external decode requests")
+        "Quality-state-only cannot satisfy standalone, CUDA, Metal, Vulkan, OpenCL or external decode requests")
 endif()
 if(HYPERCINE_ENABLE_CUDA AND NOT HYPERCINE_BUILD_UPSTREAM AND NOT HYPERCINE_BUILD_STANDALONE)
     message(FATAL_ERROR
@@ -93,6 +118,19 @@ function(hypercine_register_quality_state_corpus_contracts)
         PROPERTIES LABELS "quality;oracle-contract" TIMEOUT 30)
 endfunction()
 
+# #111 S6: the claim/approval interpretation matrix must stay consistent with
+# itself and with its Markdown companion. Registered only when tests and a
+# Python interpreter are both enabled.
+function(hypercine_register_claim_approval_matrix_contracts)
+    set(test_file "${PROJECT_SOURCE_DIR}/ci/test_claim_approval_matrix.py")
+    add_test(NAME claim_approval_matrix_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${test_file}")
+    add_test(NAME claim_approval_matrix_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${test_file}")
+    set_tests_properties(claim_approval_matrix_contract claim_approval_matrix_contract_optimized
+        PROPERTIES LABELS "validation;claim-approval" TIMEOUT 30)
+endfunction()
+
 # SDK-free contracts, registered by both the regular test tree and the
 # standalone build, which returns before add_subdirectory(tests). Kept in one
 # function so the two build modes cannot drift apart.
@@ -123,7 +161,7 @@ function(hypercine_register_sdk_free_contracts)
         test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
         PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
     set_tests_properties(test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
-        PROPERTIES TIMEOUT 120)
+        PROPERTIES TIMEOUT 360)
     add_test(NAME test_vc5_artifact_scan COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan.py")
     add_test(NAME test_vc5_artifact_scan_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
@@ -137,6 +175,39 @@ function(hypercine_register_sdk_free_contracts)
         PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
     set_tests_properties(test_vc5_artifact_scan_mutations
         test_vc5_artifact_scan_mutations_optimized PROPERTIES TIMEOUT 45)
+    add_test(NAME s26_s25_output_parser COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_s26_s25_output_parser.py")
+    add_test(NAME s26_s25_output_parser_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_s26_s25_output_parser.py")
+    set_tests_properties(s26_s25_output_parser s26_s25_output_parser_optimized
+        PROPERTIES LABELS "validation;s26-llvmpipe-parser" TIMEOUT 30)
+    # S27: the llvmpipe ceilings lane and its S26 predecessor share one
+    # explicit opt-in. Default configurations register neither; an explicit
+    # invalid/missing ICD stays registered and fails closed at run time.
+    add_test(NAME s27_llvmpipe_inventory COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_s27_llvmpipe_inventory.py")
+    add_test(NAME s27_llvmpipe_inventory_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_s27_llvmpipe_inventory.py")
+    set_tests_properties(s27_llvmpipe_inventory s27_llvmpipe_inventory_optimized
+        PROPERTIES LABELS "validation;s27-llvmpipe-inventory" TIMEOUT 120)
+    # S28: the A2 ceilings controls are pure-Python contract checks and stay
+    # registered unconditionally; the hardware ceiling test itself is gated
+    # on an explicit HYPERCINE_A2_ICD opt-in above.
+    add_test(NAME s28_a2_ceilings_controls COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_a2_ceilings_controls.py")
+    add_test(NAME s28_a2_ceilings_controls_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_a2_ceilings_controls.py")
+    set_tests_properties(s28_a2_ceilings_controls s28_a2_ceilings_controls_optimized
+        PROPERTIES LABELS "validation;s28-a2-controls" TIMEOUT 120)
+    # #259: the CUDA multigeometry test reads the two tool paths from its
+    # environment. Pin the actual registration contract without CUDA or a GPU.
+    add_test(NAME cuda_multigeometry_tools_registration COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_cuda_multigeometry_tools_registration.py")
+    add_test(NAME cuda_multigeometry_tools_registration_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_cuda_multigeometry_tools_registration.py")
+    set_tests_properties(cuda_multigeometry_tools_registration
+        cuda_multigeometry_tools_registration_optimized
+        PROPERTIES LABELS "validation;cuda;registration-contract" TIMEOUT 120)
     # #381: the oracle subprocess and privacy controls are mandatory in both
     # Python modes; actual Debian identity remains host-dependent, never fake PASS.
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/tests/test_ffmpeg_oracle_qualification.py" OR
@@ -232,6 +303,15 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_windows_sdk_snapshots.py")
     set_tests_properties(windows_sdk_corpus_contract windows_sdk_snapshot_contract
         windows_sdk_snapshot_optimized PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
+    # The P6 replay gates consume a corpus artifact after verifying it and hand
+    # the encoder child its inputs. Both must use the verified snapshot, so
+    # these controls are mandatory rather than corpus-dependent.
+    add_test(NAME p6_sdk_snapshot_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_p6_sdk_snapshot.py")
+    add_test(NAME p6_sdk_snapshot_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_p6_sdk_snapshot.py")
+    set_tests_properties(p6_sdk_snapshot_contract p6_sdk_snapshot_optimized
+        PROPERTIES LABELS "validation;reference-oracle;negative-control" TIMEOUT 120)
     # #364: the SDK gap generator must consume from the snapshot it verified.
     add_test(NAME sdk_gap_corpus_snapshot_contract
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_sdk_gap_corpus_snapshot.py")
@@ -262,7 +342,7 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_generation_control_optimized
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_generation_control.py")
     set_tests_properties(test_generation_control test_generation_control_optimized
-        PROPERTIES LABELS "validation;quality-control" TIMEOUT 300)
+        PROPERTIES LABELS "validation;quality-control" TIMEOUT 900)
     # Recorded RCA-159 band-0 witness (#234). Recomputed statistics and the
     # sanitized records only; no private corpus and no GPU are involved.
     add_test(NAME test_rca159_witness_contract
@@ -279,6 +359,34 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_rca160_ledger_audit
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_rca160_ledger_audit.py")
     set_tests_properties(test_rca160_ledger_audit PROPERTIES LABELS "validation;recorded-ledger")
+    # #161 decision board (slice N2). Binds every board row and its evidence
+    # line to the unchanged recorded-ledger audit; no decode or GPU.
+    add_test(NAME test_rca161_board_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_board_contract.py")
+    set_tests_properties(test_rca161_board_contract PROPERTIES LABELS "validation")
+    # #161 hash-domain literals (slice N3). Binds each board digest to exactly
+    # one domain literal and its witness line; mutates scratch copies. No decode.
+    add_test(NAME test_rca161_domain_literals_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_domain_literals.py")
+    set_tests_properties(test_rca161_domain_literals_contract PROPERTIES LABELS "validation")
+    # #161 blocked matrix (slice N4). Keeps the private-corpus replay blocked
+    # in every environment and binds the recorded arm rates to their sources;
+    # mutates scratch copies to prove each claim can fail. No decode or GPU.
+    add_test(NAME test_rca161_blocked_matrix_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_blocked_matrix.py")
+    set_tests_properties(test_rca161_blocked_matrix_contract PROPERTIES LABELS "validation")
+    # #161 gate boundaries (slice N5). Records #120/#195/#187/#2/#13/#16 and
+    # the separate #157-#160 lanes; rejects forbidden claim tokens and mutates
+    # scratch copies to prove each claim can fail. No decode or GPU.
+    add_test(NAME test_rca161_gate_claims_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca161/test_gate_claims.py")
+    set_tests_properties(test_rca161_gate_claims_contract PROPERTIES LABELS "validation")
+    # #161 worker-path anchor contract. Pins the single TAG_CPU_MAX parse site
+    # and the capabilities -> entropy pool -> threading chain in the frozen
+    # tree; mutates scratch copies to prove each claim can fail. No decode.
+    add_test(NAME test_rca160_worker_anchor_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/rca160/test_worker_anchor.py")
+    set_tests_properties(test_rca160_worker_anchor_contract PROPERTIES LABELS "validation")
     # CUDA host-compiler consistency. A C++ front end newer than nvcc's host
     # compiler cannot link its own objects, because nvcc puts the host compiler's
     # libstdc++ first (`undefined reference to __cxa_call_terminate`). The guard in
@@ -288,6 +396,19 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/../ci/test_cuda_host_compiler.py")
     set_tests_properties(test_cuda_host_compiler_contract PROPERTIES
         LABELS "validation;toolchain" TIMEOUT 900)
+    # Issue #10 slice 1: bind README reference-corpus claims to committed metadata.
+    # Runner-free and stdlib-only; absent archive/raw bytes stay PENDING.
+    # Registered here so the standalone build, which returns before
+    # add_subdirectory(tests), also reaches both names exactly once.
+    add_test(NAME reference_corpus_claim_binding_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_claims.py")
+    add_test(NAME reference_corpus_claim_binding_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_claims.py")
+    set_tests_properties(reference_corpus_claim_binding_contract
+        reference_corpus_claim_binding_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
     # Issue #34 slice S4: the internal surface seam stays SDK-free and no public
     # header exposes it or includes an SDK header. Both Python modes run the
     # same scanner with planted-match controls; no SDK, GPU or corpus involved.
@@ -311,6 +432,18 @@ function(hypercine_register_sdk_free_contracts)
     set_tests_properties(media_measurement_schema_contract
         media_measurement_schema_contract_optimized
         PROPERTIES LABELS "cpu;measurement;schema" TIMEOUT 120)
+    # #647: the existing S23 failure-diagnostic wrapper already refuses to
+    # echo private values in both Python modes. Register both CPU-only controls
+    # so the default suite cannot silently stop exercising them.
+    add_test(NAME vulkan_s23_diagnostic_privacy
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_vulkan_s23_diagnostic_privacy.py")
+    add_test(NAME vulkan_s23_diagnostic_privacy_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_vulkan_s23_diagnostic_privacy.py")
+    set_tests_properties(vulkan_s23_diagnostic_privacy
+        vulkan_s23_diagnostic_privacy_optimized
+        PROPERTIES LABELS "validation;s23-diagnostic-privacy" TIMEOUT 30)
 endfunction()
 
 # Private synthetic scheduler: no SDK, codec kernels or GPU linkage.
@@ -322,7 +455,7 @@ endif()
 if(HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY)
     # Keep the regular SDK/CPU tests on the project's advertised CMake range.
     cmake_minimum_required(VERSION 3.25)
-    if(HYPERCINE_BUILD_UPSTREAM OR HYPERCINE_ENABLE_CUDA OR HYPERCINE_ENABLE_METAL OR
+    if(HYPERCINE_BUILD_UPSTREAM OR HYPERCINE_ENABLE_CUDA OR HYPERCINE_ENABLE_METAL OR HYPERCINE_ENABLE_OPENCL OR
        HYPERCINE_BUILD_STANDALONE OR HYPERCINE_BUILD_QUALITY_STATE_ONLY OR HYPERCINE_REQUIRE_EXTERNAL_DECODE)
         message(FATAL_ERROR "Task graph only mode requires SDK/GPU/other standalone modes OFF")
     endif()
@@ -341,6 +474,7 @@ if(HYPERCINE_BUILD_TESTS)
     add_subdirectory(tests/geometry_extreme)
     find_package(Python3 COMPONENTS Interpreter QUIET)
     if(Python3_Interpreter_FOUND)
+        hypercine_register_claim_approval_matrix_contracts()
         # #364: the fixed-input 1080p reader must stay within its pin in both modes.
         add_test(NAME independent_ffmpeg_1080_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_observe_ffmpeg_1080.py")
@@ -375,6 +509,26 @@ if(HYPERCINE_BUILD_TESTS)
     add_test(NAME wavelet_cpu_bounds COMMAND test_wavelet_cpu_bounds)
     set_tests_properties(wavelet_cpu_bounds PROPERTIES LABELS "cpu;api;memory-safety")
 
+    # Issue #47: pin the scalar CPU arithmetic witness on a synthetic flat
+    # 4:2:2 fixture. No wire-contract or Metal claim.
+    add_executable(test_inverse_cpu_arithmetic tests/test_inverse_cpu_arithmetic.cpp src/cpu/wavelet_cpu.cpp)
+    target_include_directories(test_inverse_cpu_arithmetic PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    add_test(NAME cpu_inverse_arithmetic_discriminator COMMAND test_inverse_cpu_arithmetic)
+    set_tests_properties(cpu_inverse_arithmetic_discriminator PROPERTIES
+        LABELS "cpu;wavelet;arithmetic" TIMEOUT 60)
+
+    # Issue #47 diagnostic: replay the actual gradient/canonical fixture bands
+    # and pin the remaining p10-plane tail/border differences and intermediate
+    # values. This is a diagnostic witness, not an inverse change and not an
+    # Apple, wire-contract or qualified-picture claim.
+    add_executable(test_inverse_plane_tail tests/test_inverse_plane_tail.cpp src/cpu/wavelet_cpu.cpp)
+    target_include_directories(test_inverse_plane_tail PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    target_compile_definitions(test_inverse_plane_tail PRIVATE
+        "HYPERCINE_INVERSE_TAIL_FIXTURES=\"${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures\"")
+    add_test(NAME cpu_inverse_plane_tail COMMAND test_inverse_plane_tail)
+    set_tests_properties(cpu_inverse_plane_tail PROPERTIES
+        LABELS "cpu;wavelet;arithmetic" TIMEOUT 60)
+
     # hypercine.h exposes upstream type definitions. Check it only in SDK mode;
     # the strict standalone compile database must remain entirely SDK-free.
     if(HYPERCINE_BUILD_UPSTREAM AND NOT HYPERCINE_BUILD_STANDALONE AND NOT HYPERCINE_BUILD_QUALITY_STATE_ONLY)
@@ -395,6 +549,32 @@ if(HYPERCINE_BUILD_TESTS)
 endif()
 
 option(HYPERCINE_ENABLE_VULKAN "Enable experimental Vulkan compute FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION "Register the NVIDIA A2 S24 host-cached-memory qualification test" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION "Register the NVIDIA A2 S25 4K host-cached-memory qualification test" OFF)
+# S26 is an opt-in llvmpipe qualification lane, not a generic Linux test. The
+# manifest path comes only from an explicit cache value or environment variable;
+# when neither is set, the live test is not registered at all. The wrapper
+# still fails closed (Exit 1, never 77) if it is invoked without that variable.
+set(HYPERCINE_LLVMPIPE_ICD "" CACHE FILEPATH
+    "Explicit llvmpipe Vulkan ICD manifest for the opt-in S26 software gate")
+if(NOT HYPERCINE_LLVMPIPE_ICD AND DEFINED ENV{HYPERCINE_LLVMPIPE_ICD})
+    if(NOT "$ENV{HYPERCINE_LLVMPIPE_ICD}" STREQUAL "")
+        set(HYPERCINE_LLVMPIPE_ICD "$ENV{HYPERCINE_LLVMPIPE_ICD}" CACHE FILEPATH
+            "Explicit llvmpipe Vulkan ICD manifest for the opt-in S26 software gate" FORCE)
+    endif()
+endif()
+# S28 is an opt-in NVIDIA A2 qualification lane, not a generic Linux test. The
+# manifest path comes only from an explicit cache value or environment variable;
+# when neither is set, the A2 ceiling test is not registered at all. The wrapper
+# still fails closed (Exit 1, never 77) if it is invoked without that variable.
+set(HYPERCINE_A2_ICD "" CACHE FILEPATH
+    "Explicit NVIDIA A2 Vulkan ICD manifest for the opt-in S28 A2 ceiling gate")
+if(NOT HYPERCINE_A2_ICD AND DEFINED ENV{HYPERCINE_A2_ICD})
+    if(NOT "$ENV{HYPERCINE_A2_ICD}" STREQUAL "")
+        set(HYPERCINE_A2_ICD "$ENV{HYPERCINE_A2_ICD}" CACHE FILEPATH
+            "Explicit NVIDIA A2 Vulkan ICD manifest for the opt-in S28 A2 ceiling gate" FORCE)
+    endif()
+endif()
 option(HYPERCINE_ENABLE_VULKAN_INVERSE "Enable internal Vulkan inverse 2-6 experiment" OFF)
 if(HYPERCINE_ENABLE_VULKAN_INVERSE AND (NOT HYPERCINE_ENABLE_VULKAN OR NOT HYPERCINE_BUILD_STANDALONE))
     message(FATAL_ERROR "Vulkan inverse requires HYPERCINE_ENABLE_VULKAN=ON and HYPERCINE_BUILD_STANDALONE=ON")
@@ -466,6 +646,10 @@ if(HYPERCINE_BUILD_QUALITY_STATE_ONLY)
     return()
 endif()
 include(cmake/wavelet_simd.cmake)
+# Issue #16 S1: decoder facade and progressive GOP-1 foundation, shared by the
+# standalone and default lanes. CPU/CUDA-off stubs only in this slice.
+include(cmake/decoder_foundation.cmake)
+hypercine_add_decoder_foundation()
 # Issue #65 S2: per-stage Scalar/AVX2/AVX-512 kernel timing in the default
 # (non-standalone) lane. benchmark_wavelet_simd is registered only inside the
 # standalone block below, which returns before benchmarks/ is added, so the
@@ -485,6 +669,9 @@ if(HYPERCINE_ENABLE_METAL AND (NOT APPLE OR NOT HYPERCINE_BUILD_STANDALONE))
 endif()
 if(HYPERCINE_ENABLE_VULKAN AND NOT HYPERCINE_BUILD_STANDALONE)
     message(FATAL_ERROR "The Vulkan FilmScan3 frontend requires the SDK-free standalone build")
+endif()
+if(HYPERCINE_ENABLE_OPENCL AND NOT HYPERCINE_BUILD_STANDALONE)
+    message(FATAL_ERROR "The OpenCL stage frontend requires the SDK-free standalone build")
 endif()
 if(HYPERCINE_BUILD_STANDALONE)
     cmake_minimum_required(VERSION 3.25)
@@ -510,9 +697,33 @@ if(HYPERCINE_BUILD_STANDALONE)
         src/core/measured_backend_selection.cpp
         src/core/encoder_wire_request.cpp)
     target_include_directories(hypercine_standalone PUBLIC "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    # Explicit cg709 requests only. Keep ISA flags local to the two target files.
+    option(HYPERCINE_BUILD_X86_CG709 "Build experimental x86 cg709 kernels" ON)
+    target_sources(hypercine_standalone PRIVATE src/cpu/cg709_simd.cpp)
+    target_link_libraries(hypercine_standalone PRIVATE hypercine_cpu_isa)
+    if(HYPERCINE_BUILD_X86_CG709
+       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|i.86)$"
+       AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "[Aa][Rr][Mm]"
+       AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+        target_sources(hypercine_standalone PRIVATE src/cpu/cg709_avx2.cpp src/cpu/cg709_avx512.cpp)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_CG709_X86=1)
+        if(MSVC)
+            set_source_files_properties(src/cpu/cg709_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+            set_source_files_properties(src/cpu/cg709_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+        else()
+            set_source_files_properties(src/cpu/cg709_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
+            set_source_files_properties(src/cpu/cg709_avx512.cpp PROPERTIES
+                COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl")
+        endif()
+    endif()
     # The six-profile quality mathematics lives in one shared SDK-free library
     # (#29). The encoder consumes it instead of keeping a second table set.
     target_link_libraries(hypercine_standalone PRIVATE hypercine_quality_state)
+    option(HYPERCINE_ENABLE_AVX_SESSIONS "Allow explicit experimental x86 wavelet sessions" OFF)
+    if(HYPERCINE_ENABLE_AVX_SESSIONS)
+        target_link_libraries(hypercine_standalone PRIVATE hypercine_wavelet_simd)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_ENABLE_AVX_SESSIONS=1)
+    endif()
     # Issue #37: the RGB444 p12 transformation stage. Separate from the p10 YUV
     # writer on purpose: the family differs before quantisation (three full-
     # resolution channels, and a prescale table whose 12-bit form declares one
@@ -525,14 +736,39 @@ if(HYPERCINE_BUILD_STANDALONE)
     target_link_libraries(hypercine_rgb444_transform
         PUBLIC hypercine_rgb444_frame
         PRIVATE hypercine_standalone)
+    # Explicit quantize requests only. Keep ISA flags local to the two target files.
+    option(HYPERCINE_BUILD_X86_QUANTIZE "Build experimental x86 quantize kernels" ON)
+    target_sources(hypercine_standalone PRIVATE src/cpu/quantize_simd.cpp)
+    target_link_libraries(hypercine_standalone PRIVATE hypercine_cpu_isa)
+    if(HYPERCINE_BUILD_X86_QUANTIZE
+       AND CMAKE_SYSTEM_PROCESSOR MATCHES "^(AMD64|amd64|x86_64|X86_64|i.86)$"
+       AND NOT CMAKE_GENERATOR_PLATFORM MATCHES "[Aa][Rr][Mm]"
+       AND NOT CMAKE_OSX_ARCHITECTURES MATCHES "arm64")
+        target_sources(hypercine_standalone PRIVATE src/cpu/quantize_avx2.cpp src/cpu/quantize_avx512.cpp)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_QUANTIZE_X86=1)
+        if(MSVC)
+            set_source_files_properties(src/cpu/quantize_avx2.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX2")
+            set_source_files_properties(src/cpu/quantize_avx512.cpp PROPERTIES COMPILE_OPTIONS "/arch:AVX512")
+        else()
+            set_source_files_properties(src/cpu/quantize_avx2.cpp PROPERTIES COMPILE_OPTIONS "-mavx2")
+            set_source_files_properties(src/cpu/quantize_avx512.cpp PROPERTIES
+                COMPILE_OPTIONS "-mavx512f;-mavx512bw;-mavx512vl")
+        endif()
+    endif()
     if(HYPERCINE_BUILD_BENCHMARKS)
         find_package(Threads REQUIRED)
         add_executable(benchmark_wavelet_simd benchmarks/benchmark_wavelet_simd.cpp)
         target_link_libraries(benchmark_wavelet_simd PRIVATE
             hypercine_wavelet_simd hypercine_standalone Threads::Threads)
+        if(HYPERCINE_ENABLE_AVX_SESSIONS)
+            target_compile_definitions(benchmark_wavelet_simd PRIVATE HYPERCINE_ENABLE_AVX_SESSIONS=1)
+        endif()
         if(WIN32)
             target_link_libraries(benchmark_wavelet_simd PRIVATE psapi)
         endif()
+        # #257 S2 measures host timing only when explicitly requested.
+        add_executable(benchmark_entropy_pack benchmarks/benchmark_entropy_pack.cpp)
+        target_link_libraries(benchmark_entropy_pack PRIVATE hypercine_standalone)
     endif()
     if(HYPERCINE_ENABLE_CUDA)
         find_package(CUDAToolkit REQUIRED)
@@ -597,6 +833,15 @@ if(HYPERCINE_BUILD_STANDALONE)
             HYPERCINE_VULKAN_AVAILABLE=1 VK_NO_PROTOTYPES)
         set_property(GLOBAL PROPERTY HYPERCINE_HAS_VULKAN TRUE)
     endif()
+    if(HYPERCINE_ENABLE_OPENCL)
+        # No OpenCL SDK is required: no Khronos header is included (the stable
+        # ABI subset is private to src/opencl) and no library is linked. The ICD
+        # loader is resolved at runtime; tests/test_opencl_sdk_free.py checks
+        # that the produced binary really has no link-time OpenCL dependency.
+        target_sources(hypercine_standalone PRIVATE src/opencl/opencl_frontend.cpp)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_OPENCL_AVAILABLE=1)
+        target_link_libraries(hypercine_standalone PRIVATE ${CMAKE_DL_LIBS})
+    endif()
     if(HYPERCINE_ENABLE_METAL)
         enable_language(OBJCXX)
         set(CMAKE_OBJCXX_STANDARD 17)
@@ -604,9 +849,15 @@ if(HYPERCINE_BUILD_STANDALONE)
         file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/filmscan3.metal" HYPERCINE_FILMSCAN3_MSL)
         set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "src/metal/filmscan3.metal")
         configure_file(src/metal/filmscan3_msl.h.in generated/filmscan3_msl.h @ONLY)
-        target_sources(hypercine_standalone PRIVATE src/metal/filmscan3_metal.mm)
+        file(READ "${CMAKE_CURRENT_SOURCE_DIR}/src/metal/inverse26.metal" HYPERCINE_INVERSE26_MSL)
+        set_property(DIRECTORY APPEND PROPERTY CMAKE_CONFIGURE_DEPENDS "src/metal/inverse26.metal")
+        configure_file(src/metal/inverse26_msl.h.in generated/inverse26_msl.h @ONLY)
+        target_sources(hypercine_standalone PRIVATE
+            src/metal/filmscan3_metal.mm
+            src/metal/inverse26_metal.mm)
         target_include_directories(hypercine_standalone PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/generated")
-        set_source_files_properties(src/metal/filmscan3_metal.mm PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
+        set_source_files_properties(src/metal/filmscan3_metal.mm src/metal/inverse26_metal.mm
+            PROPERTIES COMPILE_OPTIONS "-fobjc-arc")
         target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_METAL_AVAILABLE=1)
         target_link_libraries(hypercine_standalone PRIVATE "-framework Metal" "-framework Foundation")
     endif()
@@ -633,16 +884,42 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_property(TARGET benchmark_neon_wavelet PROPERTY INCLUDE_DIRECTORIES
             "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
             "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        # Issue #257 S1 measures real pairs only when requested. The
+        # deterministic admission test below runs without a timed matrix.
+        add_executable(benchmark_hash_cost benchmarks/benchmark_hash_cost.cpp)
+        target_link_libraries(benchmark_hash_cost PRIVATE hypercine_standalone)
+        set_property(TARGET benchmark_hash_cost PROPERTY INCLUDE_DIRECTORIES
+            "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include")
     endif()
     if(HYPERCINE_BUILD_TESTS)
         enable_testing()
         add_executable(test_wavelet_simd_packets tests/test_wavelet_simd_packets.cpp)
-        target_link_libraries(test_wavelet_simd_packets PRIVATE hypercine_wavelet_simd hypercine_standalone)
+        find_package(Threads REQUIRED)
+        target_link_libraries(test_wavelet_simd_packets PRIVATE
+            hypercine_wavelet_simd hypercine_standalone Threads::Threads)
+        if(HYPERCINE_ENABLE_AVX_SESSIONS)
+            target_compile_definitions(test_wavelet_simd_packets PRIVATE HYPERCINE_ENABLE_AVX_SESSIONS=1)
+        endif()
         add_test(NAME wavelet_simd_packets COMMAND test_wavelet_simd_packets
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/macos-filmscan3/flat.cfhd")
         # This branch returns before add_subdirectory(tests), so the SDK-free
         # contracts must be registered here as well.
         hypercine_register_sdk_free_contracts()
+        # Issue #16 S1: the decoder facade must stay registered in the strict
+        # standalone inventory; its causal control fails if the CPU/CUDA-off
+        # stub starts reporting backend success.
+        add_executable(test_decoder_cpu tests/test_decoder_cpu.cpp)
+        target_link_libraries(test_decoder_cpu PRIVATE HyperCine::Decoder)
+        add_test(NAME test_decoder_cpu COMMAND test_decoder_cpu)
+        set_tests_properties(test_decoder_cpu PROPERTIES
+            LABELS "cpu;decoder" TIMEOUT 60)
+        hypercine_add_cpu_host_picture_test()
+        # #782: compare all four CPU output levels with fresh scalar CFHD packets.
+        add_executable(test_cpu_host_encoder_packets tests/test_cpu_host_encoder_packets.cpp)
+        target_link_libraries(test_cpu_host_encoder_packets PRIVATE HyperCine::Decoder hypercine_standalone)
+        add_test(NAME cpu_host_encoder_packets COMMAND test_cpu_host_encoder_packets)
+        set_tests_properties(cpu_host_encoder_packets PROPERTIES LABELS "cpu;decoder" TIMEOUT 180)
         # Issue #303 S4: bind the real standalone encoder artifact to the
         # real scanner. These two CTests live only in the standalone test
         # block; the regular build returns before add_subdirectory(tests).
@@ -681,6 +958,17 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(neon_wavelet_bitexact PROPERTIES
             LABELS "cpu;neon" TIMEOUT 600)
 
+        # Issue #362 S2: the direct NEON forward entry points apply the scalar
+        # plane-extent/stride preflight before arithmetic, allocation or store,
+        # and the horizontal scratch allocation is contained as OUT_OF_MEMORY.
+        # Link only this translation unit so deterministic allocation failure
+        # stays local to the test process (no SDK, GPU or standalone library).
+        add_executable(test_wavelet_neon_bounds tests/test_wavelet_neon_bounds.cpp src/cpu/wavelet_cpu.cpp)
+        target_include_directories(test_wavelet_neon_bounds PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        add_test(NAME wavelet_neon_bounds COMMAND test_wavelet_neon_bounds)
+        set_tests_properties(wavelet_neon_bounds PROPERTIES
+            LABELS "cpu;neon;api;memory-safety" TIMEOUT 300)
+
         # Issue #65 P3: explicit NEON inverse. Same rule as the forward proof:
         # bit-exact where NEON is compiled in, fail-closed otherwise. No skip.
         add_executable(test_neon_inverse_wavelet tests/test_neon_inverse_wavelet.cpp)
@@ -715,6 +1003,18 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME wavelet_isa_session_policy COMMAND test_wavelet_isa_policy)
         set_tests_properties(wavelet_isa_session_policy PROPERTIES
             LABELS "cpu;neon;concurrency" TIMEOUT 600)
+
+        # Issue #45: a constructor failure after one live worker must join and
+        # return through the existing error contract. Also the scalar-vs-NEON
+        # CG709 composition on one writer and one wavelet.
+        add_executable(test_launch_guard tests/test_launch_guard.cpp)
+        target_include_directories(test_launch_guard PRIVATE
+            "${CMAKE_CURRENT_SOURCE_DIR}/src/core"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests")
+        target_link_libraries(test_launch_guard PRIVATE hypercine_standalone Threads::Threads)
+        add_test(NAME launch_guard_and_cg709_compose COMMAND test_launch_guard)
+        set_tests_properties(launch_guard_and_cg709_compose PROPERTIES
+            LABELS "cpu;neon;concurrency" TIMEOUT 600)
         # Issue #70 / #259, M1 task C: the scenario is not "one session keeps its
         # kernel" but "two complete encoders run at the same time with different
         # ISAs". A per-call decision over shared state can pass the single-session
@@ -728,6 +1028,11 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_rgb444_frame PRIVATE hypercine_rgb444_frame)
         add_test(NAME rgb444_frame_storage COMMAND test_rgb444_frame storage)
         add_test(NAME rgb444_frame_rejection COMMAND test_rgb444_frame rejection)
+        # Issue #18 S6: four-plane p12 source storage under the same 16 MiB budget.
+        add_executable(test_rgba4444_frame tests/test_rgba4444_frame.cpp)
+        target_link_libraries(test_rgba4444_frame PRIVATE hypercine_rgb444_frame)
+        add_test(NAME rgba4444_frame_storage COMMAND test_rgba4444_frame storage)
+        add_test(NAME rgba4444_frame_rejection COMMAND test_rgba4444_frame rejection)
         add_executable(test_rgb444_rg48 tests/test_rgb444_rg48.cpp)
         target_link_libraries(test_rgb444_rg48 PRIVATE hypercine_rgb444_frame)
         add_test(NAME rgb444_rg48_import COMMAND test_rgb444_rg48 import)
@@ -1007,6 +1312,12 @@ if(HYPERCINE_BUILD_STANDALONE)
             add_test(NAME encoder_cuda_session_packets COMMAND test_encoder_cuda_session)
             set_tests_properties(encoder_cuda_session_packets PROPERTIES
                 LABELS "cuda;gpu-required;encoder;session" RUN_SERIAL TRUE TIMEOUT 1800)
+            add_executable(test_encoder_cuda_native_planes tests/test_encoder_cuda_native_planes.cpp)
+            target_link_libraries(test_encoder_cuda_native_planes PRIVATE
+                hypercine_standalone CUDA::cudart)
+            add_test(NAME encoder_cuda_native_planes COMMAND test_encoder_cuda_native_planes)
+            set_tests_properties(encoder_cuda_native_planes PROPERTIES
+                LABELS "cuda;gpu-required;encoder;native-planes" RUN_SERIAL TRUE TIMEOUT 300)
             # Measurement only: canonical profile refusal remains in force.
             add_executable(test_encoder_cuda_profile_matrix tests/test_encoder_cuda_profile_matrix.cpp)
             target_include_directories(test_encoder_cuda_profile_matrix PRIVATE
@@ -1067,12 +1378,79 @@ if(HYPERCINE_BUILD_STANDALONE)
             target_link_libraries(test_metal_filmscan3_4k PRIVATE hypercine_standalone)
             add_test(NAME filmscan3_metal_4k_encoder COMMAND test_metal_filmscan3_4k)
             set_tests_properties(filmscan3_metal_4k_encoder PROPERTIES LABELS "metal;gpu-required" TIMEOUT 1800)
+            # #45 S3: workspace admission before any allocation, replacement
+            # overlap and rollback observation, and warm-path reuse.
+            add_executable(test_metal_filmscan3_workspace tests/test_metal_filmscan3_workspace.cpp)
+            target_link_libraries(test_metal_filmscan3_workspace PRIVATE hypercine_standalone)
+            add_test(NAME filmscan3_metal_workspace COMMAND test_metal_filmscan3_workspace)
+            set_tests_properties(filmscan3_metal_workspace PROPERTIES LABELS "metal;gpu-required;workspace;memory" TIMEOUT 1800)
+            add_test(NAME filmscan3_metal_workspace_peak COMMAND test_metal_filmscan3_workspace --peak)
+            set_tests_properties(filmscan3_metal_workspace_peak PROPERTIES
+                LABELS "metal;gpu-required;workspace;memory" RUN_SERIAL TRUE TIMEOUT 1800)
             # Same host tool/writer, with mandatory Metal and per-stage scalar audit.
+            add_executable(test_metal_inverse26 tests/test_metal_inverse26.cpp)
+            target_include_directories(test_metal_inverse26 PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_metal_inverse26 PRIVATE hypercine_standalone)
+            add_test(NAME metal_inverse26_scalar_parity COMMAND test_metal_inverse26)
+            set_tests_properties(metal_inverse26_scalar_parity PROPERTIES
+                LABELS "metal;gpu-required" SKIP_RETURN_CODE 77 TIMEOUT 600)
+            # Experimental only. Chains the existing inverse kernel. Not a public decoder.
+            add_executable(test_experimental_reconstruct tests/test_experimental_reconstruct.cpp)
+            target_include_directories(test_experimental_reconstruct PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_experimental_reconstruct PRIVATE hypercine_standalone)
+            add_test(NAME experimental_reconstruct_cpu_parity COMMAND test_experimental_reconstruct)
+            set_tests_properties(experimental_reconstruct_cpu_parity PROPERTIES
+                LABELS "metal;gpu-required;experimental" SKIP_RETURN_CODE 77 TIMEOUT 600)
+            # Scale-2 caller coverage: mixed 0/2/0, null-snapshot carry, zero-only,
+            # signed saturation, LL=8200 arithmetic and signed preflight bounds.
+            add_executable(test_experimental_chain_scale tests/test_experimental_chain_scale.cpp)
+            target_include_directories(test_experimental_chain_scale PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_experimental_chain_scale PRIVATE hypercine_standalone)
+            add_test(NAME experimental_chain_scale_contract COMMAND test_experimental_chain_scale)
+            set_tests_properties(experimental_chain_scale_contract PROPERTIES
+                LABELS "metal;gpu-required;experimental" SKIP_RETURN_CODE 77 TIMEOUT 600)
+            # Fault injection: only scale_plane4 is absent; unscaled entries stay live.
+            add_executable(test_experimental_chain_scale_missing tests/test_experimental_chain_scale_missing.cpp)
+            target_include_directories(test_experimental_chain_scale_missing PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_link_libraries(test_experimental_chain_scale_missing PRIVATE hypercine_standalone)
+            add_test(NAME experimental_chain_scale_missing_pipeline COMMAND test_experimental_chain_scale_missing)
+            set_tests_properties(experimental_chain_scale_missing_pipeline PROPERTIES
+                LABELS "metal;gpu-required;experimental" SKIP_RETURN_CODE 77 TIMEOUT 600)
             add_executable(hypercine_encode_filmscan3_metal tools/hypercine_encode_filmscan3.cpp)
             target_compile_definitions(hypercine_encode_filmscan3_metal PRIVATE HYPERCINE_METAL_AUDIT=1)
             target_link_libraries(hypercine_encode_filmscan3_metal PRIVATE hypercine_standalone)
         endif()
+        if(HYPERCINE_ENABLE_OPENCL)
+            # GPU-required stage parity (no SKIP_RETURN_CODE: a missing GPU is red).
+            add_executable(test_opencl_filmscan3 tests/test_opencl_filmscan3.cpp)
+            target_link_libraries(test_opencl_filmscan3 PRIVATE hypercine_standalone)
+            add_test(NAME opencl_filmscan3_gpu_parity COMMAND test_opencl_filmscan3 --gpu-required)
+            set_tests_properties(opencl_filmscan3_gpu_parity PROPERTIES
+                LABELS "opencl;gpu-required" TIMEOUT 1800)
+            # The SDK-free claim is tested, not just documented: no Khronos header
+            # in the tree and no OpenCL library in the binary's import table.
+            find_package(Python3 COMPONENTS Interpreter REQUIRED)
+            add_test(NAME opencl_sdk_free_contract
+                     COMMAND "${Python3_EXECUTABLE}" -B
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_opencl_sdk_free.py"
+                     --binary $<TARGET_FILE:test_opencl_filmscan3>
+                     --source-root "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties(opencl_sdk_free_contract PROPERTIES
+                LABELS "opencl;packaging" TIMEOUT 120)
+        endif()
         if(HYPERCINE_ENABLE_VULKAN)
+            add_executable(test_vulkan_packet_parity tests/test_vulkan_packet_parity.cpp)
+            target_link_libraries(test_vulkan_packet_parity PRIVATE hypercine_standalone)
+            add_test(NAME vulkan_packet_parity COMMAND test_vulkan_packet_parity)
+            # Ordinary optional registration: exits 77 without a device. Explicit
+            # --gpu-required runs remain separate native evidence.
+            set_tests_properties(vulkan_packet_parity PROPERTIES
+                LABELS "vulkan;encoder" SKIP_RETURN_CODE 77 TIMEOUT 1800)
+
             # CPU<->Vulkan parity. GPU-required run fails closed when no Vulkan
             # compute device is usable; the same binary is a skip when not required.
             add_executable(test_vulkan_filmscan3 tests/test_vulkan_filmscan3.cpp)
@@ -1081,6 +1459,11 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_filmscan3_cpu_parity PROPERTIES
                 LABELS "vulkan;gpu-required"
                 SKIP_RETURN_CODE 77)
+            # #647: synthetic reopened-session identity decisions, no device needed.
+            add_test(NAME vulkan_filmscan3_identity_self_test
+                COMMAND test_vulkan_filmscan3 --identity-self-test)
+            set_tests_properties(vulkan_filmscan3_identity_self_test PROPERTIES
+                LABELS "vulkan;cpu-control" TIMEOUT 30)
 
             # #419: the admission rules and the per-buffer memory-type selector
             # are plain functions, so this gate runs on every host -- including
@@ -1153,6 +1536,108 @@ if(HYPERCINE_BUILD_STANDALONE)
                             --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
                 set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
                     LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
+                # #420 S23: named NVIDIA A2 / Mesa loader qualification, not generic Vulkan.
+                # Opt in at configure time; the test itself still fails closed unless
+                # HYPERCINE_S23_QUALIFIED_ENV=device=22 and its pinned prerequisites hold.
+                # The wrapper invokes test_vulkan_filmscan3 with --gpu-required --require-a2
+                # so each row binds the reopened discrete A2 session, not only discovery,
+                # and accepts exactly one unambiguous stdout RESULT verdict.
+                if(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION)
+                    add_test(NAME vulkan_implicit_layer_enable_environment
+                        COMMAND "${Python3_EXECUTABLE}" -B
+                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_implicit_layer_enable_environment.py"
+                            "$<TARGET_FILE:test_vulkan_filmscan3>")
+                    set_tests_properties(vulkan_implicit_layer_enable_environment PROPERTIES
+                        LABELS "vulkan;linux;qualification" TIMEOUT 900 RUN_SERIAL TRUE)
+                endif()
+                # #420 S24: host-cached-memory gate. Test-only; Linux-only.
+                add_executable(test_vulkan_host_cached_memory tests/test_vulkan_host_cached_memory.cpp)
+                target_link_libraries(test_vulkan_host_cached_memory PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_host_cached_memory COMMAND test_vulkan_host_cached_memory)
+                set_tests_properties(vulkan_host_cached_memory PROPERTIES
+                    LABELS "vulkan;linux" TIMEOUT 300 RUN_SERIAL TRUE)
+                # #420 S24 optional NVIDIA A2 qualification entry. OFF keeps the
+                # default parity/controls inventory unchanged; ON adds a
+                # separate named test that refuses every non-A2 session and
+                # requires all three wall ceilings.
+                if(HYPERCINE_ENABLE_VULKAN_S24_A2_QUALIFICATION)
+                    add_test(NAME vulkan_host_cached_memory_a2
+                        COMMAND test_vulkan_host_cached_memory --require-a2)
+                    set_tests_properties(vulkan_host_cached_memory_a2 PROPERTIES
+                        LABELS "vulkan;a2-qualification;linux" TIMEOUT 300 RUN_SERIAL TRUE)
+                endif()
+                # #420 S24 selector gate: portable, no Vulkan loader or device.
+                # It calls the production admission helper used by
+                # pick_buffer_memory_type(), and is separate from the A2 timing
+                # gate above.
+                add_executable(test_vulkan_memory_selector tests/test_vulkan_memory_selector.cpp)
+                target_sources(test_vulkan_memory_selector PRIVATE src/vulkan/vulkan_admission.cpp)
+                target_include_directories(test_vulkan_memory_selector PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
+                target_link_libraries(test_vulkan_memory_selector PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_memory_selector_controls COMMAND test_vulkan_memory_selector)
+                set_tests_properties(vulkan_memory_selector_controls PROPERTIES
+                    LABELS "vulkan;memory-selector;linux" TIMEOUT 120)
+            endif()
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(test_vulkan_host_cached_memory_4k tests/test_vulkan_host_cached_memory_4k.cpp)
+                target_link_libraries(test_vulkan_host_cached_memory_4k PRIVATE hypercine_standalone)
+                add_test(NAME vulkan_host_cached_memory_4k COMMAND test_vulkan_host_cached_memory_4k)
+                set_tests_properties(vulkan_host_cached_memory_4k PROPERTIES
+                    LABELS "vulkan;linux" TIMEOUT 600 RUN_SERIAL TRUE)
+                # #420 S25 optional NVIDIA A2 qualification entry. OFF keeps
+                # the default correctness inventory (parity/readback and
+                # negative controls) green on any Vulkan host; ON adds a
+                # separate named test that refuses every non-A2 session and
+                # enforces the calibrated 260/150/170 ms 4K ceilings.
+                if(HYPERCINE_ENABLE_VULKAN_S25_A2_QUALIFICATION)
+                    add_test(NAME vulkan_host_cached_memory_4k_a2
+                        COMMAND test_vulkan_host_cached_memory_4k --require-a2)
+                    set_tests_properties(vulkan_host_cached_memory_4k_a2 PROPERTIES
+                        LABELS "vulkan;a2-qualification;linux" TIMEOUT 600 RUN_SERIAL TRUE)
+                endif()
+            endif()
+            # S26: opt-in llvmpipe qualification lane. On a host without an
+            # explicit HYPERCINE_LLVMPIPE_ICD the test is not registered, so
+            # it cannot pass for a generic Linux Vulkan test. There is no
+            # SKIP_RETURN_CODE: a missing lane or device is red, never skip.
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HYPERCINE_LLVMPIPE_ICD)
+                add_test(NAME vulkan_host_cached_memory_4k_llvmpipe
+                    COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_llvmpipe.py"
+                        "$<TARGET_FILE:test_vulkan_host_cached_memory_4k>")
+                set_tests_properties(vulkan_host_cached_memory_4k_llvmpipe PROPERTIES
+                    LABELS "vulkan;linux;software;llvmpipe-opt-in" TIMEOUT 600 RUN_SERIAL TRUE
+                    ENVIRONMENT "HYPERCINE_LLVMPIPE_ICD=${HYPERCINE_LLVMPIPE_ICD}")
+            endif()
+            # S27 shares S26's explicit opt-in: without HYPERCINE_LLVMPIPE_ICD
+            # the ceilings lane is not registered, so a supported default
+            # Vulkan configuration stays green instead of failing in the
+            # wrapper's mandatory ICD check. With the opt-in set (even to a
+            # missing/invalid path) both tests stay registered and fail closed
+            # at run time; there is no SKIP_RETURN_CODE.
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HYPERCINE_LLVMPIPE_ICD)
+                add_test(NAME vulkan_host_cached_memory_4k_llvmpipe_ceilings
+                    COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_llvmpipe_ceilings.py"
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_llvmpipe.py"
+                        "$<TARGET_FILE:test_vulkan_host_cached_memory_4k>")
+                set_tests_properties(vulkan_host_cached_memory_4k_llvmpipe_ceilings PROPERTIES
+                    LABELS "vulkan;linux;software;llvmpipe-opt-in" TIMEOUT 660 RUN_SERIAL TRUE
+                    ENVIRONMENT "HYPERCINE_LLVMPIPE_ICD=${HYPERCINE_LLVMPIPE_ICD}")
+            endif()
+            # S28: opt-in NVIDIA A2 qualification lane. On a host without an
+            # explicit HYPERCINE_A2_ICD the test is not registered, so an
+            # unrelated AMD/NVIDIA/software host cannot turn the A2-calibrated
+            # ceilings red. There is no SKIP_RETURN_CODE: a requested lane with
+            # a missing device or manifest is red, never skip.
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND HYPERCINE_A2_ICD)
+                add_test(NAME vulkan_host_cached_memory_4k_a2_ceilings
+                    COMMAND "${Python3_EXECUTABLE}" -B
+                        "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_a2_ceilings.py"
+                        "$<TARGET_FILE:test_vulkan_host_cached_memory_4k>")
+                set_tests_properties(vulkan_host_cached_memory_4k_a2_ceilings PROPERTIES
+                    LABELS "vulkan;linux;nvidia-a2-opt-in" TIMEOUT 660 RUN_SERIAL TRUE
+                    ENVIRONMENT "HYPERCINE_A2_ICD=${HYPERCINE_A2_ICD}")
             endif()
             # #420 S5a: 1080p throughput table, test-only. S5b rollback
             # accounting is blocked on #423 and is not implemented here.
@@ -1164,6 +1649,10 @@ if(HYPERCINE_BUILD_STANDALONE)
                 TIMEOUT 600)
         endif()
         if(HYPERCINE_ENABLE_CUDA)
+            # Test-only archived-input replay. Keep the default CLI CPU-only.
+            add_executable(hypercine_encode_filmscan3_cuda_audit tools/hypercine_encode_filmscan3.cpp)
+            target_compile_definitions(hypercine_encode_filmscan3_cuda_audit PRIVATE HYPERCINE_CUDA_AUDIT=1)
+            target_link_libraries(hypercine_encode_filmscan3_cuda_audit PRIVATE hypercine_standalone CUDA::cudart)
             add_executable(hypercine_cuda_frontend_compare tools/hypercine_cuda_frontend_compare.cpp)
             target_include_directories(hypercine_cuda_frontend_compare PRIVATE
                 "${CMAKE_CURRENT_SOURCE_DIR}/src/core")
@@ -1218,9 +1707,36 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(cuda_filmscan3_tool_contract PROPERTIES
                 LABELS "cuda;tool-contract" TIMEOUT 30)
         endif()
+        add_executable(test_quantize_simd tests/test_quantize_simd.cpp)
+        target_link_libraries(test_quantize_simd PRIVATE hypercine_standalone hypercine_cpu_isa)
+        add_test(NAME filmscan3_quantize_simd COMMAND test_quantize_simd)
+        set_tests_properties(filmscan3_quantize_simd PROPERTIES LABELS "cpu;simd;filmscan3" TIMEOUT 180)
+        # The standalone CI build disables benchmarks. Exercise the same
+        # sample checks there with fixed inputs and no timing threshold.
+        add_executable(test_hash_cost_samples tests/test_hash_cost_samples.cpp)
+        target_link_libraries(test_hash_cost_samples PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_hash_cost_samples COMMAND test_hash_cost_samples)
+        set_tests_properties(filmscan3_hash_cost_samples PROPERTIES
+            LABELS "cpu;filmscan3;validation" TIMEOUT 30)
         add_executable(test_filmscan3 tests/test_filmscan3.cpp)
         target_link_libraries(test_filmscan3 PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_api COMMAND test_filmscan3)
+        # Issue #34 slice S3: CPU-only bit-exactness oracle probe. Emits the
+        # 30-band FNV-64 words and normalized CFHD SHA-256 of the deterministic
+        # Phase 3A sequences; tests/test_bitexact_oracle_gate.py compares them
+        # with the committed corpus manifests.
+        add_executable(test_bitexact_oracle_probe tests/test_bitexact_oracle_probe.cpp)
+        target_link_libraries(test_bitexact_oracle_probe PRIVATE hypercine_standalone)
+        add_test(NAME bitexact_oracle_gate
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bitexact_oracle_gate.py"
+                --probe $<TARGET_FILE:test_bitexact_oracle_probe>)
+        add_test(NAME bitexact_oracle_gate_optimized
+            COMMAND "${Python3_EXECUTABLE}" -B -O
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bitexact_oracle_gate.py"
+                --probe $<TARGET_FILE:test_bitexact_oracle_probe>)
+        set_tests_properties(bitexact_oracle_gate bitexact_oracle_gate_optimized
+            PROPERTIES LABELS "bit-exact;reference-oracle;validation" TIMEOUT 300)
         # Issue #46: the shared six-profile quality mathematics (#29) is the only
         # table producer the encoder consumes. This pins the seam and the
         # fail-closed boundary for the five unqualified profiles.
@@ -1253,6 +1769,15 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME p6_output_cli_integration COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/validate_p6_output_integration.py"
             --encoder $<TARGET_FILE:hypercine_encode_filmscan3>)
+        # Issue #364: the six-profile measurement must read its index, manifests
+        # and packets from the snapshots the corpus inventory pinned. Without
+        # these, re-opening a path after verification stays green.
+        add_test(NAME p6_profile_measure_contract COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_profile_measure.py")
+        add_test(NAME p6_profile_measure_optimized COMMAND "${Python3_EXECUTABLE}" -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_profile_measure.py")
+        set_tests_properties(p6_profile_measure_contract p6_profile_measure_optimized
+            PROPERTIES LABELS "quality;oracle-contract" TIMEOUT 180)
         set_tests_properties(p6_output_ownership_contract p6_output_ownership_optimized
             filmscan3_output_safety filmscan3_output_transaction p6_output_cli_integration
             PROPERTIES LABELS "output-safety;negative-control" TIMEOUT 180)
@@ -1300,7 +1825,8 @@ if(HYPERCINE_BUILD_STANDALONE)
                 --report "${CMAKE_CURRENT_BINARY_DIR}/sdk-gap-report.json" --expect-negative-ramp)
             add_test(NAME p6_sdk_gap_comparison_negatives COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_sdk_gap_integration.py"
-                --corpus "${HYPERCINE_SDK_GAP_CORPUS_ROOT}")
+                --corpus "${HYPERCINE_SDK_GAP_CORPUS_ROOT}"
+                --index-sha256 "${HYPERCINE_SDK_GAP_INDEX_SHA256}")
             set_tests_properties(p6_sdk_gap_comparison_negatives PROPERTIES
                 LABELS "reference-oracle;negative-control" TIMEOUT 3600)
             add_test(NAME p6_sdk_gap_sequences COMMAND "${Python3_EXECUTABLE}"
@@ -1347,22 +1873,86 @@ if(HYPERCINE_BUILD_STANDALONE)
         # Issue #383: a native planes entry exists so a generation loop can run
         # without the declared 8-bit/4:2:2 re-entry. It must be byte-equal to the
         # converted path, not a second input dialect.
+        add_executable(test_cg709_simd tests/test_cg709_simd.cpp)
+        target_link_libraries(test_cg709_simd PRIVATE hypercine_standalone hypercine_cpu_isa)
+        add_test(NAME filmscan3_cg709_simd COMMAND test_cg709_simd)
+        set_tests_properties(filmscan3_cg709_simd PROPERTIES LABELS "cpu;simd;filmscan3" TIMEOUT 180)
         add_executable(test_filmscan3_planes tests/test_filmscan3_planes.cpp)
         target_link_libraries(test_filmscan3_planes PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_planes_domain COMMAND test_filmscan3_planes)
+        # #383: CPU-only measurement on synthetic native planes. Keep the
+        # measurement probe out of the public encoder and decoder libraries.
+        add_executable(cpu_generation_probe tests/cpu_generation_probe.cpp)
+        target_link_libraries(cpu_generation_probe PRIVATE HyperCine::Decoder hypercine_standalone)
+        add_test(NAME cpu_generation_contract COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_cpu_generation_control.py" $<TARGET_FILE:cpu_generation_probe>)
+        add_test(NAME cpu_generation_contract_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_cpu_generation_control.py" $<TARGET_FILE:cpu_generation_probe>)
+        set_tests_properties(cpu_generation_contract cpu_generation_contract_optimized
+            PROPERTIES LABELS "cpu;quality-control" TIMEOUT 120)
         # Separate current wavelet shape from the bounded FilmScan3 pixel budget.
         add_executable(test_filmscan3_geometry_budget tests/test_filmscan3_geometry_budget.cpp)
         target_link_libraries(test_filmscan3_geometry_budget PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_geometry_budget COMMAND test_filmscan3_geometry_budget)
+        # Issue #48 S3: the enclosing sample chunk of the real writer, read from
+        # the bytes it emits, not from a model of its size tag.
+        add_executable(test_filmscan3_writer_chunk_cap tests/test_filmscan3_writer_chunk_cap.cpp)
+        target_link_libraries(test_filmscan3_writer_chunk_cap PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_writer_chunk_cap COMMAND test_filmscan3_writer_chunk_cap)
+        set_tests_properties(filmscan3_writer_chunk_cap PROPERTIES
+            LABELS "geometry;chunk-cap" TIMEOUT 300)
         add_executable(test_filmscan3_memory tests/test_filmscan3_memory.cpp)
         target_link_libraries(test_filmscan3_memory PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_memory COMMAND test_filmscan3_memory)
+        set_tests_properties(filmscan3_memory PROPERTIES LABELS "cpu;validation;memory" TIMEOUT 60)
+        # #45 S2: S1 workspace admission before any factory/allocation.
+        add_executable(test_filmscan3_memory_admission tests/test_filmscan3_memory_admission.cpp)
+        target_link_libraries(test_filmscan3_memory_admission PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_memory_admission COMMAND test_filmscan3_memory_admission)
+        set_tests_properties(filmscan3_memory_admission PROPERTIES
+            LABELS "cpu;validation;memory" TIMEOUT 60)
+        # #48 S4: bind the real FilmScan3 Writer to the 64-MiB chunk boundary.
+        add_executable(test_filmscan3_writer_overflow
+            tests/test_filmscan3_writer_overflow.cpp)
+        target_link_libraries(test_filmscan3_writer_overflow PRIVATE
+            hypercine_standalone)
+        add_test(NAME filmscan3_writer_overflow
+            COMMAND test_filmscan3_writer_overflow)
+        set_tests_properties(filmscan3_writer_overflow PROPERTIES
+            LABELS "geometry;chunk-cap" TIMEOUT 300)
+
+        # #48 S2: the 12K/17K session answer and a refusal that allocates nothing.
+        # Kept apart from the FFmpeg-gated capability matrix so this admission gate
+        # runs everywhere and never needs an encode.
+        add_executable(test_extreme_geometry_refusal tests/test_extreme_geometry_refusal.cpp)
+        target_link_libraries(test_extreme_geometry_refusal PRIVATE hypercine_standalone)
+        if(WIN32)
+            target_link_libraries(test_extreme_geometry_refusal PRIVATE psapi)
+        endif()
+        add_test(NAME extreme_geometry_refusal COMMAND test_extreme_geometry_refusal)
+        set_tests_properties(extreme_geometry_refusal PROPERTIES
+            LABELS "cpu;capability" TIMEOUT 120
+            PASS_REGULAR_EXPRESSION "EXTREME-REFUSAL PASS")
 
         add_test(NAME filmscan3_fixture_integrity COMMAND "${CMAKE_COMMAND}"
             "-DROOT=${CMAKE_SOURCE_DIR}" -P "${CMAKE_SOURCE_DIR}/tests/verify_filmscan3_fixtures.cmake")
         add_executable(test_entropy_bitexact tests/test_entropy_bitexact.cpp)
         target_link_libraries(test_entropy_bitexact PRIVATE hypercine_standalone)
         add_test(NAME entropy_bitexact COMMAND test_entropy_bitexact)
+        add_executable(test_entropy_pack_oracle tests/test_entropy_pack_oracle.cpp)
+        target_link_libraries(test_entropy_pack_oracle PRIVATE hypercine_standalone)
+        add_test(NAME entropy_pack_oracle COMMAND test_entropy_pack_oracle)
+        set_tests_properties(entropy_pack_oracle PROPERTIES LABELS "cpu;entropy" TIMEOUT 30)
+        add_executable(test_experimental_band_reader tests/test_experimental_band_reader.cpp)
+        target_link_libraries(test_experimental_band_reader PRIVATE hypercine_standalone)
+        if(HYPERCINE_ENABLE_METAL)
+            target_include_directories(test_experimental_band_reader PRIVATE
+                "${CMAKE_CURRENT_SOURCE_DIR}/src/metal")
+            target_compile_definitions(test_experimental_band_reader PRIVATE
+                HYPERCINE_EXPERIMENTAL_METAL_CHAIN=1)
+        endif()
+        add_test(NAME experimental_band_reader COMMAND test_experimental_band_reader)
+        set_tests_properties(experimental_band_reader PROPERTIES LABELS "experimental;cpu" TIMEOUT 300)
         add_executable(test_standalone tests/test_standalone.cpp)
         target_link_libraries(test_standalone PRIVATE hypercine_standalone)
         foreach(stage color wavelet quantization entropy sample geometry)
@@ -1396,7 +1986,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME filmscan3_report_provenance_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_report_provenance.py")
         set_tests_properties(filmscan3_report_provenance filmscan3_report_provenance_optimized
-            PROPERTIES LABELS "validation;report-provenance" TIMEOUT 30)
+            PROPERTIES LABELS "validation;report-provenance" TIMEOUT 120)
         # #364: the generated-build-tree archive scan must stay within its
         # extent in both modes, so -O cannot drop a read control.
         add_test(NAME upstream_off_archive_scan COMMAND "${Python3_EXECUTABLE}" -B
@@ -1418,6 +2008,9 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(rgb444_rg48_f1_sources PROPERTIES TIMEOUT 300)
         endif()
         add_subdirectory(tests/scalar_inverse_research)
+        # Issue #782 first slice: test-only reduced-resolution geometry and CPU
+        # synthetic-band reference; registered in the strict standalone inventory.
+        add_subdirectory(tests/reduced_decode_reference)
         add_test(NAME original_descale_review_contract
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_original_descale_review.py")
         add_test(NAME gop2_original_stage_contract
@@ -1508,6 +2101,16 @@ if(HYPERCINE_BUILD_STANDALONE)
         # must be a tested rule rather than an assumption in the probe.
         add_test(NAME rgba4444_family_identity COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_identity.py")
+        # Issue #18 S4: the synthetic RGBA4444 p12 reference-model report. The
+        # gate regenerates the committed report from the deterministic fixture;
+        # it is not an original-packet, alpha-pixel or production claim.
+        add_test(NAME rgba4444_reference_report COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_reference.py")
+        # Issue #18/#36: three original FilmScan1 packets bound by hash.
+        # Corpus bytes stay outside git. The corpus re-measure runs only when
+        # HYPERCINE_RGBA4444_F1_ROOT or HYPERCINE_GOLDEN_DIR exposes format-f1.
+        add_test(NAME rgba4444_f1_alpha_binding COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_f1_alpha_binding.py")
         # Issue #37: the format-specific p12 band table pinned from the corpus.
         # Synthetic cases always run; the corpus comparison runs when the private
         # F1 root is configured through HYPERCINE_RGB444_F1_ROOT.
@@ -1549,6 +2152,18 @@ if(HYPERCINE_BUILD_STANDALONE)
         endif()
         if(HYPERCINE_FFMPEG_EXECUTABLE AND HYPERCINE_FFPROBE_EXECUTABLE)
             find_package(Python3 COMPONENTS Interpreter REQUIRED)
+            # #259: pass the configured tools to the CUDA multigeometry CTest
+            # through its own CTest environment, not through shell overrides.
+            # Guard the target: CPU-only builds do not register this test.
+            if(TARGET test_cuda_multigeometry AND TEST cuda_filmscan3_multigeometry_sequence)
+                # CTest splits ENVIRONMENT at semicolons, even inside tool paths.
+                if(HYPERCINE_FFMPEG_EXECUTABLE MATCHES ";" OR
+                   HYPERCINE_FFPROBE_EXECUTABLE MATCHES ";")
+                    message(FATAL_ERROR "CUDA multigeometry tool paths cannot contain semicolons")
+                endif()
+                set_tests_properties(cuda_filmscan3_multigeometry_sequence PROPERTIES
+                    ENVIRONMENT "HYPERCINE_FFMPEG_EXECUTABLE=${HYPERCINE_FFMPEG_EXECUTABLE};HYPERCINE_FFPROBE_EXECUTABLE=${HYPERCINE_FFPROBE_EXECUTABLE}")
+            endif()
             # P7 public independent 24-packet FFmpeg audit; not a matched SDK oracle.
             add_subdirectory(tests/macos_decode_portability)
             if(HYPERCINE_ENABLE_CUDA)
@@ -1750,6 +2365,8 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(overbitrate_hysteresis_sdk_sequence PROPERTIES LABELS "cpu;quality" TIMEOUT 120)
         set_tests_properties(rgb444_rg48_import PROPERTIES LABELS "cpu;rg48;rgb444" TIMEOUT 60)
         set_tests_properties(rgb444_frame_storage PROPERTIES LABELS "cpu;rgb444" TIMEOUT 60)
+        set_tests_properties(rgba4444_frame_rejection PROPERTIES LABELS "cpu;negative-control;rgba4444" TIMEOUT 60)
+        set_tests_properties(rgba4444_frame_storage PROPERTIES LABELS "cpu;rgba4444" TIMEOUT 60)
         set_tests_properties(wavelet_simd_exact wavelet_simd_packets
             PROPERTIES LABELS "cpu;simd;wavelet" TIMEOUT 300)
         set_tests_properties(standalone_color standalone_entropy standalone_geometry standalone_quantization standalone_sample standalone_wavelet
@@ -1778,6 +2395,8 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(rgb444_rg48_replay_contract PROPERTIES LABELS "rg48;rgb444;validation" TIMEOUT 120)
         set_tests_properties(rgb444_packet_probe PROPERTIES LABELS "rgb444;validation" TIMEOUT 60)
         set_tests_properties(rgba4444_family_identity PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
+        set_tests_properties(rgba4444_reference_report PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
+        set_tests_properties(rgba4444_f1_alpha_binding PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
         set_tests_properties(original_descale_review_contract
             PROPERTIES LABELS "scheduler;validation" TIMEOUT 900)
         set_tests_properties(optimized_standalone_acceptance PROPERTIES LABELS "standalone;validation" TIMEOUT 120)

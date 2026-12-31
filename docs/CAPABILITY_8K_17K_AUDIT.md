@@ -2,6 +2,10 @@
 
 Related: #48, #34, #259. **Source/measurement audit, not a 8K/12K/17K codec qualification.**
 
+The [updated Metal workspace estimates](validation/macos-contracts/README.md#metal-memory-model-for-45-2026-12-30)
+include both input layouts and the peak when replacing one of two
+resident slots. The CPU measurements below retain their original scope.
+
 ## Evidence and precise limits
 
 On Linux x86_64 with NVIDIA A2 present, the *SDK-free CPU* `hypercine_encode_filmscan3` CLI was exercised using deterministic synthetic BGRA:
@@ -26,7 +30,7 @@ No complete >4K sample was created. No >4K independent FFmpeg/GoPro SDK decode w
 
 The axes are subject to a separate 8,294,400-pixel storage budget; none of this proves a CineForm format limit or support for large frames. The current validator rejects 4096×2160 (8,847,360 pixels) **because of the pixel budget**, not an axis limit. 4096×2024 (8,290,304 pixels) passes the basic shape and budget arithmetic but is **not** independently qualified as a full packet. URSA 17K's 17520-wide geometry is not divisible by 128 and also exceeds the pixel budget. 8K/12K and other large geometries need new output and decoder evidence rather than a constant change.
 
-The legacy fixed-Q2 `EncodeBgra` path has a separate `kMaxPixels = 2,097,152` budget; do not silently conflate that path with the newer geometry-bearing `FilmScan3Encoder` session.
+The legacy fixed-Q2 `EncodeBgra` path has a separate `kMaxPixels = 2,097,152` budget; do not silently conflate that path with the newer geometry-bearing `FilmScan3Encoder` session. The `standalone_geometry` stage pins both sides at 3840x2160: the legacy refusal and the successful FilmScan3 session.
 
 ### 2. Second possible gate: the **enclosing sample** chunk
 

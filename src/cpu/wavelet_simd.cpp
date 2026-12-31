@@ -13,6 +13,9 @@ void Vertical26_##suffix(const int16_t*, int, int, int, int16_t*, int, int16_t*,
 DECLARE_KERNELS(Avx2)
 DECLARE_KERNELS(Avx512)
 #undef DECLARE_KERNELS
+using InverseKernel = void(bool, const int16_t*, int, const int16_t*, int, int, int, int16_t*, int);
+InverseKernel Inverse26_Avx2;
+InverseKernel Inverse26_Avx512;
 #endif
 bool WaveletSimdAvailable(CpuIsa isa) noexcept {
     if (isa == CpuIsa::Scalar || isa == CpuIsa::Auto) return true;
@@ -61,5 +64,46 @@ HyperCineStatus ForwardVertical26(CpuIsa isa, const int16_t* src,
 #endif
         return HyperCine_ForwardVertical26_CPU(src,w,h,ss,low,ls,high,hs);
     return HYPERCINE_STATUS_SUCCESS;
+}
+namespace {
+thread_local std::uint64_t inverse_avx2 = 0, inverse_avx512 = 0;
+
+HyperCineStatus Inverse26(bool vertical, CpuIsa isa, const int16_t* low, int ls,
+    const int16_t* high, int hs, int w, int h, int16_t* dst, int ds) {
+    // Check doubling before evaluating either destination extent.
+    const int axis = vertical ? h : w;
+    if (!low || !high || !dst || axis < 3 || axis > (std::numeric_limits<int>::max)()/2 ||
+        !Fits(h,ls,w) || !Fits(h,hs,w) || !Fits(vertical ? 2*h : h, ds, vertical ? w : 2*w))
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    if (!WaveletSimdAvailable(isa)) return HYPERCINE_STATUS_NOT_SUPPORTED;
+#ifdef HYPERCINE_WAVELET_X86
+    if (isa == CpuIsa::Avx2 || isa == CpuIsa::Avx512) {
+        const auto kernel = isa == CpuIsa::Avx2 ? Inverse26_Avx2 : Inverse26_Avx512;
+        kernel(vertical,low,ls,high,hs,w,h,dst,ds);
+        return HYPERCINE_STATUS_SUCCESS;
+    }
+#endif
+    const auto scalar = vertical ? HyperCine_InverseVertical26_CPU : HyperCine_InverseHorizontal26_CPU;
+    return scalar(low,ls,high,hs,w,h,dst,ds);
+}
+}
+
+std::uint64_t InverseAvxDispatchCount(CpuIsa isa) noexcept {
+    if (isa == CpuIsa::Avx2) return inverse_avx2;
+    if (isa == CpuIsa::Avx512) return inverse_avx512;
+    return 0;
+}
+#ifdef HYPERCINE_WAVELET_X86
+void RecordInverseAvx2() noexcept { ++inverse_avx2; }
+void RecordInverseAvx512() noexcept { ++inverse_avx512; }
+#endif
+
+HyperCineStatus InverseHorizontal26(CpuIsa isa, const int16_t* low, int ls,
+    const int16_t* high, int hs, int w, int h, int16_t* dst, int ds) {
+    return Inverse26(false,isa,low,ls,high,hs,w,h,dst,ds);
+}
+HyperCineStatus InverseVertical26(CpuIsa isa, const int16_t* low, int ls,
+    const int16_t* high, int hs, int w, int h, int16_t* dst, int ds) {
+    return Inverse26(true,isa,low,ls,high,hs,w,h,dst,ds);
 }
 }} // namespace hypercine::detail

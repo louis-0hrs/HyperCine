@@ -204,8 +204,13 @@ class MatchedInputContract(unittest.TestCase):
         for status in gate.GATE_STATUSES:
             claim = gate.classify_claim(gate.EVIDENCE_SYNTHETIC, status, 'PASS')
             self.assertNotEqual(claim, 'PASS')
+            self.assertNotEqual(
+                gate.classify_claim(gate.EVIDENCE_SYNTHETIC, status), 'PASS')
         self.assertEqual(
             gate.classify_claim(gate.EVIDENCE_SYNTHETIC, gate.GATE_VERIFIED, 'PASS'),
+            gate.SYNTHETIC_CLASSIFICATION)
+        self.assertEqual(
+            gate.classify_claim(gate.EVIDENCE_SYNTHETIC, gate.GATE_VERIFIED),
             gate.SYNTHETIC_CLASSIFICATION)
         self.assertEqual(
             gate.classify_claim(gate.EVIDENCE_SYNTHETIC, gate.GATE_BLOCKED, 'PASS'),
@@ -221,11 +226,22 @@ class MatchedInputContract(unittest.TestCase):
             gate.classify_claim(gate.EVIDENCE_ORACLE, gate.GATE_VERIFIED,
                                 'REFERENCE_DECODER_NONDETERMINISTIC'),
             'REFERENCE_DECODER_NONDETERMINISTIC')
+        # Input-only default: verified bytes, no decode observation claimed.
+        self.assertEqual(
+            gate.classify_claim(gate.EVIDENCE_ORACLE, gate.GATE_VERIFIED),
+            gate.INPUT_ONLY_CLASSIFICATION)
+        self.assertNotEqual(gate.INPUT_ONLY_CLASSIFICATION, 'PASS')
         self.assertEqual(
             gate.classify_claim(gate.EVIDENCE_ORACLE, gate.GATE_BLOCKED, 'PASS'),
             gate.GATE_BLOCKED)
         self.assertEqual(
             gate.classify_claim(gate.EVIDENCE_ORACLE, gate.GATE_MISMATCH, 'PASS'),
+            gate.GATE_MISMATCH)
+        self.assertEqual(
+            gate.classify_claim(gate.EVIDENCE_ORACLE, gate.GATE_BLOCKED),
+            gate.GATE_BLOCKED)
+        self.assertEqual(
+            gate.classify_claim(gate.EVIDENCE_ORACLE, gate.GATE_MISMATCH),
             gate.GATE_MISMATCH)
         with self.assertRaises(ValueError):
             gate.classify_claim('unknown_kind', gate.GATE_VERIFIED, 'PASS')
@@ -233,6 +249,51 @@ class MatchedInputContract(unittest.TestCase):
             gate.classify_claim(gate.EVIDENCE_ORACLE, 'UNKNOWN', 'PASS')
         with self.assertRaises(ValueError):
             gate.classify_claim(gate.EVIDENCE_ORACLE, gate.GATE_VERIFIED, '')
+        with self.assertRaises(ValueError):
+            gate.classify_claim(gate.EVIDENCE_ORACLE, gate.GATE_VERIFIED, 'ACCEPTED')
+        with self.assertRaises(ValueError):
+            gate.classify_claim(gate.EVIDENCE_ORACLE, gate.GATE_VERIFIED, 0)
+        with self.assertRaises(ValueError):
+            gate.classify_claim(gate.EVIDENCE_SYNTHETIC, gate.GATE_VERIFIED, 'ACCEPTED')
+
+    def test_verified_input_defaults_to_input_only_verdict(self):
+        # CLI path with verified bytes but no observation must not report PASS.
+        original_gate = gate.gate
+        patched = lambda packet, source: original_gate(packet, source, self.pins, 16)
+        with mock.patch.object(gate, 'gate', patched):
+            with mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                code = gate.main(['--packet', str(self.packet),
+                                  '--source', str(self.source),
+                                  '--evidence-kind', gate.EVIDENCE_ORACLE])
+        self.assertEqual(code, 0)
+        document = json.loads(out.getvalue())
+        self.assertEqual(document['gate_status'], gate.GATE_VERIFIED)
+        self.assertEqual(document['claim_classification'],
+                         gate.INPUT_ONLY_CLASSIFICATION)
+        self.assertNotEqual(document['claim_classification'], 'PASS')
+
+    def test_cli_requires_supported_observation_label(self):
+        original_gate = gate.gate
+        patched = lambda packet, source: original_gate(packet, source, self.pins, 16)
+        with mock.patch.object(gate, 'gate', patched):
+            with mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                code = gate.main(['--packet', str(self.packet),
+                                  '--source', str(self.source),
+                                  '--evidence-kind', gate.EVIDENCE_ORACLE,
+                                  '--observation', 'PASS'])
+        self.assertEqual(code, 0)
+        self.assertEqual(json.loads(out.getvalue())['claim_classification'], 'PASS')
+        for bad in ('ACCEPTED', '', 'pass'):
+            with mock.patch.object(gate, 'gate', patched):
+                with mock.patch('sys.stdout', new_callable=io.StringIO) as out:
+                    code = gate.main(['--packet', str(self.packet),
+                                      '--source', str(self.source),
+                                      '--evidence-kind', gate.EVIDENCE_ORACLE,
+                                      '--observation', bad])
+            self.assertEqual(code, 2, bad)
+            document = json.loads(out.getvalue())
+            self.assertEqual(document['gate_status'], 'INVALID_INPUT')
+            self.assertNotIn(str(self.root), out.getvalue())
 
     def test_cli_reports_blocked_without_echoing_paths(self):
         missing_packet = self.root / 'private-location-packet.cfhd'
