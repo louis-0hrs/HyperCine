@@ -51,23 +51,25 @@ class CommittedRecordTests(unittest.TestCase):
         record = contract.validate()
         self.assertEqual(record["plane_key"], {
             "max_channel": 2, "max_band": 3, "transform": 0,
-            "levels": [4, 5], "lowpass_level": 4, "lowpass_band": 0})
+            "levels": [2, 4, 5], "lowpass_level": 2, "lowpass_band": 0})
 
     def test_plane_space_exhausts_the_derived_relation(self):
         record = contract.validate()
         space = record["plane_space"]
         self.assertEqual(space["examined"], 560)
-        self.assertEqual(space["admitted"], 30)
-        self.assertEqual(space["refused"], 530)
+        self.assertEqual(space["admitted"], 54)
+        self.assertEqual(space["refused"], 506)
         self.assertTrue(all(space["examples"].values()))
 
     def test_band0_is_admitted_only_at_the_relation_bounds(self):
         bounds = contract.validate()["plane_key"]
         self.assertTrue(contract.plane_key_admitted(bounds, (0, 0, 5, 0, 0)))
         self.assertTrue(contract.plane_key_admitted(bounds, (2, 0, 4, 1, 0)))
+        self.assertTrue(contract.plane_key_admitted(bounds, (2, 0, 2, 1, 0)))
         self.assertFalse(contract.plane_key_admitted(bounds, (3, 0, 5, 0, 0)))
         self.assertFalse(contract.plane_key_admitted(bounds, (0, 1, 5, 0, 0)))
-        self.assertFalse(contract.plane_key_admitted(bounds, (0, 0, 4, 0, 1)))
+        self.assertTrue(contract.plane_key_admitted(bounds, (0, 0, 4, 0, 1)))
+        self.assertFalse(contract.plane_key_admitted(bounds, (0, 0, 2, 0, 1)))
         self.assertFalse(contract.plane_key_admitted(bounds, (0, 0, 6, 0, 0)))
 
     def test_producer_relation_and_joint_admission_models(self):
@@ -102,14 +104,14 @@ class CommittedRecordTests(unittest.TestCase):
         self.assertEqual(record["validate"]["successor_line"], 68)
         self.assertEqual(record["producer_binding"]["validated_line"], 91)
         self.assertEqual(record["producer_binding"]["build_line"], 96)
-        self.assertEqual(record["input_slots"], {"input_published": 379, "input": 384})
+        self.assertEqual(record["input_slots"], {"input_published": 382, "input": 387})
         self.assertEqual(record["publish_plane"]["key_line"], 254)
-        self.assertEqual(record["input_plane"]["source_line"], 293)
-        self.assertEqual(record["admitted_input"]["signature_line"], 348)
-        self.assertEqual(record["admitted_input"]["joint_admission_line"], 368)
+        self.assertEqual(record["input_plane"]["source_line"], 296)
+        self.assertEqual(record["admitted_input"]["signature_line"], 351)
+        self.assertEqual(record["admitted_input"]["joint_admission_line"], 371)
         self.assertEqual(record["publish_plane"]["signature_line"], 245)
-        self.assertEqual(record["publish_plane"]["key_guard_line"], 257)
-        self.assertEqual(record["input_plane"]["identity_line"], 296)
+        self.assertEqual(record["publish_plane"]["key_guard_line"], 258)
+        self.assertEqual(record["input_plane"]["identity_line"], 299)
         self.assertEqual(record["task_key"]["equality_line"], 49)
 
 
@@ -148,7 +150,7 @@ class RecordRefusalTests(unittest.TestCase):
     def test_enumerated_totals_must_describe_the_model(self):
         record = contract.derive()
         text = (ROOT / contract.RECORD_FILE).read_text(encoding="utf-8")
-        for token in ("560 examined", "30 admitted", "530\nrefused", "9 cases",
+        for token in ("560 examined", "54 admitted", "506\nrefused", "9 cases",
                       "3 accepted", "6\nrejected", "1 admitted state", "11 refused"):
             with self.subTest(token=token):
                 self.assertIn(token, text)
@@ -182,7 +184,7 @@ class ScratchDriftTests(unittest.TestCase):
              "if (key.channel > 3 || key.band > 3 || key.transform != 0 ||",
              "plane-key"),
             (contract.SOURCE_CPP,
-             "if (check_signed_plane(claimed, true, key.level == 4) != PlaneStatus::Ok) return false;",
+             "if (check_signed_plane(claimed, true, key.level == 4 || key.level == 2) != PlaneStatus::Ok)\n        return false;",
              "if (false) return false;",
              "plane-publication"),
             (contract.SOURCE_CPP,
@@ -231,7 +233,7 @@ class ScratchDriftTests(unittest.TestCase):
         write_lf(path, text.replace(marker, "// extra note\n" + marker, 1))
         record = contract.derive(self.root)
         self.assertEqual(record["validate"]["signature_line"], 41)
-        self.assertEqual(record["publish_plane"]["key_guard_line"], 258)
+        self.assertEqual(record["publish_plane"]["key_guard_line"], 259)
         with self.assertRaisesRegex(contract.ContractError, "source receipt"):
             contract.validate(self.root)
         doc = self.root / contract.RECORD_FILE

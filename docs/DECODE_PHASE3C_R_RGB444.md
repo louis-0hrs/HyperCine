@@ -149,6 +149,133 @@ the command above at probe blob
 framing tags, per-channel lowpass/highpass geometry and every opaque band
 payload digest.
 
+## Entropy frontend (S3, research reference only)
+
+`tests/rgb444_reference/rgb444_p12_entropy.{h,cpp}` is a second research-only
+model. It entropy-decodes the highpass payloads of the same frozen sample and
+reads the lowpass payloads, still without an inverse wavelet, packet writer,
+SDK link or pixel reconstruction.
+
+- **Framing:** the model re-parses the RIFF/AVI chunks and the CFHD sample,
+  level and subband tags, and requires the same RGB444 p12 contract: three
+  channels (stream order G, R, B), one lowpass and subbands 1..9 per channel,
+  identical `(level, orientation) -> subband` mapping and geometry across the
+  channels, and 30 bands per packet.
+- **Highpass codebook:** every highpass band declares encoding 3 (runlengths)
+  and `coding_flags = 1`: codebook set 1 (frozen `table17m`/`table17z`, 256
+  magnitude and 8 zero-run codes) with difference coding off. The band-end code
+  is the frozen 26-bit `0x03114BA3` (`table17s`). The model walks the frozen
+  prefix code itself (no upstream link, no generated FSM table).
+- **Decoded values:** each magnitude is expanded by the cubic companding
+  (`m + floor(768*m^3 / 256^3)` for `m < 264`), signed by the following sign
+  bit, multiplied by the band quantization and stored as signed 16-bit; this is
+  the value the frozen decoder places in the band. No decoder coefficient in
+  this sample reaches the int16 storage wrap.
+- **Complete consumption:** a highpass band must end on its band-end code with
+  exactly `width * height` coefficients; the byte holding the band-end code
+  must close the payload on its 4-byte trailer boundary (`band trailer` tag
+  56/0), so no payload byte is skipped or left over. Lowpass payloads are
+  `width * height` big-endian signed 16-bit samples.
+- **Round trip:** every decoded highpass plane divided by its band quantization
+  re-encodes byte-identically through the independent legacy writer oracle
+  (`tests/entropy_legacy.h::PackHighpass`); every lowpass payload reserializes
+  byte-identically. This is an encoder-oracle cross-check of the decoded
+  entropy symbols, not a pixel or SDK result.
+- **Refusals:** truncated or extended payloads, a zero quantization, difference
+  coding, another codebook set, a non-runlengths encoding, a wrong band
+  geometry, a wrong band header/trailer tag, duplicate subbands or channels,
+  inconsistent level geometry, a wrong frame width and a truncated or non-RIFF
+  container are all rejected with `std::invalid_argument`.
+
+Measured on the frozen sample with `test_rgb444_p12_entropy` (Windows x86_64,
+MSVC, Ninja Release, SDK-free standalone):
+
+| Measure | Value |
+| --- | --- |
+| Packets | 24 (first two: 890,036 and 238,268 bytes) |
+| Bands | 720 = 72 lowpass + 648 highpass (30 per packet) |
+| Payload bytes | 9,488,112 total (highpass 172..94,736 bytes) |
+| Coefficient count | 149,299,200 = 24 x 3 x 1920 x 1080 |
+| Nonzero coefficients | 6,299,780 (4,206,534 highpass, 2,093,246 lowpass) |
+| Band-end codes / fully consumed | 648 / 720 |
+| Round-trip byte matches | 720 (648 legacy writer, 72 raw reserialization) |
+| Highpass quantization values | 32, 48, 256, 384, 512, 768 |
+| Determinism | two passes produce the identical report |
+
+The committed output is
+`benchmarks/results/issue17_rgb444_p12_entropy_model.json`; it contains only
+geometry, tag values, lengths and SHA-256 digests, never payload bytes or
+machine paths. The first band digests match the structural probe:
+lowpass payload `c9a2c5b37499be763b8860eec5dc348fb9f557b9bba148fd0ee1cb7adf3a5cfb`,
+first highpass payload `4d317463dbcbada627800f866d782a821c81884b61f8af3e8d7e77cd0985d746`.
+
+## Negative and mutation controls (S4, research reference only)
+
+`tests/rgb444_reference/test_rgb444_p12_negative.cpp` (CTest
+`rgb444_p12_negative`) exercises six malformed inputs against the S2 reference
+model and the S3 entropy frontend. The unmodified inputs are accepted first,
+so each refusal is meaningful:
+
+| Negative case | S2 reference model | S3 entropy frontend / scan |
+| --- | --- | --- |
+| Truncated payload | band coefficients cut by one (`coefficients are truncated`) | highpass cut by 4 bytes (`truncated entropy payload`), lowpass cut by 2 bytes (`lowpass payload length mismatch`), half packet (`exceeds parent`) |
+| One extra byte | — | highpass +1 byte (`entropy payload length mismatch`), +4 zero bytes (`not consumed`), lowpass +1 byte (`lowpass payload length mismatch`), packet +1 byte (`truncated tag`) |
+| `num_channels = 4` | `requires 3 channels` | NUM_CHANNELS tag 12 = 4 (`outside the RGB444 p12 contract`) |
+| `precision = 10` on RGB444 | `accepts only p12 precision` | PRECISION tag 70 = 10 (`outside the RGB444 p12 contract`) |
+| Wrong subband count | `num_subbands = 9` (`requires 3 channels, 3 levels and 10 subbands`) | NUM_SUBBANDS tag 14 = 9 (`band count differs from declared channels and subbands`) |
+| Wrong band geometry | band 1 width +1 (`band geometry mismatch`) | first highpass BAND_WIDTH tag 49 doubled (`level orientation geometry differs`) |
+
+Measured with `rgb444_p12_negative` on Windows x86_64 MSVC Ninja Release:
+6/6 negative cases rejected, 23 checks passed, 0.64 s.
+
+`tests/reference_formats/run_rgb444_p12_mutants.py` (CTest
+`rgb444_p12_mutants`) compiles single-rule mutants of the S2 reference model
+in throwaway copies under a temporary CMake project outside the source tree.
+No repository file is written: the copied sources are checksummed before and
+after, the unmodified copy must stay green before and after the mutants, and
+a comment-only no-op edit must survive so that a non-mutated red result is
+never counted as a kill. Each mutant must make `test_rgb444_p12_reference`
+exit non-zero with the mapped witness message:
+
+| Mutant | Rule removed | Mapped witness |
+| --- | --- | --- |
+| `gr_swap` | stream G/R source order -> R/G | `stream channel leaked into another source channel` |
+| `level3_prescale_removed` | level-3 prescale restore skipped | `reference model report drifted from the committed hash pins` |
+| `p10_quality_table_on_p12` | p12 band table replaced by the p10 YUV calculator table | `does not bind to the measured profile table` |
+| `band_geometry_off_by_one` | expected band width reduced by one | `band geometry mismatch at band 0` |
+| `three_channel_check_removed` | `num_channels == 3` check removed | `four channels must be rejected` |
+| `precision_10_accepted` | precision 10 accepted on RGB444 p12 | `p10 precision must be rejected` |
+| `truncation_accepted` | truncated band coefficients read as zero | `truncated band payload must be rejected` |
+| `clamp_signed_boundary_removed` | signed int16 saturation replaced by narrowing cast | `reference model report drifted from the committed hash pins` |
+
+Measured with `run_rgb444_p12_mutants.py` on Windows x86_64 MSVC/Ninja
+Release (316 s): 8/8 mutants killed, 0 survivors; the no-op control
+survived; 6/6 negative cases rejected. The committed output is
+`benchmarks/results/issue17_rgb444_p12_mutation.json`; it records only
+mutant names, files, rules, witnesses, the negative-case names, and the
+SHA-256 of the mutated source and frozen sample, never payload bytes or
+machine paths. The six negative cases and the eight mutants cover the S2
+reference model and the S3 rejections only; they are not a decoder, pixel
+or SDK conformance result.
+
+## Production boundary and readiness (S5, research reference only)
+
+`benchmarks/results/issue17_rgb444_p12_readiness.json` records the production
+boundary of the S2-S4 research stack: `git diff --name-only origin/main..HEAD -- src include`
+is empty, the `upstream/` tree is unchanged (`ci/check_upstream_immutable.py`:
+PASS, exit 0, and `git status --porcelain upstream/` is empty), the eleven
+`option(...)` names and the 28 `HYPERCINE_ENABLE_*` references are unchanged,
+and no capability or feature flag is added.
+`encoder_capability_contract` (1/1 Passed) still classifies RGB444 as
+`ValidButNotImplemented` ("codec family is outside the FilmScan3 session
+writer"), so the production path stays fail-closed for these packets. The
+private F1 corpus tests `rgb444_band_contract` and `rgb444_p12_quality_pin`
+each report one skip because `HYPERCINE_RGB444_F1_ROOT` is unset; S6 is
+NOT RUN, so Outcome A (complete reference model, production-ready) is not
+established. This readiness summary is not a decoder, pixel parity, VC-5
+conformance or promotion result; no merge, release or production promotion
+is claimed.
+
 ## Remaining work and limits
 
 - **F1/F2 differential:** not performed in this run. The private
@@ -156,9 +283,13 @@ payload digest.
   the automated worktree, so no private packet was read. This is reported as
   `BLOCKED_SHARED_CORPUS_STORAGE` for the differential step, not as a parser
   failure. No private location or filename is published here.
-- **No entropy decode:** the highpass payloads remain opaque; only lengths and
-  hashes are checked.
-- **No pixel parity:** the G/R/B order is source-derived, not decoded.
+- **Entropy decode is research-only and highpass/lowpass only:** the model
+  recovers band coefficients, not inverse-transformed planes. It covers one
+  codebook set (17), no difference coding, one progressive GOP-1 layout and
+  none of the other band encodings (16-bit, lossless) or formats.
+- **No pixel parity:** the G/R/B order is source-derived; the S2 synthesis
+  model and this frontend are not composed or compared with SDK pixels, and
+  the encoder-oracle round trip proves symbol identity only.
 - **No RGBA pixels, Bayer, stereo, interlaced or GOP-2:** the probe's
   RGBA4444 acceptance is the synthetic four-plane header above. The band
   contract measures that same header and leaves plane 3 and any tag-83
