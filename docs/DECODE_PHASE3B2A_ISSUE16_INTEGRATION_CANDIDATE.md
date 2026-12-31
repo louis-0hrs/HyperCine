@@ -10,6 +10,8 @@ parent with the still-draft PR #52 branch and the fail-closed CUDA submission
 fix requested by the #16 handoff. Nothing is promoted to `main`, no tag or
 release is created, and `upstream/` is untouched.
 
+**Evidence archive (Issue #2 S2).** The `benchmarks/results/` paths cited below were moved out of the PR #12 diff without changing their bytes. Retrieve any of them from the pre-archive commit `c4a5e913054819d73dc40d15fde4ffd9f104b5a4` (tree `5e421eefe78002559c0dd0e229c8927ac3f8324e`) with `git show c4a5e913054819d73dc40d15fde4ffd9f104b5a4:<path>`; the 91-path SHA-256 manifest is in the S2 handoff comment on Issue #2.
+
 ## 1. Exact provenance
 
 | Item | SHA |

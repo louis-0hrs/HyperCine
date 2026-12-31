@@ -138,7 +138,9 @@ the single historical Windows heap-corruption exit in a full CTest run, not as a
 cause. Upstream is not modified; HyperCine SIMD backends must keep defined boundary
 behaviour and must not reproduce this read-ahead. Evidence:
 [DECODE_PHASE3B2A_ISSUE13_WINDOWS.md](DECODE_PHASE3B2A_ISSUE13_WINDOWS.md) and
-`benchmarks/results/decode_phase3b2a_issue13_windows_20261016/`.
+the archived `benchmarks/results/decode_phase3b2a_issue13_windows_20261016/` bundle
+(removed from the PR #12 diff by Issue #2 S2; retrieve from the pre-archive commit
+`c4a5e913054819d73dc40d15fde4ffd9f104b5a4`).
 
 ### RC extreme-input encoder capacity probe
 
