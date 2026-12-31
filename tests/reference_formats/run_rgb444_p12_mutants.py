@@ -46,6 +46,7 @@ NEGATIVE_CASES = (
 )
 
 COPY_FILES = (
+    'src/core/scoped_launch.h',
     'src/core/standalone_codebook.h',
     'src/core/rgb444_quality.cpp',
     'src/core/quality_state.cpp',
