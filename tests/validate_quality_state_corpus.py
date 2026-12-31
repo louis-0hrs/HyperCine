@@ -166,10 +166,12 @@ def replay_manifest(root, profile, enum_value, suite, records, probe):
 def replay_corpus(root, selected, records, probe):
     """Replay every selected manifest; the probe identity is fixed before frame 1.
 
-    The recorded `probe_sha256` must describe the binary that produced the
-    observations, so it is taken before the first probe launch and re-derived
-    afterwards. A probe replaced mid-run is refused instead of being reported
-    under the digest of its replacement.
+    The recorded `probe_sha256` is a snapshot hash of the resolved probe
+    path taken before the first probe launch and re-derived after the last.
+    A replacement that persists to the post-run re-check is refused instead
+    of being reported under the digest of its replacement. The check is not
+    an atomic execution binding: no descriptor is retained across frames, so
+    a swap and restore between the two hashes is not detected.
     """
     probe_sha256 = probe_identity(probe)
     checked_frames = 0

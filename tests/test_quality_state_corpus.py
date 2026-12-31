@@ -335,6 +335,19 @@ class ProbeIdentity(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "probe"):
             self.replay([("filmscan3", 6, "1080p-16f")])
 
+    def test_swap_and_restore_between_the_two_checks_is_not_detected(self):
+        self.probe.write_bytes(b"synthetic-probe-bytes")
+
+        def swapped_and_restored(root, profile, enum_value, suite, records, probe):
+            self.probe.write_bytes(b"synthetic-probe-bytes!")
+            self.probe.write_bytes(b"synthetic-probe-bytes")
+            return 1, 0
+
+        self.observed = swapped_and_restored
+        self.assertEqual(
+            self.replay([("filmscan3", 6, "1080p-16f")]),
+            (1, {}, hashlib.sha256(b"synthetic-probe-bytes").hexdigest()))
+
     def test_swap_control_depends_on_the_post_run_check(self):
         self.probe.write_bytes(b"synthetic-probe-bytes")
 
