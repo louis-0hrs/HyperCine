@@ -164,8 +164,11 @@ Each class below is separate; no result is promoted to another class.
   and is not created or edited here. S5 and S7 receipts already on main
   remain their own scopes and are not counted as S6 product acceptance;
   S1–S4 stay untouched.
-- Local vs hosted vs synthetic vs external: every number here is local on
-  this Windows host at the tested source; fixtures and VC-5 inputs are
-  synthetic committed test data; no external decoder, SDK, private corpus or
-  reference vectors were run. Internal counts and evidence-integrity exit 0
-  are not product, codec, GoPro, VC-5 or release acceptance.
+- All measurements here were local to this Windows host and tested source.
+  The fixtures and VC-5 inputs were committed synthetic data. The only
+  external decode was the section 1 FFmpeg 9.0.2 check on three 128×128
+  fixtures, with five fresh processes per fixture and two controls.
+  Executable identity was token-only. No GoPro SDK, private corpus or
+  official reference vectors were used. The long-sequence check covered
+  the manifest alone. Product, codec, GoPro, VC-5 and release acceptance
+  remain open.
