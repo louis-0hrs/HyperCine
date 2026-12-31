@@ -96,6 +96,25 @@ int main() {
     Check(FilmScan3WorkspaceBufferCountOk(42), "42-buffer count accepted");
     Check(!FilmScan3WorkspaceBufferCountOk(41), "41-buffer count rejected");
     Check(!FilmScan3WorkspaceBufferCountOk(43), "43-buffer count rejected");
+    // The BGRA gate above still requires exactly 42. A native upload goes
+    // straight into the color surfaces, so its largest allocation is luma.
+    constexpr auto native = FilmScan3WorkspaceInput::NativePlanes;
+    const auto planes = ModelFilmScan3Workspace(1920, 1080, 0, native);
+    Check(planes.ok && planes.buffer_count == 41 && planes.input_buffers == 0 &&
+          planes.color_buffers == 3 && planes.band_buffers == 36 && planes.scratch_buffers == 2,
+          "native surface inventory");
+    Check(planes.resident_bytes == 23328000 && planes.largest_buffer_bytes == 4147200 &&
+          planes.input_stride == 0 && planes.input_row_bytes == 0 &&
+          planes.input_index_product == 2073600 && planes.input_index_fits_uint32 &&
+          planes.sample_capacity_bytes == 16605184 && planes.sample_capacity_fits_writer,
+          "native footprint, element indexing and unchanged writer bound");
+    Check(!ModelFilmScan3Workspace(1920, 1080, 16, native).ok,
+          "caller plane padding cannot become a BGRA input");
+    Check(!ModelFilmScan3Workspace(std::numeric_limits<std::size_t>::max(), 24, 0, native).ok,
+          "native aligned surface overflow");
+    const auto wide = ModelFilmScan3Workspace(65536, 65536, 0, native);
+    Check(!wide.ok || (!wide.input_index_fits_uint32 && !wide.sample_capacity_fits_writer),
+          "native addressing and writer limits");
 
     // Padding accounting: 16 extra bytes per row changes only the input copy
     // by 16*(height-1); +/-1 around the alignment must be rejected.

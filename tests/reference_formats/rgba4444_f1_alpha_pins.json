@@ -1,0 +1,824 @@
+{
+  "alpha": {
+    "channel_3_present": true,
+    "limited_to_these_three_samples": true,
+    "not_a_copy_of_g_r_b": true,
+    "note": "Encoded channels 0, 1 and 2 (source-derived G, R, B) have identical payloads across alpha_zero, alpha_full and alpha_ramp. Only channel 3 changes: the lowpass on every pair, and on the ramp also LH at levels 1, 2 and 3. Channel 3 is therefore not a copy of G, R or B. Its stream name stays unresolved. Constant alpha still shares the nine highpass payloads with the color planes; only the lowpass differs. That coincidence is not identity and is not generalized.",
+    "plane": null,
+    "plane_name_status": "unresolved"
+  },
+  "band_ids": [
+    "low",
+    "3:LH",
+    "3:HL",
+    "3:HH",
+    "2:LH",
+    "2:HL",
+    "2:HH",
+    "1:LH",
+    "1:HL",
+    "1:HH"
+  ],
+  "controls": {
+    "channel3_is_not_a_copy_of_rgb": true,
+    "channel3_payload_differences": {
+      "alpha_full_vs_alpha_ramp": [
+        "c3:low",
+        "c3:3:LH",
+        "c3:2:LH",
+        "c3:1:LH"
+      ],
+      "alpha_zero_vs_alpha_full": [
+        "c3:low"
+      ],
+      "alpha_zero_vs_alpha_ramp": [
+        "c3:low",
+        "c3:3:LH",
+        "c3:2:LH",
+        "c3:1:LH"
+      ]
+    },
+    "coded_color_payloads_identical": true,
+    "constant_alpha_highpass_matches_color_except_lowpass": true,
+    "decoded_rgb_identical": true,
+    "normalized_band_payloads_match_sdk_cfhd": true,
+    "ramp_constant_per_column": true,
+    "sdk_b64a_alpha_distinct_pairs": {
+      "alpha_full": 1,
+      "alpha_ramp": 128,
+      "alpha_zero": 1
+    },
+    "sdk_b64a_alpha_exact_pixels": {
+      "alpha_full": 16384,
+      "alpha_ramp": 256,
+      "alpha_zero": 16384
+    },
+    "source_alpha": {
+      "alpha_full": {
+        "max": 65535,
+        "min": 65535,
+        "unique": 1
+      },
+      "alpha_ramp": {
+        "max": 65535,
+        "min": 0,
+        "unique": 128
+      },
+      "alpha_zero": {
+        "max": 0,
+        "min": 0,
+        "unique": 1
+      }
+    },
+    "source_rgb_identical": true,
+    "source_rgb_max": [
+      65535,
+      65535,
+      65023
+    ],
+    "source_rgb_min": [
+      0,
+      0,
+      0
+    ],
+    "source_rgb_unique_triples": 16384
+  },
+  "corpus": {
+    "manifest": {
+      "byte_length": 607265,
+      "path": "128/manifest.json",
+      "sha256": "4785df1429748f339accebbda3f7781728adc0d86f3a4f57c5352bbb616e271b"
+    },
+    "paths_relative_to": "format-f1",
+    "transfer_list": {
+      "byte_length": 110722,
+      "path": "128/TRANSFER_SHA256.tsv",
+      "sha256": "4498e43337f33139e8c7822c9f630f8bc6b135d1553b70a4eef23acf7626f179"
+    }
+  },
+  "issue": [
+    18,
+    36
+  ],
+  "not_claimed": [
+    "plane 3 is not labelled A; plane_name_status stays unresolved",
+    "alpha prescale is not qualified; the RGB p12 sequence is not copied onto the fourth plane",
+    "straight versus premultiplied is not a format rule; these three encodes only show that coded G/R/B payloads did not change with alpha",
+    "no alpha pixel oracle and no signed inverse stage",
+    "archived SDK b64a output is lossy and is not a native pixel oracle",
+    "other qualities, other patterns, other geometries and other pixel formats are not measured",
+    "F2, RAW and Bayer are not measured",
+    "production decoder or encoder acceptance is not claimed"
+  ],
+  "prescale": {
+    "alpha_prescale_qualified": false,
+    "levels": [
+      0,
+      2,
+      2,
+      0,
+      0,
+      0,
+      0,
+      0
+    ],
+    "matches_rgb_p12_spatial_sequence": true,
+    "measurement_status": "unqualified",
+    "note": "Tag 83 is one sample-level word. Decoding it yields the RGB p12 spatial sequence on these three headers. The RGBA measurement keeps prescale_status unqualified. No per-plane alpha prescale is declared or qualified.",
+    "status": "header_observed_alpha_unqualified",
+    "table": 10240
+  },
+  "samples": [
+    {
+      "artifacts": {
+        "decoded.bin": {
+          "byte_length": 131072,
+          "path": "128/RGBA_4444/f1/128x128/RG64/filmscan1/alpha_zero/decoded.bin",
+          "sha256": "6e6e107a96cdee8e493921066b7252be06e9013dbbd0c436f33308b2ef936c68"
+        },
+        "sdk.cfhd": {
+          "byte_length": 5976,
+          "path": "128/RGBA_4444/f1/128x128/RG64/filmscan1/alpha_zero/sdk.cfhd",
+          "sha256": "89d1188c0163533bad164b8e4721409140da9e79ba1e0ed54099188a8d64769c"
+        },
+        "sdk.normalized.cfhd": {
+          "byte_length": 5976,
+          "path": "128/RGBA_4444/f1/128x128/RG64/filmscan1/alpha_zero/sdk.normalized.cfhd",
+          "sha256": "f1e98fc2c6bf9f249051b75eb46afcfa709105fa2280382e263ad14e89e81333"
+        },
+        "source.bin": {
+          "byte_length": 131072,
+          "path": "128/RGBA_4444/f1/128x128/RG64/filmscan1/alpha_zero/source.bin",
+          "sha256": "9cbffa07b47dd8fe0e2737cf3801cde2fe4d1e2e6677f6aafa6510a453608302"
+        }
+      },
+      "case_id": "RGBA_4444/RG64/filmscan1/alpha_zero/128x128",
+      "height": 128,
+      "packet": {
+        "channel3_lh_payload_bytes": {
+          "1": 28,
+          "2": 12,
+          "3": 8
+        },
+        "channel_payload_sha256": [
+          [
+            "1d7cdbe8f1a3e7808bc761f06e5a5f43778deb36964314bca458211c319c13c5",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad"
+          ],
+          [
+            "9af82b3b32282e0b44bde001827fd63126631ad8c43fb548ed11c5cbb99c7e66",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad"
+          ],
+          [
+            "237343c263e7769c82dcbf67b06de6834d97dc167bd6c89e96ca890f36cd39bf",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad"
+          ],
+          [
+            "076a27c79e5ace2a3d47f9dd2e83e4ff6ea8872b3c2218f66c92b89b55f36560",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad"
+          ]
+        ],
+        "declared_band_total": 40,
+        "encoded_format": 4,
+        "family": "RGBA_4444",
+        "highpass_quantization": [
+          [
+            24,
+            24,
+            12,
+            24,
+            24,
+            12,
+            96,
+            96,
+            144
+          ],
+          [
+            24,
+            24,
+            12,
+            24,
+            24,
+            12,
+            192,
+            192,
+            288
+          ],
+          [
+            24,
+            24,
+            12,
+            24,
+            24,
+            12,
+            192,
+            192,
+            288
+          ],
+          [
+            24,
+            24,
+            12,
+            24,
+            24,
+            12,
+            192,
+            192,
+            288
+          ]
+        ],
+        "highpass_scale": [
+          32,
+          32,
+          16,
+          8,
+          8,
+          4,
+          2,
+          2,
+          1
+        ],
+        "index_channels": 4,
+        "index_sizes": [
+          1304,
+          1304,
+          1304,
+          1304
+        ],
+        "input_format_raw": 121,
+        "level_geometry": {
+          "1": [
+            64,
+            64
+          ],
+          "2": [
+            32,
+            32
+          ],
+          "3": [
+            16,
+            16
+          ]
+        },
+        "lowpass_geometry": [
+          16,
+          16
+        ],
+        "lowpass_quantization": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "measured_band_total": 40,
+        "num_channels": 4,
+        "num_subbands": 10,
+        "num_wavelets": 3,
+        "planes": [
+          {
+            "index": 0,
+            "plane": "G",
+            "plane_name_status": "source-derived"
+          },
+          {
+            "index": 1,
+            "plane": "R",
+            "plane_name_status": "source-derived"
+          },
+          {
+            "index": 2,
+            "plane": "B",
+            "plane_name_status": "source-derived"
+          },
+          {
+            "index": 3,
+            "plane": null,
+            "plane_name_status": "unresolved"
+          }
+        ],
+        "precision": 12,
+        "prescale_levels": [
+          0,
+          2,
+          2,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "prescale_status": "unqualified",
+        "prescale_table": 10240,
+        "quality_h_raw": 8192,
+        "quality_l": 4,
+        "transform_type": 0
+      },
+      "pattern": "alpha_zero",
+      "quality": "filmscan1",
+      "width": 128
+    },
+    {
+      "artifacts": {
+        "decoded.bin": {
+          "byte_length": 131072,
+          "path": "128/RGBA_4444/f1/128x128/RG64/filmscan1/alpha_full/decoded.bin",
+          "sha256": "0640e117ed3a43121a183f4f7b7c94190308a35da1d7f903d6107b7d8ce80fee"
+        },
+        "sdk.cfhd": {
+          "byte_length": 5976,
+          "path": "128/RGBA_4444/f1/128x128/RG64/filmscan1/alpha_full/sdk.cfhd",
+          "sha256": "ef7e84780f9a9a6d93ea8de86fdcd9964700ae285f0c1772d80c834fabd54856"
+        },
+        "sdk.normalized.cfhd": {
+          "byte_length": 5976,
+          "path": "128/RGBA_4444/f1/128x128/RG64/filmscan1/alpha_full/sdk.normalized.cfhd",
+          "sha256": "3fc1939aabf2219d9c078507c662558bfb6eb2f86dd6232c8f2bc2ba7bc2e1cb"
+        },
+        "source.bin": {
+          "byte_length": 131072,
+          "path": "128/RGBA_4444/f1/128x128/RG64/filmscan1/alpha_full/source.bin",
+          "sha256": "e9b6f0c5a2adce1d95f44d56567280cc1d96907720721111b30bbc21b9866469"
+        }
+      },
+      "case_id": "RGBA_4444/RG64/filmscan1/alpha_full/128x128",
+      "height": 128,
+      "packet": {
+        "channel3_lh_payload_bytes": {
+          "1": 28,
+          "2": 12,
+          "3": 8
+        },
+        "channel_payload_sha256": [
+          [
+            "1d7cdbe8f1a3e7808bc761f06e5a5f43778deb36964314bca458211c319c13c5",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad"
+          ],
+          [
+            "9af82b3b32282e0b44bde001827fd63126631ad8c43fb548ed11c5cbb99c7e66",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad"
+          ],
+          [
+            "237343c263e7769c82dcbf67b06de6834d97dc167bd6c89e96ca890f36cd39bf",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad"
+          ],
+          [
+            "bbbb11567e5dab3d76854f5b65717c0e181a7c416280215e6d0d2725f12be164",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad"
+          ]
+        ],
+        "declared_band_total": 40,
+        "encoded_format": 4,
+        "family": "RGBA_4444",
+        "highpass_quantization": [
+          [
+            24,
+            24,
+            12,
+            24,
+            24,
+            12,
+            96,
+            96,
+            144
+          ],
+          [
+            24,
+            24,
+            12,
+            24,
+            24,
+            12,
+            192,
+            192,
+            288
+          ],
+          [
+            24,
+            24,
+            12,
+            24,
+            24,
+            12,
+            192,
+            192,
+            288
+          ],
+          [
+            24,
+            24,
+            12,
+            24,
+            24,
+            12,
+            192,
+            192,
+            288
+          ]
+        ],
+        "highpass_scale": [
+          32,
+          32,
+          16,
+          8,
+          8,
+          4,
+          2,
+          2,
+          1
+        ],
+        "index_channels": 4,
+        "index_sizes": [
+          1304,
+          1304,
+          1304,
+          1304
+        ],
+        "input_format_raw": 121,
+        "level_geometry": {
+          "1": [
+            64,
+            64
+          ],
+          "2": [
+            32,
+            32
+          ],
+          "3": [
+            16,
+            16
+          ]
+        },
+        "lowpass_geometry": [
+          16,
+          16
+        ],
+        "lowpass_quantization": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "measured_band_total": 40,
+        "num_channels": 4,
+        "num_subbands": 10,
+        "num_wavelets": 3,
+        "planes": [
+          {
+            "index": 0,
+            "plane": "G",
+            "plane_name_status": "source-derived"
+          },
+          {
+            "index": 1,
+            "plane": "R",
+            "plane_name_status": "source-derived"
+          },
+          {
+            "index": 2,
+            "plane": "B",
+            "plane_name_status": "source-derived"
+          },
+          {
+            "index": 3,
+            "plane": null,
+            "plane_name_status": "unresolved"
+          }
+        ],
+        "precision": 12,
+        "prescale_levels": [
+          0,
+          2,
+          2,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "prescale_status": "unqualified",
+        "prescale_table": 10240,
+        "quality_h_raw": 8192,
+        "quality_l": 4,
+        "transform_type": 0
+      },
+      "pattern": "alpha_full",
+      "quality": "filmscan1",
+      "width": 128
+    },
+    {
+      "artifacts": {
+        "decoded.bin": {
+          "byte_length": 131072,
+          "path": "128/RGBA_4444/f1/128x128/RG64/filmscan1/alpha_ramp/decoded.bin",
+          "sha256": "5e8c2115464179ec631fb539661b7d63dc85ea2903f469fee3cc463420a9a4e9"
+        },
+        "sdk.cfhd": {
+          "byte_length": 6304,
+          "path": "128/RGBA_4444/f1/128x128/RG64/filmscan1/alpha_ramp/sdk.cfhd",
+          "sha256": "232031b2054ecaed41896d04a97c6cbe062885bcc6e1a4a30cb304f0217af0ad"
+        },
+        "sdk.normalized.cfhd": {
+          "byte_length": 6304,
+          "path": "128/RGBA_4444/f1/128x128/RG64/filmscan1/alpha_ramp/sdk.normalized.cfhd",
+          "sha256": "cdfe3f203a1d7e50e0cfd3b74086ef3ad4e510dc80679a6328d351d4cb156942"
+        },
+        "source.bin": {
+          "byte_length": 131072,
+          "path": "128/RGBA_4444/f1/128x128/RG64/filmscan1/alpha_ramp/source.bin",
+          "sha256": "9203eb205ec4bbcf3810616e8bf116022bccea34b94aec5ac0771dd4e4f83b78"
+        }
+      },
+      "case_id": "RGBA_4444/RG64/filmscan1/alpha_ramp/128x128",
+      "height": 128,
+      "packet": {
+        "channel3_lh_payload_bytes": {
+          "1": 164,
+          "2": 156,
+          "3": 56
+        },
+        "channel_payload_sha256": [
+          [
+            "1d7cdbe8f1a3e7808bc761f06e5a5f43778deb36964314bca458211c319c13c5",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad"
+          ],
+          [
+            "9af82b3b32282e0b44bde001827fd63126631ad8c43fb548ed11c5cbb99c7e66",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad"
+          ],
+          [
+            "237343c263e7769c82dcbf67b06de6834d97dc167bd6c89e96ca890f36cd39bf",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad"
+          ],
+          [
+            "86cb8d19fcef209ee2277acb6b9ea9d817e75467221c4ff07e4bb6c611030671",
+            "000896414a60f29bf45fe27e8aa0ea49d30b3e84d5fcc60b6ab5f556a4fbe330",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "d0b44058be07ff56acb1b0f3479155c38f1c00f7aefa1310acc96f89ce25aa99",
+            "a716bf12f35c4e3602f0a5b5957595adc1d4ae7030b7e4d93c96943bfaedbd7a",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "8c143656a39ac719b0dd15a70b384d7fa71afcba6b3d40d23ce93cac78c96ff4",
+            "ffcc58144c29b579a949465fee6007270e26cee8ad60f98a4bf159091d2e5529",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad",
+            "184b0a94b1dd37436da724fa646bda17c149f1232762ab4a960ea8df783e83ad"
+          ]
+        ],
+        "declared_band_total": 40,
+        "encoded_format": 4,
+        "family": "RGBA_4444",
+        "highpass_quantization": [
+          [
+            24,
+            24,
+            12,
+            24,
+            24,
+            12,
+            96,
+            96,
+            144
+          ],
+          [
+            24,
+            24,
+            12,
+            24,
+            24,
+            12,
+            192,
+            192,
+            288
+          ],
+          [
+            24,
+            24,
+            12,
+            24,
+            24,
+            12,
+            192,
+            192,
+            288
+          ],
+          [
+            24,
+            24,
+            12,
+            24,
+            24,
+            12,
+            192,
+            192,
+            288
+          ]
+        ],
+        "highpass_scale": [
+          32,
+          32,
+          16,
+          8,
+          8,
+          4,
+          2,
+          2,
+          1
+        ],
+        "index_channels": 4,
+        "index_sizes": [
+          1304,
+          1304,
+          1304,
+          1632
+        ],
+        "input_format_raw": 121,
+        "level_geometry": {
+          "1": [
+            64,
+            64
+          ],
+          "2": [
+            32,
+            32
+          ],
+          "3": [
+            16,
+            16
+          ]
+        },
+        "lowpass_geometry": [
+          16,
+          16
+        ],
+        "lowpass_quantization": [
+          1,
+          1,
+          1,
+          1
+        ],
+        "measured_band_total": 40,
+        "num_channels": 4,
+        "num_subbands": 10,
+        "num_wavelets": 3,
+        "planes": [
+          {
+            "index": 0,
+            "plane": "G",
+            "plane_name_status": "source-derived"
+          },
+          {
+            "index": 1,
+            "plane": "R",
+            "plane_name_status": "source-derived"
+          },
+          {
+            "index": 2,
+            "plane": "B",
+            "plane_name_status": "source-derived"
+          },
+          {
+            "index": 3,
+            "plane": null,
+            "plane_name_status": "unresolved"
+          }
+        ],
+        "precision": 12,
+        "prescale_levels": [
+          0,
+          2,
+          2,
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        "prescale_status": "unqualified",
+        "prescale_table": 10240,
+        "quality_h_raw": 8192,
+        "quality_l": 4,
+        "transform_type": 0
+      },
+      "pattern": "alpha_ramp",
+      "quality": "filmscan1",
+      "width": 128
+    }
+  ],
+  "schema": "hypercine.rgba4444.f1_alpha_binding.v1",
+  "scope": "hash, size and structural metadata for three existing original FilmScan1 RG64 128x128 RGBA_4444 packets (alpha_zero, alpha_full, alpha_ramp). No corpus bytes. Not a decoder, not a quality profile, not a format-wide alpha rule.",
+  "slice": "F1-hash-binding",
+  "stage": {
+    "full_resolution_444": true,
+    "levels": {
+      "1": [
+        64,
+        64
+      ],
+      "2": [
+        32,
+        32
+      ],
+      "3": [
+        16,
+        16
+      ]
+    },
+    "lowpass": [
+      16,
+      16
+    ],
+    "not_an_inverse_stage": true,
+    "num_wavelets": 3,
+    "quantization_note": "On these three samples the highpass quant table matches the already pinned RGB FilmScan1 green table on channel 0 and the chroma table on channels 1, 2 and 3. That is an observation, not an RGBA quality profile and not an inverse stage.",
+    "same_across_planes_and_samples": true,
+    "status": "qualified_for_these_three_samples_only",
+    "transform_type": 0
+  },
+  "status": "THREE_SAMPLE_HASH_BINDING"
+}

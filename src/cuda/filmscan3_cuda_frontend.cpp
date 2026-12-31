@@ -1,8 +1,7 @@
 // Copyright (c) 2026 HyperCine Contributors.
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
-#include "../core/filmscan3_backend.h"
-#include "../core/encoder_session_config.h"
+#include "../core/encoder_backend_selection.h"
 #include "filmscan3_cuda_stats.h"
 #include "hypercine/wavelet.h"
 #include <atomic>
@@ -65,9 +64,17 @@ public:
         : geometry_(geometry), mode_(mode) {
         ValidateFilmScan3Geometry(geometry_);
         if (!HyperCine_IsCUDAAvailable()) throw std::runtime_error("CUDA device unavailable");
-        CheckCuda(cudaGetDeviceProperties(&properties_, 0), "cudaGetDeviceProperties");
+        // Allocations, streams and spatial kernels use the calling thread's
+        // current CUDA device. Record the same ordinal for this frontend.
+        CheckCuda(cudaGetDevice(&device_), "cudaGetDevice");
+        CheckCuda(cudaGetDeviceProperties(&properties_, device_), "cudaGetDeviceProperties");
     }
     FilmScan3Geometry Geometry() const noexcept override { return geometry_; }
+    bool Matches(const EncoderDevice& facts) const noexcept {
+        return facts.cuda_hardware_observed && facts.cuda_available &&
+               facts.cuda_device_ordinal == device_ &&
+               facts.cuda_total_global_memory_bytes == properties_.totalGlobalMem;
+    }
     // Identity is the class, not a caller-supplied field: a CPU frontend cannot
     // masquerade as CUDA and a CUDA frontend cannot pass for the scalar reference.
     FrontendBackend Backend() const noexcept override { return FrontendBackend::Cuda; }
@@ -96,11 +103,30 @@ private:
         // Color conversion remains the existing scalar FilmScan3 implementation.
         return ConvertFilmScan3Bgra(data, bytes, width, height, stride);
     }
+    FrontendFrame TransformPlanes(const Planes& planes, bool audit) override {
+        ValidateFilmScan3Planes(planes, geometry_);
+        // The shared pyramid copies the source planes. Bound that copy by the
+        // validated stride and height, as the native session input does.
+        for (const auto& plane : planes) {
+            const auto extent = static_cast<std::size_t>(plane.stride) * plane.height;
+            if (plane.pixels.size() != extent)
+                throw std::invalid_argument("CUDA FilmScan3 planes require exact storage extents");
+        }
+        return WaveletPyramid(*this, planes, audit);
+    }
     WaveletLevel Forward(const Plane& input, int prescale) override {
         ValidateWaveletInput(input, prescale);
         // The middle level has FilmScan3's special prescale-2 rounding semantics
         // and intentionally remains on the existing CPU path.
         if (prescale == 2) return ForwardLevel(input, prescale);
+
+        // A caller can move the session to another thread or change its
+        // current device between frames. Refuse before creating a stream
+        // or buffers and leave the caller's device selection untouched.
+        int current = -1;
+        CheckCuda(cudaGetDevice(&current), "cudaGetDevice");
+        if (current != device_)
+            throw std::runtime_error("CUDA FilmScan3 session device changed");
 
         WaveletLevel output{{Plane(input.width/2,input.height/2),
                              Plane(input.width/2,input.height/2),
@@ -168,6 +194,7 @@ private:
     }
     FilmScan3Geometry geometry_;
     CudaTestMode mode_;
+    int device_ = -1;
     cudaDeviceProp properties_{};
     // Fault injection is per session, not per process. A test that arms one session
     // must not be able to trip a concurrent unrelated session's launch, which is
@@ -188,6 +215,12 @@ const Cuda* AsCudaConst(const Frontend& frontend) {
     return dynamic_cast<const Cuda*>(&frontend);
 }
 }  // namespace
+
+bool CudaSessionMatchesProbe(const Frontend& frontend, const EncoderDevice& facts) noexcept {
+    const auto* cuda = AsCudaConst(frontend);
+    // Only injected test doubles can pair with synthetic, unbound facts.
+    return cuda ? cuda->Matches(facts) : facts.cuda_device_ordinal == -1;
+}
 
 std::uint64_t CudaSpatialDispatchCount(const Frontend& frontend) noexcept {
     const Cuda* cuda = AsCudaConst(frontend);
@@ -223,13 +256,16 @@ EncoderDevice ProbeCudaEncoderDevice() {
         cudaGetLastError();
         return facts;
     }
+    int device = -1;
     cudaDeviceProp properties{};
-    if (cudaGetDeviceProperties(&properties, 0) != cudaSuccess) {
+    if (cudaGetDevice(&device) != cudaSuccess ||
+        cudaGetDeviceProperties(&properties, device) != cudaSuccess) {
         cudaGetLastError();
         return facts;
     }
     facts.cuda_hardware_observed = true;
     facts.cuda_available = HyperCine_IsCUDAAvailable();
+    if (facts.cuda_available) facts.cuda_device_ordinal = device;
     facts.cuda_total_global_memory_bytes = facts.cuda_available
         ? static_cast<std::uint64_t>(properties.totalGlobalMem) : 0;
     return facts;

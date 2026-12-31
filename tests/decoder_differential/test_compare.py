@@ -60,12 +60,26 @@ class SelectionTest(unittest.TestCase):
         sha = digest(packet)
         frame = dict(frame_index=3, width=1920, height=1080, pattern='Gradient', sdk_sha256=sha)
         artifact = dict(path=relative, byte_length=len(packet), sha256=sha)
-        (root/'manifest.json').write_text(json.dumps(dict(profile=dict(quality='low'),
-                                                           frames=[frame], artifacts=[artifact])), encoding='utf-8')
+        manifest = dict(profile=dict(quality='low'), frames=[frame], artifacts=[artifact])
+        tier_manifest = json.dumps(manifest)
+        (root/'manifest.json').write_text(tier_manifest, encoding='utf-8')
+        # Both manifests describe valid packets for this case. Only the exact
+        # tier is requested; matching geometry alone cannot distinguish them.
+        legacy_packet = b'synthetic legacy packet'
+        legacy_path = root.parent/relative
+        legacy_path.parent.mkdir(parents=True)
+        legacy_path.write_bytes(legacy_packet)
+        legacy_sha = digest(legacy_packet)
+        legacy_manifest = json.dumps(dict(
+            profile=manifest['profile'], frames=[dict(frame, sdk_sha256=legacy_sha)],
+            artifacts=[dict(artifact, byte_length=len(legacy_packet), sha256=legacy_sha)]))
+        (root.parent/'manifest.json').write_text(legacy_manifest, encoding='utf-8')
         self.invoke('low-3')
         self.audit.assert_called_once()
         self.assertEqual(self.audit.call_args.args[:4], (packet, 1920, 1080, 'low-3'))
-        self.assertEqual(json.loads(self.output.read_text(encoding='utf-8'))['corpus']['inventory'], ['low-3'])
+        report = json.loads(self.output.read_text(encoding='utf-8'))
+        self.assertEqual(report['corpus']['inventory'], ['low-3'])
+        self.assertEqual(report['cases'][0]['corpus_manifest_sha256'], digest(tier_manifest.encode('utf-8')))
 
     def test_only_exact_historical_label_needs_no_corpus(self):
         self.invoke('historical-gradient')
@@ -165,6 +179,62 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(sequence.call_args.args[3], [17, 0])
         report = json.loads(self.output.read_text(encoding='utf-8'))
         self.assertEqual(report['corpus']['sequence_frames_decoded'], 120)
+
+    def test_sequence_rejects_malformed_p10_before_reporting(self):
+        tier = self.corpus/'filmscan3'/'sequence-120f'
+        relative = 'frames/filmscan3-sequence-2x2/frame_0000/sdk.cfhd'
+        path = tier/relative
+        path.parent.mkdir(parents=True)
+        packet = b'synthetic packet'
+        path.write_bytes(packet)
+        sha = digest(packet)
+        frame = dict(frame_order=0, frame_index=0, width=2, height=2, pattern='test', sdk_sha256=sha)
+        manifest = dict(profile=dict(quality='filmscan3'), frames=[frame],
+                        artifacts=[dict(path=relative, byte_length=len(packet), sha256=sha)])
+        (tier/'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+        sdk = struct.pack('<8H', *([100]*8))
+        ffmpeg = struct.pack('<8H', *([101]*8))
+        upper_bits = struct.pack('<H', 1024) + sdk[2:]
+        short = sdk[:-2]
+        cases = ((None, None, None),
+                 ('stateful-1', upper_bits, 'Nonzero upper six bits'),
+                 ('stateful-1', short, 'Wrong p10 byte length'),
+                 ('ffmpeg-selected-1.p10', upper_bits, 'Nonzero upper six bits'),
+                 ('ffmpeg-selected-1.p10', short, 'unexpected length'),
+                 ('independent', upper_bits, 'Nonzero upper six bits'),
+                 ('independent', short, 'Wrong p10 byte length'))
+        for source, malformed, error in cases:
+            with self.subTest(source=source, error=error):
+                if self.output.exists():
+                    self.output.unlink()
+
+                def run(command):
+                    if command[1] == '--sequence':
+                        out = command[3]
+                        (out/'frame_0000.p10').write_bytes(malformed if source == out.name else sdk)
+                    elif command[1] != '-version':
+                        command[2].write_bytes(malformed if source == 'independent' else sdk)
+                    return 'test version\n'
+
+                def ffmpeg_raw(_args, _wrapped, output, **_kwargs):
+                    output.write_bytes(malformed if source == output.name else ffmpeg)
+
+                self.run_tool.side_effect = run
+                with patch.object(differential, 'ffmpeg_raw', side_effect=ffmpeg_raw):
+                    argv = ['--only', 'sequence', '--sequence-indices', '0']
+                    if error:
+                        with self.assertRaisesRegex(ValueError, error):
+                            self.invoke_argv(argv)
+                        self.assertFalse(self.output.exists())
+                        continue
+                    self.invoke_argv(argv)
+                measured, = json.loads(self.output.read_text(encoding='utf-8'))['sequence']['frames']
+                self.assertEqual(measured['stateful_sdk_sha256'], {'0': digest(sdk), '1': digest(sdk)})
+                self.assertEqual(measured['ffmpeg_sha256'], {'0': digest(ffmpeg), '1': digest(ffmpeg)})
+                self.assertEqual(measured['independent_sdk_sha256'], digest(sdk))
+                self.assertTrue(measured['stateful_equals_independent'])
+                self.assertTrue(measured['stateful_stable'] and measured['ffmpeg_stable'])
+                self.assertEqual(measured['planes']['Y']['max_abs'], 1)
 
     def test_default_sequence_indices_are_unchanged(self):
         arm = patch.object(differential, 'sequence_arm',
