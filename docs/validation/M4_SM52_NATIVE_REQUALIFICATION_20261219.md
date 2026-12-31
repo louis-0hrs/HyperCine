@@ -6,7 +6,7 @@ Status: read-only native evidence, issue [#116](https://github.com/louis-0hrs/Hy
 The native M4 measurements in §1–§10 are dated **2026-12-19** and bound to
 base `main` `58e43ae97ac3f168e5597d3d94f6f7ad3200918a`; they are not
 measurements of the later current `main`
-`da498ac7fe51473b9cee705e3e03bbc895c1fa5a` (2026-12-31). §0 records the
+`4a024281b4f8af0f72484d3d7065ff3dee46d444` (2026-12-31). §0 records the
 current-main CUDA delta, a native Linux A2 recheck on current `main`, and
 the still-open M4 status.
 Base: protected `main` `58e43ae97ac3f168e5597d3d94f6f7ad3200918a`
@@ -27,8 +27,14 @@ serial numbers) are deliberately omitted.
 ## 0. Current-main alignment (2026-12-31)
 
 This PR opened on 2026-12-19 against `58e43ae9`. Current `main` at
-2026-12-31 is `da498ac7` (tree
-`4be86d5bdfd6ccd141c9b0ea8befa5c631a663bd`). Between those points the
+2026-12-31 is `4a024281`
+(tree `d8ab06b44f318af643023c86a5f9f6c700bf17a9`). The native build below
+was measured on `da498ac7fe51473b9cee705e3e03bbc895c1fa5a` (tree
+`4be86d5bdfd6ccd141c9b0ea8befa5c631a663bd`). The advance from
+`da498ac7` to `4a024281` changes only `.github/`, `ci/` and `docs/`; no
+`src/cuda`, `include/hypercine/wavelet.h`, CUDA test or CMake path changed,
+and an incremental rebuild on `4a024281` was a no-op. Between `58e43ae9`
+and `4a024281` the
 CUDA composition changed in 14 files under `src/cuda/`,
 `include/hypercine/wavelet.h` and the CUDA tests (`+2981/-224`):
 
@@ -47,21 +53,22 @@ CUDA composition changed in 14 files under `src/cuda/`,
 The M4 numbers in §1–§8 therefore stay attributed to `58e43ae9`
 (2026-12-19) and are not reused as current-main measurements.
 
-### 0.1 Native Linux A2 recheck on current main (`da498ac7`)
+### 0.1 Native Linux A2 recheck on current main (`4a024281`)
 
 Hardware was reachable and idle before the run; this is Linux/A2 evidence,
 not SM 5.2 hardware.
 
 | Field | Value |
 | --- | --- |
-| Head / tree | `da498ac7fe51473b9cee705e3e03bbc895c1fa5a` / `4be86d5bdfd6ccd141c9b0ea8befa5c631a663bd` |
+| Tested build head / tree | `da498ac7fe51473b9cee705e3e03bbc895c1fa5a` / `4be86d5bdfd6ccd141c9b0ea8befa5c631a663bd` |
+| Current `main` at report time | `4a024281b4f8af0f72484d3d7065ff3dee46d444` / `d8ab06b44f318af643023c86a5f9f6c700bf17a9`; CUDA/CMake/test paths unchanged from tested head |
 | Device | NVIDIA A2, compute capability `8.6` |
 | `nvidia-smi` before | driver `550.163.01`, `15,356` MiB total, `14` MiB used, `14,865` MiB free, `0 %` utilization, no compute app |
 | Host toolchain | Linux 6.12.107+deb13-amd64 x86_64, CUDA `12.4.131`, GCC/G++ `13.3.0`, CMake `3.31.6`, Ninja `1.13.0` |
 | Configure | Release, `HYPERCINE_ENABLE_CUDA=ON`, `HYPERCINE_BUILD_UPSTREAM=ON`, `HYPERCINE_BUILD_TESTS=ON`, `CMAKE_CUDA_ARCHITECTURES=86`, `CUDAHOSTCXX=g++-13` |
 | Build | **270/270** Ninja steps, exit `0` |
 | Registered tests | **201** |
-| Focused CUDA subset | 13 selected: **8 passed / 5 skipped / 0 failed** (`188.68` s) |
+| Focused CUDA subset | 13 selected: **8 passed / 5 skipped / 0 failed** (`188.68` s on `da498ac7`; rerun `184.90` s on `4a024281`, same result) |
 
 Focused subset details:
 
@@ -92,8 +99,8 @@ Focused subset details:
 
 **NOT_RUN / OPEN.** The paired Windows 11 x64 guest holding the Tesla M4
 did not answer during the 2026-12-31 check (node RPC timeout and ICMP
-loss), so no native `sm_52`/CUDA 12.8 execution was repeated on
-`da498ac7`. The hosted `sm_52` job from #672 is compile-only. No claim is
+loss), so no native `sm_52`/CUDA 12.8 execution was repeated on the
+current-main tree. The hosted `sm_52` job from #672 is compile-only. No claim is
 made here that the current-main CUDA changes compile or execute on SM 5.2;
 §1–§8 remain the 2026-12-19 evidence for `58e43ae9` only.
 
@@ -268,7 +275,7 @@ was not used as a gate source for this bounded receipt; the bounded probes in
 ## 8. Gate status for this measured slice (base 58e43ae9, 2026-12-19)
 
 These gate rows are the 2026-12-19 M4 measurements and are not a gate
-result for current main (`da498ac7`); see §0.
+result for current main (`4a024281`); see §0.
 
 | Gate | Status | Basis |
 | --- | --- | --- |
