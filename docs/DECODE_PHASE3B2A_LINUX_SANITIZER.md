@@ -9,7 +9,8 @@ windows-side decoder result stayed unproven. This report covers the Linux side.
 
 **Issue #38 S1 receipt archive.** The updated 16-file
 `benchmarks/results/decode_phase3b2a_head_b11b3da_linux_sanitizer/` receipt cited
-below (the earlier seven S1 files with normalized paths plus the nine
+below (the earlier seven S1 files, including the path-normalized
+`configure.txt`, `ctest_targeted.txt`, `meta.json` and `summary.tsv`, plus the nine
 `initcheck`/`synccheck` and in-tree-control logs) is preserved outside the PR #12
 diff at archive commit `a8532df6a528a245eef9896140ea9d9e6be60728` (tree
 `e0e41ecba3f1ffdf2c32e061045d2ddcd88bd89e`; tag
