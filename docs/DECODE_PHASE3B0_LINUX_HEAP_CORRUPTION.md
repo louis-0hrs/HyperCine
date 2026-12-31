@@ -108,6 +108,8 @@ mistaken for the RG24 crash.
 
 ## Evidence
 
+Archived under Issue #2 S2: these paths were moved out of the PR #12 diff without changing their bytes; retrieve them from the pre-archive commit `c4a5e913054819d73dc40d15fde4ffd9f104b5a4` (tree `5e421eefe78002559c0dd0e229c8927ac3f8324e`) with `git show c4a5e913054819d73dc40d15fde4ffd9f104b5a4:<path>`.
+
 - `benchmarks/results/decode_phase3b0_linux_heap_corruption.json`
 - Reproducer: `tools/repro_phase3b0_convert.cpp` (investigation aid, not a CTest target)
 - Sanitized raw logs: `benchmarks/results/decode_phase3b0_linux_heap_corruption_logs/`
