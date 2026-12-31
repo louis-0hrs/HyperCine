@@ -1,0 +1,9 @@
+Class,Scope,Path,Pattern,Width,Height,Warm n,Mean ms,P50 ms,P95 ms,Min ms,Max ms,FPS,MP/s
+encode-901e66751ce06f4067bc69d91d48f41dcfa47c8a8c259f7037352a6fabf629d1,"E2E serial, hash-off diagnostic",Metal,flat mid-gray,3840,2160,,8.40822,8.77481,9.86425,6.74125,9.96596,118.9312,986.46299
+slot-4be44cb88280a6b51cffb793b0bec064866676f7cd499e1858fa51ee1fe3a690,Overlap pipeline slot (not E2E),Metal,flat mid-gray,3840,2160,81,21.02547,21.00754,21.23971,20.54154,22.75571,47.56137,394.49303
+encode-d5dc23a697ff3a2f5426386a477f1a36c0f4a8a07a865954d43f43ce1dc75b89,"E2E serial, hash-off diagnostic",Metal,horizontal gradient,3840,2160,,8.18517,8.36608,9.503,5.83512,13.7335,122.17212,1013.34442
+slot-25a111de6eaa91db91daa6cef56bb5b3f58e959c6dec69e94f5aa7a6de98490e,Overlap pipeline slot (not E2E),Metal,horizontal gradient,3840,2160,81,14.37768,14.50996,16.27879,12.65092,18.21992,69.55226,576.89429
+encode-c81de8d4308ef51959aea9cc94b9a82bebf7e3db753e772c37e87baeb6cff8bd,"E2E serial, hash-off diagnostic",Metal,deterministic noise,3840,2160,,11.77109,11.69823,13.408,9.57925,14.10367,84.95388,704.64143
+slot-7cdbeccccf5bb0e1d1f8dbee6d9cc8dc2075064b01e879610fc5f4cfd460f097,Overlap pipeline slot (not E2E),Metal,deterministic noise,3840,2160,81,14.18857,13.80921,16.00717,13.28471,16.40612,70.47928,584.58333
+encode-abb9438018e2584cbcd2d04f09f35b7aca4d161caa445e9ee40f135c307cd51e,"E2E serial, hash-off diagnostic",Metal,11-pattern cycle,3840,2160,,9.59817,9.28827,12.09204,7.40867,12.17442,104.18656,864.16503
+slot-f43f6a30f3b109207ad4865aa4c4cfb2c2542f802e074d31b1c627a19793ec9c,Overlap pipeline slot (not E2E),Metal,11-pattern cycle,3840,2160,33,16.94029,15.16229,21.25071,10.76454,21.25958,59.03087,489.62564

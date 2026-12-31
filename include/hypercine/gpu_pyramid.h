@@ -21,6 +21,15 @@ typedef struct HyperCineGpuTiming {
     size_t h2d_bytes;
     size_t d2h_bytes;
     int band_count;
+    // Issue #34 slice S7: measured costs the first six fields do not expose.
+    // The slot fills these from runtime observations at launch/sync; none of
+    // them is estimated from another device.
+    float wait_ms;            // host wall time blocked in HyperCine_GpuSlotSync
+    size_t vram_bytes;        // device bytes currently owned by this slot
+    size_t h2d_staging_bytes; // H2D bytes whose host source was not registered
+    size_t d2h_staging_bytes; // D2H bytes whose host target was not registered
+    int implicit_sync_count;  // unregistered-host copies that forced a host sync
+    int host_sync_count;      // explicit completion waits in this sync (0 or 1)
 } HyperCineGpuTiming;
 
 typedef struct HyperCineColorTiming {

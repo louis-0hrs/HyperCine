@@ -85,7 +85,7 @@ python ci/run_standalone.py --build-dir build --system Linux --machine x86_64
 The new mandatory CTests are 'encoder_backend_selection_contract',
 'encoder_backend_session_packets' and 'encoder_profile_session_matrix'.
 The CUDA build additionally registers the GPU-required
-'encoder_cuda_session_packets' gate; see
+'encoder_cuda_session_packets' and 'encoder_cuda_backend_proof' gates; see
 [ENCODER_CUDA_SESSIONS.md](ENCODER_CUDA_SESSIONS.md).
 
 'encoder_backend_session_packets' compares complete samples, state, 36 quant/scale

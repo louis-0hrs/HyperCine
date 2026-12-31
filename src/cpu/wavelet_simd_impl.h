@@ -80,4 +80,70 @@ template<class V> void Vertical(const int16_t* src, int w, int h, int ss,
         }
     }
 }
+
+// Share the exact rounding and boundary expressions with the scalar tails.
+// All intermediate operations are signed 32-bit, including the final halving.
+struct InverseTail {
+    static int Load(const int16_t* p) { return *p; }
+    static int Set(int v) { return v; }
+    static int Add(int a, int b) { return a+b; }
+    static int Sub(int a, int b) { return a-b; }
+    static int Mul(int a, int b) { return a*b; }
+    static int Shift3(int v) { return Floor8(v); }
+    static int Shift1(int v) { return v >= 0 ? v/2 : -((-v+1)/2); }
+    static void Store(int16_t* p, int v) { *p = Narrow(v); }
+    static void Interleave(int16_t* p, int a, int b) { Store(p,a); Store(p+1,b); }
+};
+
+template<class V, bool Vertical>
+inline void InversePair(const int16_t* low, const int16_t* high, std::ptrdiff_t step,
+                        int index, int length, int16_t* dst, int ds) {
+    const auto center = V::Load(low);
+    const auto detail = V::Load(high);
+    auto delta = V::Set(0);
+    if (index == 0 || index == length-1) {
+        // center +/- (3*center - 4*near + far)/8 gives the two one-sided
+        // 11,-4,1 and 5,4,-1 filters. The last pair swaps their order.
+        const auto inward = index == 0 ? step : -step;
+        delta = V::Add(V::Sub(V::Mul(center,3),V::Mul(V::Load(low+inward),4)),
+                       V::Load(low+2*inward));
+        if (index != 0) delta = V::Sub(V::Set(0),delta);
+    } else {
+        delta = V::Sub(V::Load(low-step),V::Load(low+step));
+    }
+    // Round the opposite deltas independently. A tie need not round symmetrically.
+    const auto even = V::Shift1(V::Add(V::Add(center,detail),V::Shift3(V::Add(V::Set(4),delta))));
+    const auto odd = V::Shift1(V::Add(V::Sub(center,detail),V::Shift3(V::Sub(V::Set(4),delta))));
+    if constexpr (Vertical) {
+        V::Store(dst,even);
+        V::Store(dst+ds,odd);
+    } else {
+        V::Interleave(dst,even,odd);
+    }
+}
+
+template<class V>
+void Inverse(bool vertical, const int16_t* low, int ls, const int16_t* high, int hs,
+             int w, int h, int16_t* dst, int ds) {
+    for (int y=0; y<h; ++y) {
+        const auto* l = low + y*ls;
+        const auto* q = high + y*hs;
+        auto* out = dst + (vertical ? 2*y : y)*ds;
+        int x = 0;
+        if (vertical) {
+            for (; x<=w-V::lanes; x+=V::lanes)
+                InversePair<V,true>(l+x,q+x,ls,y,h,out+x,ds);
+            for (; x<w; ++x)
+                InversePair<InverseTail,true>(l+x,q+x,ls,y,h,out+x,ds);
+        } else {
+            InversePair<InverseTail,false>(l,q,1,0,w,out,ds);
+            // The final lane needs a right neighbour inside this logical row.
+            x = 1;
+            for (; x<=w-1-V::lanes; x+=V::lanes)
+                InversePair<V,false>(l+x,q+x,1,x,w,out+2*x,ds);
+            for (; x<w; ++x)
+                InversePair<InverseTail,false>(l+x,q+x,1,x,w,out+2*x,ds);
+        }
+    }
+}
 }}} // namespace hypercine::detail::anonymous
