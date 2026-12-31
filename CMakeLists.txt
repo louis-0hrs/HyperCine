@@ -2068,7 +2068,7 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME windows_reference_bounds_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_reference_bounds.py")
         set_tests_properties(windows_reference_bounds windows_reference_bounds_optimized
-            PROPERTIES LABELS "boundary;bounded-read;negative-control" TIMEOUT 60)
+            PROPERTIES LABELS "validation;reference-oracle;bounded-read" TIMEOUT 60)
         add_test(NAME optimized_standalone_acceptance COMMAND "${Python3_EXECUTABLE}" -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_optimized_standalone_acceptance.py")
         # Issue #303 S9: the mandatory gate binds its own source files. A
