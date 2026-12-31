@@ -45,17 +45,67 @@ control is a build target, not a CTest entry. Upstream OFF was configure-only.
 
 ```bash
 cs() {
-  local name=$1 tool=$2 rc=0
+  local name=$1 tool=$2 rc=0 expected=0
   shift 2
   local extra=()
   [[ $tool != memcheck ]] || extra=(--leak-check full)
-  local peers
+  local peers log="$out/$name.tool" app="$out/$name.stdout"
+  [[ ! -e $log && ! -e $app && ! -L $log && ! -L $app ]] || return 2
+  [[ $name != control-violate ]] || expected=99
   peers=$(nvidia-smi --query-compute-apps=pid --format=csv,noheader) || return 2
   if [[ -n "$peers" ]]; then echo 'GPU busy; stop here' >&2; return 75; fi
   timeout --kill-after=20s 600s compute-sanitizer --tool "$tool" "${extra[@]}" \
-    --print-session-details --error-exitcode 99 --log-file "$out/$name.tool" \
-    "$@" >"$out/$name.stdout" 2>&1 || rc=$?
-  printf '%s exit=%s\n' "$name" "$rc"
+    --print-session-details --error-exitcode 99 --log-file "$log" \
+    "$@" >"$app" 2>&1 || rc=$?
+  printf '%s exit=%s\n' "$name" "$rc" || return 2
+  if (( rc != expected )); then
+    (( rc != 0 )) || return 1  # An undetected violation is a failure.
+    return "$rc"
+  fi
+  [[ -f $log && -s $log && -f $app && -s $app ]] || return 1
+
+  local line summary='' leak='' wrote=0 ordered=0 complete=0 passes=0 last=''
+  while IFS= read -r line || [[ -n $line ]]; do
+    case "$line" in
+      '========= Invalid __global__ write of size 4 bytes') wrote=1 ;;
+      '========= LEAK SUMMARY:'*) [[ -z $leak ]] || return 1; leak=$line ;;
+      '========= '*' SUMMARY:'*) [[ -z $summary ]] || return 1; summary=$line ;;
+    esac
+  done <"$log" || return 1
+  while IFS= read -r line || [[ -n $line ]]; do
+    case "$line" in
+      SKIP*|FAIL*) return 1 ;;
+      'clean kernel launches=1 values_ordered=yes') ordered=1 ;;
+      'control complete') complete=1 ;;
+      'PASS '*)
+        [[ $last != 'PASS all_failclosed_cases '* ]] || return 1
+        (( ++passes ))
+        last=$line ;;
+    esac
+  done <"$app" || return 1
+
+  if [[ $name == control-violate ]]; then
+    local positive='^========= ERROR SUMMARY: [1-9][0-9]* errors?$'
+    # Retain this diagnostic's leak total separately from the clean runs.
+    local totals='^========= LEAK SUMMARY: [0-9]+ bytes leaked in [0-9]+ allocations?$'
+    (( ordered && wrote )) && [[ $summary =~ $positive && $leak =~ $totals ]] || return 1
+    return 0
+  fi
+  (( ! wrote )) || return 1
+  if [[ $tool == racecheck ]]; then
+    [[ $summary == '========= RACECHECK SUMMARY: 0 hazards displayed (0 errors, 0 warnings)' ]] || return 1
+  else
+    [[ $summary == '========= ERROR SUMMARY: 0 errors' ]] || return 1
+  fi
+  if [[ $tool == memcheck ]]; then
+    [[ $leak == '========= LEAK SUMMARY: 0 bytes leaked in 0 allocations' ]] || return 1
+  fi
+  if [[ $name == control-clean ]]; then
+    (( ordered && complete )) || return 1
+  else
+    (( passes == 22 )) || return 1
+    [[ $last == 'PASS all_failclosed_cases (19 negative cases exercised)' ]] || return 1
+  fi
 }
 cs control-clean memcheck "$b/tests/sanitizer_launch_control" --clean || exit $?
 # Run --violate only inside compute-sanitizer.
