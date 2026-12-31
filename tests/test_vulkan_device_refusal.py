@@ -25,11 +25,16 @@ host with a device and on a device-less one:
   * on a software Vulkan device (llvmpipe) the non-required run may pass, but
     the required run must fail with the documented non-GPU-hardware refusal,
     never exit 0: software execution is not a GPU-hardware pass
+  * every device-bearing run (pass, parity failure, or software refusal) must
+    print exactly one explicit, unambiguous device-type line: the claimed type
+    and its software marker must agree. A missing, duplicated, unknown or
+    contradictory line is a violation, never an implicit hardware assumption
   * a parity mismatch stays a failure here as well, never a PASS
 
 Only the real binary and the real Vulkan loader are used. This never
 substitutes a CPU path and never reports a device dispatch it did not observe.
 """
+import re
 import subprocess
 import sys
 import unittest
@@ -43,6 +48,12 @@ PASS_LINE = 'RESULT: PASS (all samples bit-exact)'
 FAIL_LINE = 'RESULT: FAIL'
 DEVICE_LINE = 'Vulkan device: '
 DEVICE_TYPE_LINE = 'Vulkan device type: '
+DEVICE_TYPE_PATTERN = re.compile(
+    r'^Vulkan device type: (?P<type>[a-z0-9-]+) \(software=(?P<software>[01])\)$')
+HARDWARE_DEVICE_TYPES = ('discrete-gpu', 'integrated-gpu')
+SOFTWARE_DEVICE_TYPES = ('cpu', 'virtual-gpu', 'other')
+HARDWARE_DEVICE_HEAD = (DEVICE_LINE + 'test\n'
+                        + DEVICE_TYPE_LINE + 'discrete-gpu (software=0)\n')
 # Generous: on a device host the required run performs the whole parity matrix.
 BUDGET_SECONDS = 1500.0
 
@@ -54,26 +65,41 @@ class ControlViolation(AssertionError):
 
 
 def software_device(output):
-    """Return True/False from the device-type line, or None when it is absent.
+    """Return True/False from the single explicit device-type line.
 
-    The real binary always prints exactly one device-type line after the
-    device line. Deterministic synthetic controls predating that line omit it;
-    a present line with no software marker is malformed, never an assumption.
+    Every device-bearing run must print exactly one well-formed line. The
+    claimed type and the software marker must agree: discrete/integrated are
+    physical GPU hardware, cpu/virtual-gpu/other are not. An absent, unknown,
+    mismatching, duplicated or contradictory line raises ControlViolation
+    instead of defaulting to hardware.
     """
     lines = [line for line in output.splitlines()
              if line.startswith(DEVICE_TYPE_LINE)]
     if not lines:
-        return None
+        raise ControlViolation(
+            'a device-bearing run must print exactly one Vulkan device type line')
     if len(lines) > 1:
         raise ControlViolation(
             'a run printed more than one Vulkan device type line')
-    line = lines[0]
-    if '(software=1)' in line:
-        return True
-    if '(software=0)' in line:
+    match = DEVICE_TYPE_PATTERN.fullmatch(lines[0])
+    if match is None:
+        raise ControlViolation(
+            'a Vulkan device type line must state one known type and '
+            'exactly one software=0 or software=1 marker')
+    device_type = match.group('type')
+    marker = match.group('software')
+    if device_type in HARDWARE_DEVICE_TYPES:
+        if marker != '0':
+            raise ControlViolation(
+                'a hardware device type must not carry software=1')
         return False
+    if device_type in SOFTWARE_DEVICE_TYPES:
+        if marker != '1':
+            raise ControlViolation(
+                'a non-GPU device type must carry software=1')
+        return True
     raise ControlViolation(
-        'a Vulkan device type line must state software=0 or software=1')
+        'unknown Vulkan device type: {}'.format(device_type))
 
 
 def evaluate(default, required):
@@ -125,9 +151,7 @@ def evaluate(default, required):
             'a non-required PASS must carry the parity harness verdict')
     default_software = software_device(default_out)
     required_software = software_device(required_out)
-    if default_software is None:
-        default_software = False
-    if required_software is not None and required_software != default_software:
+    if required_software != default_software:
         raise ControlViolation(
             'the device class changed between the two runs')
     if default_software:
@@ -205,27 +229,27 @@ class DocumentedOutcomes(unittest.TestCase):
                            (1, REFUSAL_DEVICE + 'none\n' + REFUSAL_REQUIRED + '\n'))
 
     def test_losing_the_device_between_runs_is_a_violation(self):
-        device = (0, DEVICE_LINE + 'test\n' + PASS_LINE + '\n')
+        device = (0, HARDWARE_DEVICE_HEAD + PASS_LINE + '\n')
         self.violation(device, (1, REFUSAL_DEVICE + 'none\n'
                                 + REFUSAL_REQUIRED + '\n'))
         self.violation(device, (0, REFUSAL_DEVICE + 'none\n' + SKIP_LINE + '\n'))
 
     def test_a_device_pass_requires_the_real_parity_verdict(self):
-        self.violation((0, DEVICE_LINE + 'test\n'),
-                       (0, DEVICE_LINE + 'test\n' + PASS_LINE + '\n'))
+        self.violation((0, HARDWARE_DEVICE_HEAD),
+                       (0, HARDWARE_DEVICE_HEAD + PASS_LINE + '\n'))
         self.violation((0, PASS_LINE + '\n'),
-                       (0, DEVICE_LINE + 'test\n' + PASS_LINE + '\n'))
-        self.violation((0, DEVICE_LINE + 'test\n' + PASS_LINE + '\n'),
-                       (0, DEVICE_LINE + 'test\n'))
+                       (0, HARDWARE_DEVICE_HEAD + PASS_LINE + '\n'))
+        self.violation((0, HARDWARE_DEVICE_HEAD + PASS_LINE + '\n'),
+                       (0, HARDWARE_DEVICE_HEAD))
 
     def test_a_required_parity_failure_is_never_a_pass(self):
-        device = (0, DEVICE_LINE + 'test\n' + PASS_LINE + '\n')
-        failed = (1, DEVICE_LINE + 'test\n' + FAIL_LINE + ' (3 mismatches)\n')
+        device = (0, HARDWARE_DEVICE_HEAD + PASS_LINE + '\n')
+        failed = (1, HARDWARE_DEVICE_HEAD + FAIL_LINE + ' (3 mismatches)\n')
         self.assertEqual(evaluate(device, failed), 'device-fail')
         self.assertEqual(evaluate(device, device), 'device-pass')
         # A required failure that claims no parity verdict at all is not a
         # mismatch either; the only documented required failure is a refusal.
-        self.violation(device, (1, DEVICE_LINE + 'test\n'))
+        self.violation(device, (1, HARDWARE_DEVICE_HEAD))
 
     def test_a_software_device_is_never_a_gpu_required_success(self):
         software_head = (DEVICE_LINE + 'llvmpipe (LLVM 19.1.7, 256 bits)\n'
@@ -260,13 +284,65 @@ class DocumentedOutcomes(unittest.TestCase):
 
     def test_malformed_device_type_lines_are_violations(self):
         for line in (DEVICE_TYPE_LINE + 'cpu\n',
-                     DEVICE_TYPE_LINE + 'cpu (software=yes)\n'):
+                     DEVICE_TYPE_LINE + 'cpu (software=yes)\n',
+                     DEVICE_TYPE_LINE + 'cpu (software=1) (software=1)\n',
+                     DEVICE_TYPE_LINE + 'cpu (software=1) (software=0)\n',
+                     DEVICE_TYPE_LINE + 'discrete-gpu (software=1)\n',
+                     DEVICE_TYPE_LINE + 'cpu (software=0)\n',
+                     DEVICE_TYPE_LINE + 'virtual-gpu (software=0)\n',
+                     DEVICE_TYPE_LINE + 'unknown-gpu (software=0)\n',
+                     DEVICE_TYPE_LINE + '(software=0)\n'):
             with self.subTest(line=line):
                 default = (0, DEVICE_LINE + 'llvmpipe\n' + line
                            + PASS_LINE + '\n')
                 required = (1, DEVICE_LINE + 'llvmpipe\n' + line
                             + SOFTWARE_REFUSAL_REQUIRED + '\n')
                 self.violation(default, required)
+
+    def test_missing_device_type_lines_are_violations(self):
+        hardware_pass = HARDWARE_DEVICE_HEAD + PASS_LINE + '\n'
+        hardware_failed = (HARDWARE_DEVICE_HEAD
+                           + FAIL_LINE + ' (3 mismatches)\n')
+        software_head = (DEVICE_LINE + 'llvmpipe\n'
+                         + DEVICE_TYPE_LINE + 'cpu (software=1)\n')
+        self.violation((0, DEVICE_LINE + 'test\n' + PASS_LINE + '\n'),
+                       (0, hardware_pass))
+        self.violation((0, hardware_pass),
+                       (0, DEVICE_LINE + 'test\n' + PASS_LINE + '\n'))
+        self.violation((0, DEVICE_LINE + 'test\n' + PASS_LINE + '\n'),
+                       (0, DEVICE_LINE + 'test\n' + PASS_LINE + '\n'))
+        self.violation((0, hardware_pass),
+                       (1, DEVICE_LINE + 'test\n'
+                        + FAIL_LINE + ' (3 mismatches)\n'))
+        self.violation((0, hardware_pass),
+                       (1, software_head + SOFTWARE_REFUSAL_REQUIRED + '\n'))
+        self.violation((0, software_head + PASS_LINE + '\n'),
+                       (1, DEVICE_LINE + 'llvmpipe\n'
+                        + SOFTWARE_REFUSAL_REQUIRED + '\n'))
+        # A hardware required failure must still carry the explicit type line.
+        self.assertEqual(evaluate((0, hardware_pass), (1, hardware_failed)),
+                         'device-fail')
+
+    def test_non_gpu_device_types_require_refusal(self):
+        for device_type in ('cpu', 'virtual-gpu', 'other'):
+            with self.subTest(device_type=device_type):
+                head = (DEVICE_LINE + 'test\n' + DEVICE_TYPE_LINE
+                        + device_type + ' (software=1)\n')
+                self.assertEqual(
+                    evaluate((0, head + PASS_LINE + '\n'),
+                             (1, head + SOFTWARE_REFUSAL_REQUIRED + '\n')),
+                    'software-refusal')
+                self.violation((0, head + PASS_LINE + '\n'),
+                               (0, head + PASS_LINE + '\n'))
+
+    def test_integrated_gpu_is_explicit_hardware(self):
+        head = (DEVICE_LINE + 'iGPU\n' + DEVICE_TYPE_LINE
+                + 'integrated-gpu (software=0)\n')
+        self.assertEqual(evaluate((0, head + PASS_LINE + '\n'),
+                                  (0, head + PASS_LINE + '\n')),
+                         'device-pass')
+        self.violation((0, head + PASS_LINE + '\n'),
+                       (1, head + SOFTWARE_REFUSAL_REQUIRED + '\n'))
 
     def test_duplicate_device_type_lines_are_violations(self):
         default = (0, DEVICE_LINE + 'NVIDIA A2\n'

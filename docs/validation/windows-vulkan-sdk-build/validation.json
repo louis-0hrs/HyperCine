@@ -117,9 +117,11 @@
     "configuration": "standalone, Vulkan ON, tests ON, all targets built",
     "status": "2_FAILED_PREEXISTING_HOST_SPEED_FLAKE",
     "total": 176,
-    "passed": 174,
-    "failed": 2,
+    "passed_including_skipped": 174,
+    "passed": 173,
     "skipped": 1,
+    "failed": 2,
+    "counting_note": "CTest reported 99% tests passed, 2 tests failed out of 176: 174 were not failed, and one of those 174 was skipped (vulkan_filmscan3_cpu_parity, exit 77). Actual passes are therefore 173 passed + 1 skipped + 2 failed = 176; the earlier '174 passed' summary counted the skip as a pass.",
     "total_test_time_s": 1853.65,
     "skipped_names": [
       "vulkan_filmscan3_cpu_parity"

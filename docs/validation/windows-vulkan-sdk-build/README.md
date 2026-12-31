@@ -78,6 +78,12 @@ and with `--gpu-required` — and binds the two results:
 * a device-less refusal must be the documented no-Vulkan-device refusal of both
   runs, so a host without a Vulkan physical device cannot be mistaken for a
   device that passed
+* every device-bearing run (including a software-device refusal) must print
+  exactly one explicit `Vulkan device type: <type> (software=0|1)` line; the
+  type name and marker must agree. Only `discrete-gpu`/`integrated-gpu` with
+  `software=0` are GPU hardware; `cpu`/`virtual-gpu`/`other` with `software=1`
+  are refused. A missing, duplicated, unknown or contradictory line is a
+  violation, never an implicit hardware pass
 * on a software Vulkan device (llvmpipe), the non-required run may pass, but
   the required run must report `GPU REQUIRED run: FAIL (selected device is not
   GPU hardware)`, never exit 0; the two runs must agree on software vs hardware
@@ -111,6 +117,13 @@ Follow-up 2026-12-31: the control now also rejects a software device counted as
 a GPU-required success and accepts the documented software-device refusal.
 Deterministic cases cover both, and the real binary was exercised with the
 llvmpipe ICD (`--gpu-required` exits 1 with the hardware refusal line).
+Controller follow-up: every device-bearing run (pass, parity failure or
+software refusal) must now print exactly one explicit
+`Vulkan device type: <type> (software=0|1)` line. The harness accepts only
+`discrete-gpu`/`integrated-gpu` with `software=0`; `cpu`, `virtual-gpu`,
+`other` and unknown types are refused with exit 1. Missing, duplicated,
+unknown or contradictory markers are deterministic violations, never an
+implicit hardware assumption.
 
 Against the real binary the control passes on this host and states which
 evidence it produced:
@@ -131,8 +144,12 @@ Vulkan ON, all targets built:
 Total Test time (real) = 1853.65 sec
 ```
 
-174 passed, 1 skipped, 2 failed. The skip is `vulkan_filmscan3_cpu_parity`
-(exit 77, no device); both new controls passed (1.79 s and 1.78 s).
+CTest counts the two failed tests against the 176 total, so 174 were not
+failed (the 99% figure); one of those 174 was reported as skipped
+(`vulkan_filmscan3_cpu_parity`, exit 77, no device). Actual passes: **173
+passed, 1 skipped, 2 failed** out of 176. Both new controls passed (1.79 s and
+1.78 s). The earlier summary that called all 174 "passed" double-counted the
+skip.
 
 Both failures are the same VC-5 ledger test, and both are host speed, not this
 change:
