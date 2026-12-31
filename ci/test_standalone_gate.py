@@ -427,7 +427,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 186)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 205)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
         self.assertEqual(len(paths), 80)
         self.assertEqual(len(set(paths)), 80)
@@ -955,7 +955,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 186)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 205)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -2055,7 +2055,15 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         'cmake/require_success_marker.cmake':
             ('backend_capability_matrix', 'backend_capability_selection',
              'backend_capability_refusals', 'media_surface_contract',
-             'measured_backend_selection_contract'),
+             'measured_backend_selection_contract',
+             'scheduler_generation_budget_144_workers_1',
+             'scheduler_generation_budget_144_workers_2',
+             'scheduler_generation_budget_144_workers_4',
+             'scheduler_generation_budget_144_workers_16',
+             'scheduler_t6_chain_144_workers_1',
+             'scheduler_t6_chain_144_workers_2',
+             'scheduler_t6_chain_144_workers_4',
+             'scheduler_t6_chain_144_workers_16'),
         'tests/fixtures/macos-filmscan3/flat.cfhd':
             ('metal_packet_capture_evidence', 'wavelet_simd_packets'),
         'tests/fixtures/standalone': ('standalone_oracle_fixtures',),
@@ -2084,7 +2092,7 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         return bindings
 
     def test_six_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 186)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 205)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
         self.assertEqual(len(paths), 87)
@@ -2117,9 +2125,9 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         expected = {path: set(names) for path, names in self.fixture_sources.items()}
         self.assertEqual({path: bindings[path] for path in expected}, expected)
         commands = set().union(*expected.values())
-        self.assertEqual(len(commands), 12)
+        self.assertEqual(len(commands), 20)
         self.assertTrue(commands <= set(runner.REQUIRED_COMMAND_SPECS))
-        self.assertEqual(sum(len(bindings[path]) for path in expected), 13)
+        self.assertEqual(sum(len(bindings[path]) for path in expected), 21)
         occurrences = 0
         for name in commands:
             for template in runner.REQUIRED_COMMAND_SPECS[name][0]:
@@ -2127,7 +2135,7 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
                     relative = match.group(1).lstrip('/')
                     if source_guard.normalize_command_source(relative) in expected:
                         occurrences += 1
-        self.assertEqual(occurrences, 13)
+        self.assertEqual(occurrences, 21)
         self.assertFalse(set(expected) & set(source_guard.required_command_source_paths()))
 
 
@@ -2159,7 +2167,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         return paths
 
     def test_six_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 186)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 205)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -2168,7 +2176,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
                         with_path += 1
                     else:
                         root_tokens += 1
-        self.assertEqual((with_path, root_tokens), (127, 2))
+        self.assertEqual((with_path, root_tokens), (135, 2))
         source_paths = self.all_source_paths()
         self.assertEqual(len(source_paths), 87)
         py_json = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
@@ -2200,10 +2208,10 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
                         bindings.setdefault(normalized, set()).add(name)
                         occurrences += 1
         commands = set().union(*bindings.values())
-        self.assertEqual(len(commands), 12)
+        self.assertEqual(len(commands), 20)
         self.assertTrue(commands <= set(runner.REQUIRED_COMMAND_SPECS))
-        self.assertEqual(occurrences, 13)
-        self.assertEqual(sum(len(names) for names in bindings.values()), 13)
+        self.assertEqual(occurrences, 21)
+        self.assertEqual(sum(len(names) for names in bindings.values()), 21)
         self.assertFalse(remaining & set(py_json))
         self.assertEqual(len(remaining | set(py_json)), 87)
         self.assertNotIn('..', remaining)
@@ -3273,6 +3281,14 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         'backend_capability_refusals': 1,
         'media_surface_contract': 1,
         'measured_backend_selection_contract': 1,
+        'scheduler_generation_budget_144_workers_1': 1,
+        'scheduler_generation_budget_144_workers_2': 1,
+        'scheduler_generation_budget_144_workers_4': 1,
+        'scheduler_generation_budget_144_workers_16': 1,
+        'scheduler_t6_chain_144_workers_1': 1,
+        'scheduler_t6_chain_144_workers_2': 1,
+        'scheduler_t6_chain_144_workers_4': 1,
+        'scheduler_t6_chain_144_workers_16': 1,
         'metal_packet_capture_evidence': 1, 'wavelet_simd_packets': 1,
         'standalone_oracle_fixtures': 2, 'standalone_windows_oracle_replay': 1,
         'filmscan3_fixture_integrity': 1,
@@ -3284,7 +3300,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 186
+    specifications = 205
     fixture_files = 5
     fixture_directories = 2
     fixture_paths = 7
@@ -3293,8 +3309,8 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     file_literals = 20
     directory_literals = 8
     pairwise_comparisons = 6
-    source_tokens = 129
-    path_tokens = 127
+    source_tokens = 137
+    path_tokens = 135
     root_token_count = 2
     py_json_paths = 80
     py_paths = 74
@@ -3492,10 +3508,10 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 186)
+        self.assertEqual(len(specs), 205)
         with_path, roots, other = self.source_token_bindings(specs)
-        self.assertEqual((len(with_path), len(roots), other), (127, 2, 0))
-        self.assertEqual(len(with_path) + len(roots) + other, 129)
+        self.assertEqual((len(with_path), len(roots), other), (135, 2, 0))
+        self.assertEqual(len(with_path) + len(roots) + other, 137)
         self.assertEqual(with_path.count('tests/test_media_asic_boundary.py'), 2)
         self.assertEqual(with_path.count('tests/test_media_surface_include_boundary.py'), 2)
         self.assertEqual(with_path.count('tests/test_measurement_artifact_contract.py'), 2)
@@ -3541,7 +3557,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
             if count:
                 occurrences[name] = count
         self.assertEqual(occurrences, self.fixture_commands)
-        self.assertEqual((len(occurrences), sum(occurrences.values())), (12, 13))
+        self.assertEqual((len(occurrences), sum(occurrences.values())), (20, 21))
         self.assertEqual(len(fixture_set), 7)
 
     def test_four_fixture_literal_sets_match_the_required_command_derivation(self):
@@ -3557,7 +3573,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (186, 129, 127, 2, 0, 87, 80, 74, 6, 7, 5, 2, 4, 28, 20, 8, 6, 12, 13))
+            (205, 137, 135, 2, 0, 87, 80, 74, 6, 7, 5, 2, 4, 28, 20, 8, 6, 20, 21))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
             self.assertEqual((len(paths), len(files), len(directories)), (7, 5, 2))
@@ -3684,7 +3700,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         derived = self.source_token_bindings(specs)
         counts = self.check_derivation_sync(derived, literals, roots, specs)
         self.assertEqual((counts['source_tokens'], counts['literal_sets'],
-                          counts['path_literals']), (129, 4, 28))
+                          counts['path_literals']), (137, 4, 28))
 
 
 class RequiredCommandFixtureAttributeBindingTests(unittest.TestCase):
@@ -20426,6 +20442,99 @@ class StandaloneGateTests(unittest.TestCase):
                 self.assertIn(name, REQUIRED)
                 with self.assertRaisesRegex(ValueError, name):
                     registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_descale_unit_registrations_are_mandatory(self):
+        # #144 slice 2: the C++ unit's arithmetic, rejection and cancellation
+        # gates and its graph callbacks. Dropping any registration would let
+        # the unit lose a worker width or a rejection gate without noticing.
+        names = ('spatial_descale_arithmetic', 'spatial_descale_rejection',
+                 'spatial_descale_cancellation')
+        names += tuple('spatial_descale_graph_workers_' + str(w) for w in (1, 2, 4, 16))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_temporal_attachment_registrations_are_mandatory(self):
+        # #144 slice 3: the temporal attachment over graph-owned plane
+        # publication at all four worker widths. Dropping a registration would
+        # let an untested fourth band, crossed band or channel swap pass.
+        names = tuple('temporal_attachment_144_workers_' + str(w) for w in (1, 2, 4, 16))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_generation_budget_registrations_are_mandatory(self):
+        # #144 slice 4: the two-stage spatial->temporal generation budget at
+        # all four worker widths. Dropping a registration would let the
+        # two-stage ceiling or the over-budget refusal go green untested.
+        names = tuple('scheduler_generation_budget_144_workers_' + str(w)
+                      for w in (1, 2, 4, 16))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_chain_cancellation_registrations_are_mandatory(self):
+        # #144 slice 5: two-stage chain cancellation and first-error precedence
+        # at all four worker widths. Dropping a registration would let the
+        # between-stage refusal or the worker join go green untested.
+        names = tuple('scheduler_t6_chain_144_workers_' + str(w)
+                      for w in (1, 2, 4, 16))
+        for name in names:
+            with self.subTest(name=name):
+                self.assertIn(name, REQUIRED)
+                with self.assertRaisesRegex(ValueError, name):
+                    registered_tests({'tests': [{'name': n} for n in REQUIRED if n != name]})
+
+    def test_generation_budget_and_t6_chain_use_exit_zero_marker_wrapper(self):
+        # #144 slices 4/5: PASS_REGULAR_EXPRESSION alone masks a non-zero exit
+        # once the marker matches. All eight registrations must run the wrapper
+        # that prints the marker only after exit 0 and a marker hit, and the
+        # bound REQUIRED_COMMAND_SPECS must name that same wrapper command.
+        root = Path(__file__).resolve().parent.parent
+        cmake_text = (root / 'tests' / 'decode_task_graph' / 'CMakeLists.txt').read_text()
+        groups = (
+            ('scheduler_generation_budget_144_workers_',
+             'test_scheduler_generation_budget_144',
+             'tests/decode_task_graph/test_scheduler_generation_budget_144',
+             'SCHEDULER-GENERATION-BUDGET PASS', 180),
+            ('scheduler_t6_chain_144_workers_',
+             'test_scheduler_t6_chain_144',
+             'tests/decode_task_graph/test_scheduler_t6_chain_144',
+             'SCHEDULER-T6 PASS', 120),
+        )
+        for prefix, cmake_target, target, marker, timeout in groups:
+            with self.subTest(prefix=prefix):
+                block = cmake_text.split(f'add_test(NAME {prefix}${{workers}}', 1)[1]
+                block = block.split('set_tests_properties', 1)[0]
+                self.assertIn('require_success_marker.cmake', block)
+                self.assertIn(f'-DTEST_EXECUTABLE=$<TARGET_FILE:{cmake_target}>', block)
+                self.assertIn('-DTEST_ARGUMENTS=${workers}', block)
+                self.assertIn(f'-DTEST_MARKER={marker}', block)
+                self.assertIn(f'-DTEST_NAME={prefix}${{workers}}', block)
+                self.assertNotIn(f'COMMAND {target}', block)
+                properties = cmake_text.split(
+                    f'set_tests_properties({prefix}${{workers}}', 1)[1].split(')', 1)[0]
+                self.assertIn(f'PASS_REGULAR_EXPRESSION "{marker}"', properties)
+            for suffix in ('1', '2', '4', '16'):
+                name = prefix + suffix
+                with self.subTest(name=name):
+                    templates, labels, spec_timeout = runner.REQUIRED_COMMAND_SPECS[name]
+                    self.assertEqual(templates, (
+                        '{cmake}',
+                        f'-DTEST_EXECUTABLE={{target:{target}}}',
+                        f'-DTEST_ARGUMENTS={suffix}',
+                        f'-DTEST_MARKER={marker}',
+                        f'-DTEST_NAME={name}',
+                        '-P', '{source}/cmake/require_success_marker.cmake'))
+                    self.assertEqual(set(labels), {'scheduler', 'validation'})
+                    self.assertEqual(spec_timeout, timeout)
+                    self.assertNotIn(name, runner.COMPAT_COMMAND_PROPERTIES)
 
     def test_both_geometry_checks_must_be_registered(self):
         for name in ('extreme_geometry_c0_arithmetic', 'extreme_geometry_c0_report'):

@@ -216,6 +216,21 @@ METAL_WORKSPACE_COMMAND_SPECS = {
     'filmscan3_metal_workspace_peak': (('{target:test_metal_filmscan3_workspace}', '--peak'),
                                        ('metal', 'gpu-required', 'workspace', 'memory'), 1800),
 }
+# #144 slice 2: the Descale2 unit and its graph callbacks. Losing any of these
+# registrations would let a broken or dropped unit stay green in the inventory.
+REQUIRED |= {'spatial_descale_arithmetic', 'spatial_descale_rejection',
+             'spatial_descale_cancellation'} | {
+    'spatial_descale_graph_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #144 slice 3: the temporal attachment over graph-owned plane publication.
+# Losing any worker width would let an untested fourth edge stay green.
+REQUIRED |= {'temporal_attachment_144_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #144 slice 4: the two-stage spatial->temporal generation budget. Losing a
+# worker width would let the two-stage ceiling or the refusal stay green
+# untested.
+REQUIRED |= {'scheduler_generation_budget_144_workers_' + str(w) for w in (1, 2, 4, 16)}
+# #144 slice 5: cancellation and first-error precedence across a two-stage
+# chain. Losing a worker width would let a chain ordering stay green untested.
+REQUIRED |= {'scheduler_t6_chain_144_workers_' + str(w) for w in (1, 2, 4, 16)}
 
 
 def ctest_parallel_jobs(value):
@@ -786,12 +801,75 @@ REQUIRED_COMMAND_SPECS = {
     'scalar_inverse_rejection': (('{target:tests/scalar_inverse_research/test_decode_spatial_scalar}', 'rejection',), ('scheduler', 'validation',), 60),
     'scalar_inverse_replay_contract': (('{python}', '{source}/tests/test_scalar_inverse_replay.py', '--probe', '{target:tests/scalar_inverse_research/test_decode_spatial_scalar}',), ('scheduler', 'validation',), 120),
     'scalar_inverse_vectors': (('{python}', '{source}/tests/reference_scalar_inverse/generate_vectors.py', '--check',), ('scheduler', 'validation',), 120),
+    'scheduler_generation_budget_144_workers_1': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:tests/decode_task_graph/test_scheduler_generation_budget_144}',
+        '-DTEST_ARGUMENTS=1',
+        '-DTEST_MARKER=SCHEDULER-GENERATION-BUDGET PASS',
+        '-DTEST_NAME=scheduler_generation_budget_144_workers_1',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('scheduler', 'validation',), 180),
+    'scheduler_generation_budget_144_workers_16': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:tests/decode_task_graph/test_scheduler_generation_budget_144}',
+        '-DTEST_ARGUMENTS=16',
+        '-DTEST_MARKER=SCHEDULER-GENERATION-BUDGET PASS',
+        '-DTEST_NAME=scheduler_generation_budget_144_workers_16',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('scheduler', 'validation',), 180),
+    'scheduler_generation_budget_144_workers_2': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:tests/decode_task_graph/test_scheduler_generation_budget_144}',
+        '-DTEST_ARGUMENTS=2',
+        '-DTEST_MARKER=SCHEDULER-GENERATION-BUDGET PASS',
+        '-DTEST_NAME=scheduler_generation_budget_144_workers_2',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('scheduler', 'validation',), 180),
+    'scheduler_generation_budget_144_workers_4': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:tests/decode_task_graph/test_scheduler_generation_budget_144}',
+        '-DTEST_ARGUMENTS=4',
+        '-DTEST_MARKER=SCHEDULER-GENERATION-BUDGET PASS',
+        '-DTEST_NAME=scheduler_generation_budget_144_workers_4',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('scheduler', 'validation',), 180),
+    'scheduler_t6_chain_144_workers_1': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:tests/decode_task_graph/test_scheduler_t6_chain_144}',
+        '-DTEST_ARGUMENTS=1',
+        '-DTEST_MARKER=SCHEDULER-T6 PASS',
+        '-DTEST_NAME=scheduler_t6_chain_144_workers_1',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('scheduler', 'validation',), 120),
+    'scheduler_t6_chain_144_workers_16': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:tests/decode_task_graph/test_scheduler_t6_chain_144}',
+        '-DTEST_ARGUMENTS=16',
+        '-DTEST_MARKER=SCHEDULER-T6 PASS',
+        '-DTEST_NAME=scheduler_t6_chain_144_workers_16',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('scheduler', 'validation',), 120),
+    'scheduler_t6_chain_144_workers_2': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:tests/decode_task_graph/test_scheduler_t6_chain_144}',
+        '-DTEST_ARGUMENTS=2',
+        '-DTEST_MARKER=SCHEDULER-T6 PASS',
+        '-DTEST_NAME=scheduler_t6_chain_144_workers_2',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('scheduler', 'validation',), 120),
+    'scheduler_t6_chain_144_workers_4': (('{cmake}',
+        '-DTEST_EXECUTABLE={target:tests/decode_task_graph/test_scheduler_t6_chain_144}',
+        '-DTEST_ARGUMENTS=4',
+        '-DTEST_MARKER=SCHEDULER-T6 PASS',
+        '-DTEST_NAME=scheduler_t6_chain_144_workers_4',
+        '-P', '{source}/cmake/require_success_marker.cmake'),
+        ('scheduler', 'validation',), 120),
     'sdk_gap_corpus_snapshot_contract': (('{python}', '-B', '{source}/tests/test_sdk_gap_corpus_snapshot.py',), ('reference-oracle', 'validation',), 120),
     'sdk_gap_corpus_snapshot_optimized': (('{python}', '-B', '-O', '{source}/tests/test_sdk_gap_corpus_snapshot.py',), ('reference-oracle', 'validation',), 120),
+    'spatial_descale_arithmetic': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', 'arithmetic',), ('scheduler', 'validation',), 120),
+    'spatial_descale_cancellation': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', 'cancellation',), ('scheduler', 'validation',), 120),
     'spatial_descale_contract': (('{python}', '-B', '{source}/tests/test_spatial_descale_contract.py',), ('scheduler', 'validation',), 60),
     'spatial_descale_contract_mutations': (('{python}', '-B', '{source}/tests/test_spatial_descale_contract_mutations.py',), ('scheduler', 'validation',), 60),
     'spatial_descale_contract_mutations_optimized': (('{python}', '-B', '-O', '{source}/tests/test_spatial_descale_contract_mutations.py',), ('scheduler', 'validation',), 60),
     'spatial_descale_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_spatial_descale_contract.py',), ('scheduler', 'validation',), 60),
+    'spatial_descale_graph_workers_1': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', '1',), ('scheduler', 'validation',), 120),
+    'spatial_descale_graph_workers_16': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', '16',), ('scheduler', 'validation',), 120),
+    'spatial_descale_graph_workers_2': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', '2',), ('scheduler', 'validation',), 120),
+    'spatial_descale_graph_workers_4': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', '4',), ('scheduler', 'validation',), 120),
+    'spatial_descale_rejection': (('{target:tests/decode_task_graph/test_decode_spatial_descale}', 'rejection',), ('scheduler', 'validation',), 120),
     'standalone_color': (('{target:test_standalone}', 'color',), ('cpu', 'standalone',), 60),
     'standalone_entropy': (('{target:test_standalone}', 'entropy',), ('cpu', 'standalone',), 60),
     'standalone_external_128x24': (('{python}', '{source}/tests/validate_standalone.py', '--encoder', '{target:hypercine_encode_smoke}', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--width', '128', '--height', '24', '--patterns', 'flat', 'canonical', '--output-dir', '{build}/samples-128x24',), ('external-decode', 'validation',), 300),
@@ -809,6 +887,10 @@ REQUIRED_COMMAND_SPECS = {
     'standalone_sample': (('{target:test_standalone}', 'sample',), ('cpu', 'standalone',), 60),
     'standalone_wavelet': (('{target:test_standalone}', 'wavelet',), ('cpu', 'standalone',), 60),
     'standalone_windows_oracle_replay': (('{python}', '{source}/tests/run_isolated_oracle_replay.py', '--windows-fixtures', '{source}/tests/fixtures/windows-oracle', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}', '--scratch-parent', '{build}/windows-oracle-replay',), ('external-decode', 'reference-oracle', 'validation',), 300),
+    'temporal_attachment_144_workers_1': (('{target:tests/decode_task_graph/test_temporal_attachment_144}', '1',), ('scheduler', 's3',), 120),
+    'temporal_attachment_144_workers_16': (('{target:tests/decode_task_graph/test_temporal_attachment_144}', '16',), ('scheduler', 's3',), 120),
+    'temporal_attachment_144_workers_2': (('{target:tests/decode_task_graph/test_temporal_attachment_144}', '2',), ('scheduler', 's3',), 120),
+    'temporal_attachment_144_workers_4': (('{target:tests/decode_task_graph/test_temporal_attachment_144}', '4',), ('scheduler', 's3',), 120),
     'test_compare_sdk_oracle': (('{python}', '{source}/tests/test_compare_sdk_oracle.py',), ('reference-oracle',), 120),
     'test_compare_sdk_oracle_optimized': (('{python}', '-B', '-O', '{source}/tests/test_compare_sdk_oracle.py',), ('reference-oracle',), 120),
     'test_cuda_host_compiler_contract': (('{python}', '-B', '{source}/tests/../ci/test_cuda_host_compiler.py',), ('toolchain', 'validation',), 900),

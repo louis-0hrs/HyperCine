@@ -10,7 +10,10 @@ add_library(hypercine_decode_spatial_attachment STATIC
     ../../src/core/decode_s3_consumer.cpp
     ../../src/cpu/decode_spatial_scalar.cpp)
 target_include_directories(hypercine_decode_spatial_attachment PRIVATE ../../src/cpu)
-target_link_libraries(hypercine_decode_spatial_attachment PUBLIC hypercine_decode_task_graph)
+# #144 slice 3: MakeTemporalLowpassTask reuses the slice-2 descale unit, so
+# the attachment library carries that dependency for every test that links it.
+target_link_libraries(hypercine_decode_spatial_attachment PUBLIC
+    hypercine_decode_task_graph hypercine_descale_research)
 target_compile_features(hypercine_decode_spatial_attachment PUBLIC cxx_std_17)
 # Test-only publication seam and wait observation (see decode_task_graph.h).
 # It is a compile-time switch: a build without this definition has no seam.
@@ -259,5 +262,94 @@ if(HYPERCINE_BUILD_TESTS)
         set_tests_properties(scheduler_premature_read_160_workers_${workers} PROPERTIES
             TIMEOUT 120
             PASS_REGULAR_EXPRESSION "SCHEDULER-160-S3 PASS")
+    endforeach()
+
+    # #144 slice 2: the private Descale2 unit, graded by the slice-1 rules.
+    # Synthetic only; no decoder profile, SDK or GPU dependency. C++ tests, so
+    # they stay outside the Python-interpreter guard.
+    add_library(hypercine_descale_research STATIC
+        ../../src/cpu/decode_spatial_descale.cpp)
+    target_include_directories(hypercine_descale_research PUBLIC ../../src/cpu PRIVATE ../../src/core)
+    target_compile_features(hypercine_descale_research PUBLIC cxx_std_17)
+    set_target_properties(hypercine_descale_research PROPERTIES CXX_EXTENSIONS OFF)
+    add_executable(test_decode_spatial_descale ../test_decode_spatial_descale.cpp)
+    target_link_libraries(test_decode_spatial_descale
+        PRIVATE hypercine_descale_research hypercine_decode_spatial_attachment
+                hypercine_decode_task_graph)
+    foreach(mode arithmetic rejection cancellation)
+        add_test(NAME spatial_descale_${mode}
+                 COMMAND test_decode_spatial_descale ${mode})
+        set_tests_properties(spatial_descale_${mode} PROPERTIES
+            TIMEOUT 120 LABELS "scheduler;validation")
+    endforeach()
+    foreach(workers 1 2 4 16)
+        add_test(NAME spatial_descale_graph_workers_${workers}
+                 COMMAND test_decode_spatial_descale ${workers})
+        set_tests_properties(spatial_descale_graph_workers_${workers} PROPERTIES
+            TIMEOUT 120 LABELS "scheduler;validation")
+    endforeach()
+
+    # #144 slice 3: the temporal attachment (wavelet4 bands 0..3 -> wavelet2
+    # band 0) over the graph-owned plane publication. It reuses the slice-2
+    # descale unit; losing any worker width would leave the fourth edge or a
+    # mutant untested.
+    add_executable(test_temporal_attachment_144 test_temporal_attachment_144.cpp)
+    target_include_directories(test_temporal_attachment_144 PRIVATE ../../src/cpu)
+    target_link_libraries(test_temporal_attachment_144
+        PRIVATE hypercine_descale_research hypercine_decode_spatial_attachment
+                hypercine_decode_task_graph)
+    foreach(workers 1 2 4 16)
+        add_test(NAME temporal_attachment_144_workers_${workers}
+                 COMMAND test_temporal_attachment_144 ${workers})
+        set_tests_properties(temporal_attachment_144_workers_${workers} PROPERTIES
+            TIMEOUT 120 LABELS "scheduler;s3")
+    endforeach()
+
+    # #144 slice 4: the two-stage spatial->temporal generation budget. A real
+    # admitted chain over three channels with padded 2 MiB inputs must fit the
+    # 54 MiB ceiling, and the over-budget plane must be refused before the
+    # copy. Losing any worker width would leave a chain or refusal untested.
+    add_executable(test_scheduler_generation_budget_144
+        test_scheduler_generation_budget_144.cpp)
+    target_include_directories(test_scheduler_generation_budget_144 PRIVATE ../../src/cpu)
+    target_link_libraries(test_scheduler_generation_budget_144
+        PRIVATE hypercine_descale_research hypercine_decode_spatial_attachment
+                hypercine_decode_task_graph)
+    # PASS_REGULAR_EXPRESSION alone masks a non-zero exit once the marker
+    # matches. Route these four through the wrapper that prints the marker only
+    # after exit 0 and the marker hit (same gate as #653).
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_generation_budget_144_workers_${workers}
+                 COMMAND "${CMAKE_COMMAND}"
+                     "-DTEST_EXECUTABLE=$<TARGET_FILE:test_scheduler_generation_budget_144>"
+                     "-DTEST_ARGUMENTS=${workers}"
+                     "-DTEST_MARKER=SCHEDULER-GENERATION-BUDGET PASS"
+                     "-DTEST_NAME=scheduler_generation_budget_144_workers_${workers}"
+                     -P "${PROJECT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(scheduler_generation_budget_144_workers_${workers} PROPERTIES
+            TIMEOUT 180 LABELS "scheduler;validation"
+            PASS_REGULAR_EXPRESSION "SCHEDULER-GENERATION-BUDGET PASS")
+    endforeach()
+
+    # #144 slice 5: cancellation and first-error precedence across a chain of
+    # two stages. T5 covers one stage; this covers cancel between stages, a
+    # failed producer that published, sticky first error and the worker join.
+    # Losing any worker width would leave a chain ordering untested.
+    add_executable(test_scheduler_t6_chain_144 test_scheduler_t6_chain_144.cpp)
+    target_link_libraries(test_scheduler_t6_chain_144
+        PRIVATE hypercine_decode_task_graph)
+    # Same exit-zero-checking marker wrapper as the generation-budget gate:
+    # a T6 binary that prints PASS and exits 1 must fail CTest.
+    foreach(workers 1 2 4 16)
+        add_test(NAME scheduler_t6_chain_144_workers_${workers}
+                 COMMAND "${CMAKE_COMMAND}"
+                     "-DTEST_EXECUTABLE=$<TARGET_FILE:test_scheduler_t6_chain_144>"
+                     "-DTEST_ARGUMENTS=${workers}"
+                     "-DTEST_MARKER=SCHEDULER-T6 PASS"
+                     "-DTEST_NAME=scheduler_t6_chain_144_workers_${workers}"
+                     -P "${PROJECT_SOURCE_DIR}/cmake/require_success_marker.cmake")
+        set_tests_properties(scheduler_t6_chain_144_workers_${workers} PROPERTIES
+            TIMEOUT 120 LABELS "scheduler;validation"
+            PASS_REGULAR_EXPRESSION "SCHEDULER-T6 PASS")
     endforeach()
 endif()
