@@ -24,6 +24,10 @@ SAFE_ID = re.compile(r'[A-Za-z0-9_. /-]+\Z')
 # Resource budgets for one discovery walk, not CFHD or VC-5 format limits.
 MAX_MANIFEST_BYTES = 4 * 1024 * 1024
 MAX_INVENTORY_DEPTH = 64
+# Provenance documents are parsed, so they are read through their own budget.
+# A SHA-256 sidecar is one hex digest plus one artifact name.
+MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
+MAX_SHA256_BYTES = 64 * 1024
 
 
 def safe_id(value):
@@ -64,6 +68,44 @@ def digest(path):
             length += len(block)
             hash_value.update(block)
     return {'byte_length': length, 'sha256': hash_value.hexdigest()}
+
+
+def read_snapshot(root, relative, maximum=MAX_DOCUMENT_BYTES):
+    """Read one provenance document through the handles that admit it.
+
+    `under()` admits a spelling; the bytes are then taken from a freshly opened,
+    pinned chain and bounded before they are parsed, so a path that is replaced
+    or grown after admission cannot substitute the document being verified.
+    """
+    parts = safe_id(relative).split('/')
+    chain = []
+    try:
+        directory = Directory.open(root)
+        chain.append(directory)
+        for part in parts[:-1]:
+            directory = directory.child(part)
+            chain.append(directory)
+        info = directory.info(parts[-1])
+        if info.st_size > maximum:
+            raise ValueError('provenance document exceeds the read budget')
+        data = directory.read(parts[-1], maximum, exact=info.st_size)
+    except (OSError, RuntimeError):
+        raise ValueError('missing or unsafe provenance document') from None
+    finally:
+        for pinned in reversed(chain):
+            pinned.close()
+    return data, {'byte_length': len(data), 'sha256': hashlib.sha256(data).hexdigest()}
+
+
+def read_document(root, relative, maximum=MAX_DOCUMENT_BYTES, encoding='utf-8'):
+    """Decode one bounded snapshot with the text-mode newline convention.
+
+    Sidecars are written in text mode, so on Windows they carry CRLF while the
+    compared line is spelled with LF. Universal newlines keep one portable
+    contract across hosts instead of making the digest depend on the checkout.
+    """
+    return (read_snapshot(root, relative, maximum)[0].decode(encoding)
+            .replace('\r\n', '\n').replace('\r', '\n'))
 
 
 def write_new(path, value):
@@ -175,8 +217,8 @@ def inventory(root):
 
 
 def seal(root, binary, source):
-    observed_path = root / 'observations.json'
-    observation = json.loads(observed_path.read_text(encoding='utf-8'))
+    observed_data, observed_record = read_snapshot(root, 'observations.json')
+    observation = json.loads(observed_data.decode('utf-8'))
     if observation.get('schema') != 'hypercine.gop2.observations/1' or observation.get('sdk_revision') != SDK:
         raise ValueError('unknown exporter/SDK contract')
     geometry = (observation['width'], observation['height'])
@@ -255,7 +297,7 @@ def seal(root, binary, source):
         artifacts.append(sidecar)
     manifest = {'schema': 'hypercine.gop2.manifest/1', 'issue': 189,
                 'sdk_revision': SDK, 'geometry': list(geometry), 'reference_status': status,
-                'observations_sha256': digest(observed_path)['sha256'],
+                'observations_sha256': observed_record['sha256'],
                 'orientation_contract': {'source_YUY2': 'top_down', 'decoded_YU64': 'top_down',
                                          'decoded_BGRA': 'bottom_up'},
                 'observation_v1_note': 'orientation in observations/1 names the source/YU64 orientation; BGRA uses bottom-up storage',
@@ -272,21 +314,23 @@ def seal(root, binary, source):
 
 
 def verify(root):
-    manifest = json.loads((root / 'manifest.json').read_text(encoding='utf-8'))
+    manifest_data, manifest_record = read_snapshot(root, 'manifest.json')
+    manifest = json.loads(manifest_data.decode('utf-8'))
     if manifest.get('schema') != 'hypercine.gop2.manifest/1':
         raise ValueError('unknown manifest')
     for artifact in manifest['artifacts']:
         path = under(root, artifact['id'])
         if digest(path) != {k: artifact[k] for k in ('sha256', 'byte_length')}:
             raise ValueError('artifact digest/length mismatch')
-        sidecar = json.loads(path.with_name(path.name + '.json').read_text(encoding='utf-8'))
+        sidecar = json.loads(read_document(root, artifact['id'] + '.json'))
         if sidecar != artifact:
             raise ValueError('artifact sidecar mismatch')
         expected = artifact['sha256'] + '  ' + path.name + '\n'
-        if path.with_name(path.name + '.sha256').read_text(encoding='ascii') != expected:
+        if read_document(root, artifact['id'] + '.sha256',
+                         MAX_SHA256_BYTES, 'ascii') != expected:
             raise ValueError('SHA sidecar mismatch')
-    expected = digest(root / 'manifest.json')['sha256'] + '  manifest.json\n'
-    if (root / 'manifest.json.sha256').read_text(encoding='ascii') != expected:
+    expected = manifest_record['sha256'] + '  manifest.json\n'
+    if read_document(root, 'manifest.json.sha256', MAX_SHA256_BYTES, 'ascii') != expected:
         raise ValueError('manifest digest mismatch')
     return {'verified_artifacts': len(manifest['artifacts']), 'reference_status': manifest['reference_status'],
             'release_gate': 'BLOCKED'}
@@ -317,8 +361,8 @@ def seal_comparison(root, references, binary, source):
     reference_result = verify(references)
     if reference_result['reference_status'] != 'AVAILABLE':
         raise ValueError('untrustworthy original reference')
-    report_path = root / 'comparison.json'
-    report = json.loads(report_path.read_text(encoding='utf-8'))
+    report_data, report_record = read_snapshot(root, 'comparison.json')
+    report = json.loads(report_data.decode('utf-8'))
     validate_comparison_shape(report)
     if (report.get('schema') != 'hypercine.gop2.comparison/1' or
             report.get('candidate_sha') != CANDIDATE or
@@ -327,11 +371,11 @@ def seal_comparison(root, references, binary, source):
     result = {'schema': 'hypercine.gop2.comparison_index/1', 'issue': 189,
               'candidate_sha': report['candidate_sha'], 'geometry': [report['width'], report['height']],
               'release_gate': 'BLOCKED', 'reference_status': 'AVAILABLE',
-              'comparison_report': digest(report_path), 'binary': digest(binary), 'source': digest(source),
+              'comparison_report': report_record, 'binary': digest(binary), 'source': digest(source),
               'decoder_library': digest(binary.parents[1] / 'src/Release/hypercine_decoder.lib'),
               'wavelet_library': digest(binary.parents[1] / 'src/Release/hypercine_wavelet.lib'),
               'input_packet': digest(references / 'original_sdk.cfhd'),
-              'reference_manifest': digest(references / 'manifest.json'),
+              'reference_manifest': read_snapshot(references, 'manifest.json')[1],
               'topology': report['topology'], 'not_materialized_per_channel': report['not_materialized_per_channel'],
               'required_missing': report['missing'], 'comparisons': []}
     mismatched = 0
@@ -370,23 +414,26 @@ def verify_comparison(root, references):
     reference_result = verify(references)
     if reference_result['reference_status'] != 'AVAILABLE':
         raise ValueError('untrustworthy original reference')
-    index_path = root / 'comparison_index.json'
-    index = json.loads(index_path.read_text(encoding='utf-8'))
+    index_data, index_record = read_snapshot(root, 'comparison_index.json')
+    report_data, report_record = read_snapshot(root, 'comparison.json')
+    manifest_data, manifest_record = read_snapshot(references, 'manifest.json')
+    index = json.loads(index_data.decode('utf-8'))
     validate_comparison_shape(index)
     if (index.get('schema') != 'hypercine.gop2.comparison_index/1' or
             index.get('compared') != 112 or len(index.get('comparisons', [])) != 112):
         raise ValueError('incomplete comparison index')
-    expected = digest(index_path)['sha256'] + '  comparison_index.json\n'
-    if (root / 'comparison_index.json.sha256').read_text(encoding='ascii') != expected:
+    expected = index_record['sha256'] + '  comparison_index.json\n'
+    if read_document(root, 'comparison_index.json.sha256',
+                     MAX_SHA256_BYTES, 'ascii') != expected:
         raise ValueError('comparison index digest mismatch')
-    if digest(root / 'comparison.json') != index['comparison_report']:
+    if report_record != index['comparison_report']:
         raise ValueError('comparison report digest mismatch')
     if digest(references / 'original_sdk.cfhd') != index['input_packet']:
         raise ValueError('comparison input mismatch')
-    if digest(references / 'manifest.json') != index['reference_manifest']:
+    if manifest_record != index['reference_manifest']:
         raise ValueError('comparison reference manifest mismatch')
-    manifest = json.loads((references / 'manifest.json').read_text(encoding='utf-8'))
-    report = json.loads((root / 'comparison.json').read_text(encoding='utf-8'))
+    manifest = json.loads(manifest_data.decode('utf-8'))
+    report = json.loads(report_data.decode('utf-8'))
     validate_comparison_shape(report)
     if (index.get('candidate_sha') != CANDIDATE or
             index.get('reference_status') != 'AVAILABLE' or
@@ -419,9 +466,10 @@ def verify_comparison(root, references):
         path = under(root, item['artifact'])
         if digest(path) != item['actual'] or digest(under(references, item['reference_id'])) != item['expected']:
             raise ValueError('comparison artifact digest mismatch')
-        if json.loads(path.with_name(path.name + '.json').read_text(encoding='utf-8')) != item:
+        if json.loads(read_document(root, item['artifact'] + '.json')) != item:
             raise ValueError('comparison sidecar mismatch')
-        if path.with_name(path.name + '.sha256').read_text(encoding='ascii') != item['actual']['sha256'] + '  ' + path.name + '\n':
+        if read_document(root, item['artifact'] + '.sha256',
+                         MAX_SHA256_BYTES, 'ascii') != item['actual']['sha256'] + '  ' + path.name + '\n':
             raise ValueError('comparison SHA sidecar mismatch')
     if (type(index.get('mismatched')) is not int or type(report.get('mismatched')) is not int or
             index['mismatched'] != mismatched or report['mismatched'] != mismatched):
