@@ -10,8 +10,10 @@ an artifact-role inventory plus one small reproducible runner.
 `matrix.json` is the record. `tools/compat_qualification.py` rebuilds and
 verifies it.
 
-**What this is not:** a global compatibility claim, a codec test, or a
-replacement for the gates in `docs/COMPATIBILITY.md`. A row bounds one packet,
+**What this is not:** a global compatibility claim, a codec test, a quality
+oracle, or a replacement for the gates in `docs/COMPATIBILITY.md`. These are
+compatibility and smoke checks: they bind manifests, digests, decoder builds
+and sample counts, not encoding or visual quality. A row bounds one packet,
 one geometry and one decoder build. Nothing here is merged or released.
 
 ## Admitted domain
@@ -118,6 +120,45 @@ What these numbers do and do not say:
   to the retained BGRA8 frames it also verifies the source conversion and
   component errors. Those private bytes remain outside this matrix.
 
+## Second host record: FFmpeg 9.0.2 on Windows
+
+`matrix-windows-ffmpeg-9.0.2.json` is a separate host-scoped record carrying the
+same Windows 9.0.2 measurement. It was measured on
+`Windows-11-10.0.26100-SP0` from the same committed fixtures with the local
+FFmpeg `9.0.2-essentials_build-www.gyan.dev`, whose executable SHA-256
+(`3256173f…`) is bound in every `local_decoder` comparison. `matrix.json` was
+later re-measured on this same host and extended with the
+`legacy-gopro-packet-ffmpeg-control` row (#605); that row is mirrored here so
+the two records stay cross-checkable comparison by comparison.
+
+| Row | Against | Verdict | Max err | Mismatches | PSNR dB |
+| :-- | :-- | :-- | --: | --: | --: |
+| `hypercine-packet-flat` | `flat.p10` | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-flat` | `flat.input-p10` | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-flat` | `flat.sdk-p10` | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-canonical` | `canonical.p10` | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-canonical` | `canonical.input-p10` | DIFFERENT | 4 | 18701/32768 | 61.2666 |
+| `hypercine-packet-canonical` | `canonical.sdk-p10` | DIFFERENT | 3 | 16380/32768 | 62.8427 |
+| `hypercine-packet-gradient` | `gradient.p10` | IDENTICAL | 0 | 0/32768 | exact |
+| `hypercine-packet-gradient` | `gradient.input-p10` | DIFFERENT | 5 | 19298/32768 | 60.7313 |
+| `hypercine-packet-gradient` | `gradient.sdk-p10` | DIFFERENT | 3 | 16633/32768 | 62.7055 |
+| `legacy-gopro-packet-control` | `control.sdk-p10` | DIFFERENT | 3 | 16821/32768 | 62.7518 |
+| `legacy-gopro-packet-ffmpeg-control` | `canonical.input-p10` | DIFFERENT | 279 | 24515/32768 | 38.8811 |
+
+- **Every one of the ten local comparisons shared with the original 7.1.5
+  record reproduces its numbers**: the same verdict, maximum error, mismatch
+  count and the same PSNR to six decimals. Two different FFmpeg major versions
+  on two operating systems agree on these packets, so the canonical/gradient
+  differences are not one decoder build drifting away from the other. The
+  eleventh row (`legacy-gopro-packet-ffmpeg-control`) matches `matrix.json`
+  exactly.
+- This is a decoder-build and host bound, **not** a correctness proof. It does
+  not re-decode the Metal packets, does not cover another geometry, format,
+  scan or GOP, and says nothing about SDK or FFmpeg builds it never ran.
+- Both records are cross-checked by `tests/test_compat_windows_matrix.py`,
+  which re-derives each row's status from its own comparison list and refuses a
+  record whose local measurements diverge from `matrix.json`.
+
 ## Reproduce
 
 Hash-only verification, no decoder required (also registered as the
@@ -125,9 +166,13 @@ Hash-only verification, no decoder required (also registered as the
 
 ```sh
 python3 tools/compat_qualification.py --verify tests/compatibility/matrix.json
+python3 tools/compat_qualification.py --verify tests/compatibility/matrix-windows-ffmpeg-9.0.2.json
 ```
 
-Regenerate with live cross-decoder measurements on a host with FFmpeg:
+Regenerate with live cross-decoder measurements on a host with FFmpeg. The
+recorded `measurement_context.command` names the `--out` path of the file it
+produced; an absolute `--out` is recorded as its file name so no host path
+enters committed evidence:
 
 ```sh
 python3 tools/compat_qualification.py \
@@ -135,10 +180,12 @@ python3 tools/compat_qualification.py \
   --out tests/compatibility/matrix.json --markdown
 ```
 
-Guard suite (corpus-free, synthetic fixtures only):
+Guard suite (corpus-free, synthetic fixtures only; the Windows record guards
+are also the `compat_qualification_windows_record` CTest):
 
 ```sh
 python3 tests/test_compat_qualification.py
+python3 tests/test_compat_windows_matrix.py
 python3 tests/test_metal_packet_capture.py
 ```
 

@@ -1,7 +1,7 @@
 # Copyright (c) 2026 HyperCine Contributors.
 # Dual-licensed under the MIT License or Apache License, Version 2.0.
 # See LICENSE-MIT and LICENSE-APACHE for details.
-"""P7.A observation only. A matching refusal is never a decoded picture."""
+"""P7.A observation of public AVI admission; pictures are compared by digest."""
 from pathlib import Path
 import struct
 import sys
@@ -15,24 +15,25 @@ import compat_process  # noqa: E402
 INDEX = "9779aad17186a11ed3a9c54b275687453367c38a36c28f3389be27dc32e5f902"
 CONTROL = "2d9d57e3bd9334eca6e9a2e26b27df8a05555ee910bc673cdf0bd44a2671e411"
 PIXELS = "816499be6629179393e20af57e066a295c909a03d3dcc9326ab9568dfce48d75"
-OBSERVATION = (b"AVI parsed=24 pictures=0 failed=96\n"
-               b"Control tag_refusals=1 recoveries=97 exact_values=3178496\n")
+OBSERVATION = (b"AVI parsed=24 pictures=96 failed=0 digests=8\n"
+               b"Control tag_refusals=1 recoveries=1 exact_values=32768\n")
 
 # One line per field combination, in probe order. Each line covers the
-# strict parser and all four public resolutions. These are current outcomes
-# on the 128x128 control only, not a rule for accepting future formats.
+# strict parser and all four public resolutions. The signed advisory form
+# and the positive input format at or above the upstream threshold 100 are
+# admitted; the positive form below the threshold stays a refusal control.
 _EXTRAS = (("none", 9184), ("-80/0", 9188), ("-80/0,-80/0", 9192),
            ("-93/0", 9188), ("-93/1", 9188), ("-92/1", 9188), ("-92/2", 9188),
            ("-92/1,-93/0", 9192), ("-92/2,-93/0", 9192), ("-92/2,-93/1", 9192))
-_OPTIONAL = ("Ready",) * 3 + ("UnsupportedEncodingMode",) * 7
-_MANDATORY = ("InvalidSample",) * 10
+_READY = ("Ready",) * 10
+_REFUSED = ("InvalidSample",) * 10
 FIELDS = "".join(
     f"{fmt} {extra} {size} {statuses[i]}\n"
-    for fmt, statuses in (("-71/12", _OPTIONAL), ("-71/120", _OPTIONAL),
-                          ("71/12", _MANDATORY), ("71/120", _MANDATORY))
+    for fmt, statuses in (("-71/12", _READY), ("-71/120", _READY),
+                          ("71/12", _REFUSED), ("71/120", _READY))
     for i, (extra, size) in enumerate(_EXTRAS)
-).encode("ascii") + (b"requests=160 accepted=24 invalid=80 unsupported=56 "
-                     b"recoveries=136 exact_values=4456448\n")
+).encode("ascii") + (b"requests=160 accepted=120 invalid=40 unsupported=0 "
+                     b"recoveries=40 exact_values=1310720\n")
 
 
 def require(ok):
@@ -92,7 +93,7 @@ def verify(exe, expected, *, fields=False):
             path = Path(root) / "packets.bin"
             path.write_bytes(data)
             pinned(path, len(data), digest)
-            result = compat_process.run_bounded(command + [str(path)], timeout=30,
+            result = compat_process.run_bounded(command + [str(path)], timeout=30 if fields else 60,
                                                 stdout_limit=len(FIELDS) if fields else 256,
                                                 reject_any_stderr=True)
             require(result == observation)
@@ -102,7 +103,7 @@ def verify(exe, expected, *, fields=False):
 
 def main():
     try:
-        require(len(sys.argv) == 4 and sys.argv[1] in ("--verify-refusal", "--verify-fields"))
+        require(len(sys.argv) == 4 and sys.argv[1] in ("--verify-admission", "--verify-fields"))
         exe = Path(sys.argv[2])
         require(not exe.is_symlink())
         fields = sys.argv[1] == "--verify-fields"
@@ -112,7 +113,7 @@ def main():
     if fields:
         sys.stdout.buffer.write(FIELDS)
     else:
-        print("Verified the refusal in two processes. Native AVI pictures remain BLOCKED (0/24 per resolution).")
+        print("Verified admission in two processes. 96 native AVI pictures matched the published digests.")
 
 
 if __name__ == "__main__":

@@ -4,6 +4,11 @@ See LICENSE-MIT and LICENSE-APACHE for details. -->
 
 # Internal CPU reconstruction of the public AVI
 
+> **Later status · 31 December 2026.** Public CpuHost admission is now
+> 24/24 at each stop ([admission observation](macos-decode-p7/public-native-admission-20261231.md));
+> the internal diagnostic below is unchanged and still describes its own
+> 30 December run.
+
 **Public CpuHost admission remains 0/24 per resolution.** This manual
 [#381 diagnostic](https://github.com/louis-0hrs/HyperCine/issues/381#issuecomment-8226886870)
 checks how far the existing code can go when the strict profile check and
