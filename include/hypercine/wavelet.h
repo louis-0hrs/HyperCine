@@ -52,9 +52,30 @@ typedef struct {
 } HyperCineCUDADeviceInfo;
 
 /**
- * @brief Get CUDA device information for device 0.
+ * @brief Get CUDA device information for the device bound to the calling thread.
  */
 HyperCineStatus HyperCine_GetCUDADeviceInfo(HyperCineCUDADeviceInfo* info);
+
+/**
+ * @brief Extended device query information with stable device identity.
+ *
+ * Appending fields to HyperCineCUDADeviceInfo would grow that public struct and
+ * break callers compiled against the original size. @c base therefore keeps
+ * the exact size, field order and ABI of the original record, and the new
+ * identity fields live only in this separate API. Existing callers of
+ * HyperCine_GetCUDADeviceInfo() keep their buffer contract; PCI bus ID and UUID
+ * are only written through HyperCine_GetCUDADeviceInfoEx().
+ */
+typedef struct {
+    HyperCineCUDADeviceInfo base;
+    char pci_bus_id[32];
+    unsigned char uuid[16];
+} HyperCineCUDADeviceInfoEx;
+
+/**
+ * @brief Get extended CUDA device information for the device bound to the calling thread.
+ */
+HyperCineStatus HyperCine_GetCUDADeviceInfoEx(HyperCineCUDADeviceInfoEx* info);
 
 /* ========================================================================= */
 /* CPU Reference Wavelet Transform Functions                                 */
@@ -127,7 +148,9 @@ HyperCineStatus HyperCine_ForwardSpatial2D_CPU(
 /**
  * @brief Production 2D 1-Level 2-6 Spatial Forward Wavelet Transform (Upstream Production CPU).
  *
- * Calls the actual upstream production SIMD implementation.
+ * Calls the upstream SIMD implementation when the SDK is built. In the
+ * regular hypercine_wavelet library built with HYPERCINE_BUILD_UPSTREAM=OFF,
+ * returns HYPERCINE_STATUS_NOT_SUPPORTED without accessing the buffers.
  */
 HyperCineStatus HyperCine_ForwardSpatial2D_Upstream(
     const int16_t* src, int width, int height, int src_stride,

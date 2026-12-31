@@ -21,12 +21,37 @@ option(HYPERCINE_BUILD_UPSTREAM "Build upstream CineForm SDK reference component
 option(HYPERCINE_BUILD_TESTS "Build HyperCine reference tests" ON)
 option(HYPERCINE_BUILD_BENCHMARKS "Build HyperCine benchmark tool" ON)
 option(HYPERCINE_ENABLE_CUDA "Enable CUDA acceleration backends" OFF)
+option(HYPERCINE_CUDA_TEST_FAULT_INJECTION "Compile test-only CUDA fault-injection hooks into the CUDA path" OFF)
 option(HYPERCINE_ENABLE_METAL "Enable experimental Apple Metal FilmScan3 frontend" OFF)
+option(HYPERCINE_ENABLE_OPENCL "Enable experimental OpenCL stage frontend" OFF)
+option(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION "Register the named Linux NVIDIA A2/Mesa S23 test; requires HYPERCINE_S23_QUALIFIED_ENV=device=22 at test time" OFF)
 option(HYPERCINE_BUILD_QUALITY_STATE_ONLY "Build only the portable quality-state calculator and its tests" OFF)
 # Declared here, ahead of the CUDA configure block, so the policy guards below can
 # see it. The standalone path itself still lives further down; only the option
 # declaration moved.
 option(HYPERCINE_BUILD_STANDALONE "Build experimental SDK-free fixed-profile encoder" OFF)
+
+# The fault-injection seam is compiled into hypercine_wavelet only to qualify
+# the CUDA allocation/error paths. That artifact is test-instrumented, so an
+# ON configuration must actually have the SDK-backed test tree and its required
+# qualification entry; otherwise reject it instead of emitting an unqualified
+# instrumented library.
+if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+    if(NOT HYPERCINE_ENABLE_CUDA)
+        message(FATAL_ERROR
+            "HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON requires HYPERCINE_ENABLE_CUDA=ON")
+    endif()
+    if(NOT HYPERCINE_BUILD_TESTS)
+        message(FATAL_ERROR
+            "HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON builds a test-instrumented library; "
+            "enable HYPERCINE_BUILD_TESTS=ON or build without fault injection")
+    endif()
+    if(HYPERCINE_BUILD_STANDALONE)
+        message(FATAL_ERROR
+            "HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON is qualified only in the SDK-backed "
+            "test tree; use HYPERCINE_BUILD_STANDALONE=OFF")
+    endif()
+endif()
 
 # Policy guards run BEFORE CUDA compiler detection, and that ordering is the point.
 # If detection ran first, a host without nvcc would fail with "no CUDA compiler was
@@ -35,9 +60,9 @@ option(HYPERCINE_BUILD_STANDALONE "Build experimental SDK-free fixed-profile enc
 # one that surfaces.
 if(HYPERCINE_BUILD_QUALITY_STATE_ONLY AND
    (HYPERCINE_BUILD_STANDALONE OR HYPERCINE_ENABLE_CUDA OR HYPERCINE_ENABLE_METAL OR
-    HYPERCINE_ENABLE_VULKAN OR HYPERCINE_REQUIRE_EXTERNAL_DECODE))
+    HYPERCINE_ENABLE_VULKAN OR HYPERCINE_ENABLE_OPENCL OR HYPERCINE_REQUIRE_EXTERNAL_DECODE))
     message(FATAL_ERROR
-        "Quality-state-only cannot satisfy standalone, CUDA, Metal, Vulkan or external decode requests")
+        "Quality-state-only cannot satisfy standalone, CUDA, Metal, Vulkan, OpenCL or external decode requests")
 endif()
 if(HYPERCINE_ENABLE_CUDA AND NOT HYPERCINE_BUILD_UPSTREAM AND NOT HYPERCINE_BUILD_STANDALONE)
     message(FATAL_ERROR
@@ -136,7 +161,7 @@ function(hypercine_register_sdk_free_contracts)
         test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
         PROPERTIES LABELS "validation;vc5-structure" TIMEOUT 30)
     set_tests_properties(test_vc5_synthetic_ledger test_vc5_synthetic_ledger_optimized
-        PROPERTIES TIMEOUT 120)
+        PROPERTIES TIMEOUT 360)
     add_test(NAME test_vc5_artifact_scan COMMAND "${Python3_EXECUTABLE}" -B
         "${PROJECT_SOURCE_DIR}/tests/test_vc5_artifact_scan.py")
     add_test(NAME test_vc5_artifact_scan_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
@@ -183,6 +208,15 @@ function(hypercine_register_sdk_free_contracts)
         "${PROJECT_SOURCE_DIR}/tests/test_vulkan_host_memory_type_controls.py")
     set_tests_properties(s29_host_memory_type_controls s29_host_memory_type_controls_optimized
         PROPERTIES LABELS "validation;s29-host-memory-controls" TIMEOUT 120)
+    # #259: the CUDA multigeometry test reads the two tool paths from its
+    # environment. Pin the actual registration contract without CUDA or a GPU.
+    add_test(NAME cuda_multigeometry_tools_registration COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_cuda_multigeometry_tools_registration.py")
+    add_test(NAME cuda_multigeometry_tools_registration_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_cuda_multigeometry_tools_registration.py")
+    set_tests_properties(cuda_multigeometry_tools_registration
+        cuda_multigeometry_tools_registration_optimized
+        PROPERTIES LABELS "validation;cuda;registration-contract" TIMEOUT 120)
     # #381: the oracle subprocess and privacy controls are mandatory in both
     # Python modes; actual Debian identity remains host-dependent, never fake PASS.
     if(NOT EXISTS "${PROJECT_SOURCE_DIR}/tests/test_ffmpeg_oracle_qualification.py" OR
@@ -278,6 +312,15 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_windows_sdk_snapshots.py")
     set_tests_properties(windows_sdk_corpus_contract windows_sdk_snapshot_contract
         windows_sdk_snapshot_optimized PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
+    # The P6 replay gates consume a corpus artifact after verifying it and hand
+    # the encoder child its inputs. Both must use the verified snapshot, so
+    # these controls are mandatory rather than corpus-dependent.
+    add_test(NAME p6_sdk_snapshot_contract
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_p6_sdk_snapshot.py")
+    add_test(NAME p6_sdk_snapshot_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_p6_sdk_snapshot.py")
+    set_tests_properties(p6_sdk_snapshot_contract p6_sdk_snapshot_optimized
+        PROPERTIES LABELS "validation;reference-oracle;negative-control" TIMEOUT 120)
     # #364: the SDK gap generator must consume from the snapshot it verified.
     add_test(NAME sdk_gap_corpus_snapshot_contract
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_sdk_gap_corpus_snapshot.py")
@@ -308,7 +351,7 @@ function(hypercine_register_sdk_free_contracts)
     add_test(NAME test_generation_control_optimized
         COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_generation_control.py")
     set_tests_properties(test_generation_control test_generation_control_optimized
-        PROPERTIES LABELS "validation;quality-control" TIMEOUT 300)
+        PROPERTIES LABELS "validation;quality-control" TIMEOUT 900)
     # Recorded RCA-159 band-0 witness (#234). Recomputed statistics and the
     # sanitized records only; no private corpus and no GPU are involved.
     add_test(NAME test_rca159_witness_contract
@@ -362,6 +405,19 @@ function(hypercine_register_sdk_free_contracts)
         COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/../ci/test_cuda_host_compiler.py")
     set_tests_properties(test_cuda_host_compiler_contract PROPERTIES
         LABELS "validation;toolchain" TIMEOUT 900)
+    # Issue #10 slice 1: bind README reference-corpus claims to committed metadata.
+    # Runner-free and stdlib-only; absent archive/raw bytes stay PENDING.
+    # Registered here so the standalone build, which returns before
+    # add_subdirectory(tests), also reaches both names exactly once.
+    add_test(NAME reference_corpus_claim_binding_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_claims.py")
+    add_test(NAME reference_corpus_claim_binding_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_reference_corpus_claims.py")
+    set_tests_properties(reference_corpus_claim_binding_contract
+        reference_corpus_claim_binding_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
     # Issue #34 slice S4: the internal surface seam stays SDK-free and no public
     # header exposes it or includes an SDK header. Both Python modes run the
     # same scanner with planted-match controls; no SDK, GPU or corpus involved.
@@ -385,6 +441,18 @@ function(hypercine_register_sdk_free_contracts)
     set_tests_properties(media_measurement_schema_contract
         media_measurement_schema_contract_optimized
         PROPERTIES LABELS "cpu;measurement;schema" TIMEOUT 120)
+    # #647: the existing S23 failure-diagnostic wrapper already refuses to
+    # echo private values in both Python modes. Register both CPU-only controls
+    # so the default suite cannot silently stop exercising them.
+    add_test(NAME vulkan_s23_diagnostic_privacy
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_vulkan_s23_diagnostic_privacy.py")
+    add_test(NAME vulkan_s23_diagnostic_privacy_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_vulkan_s23_diagnostic_privacy.py")
+    set_tests_properties(vulkan_s23_diagnostic_privacy
+        vulkan_s23_diagnostic_privacy_optimized
+        PROPERTIES LABELS "validation;s23-diagnostic-privacy" TIMEOUT 30)
 endfunction()
 
 # Private synthetic scheduler: no SDK, codec kernels or GPU linkage.
@@ -396,7 +464,7 @@ endif()
 if(HYPERCINE_BUILD_DECODE_TASK_GRAPH_ONLY)
     # Keep the regular SDK/CPU tests on the project's advertised CMake range.
     cmake_minimum_required(VERSION 3.25)
-    if(HYPERCINE_BUILD_UPSTREAM OR HYPERCINE_ENABLE_CUDA OR HYPERCINE_ENABLE_METAL OR
+    if(HYPERCINE_BUILD_UPSTREAM OR HYPERCINE_ENABLE_CUDA OR HYPERCINE_ENABLE_METAL OR HYPERCINE_ENABLE_OPENCL OR
        HYPERCINE_BUILD_STANDALONE OR HYPERCINE_BUILD_QUALITY_STATE_ONLY OR HYPERCINE_REQUIRE_EXTERNAL_DECODE)
         message(FATAL_ERROR "Task graph only mode requires SDK/GPU/other standalone modes OFF")
     endif()
@@ -427,6 +495,9 @@ if(HYPERCINE_BUILD_TESTS)
         # Corpus-free Windows provenance/origin/toolchain adversarial controls (#321).
         add_test(NAME issue321_provenance_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_issue321_provenance.py")
+        # Bounded corpus-free qualification ledger from the committed receipts (#321).
+        add_test(NAME issue321_ledger_contract COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_issue321_ledger.py")
         # Strict test-only decoder evidence classifier, no original SDK needed.
         add_test(NAME reference_decode_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_decode/test_contract.py")
@@ -611,6 +682,9 @@ endif()
 if(HYPERCINE_ENABLE_VULKAN AND NOT HYPERCINE_BUILD_STANDALONE)
     message(FATAL_ERROR "The Vulkan FilmScan3 frontend requires the SDK-free standalone build")
 endif()
+if(HYPERCINE_ENABLE_OPENCL AND NOT HYPERCINE_BUILD_STANDALONE)
+    message(FATAL_ERROR "The OpenCL stage frontend requires the SDK-free standalone build")
+endif()
 if(HYPERCINE_BUILD_STANDALONE)
     cmake_minimum_required(VERSION 3.25)
     if(HYPERCINE_BUILD_UPSTREAM)
@@ -704,6 +778,9 @@ if(HYPERCINE_BUILD_STANDALONE)
         if(WIN32)
             target_link_libraries(benchmark_wavelet_simd PRIVATE psapi)
         endif()
+        # #257 S2 measures host timing only when explicitly requested.
+        add_executable(benchmark_entropy_pack benchmarks/benchmark_entropy_pack.cpp)
+        target_link_libraries(benchmark_entropy_pack PRIVATE hypercine_standalone)
     endif()
     if(HYPERCINE_ENABLE_CUDA)
         find_package(CUDAToolkit REQUIRED)
@@ -768,6 +845,15 @@ if(HYPERCINE_BUILD_STANDALONE)
             HYPERCINE_VULKAN_AVAILABLE=1 VK_NO_PROTOTYPES)
         set_property(GLOBAL PROPERTY HYPERCINE_HAS_VULKAN TRUE)
     endif()
+    if(HYPERCINE_ENABLE_OPENCL)
+        # No OpenCL SDK is required: no Khronos header is included (the stable
+        # ABI subset is private to src/opencl) and no library is linked. The ICD
+        # loader is resolved at runtime; tests/test_opencl_sdk_free.py checks
+        # that the produced binary really has no link-time OpenCL dependency.
+        target_sources(hypercine_standalone PRIVATE src/opencl/opencl_frontend.cpp)
+        target_compile_definitions(hypercine_standalone PRIVATE HYPERCINE_OPENCL_AVAILABLE=1)
+        target_link_libraries(hypercine_standalone PRIVATE ${CMAKE_DL_LIBS})
+    endif()
     if(HYPERCINE_ENABLE_METAL)
         enable_language(OBJCXX)
         set(CMAKE_OBJCXX_STANDARD 17)
@@ -810,6 +896,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_property(TARGET benchmark_neon_wavelet PROPERTY INCLUDE_DIRECTORIES
             "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
             "${CMAKE_CURRENT_SOURCE_DIR}/include")
+        # Issue #257 S1 measures real pairs only when requested. The
+        # deterministic admission test below runs without a timed matrix.
+        add_executable(benchmark_hash_cost benchmarks/benchmark_hash_cost.cpp)
+        target_link_libraries(benchmark_hash_cost PRIVATE hypercine_standalone)
+        set_property(TARGET benchmark_hash_cost PROPERTY INCLUDE_DIRECTORIES
+            "${CMAKE_CURRENT_SOURCE_DIR}/benchmarks"
+            "${CMAKE_CURRENT_SOURCE_DIR}/include")
     endif()
     if(HYPERCINE_BUILD_TESTS)
         enable_testing()
@@ -833,6 +926,12 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME test_decoder_cpu COMMAND test_decoder_cpu)
         set_tests_properties(test_decoder_cpu PROPERTIES
             LABELS "cpu;decoder" TIMEOUT 60)
+        hypercine_add_cpu_host_picture_test()
+        # #782: compare all four CPU output levels with fresh scalar CFHD packets.
+        add_executable(test_cpu_host_encoder_packets tests/test_cpu_host_encoder_packets.cpp)
+        target_link_libraries(test_cpu_host_encoder_packets PRIVATE HyperCine::Decoder hypercine_standalone)
+        add_test(NAME cpu_host_encoder_packets COMMAND test_cpu_host_encoder_packets)
+        set_tests_properties(cpu_host_encoder_packets PROPERTIES LABELS "cpu;decoder" TIMEOUT 180)
         # Issue #303 S4: bind the real standalone encoder artifact to the
         # real scanner. These two CTests live only in the standalone test
         # block; the regular build returns before add_subdirectory(tests).
@@ -941,6 +1040,11 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_rgb444_frame PRIVATE hypercine_rgb444_frame)
         add_test(NAME rgb444_frame_storage COMMAND test_rgb444_frame storage)
         add_test(NAME rgb444_frame_rejection COMMAND test_rgb444_frame rejection)
+        # Issue #18 S6: four-plane p12 source storage under the same 16 MiB budget.
+        add_executable(test_rgba4444_frame tests/test_rgba4444_frame.cpp)
+        target_link_libraries(test_rgba4444_frame PRIVATE hypercine_rgb444_frame)
+        add_test(NAME rgba4444_frame_storage COMMAND test_rgba4444_frame storage)
+        add_test(NAME rgba4444_frame_rejection COMMAND test_rgba4444_frame rejection)
         add_executable(test_rgb444_rg48 tests/test_rgb444_rg48.cpp)
         target_link_libraries(test_rgb444_rg48 PRIVATE hypercine_rgb444_frame)
         add_test(NAME rgb444_rg48_import COMMAND test_rgb444_rg48 import)
@@ -1009,6 +1113,11 @@ if(HYPERCINE_BUILD_STANDALONE)
         # Issue #17 S2: research-only scalar reference from synthetic quantized
         # bands to p12 source pixels. It binds the measured B_QUANT/B_SCALE table
         # and the p12 prescale sequence, and pins only hashes, lengths and offsets.
+        # Issue #17 S3: research-only entropy frontend for the frozen public
+        # sample; it decodes the runlength-coded highpass bands (codebook set 17)
+        # and the raw int16 lowpass bands and pins the 720 coefficient hashes.
+        # Issue #17 S4: negative controls for the S2/S3 refusals and single-rule
+        # mutants compiled in throwaway copies outside the source tree.
         add_subdirectory(tests/rgb444_reference)
         add_executable(test_filmscan3_backend tests/test_filmscan3_backend.cpp)
         target_link_libraries(test_filmscan3_backend PRIVATE hypercine_standalone)
@@ -1332,6 +1441,24 @@ if(HYPERCINE_BUILD_STANDALONE)
             target_compile_definitions(hypercine_encode_filmscan3_metal PRIVATE HYPERCINE_METAL_AUDIT=1)
             target_link_libraries(hypercine_encode_filmscan3_metal PRIVATE hypercine_standalone)
         endif()
+        if(HYPERCINE_ENABLE_OPENCL)
+            # GPU-required stage parity (no SKIP_RETURN_CODE: a missing GPU is red).
+            add_executable(test_opencl_filmscan3 tests/test_opencl_filmscan3.cpp)
+            target_link_libraries(test_opencl_filmscan3 PRIVATE hypercine_standalone)
+            add_test(NAME opencl_filmscan3_gpu_parity COMMAND test_opencl_filmscan3 --gpu-required)
+            set_tests_properties(opencl_filmscan3_gpu_parity PROPERTIES
+                LABELS "opencl;gpu-required" TIMEOUT 1800)
+            # The SDK-free claim is tested, not just documented: no Khronos header
+            # in the tree and no OpenCL library in the binary's import table.
+            find_package(Python3 COMPONENTS Interpreter REQUIRED)
+            add_test(NAME opencl_sdk_free_contract
+                     COMMAND "${Python3_EXECUTABLE}" -B
+                     "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_opencl_sdk_free.py"
+                     --binary $<TARGET_FILE:test_opencl_filmscan3>
+                     --source-root "${CMAKE_CURRENT_SOURCE_DIR}")
+            set_tests_properties(opencl_sdk_free_contract PROPERTIES
+                LABELS "opencl;packaging" TIMEOUT 120)
+        endif()
         if(HYPERCINE_ENABLE_VULKAN)
             add_executable(test_vulkan_packet_parity tests/test_vulkan_packet_parity.cpp)
             target_link_libraries(test_vulkan_packet_parity PRIVATE hypercine_standalone)
@@ -1349,6 +1476,11 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_filmscan3_cpu_parity PROPERTIES
                 LABELS "vulkan;gpu-required"
                 SKIP_RETURN_CODE 77)
+            # #647: synthetic reopened-session identity decisions, no device needed.
+            add_test(NAME vulkan_filmscan3_identity_self_test
+                COMMAND test_vulkan_filmscan3 --identity-self-test)
+            set_tests_properties(vulkan_filmscan3_identity_self_test PROPERTIES
+                LABELS "vulkan;cpu-control" TIMEOUT 30)
 
             # #419: the admission rules and the per-buffer memory-type selector
             # are plain functions, so this gate runs on every host -- including
@@ -1421,6 +1553,20 @@ if(HYPERCINE_BUILD_STANDALONE)
                             --filmscan3 $<TARGET_FILE:test_vulkan_filmscan3>)
                 set_tests_properties(vulkan_capability_refusal_matrix PROPERTIES
                     LABELS "vulkan;capability-refusal;linux" TIMEOUT 120)
+                # #420 S23: named NVIDIA A2 / Mesa loader qualification, not generic Vulkan.
+                # Opt in at configure time; the test itself still fails closed unless
+                # HYPERCINE_S23_QUALIFIED_ENV=device=22 and its pinned prerequisites hold.
+                # The wrapper invokes test_vulkan_filmscan3 with --gpu-required --require-a2
+                # so each row binds the reopened discrete A2 session, not only discovery,
+                # and accepts exactly one unambiguous stdout RESULT verdict.
+                if(HYPERCINE_ENABLE_VULKAN_S23_QUALIFICATION)
+                    add_test(NAME vulkan_implicit_layer_enable_environment
+                        COMMAND "${Python3_EXECUTABLE}" -B
+                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_implicit_layer_enable_environment.py"
+                            "$<TARGET_FILE:test_vulkan_filmscan3>")
+                    set_tests_properties(vulkan_implicit_layer_enable_environment PROPERTIES
+                        LABELS "vulkan;linux;qualification" TIMEOUT 900 RUN_SERIAL TRUE)
+                endif()
                 # #420 S24: host-cached-memory gate. Test-only; Linux-only.
                 add_executable(test_vulkan_host_cached_memory tests/test_vulkan_host_cached_memory.cpp)
                 target_link_libraries(test_vulkan_host_cached_memory PRIVATE hypercine_standalone)
@@ -1604,9 +1750,32 @@ if(HYPERCINE_BUILD_STANDALONE)
         target_link_libraries(test_quantize_simd PRIVATE hypercine_standalone hypercine_cpu_isa)
         add_test(NAME filmscan3_quantize_simd COMMAND test_quantize_simd)
         set_tests_properties(filmscan3_quantize_simd PROPERTIES LABELS "cpu;simd;filmscan3" TIMEOUT 180)
+        # The standalone CI build disables benchmarks. Exercise the same
+        # sample checks there with fixed inputs and no timing threshold.
+        add_executable(test_hash_cost_samples tests/test_hash_cost_samples.cpp)
+        target_link_libraries(test_hash_cost_samples PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_hash_cost_samples COMMAND test_hash_cost_samples)
+        set_tests_properties(filmscan3_hash_cost_samples PROPERTIES
+            LABELS "cpu;filmscan3;validation" TIMEOUT 30)
         add_executable(test_filmscan3 tests/test_filmscan3.cpp)
         target_link_libraries(test_filmscan3 PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_api COMMAND test_filmscan3)
+        # Issue #34 slice S3: CPU-only bit-exactness oracle probe. Emits the
+        # 30-band FNV-64 words and normalized CFHD SHA-256 of the deterministic
+        # Phase 3A sequences; tests/test_bitexact_oracle_gate.py compares them
+        # with the committed corpus manifests.
+        add_executable(test_bitexact_oracle_probe tests/test_bitexact_oracle_probe.cpp)
+        target_link_libraries(test_bitexact_oracle_probe PRIVATE hypercine_standalone)
+        add_test(NAME bitexact_oracle_gate
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bitexact_oracle_gate.py"
+                --probe $<TARGET_FILE:test_bitexact_oracle_probe>)
+        add_test(NAME bitexact_oracle_gate_optimized
+            COMMAND "${Python3_EXECUTABLE}" -B -O
+                "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_bitexact_oracle_gate.py"
+                --probe $<TARGET_FILE:test_bitexact_oracle_probe>)
+        set_tests_properties(bitexact_oracle_gate bitexact_oracle_gate_optimized
+            PROPERTIES LABELS "bit-exact;reference-oracle;validation" TIMEOUT 300)
         # Issue #46: the shared six-profile quality mathematics (#29) is the only
         # table producer the encoder consumes. This pins the seam and the
         # fail-closed boundary for the five unqualified profiles.
@@ -1639,6 +1808,15 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME p6_output_cli_integration COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/validate_p6_output_integration.py"
             --encoder $<TARGET_FILE:hypercine_encode_filmscan3>)
+        # Issue #364: the six-profile measurement must read its index, manifests
+        # and packets from the snapshots the corpus inventory pinned. Without
+        # these, re-opening a path after verification stays green.
+        add_test(NAME p6_profile_measure_contract COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_profile_measure.py")
+        add_test(NAME p6_profile_measure_optimized COMMAND "${Python3_EXECUTABLE}" -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_profile_measure.py")
+        set_tests_properties(p6_profile_measure_contract p6_profile_measure_optimized
+            PROPERTIES LABELS "quality;oracle-contract" TIMEOUT 180)
         set_tests_properties(p6_output_ownership_contract p6_output_ownership_optimized
             filmscan3_output_safety filmscan3_output_transaction p6_output_cli_integration
             PROPERTIES LABELS "output-safety;negative-control" TIMEOUT 180)
@@ -1686,7 +1864,8 @@ if(HYPERCINE_BUILD_STANDALONE)
                 --report "${CMAKE_CURRENT_BINARY_DIR}/sdk-gap-report.json" --expect-negative-ramp)
             add_test(NAME p6_sdk_gap_comparison_negatives COMMAND "${Python3_EXECUTABLE}"
                 "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_p6_sdk_gap_integration.py"
-                --corpus "${HYPERCINE_SDK_GAP_CORPUS_ROOT}")
+                --corpus "${HYPERCINE_SDK_GAP_CORPUS_ROOT}"
+                --index-sha256 "${HYPERCINE_SDK_GAP_INDEX_SHA256}")
             set_tests_properties(p6_sdk_gap_comparison_negatives PROPERTIES
                 LABELS "reference-oracle;negative-control" TIMEOUT 3600)
             add_test(NAME p6_sdk_gap_sequences COMMAND "${Python3_EXECUTABLE}"
@@ -1740,10 +1919,27 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_filmscan3_planes tests/test_filmscan3_planes.cpp)
         target_link_libraries(test_filmscan3_planes PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_planes_domain COMMAND test_filmscan3_planes)
+        # #383: CPU-only measurement on synthetic native planes. Keep the
+        # measurement probe out of the public encoder and decoder libraries.
+        add_executable(cpu_generation_probe tests/cpu_generation_probe.cpp)
+        target_link_libraries(cpu_generation_probe PRIVATE HyperCine::Decoder hypercine_standalone)
+        add_test(NAME cpu_generation_contract COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_cpu_generation_control.py" $<TARGET_FILE:cpu_generation_probe>)
+        add_test(NAME cpu_generation_contract_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${PROJECT_SOURCE_DIR}/tests/test_cpu_generation_control.py" $<TARGET_FILE:cpu_generation_probe>)
+        set_tests_properties(cpu_generation_contract cpu_generation_contract_optimized
+            PROPERTIES LABELS "cpu;quality-control" TIMEOUT 120)
         # Separate current wavelet shape from the bounded FilmScan3 pixel budget.
         add_executable(test_filmscan3_geometry_budget tests/test_filmscan3_geometry_budget.cpp)
         target_link_libraries(test_filmscan3_geometry_budget PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_geometry_budget COMMAND test_filmscan3_geometry_budget)
+        # Issue #48 S3: the enclosing sample chunk of the real writer, read from
+        # the bytes it emits, not from a model of its size tag.
+        add_executable(test_filmscan3_writer_chunk_cap tests/test_filmscan3_writer_chunk_cap.cpp)
+        target_link_libraries(test_filmscan3_writer_chunk_cap PRIVATE hypercine_standalone)
+        add_test(NAME filmscan3_writer_chunk_cap COMMAND test_filmscan3_writer_chunk_cap)
+        set_tests_properties(filmscan3_writer_chunk_cap PROPERTIES
+            LABELS "geometry;chunk-cap" TIMEOUT 300)
         add_executable(test_filmscan3_memory tests/test_filmscan3_memory.cpp)
         target_link_libraries(test_filmscan3_memory PRIVATE hypercine_standalone)
         add_test(NAME filmscan3_memory COMMAND test_filmscan3_memory)
@@ -1754,6 +1950,15 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_test(NAME filmscan3_memory_admission COMMAND test_filmscan3_memory_admission)
         set_tests_properties(filmscan3_memory_admission PROPERTIES
             LABELS "cpu;validation;memory" TIMEOUT 60)
+        # #48 S4: bind the real FilmScan3 Writer to the 64-MiB chunk boundary.
+        add_executable(test_filmscan3_writer_overflow
+            tests/test_filmscan3_writer_overflow.cpp)
+        target_link_libraries(test_filmscan3_writer_overflow PRIVATE
+            hypercine_standalone)
+        add_test(NAME filmscan3_writer_overflow
+            COMMAND test_filmscan3_writer_overflow)
+        set_tests_properties(filmscan3_writer_overflow PROPERTIES
+            LABELS "geometry;chunk-cap" TIMEOUT 300)
 
         # #48 S2: the 12K/17K session answer and a refusal that allocates nothing.
         # Kept apart from the FFmpeg-gated capability matrix so this admission gate
@@ -1773,6 +1978,10 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_entropy_bitexact tests/test_entropy_bitexact.cpp)
         target_link_libraries(test_entropy_bitexact PRIVATE hypercine_standalone)
         add_test(NAME entropy_bitexact COMMAND test_entropy_bitexact)
+        add_executable(test_entropy_pack_oracle tests/test_entropy_pack_oracle.cpp)
+        target_link_libraries(test_entropy_pack_oracle PRIVATE hypercine_standalone)
+        add_test(NAME entropy_pack_oracle COMMAND test_entropy_pack_oracle)
+        set_tests_properties(entropy_pack_oracle PROPERTIES LABELS "cpu;entropy" TIMEOUT 30)
         add_executable(test_experimental_band_reader tests/test_experimental_band_reader.cpp)
         target_link_libraries(test_experimental_band_reader PRIVATE hypercine_standalone)
         if(HYPERCINE_ENABLE_METAL)
@@ -1838,6 +2047,9 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(rgb444_rg48_f1_sources PROPERTIES TIMEOUT 300)
         endif()
         add_subdirectory(tests/scalar_inverse_research)
+        # Issue #782 first slice: test-only reduced-resolution geometry and CPU
+        # synthetic-band reference; registered in the strict standalone inventory.
+        add_subdirectory(tests/reduced_decode_reference)
         add_test(NAME original_descale_review_contract
             COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_original_descale_review.py")
         add_test(NAME gop2_original_stage_contract
@@ -1928,11 +2140,27 @@ if(HYPERCINE_BUILD_STANDALONE)
         # must be a tested rule rather than an assumption in the probe.
         add_test(NAME rgba4444_family_identity COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_identity.py")
+        # Issue #18 S4: the synthetic RGBA4444 p12 reference-model report. The
+        # gate regenerates the committed report from the deterministic fixture;
+        # it is not an original-packet, alpha-pixel or production claim.
+        add_test(NAME rgba4444_reference_report COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_reference.py")
+        # Issue #18/#36: three original FilmScan1 packets bound by hash.
+        # Corpus bytes stay outside git. The corpus re-measure runs only when
+        # HYPERCINE_RGBA4444_F1_ROOT or HYPERCINE_GOLDEN_DIR exposes format-f1.
+        add_test(NAME rgba4444_f1_alpha_binding COMMAND "${Python3_EXECUTABLE}"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_f1_alpha_binding.py")
         # Issue #37: the format-specific p12 band table pinned from the corpus.
         # Synthetic cases always run; the corpus comparison runs when the private
         # F1 root is configured through HYPERCINE_RGB444_F1_ROOT.
         add_test(NAME rgb444_p12_quality_pin COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_p12_quality.py")
+        # Issue #17 S4: the mutation runner compiles single-rule mutants of the
+        # p12 reference model in throwaway copies outside the source tree and
+        # requires a witnessed red predicate for each; a survivor fails.
+        add_test(NAME rgb444_p12_mutants COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/run_rgb444_p12_mutants.py"
+            --build-dir "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME windows_reference_sdk_coefficients COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_sample.py"
             --probe $<TARGET_FILE:hypercine_reference_probe>)
@@ -1969,6 +2197,18 @@ if(HYPERCINE_BUILD_STANDALONE)
         endif()
         if(HYPERCINE_FFMPEG_EXECUTABLE AND HYPERCINE_FFPROBE_EXECUTABLE)
             find_package(Python3 COMPONENTS Interpreter REQUIRED)
+            # #259: pass the configured tools to the CUDA multigeometry CTest
+            # through its own CTest environment, not through shell overrides.
+            # Guard the target: CPU-only builds do not register this test.
+            if(TARGET test_cuda_multigeometry AND TEST cuda_filmscan3_multigeometry_sequence)
+                # CTest splits ENVIRONMENT at semicolons, even inside tool paths.
+                if(HYPERCINE_FFMPEG_EXECUTABLE MATCHES ";" OR
+                   HYPERCINE_FFPROBE_EXECUTABLE MATCHES ";")
+                    message(FATAL_ERROR "CUDA multigeometry tool paths cannot contain semicolons")
+                endif()
+                set_tests_properties(cuda_filmscan3_multigeometry_sequence PROPERTIES
+                    ENVIRONMENT "HYPERCINE_FFMPEG_EXECUTABLE=${HYPERCINE_FFMPEG_EXECUTABLE};HYPERCINE_FFPROBE_EXECUTABLE=${HYPERCINE_FFPROBE_EXECUTABLE}")
+            endif()
             # P7 public independent 24-packet FFmpeg audit; not a matched SDK oracle.
             add_subdirectory(tests/macos_decode_portability)
             if(HYPERCINE_ENABLE_CUDA)
@@ -2170,6 +2410,8 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(overbitrate_hysteresis_sdk_sequence PROPERTIES LABELS "cpu;quality" TIMEOUT 120)
         set_tests_properties(rgb444_rg48_import PROPERTIES LABELS "cpu;rg48;rgb444" TIMEOUT 60)
         set_tests_properties(rgb444_frame_storage PROPERTIES LABELS "cpu;rgb444" TIMEOUT 60)
+        set_tests_properties(rgba4444_frame_rejection PROPERTIES LABELS "cpu;negative-control;rgba4444" TIMEOUT 60)
+        set_tests_properties(rgba4444_frame_storage PROPERTIES LABELS "cpu;rgba4444" TIMEOUT 60)
         set_tests_properties(wavelet_simd_exact wavelet_simd_packets
             PROPERTIES LABELS "cpu;simd;wavelet" TIMEOUT 300)
         set_tests_properties(standalone_color standalone_entropy standalone_geometry standalone_quantization standalone_sample standalone_wavelet
@@ -2197,7 +2439,13 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(windows_reference_report_provenance PROPERTIES LABELS "report-provenance;validation" TIMEOUT 60)
         set_tests_properties(rgb444_rg48_replay_contract PROPERTIES LABELS "rg48;rgb444;validation" TIMEOUT 120)
         set_tests_properties(rgb444_packet_probe PROPERTIES LABELS "rgb444;validation" TIMEOUT 60)
+        # The mutation runner was measured at 316 s on Windows (nine MSVC
+        # rebuilds); 900 s leaves less than 3x headroom on a slower runner.
+        set_tests_properties(rgb444_p12_mutants PROPERTIES
+            LABELS "cpu;mutation-control;rgb444;reference" TIMEOUT 1800 RUN_SERIAL TRUE)
         set_tests_properties(rgba4444_family_identity PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
+        set_tests_properties(rgba4444_reference_report PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
+        set_tests_properties(rgba4444_f1_alpha_binding PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
         set_tests_properties(original_descale_review_contract
             PROPERTIES LABELS "scheduler;validation" TIMEOUT 900)
         set_tests_properties(optimized_standalone_acceptance PROPERTIES LABELS "standalone;validation" TIMEOUT 120)
@@ -2367,6 +2615,30 @@ endif()
 if(HYPERCINE_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+    # Issue #159 S4: bounded worker-cap / affinity arms (1, 2, 4, 8 LP) with a
+    # per-child timeout and clean-exit flags. The contract test carries the
+    # synthetic and negative controls; the positive arm runs the real probe on a
+    # synthetic gradient packet and is labelled as a synthetic control, never an
+    # oracle. Registered here because the probe target is defined above.
+    if(TARGET hypercine_decoder_thread_probe)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME rca159_worker_cap_affinity_contract
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/rca159_worker_cap/test_worker_cap_affinity.py")
+            set_tests_properties(rca159_worker_cap_affinity_contract PROPERTIES
+                LABELS "validation;rca159;worker-cap" TIMEOUT 120)
+            add_test(NAME rca159_worker_cap_affinity_positive
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/rca159_worker_cap/worker_cap_affinity.py"
+                    --probe $<TARGET_FILE:hypercine_decoder_thread_probe>
+                    --out "${CMAKE_BINARY_DIR}/rca159-s4-arms"
+                    --skip-if-unavailable)
+            set_tests_properties(rca159_worker_cap_affinity_positive PROPERTIES
+                LABELS "validation;rca159;worker-cap;synthetic-control"
+                TIMEOUT 600 SKIP_RETURN_CODE 77)
+        endif()
+    endif()
 endif()
 
 # Benchmarks

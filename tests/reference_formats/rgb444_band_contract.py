@@ -16,14 +16,34 @@ It also states the family-identity rule for the RGBA_4444 delivery (issue #18):
 the tag alone does not decide the family, and the three-channel downgrade is a
 named rule rather than an assumption. It assumes canonical encoder header
 ordering: the index precedes the encoded-format tag. The rule is stated for
-the channel count the index and NUM_CHANNELS declarations share; the RGB-only
+the channel count the index and NUM_CHANNELS declarations share; the
 measurement refuses a sample whose two counts differ.
+
+The measurement covers RGB_444 (three full-resolution planes) and a matching
+RGBA_4444 header (four planes). The header tag and channel count must agree:
+RGB_444 declares three channels and RGBA_4444 declares four. The fourth plane's
+name is unresolved here: CHANNEL_ORDER holds only the source-derived G/R/B
+names, so an index outside that tuple is reported with plane `None` and
+`plane_name_status = 'unresolved'` instead of a guessed 'A'.
+
+A plane geometry that differs from the first plane's lowpass or per-level
+highpass geometry is refused by name: every plane is full-resolution 4:4:4.
+The declared channel count, not the three-plane RGB domain, bounds the channel
+groups. When an RGB_444 header carries the prescale table (tag 83), its decoded
+entries must equal the measured p12 spatial sequence `[0, 2, 2, 0, ...]`; a p10
+table or any other sequence is refused by name on that RGB control. Absence of
+tag 83 is not treated as p10 and is not claimed. A four-plane RGBA_4444 header
+may carry a tag 83 declaration, but that declaration is reported with
+`prescale_status = unqualified` and is not required to match the RGB sequence.
+No original RGBA packet is in the frozen tree, so the RGB table is not copied
+onto the unresolved fourth plane.
 
 Source anchors are the frozen upstream tree (read-only):
   * upstream/Codec/codec.h            codec tag numbering
   * upstream/Codec/codec.h:465-489   internal ENCODED_FORMAT values
   * upstream/Codec/frame.c:6334-6337  planes 0/1/2 store G/R/B
   * upstream/Codec/wavelet.h:312-315  LH=1, HL=2, HH=3
+  * upstream/Codec/decoder.c:23935    tag 83 extraction value >> (14 - i*2) & 0x3
 """
 import argparse
 import hashlib
@@ -38,11 +58,29 @@ ENCODED_FORMAT_RGBA_4444 = 4
 ENCODED_FORMAT_NAMES = {1: 'YUV_422', 2: 'BAYER', 3: 'RGB_444', 4: 'RGBA_4444',
                         5: 'YUVA_4444'}
 PRECISION_P12 = 12
+PRESCALE_ENTRIES = 8
+# Measured p12 spatial table from the frozen RGB444 sample
+# (docs/ISSUE37_PRESCALE_AUDIT.md); p10 is (0, 2, 0, 0, 0, 0, 0, 0).
+# Equality is the RGB_444 control only. RGBA_4444 has no original sample in
+# this tree, so a fourth-plane tag 83 is reported and left unqualified.
+P12_SPATIAL_PRESCALE = (0, 2, 2, 0, 0, 0, 0, 0)
+PRESCALE_ABSENT = 'absent'
+PRESCALE_QUALIFIED = 'qualified'
+PRESCALE_UNQUALIFIED = 'unqualified'
 
 FAMILY_RGB_444 = 'RGB_444'
 FAMILY_RGBA_4444 = 'RGBA_4444'
 
+# Family -> channel count required by this measurement. The format tag alone
+# does not decide the family; the tag-4/three-channel decoder downgrade stays
+# a separate identity boundary and is not applied by this measurement.
+FAMILY_CHANNEL_COUNTS = {FAMILY_RGB_444: 3, FAMILY_RGBA_4444: 4}
+FORMAT_FAMILIES = {ENCODED_FORMAT_RGB_444: FAMILY_RGB_444,
+                   ENCODED_FORMAT_RGBA_4444: FAMILY_RGBA_4444}
+
 CHANNEL_ORDER = ('G', 'R', 'B')
+PLANE_NAME_SOURCE_DERIVED = 'source-derived'
+PLANE_NAME_UNRESOLVED = 'unresolved'
 BAND_LH, BAND_HL, BAND_HH = 1, 2, 3
 ORIENTATION_NAMES = {BAND_LH: 'LH', BAND_HL: 'HL', BAND_HH: 'HH'}
 
@@ -77,6 +115,32 @@ def _pair(data, offset):
     return struct.unpack_from('>hH', data, offset)
 
 
+def decode_prescale_table(value):
+    """Decode tag 83 with the frozen decoder extraction (decoder.c:23935)."""
+    return tuple((value >> (14 - i * 2)) & 0x3 for i in range(PRESCALE_ENTRIES))
+
+
+def qualify_prescale(family, raw_value):
+    """Qualify tag 83 only for the measured RGB_444 control.
+
+    `raw_value` is the tag-83 integer, or None when the header omits it.
+    RGBA_4444 returns the decoded declaration as unqualified: the RGB p12
+    sequence is not an alpha contract, and a different table is not refused.
+    """
+    if raw_value is None:
+        return None, PRESCALE_ABSENT
+    levels = list(decode_prescale_table(raw_value))
+    if family == FAMILY_RGB_444:
+        if tuple(levels) != P12_SPATIAL_PRESCALE:
+            raise ContractError(
+                'p12 header prescale table %s does not match the p12 spatial '
+                'sequence %s' % (levels, list(P12_SPATIAL_PRESCALE)))
+        return levels, PRESCALE_QUALIFIED
+    if family == FAMILY_RGBA_4444:
+        return levels, PRESCALE_UNQUALIFIED
+    raise ContractError('prescale table is unqualified for family %s' % family)
+
+
 def identify_family(encoded_format, channel_count):
     """Return the frozen decoder's family for canonical encoder header order.
 
@@ -93,8 +157,8 @@ def identify_family(encoded_format, channel_count):
     (`upstream/Codec/encoder.c:1453-1470`), so every sample it writes agrees.
     A crafted sample whose index entry count differs from its NUM_CHANNELS
     declaration is outside this rule's domain: the decoder follows the index
-    entry count, and the RGB-only `measure_packet()` refuses that mismatch by
-    name within its own measurement domain. A
+    entry count, and `measure_packet()` refuses that mismatch by name within
+    its measurement domain. A
     declaration that matches neither pairing is refused by name instead of
     being mapped onto a neighbouring family.
 
@@ -117,8 +181,39 @@ def identify_family(encoded_format, channel_count):
         'or RGBA_4444' % (encoded_format, name, channel_count))
 
 
+def _measurement_family(encoded_format, channel_count):
+    """Return the measured family for a matching format and channel count.
+
+    The tag-4/three-channel decoder downgrade is not applied here: this
+    measurement accepts only the matching pairings (RGB_444 with three,
+    RGBA_4444 with four) and refuses anything else by name.
+    """
+    family = FORMAT_FAMILIES.get(encoded_format)
+    if family is None:
+        name = ENCODED_FORMAT_NAMES.get(encoded_format, 'unknown family')
+        raise ContractError('not internal RGB_444 or RGBA_4444 '
+                            '(encoded_format=%d, %s)' % (encoded_format, name))
+    if family == FAMILY_RGB_444:
+        if channel_count != 3:
+            raise ContractError(
+                'RGB_444 requires exactly three channels, sample declares %d'
+                % channel_count)
+    elif channel_count != 4:
+        raise ContractError(
+            'RGBA_4444 requires exactly four channels, sample declares %d'
+            % channel_count)
+    return family
+
+
+def _plane_name(index):
+    """Return (name, status) for a channel index; never guess the fourth."""
+    if 0 <= index < len(CHANNEL_ORDER):
+        return CHANNEL_ORDER[index], PLANE_NAME_SOURCE_DERIVED
+    return None, PLANE_NAME_UNRESOLVED
+
+
 def measure_packet(data):
-    """Walk one RGB444 p12 sample and return its measured band contract."""
+    """Walk one RGB444/RGBA4444 p12 sample and return its measured band contract."""
     data = bytes(data)
     if len(data) % 4 or len(data) < 24:
         raise ContractError('packet is not word aligned or too short')
@@ -160,17 +255,23 @@ def measure_packet(data):
                         if len(payload) % 4:
                             raise ContractError('highpass payload is not word aligned')
                     channel_index = state.get('channel', 0)
-                    if not 0 <= channel_index < 3:
-                        # RGBA_4444 and Bayer declare four or more channels. This
-                        # tool measures the three-plane RGB_444 family, so the
-                        # sample is refused by name instead of indexing past the
-                        # three-plane domain.
+                    declared_channels = header.get('num_channels')
+                    if not isinstance(declared_channels, int) or declared_channels <= 0:
                         raise ContractError(
-                            'sample declares channel %d; RGB_444 has three planes'
-                            % channel_index)
+                            'header num_channels is missing before channel bands')
+                    if not 0 <= channel_index < declared_channels:
+                        # The refusal is bound to the header's declared channel
+                        # count rather than a hardcoded three-plane domain, so a
+                        # four-plane RGBA_4444 sample is measured while a stream
+                        # carrying more channel groups than declared is refused
+                        # by name instead of indexing past the declaration.
+                        raise ContractError(
+                            'sample declares channel %d; header declares %d channel(s)'
+                            % (channel_index, declared_channels))
+                    plane_name, _plane_status = _plane_name(channel_index)
                     bands.append({
                         'channel_index': channel_index,
-                        'channel': CHANNEL_ORDER[channel_index],
+                        'channel': plane_name,
                         'lowpass': lowpass,
                         'width': width, 'height': height,
                         # A lowpass band declares its own quantization/pixel depth;
@@ -256,34 +357,38 @@ def measure_packet(data):
         raise ContractError('missing header tags: ' + ', '.join(sorted(missing)))
     if header['sample_type'] != SAMPLE_TYPE_INTRA:
         raise ContractError('not an intra sample')
-    if header['encoded_format'] != ENCODED_FORMAT_RGB_444:
-        raise ContractError('not internal RGB_444 (encoded_format=%d, %s)'
+    if header['encoded_format'] not in FORMAT_FAMILIES:
+        raise ContractError('not internal RGB_444 or RGBA_4444 (encoded_format=%d, %s)'
                             % (header['encoded_format'],
                                ENCODED_FORMAT_NAMES.get(header['encoded_format'],
                                                         'unknown family')))
     if header['num_frames'] != 1:
         raise ContractError('not a GOP1 sample')
     if len(index_sizes) != header['num_channels']:
-        # This is the RGB-only measurement domain; its index and NUM_CHANNELS
-        # declarations must agree before the three-channel geometry is checked.
+        # The index and NUM_CHANNELS declarations must agree before the
+        # family's channel geometry is checked.
         raise ContractError(
             'sample declares %d channel(s) but its index carries %d; '
-            'RGB_444 measurement requires matching declarations'
+            'RGB_444/RGBA_4444 measurement requires matching declarations'
             % (header['num_channels'], len(index_sizes)))
-    if header['num_channels'] != 3:
-        raise ContractError('RGB_444 requires exactly three channels, sample declares %d'
-                            % header['num_channels'])
+    family = _measurement_family(header['encoded_format'], header['num_channels'])
+    expected_channels = FAMILY_CHANNEL_COUNTS[family]
     if header['precision'] != PRECISION_P12:
         raise ContractError('not a p12 sample')
-    if len(index_sizes) != 3 or min(index_sizes) <= 0:
-        raise ContractError('sample index does not carry three positive channel sizes')
+    prescale_levels, prescale_status = qualify_prescale(
+        family, header.get('prescale_table'))
+    if len(index_sizes) != expected_channels or min(index_sizes) <= 0:
+        raise ContractError('sample index does not carry %d positive channel sizes'
+                            % expected_channels)
 
     # Group the bands per channel and check the declaration against the bytes.
     channels = {}
     for band in bands:
         channels.setdefault(band['channel_index'], []).append(band)
     summary = []
-    for index in range(3):
+    reference_lowpass = None
+    reference_levels = {}
+    for index in range(expected_channels):
         items = channels.get(index, [])
         low = [b for b in items if b['lowpass']]
         high = [b for b in items if not b['lowpass']]
@@ -306,9 +411,34 @@ def measure_packet(data):
             present = {o for (declared, o) in measured_levels if declared == level}
             if present != {'LH', 'HL', 'HH'}:
                 raise ContractError('channel %d level %d lacks LH/HL/HH' % (index, level))
+        low_geometry = (low[0]['width'], low[0]['height'])
+        if reference_lowpass is None:
+            reference_lowpass = low_geometry
+        elif low_geometry != reference_lowpass:
+            raise ContractError(
+                'channel %d lowpass geometry differs (not full-resolution 4:4:4)'
+                % index)
+        level_geometry = {}
+        for (declared_level, _orientation), band in measured_levels.items():
+            geometry = (band['width'], band['height'])
+            if (declared_level in level_geometry
+                    and level_geometry[declared_level] != geometry):
+                raise ContractError(
+                    'channel %d level %d highpass geometry differs between '
+                    'orientations' % (index, declared_level))
+            level_geometry[declared_level] = geometry
+        for declared_level, geometry in level_geometry.items():
+            if (declared_level in reference_levels
+                    and reference_levels[declared_level] != geometry):
+                raise ContractError(
+                    'channel %d level %d highpass geometry differs '
+                    '(not full-resolution 4:4:4)' % (index, declared_level))
+            reference_levels[declared_level] = geometry
+        plane_name, plane_status = _plane_name(index)
         summary.append({
             'index': index,
-            'plane': CHANNEL_ORDER[index],
+            'plane': plane_name,
+            'plane_name_status': plane_status,
             'declared_index_bytes': index_sizes[index],
             'lowpass': {k: low[0][k] for k in
                         ('width', 'height', 'payload_bytes', 'payload_sha256',
@@ -325,6 +455,7 @@ def measure_packet(data):
         'transform_type': header['transform_type'],
         'encoded_format': header['encoded_format'],
         'encoded_format_name': ENCODED_FORMAT_NAMES.get(header['encoded_format']),
+        'family': family,
         'input_format': header.get('input_format'),
         'precision': header['precision'],
         'width': header['width'],
@@ -338,6 +469,8 @@ def measure_packet(data):
         'quality_l': header.get('quality_l'),
         'quality_h': header.get('quality_h'),
         'prescale_table': header.get('prescale_table'),
+        'prescale_levels': prescale_levels,
+        'prescale_status': prescale_status,
         'declared_band_total': header['num_channels'] * header['num_subbands'],
         'measured_band_total': len(bands),
         'channels': summary,
@@ -345,12 +478,13 @@ def measure_packet(data):
 
 
 def quant_table_from_contract(packet):
-    """Return the 36 declared band quant entries in CFHD channel-major order.
+    """Return the declared band quant entries in CFHD channel-major order.
 
-    CFHD writes three channels of three levels of four entries (LL + LH + HL +
-    HH). The lowpass carries no `band_quantization`, so slot 0 stays None; the
-    comparable part is the nine highpass slots per channel, placed at the same
-    channel-major indices the shared calculator uses.
+    CFHD writes one block of three levels of four entries (LL + LH + HL + HH)
+    per channel: 36 entries for three planes and 48 for four. The lowpass
+    carries no `band_quantization`, so slot 0 stays None; the comparable part
+    is the nine highpass slots per channel, placed at the same channel-major
+    indices the shared calculator uses.
     """
     orientation_slot = {'LH': 1, 'HL': 2, 'HH': 3}
     table = []

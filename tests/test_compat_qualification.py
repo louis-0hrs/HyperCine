@@ -11,6 +11,7 @@ recorded digest.
 
 Synthetic fixtures only; no retained corpus and no external decoder is needed.
 """
+import atexit
 import copy
 import errno
 import importlib.util
@@ -100,6 +101,53 @@ class SyntheticTree:
         return self.root
 
 
+class PristineFixtures:
+    """Derive the synthetic fixture tree, inventory and matrix once per process.
+
+    The first read of a freshly written artifact costs about 15 ms on Windows,
+    while a repeat read of the same 22 artifacts costs about 0.06 s in total.
+    Rebuilding the identical tree and re-running the inventory for every
+    read-only test dominated this module. Tests share the read-only tree, get
+    a private deep copy of the matrix and copy the tree before writing to it.
+    """
+
+    template_builds = 0
+    _template = None
+
+    @classmethod
+    def setUpClass(cls):
+        if PristineFixtures._template is not None:
+            return
+        PristineFixtures._template = tempfile.TemporaryDirectory(
+            prefix='hypercine-compat-template-')
+        atexit.register(PristineFixtures._template.cleanup)
+        PristineFixtures.template_builds += 1
+        PristineFixtures._pristine_root = (
+            Path(PristineFixtures._template.name) / 'fixtures')
+        SyntheticTree(PristineFixtures._pristine_root).write()
+        PristineFixtures._pristine_artifacts, PristineFixtures._pristine_payloads = (
+            cq.inventory(PristineFixtures._pristine_root))
+        PristineFixtures._pristine_matrix = cq.build_matrix(
+            PristineFixtures._pristine_artifacts, PristineFixtures._pristine_payloads)
+
+    def setUp(self):
+        self.temp = tempfile.TemporaryDirectory()
+        self.addCleanup(self.temp.cleanup)
+        self.scratch = Path(self.temp.name)
+        self.root = PristineFixtures._pristine_root
+        self.artifacts = PristineFixtures._pristine_artifacts
+        self.payloads = PristineFixtures._pristine_payloads
+        self.matrix = copy.deepcopy(PristineFixtures._pristine_matrix)
+
+    def isolate_tree(self):
+        """Copy the shared tree before a test writes fixtures into it."""
+        root = self.scratch / 'fixtures'
+        shutil.copytree(PristineFixtures._pristine_root, root,
+                        copy_function=shutil.copyfile)
+        self.root = root
+        return root
+
+
 class Inventory(unittest.TestCase):
     def setUp(self):
         self.temp = tempfile.TemporaryDirectory()
@@ -159,15 +207,7 @@ class Inventory(unittest.TestCase):
         self.assertEqual(str(caught.exception), 'missing fixture manifest')
 
 
-class Matrix(unittest.TestCase):
-    def setUp(self):
-        self.temp = tempfile.TemporaryDirectory()
-        self.addCleanup(self.temp.cleanup)
-        self.root = Path(self.temp.name)
-        SyntheticTree(self.root).write()
-        self.artifacts, self.payloads = cq.inventory(self.root)
-        self.matrix = cq.build_matrix(self.artifacts, self.payloads)
-
+class Matrix(PristineFixtures, unittest.TestCase):
     def row(self, identifier):
         return next(row for row in self.matrix['rows'] if row['id'] == identifier)
 
@@ -307,16 +347,51 @@ class Matrix(unittest.TestCase):
         self.assertEqual(str(caught.exception), 'artifact digest mismatch')
 
     def test_mutated_packet_bytes_are_refused_on_disk(self):
+        self.isolate_tree()
         (self.root / 'standalone' / 'flat.cfhd').write_bytes(OTHER)
         with self.assertRaises(ValueError) as caught:
             cq.validate_matrix(self.matrix, self.root)
         self.assertEqual(str(caught.exception), 'artifact digest mismatch')
 
+    def test_template_is_built_once_and_tests_are_isolated(self):
+        builds = PristineFixtures.template_builds
+        second = type(self)('test_build_passes_its_own_validation')
+        try:
+            with mock.patch.object(cq, 'inventory', wraps=cq.inventory) as inventory, \
+                 mock.patch.object(cq, 'build_matrix', wraps=cq.build_matrix) as build:
+                second.setUp()
+            self.assertEqual(inventory.call_count, 0,
+                             'setUp re-inventoried the shared fixture tree')
+            self.assertEqual(build.call_count, 0,
+                             'setUp rebuilt the compatibility matrix')
+            self.assertEqual(PristineFixtures.template_builds, builds)
+            self.assertEqual(second.root, self.root)
+            saved = copy.deepcopy(second.matrix['rows'][0]['comparisons'][0])
+            self.matrix['rows'][0]['comparisons'][0]['metrics']['mismatches'] = 12
+            self.assertEqual(second.matrix['rows'][0]['comparisons'][0], saved,
+                             'a per-test matrix mutation reached another test')
+            self.assertNotEqual(
+                PristineFixtures._pristine_matrix['rows'][0]['comparisons'][0],
+                self.matrix['rows'][0]['comparisons'][0],
+                'the shared template matrix was mutated')
+            original = (self.root / 'standalone/flat.cfhd').read_bytes()
+            isolated = second.isolate_tree()
+            self.assertNotEqual(isolated, self.root)
+            (isolated / 'standalone/flat.cfhd').write_bytes(OTHER)
+            self.assertEqual((self.root / 'standalone/flat.cfhd').read_bytes(), original,
+                             'a per-test fixture write reached the shared template')
+            with self.assertRaisesRegex(ValueError, 'artifact digest mismatch'):
+                cq.validate_matrix(second.matrix, isolated)
+            cq.validate_matrix(second.matrix, self.root)
+        finally:
+            second.doCleanups()
+        self.assertEqual(PristineFixtures.template_builds, builds)
 
-class ReplayControls(unittest.TestCase):
-    setUp = Matrix.setUp
+
+class ReplayControls(PristineFixtures, unittest.TestCase):
     row = Matrix.row
     def test_mutated_capture(self):
+        self.isolate_tree()
         (self.root / 'standalone/flat.p10').write_bytes(OTHER)
         with self.assertRaisesRegex(ValueError, 'artifact digest mismatch'):
             cq.validate_matrix(self.matrix, self.root)
@@ -382,6 +457,7 @@ class DescendantWitness:
     PARENT_GUARD = 2
     OBSERVATION_WINDOW = 10
     PUBLICATION_DEADLINE = 10
+    ANNOUNCEMENT_DEADLINE = 10
     CLEANUP_POLL = .05
 
     def __init__(self, *, inherit_capture=False, answer_delay=0,
@@ -801,11 +877,12 @@ def _report(suffix):
                 break
         return False
 
-    def _accept_until_closing(self, listener):
+    def _accept_until_closing(self, listener, seconds=None):
         # Closing a listening socket from another thread need not interrupt
-        # accept() on every platform. Keep the original admission deadline,
-        # but observe cleanup's closing flag within its shorter join budget.
-        deadline = time.monotonic() + self.run_timeout
+        # accept() on every platform. Keep the admission deadline, but
+        # observe cleanup's closing flag within its shorter join budget.
+        limit = self.run_timeout if seconds is None else seconds
+        deadline = time.monotonic() + limit
         while not self.closing:
             remaining = deadline - time.monotonic()
             if remaining <= 0:
@@ -978,17 +1055,47 @@ sys.stdout.write('ready')
 
     def _accept_parent(self):
         try:
-            connection, _ = self._accept_until_closing(self.stop_listener)
+            connection, _ = self._accept_until_closing(
+                self.stop_listener, self.ANNOUNCEMENT_DEADLINE)
             with self.lock:
                 if self.closing:
                     connection.close()
                     return
                 self.parent_connection = connection
-                connection.settimeout(self.run_timeout)
+                connection.settimeout(self.ANNOUNCEMENT_DEADLINE)
             self.parent_alive = self.receive(
-                connection, 1, time.monotonic() + self.run_timeout) == b'P'
+                connection, 1,
+                time.monotonic() + self.ANNOUNCEMENT_DEADLINE) == b'P'
         except (OSError, AssertionError):
             pass
+
+    def wait_for_parent_announcement(self, test, process=None, seconds=None):
+        """Wait, bounded, for the synthetic parent to announce itself.
+
+        The announcement is a harness synchronization step, not a cleanup
+        deadline: a parent that is slow to start must not fail as though the
+        channel deadline or the production check had failed. Its bound is
+        ``ANNOUNCEMENT_DEADLINE`` unless ``seconds`` names another one, and
+        the fixture accepts the announcement within the same bound. A
+        ``process`` that already exited without announcing is an early
+        exit, named at once with its status, never reported as a slow
+        startup; a process still alive and silent at the bound fails as a
+        delayed startup. This wait decides no process-exit claim; where an
+        assertion promises the parent's exit, ``stop_parent`` observes that
+        exit directly.
+        """
+        bound = self.ANNOUNCEMENT_DEADLINE if seconds is None else seconds
+        deadline = time.monotonic() + bound
+        while not (self.parent_connection is not None and self.parent_alive):
+            if process is not None:
+                status = process.poll()
+                if status is not None:
+                    test.fail('synthetic parent exited before announcing itself '
+                              '(exit %s)' % status)
+            if time.monotonic() >= deadline:
+                test.fail('synthetic parent did not announce itself within %.2f s'
+                          % bound)
+            time.sleep(.01)
 
     def stop_parent(self, test):
         """Stop the synthetic parent through this fixture's own channel.
@@ -1368,9 +1475,7 @@ class ProcessControls(unittest.TestCase):
         peer = socket.create_connection(witness.stop_listener.getsockname(), timeout=2)
         self.addCleanup(peer.close)
         peer.sendall(b'P')
-        self.assertTrue(DescendantWitness.wait_until(
-            lambda: witness.parent_connection is not None and witness.parent_alive),
-            'fixture did not accept the synthetic parent')
+        witness.wait_for_parent_announcement(self)
         return peer
 
     def start_running_parent(self, witness):
@@ -1386,6 +1491,30 @@ stop.sendall(b'P')
 stop.close()
 time.sleep(10)
 ''' % (witness.stop_listener.getsockname()[1],))
+        process = subprocess.Popen([sys.executable, '-c', script],
+                                   stdin=subprocess.DEVNULL,
+                                   stdout=subprocess.DEVNULL,
+                                   stderr=subprocess.DEVNULL)
+        self.addCleanup(process.wait, 10)
+        self.addCleanup(process.kill)
+        return process
+
+    def start_delayed_parent(self, witness, delay):
+        """A parent that announces itself only after ``delay``, then exits on STOP."""
+        script = witness.report_source() + ('''import socket, sys, time
+_report('.parent')
+time.sleep(%r)
+stop = socket.create_connection(('127.0.0.1', %d), timeout=5)
+stop.sendall(b'P')
+stop.settimeout(30)
+while True:
+    try:
+        message = stop.recv(1)
+    except OSError:
+        sys.exit(0)
+    if message in (b'S', b''):
+        sys.exit(0)
+''' % (delay, witness.stop_listener.getsockname()[1],))
         process = subprocess.Popen([sys.executable, '-c', script],
                                    stdin=subprocess.DEVNULL,
                                    stdout=subprocess.DEVNULL,
@@ -1445,15 +1574,73 @@ time.sleep(10)
         # a process exit and the direct exit observation has to fail it.
         with DescendantWitness() as witness:
             survivor = self.start_running_parent(witness)
-            self.assertTrue(DescendantWitness.wait_until(
-                lambda: witness.parent_connection is not None and witness.parent_alive),
-                'fixture did not accept the running parent')
+            witness.wait_for_parent_announcement(self, process=survivor)
             with self.assertRaisesRegex(AssertionError,
                                         'synthetic parent did not exit after STOP'):
                 witness.stop_parent(self)
             self.assertTrue(witness.parent_closed, 'endpoint close not witnessed')
             self.assertIsNotNone(witness.parent_pid, 'parent identity not reported')
             self.assertIsNone(survivor.poll(), 'the running parent exited on its own')
+
+    @requires_process_identity
+    def test_parent_announcement_accepts_delayed_startup(self):
+        # A parent that announces after more than the former 2 s poll, but
+        # inside the announcement bound, is a delayed startup and not a launch
+        # failure. The whole positive observation path must still accept:
+        # bounded wait, STOP, witnessed endpoint close and directly observed
+        # exit.
+        delay = 2.3
+        with DescendantWitness() as witness:
+            parent = self.start_delayed_parent(witness, delay)
+            started = time.monotonic()
+            witness.wait_for_parent_announcement(self, process=parent)
+            self.assertGreaterEqual(time.monotonic() - started, 2.0,
+                                    'the startup delay was not exercised')
+            self.assertTrue(witness.parent_alive, 'parent announcement not recorded')
+            witness.stop_parent(self)
+            self.assertTrue(witness.parent_closed, 'endpoint close not witnessed')
+            self.assertEqual(witness.close_evidence, 'EOF after STOP')
+            self.assertIsNotNone(witness.parent_pid, 'parent identity not reported')
+
+    def test_parent_announcement_reports_early_exit(self):
+        # A parent that exits before announcing is an early exit, not a slow
+        # startup: the wait names its status at once instead of consuming
+        # the bound.
+        with DescendantWitness() as witness:
+            process = subprocess.Popen(
+                [sys.executable, '-c', 'import sys; sys.exit(7)'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            self.addCleanup(process.wait, 10)
+            self.addCleanup(process.kill)
+            started = time.monotonic()
+            with self.assertRaisesRegex(
+                    AssertionError,
+                    r'synthetic parent exited before announcing itself \(exit 7\)'):
+                witness.wait_for_parent_announcement(self, process=process,
+                                                     seconds=30)
+            self.assertLess(time.monotonic() - started, 15,
+                            'early exit must not consume the bound')
+
+    def test_parent_announcement_bound_fails_silent_startup(self):
+        # A parent still alive and silent at the bound is a delayed startup
+        # that exceeded it, never reported as an early exit.
+        with DescendantWitness() as witness:
+            process = subprocess.Popen(
+                [sys.executable, '-c', 'import time; time.sleep(30)'],
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+                stderr=subprocess.DEVNULL)
+            self.addCleanup(process.wait, 10)
+            self.addCleanup(process.kill)
+            started = time.monotonic()
+            with self.assertRaisesRegex(
+                    AssertionError,
+                    r'synthetic parent did not announce itself within 0\.30 s'):
+                witness.wait_for_parent_announcement(self, process=process,
+                                                     seconds=0.3)
+            self.assertGreaterEqual(time.monotonic() - started, 0.3)
+            self.assertIsNone(process.poll(),
+                              'the silent parent exited before the bound')
 
     def start_witness_parent(self, witness, *, hold_after_ready=False,
                               hold_on_stop=False):
@@ -1681,13 +1868,33 @@ except OSError:
         self.assertTrue(Path(witness.temp.name).exists(),
                         'directory disappeared before the bound')
 
+    def report_witness(self):
+        # Report-only controls never start the witness threads. Its normal
+        # context exit would try to join them before they have started.
+        witness = DescendantWitness()
+        self.addCleanup(witness.temp.cleanup)
+        self.addCleanup(witness.listener.close)
+        self.addCleanup(witness.stop_listener.close)
+        return witness
+
+    def test_report_witness_closes_both_listeners(self):
+        owner = type(self)()
+        witness = owner.report_witness()
+        # Keep both sockets alive while checking the owner's cleanup.
+        with witness.listener, witness.stop_listener:
+            self.assertGreaterEqual(witness.listener.fileno(), 0)
+            self.assertGreaterEqual(witness.stop_listener.fileno(), 0)
+            self.assertTrue(owner.doCleanups())
+            self.assertEqual((witness.listener.fileno(),
+                              witness.stop_listener.fileno()), (-1, -1))
+            self.assertFalse(Path(witness.temp.name).exists())
+
     def test_read_report_requires_one_complete_positive_pair(self):
         # One report is exactly one positive PID line and one instance
         # token line. A truncated numeric prefix, a tokenless, empty,
         # signed, padded, zero, negative or non-canonical report is
         # unresolved: it is never read as a PID or as an identity.
-        witness = DescendantWitness()
-        self.addCleanup(witness.temp.cleanup)
+        witness = self.report_witness()
         path = Path(str(witness.marker) + '.pid')
         cases = ('', '42', '42\n', '\n42\nwindows:x\n', '0\nwindows:x\n',
                  '-42\nwindows:x\n', '+42\nwindows:x\n', ' 42\nwindows:x\n',
@@ -1780,8 +1987,7 @@ pathlib.Path(%r).write_text(
         # prefix or another PID is unresolved within the deadline: its
         # token is never passed to the observer for the recorded child,
         # and the matching pair is what ends the wait.
-        witness = DescendantWitness()
-        self.addCleanup(witness.temp.cleanup)
+        witness = self.report_witness()
         witness.command()
         parent_token = 'windows:parent-instance'
         child_token = 'windows:child-instance'
@@ -1813,8 +2019,7 @@ pathlib.Path(%r).write_text(
         # A child report without its instance token is never an identity
         # and never proof of exit: the number alone is not passed to the
         # observer while the same deadline still runs.
-        witness = DescendantWitness()
-        self.addCleanup(witness.temp.cleanup)
+        witness = self.report_witness()
         witness.command()
         parent_token = 'windows:parent-instance'
         child_pid = 424242
@@ -1837,10 +2042,7 @@ pathlib.Path(%r).write_text(
         # representable range, checked before conversion. Invalid UTF-8,
         # an overlong digit string and a PID above that range are
         # unresolved, never an exception and never an identity.
-        witness = DescendantWitness()
-        self.addCleanup(witness.stop_listener.close)
-        self.addCleanup(witness.listener.close)
-        self.addCleanup(witness.temp.cleanup)
+        witness = self.report_witness()
         path = Path(str(witness.marker) + '.pid')
         state = Path(str(witness.marker) + '.child.state')
         payloads = (
@@ -3049,11 +3251,12 @@ class PosixSupervisorControls(unittest.TestCase):
         self.assertIn(b'tool timeout True', result.stdout)
 
 
-class IndependentReviewControls(unittest.TestCase):
- def setUp(self):
-  self.tmp=tempfile.TemporaryDirectory();self.addCleanup(self.tmp.cleanup)
-  self.root=SyntheticTree(pathlib.Path(self.tmp.name)).write()
-  a,p=cq.inventory(self.root);self.matrix=cq.build_matrix(a,p)
+class IndependentReviewControls(PristineFixtures, unittest.TestCase):
+ @classmethod
+ def setUpClass(cls):
+  super().setUpClass()
+  identity=cq.bound_decoder('ffmpeg-cfhd','ffmpeg version 9.0.2-essentials_build-www.gyan.dev','e'*64)
+  cls._pristine_legacy=cq.build_matrix(PristineFixtures._pristine_artifacts,PristineFixtures._pristine_payloads,{'windows-oracle/control.cfhd':(identity,OTHER)})
  def test_valid_control(self): cq.validate_matrix(self.matrix,self.root)
  def test_forged_identity_metrics_refused(self):
   r=self.matrix['rows'][1]
@@ -3071,10 +3274,29 @@ class IndependentReviewControls(unittest.TestCase):
   self.matrix['rows'][0]['direction']='hypercine-packet-to-hypercine-decoder'
   with self.assertRaisesRegex(ValueError,'unmeasured compatibility direction'):cq.validate_matrix(self.matrix,self.root)
  def legacy_external(self):
-  a,p=cq.inventory(self.root);identity=cq.bound_decoder('ffmpeg-cfhd','ffmpeg version 9.0.2-essentials_build-www.gyan.dev','e'*64)
-  m=cq.build_matrix(a,p,{'windows-oracle/control.cfhd':(identity,OTHER)})
+  m=copy.deepcopy(self._pristine_legacy)
   row=next(r for r in m['rows'] if r['id']=='legacy-gopro-packet-ffmpeg-control')
-  return m,row,p
+  return m,row,self.payloads
+ def test_template_is_shared_and_legacy_matrix_is_private(self):
+  builds=PristineFixtures.template_builds
+  second=type(self)('test_valid_control')
+  try:
+   with mock.patch.object(cq,'inventory',wraps=cq.inventory) as inventory, mock.patch.object(cq,'build_matrix',wraps=cq.build_matrix) as build:
+    second.setUp()
+    other=second.legacy_external()[0]
+   self.assertEqual(inventory.call_count,0,'setUp or legacy_external re-inventoried the shared fixture tree')
+   self.assertEqual(build.call_count,0,'setUp or legacy_external rebuilt the compatibility matrix')
+   self.assertEqual(PristineFixtures.template_builds,builds)
+   saved=copy.deepcopy(self.matrix['rows'][4])
+   second.matrix['rows'][4]['status']='QUALIFIED_IDENTITY'
+   self.assertEqual(self.matrix['rows'][4],saved,'a per-test matrix mutation reached another test')
+   first=self.legacy_external()[0]
+   self.assertIsNot(first,other)
+   first['rows'][4]['status']='QUALIFIED_IDENTITY'
+   self.assertEqual(other['rows'][4]['status'],cq.STATUS_DIFFERENCE)
+   self.assertEqual(type(self)._pristine_legacy['rows'][4]['status'],cq.STATUS_DIFFERENCE)
+  finally:
+   second.doCleanups()
  def test_legacy_external_row_and_replay(self):
   m,row,p=self.legacy_external()
   self.assertEqual(len(m['rows']),6)
@@ -3168,7 +3390,7 @@ class IndependentReviewControls(unittest.TestCase):
   self.assertEqual(r['replay_status'],'NOT_REPLAY_QUALIFIED')
   self.assertEqual(r['comparisons'][0]['replay_status'],'NOT_REPLAY_QUALIFIED')
  def test_cli_nonobject_evidence_sanitized(self):
-  f=self.root/'PRIVATE_REVIEW_SENTINEL.json';f.write_text('[]')
+  f=self.scratch/'PRIVATE_REVIEW_SENTINEL.json';f.write_text('[]')
   self.cli_refused(f)
  def cli_refused(self,f):
   command=[sys.executable]+(['-O'] if sys.flags.optimize else [])+[str(Path(cq.__file__)), '--verify',str(f),'--fixtures',str(self.root)]
@@ -3177,15 +3399,17 @@ class IndependentReviewControls(unittest.TestCase):
   self.assertEqual(p.stdout,'')
   self.assertEqual(p.stderr,'compat qualification failed: invalid evidence or bounded tool failure\n')
  def test_nested_manifest_sanitized(self):
+  self.isolate_tree()
   for bad in [[],{'files':[None]}, {'samples':{'bad':'shape'}}, {'files':['private']}]:
    (self.root/'standalone/manifest.json').write_text(json.dumps(bad))
-   f=self.root/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(self.matrix))
+   f=self.scratch/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(self.matrix))
    self.cli_refused(f)
  def test_psnr_semantics_and_types(self):
   for value in [True,{},[],float('nan'),float('inf'),1.0]:
    c=self.local_row();c['metrics']['psnr_db']=value
    with self.assertRaisesRegex(ValueError,'PSNR'):cq.validate_matrix(self.matrix,self.root)
  def test_known_manifest_provenance(self):
+  self.isolate_tree()
   f=self.root/'standalone/manifest.json';d=json.loads(f.read_text());d['encoder_commit']='a'*40;f.write_text(json.dumps(d))
   a,p=cq.inventory(self.root);m=cq.build_matrix(a,p);cq.validate_matrix(m,self.root)
   m['rows'][0]['packet']['source_commit']=None
@@ -3196,7 +3420,7 @@ class IndependentReviewControls(unittest.TestCase):
   self.matrix['rows'][1]['scope']['geometry']='1920x1080'
   with self.assertRaisesRegex(ValueError,'outside the admitted scope'):cq.validate_matrix(self.matrix,self.root)
  def test_cli_machine_readable_replay(self):
-  self.local_row();f=self.root/'matrix.json';f.write_text(json.dumps(self.matrix))
+  self.local_row();f=self.scratch/'matrix.json';f.write_text(json.dumps(self.matrix))
   command=[sys.executable]+(['-O'] if sys.flags.optimize else [])+[str(Path(cq.__file__)), '--verify',str(f),'--fixtures',str(self.root)]
   p=subprocess.run(command,capture_output=True,text=True,timeout=10)
   self.assertEqual(p.returncode,0,p.stderr);self.assertEqual(p.stderr,'')
@@ -3209,13 +3433,13 @@ class IndependentReviewControls(unittest.TestCase):
   mutations=[('rows',[[]]),('rows',[{'id':'bad'}])]
   for field,value in mutations:
    m=copy.deepcopy(self.matrix);m[field]=value
-   f=self.root/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(m));self.cli_refused(f)
+   f=self.scratch/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(m));self.cli_refused(f)
   for field in ['decoder','capture','against','metrics']:
    m=copy.deepcopy(self.matrix);m['rows'][0]['comparisons'][0][field]=[]
-   f=self.root/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(m));self.cli_refused(f)
+   f=self.scratch/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(m));self.cli_refused(f)
   for field in ['artifact','sha256','role','producer','source_commit']:
    m=copy.deepcopy(self.matrix);m['rows'][0]['packet'][field]=[]
-   f=self.root/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(m));self.cli_refused(f)
+   f=self.scratch/'PRIVATE_REVIEW_SENTINEL.json';f.write_text(json.dumps(m));self.cli_refused(f)
  def test_producer_relabel_refused(self):
   self.matrix['rows'][0]['packet']['producer']='GoPro encoder'
   with self.assertRaisesRegex(ValueError,'packet producer mismatch'):cq.validate_matrix(self.matrix,self.root)
@@ -3227,6 +3451,35 @@ class IndependentReviewControls(unittest.TestCase):
   with DescendantWitness() as witness:
    self.assertEqual(run_bounded(witness.command(),timeout=witness.RUN_TIMEOUT),b'ready')
    witness.assert_contained(self)
+
+
+class TemplateCleanupControls(unittest.TestCase):
+    def test_interrupted_secondary_setup_cleans_scratch(self):
+        setup = PristineFixtures.setUp
+        for cls, method in (
+                (Matrix, 'test_template_is_built_once_and_tests_are_isolated'),
+                (IndependentReviewControls, 'test_template_is_shared_and_legacy_matrix_is_private')):
+            with self.subTest(owner=cls.__name__):
+                owner = cls(method)
+                held = []
+
+                def interrupt(case):
+                    setup(case)
+                    if case is not owner:
+                        # Keep the secondary alive so finalization cannot hide a missed cleanup.
+                        held.append(case)
+                        self.addCleanup(case.doCleanups)
+                        raise RuntimeError('interrupted secondary setup')
+
+                result = unittest.TestResult()
+                with mock.patch.object(PristineFixtures, 'setUp', interrupt):
+                    unittest.TestSuite([owner]).run(result)
+                self.assertEqual(result.testsRun, 1)
+                self.assertEqual(len(result.errors), 1)
+                self.assertIn('interrupted secondary setup', result.errors[0][1])
+                self.assertEqual(len(held), 1)
+                self.assertFalse(held[0].scratch.exists())
+                self.assertFalse(owner.scratch.exists())
 
 
 class Metrics(unittest.TestCase):

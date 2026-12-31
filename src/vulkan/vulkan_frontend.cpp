@@ -1306,7 +1306,7 @@ VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
     } instance_owner{&b, true};
 
     // Report the same physical device passed to vkCreateDevice.
-    info_ = describe(b);
+    info_ = device_info_from_properties(b.props, b.compute_family);
     try {
         // Constructor-level capability admission: without any host-visible
         // coherent type no P1 buffer can ever be created. Per-buffer selection

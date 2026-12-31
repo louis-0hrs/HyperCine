@@ -3,7 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 
 #include "hypercine/decode_entropy_cuda.h"
-#include "decoder_backend.h"
+#include "decode_cpu.h"
 #include <cstring>
 #include <sstream>
 
@@ -13,6 +13,10 @@ namespace {
 
 inline uint16_t ReadBE16(const uint8_t* p) {
     return static_cast<uint16_t>((static_cast<uint16_t>(p[0]) << 8) | static_cast<uint16_t>(p[1]));
+}
+
+inline uint32_t ReadBE32(const uint8_t* p) {
+    return (uint32_t(ReadBE16(p)) << 16) | ReadBE16(p + 2);
 }
 
 inline uint32_t ReadLE32(const uint8_t* p) {
@@ -44,6 +48,8 @@ constexpr uint16_t TAG_LOWPASS_SUBBAND = 25;
 constexpr uint16_t TAG_NUM_LEVELS = 26;
 constexpr uint16_t TAG_LOWPASS_WIDTH = 27;
 constexpr uint16_t TAG_LOWPASS_HEIGHT = 28;
+constexpr uint16_t TAG_MARGIN_TOP = 29;
+constexpr uint16_t TAG_MARGIN_RIGHT = 32;
 constexpr uint16_t TAG_PIXEL_OFFSET = 33;
 constexpr uint16_t TAG_QUANTIZATION = 34;
 constexpr uint16_t TAG_PIXEL_DEPTH = 35;
@@ -54,6 +60,10 @@ constexpr uint16_t TAG_WAVELET_LEVEL = 39;
 constexpr uint16_t TAG_NUM_BANDS = 40;
 constexpr uint16_t TAG_HIGHPASS_WIDTH = 41;
 constexpr uint16_t TAG_HIGHPASS_HEIGHT = 42;
+constexpr uint16_t TAG_LOWPASS_BORDER = 43;
+constexpr uint16_t TAG_HIGHPASS_BORDER = 44;
+constexpr uint16_t TAG_LOWPASS_SCALE = 45;
+constexpr uint16_t TAG_LOWPASS_DIVISOR = 46;
 constexpr uint16_t TAG_BAND_NUMBER = 48;
 constexpr uint16_t TAG_BAND_WIDTH = 49;
 constexpr uint16_t TAG_BAND_HEIGHT = 50;
@@ -64,8 +74,23 @@ constexpr uint16_t TAG_BAND_SCALE = 54;
 constexpr uint16_t TAG_BAND_HEADER = 55;
 constexpr uint16_t TAG_BAND_TRAILER = 56;
 constexpr uint16_t TAG_CHANNEL = 62;
+constexpr uint16_t TAG_INTERLACED_FLAGS = 63;
+constexpr uint16_t TAG_PROTECTION_FLAGS = 64;
+constexpr uint16_t TAG_PICTURE_ASPECT_X = 65;
+constexpr uint16_t TAG_PICTURE_ASPECT_Y = 66;
 constexpr uint16_t TAG_SAMPLE_FLAGS = 68;
+constexpr uint16_t TAG_FRAME_NUMBER = 69;
 constexpr uint16_t TAG_PRECISION = 70;
+constexpr uint16_t TAG_INPUT_FORMAT = 71;
+constexpr uint16_t TAG_VERSION = 79;
+constexpr uint16_t TAG_QUALITY_L = 80;
+constexpr uint16_t TAG_QUALITY_H = 81;
+constexpr uint16_t TAG_PRESCALE = 83;
+constexpr uint16_t TAG_ENCODED_FORMAT = 84;
+constexpr uint16_t TAG_DISPLAY_HEIGHT = 85;
+constexpr uint16_t TAG_ENCODED_COLORSPACE = 91;
+constexpr uint16_t TAG_ENCODED_CHANNELS = 92;
+constexpr uint16_t TAG_ENCODED_CHANNEL_NUMBER = 93;
 constexpr uint16_t TAG_BAND_CODING_FLAGS = 72;
 constexpr uint16_t TAG_PEAK_LEVEL = 74;
 constexpr uint16_t TAG_PEAK_TABLE_OFFSET_L = 75;
@@ -81,6 +106,16 @@ constexpr uint16_t TAG_CUSTOM_CHUNK24BIT = 0x6000;
 constexpr uint16_t TAG_METADATA_LARGE = 0x6000;
 
 constexpr uint16_t MARKER_LOWPASS_START = 0x0F0F;
+constexpr uint16_t MARKER_LOWPASS_HEADER = 0x1A4A;
+constexpr uint16_t MARKER_LEVEL_HEADER = 0x0D0D;
+constexpr uint16_t MARKER_BAND_HEADER = 0x0E0E;
+constexpr uint16_t SAMPLE_GROUP = 9; // Legacy GOP1 intra group framing.
+constexpr uint16_t SAMPLE_CHANNEL = 3;
+// Upstream color.h writes the positive input-format tag for formats >= 100.
+constexpr uint16_t INPUT_FORMAT_TAG_REQUIRED = 100;
+constexpr unsigned CPU_LOWPASS_FIELDS = (1u << (TAG_PIXEL_DEPTH - TAG_LOWPASS_SUBBAND + 1)) - 1;
+constexpr unsigned CPU_STAGE_FIELDS = (1u << (TAG_LOWPASS_DIVISOR - TAG_WAVELET_TYPE + 1)) - 1;
+constexpr uint32_t LOWPASS_TRAILER_WORD = 0x4B1B0400;
 constexpr uint32_t HIGHPASS_TRAILER_WORD = 0x00003800;
 
 } // anonymous namespace
@@ -92,7 +127,8 @@ static bool ParseSample(
     std::vector<GpuEntropyBandDescriptor>& out_bands,
     std::string* out_error,
     bool strict,
-    DecodeError* status = nullptr
+    DecodeError* status = nullptr,
+    bool cpu_host = false
 ) {
     out_bands.clear();
     if (status) *status = DecodeError::InvalidSample;
@@ -109,6 +145,27 @@ static bool ParseSample(
     int frame_channels = 3;
     int precision = 10;
     bool is_progressive = !strict;
+
+    auto reject = [&](const char* message, DecodeError error = DecodeError::InvalidSample) {
+        if (status) *status = error;
+        if (out_error) *out_error = message;
+        return false;
+    };
+    std::array<bool, 96> cpu_seen{};
+    int display_height = 0;
+    bool cpu_sample_extent = false;
+    bool cpu_frame_trailer = false;
+    std::array<uint32_t, 3> cpu_channel_sizes{};
+    size_t cpu_channel_end = 0;
+    unsigned lowpass_fields = 0;
+    unsigned stage_fields = 0;
+    int highpass_fields = 0;
+    int level_end_band = 0;
+    size_t cpu_level_end = 0;
+    bool cpu_encoded_channels = false;
+    bool cpu_encoded_channel_number = false;
+    int cpu_encoded_channel_count = 0;
+    int cpu_encoded_channel_index = -1;
 
     int current_channel = 0;
     int current_level = 2;
@@ -134,12 +191,251 @@ static bool ParseSample(
     int peak_level = 0;
 
     while (pos + 4 <= compressed_size) {
+        const size_t tag_pos = pos;
         uint16_t raw_tag = ReadBE16(compressed_data + pos);
         uint16_t val = ReadBE16(compressed_data + pos + 2);
         pos += 4;
 
         int16_t stag = static_cast<int16_t>(raw_tag);
         uint16_t tag = (stag < 0) ? static_cast<uint16_t>(-stag) : static_cast<uint16_t>(stag);
+
+        if (cpu_host) {
+            constexpr auto unsupported = DecodeError::UnsupportedEncodingMode;
+            const auto one = [&](uint16_t t) {
+                if (cpu_seen[t] || !out_bands.empty()) return false;
+                cpu_seen[t] = true;
+                return true;
+            };
+            if (tag_pos == 0 && (raw_tag != TAG_SAMPLE || val != SAMPLE_GROUP))
+                return reject("expected mandatory legacy CFHD group sample", unsupported);
+            if (tag_pos == 4 && raw_tag != TAG_INDEX) return reject("expected mandatory CPU channel index");
+            if (cpu_frame_trailer) return reject("bytes after CPU frame trailer");
+
+            // Channel index entries are BE byte lengths of the channel bodies:
+            // from the lowpass header (including its marker, when present) through
+            // the final level trailer. Neither inter-channel header word counts.
+            if (cpu_channel_end && tag_pos >= cpu_channel_end) {
+                const bool next = current_channel < 2;
+                if (out_bands.size() != size_t(current_channel + 1) * 10 || cpu_level_end ||
+                    (tag_pos == cpu_channel_end
+                        ? raw_tag != (next ? TAG_SAMPLE : TAG_FRAME_TRAILER)
+                        : !next || tag_pos - cpu_channel_end != 4 || raw_tag != TAG_CHANNEL))
+                    return reject("CPU channel extent does not match packet boundary");
+            }
+            const auto open_channel = [&](size_t start, size_t channel) {
+                const size_t bytes = cpu_channel_sizes[channel];
+                if (!bytes || bytes > compressed_size - start) return false;
+                cpu_channel_end = start + bytes;
+                return true;
+            };
+            const auto at_stage_header = [&](size_t bands) {
+                const size_t subbands = bands % 10;
+                return !cpu_level_end && (subbands == 1 || subbands == 4 || subbands == 7);
+            };
+            const size_t parsed = out_bands.size();
+            if (tag >= TAG_LOWPASS_SUBBAND && tag <= TAG_PIXEL_DEPTH) {
+                const unsigned bit = 1u << (tag - TAG_LOWPASS_SUBBAND);
+                if (raw_tag != tag || (lowpass_fields & bit) || parsed % 10 ||
+                    (!lowpass_fields && tag != TAG_LOWPASS_SUBBAND) ||
+                    (tag == TAG_NUM_LEVELS && val != 3) ||
+                    (tag == TAG_QUANTIZATION && val != 1) || (tag == TAG_PIXEL_DEPTH && val != 16) ||
+                    ((tag == TAG_LOWPASS_SUBBAND || tag == TAG_PIXEL_OFFSET ||
+                      (tag >= TAG_MARGIN_TOP && tag <= TAG_MARGIN_RIGHT)) && val != 0))
+                    return reject("invalid CPU lowpass fields");
+                if (!cpu_channel_end && !open_channel(tag_pos, 0)) return reject("invalid first CPU channel extent");
+                lowpass_fields |= bit;
+            } else if (tag >= TAG_WAVELET_TYPE && tag <= TAG_LOWPASS_DIVISOR) {
+                const unsigned bit = 1u << (tag - TAG_WAVELET_TYPE);
+                if (raw_tag != tag || !at_stage_header(parsed) || (stage_fields & bit))
+                    return reject("missing context or duplicate CPU stage declaration");
+                const int level = 3 - int((parsed % 10 - 1) / 3);
+                unsigned expected = 0;
+                switch (tag) {
+                    case TAG_WAVELET_TYPE: expected = level == 1 ? 5 : 3; break;
+                    case TAG_WAVELET_NUMBER:
+                    case TAG_WAVELET_LEVEL: expected = level; break;
+                    case TAG_NUM_BANDS: expected = 4; break; // LL plus three highpass bands.
+                    case TAG_HIGHPASS_WIDTH:
+                        expected = (current_channel == 0 ? frame_width : frame_width / 2) >> level;
+                        break;
+                    case TAG_HIGHPASS_HEIGHT: expected = frame_height >> level; break;
+                    default: break; // No borders or alternate LL divisor in this profile.
+                }
+                // The required LL scale field is legacy bookkeeping, not a reconstruction
+                // parameter for this p10 inverse (which uses the validated prescale table).
+                if ((tag != TAG_LOWPASS_SCALE && val != expected) ||
+                    ((tag == TAG_HIGHPASS_WIDTH || tag == TAG_HIGHPASS_HEIGHT) && !val))
+                    return reject("contradictory CPU stage declaration");
+                stage_fields |= bit;
+            } else switch (tag) {
+                case TAG_SAMPLE:
+                    if (tag_pos && (raw_tag != TAG_SAMPLE || val != SAMPLE_CHANNEL || !cpu_channel_end ||
+                                    tag_pos != cpu_channel_end || current_channel >= 2))
+                        return reject("invalid CPU channel sample tag");
+                    break;
+                case TAG_INDEX:
+                    if (tag_pos != 4 || val != cpu_channel_sizes.size() || !one(tag) ||
+                        cpu_channel_sizes.size() * 4 > compressed_size - pos)
+                        return reject("invalid CPU channel index");
+                    for (size_t i = 0; i < cpu_channel_sizes.size(); ++i) {
+                        const auto bytes = ReadBE32(compressed_data + pos + i * 4);
+                        if (!bytes || (bytes & 3) || bytes > compressed_size)
+                            return reject("invalid CPU channel index length");
+                        cpu_channel_sizes[i] = bytes;
+                    }
+                    break;
+                case TAG_FRAME_WIDTH:
+                case TAG_FRAME_HEIGHT:
+                    if (cpu_channel_end || raw_tag != tag || !one(tag)) return reject("invalid CPU geometry tag");
+                    break;
+                case TAG_FRAME_FORMAT:
+                    if (cpu_channel_end || raw_tag != tag || !one(tag) || val != 2)
+                        return reject("unsupported legacy CPU frame format", unsupported);
+                    break;
+                case TAG_DISPLAY_HEIGHT:
+                    if (cpu_channel_end || !one(tag)) return reject("duplicate or late CPU display height");
+                    display_height = val;
+                    break;
+                case TAG_TRANSFORM_TYPE:
+                case TAG_NUM_FRAMES:
+                case TAG_NUM_CHANNELS:
+                case TAG_NUM_WAVELETS:
+                case TAG_NUM_SUBBANDS:
+                case TAG_NUM_SPATIAL:
+                case TAG_FIRST_WAVELET:
+                case TAG_SAMPLE_FLAGS:
+                case TAG_PRECISION:
+                case TAG_ENCODED_FORMAT:
+                case TAG_PRESCALE: {
+                    const unsigned expected = tag == TAG_TRANSFORM_TYPE ? 0u :
+                        tag == TAG_NUM_SUBBANDS || tag == TAG_PRECISION ? 10u :
+                        tag == TAG_NUM_SPATIAL ? 2u : tag == TAG_PRESCALE ? 0x2000u :
+                        tag == TAG_NUM_CHANNELS || tag == TAG_NUM_WAVELETS || tag == TAG_FIRST_WAVELET ? 3u : 1u;
+                    // The pinned GoPro encoder writes the prescale table as an optional tag.
+                    if (cpu_channel_end || (tag != TAG_PRESCALE && raw_tag != tag) || val != expected || !one(tag))
+                        return reject("unsupported CPU picture profile", unsupported);
+                    break;
+                }
+                case TAG_CHANNEL:
+                    if (raw_tag != tag || !cpu_channel_end || tag_pos != cpu_channel_end + 4 ||
+                        val != current_channel + 1 || val > 2 || !open_channel(pos, val))
+                        return reject("invalid CPU channel boundary");
+                    break;
+                case TAG_MARKER:
+                    if (raw_tag != tag) return reject("optional CPU marker");
+                    if (val == MARKER_LOWPASS_HEADER && !lowpass_fields && !(parsed % 10)) {
+                        if (!cpu_channel_end && !open_channel(tag_pos, 0))
+                            return reject("invalid first CPU channel extent");
+                    } else if (!(val == MARKER_LEVEL_HEADER && at_stage_header(parsed) && !stage_fields) &&
+                               !(val == MARKER_BAND_HEADER && cpu_level_end && !highpass_fields)) {
+                        return reject("unexpected CPU debug marker");
+                    }
+                    break;
+                case TAG_BAND_NUMBER:
+                case TAG_BAND_SUBBAND:
+                case TAG_BAND_WIDTH:
+                case TAG_BAND_HEIGHT:
+                case TAG_BAND_ENCODING:
+                case TAG_BAND_QUANTIZATION:
+                case TAG_BAND_CODING_FLAGS: {
+                    const int bit = 1 << (tag == TAG_BAND_CODING_FLAGS ? 6 : tag - TAG_BAND_NUMBER);
+                    if (raw_tag != tag || !cpu_level_end || (highpass_fields & bit))
+                        return reject("invalid CPU highpass field");
+                    if ((tag == TAG_BAND_ENCODING && val != 3) || (tag == TAG_BAND_CODING_FLAGS && val != 1))
+                        return reject("unsupported CPU highpass fields", unsupported);
+                    highpass_fields |= bit;
+                    break;
+                }
+                case TAG_BAND_SCALE:
+                    // Advisory legacy band scale (54): optional, value unused; band
+                    // quantization is the p10 dequantization input.
+                    if (raw_tag != tag || !cpu_level_end || !highpass_fields)
+                        return reject("out-of-context CPU band scale");
+                    break;
+                case TAG_INTERLACED_FLAGS:
+                    // Optional interlaced flags (63): only progressive (zero) is in profile.
+                    if (cpu_channel_end || !one(tag) || val)
+                        return reject("unsupported CPU interlaced flags", unsupported);
+                    break;
+                case TAG_PROTECTION_FLAGS:     // 64: copy protection bits
+                case TAG_PICTURE_ASPECT_X:     // 65: picture aspect numerator
+                case TAG_PICTURE_ASPECT_Y:     // 66: picture aspect denominator
+                case TAG_FRAME_NUMBER:         // 69: display-order number
+                case TAG_VERSION:              // 79: encoder version
+                case TAG_QUALITY_L:            // 80: requested quality
+                case TAG_QUALITY_H:            // 81: requested quality flags
+                case TAG_ENCODED_COLORSPACE:   // 91: display colorspace hint
+                    // Optional-signed sample metadata before the channels. Values do
+                    // not affect coded, unconverted Y/Cb/Cr samples; an unsigned or
+                    // in-channel occurrence is not silently ignored.
+                    if (cpu_channel_end || raw_tag == tag) return reject("invalid CPU advisory tag");
+                    continue;
+                case TAG_INPUT_FORMAT:         // 71: external input format hint
+                    // Optional-signed, except the upstream writer makes this tag
+                    // positive (required) for input formats at or above 100. The
+                    // profile still requires the encoded format (+84) to be 1.
+                    if (cpu_channel_end || (raw_tag == tag && val < INPUT_FORMAT_TAG_REQUIRED))
+                        return reject("invalid CPU advisory tag");
+                    continue;
+                case TAG_ENCODED_CHANNELS:      // 92: encoded video channel count
+                case TAG_ENCODED_CHANNEL_NUMBER: // 93: encoded video channel index
+                    // Optional-signed channel metadata before the channels only.
+                    // Values are advisory; the decoder does not expose channel identity.
+                    if (cpu_channel_end || raw_tag == tag)
+                        return reject("invalid CPU channel metadata tag");
+                    if (tag == TAG_ENCODED_CHANNELS) {
+                        if (cpu_encoded_channels || val < 1 || val > 2)
+                            return reject("invalid CPU channel metadata tag");
+                        cpu_encoded_channels = true;
+                        cpu_encoded_channel_count = val;
+                    } else {
+                        if (cpu_encoded_channel_number || val > 1)
+                            return reject("invalid CPU channel metadata tag");
+                        cpu_encoded_channel_number = true;
+                        cpu_encoded_channel_index = val;
+                    }
+                    continue;
+                case TAG_FRAME_TRAILER:
+                    if (raw_tag != tag || val || parsed != 30 || pos != compressed_size || tag_pos != cpu_channel_end)
+                        return reject("invalid CPU frame trailer");
+                    cpu_frame_trailer = true;
+                    break;
+                default: {
+                    const size_t words = (size_t(tag & 0xff) << 16) | val;
+                    switch (tag & 0xff00) {
+                        case TAG_SAMPLE_SIZE:
+                            if (cpu_sample_extent || cpu_channel_end || words * 4 != compressed_size - pos)
+                                return reject("invalid CPU sample extent");
+                            cpu_sample_extent = true;
+                            break;
+                        case TAG_LEVEL_SIZE:
+                            if (!at_stage_header(parsed) || stage_fields != CPU_STAGE_FIELDS ||
+                                !words || !cpu_channel_end || pos > cpu_channel_end || words * 4 > cpu_channel_end - pos)
+                                return reject("invalid CPU level extent or incomplete stage declaration");
+                            cpu_level_end = pos + words * 4;
+                            level_end_band = int(parsed) + 3;
+                            stage_fields = 0;
+                            break;
+                        case TAG_SUBBAND_SIZE:
+                            break; // Parsed below, including its payload and trailer.
+                        default: {
+                            // Optional-signed opaque metadata chunks: 0x4002 (16-bit
+                            // size field) and 0x60xx (24-bit size field), in 4-byte
+                            // words. The payload is advisory, but the extent must
+                            // stay in bounds.
+                            if (raw_tag == tag || cpu_channel_end ||
+                                (tag != TAG_METADATA && (tag & 0xff00) != TAG_METADATA_LARGE))
+                                return reject("unsupported CPU packet tag", unsupported);
+                            const size_t bytes = (tag == TAG_METADATA ? size_t(val) : words) * 4;
+                            if (bytes > compressed_size - pos) return reject("invalid CPU metadata extent");
+                            pos += bytes;
+                            continue;
+                        }
+                    }
+                }
+            }
+            if (cpu_level_end && pos > cpu_level_end) return reject("CPU level extent exceeded");
+        }
 
         // Check for chunk tags
         if (tag == TAG_INDEX) {
@@ -160,6 +456,11 @@ static bool ParseSample(
                 return false;
             }
 
+            if (cpu_host) {
+                const size_t limit = cpu_level_end ? cpu_level_end : cpu_channel_end;
+                if (pos > limit || chunk_bytes > limit - pos) return reject("CPU subband exceeds level or channel");
+            }
+
             // Immediately following TAG_SUBBAND_SIZE is the tag for the subband header
             if (pos + 4 > compressed_size) {
                 if (out_error) *out_error = "truncated subband header";
@@ -173,8 +474,12 @@ static bool ParseSample(
             int16_t sub_stag = static_cast<int16_t>(sub_raw_tag);
             uint16_t sub_tag = (sub_stag < 0) ? static_cast<uint16_t>(-sub_stag) : static_cast<uint16_t>(sub_stag);
 
+            if (cpu_host && out_bands.size() >= 30) return reject("too many CPU bands");
             if (sub_tag == TAG_MARKER && sub_val == MARKER_LOWPASS_START) {
                 // Lowpass band (deepest LL, subband 0)
+                if (cpu_host && (lowpass_width < 1 || lowpass_height < 1 ||
+                                 lowpass_width > CpuHostMaximumWidth / 8 || lowpass_height > CpuHostMaximumHeight / 8))
+                    return reject("CPU lowpass geometry exceeds bounds");
                 GpuEntropyBandDescriptor desc{};
                 desc.payload_offset = pos;
                 desc.channel = current_channel;
@@ -192,12 +497,24 @@ static bool ParseSample(
                     if (out_error) *out_error = "lowpass dimensions exceed declared chunk";
                     return false;
                 }
+                if (cpu_host) {
+                    // Tightly packed words, then one zero word only for an
+                    // odd sample count. Keep it outside the LL descriptor.
+                    const size_t padded = (expected_ll_bytes + 3) & ~size_t(3);
+                    if (lowpass_fields != CPU_LOWPASS_FIELDS || out_bands.size() % 10 ||
+                        cpu_level_end || highpass_fields || sub_raw_tag != TAG_MARKER ||
+                        padded + 8 != chunk_bytes ||
+                        (padded != expected_ll_bytes && ReadBE16(compressed_data + pos + expected_ll_bytes) != 0) ||
+                        ReadLE32(compressed_data + pos + padded) != LOWPASS_TRAILER_WORD)
+                        return reject("invalid CPU lowpass framing");
+                }
+                lowpass_fields = 0;
                 desc.payload_bytes = static_cast<uint32_t>(expected_ll_bytes);
                 desc.safe_upper_bound = static_cast<uint32_t>(chunk_bytes - 4);
                 desc.method = BandEncodingMethod::LowPass16S;
                 desc.precision = precision;
                 desc.prescale = 0;
-                desc.channel_offset = pixel_format_channeloffset;
+                desc.channel_offset = cpu_host ? CpuHostLowpassBias(lowpass_width) : pixel_format_channeloffset;
                 desc.quantization = 1;
 
                 if (pos + desc.payload_bytes > compressed_size) {
@@ -247,6 +564,14 @@ static bool ParseSample(
                 static const int kSubbandBandIndex[10]    = {0, 1, 2, 3, 1, 2, 3, 1, 2, 3};
 
                 int sb = current_subband;
+                if (cpu_host && (sub_raw_tag != TAG_BAND_HEADER || sub_val != 0 || !cpu_level_end ||
+                                 highpass_fields != 0x7f || sb <= 0 || sb >= 10 ||
+                                 band_width < 1 || band_width > CpuHostMaximumWidth / 2 ||
+                                 band_height < 1 || band_height > CpuHostMaximumHeight / 2 ||
+                                 current_band != kSubbandBandIndex[sb] || current_level != kSubbandWaveletIndex[sb] + 1 ||
+                                 pos + chunk_bytes - 4 > cpu_level_end))
+                    return reject("invalid CPU highpass framing");
+                highpass_fields = 0;
                 int band_lvl = (sb >= 0 && sb < 10) ? kSubbandWaveletIndex[sb] : current_level;
                 int band_idx = (sb >= 0 && sb < 10) ? kSubbandBandIndex[sb] : current_band;
 
@@ -310,6 +635,16 @@ static bool ParseSample(
 
                 out_bands.push_back(desc);
                 current_subband++;
+                if (cpu_host && out_bands.size() == size_t(level_end_band)) {
+                    // The declared level includes its 0x0c0c trailer tag.
+                    if (cpu_level_end != pos + chunk_bytes ||
+                        ReadLE32(compressed_data + cpu_level_end - 4) != 0x0c0c0400u)
+                        return reject("invalid CPU level trailer");
+                    if (out_bands.size() % 10 == 0 && cpu_level_end != cpu_channel_end)
+                        return reject("CPU channel length differs from parsed extent");
+                    cpu_level_end = 0;
+                    pos += 4; // Consume the mandatory level trailer checked above.
+                }
 
                 // Reset per-band transient state
                 active_codebook = 0;
@@ -320,6 +655,7 @@ static bool ParseSample(
                 pos += (chunk_bytes - 4);
             }
             else {
+                if (cpu_host) return reject("unrecognized CPU subband chunk header");
                 // Non-standard subband header - skip
                 pos += (chunk_bytes - 4);
             }
@@ -403,11 +739,15 @@ static bool ParseSample(
             break;
 
         case TAG_HIGHPASS_WIDTH:
+            if (cpu_host) break; // Checked independently against frame geometry above.
+            [[fallthrough]];
         case TAG_BAND_WIDTH:
             band_width = val;
             break;
 
         case TAG_HIGHPASS_HEIGHT:
+            if (cpu_host) break;
+            [[fallthrough]];
         case TAG_BAND_HEIGHT:
             band_height = val;
             break;
@@ -451,6 +791,22 @@ static bool ParseSample(
         default:
             break;
         }
+    }
+
+    if (cpu_host) {
+        if (cpu_encoded_channels && cpu_encoded_channel_number &&
+            cpu_encoded_channel_index >= cpu_encoded_channel_count)
+            return reject("CPU encoded channel index outside count");
+        for (auto tag : {TAG_INDEX, TAG_TRANSFORM_TYPE, TAG_NUM_FRAMES, TAG_NUM_CHANNELS,
+                         TAG_NUM_WAVELETS, TAG_NUM_SUBBANDS, TAG_NUM_SPATIAL, TAG_FIRST_WAVELET,
+                         TAG_FRAME_WIDTH, TAG_FRAME_HEIGHT, TAG_SAMPLE_FLAGS, TAG_PRECISION,
+                         TAG_PRESCALE, TAG_ENCODED_FORMAT})
+            if (!cpu_seen[tag]) return reject("missing CPU picture profile tag");
+        if (!cpu_sample_extent || !cpu_frame_trailer || cpu_level_end || lowpass_fields || stage_fields || highpass_fields)
+            return reject("incomplete CPU picture framing");
+        if ((cpu_seen[TAG_DISPLAY_HEIGHT] && display_height != frame_height) ||
+            frame_width > CpuHostMaximumWidth || frame_height > CpuHostMaximumHeight)
+            return reject("CPU picture uses cropped or over-budget geometry", DecodeError::UnsupportedEncodingMode);
     }
 
     if (out_bands.size() != 30) {
@@ -502,6 +858,12 @@ bool ParseCineFormSample(const uint8_t* p, size_t n, int offset,
 bool ParseCineFormSampleValidated(const uint8_t* p, size_t n, int offset,
     std::vector<GpuEntropyBandDescriptor>& bands, std::string* error, DecodeError* status) {
     return ParseSample(p, n, offset, bands, error, true, status);
+}
+
+bool ParseCineFormCpuHostSample(const uint8_t* p, size_t n,
+    std::vector<GpuEntropyBandDescriptor>& bands, DecodeError* status) {
+    // The CPU picture profile derives the offset per LL band.
+    return ParseSample(p, n, 0, bands, nullptr, true, status, true);
 }
 
 } // namespace HyperCine
