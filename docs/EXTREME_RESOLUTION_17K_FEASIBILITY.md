@@ -16,6 +16,9 @@ allocated, encoded or decoded in this C0 audit. No production code changes.
 
 ## Current-main reconciliation (2026-10-27; outside the frozen C0 model)
 
+For later Metal calculations, see the [December 30 workspace model](validation/macos-contracts/README.md#metal-memory-model-for-45-2026-12-30).
+It leaves the historical C0 inputs, limits and results unchanged.
+
 **This C0 report and `docs/validation/extreme-geometry-c0.json` are historical source-and-arithmetic evidence, not a live backend support matrix.** The JSON key `hypercine_main` and its `UNSUPPORTED_GEOMETRY` statuses describe the pinned 2026-10-16 snapshot, not `main` on 2026-10-27. Do not use them for current capability discovery.
 
 Since that snapshot, [PR #50](https://github.com/louis-0hrs/HyperCine/pull/50) landed a bounded, dimensioned **CPU FilmScan3 3840×2160 experimental encoding path**; [PR #271](https://github.com/louis-0hrs/HyperCine/pull/271) added native Metal GPU evidence for several geometries including 3840×2160; and [PR #266](https://github.com/louis-0hrs/HyperCine/pull/266) separated valid wire/shape geometry from session allocation budgets. The current FilmScan3 geometry gate allows legal shapes only within its **8,294,400-pixel session budget**. In that path 7680×4320 and 12288×8040 are **legal shapes rejected by the resource budget**, not universally invalid CineForm formats. The requested 17520×8040 is **not a legal current three-level shape** because 17520 is not divisible by 128; it must not be silently rounded. This note does not qualify 8K, 12K, 17K, original GoPro 4K packet identity or other encoders/backends.

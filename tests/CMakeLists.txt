@@ -65,6 +65,28 @@ if(Python3_Interpreter_FOUND)
             --output "${CMAKE_BINARY_DIR}/reference-release.json"
         DEPENDS test_reference_oracle
         USES_TERMINAL VERBATIM)
+    # Issue #10 slice 5: portable verifier for extracted reference corpora.
+    # Runner-free and stdlib-only; manifest-only mode reports bytes as PENDING.
+    add_test(NAME reference_corpus_portable_verify_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_verify_reference_corpus.py")
+    add_test(NAME reference_corpus_portable_verify_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_verify_reference_corpus.py")
+    set_tests_properties(reference_corpus_portable_verify_contract
+        reference_corpus_portable_verify_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
+    # Issue #10 slice 6: bundle/SHA256SUMS and repository-boundary contracts.
+    # Runner-free and stdlib-only; archive bytes stay PENDING when unavailable.
+    add_test(NAME reference_bundle_boundary_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_verify_reference_bundle.py")
+    add_test(NAME reference_bundle_boundary_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_verify_reference_bundle.py")
+    set_tests_properties(reference_bundle_boundary_contract
+        reference_bundle_boundary_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 300)
 endif()
 
 # Issue #253: every target below links the frozen `CFHDCodecStatic` archive,
@@ -202,6 +224,11 @@ if(TARGET CFHDCodecStatic)
 else()
     # test_transform_wavelet above deliberately stays: it compiles the frozen
     # WaveletDemo helper sources but links no SDK archive.
+    add_executable(test_wavelet_sdk_off test_wavelet_sdk_off.cpp)
+    target_link_libraries(test_wavelet_sdk_off PRIVATE hypercine_wavelet)
+    add_test(NAME wavelet_sdk_off COMMAND test_wavelet_sdk_off)
+    set_tests_properties(wavelet_sdk_off PROPERTIES LABELS "build-contract" TIMEOUT 30)
+
     hypercine_test_needs_sdk(
         test_codec_roundtrip test_yuy2_stability test_avi_sample)
     if(WIN32)

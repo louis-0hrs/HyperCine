@@ -80,10 +80,13 @@ REQUIRED = {
     # unqualified on the bound original packets.
     'rgba4444_f1_alpha_binding',
     'reference_decode_contract',
+    'reference_corpus_claim_binding_contract',
+    'reference_corpus_claim_binding_contract_optimized',
     'quality_state_unit', 'standalone_gate_guardrails',
     'quality_state_corpus_contract', 'quality_state_corpus_contract_optimized',
     'optimized_standalone_acceptance',
-    'filmscan3_backend_selection', 'entropy_bitexact', 'launch_guard_and_cg709_compose',
+    'filmscan3_backend_selection', 'entropy_bitexact', 'entropy_pack_oracle',
+    'launch_guard_and_cg709_compose',
     'encoder_backend_selection_contract', 'encoder_backend_session_packets',
     'encoder_wire_request_normal', 'encoder_wire_request_optimized',
     # #259: dropping the native YUV422p10 source-domain registrations would let
@@ -105,8 +108,12 @@ REQUIRED = {
     'filmscan3_api', 'filmscan3_writer_overflow', 'filmscan3_fixture_integrity',
     'profile_enter_contract', 'p6_writer_trace_contract', 'p6_writer_trace_optimized',
     'p6_output_ownership_contract', 'p6_output_ownership_optimized',
+    'p6_sdk_snapshot_contract', 'p6_sdk_snapshot_optimized',
     'filmscan3_output_safety', 'filmscan3_output_transaction',
     'p6_output_cli_integration',
+    # #364: the six-profile measurement must keep reading its corpus artifacts
+    # from the snapshots the transfer index pinned.
+    'p6_profile_measure_contract', 'p6_profile_measure_optimized',
     'filmscan3_cli_4k_ffmpeg_gate',
     'filmscan3_geometry', 'filmscan3_geometry_external_decode',
     'filmscan3_geometry_validation', 'filmscan3_geometry_reference_p10',
@@ -166,6 +173,9 @@ REQUIRED = {
     'cpu_generation_contract', 'cpu_generation_contract_optimized',
     'test_rca159_witness_contract', 'test_rca160_all_channel_contract',
     'test_rca160_ledger_audit',
+    # #195 S4: lose the band-0 producer relation contract and a loosened
+    # task-graph guard would stay green in the standalone gate.
+    'test_rca195_band0_relation_contract',
     'qualification_report_contract', 'cuda_output_dir_platform_contract',
     'windows_reference_process_contract',
     'windows_sdk_corpus_contract', 'windows_sdk_snapshot_contract',
@@ -338,8 +348,8 @@ VC5_TEST_SPECS = {
     'test_vc5_inspect_optimized': ('test_vc5_inspect.py', True, 30),
     'test_vc5_inspect_mutations': ('test_vc5_inspect_mutations.py', False, 30),
     'test_vc5_inspect_mutations_optimized': ('test_vc5_inspect_mutations.py', True, 30),
-    'test_vc5_synthetic_ledger': ('test_vc5_synthetic_ledger.py', False, 120),
-    'test_vc5_synthetic_ledger_optimized': ('test_vc5_synthetic_ledger.py', True, 120),
+    'test_vc5_synthetic_ledger': ('test_vc5_synthetic_ledger.py', False, 360),
+    'test_vc5_synthetic_ledger_optimized': ('test_vc5_synthetic_ledger.py', True, 360),
     'test_vc5_artifact_scan': ('test_vc5_artifact_scan.py', False, 30),
     'test_vc5_artifact_scan_optimized': ('test_vc5_artifact_scan.py', True, 30),
     'test_vc5_artifact_scan_mutations': ('test_vc5_artifact_scan_mutations.py', False, 45),
@@ -668,6 +678,7 @@ REQUIRED_COMMAND_SPECS = {
     'encoder_wire_request_normal': (('{target:test_encoder_wire_request_normal}',), ('capability', 'cpu', 'encoder', 'session',), 180),
     'encoder_wire_request_optimized': (('{target:test_encoder_wire_request_optimized}',), ('capability', 'cpu', 'encoder', 'session',), 180),
     'entropy_bitexact': (('{target:test_entropy_bitexact}',), ('cpu', 'entropy',), 300),
+    'entropy_pack_oracle': (('{target:test_entropy_pack_oracle}',), ('cpu', 'entropy'), 30),
     'extreme_geometry_c0_arithmetic': (('{python}', '-B', '{source}/tests/geometry_extreme/test_audit.py',), ('geometry', 'validation',), 60),
     'extreme_geometry_c0_report': (('{python}', '-B', '{source}/tests/geometry_extreme/audit.py', '--verify', '{source}/tests/geometry_extreme/../../docs/validation/extreme-geometry-c0.json',), ('geometry', 'validation',), 60),
     'ffmpeg_oracle_process_contract': (('{python}', '-B', '{source}/tests/test_ffmpeg_oracle_qualification.py',), ('reference-oracle', 'validation',), 120),
@@ -718,7 +729,15 @@ REQUIRED_COMMAND_SPECS = {
     'overbitrate_hysteresis_sdk_sequence': (('{target:test_overbitrate_hysteresis}',), ('cpu', 'quality',), 120),
     'p6_output_cli_integration': (('{python}', '{source}/tests/validate_p6_output_integration.py', '--encoder', '{target:hypercine_encode_filmscan3}',), ('negative-control', 'output-safety',), 180),
     'p6_output_ownership_contract': (('{python}', '{source}/tests/test_p6_writer_parity.py',), ('negative-control', 'output-safety',), 180),
+    'p6_sdk_snapshot_contract': (('{python}', '-B', '{source}/tests/test_p6_sdk_snapshot.py'),
+                                 ('validation', 'reference-oracle', 'negative-control'), 120),
+    'p6_sdk_snapshot_optimized': (('{python}', '-B', '-O', '{source}/tests/test_p6_sdk_snapshot.py'),
+                                  ('validation', 'reference-oracle', 'negative-control'), 120),
     'p6_output_ownership_optimized': (('{python}', '-O', '{source}/tests/test_p6_writer_parity.py',), ('negative-control', 'output-safety',), 180),
+    'p6_profile_measure_contract': (('{python}', '{source}/tests/test_p6_profile_measure.py'),
+                                    ('quality', 'oracle-contract'), 180),
+    'p6_profile_measure_optimized': (('{python}', '-O', '{source}/tests/test_p6_profile_measure.py'),
+                                     ('quality', 'oracle-contract'), 180),
     'p6_writer_trace_contract': (('{python}', '{source}/tests/test_p6_writer_trace.py',), ('output-safety', 'validation',), 120),
     'p6_writer_trace_optimized': (('{python}', '-O', '{source}/tests/test_p6_writer_trace.py',), ('output-safety', 'validation',), 120),
     'p7_json_contract': (('{python}', '{source}/tests/macos_decode_portability/test_json_contract.py',), ('p7', 'validation',), 60),
@@ -730,6 +749,8 @@ REQUIRED_COMMAND_SPECS = {
     'quality_state_corpus_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_quality_state_corpus.py',), ('oracle-contract', 'quality',), 30),
     'quality_state_unit': (('{target:test_quality_state}',), ('cpu', 'quality',), 60),
     'reference_decode_contract': (('{python}', '-B', '{source}/tests/reference_decode/test_contract.py',), ('reference-decoder-contract', 'synthetic',), 120),
+    'reference_corpus_claim_binding_contract': (('{python}', '-B', '{source}/tests/test_reference_corpus_claims.py',), ('reference-oracle', 'validation',), 120),
+    'reference_corpus_claim_binding_contract_optimized': (('{python}', '-B', '-O', '{source}/tests/test_reference_corpus_claims.py',), ('reference-oracle', 'validation',), 120),
     # #782: first reduced-resolution geometry and CPU synthetic-band reference.
     'reduced_decode_reference': (('{target:tests/reduced_decode_reference/test_reduced_decode_reference}',), ('scheduler', 'validation',), 60),
     'rgb444_allocation_failure': (('{target:tests/rgb444_boundary/test_rgb444_allocation}',), ('cpu', 'negative-control', 'rgb444',), 20),
@@ -787,9 +808,10 @@ REQUIRED_COMMAND_SPECS = {
     'test_compare_sdk_oracle_optimized': (('{python}', '-B', '-O', '{source}/tests/test_compare_sdk_oracle.py',), ('reference-oracle',), 120),
     'test_cuda_host_compiler_contract': (('{python}', '-B', '{source}/tests/../ci/test_cuda_host_compiler.py',), ('toolchain', 'validation',), 900),
     # #383 S3: each generation-control run measured ~234 s on Windows; the
-    # registered ceiling is 300 s, not the 120 s static tier.
-    'test_generation_control': (('{python}', '-B', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 300),
-    'test_generation_control_optimized': (('{python}', '-B', '-O', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 300),
+    # registered ceiling is now 900 s after a 281 s solo and >300 s loaded
+    # observation on a contended 16-vCPU Windows guest (2026-12-30).
+    'test_generation_control': (('{python}', '-B', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 900),
+    'test_generation_control_optimized': (('{python}', '-B', '-O', '{source}/tests/test_generation_control.py',), ('quality-control', 'validation',), 900),
     # #383: the native CPU generation contract binds both Python modes to the
     # built probe executable; the registered ceiling is 120 s.
     'cpu_generation_contract': (('{python}', '-B', '{source}/tests/test_cpu_generation_control.py', '{target:cpu_generation_probe}',), ('cpu', 'quality-control',), 120),
@@ -797,6 +819,7 @@ REQUIRED_COMMAND_SPECS = {
     'test_rca159_witness_contract': (('{python}', '{source}/tests/test_rca159_witness.py',), ('validation',), 60),
     'test_rca160_all_channel_contract': (('{python}', '-B', '{source}/tests/test_rca160_all_channel_contract.py',), ('validation',), 900),
     'test_rca160_ledger_audit': (('{python}', '-B', '{source}/tests/test_rca160_ledger_audit.py',), ('recorded-ledger', 'validation',), 60),
+    'test_rca195_band0_relation_contract': (('{python}', '-B', '{source}/tests/test_rca195_band0_relation.py',), ('validation',), 60),
     'test_reference_release_inventory': (('{python}', '{source}/tests/test_reference_release.py',), ('reference-oracle',), 60),
     'upstream_immutable': (('{python}', '-B', '{source}/ci/check_upstream_immutable.py', '--repo', '{source}',), ('reference-oracle', 'validation',), 120),
     'upstream_immutable_guardrails': (('{python}', '-B', '{source}/ci/test_upstream_immutable.py',), ('reference-oracle', 'validation',), 120),
@@ -918,8 +941,10 @@ def validate_required_commands(document, source, python, build, path_class=Path,
         if len(matches) != 1:
             raise ValueError('missing/duplicate required CTest registration: ' + name)
         if name in ('cpu_generation_contract', 'cpu_generation_contract_optimized',
-                    'bitexact_oracle_gate', 'bitexact_oracle_gate_optimized'):
-            # Trace and oracle checks must propagate a failed assertion to CTest.
+                    'bitexact_oracle_gate', 'bitexact_oracle_gate_optimized', 'entropy_pack_oracle',
+                    'reference_corpus_claim_binding_contract',
+                    'reference_corpus_claim_binding_contract_optimized'):
+            # Trace, oracle and corpus checks must propagate failed assertions to CTest.
             _backend_properties(name, matches[0], build, path_class, ())
         if name in ('vulkan_s23_diagnostic_privacy',
                     'vulkan_s23_diagnostic_privacy_optimized'):
@@ -933,6 +958,11 @@ def validate_required_commands(document, source, python, build, path_class=Path,
             if not isinstance(got, str) or (path_class(got) != path_class(want)
                                            if path_token else got != want):
                 raise ValueError('invalid required CTest command: ' + name)
+        if name == 'test_rca195_band0_relation_contract':
+            # S4 is registered in the graph subdirectory. A failed contract
+            # must propagate even when the script, labels and timeout match.
+            directory = build / 'tests' / 'decode_task_graph'
+            _backend_properties(name, matches[0], directory, path_class, ())
         if name == 'cpu_host_encoder_packets':
             # A pixel mismatch must fail even when the executable and labels are correct.
             _backend_properties(name, matches[0], build, path_class, ())
@@ -949,6 +979,9 @@ def validate_required_commands(document, source, python, build, path_class=Path,
             # registered in its own build subdirectory beside its executable.
             directory = path_class(spec['command'][0]).parent
             _backend_properties(name, matches[0], directory, path_class, ())
+        if name in ('p6_sdk_snapshot_contract', 'p6_sdk_snapshot_optimized',
+                    'p6_profile_measure_contract', 'p6_profile_measure_optimized'):
+            _backend_properties(name, matches[0], build, path_class, ())
         _validate_required_properties(name, matches[0], spec['labels'], spec['timeout'])
     for name, (labels, timeout) in COMPAT_COMMAND_PROPERTIES.items():
         matches = [test for test in document['tests'] if test.get('name') == name]

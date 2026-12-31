@@ -9,13 +9,13 @@ import json
 import math
 import os
 from pathlib import Path
-import resource
 import stat
 import struct
 import subprocess
 import sys
 import threading
 import time
+import zlib
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tests"))
 from reference_sample import parse_sample
@@ -61,6 +61,14 @@ def sha(data):
 
 
 def read_file(path, limit, exact=False):
+    if os.name == "nt":
+        # Windows CRT has no O_NOFOLLOW. Use the existing handle-based reader.
+        from p6_output_paths import Directory, read_bounded
+
+        with Directory.open(path.parent) as parent, parent.file(path.name) as src:
+            size = os.fstat(src.fileno()).st_size
+            require(0 < size <= limit and (not exact or size == limit), "file extent")
+            return read_bounded(src, limit, exact=size)
     fd = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
     try:
         info = os.fstat(fd)
@@ -301,9 +309,37 @@ def components(frame):
 
 
 def observe(exe, mode, q, raw):
+    # The camera pilot remains independent of the public synthetic order.
+    return observe_order(exe, mode, q, raw, (
+        "6c1a7c6e1feffde92aac1ef5fad2b3938d07c7c785500d388b798ed3e8c7981d",
+        "919d7076cfeed99799577f56f86656954738e25c636095f7cdff098c4b74a7f2"))
+
+
+class _StoredPlane:
+    """Keep long synthetic histories losslessly without holding 1.69 GB of raw pictures."""
+
+    def __init__(self, data):
+        self.checksum = zlib.crc32(data)
+        self.packed = zlib.compress(data, 1)
+        require(zlib.decompress(self.packed) == data, "history storage")
+
+    def __eq__(self, other):
+        # A checksum can rule out equality. A match still requires the bytes.
+        if self.checksum != other.checksum:
+            return False
+        return (self.packed == other.packed or
+                zlib.decompress(self.packed) == zlib.decompress(other.packed))
+
+
+def observe_order(exe, mode, q, raw, fs3_prefix, *, compact=False):
+    def remember(frame):
+        planes = components(frame)
+        return tuple(map(_StoredPlane, planes)) if compact else planes
+
+    require(len(raw) == 4 * FRAME, "four HD input pictures")
     started = time.monotonic_ns()
     frames = [raw[i:i+FRAME] for i in range(0, len(raw), FRAME)]
-    orders = [tuple(map(components, frames))]
+    orders = [tuple(map(remember, frames))]
     inputs = list(map(sha, frames))
     rows = []
     packet_pin, pixel_pin = hashlib.sha256(), hashlib.sha256()
@@ -330,7 +366,7 @@ def observe(exe, mode, q, raw):
                     if n <= 2:
                         packet_pin.update(packet)
                         pixel_pin.update(fresh)
-                    image = components(fresh)
+                    image = remember(fresh)
                     for key, reference in [("source", orders[0][i]), ("previous", orders[-1][i]),
                                            ("first", orders[1][i] if n > 1 else image)]:
                         for c, plane in enumerate(image):
@@ -344,10 +380,7 @@ def observe(exe, mode, q, raw):
                 orders.append(tuple(current))
                 inputs = [r["output"] for r in rows[-4:]]
                 if q == 6 and n == 2:
-                    require(packet_pin.hexdigest() ==
-                            "6c1a7c6e1feffde92aac1ef5fad2b3938d07c7c785500d388b798ed3e8c7981d" and
-                            pixel_pin.hexdigest() ==
-                            "919d7076cfeed99799577f56f86656954738e25c636095f7cdff098c4b74a7f2",
+                    require((packet_pin.hexdigest(), pixel_pin.hexdigest()) == fs3_prefix,
                             "independent CPU pilot")
             proc.stdin.close()
             require(not proc.stdout.read(1) and proc.wait(timeout=15) == 0, "incomplete sequence")
@@ -363,6 +396,9 @@ def observe(exe, mode, q, raw):
 
 
 def run(exe, folder, mode):
+    require(os.name != "nt", "camera measurement requires the macOS probe")
+    import resource
+
     identity = sha(read_file(exe, 64 * 1024 * 1024))
     raw = one(exe, "prepare", crop(folder), 4 * FRAME)
     require(sha(raw) == NATIVE, "CG709 source")
@@ -388,12 +424,17 @@ def load(path, mode):
             set(obj["trials"]) == set(PROFILES), "report identity")
     digest(obj["probe"])
     integers([obj["driver_peak"], obj["child_peak"]], 2, FRAME, 2 ** 40)
+    validate_trials(obj["trials"], mode, INPUTS)
+    return obj
+
+
+def validate_trials(trials, mode, inputs):
     for q, profile in enumerate(PROFILES, 1):
-        trial = obj["trials"][profile]
+        trial = trials[profile]
         require(set(trial) == {"rows", "start", "period", "matches", "elapsed_ns"} and
                 len(trial["rows"]) == 200, "trial extent")
         integers([trial["elapsed_ns"]], 1, 1, 1000 * 10 ** 9)
-        orders = [INPUTS]
+        orders = [inputs]
         for n in range(1, 51):
             state = [0, 4, 0, 0]
             current = []
@@ -404,7 +445,7 @@ def load(path, mode):
                 check_row(row, mode, q, n, i, orders[-1][i], state)
                 state = row["after"]
                 current.append(row["output"])
-                for key, other in [("source", INPUTS[i]), ("previous", orders[-1][i]),
+                for key, other in [("source", inputs[i]), ("previous", orders[-1][i]),
                                    ("first", orders[1][i] if n > 1 else current[i])]:
                     require((current[i] == other) == all(a[0] == 0 for a in row[key]), "error identity")
                 if n == 1:
@@ -418,7 +459,6 @@ def load(path, mode):
         for pair in trial["matches"]:
             integers(pair, 3, 0, 50)
         require(trial["matches"] == repeated_positions(orders), "position matches")
-    return obj
 
 
 def compare(cpu, apple):
@@ -426,13 +466,19 @@ def compare(cpu, apple):
     for q, profile in enumerate(PROFILES):
         a, b = [v["trials"][profile] for v in (cpu, apple)]
         require((a["start"], a["period"]) == (b["start"], b["period"]), "different history")
-        seal = hashlib.sha256()
         for r, s in zip(a["rows"], b["rows"]):
             require(all(r[k] == s[k] for k in r if k not in ("ns", "rss")), "different replay")
-            stable = {k: v for k, v in r.items() if k not in ("capacity", "ns", "rss")}
-            line = json.dumps(stable, sort_keys=True, separators=(",", ":"), allow_nan=False)
-            seal.update((line + "\n").encode("ascii"))
-        require(seal.hexdigest() == PILOT[q], "different from CPU pilot")
+        require(row_digest(a["rows"]) == PILOT[q], "different from CPU pilot")
+
+
+def row_digest(rows):
+    # Both experiments bind every row, including intermediate generations.
+    seal = hashlib.sha256()
+    for row in rows:
+        stable = {k: v for k, v in row.items() if k not in ("capacity", "ns", "rss")}
+        line = json.dumps(stable, sort_keys=True, separators=(",", ":"), allow_nan=False)
+        seal.update((line + "\n").encode("ascii"))
+    return seal.hexdigest()
 
 
 def pooled(rows, c, key):

@@ -286,3 +286,28 @@ also excludes the inner header and trailer. A missing or changed retained
 sample, incomplete walk or incompatible band layout leaves the comparison
 unavailable. The size mismatch still fails. The [seven fixture pins and
 matrix checks](DECODE_PHASE3B0.md) remain in force.
+
+### 19. Regular CPU builds without the SDK on Apple Silicon
+
+The legacy spatial wrapper includes `upstream/Codec/spatial.h`. Its
+`image.h` and `allocator.h` include chain reaches x86 intrinsics that
+AppleClang cannot compile for arm64. Even on x86_64, calling the wrapper
+without the SDK archive leaves `FilterSpatialQuant16s` and
+`ForwardSpatialBufferSize` unresolved at link time.
+
+In the regular CPU build, `hypercine_wavelet` selects the real wrapper
+only when the `CFHDCodecStatic` target exists. With the SDK disabled,
+`HyperCine_ForwardSpatial2D_Upstream` returns
+`HYPERCINE_STATUS_NOT_SUPPORTED` without touching any buffer.
+`HyperCine_ForwardSpatial2D_CPU` remains available. The `wavelet_sdk_off`
+test links both entry points and checks the refusal, scalar coefficients
+and output padding. The standalone encoder has a separate build path.
+
+```sh
+cmake -S . -B build-sdk-off -DCMAKE_BUILD_TYPE=Release \
+  -DHYPERCINE_BUILD_UPSTREAM=OFF -DHYPERCINE_BUILD_STANDALONE=OFF \
+  -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_BUILD_TESTS=ON
+cmake --build build-sdk-off --config Release
+ctest --test-dir build-sdk-off -C Release --no-tests=error \
+  -R '^(wavelet_sdk_off|upstream_off_configure_contract)$' --output-on-failure
+```

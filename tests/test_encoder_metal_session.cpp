@@ -201,8 +201,7 @@ void RejectNativeInputs(Frontend& frontend, FilmScan3Encoder& gpu, const Planes&
             after.waits==before.waits,"invalid native input touched Metal");
     EqualState(gpu.state(),state);
 }
-void NativeBoundaries() {
-    constexpr int w=128,h=24;
+void NativeBoundaries(int w, int h, std::size_t resident) {
     const auto planes=NativeInput(w,h,1,true);
     auto frontend=MetalNativePlaneFrontend({w,h});
     const auto bgra=MetalFrontend({w,h});
@@ -219,8 +218,10 @@ void NativeBoundaries() {
 
     // The device limit concerns a single resident allocation. Neither the
     // combined caller pitches nor a hypothetical BGRA input is a Metal buffer.
-    constexpr std::size_t largest=2u*w*h;
-    const auto resident=ModelFilmScan3Workspace(w,h).resident_bytes-4u*w*h;
+    const std::size_t largest=2u*w*h;
+    const auto model=ModelFilmScan3Workspace(w,h,0,FilmScan3WorkspaceInput::NativePlanes);
+    Require(model.ok && model.resident_bytes==resident && model.largest_buffer_bytes==largest &&
+            model.buffer_count==41,"native workspace model differs from the fixed limits");
     auto facts=ReadMetalWorkspaceFacts(*frontend);
     auto refuse=[&](const char* reason) {
         SetMetalWorkspaceLimitsForTests(*frontend,facts);
@@ -232,7 +233,10 @@ void NativeBoundaries() {
         }
         const auto after=ReadMetalTiming(*frontend);
         Require(rejected && before.buffer_allocations==after.buffer_allocations &&
-                before.upload_copies==after.upload_copies && before.command_buffers==after.command_buffers,
+                before.workspace_generation==after.workspace_generation &&
+                before.peak_buffer_bytes==after.peak_buffer_bytes &&
+                before.upload_copies==after.upload_copies && before.uploaded_bytes==after.uploaded_bytes &&
+                before.command_buffers==after.command_buffers && before.readback_copies==after.readback_copies,
                 "native workspace refusal missing or late");
     };
     facts.max_buffer_length_bytes=largest-1;
@@ -245,13 +249,20 @@ void NativeBoundaries() {
     const auto before=ReadMetalTiming(*frontend);
     const auto borrowed=frontend->TransformPlanes(planes,false);
     NativeDispatch(before,ReadMetalTiming(*frontend),w,h);
-    Require(borrowed.levels[0][2].bands[0].borrowed!=nullptr,"lost native borrowed band");
+    const auto& ll=borrowed.levels[0][2].bands[0];
+    Require(ll.borrowed && ll.sample_count(),"lost native borrowed band");
+    const AlignedVector<int16_t> snapshot(ll.samples(),ll.samples()+ll.sample_count());
     refuse("aggregated-budget");
+    Require(std::equal(snapshot.begin(),snapshot.end(),ll.samples()),"refusal changed live native LL");
     frontend->ReleaseBorrowedFrame();
     ClearMetalWorkspaceLimitsForTests(*frontend);
     const auto warm=ReadMetalTiming(*frontend);
-    (void)frontend->TransformPlanes(planes,true);
+    const auto retried=frontend->TransformPlanes(planes,true);
     NativeDispatch(warm,ReadMetalTiming(*frontend),w,h);
+    for (int c=0;c<3;++c) EqualActive(retried.color[c],planes[c]);
+    Require(retried.levels[0][2].bands[0].pixels==snapshot,"retry changed native LL");
+    std::cout << "PASS native limits " << w << 'x' << h << " resident=" << resident
+              << " largest=" << largest << '\n';
 }
 std::array<unsigned,36> NativeSequence(int w, int h, bool hashes, EncodingQuality quality) {
     const FilmScan3Geometry geometry{w,h};
@@ -526,7 +537,10 @@ int main(int argc,char** argv) try {
     Require(device.metal_available && device.metal_max_buffer_length_bytes &&
             device.metal_recommended_working_set_bytes,"real Metal device limits unavailable");
     std::cout << "Required Metal device: " << MetalFrontend({128,24})->DeviceName() << '\n';
-    NativeBoundaries();
+    // Independent byte counts for three color planes, 36 bands and two scratch buffers.
+    NativeBoundaries(128,24,34560);
+    NativeBoundaries(1920,1080,23328000);
+    NativeBoundaries(3840,2160,93312000);
     NativeAudit();
     for (auto size : {std::pair<int,int>{128,24},{256,256}})
         for (bool hashes : {true,false})

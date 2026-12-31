@@ -49,9 +49,16 @@ if(HYPERCINE_ENABLE_CUDA)
     )
     target_compile_definitions(hypercine_wavelet PUBLIC HYPERCINE_CUDA_AVAILABLE=1)
 else()
+    # The real wrapper needs both the SDK's x86 headers and the archive.
+    # A static library may otherwise hide missing symbols until first use.
+    if(TARGET CFHDCodecStatic)
+        set(upstream_wavelet_source cpu/upstream_wrapper.cpp)
+    else()
+        set(upstream_wavelet_source cpu/upstream_stub.cpp)
+    endif()
     add_library(hypercine_wavelet STATIC
         cpu/wavelet_cpu.cpp
-        cpu/upstream_wrapper.cpp
+        ${upstream_wavelet_source}
         cuda/wavelet_cuda_stub.cpp
     )
     target_include_directories(hypercine_wavelet PUBLIC
