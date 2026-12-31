@@ -30,7 +30,7 @@ RECEIPTS = (
 
 
 def digest(data):
-    return hashlib.sha256(data).hexdigest()
+    return hashlib.sha256(data.replace(b'\r\n', b'\n')).hexdigest()
 
 
 def mutate(path, change):
@@ -146,6 +146,31 @@ class LedgerContract(unittest.TestCase):
         self.assertEqual(optimized.returncode, 0, optimized.stderr)
         self.assertEqual(normal_path.read_bytes(),
                          optimized_path.read_bytes())
+
+    def test_lf_and_crlf_receipts_derive_the_same_ledger(self):
+        lf = self.copy_evidence()
+        crlf = self.copy_evidence()
+        for name in RECEIPTS:
+            data = (EVIDENCE / name).read_bytes().replace(b'\r\n', b'\n')
+            (lf / name).write_bytes(data)
+            (crlf / name).write_bytes(data.replace(b'\n', b'\r\n'))
+        lf_result, lf_path = self.generate(evidence=lf,
+                                           output=self.root / 'lf.json')
+        crlf_result, crlf_path = self.generate(evidence=crlf,
+                                               output=self.root / 'crlf.json')
+        self.assertEqual(lf_result.returncode, 0, lf_result.stderr)
+        self.assertEqual(crlf_result.returncode, 0, crlf_result.stderr)
+        self.assertEqual(lf_path.read_bytes(), crlf_path.read_bytes())
+        check = self.run_tool(crlf, lf_path, check=True)
+        self.assertEqual(check.returncode, 0, check.stderr)
+
+    def test_crlf_formatted_ledger_passes_check(self):
+        result, output = self.generate()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        crlf = self.root / 'crlf-ledger.json'
+        crlf.write_bytes(output.read_bytes().replace(b'\n', b'\r\n'))
+        check = self.run_tool(EVIDENCE, crlf, check=True)
+        self.assertEqual(check.returncode, 0, check.stderr)
 
     def test_missing_receipt_is_rejected(self):
         evidence = self.copy_evidence()

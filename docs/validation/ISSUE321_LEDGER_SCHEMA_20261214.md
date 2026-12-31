@@ -13,9 +13,10 @@ regenerates or reclassifies a historical artifact.
 ## Invariants
 
 1. **Hashes prove identity, not correctness.** Every row carries its source
-   `docs/evidence/issue321-*.json` and the SHA-256 of the exact bytes that were
-   parsed. That digest binds the receipt's identity; it does not prove codec
-   conformance, bitstream correctness or historical execution.
+   `docs/evidence/issue321-*.json` and the SHA-256 of the committed receipt
+   bytes parsed after CRLF-to-LF normalization, so an LF and a CRLF checkout
+   derive the same digest. That digest binds the receipt's identity; it does
+   not prove codec conformance, bitstream correctness or historical execution.
 2. **Explicit non-PASS states are preserved.** `NOT_MEASURED`,
    `NOT_ESTABLISHED`, `UNPROVEN`, `UNQUALIFIED`, `ASSERTION_ONLY`,
    `INFERRED_FROM_TRACE`, `TOOLCHAIN_VERSION_DRIFT` and `NOT_RUN` never become
@@ -25,8 +26,8 @@ regenerates or reclassifies a historical artifact.
 3. **Fail-closed derivation.** Missing receipts, malformed JSON, unknown
    statuses, changed test counts, removed limitation statements and a promoted
    historical field are rejected with exit code 1. `--check` re-hashes each
-   source receipt and requires the output to be byte-identical to a fresh
-   derivation.
+   source receipt and requires the output, after the same CRLF-to-LF
+   normalization, to be byte-identical to a fresh derivation.
 
 ## Five enforced separations
 
