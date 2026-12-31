@@ -525,16 +525,25 @@ llvmpipe, 8 frames, 1920x1088
 Reading these numbers honestly:
 
 - Batching cuts 32 submits/32 waits to 1/1, and P1's 104 per-frame host copies
-  to 16 for eight frames. The GPU window of the device-resident batch is 4.28 ms
-  (32 dispatches), but end to end is 81.2 fps because the one-time seed and the
-  diagnostic read-back dominate. **No zero-copy claim is derived**: the batch's
-  `host_transfer_bytes` is 0 only once the input is already resident, and the
-  seed that put it there is counted.
-- Diagnostic hashing costs 2.64 s per eight frames on the A2 and 0.10 s on
-  llvmpipe (the harness narrows int32 device values to int16 host values sample
-  by sample), so hashing-on FPS is reported separately and is not the product
-  throughput. The parity hash (`d2bd17f0c83aeed8`) matches the CPU reference
-  frames; the hashing-off hash is from the same buffers before read-back.
+  to 16 for eight frames. The device-resident batch's GPU window is 4.8 ms
+  (32 dispatches), but the reported 81.2 fps is end to end: it includes the
+  one-time upload/seed (`setup_ms`) and the batch (`batch_ms`), not the batch
+  alone. **No zero-copy claim is derived**: the batch's `host_transfer_bytes` is
+  0 only once the input is already resident, and the seed that put it there is
+  counted.
+- With hashing off, `download_color` and `download_bands` are both disabled, so
+  no diagnostic read-back occurs. The printed `hash` is then only the unchanged
+  FNV-1a initial accumulator (`14650fb0739d0383`), not a digest of the output.
+  The separate CPU-parity vectors download and compare color and band planes;
+  they do not make that unchanged accumulator a measurement.
+- With hashing on, the batch downloads color and all four bands and the harness
+  hashes the four downloaded bands for every frame (the 1080p A2 measurement
+  prints `d2bd17f0c83aeed8`). Diagnostic hashing costs 2.64 s per eight frames
+  on the A2 and 0.10 s on llvmpipe (the harness narrows int32 device values to
+  int16 host values sample by sample), so hashing-on FPS is reported separately
+  and is not the product throughput. The separate CPU parity vectors compare
+  downloaded color and band planes bit-exactly with reference data; they do not
+  turn the unchanged hashing-off accumulator into a measurement.
 - Refusals are real: on llvmpipe a 4096x2024 session needs 5 frames to exceed
   the 128 MiB storage range and is refused; on the A2 the same request would
   need 130 frames, beyond the 64-frame cap, and is reported **NOT_REACHABLE**

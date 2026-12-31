@@ -38,6 +38,7 @@
 #include <cstdio>
 #include <cstring>
 #include <exception>
+#include <mutex>
 #include <string>
 #include <thread>
 #include <vector>
@@ -482,6 +483,9 @@ void fake_limit_restriction_arm(const hypercine::vulkan::DeviceInfo& info) {
 // The one-shot tuple is thread-local: two workers arm distinct tuples before
 // either consumes one; the main thread constructs while both are pending and
 // must still see the real limits. Each worker then consumes only its own tuple.
+// The frontend lifetime is serialized in this test: every VulkanFrontend
+// constructor calls open_instance, which writes the same six global g_api
+// function pointers, so concurrent frontends would race on those globals.
 void thread_axis_limit_contract(const hypercine::vulkan::DeviceInfo& info) {
     using hypercine::vulkan::detail::force_next_dispatch_axis_limits;
     const AxisLimits real = actual_axis_limits(info);
@@ -495,6 +499,7 @@ void thread_axis_limit_contract(const hypercine::vulkan::DeviceInfo& info) {
     std::atomic<int> forced{0};
     std::atomic<int> release{0};
     std::atomic<int> failures{0};
+    std::mutex lifetime_mutex;
     bool available[2] = {false, false};
     std::string notes[2];
     std::vector<std::thread> threads;
@@ -503,26 +508,30 @@ void thread_axis_limit_contract(const hypercine::vulkan::DeviceInfo& info) {
             force_next_dispatch_axis_limits(tuples[t][0], tuples[t][1], tuples[t][2]);
             forced.fetch_add(1);
             while (release.load() == 0) std::this_thread::yield();
-            VulkanFrontend vk;
-            available[t] = vk.info().available;
-            if (!available[t]) {
-                notes[t] = vk.info().notes;
-                failures.fetch_add(1);
-                return;
+            std::lock_guard<std::mutex> lock(lifetime_mutex);
+            {
+                VulkanFrontend vk;
+                available[t] = vk.info().available;
+                if (!available[t]) {
+                    notes[t] = vk.info().notes;
+                    failures.fetch_add(1);
+                    return;
+                }
+                if (g_gpu_required &&
+                    (!vk.is_hardware_gpu() || vk.info().software_device)) {
+                    notes[t] = "reopened worker session is not hardware";
+                    failures.fetch_add(1);
+                    return;
+                }
+                if (!axes_equal(vk, expected[t])) failures.fetch_add(1);
             }
-            if (g_gpu_required &&
-                (!vk.is_hardware_gpu() || vk.info().software_device)) {
-                notes[t] = "reopened worker session is not hardware";
-                failures.fetch_add(1);
-                return;
-            }
-            if (!axes_equal(vk, expected[t])) failures.fetch_add(1);
         });
     }
     while (forced.load() != 2) std::this_thread::yield();
     bool main_ok = true;
     std::string main_why;
     {
+        std::lock_guard<std::mutex> lock(lifetime_mutex);
         VulkanFrontend vk;
         if (!vk.info().available) {
             main_ok = false;

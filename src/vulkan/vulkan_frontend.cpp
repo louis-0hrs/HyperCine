@@ -741,14 +741,14 @@ struct VulkanFrontend::Impl : lifetime::Sink {
         return b;
     }
 
-    void barrier(VkCommandBuffer cmd, VkAccessFlags src, VkAccessFlags dst) {
+    void barrier(VkCommandBuffer cmd, VkPipelineStageFlags src_stage, VkAccessFlags src,
+                 VkPipelineStageFlags dst_stage, VkAccessFlags dst) {
         if (!vkCmdPipelineBarrier) throw std::runtime_error("vkCmdPipelineBarrier unavailable");
         VkMemoryBarrier mb{};
         mb.sType = VK_STRUCTURE_TYPE_MEMORY_BARRIER;
         mb.srcAccessMask = src;
         mb.dstAccessMask = dst;
-        vkCmdPipelineBarrier(cmd, VK_PIPELINE_STAGE_ALL_COMMANDS_BIT,
-                             VK_PIPELINE_STAGE_ALL_COMMANDS_BIT, 0,
+        vkCmdPipelineBarrier(cmd, src_stage, dst_stage, 0,
                              1, &mb, 0, nullptr, 0, nullptr);
     }
 
@@ -2209,14 +2209,17 @@ void VulkanFrontend::ResidentSession::SeedResidentInput() {
     State::Command work(*im);
     work.begin();
     const VkCommandBuffer cmd = work.cmd;
-    im->barrier(cmd, VK_ACCESS_HOST_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+    // Host writes into the mapped staging buffer are visible to the copy.
+    im->barrier(cmd, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_WRITE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
     for (int f = 0; f < st.cfg.frames; ++f)
         im->copy(cmd, st.stage, static_cast<VkDeviceSize>(f) * st.stage_frame,
                  st.in, static_cast<VkDeviceSize>(f) * st.in_frame, st.in_frame);
     st.stats.host_transfer_bytes +=
         static_cast<uint64_t>(st.cfg.frames) * st.in_frame;
     st.stats.host_copy_calls += static_cast<uint64_t>(st.cfg.frames);
-    im->barrier(cmd, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+    im->barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     work.submit_and_wait(st.stats);
     st.seeded = true;
 }
@@ -2252,7 +2255,8 @@ void VulkanFrontend::ResidentSession::RunBatch() {
     }
 
     // Staging writes from the host are visible to the transfer stage.
-    im->barrier(cmd, VK_ACCESS_HOST_WRITE_BIT,
+    im->barrier(cmd, VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_WRITE_BIT,
+                VK_PIPELINE_STAGE_TRANSFER_BIT | VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT,
                 VK_ACCESS_TRANSFER_READ_BIT | VK_ACCESS_SHADER_READ_BIT);
     if (st.cfg.input == InputDomain::HostUploaded) {
         for (int f = 0; f < frames; ++f)
@@ -2260,7 +2264,8 @@ void VulkanFrontend::ResidentSession::RunBatch() {
                      st.in, static_cast<VkDeviceSize>(f) * st.in_frame, st.in_frame);
         st.stats.host_transfer_bytes += static_cast<uint64_t>(frames) * st.in_frame;
         st.stats.host_copy_calls += static_cast<uint64_t>(frames);
-        im->barrier(cmd, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        im->barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
     }
 
     const VkDeviceSize y_off = st.in_frame;
@@ -2281,7 +2286,8 @@ void VulkanFrontend::ResidentSession::RunBatch() {
         ci[3] = {st.cb.buffer, static_cast<VkDeviceSize>(f) * st.c_frame, st.c_frame};
         ColorPush cp{w, h, w, w, hw};
         st.dispatch(*im, cmd, st.color, 4, ci, &cp, sizeof(cp), st.plan.color);
-        im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        im->barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 
         VkDescriptorBufferInfo hi[3];
         hi[0] = {st.y.buffer, static_cast<VkDeviceSize>(f) * st.y_frame, st.y_frame};
@@ -2289,7 +2295,8 @@ void VulkanFrontend::ResidentSession::RunBatch() {
         hi[2] = {st.high.buffer, static_cast<VkDeviceSize>(f) * st.low_frame, st.low_frame};
         WavePush hp{w, h, w, hw, hw, 0};
         st.dispatch(*im, cmd, st.wh, 3, hi, &hp, sizeof(hp), st.plan.horizontal);
-        im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        im->barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 
         VkDescriptorBufferInfo vi[3];
         vi[0] = {st.low.buffer, static_cast<VkDeviceSize>(f) * st.low_frame, st.low_frame};
@@ -2297,18 +2304,21 @@ void VulkanFrontend::ResidentSession::RunBatch() {
         vi[2] = {st.hl.buffer, static_cast<VkDeviceSize>(f) * st.band_frame, st.band_frame};
         WavePush vp{hw, h, hw, hw, hw, 0};
         st.dispatch(*im, cmd, st.wv, 3, vi, &vp, sizeof(vp), st.plan.vertical);
-        im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        im->barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 
         vi[0] = {st.high.buffer, static_cast<VkDeviceSize>(f) * st.low_frame, st.low_frame};
         vi[1] = {st.lh.buffer, static_cast<VkDeviceSize>(f) * st.band_frame, st.band_frame};
         vi[2] = {st.hh.buffer, static_cast<VkDeviceSize>(f) * st.band_frame, st.band_frame};
         st.dispatch(*im, cmd, st.wv, 3, vi, &vp, sizeof(vp), st.plan.vertical);
-        im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_SHADER_READ_BIT);
+        im->barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_READ_BIT);
 
         // Diagnostic read-back inside the same submission: it is measured, not free.
         if (st.cfg.download_color) {
             st.stats.diagnostic_bytes_staged += st.y_frame + 2u * st.c_frame;
-            im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            im->barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             im->copy(cmd, st.y, static_cast<VkDeviceSize>(f) * st.y_frame,
                      st.stage, foff + y_off, st.y_frame);
             im->copy(cmd, st.cr, static_cast<VkDeviceSize>(f) * st.c_frame,
@@ -2318,7 +2328,8 @@ void VulkanFrontend::ResidentSession::RunBatch() {
         }
         if (st.cfg.download_bands) {
             st.stats.diagnostic_bytes_staged += 4u * st.band_frame;
-            im->barrier(cmd, VK_ACCESS_SHADER_WRITE_BIT, VK_ACCESS_TRANSFER_READ_BIT);
+            im->barrier(cmd, VK_PIPELINE_STAGE_COMPUTE_SHADER_BIT, VK_ACCESS_SHADER_WRITE_BIT,
+                        VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_READ_BIT);
             im->copy(cmd, st.ll, static_cast<VkDeviceSize>(f) * st.band_frame,
                      st.stage, foff + band_off + 0u * st.band_frame, st.band_frame);
             im->copy(cmd, st.lh, static_cast<VkDeviceSize>(f) * st.band_frame,
@@ -2329,7 +2340,13 @@ void VulkanFrontend::ResidentSession::RunBatch() {
                      st.stage, foff + band_off + 3u * st.band_frame, st.band_frame);
         }
     }
-    im->barrier(cmd, VK_ACCESS_TRANSFER_WRITE_BIT, VK_ACCESS_HOST_READ_BIT);
+    // Only a diagnostic read-back performs transfer writes that the host reads.
+    // With both downloads disabled the batch performs no host read, so the
+    // submission needs only its queue completion before returning.
+    if (st.cfg.download_color || st.cfg.download_bands) {
+        im->barrier(cmd, VK_PIPELINE_STAGE_TRANSFER_BIT, VK_ACCESS_TRANSFER_WRITE_BIT,
+                    VK_PIPELINE_STAGE_HOST_BIT, VK_ACCESS_HOST_READ_BIT);
+    }
     if (im->timestamps)
         im->vkCmdWriteTimestamp(cmd, VK_PIPELINE_STAGE_BOTTOM_OF_PIPE_BIT, im->query_pool, 1);
     work.submit_and_wait(st.stats);
