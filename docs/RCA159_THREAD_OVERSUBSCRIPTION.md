@@ -444,7 +444,7 @@ paths and no raw packet bytes**.
   gradient control without the private packet, not an oracle, not matched-input
   parity, and not a release gate. The gate stays
   `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
-- Negative and mutation controls: the contract test (`17` methods) covers
+- Negative and mutation controls: the contract test (`19` methods) covers
   missing/truncated arms, a packet digest that differs across processes, an
   encode failure, failed children, a removed/non-positive timeout, a hanging
   child killed at the deadline, and label/interval/count mutation checks; all
