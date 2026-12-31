@@ -72,8 +72,10 @@ non-empty before calling the comparison tool:
 
 The corpus may use either the current tiered layout
 (`<quality>/<tier>/manifest.json`, for example `low/1080p-16f/manifest.json`)
-or the legacy `<quality>/manifest.json`. Every packet is checked against both
-its frame record and artifact hash before decoding. Missing files, geometry or
+or the legacy `<quality>/manifest.json`. The requested tier's manifest takes
+precedence when both exist; the legacy layout is only a fallback when that
+manifest is absent. Every packet is checked against both its frame record and
+artifact hash before decoding. Missing files, geometry or
 hash mismatches, decoder failures, unexpected formats and invalid p10 values
 are errors. No substitution or inferred PASS.
 
@@ -165,8 +167,12 @@ reported without choosing a "correct" converter.
 calls `DecodeSample` for every archived packet in order, writing only the sampled
 frames. FFmpeg decodes the same multi-frame AVI and a `select` filter emits the
 same frame indices. The report records stateful and independent SDK hashes,
-FFmpeg hashes, reproducibility, and per-frame p10 statistics. Rate-control state
-that the sequence manifest does not model is not claimed.
+FFmpeg hashes, reproducibility, and per-frame p10 statistics. Every sampled frame
+from every repeat and each independent SDK control must have the expected p10
+byte length and zero upper six bits in every sample before its hash is recorded.
+Malformed output aborts without writing a new report; valid but differing
+repeats are reported as unstable. Rate-control state that the sequence manifest
+does not model is not claimed.
 
 Under the sequence work directory, `ffmpeg-selected-<repeat>.p10` retains the
 complete selected-frame stream from each repeat in decode order. Extracted

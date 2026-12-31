@@ -23,7 +23,15 @@ MUTATIONS = [
  ('image_format', "require(tag != 84 or 1 <= value <= 4, 'IMAGE_FORMAT_RANGE')", 'pass', 'test_header_legality'),
  ('reference_state', "if d['state'] != 'completed':", 'if False:', 'test_reference_missing'),
  ('qualification', "elif not d['qualified']:", 'elif False:', 'test_warning_error_success_false_pass'),
- ('regular_file', "require(stat.S_ISREG(os.fstat(stream.fileno()).st_mode), 'REGULAR_FILE_REQUIRED')", 'pass', 'test_nonregular_descriptor_rejected_before_read'),
+ ('regular_file', "require(stat.S_ISREG(os.fstat(fd).st_mode), 'REGULAR_FILE_REQUIRED')", 'pass', 'test_nonregular_descriptor_rejected_before_read'),
+ ('late_file_check',
+  "        require(stat.S_ISREG(os.fstat(fd).st_mode), 'REGULAR_FILE_REQUIRED')\n        with os.fdopen(fd, 'rb', closefd=False) as stream:",
+  "        with os.fdopen(fd, 'rb', closefd=False) as stream:\n            require(stat.S_ISREG(os.fstat(fd).st_mode), 'REGULAR_FILE_REQUIRED')",
+  'test_nonregular_descriptor_rejected_before_read'),
+ ('descriptor_close', '        os.close(fd)', '        pass', 'test_descriptor_lifetime'),
+ ('descriptor_ownership', "os.fdopen(fd, 'rb', closefd=False)", "os.fdopen(fd, 'rb')", 'test_descriptor_lifetime'),
+ ('directory_admission', "        require(not os.path.isdir(path), 'REGULAR_FILE_REQUIRED')", '        pass', 'test_directory_admission_is_portable'),
+ ('directory_trailing_separator', 'except (PermissionError, FileNotFoundError):', 'except PermissionError:', 'test_directory_admission_is_portable'),
 
  ('framing', "if data[:4] != b'VC-5':", 'if False:', 'test_framing'),
  ('truncation', "require(len(data) % 4 == 0, 'TRUNCATED_SEGMENT')", 'pass', 'test_framing'),
@@ -78,6 +86,14 @@ MUTATIONS = [
  ('read_budget', "require(len(content) <= limit, 'INPUT_BUDGET')", 'pass', 'test_nonregular_and_bounded_file'),
  ('duplicate_json_key', "require(k not in result, 'DUPLICATE_JSON_KEY')", 'pass', 'test_duplicate_context_key'),
 
+ # Report re-derivation receipt checks and their strict JSON type comparison.
+ ('report_object', "require(type(document) is dict, 'REPORT_OBJECT')", 'pass', 'test_report_rederivation_refuses_doctored_claims'),
+ ('report_budget', "require(len(encoded) <= MAX_OUTPUT, 'REPORT_BUDGET')", 'pass', 'test_report_rederivation_refuses_doctored_claims'),
+ ('report_rederivation', "require(encoded == canonical_json(evidence(data, context)), 'REPORT_REDERIVATION_MISMATCH')", 'pass', 'test_report_rederivation_refuses_doctored_claims'),
+ ('report_serialization', "raise Refusal('REPORT_BUDGET') from None", 'pass', 'test_report_serialization_failure_is_a_budget_refusal'),
+ ('report_json', "raise Refusal('REPORT_JSON') from None", 'pass', 'test_report_json_refusals_in_process'),
+ ('cli_arguments', "require(args.input is not None and args.context is not None, 'CLI_ARGUMENTS')", 'pass', 'test_cli_arguments_refused_before_file_access'),
+
  # The two direct raise sites are checks too: the registry scans both, and a
  # silently accepted invalid argument must not exit 2 through a later file error.
  ('unknown_framing', "raise Refusal('UNKNOWN_FRAMING')", 'pass', 'test_framing'),
@@ -96,6 +112,10 @@ MUTATIONS = [
  ('exit_blocked', "else 2 if report['verdict'] == 'BLOCKED' else 3", "else 2 if report['verdict'] == 'FAIL' else 3", 'test_exit_code_matches_verdict'),
  ('refusal_verdict', '"error":"INSPECTION_REFUSED","verdict":"BLOCKED"', '"error":"INSPECTION_REFUSED","verdict":"PASS"', 'test_refusal_report_verdict_is_blocked'),
  ('recursion', "except (OSError, ValueError, TypeError, RecursionError):", "except (OSError, ValueError, TypeError):", 'test_deeply_nested_context_is_refused'),
+
+ # Restoring the old Python-equality comparison must make the type-strict
+ # re-derivation controls red; it rewrites the comparison instead of removing it.
+ ('report_python_equality', "require(encoded == canonical_json(evidence(data, context)), 'REPORT_REDERIVATION_MISMATCH')", "require(document == evidence(data, context), 'REPORT_REDERIVATION_MISMATCH')", 'test_report_rederivation_rejects_nested_type_substitutions'),
 ]
 
 

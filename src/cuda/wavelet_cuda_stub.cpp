@@ -13,6 +13,11 @@ HyperCineStatus HyperCine_GetCUDADeviceInfo(HyperCineCUDADeviceInfo* info) {
     return HYPERCINE_STATUS_NOT_SUPPORTED;
 }
 
+HyperCineStatus HyperCine_GetCUDADeviceInfoEx(HyperCineCUDADeviceInfoEx* info) {
+    (void)info;
+    return HYPERCINE_STATUS_NOT_SUPPORTED;
+}
+
 HyperCineStatus HyperCine_ForwardHorizontal26_CUDA(
     HyperCineTransformBackend backend,
     const int16_t* d_src, int width, int height, int src_stride,

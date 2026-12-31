@@ -72,7 +72,8 @@ class Baseline(unittest.TestCase):
                 with self.subTest(event=event.label, path=path):
                     rows = wem.plan(BASE, wem.replace(event, changed=[path]))
                     self.assertEqual({'cuda-build', 'inventory-gate-selftest',
-                                      'cuda-build-sm52'},
+                                      'cuda-build-sm52',
+                                      'cuda-standalone-build'},
                                      {row.job_id for row in rows
                                       if row.workflow == 'ci-cuda-build.yml'})
 
@@ -91,7 +92,8 @@ class Baseline(unittest.TestCase):
                 with self.subTest(event=event.label, path=path):
                     rows = wem.plan(BASE, wem.replace(event, changed=[path]))
                     self.assertEqual({'cuda-build', 'inventory-gate-selftest',
-                                      'cuda-build-sm52'},
+                                      'cuda-build-sm52',
+                                      'cuda-standalone-build'},
                                      {row.job_id for row in rows
                                       if row.workflow == 'ci-cuda-build.yml'})
 
@@ -109,7 +111,8 @@ class Baseline(unittest.TestCase):
                      for label in labels
                      for path in ('upstream/CMakeLists.txt', 'upstream/Codec/allocator.c')
                      for job in ('cuda-build', 'inventory-gate-selftest',
-                                 'cuda-build-sm52')},
+                                 'cuda-build-sm52',
+                                 'cuda-standalone-build')},
                     {f.detail for f in wem.check_contract(mutant) if f.rule == 'R17'},
                 )
 
@@ -120,10 +123,22 @@ class Baseline(unittest.TestCase):
             rows = wem.plan(BASE, wem.replace(event, changed=['docs/notes.md']))
             self.assertFalse(any(row.workflow == 'ci-cuda-build.yml' for row in rows))
 
+    def test_database_gate_is_scoped_to_its_inputs(self):
+        for event in (wem.scenarios()[0], wem.Event("push", "refs/heads/main", "main", "branch")):
+            for path in ("benchmarks/public/validate.py", "benchmarks/public/submissions/example.json",
+                         "benchmarks/phase3a2c_release_candidate.json",
+                         ".github/workflows/benchmark-database.yml", "docs/notes.md"):
+                with self.subTest(event=event.name, path=path):
+                    jobs = wem.plan(BASE, wem.replace(event, changed=[path]))
+                    self.assertEqual(path != "docs/notes.md",
+                                     any(j.workflow == "benchmark-database.yml" for j in jobs))
+                    self.assertFalse(any(j.workflow == "ci-standalone.yml" for j in jobs))
+
     def test_every_workflow_is_parsed(self) -> None:
         self.assertIn("privacy-guard.yml", BASE)
         self.assertEqual(
             {
+                "benchmark-database.yml",
                 "ci-cpu.yml",
                 "ci-cuda-build.yml",
                 "ci-standalone.yml",
@@ -145,6 +160,7 @@ class NonMacDefaultRoutingPreserved(unittest.TestCase):
             "ci-cuda-build.yml:cuda-build": ["ubuntu-24.04"],
             "ci-cuda-build.yml:inventory-gate-selftest": ["ubuntu-24.04"],
             "ci-cuda-build.yml:cuda-build-sm52": ["ubuntu-24.04"],
+            "ci-cuda-build.yml:cuda-standalone-build": ["ubuntu-24.04"],
             "ci-standalone.yml:standalone [Windows MSVC x64 Release]": ["windows-2022"],
             "ci-standalone.yml:standalone [Linux x64 Release]": ["ubuntu-24.04"],
             "ci-standalone.yml:standalone [Linux x64 ASan UBSan]": ["ubuntu-24.04"],
