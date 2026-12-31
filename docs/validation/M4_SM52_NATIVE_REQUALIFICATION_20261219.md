@@ -1,21 +1,22 @@
 <!-- Copyright (c) 2026 HyperCine Contributors.
      Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE. -->
-# Tesla M4 / SM 5.2 native re-qualification on main 58e43ae9 (2026-12-19)
+# Tesla M4 / SM 5.2 native re-qualification on main 58e43ae9 (2026-12-19) and current-main focused recheck (2026-12-31)
 
 Status: read-only native evidence, issue [#116](https://github.com/louis-0hrs/HyperCine/issues/116), slice S5.
-The native M4 measurements in §1–§10 are dated **2026-12-19** and bound to
-base `main` `58e43ae97ac3f168e5597d3d94f6f7ad3200918a`; they are not
+The full native M4 measurements in §1–§10 are dated **2026-12-19** and bound
+to base `main` `58e43ae97ac3f168e5597d3d94f6f7ad3200918a`; they are not
 measurements of the later current `main`
-`4a024281b4f8af0f72484d3d7065ff3dee46d444` (2026-12-31). §0 records the
+`c6c468ed55a0c213429eb633471f0da8c05b3007` (2026-12-31). §0 records the
 current-main CUDA delta, a native Linux A2 recheck on current `main`, and
-the still-open M4 status.
+the native M4 focused recheck run on current `main`.
 Base: protected `main` `58e43ae97ac3f168e5597d3d94f6f7ad3200918a`
 (tree `684dedf5eccb201166c7ac7595fbfd9d3316f98d`).
 Branch: `test/issue116-m4-native-requalification-20261219`.
 
-This note re-measures the M4 / SM 5.2 native capability matrix, embedded
-`sm_52` device code, driver acceptance and bounded 1080p repeatability on the
-current `main` rather than on the historical October heads. It adds no
+The §1–§10 record re-measures the M4 / SM 5.2 native capability matrix,
+embedded `sm_52` device code, driver acceptance and bounded 1080p
+repeatability on the 2026-12-19 `main` rather than on the historical October
+heads; §0.2 records the focused 2026-12-31 current-main recheck. It adds no
 production-code change, no CMake/CTest change, no workflow change, no
 driver/toolkit installation and no `upstream/` edit. The earlier record in
 `docs/validation/M4_SM52_CAPABILITY_20261025.md` is historical and is not
@@ -26,15 +27,20 @@ serial numbers) are deliberately omitted.
 
 ## 0. Current-main alignment (2026-12-31)
 
-This PR opened on 2026-12-19 against `58e43ae9`. Current `main` at
-2026-12-31 is `4a024281`
-(tree `d8ab06b44f318af643023c86a5f9f6c700bf17a9`). The native build below
-was measured on `da498ac7fe51473b9cee705e3e03bbc895c1fa5a` (tree
+This PR opened on 2026-12-19 against `58e43ae9`. Current `main` at the
+2026-12-31 15:50 close is `c6c468ed`
+(tree `aa825e82e746d051c4ea2aea89e2877622a13943`), after merging #546
+(`c6c468ed`, 2026-12-31 15:50) on top of `4a024281`
+(tree `d8ab06b44f318af643023c86a5f9f6c700bf17a9`). The advance from
+`4a024281` to `c6c468ed` changes no `src/cuda`, `include/hypercine/wavelet.h`,
+CUDA test or CUDA build path; `CMakeLists.txt` only registers two
+compatibility contract tests. The native Linux A2 build below was measured on
+`da498ac7fe51473b9cee705e3e03bbc895c1fa5a` (tree
 `4be86d5bdfd6ccd141c9b0ea8befa5c631a663bd`). The advance from
 `da498ac7` to `4a024281` changes only `.github/`, `ci/` and `docs/`; no
 `src/cuda`, `include/hypercine/wavelet.h`, CUDA test or CMake path changed,
 and an incremental rebuild on `4a024281` was a no-op. Between `58e43ae9`
-and `4a024281` the
+and `c6c468ed` the
 CUDA composition changed in 14 files under `src/cuda/`,
 `include/hypercine/wavelet.h` and the CUDA tests (`+2981/-224`):
 
@@ -50,8 +56,9 @@ CUDA composition changed in 14 files under `src/cuda/`,
   GCC/G++ 13 and `CUDAHOSTCXX=g++-13`; the older GCC 14.2.0 configuration
   quoted in the #35 Linux/A2 report is rejected by this guard.
 
-The M4 numbers in §1–§8 therefore stay attributed to `58e43ae9`
-(2026-12-19) and are not reused as current-main measurements.
+The full M4 numbers in §1–§10 therefore stay attributed to `58e43ae9`
+(2026-12-19) and are not reused as current-main measurements. The separate
+focused current-main M4 run on `c6c468ed` is recorded in §0.2.
 
 ### 0.1 Native Linux A2 recheck on current main (`4a024281`)
 
@@ -95,14 +102,57 @@ Focused subset details:
   temporary paths and fails when the worktree `TMPDIR` is used; the same
   test passed in isolation with `TMPDIR=/tmp`. No CUDA test failed.
 
-### 0.2 M4 / SM 5.2 status on current main
+### 0.2 Native M4 / SM 5.2 focused recheck on current main (`c6c468ed`)
 
-**NOT_RUN / OPEN.** The paired Windows 11 x64 guest holding the Tesla M4
-did not answer during the 2026-12-31 check (node RPC timeout and ICMP
-loss), so no native `sm_52`/CUDA 12.8 execution was repeated on the
-current-main tree. The hosted `sm_52` job from #672 is compile-only. No claim is
-made here that the current-main CUDA changes compile or execute on SM 5.2;
-§1–§8 remain the 2026-12-19 evidence for `58e43ae9` only.
+Hardware was reachable and idle before the run; this is native SM 5.2
+evidence, not Linux/A2 and not a reuse of the 2026-12-19 M4 numbers.
+
+| Field | Value |
+| --- | --- |
+| Tested build head / tree | `c6c468ed55a0c213429eb633471f0da8c05b3007` / `aa825e82e746d051c4ea2aea89e2877622a13943` |
+| Current `main` at report time | `c6c468ed55a0c213429eb633471f0da8c05b3007` / `aa825e82e746d051c4ea2aea89e2877622a13943`; advance `4a024281..c6c468ed` has no CUDA source, CUDA test or CUDA build-path change |
+| Device | NVIDIA Tesla M4, compute capability `5.2`, `8` multiprocessors, `3,953,131,520` B total |
+| `nvidia-smi` before | driver `582.78`, CUDA driver API version `13.0`, `3,840` MiB total, `10` MiB used, `0 %` utilization |
+| Host | Windows 11 Pro `10.0.26100` x64 guest, AMD EPYC 7601, 16 logical processors, 11 GiB RAM |
+| Host compiler | MSVC `19.44.35229.0`; `nvcc` 12.8.93 reports host compiler MSVC `19.44.35229.0`. The `cmake/cuda_host_compiler.cmake` guard only refuses a GNU C++ compiler newer than nvcc's GNU host compiler, so this MSVC path configures without a GNU toolchain. |
+| Build system | CMake `3.31.12`, Ninja `1.13.2` |
+| Configure | Release, `HYPERCINE_ENABLE_CUDA=ON`, `CMAKE_CUDA_ARCHITECTURES=52`, `HYPERCINE_BUILD_UPSTREAM=ON`, `HYPERCINE_BUILD_TESTS=ON`, `HYPERCINE_BUILD_BENCHMARKS=OFF`, CUDA 12.8 `nvcc` |
+| Build | **266/266** Ninja steps, exit `0` |
+| Embedded `sm_52` | `cuobjdump`: probe `3` ELF / `3` PTX, `test_cuda_wavelet` `3`/`3`, `test_cuda_pyramid` `3`/`3`, `hypercine_wavelet.lib` `6`/`6` |
+| Registered tests | **207** |
+| Focused CUDA subset | 12 selected: **7 passed / 4 skipped / 1 failed** (`268.94` s) |
+
+Focused subset details:
+
+- Passed: `cuda_wavelet_tile_bounds_host`, `test_cuda_wavelet`,
+  `test_cuda_pyramid`, `test_entropy_parallel`, `test_hybrid_roundtrip`,
+  `test_entropy_capacity`, `test_phase3a`.
+- Skipped: `test_cuda_device_selection` (named single-device skip, exit `77`;
+  direct run selected `1/1` device, `output_hash=0x6c45b75e726c30e1`) and
+  `test_phase2a`, `test_phase2b`, `test_phase2d` (`BLOCKED_ORACLE`, exit `77`).
+- `test_phase2c` **Failed** in `29.06` s. Its identity rows for 1080p, 4K and
+  8K all reported `reference_decode=EQUAL`; its 8K device-input consolidated
+  gate then failed hard with `UNSUPPORTED_RESOURCE_BOUND: GPU entropy stream 2
+  entropy workspace allocation failed: requested 33178624 B; free 23789568 B
+  of 3953131520 B; CUDA cudaErrorMemoryAllocation (out of memory)`. This is a
+  failure, not a skip, and matches the known 3.8 GB-class capacity boundary.
+- `test_cuda_wavelet` direct run: **2079 / 2079** transform checks bit-exact,
+  `1/1` CUDA device selected; `TWO_GPU_SELECTION` is a named skip on this
+  single-device host.
+- Instrumented build (`HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON`) for
+  `test_cuda_wavelet` and `test_hybrid_roundtrip`: **93/93** Ninja steps,
+  exit `0`; `test_cuda_wavelet`, `test_hybrid_roundtrip` and
+  `cuda_fault_injection_qualification` **3/3 passed** (`10.34` s).
+- One fresh-process `hypercine_m4_resolution_probe identity 1920 1080` run:
+  `ok=0` (`decoder_pixels=0`, `max_diff=219`, `psnr=44.465986`). The encoded
+  packet stages were all `1` (`coeff=len=payload=sample=streamed=multistream=
+  gpulowpass=1`, `mismatch_at=-1`); `gpu_decoded` was the known-correct
+  `c5e0e052be84a807a899d0501fa73f93bbe9d67e0f1c9e5cfdef97a3ffee54a0` while
+  `cpu_decoded` was `d3c31a09448d2912ab769ca67092bb9030df961057f0635efd9b4f0509a115c4`.
+  This is one diagnostic sample of the decoder-pixel instability, not a rate.
+
+No full CTest suite, compute-sanitizer pass or fresh 20-run identity repeat was
+rerun here; §1–§10 remain the dated 2026-12-19 full M4 record for `58e43ae9`.
 
 ## 1. Device, toolchain and host
 
