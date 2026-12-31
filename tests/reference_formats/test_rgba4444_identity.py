@@ -71,7 +71,7 @@ class FamilyIdentityTests(unittest.TestCase):
                                      measured['index_channels']),
             contract.FAMILY_RGB_444)
 
-    def test_matching_four_channel_fixture_is_identity_evidence_only(self):
+    def test_matching_four_channel_fixture_is_band_contract_measurement_only(self):
         sample = build_sample(channels=4, encoded_format=4)
         self.assertEqual(struct.unpack_from('>hH', sample, 4), (2, 4))
         self.assertEqual(struct.unpack_from('>4I', sample, 8),
@@ -80,9 +80,14 @@ class FamilyIdentityTests(unittest.TestCase):
         self.assertEqual(struct.unpack_from('>hH', sample, after_index + 8), (12, 4))
         self.assertEqual(struct.unpack_from('>hH', sample, after_index + 16), (84, 4))
         self.assertEqual(contract.identify_family(4, 4), contract.FAMILY_RGBA_4444)
-        # Matching declarations do not turn the RGB-only probe into RGBA decode.
-        with self.assertRaisesRegex(contract.ContractError, 'RGB_444'):
-            contract.measure_packet(sample)
+        # Matching declarations let the band contract measure the four-plane
+        # geometry; the fourth plane name stays unresolved and this is still
+        # not a pixel or alpha-semantic claim.
+        measured = contract.measure_packet(sample)
+        self.assertEqual(measured['family'], contract.FAMILY_RGBA_4444)
+        self.assertEqual(measured['measured_band_total'], 40)
+        self.assertIsNone(measured['channels'][3]['plane'])
+        self.assertEqual(measured['channels'][3]['plane_name_status'], 'unresolved')
 
     def test_rgb_measurement_refuses_both_count_mismatch_directions(self):
         # These fixtures carry the RGB tag: the measurement refuses mismatched

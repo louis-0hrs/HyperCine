@@ -9,7 +9,7 @@
 //   T4-EXTENT    publish_plane rejects a short pitched span   -> T4-extent
 //   T4-BUDGET    the generation refuses the plane that does   -> T4-budget
 //                not fit
-//   T4-KEY       a foreign channel or level is not a plane    -> T4-key
+//   T4-KEY       a foreign channel, level or highpass is not a plane -> T4-key
 //   T4-STALE     a read named for another generation is empty -> T4-stale
 //   T4-IDENTITY  V is not U, and band 1 is not band 0         -> T4-identity
 //   T4-GEOMETRY  a wider claim is not this plane              -> T4-geometry
@@ -426,8 +426,9 @@ void rule_budget(std::size_t workers) {
                 : std::string(detail));
 }
 
-// Guard (T4-KEY): channel 3, wavelet level 3, and a wavelet4 highpass are not
-// planes. The version stays 0 and nothing is retained.
+// Guard (T4-KEY): channel 3, wavelet level 3, and a wavelet2 highpass are not
+// planes. Wavelet4 bands 0..3 are temporal inputs (slice 3), but wavelet2 has
+// only its band-0 lowpass. The version stays 0 and nothing is retained.
 void rule_key(std::size_t workers) {
     auto attempt = [&](TaskKey key, int* refused, int* error, int* owned_planes) {
         std::atomic<int> local_refused{0};
@@ -453,7 +454,7 @@ void rule_key(std::size_t workers) {
     const bool channel = attempt(TaskKey{3, 0, 5, 0, 0}, &channel_refused, &channel_error, &channel_empty);
     const bool level = attempt(TaskKey{0, 0, 3, 0, 0}, &level_refused, &level_error, &level_empty);
     const bool highpass =
-        attempt(TaskKey{0, 0, 4, 0, 1}, &highpass_refused, &highpass_error, &highpass_empty);
+        attempt(TaskKey{0, 0, 2, 0, 1}, &highpass_refused, &highpass_error, &highpass_empty);
     const bool ok = channel && level && highpass;
     char detail[256];
     std::snprintf(detail, sizeof detail,
@@ -461,7 +462,7 @@ void rule_key(std::size_t workers) {
                   channel_refused, channel_error, level_refused, level_error, highpass_refused,
                   highpass_error);
     required("T4-key", ok,
-             ok ? "channel 3, level 3 and wavelet4 band 1 were not published" : std::string(detail));
+             ok ? "channel 3, level 3 and wavelet2 band 1 were not published" : std::string(detail));
 }
 
 // Guard (T4-IDENTITY): the bytes may exist and still be the wrong edge.

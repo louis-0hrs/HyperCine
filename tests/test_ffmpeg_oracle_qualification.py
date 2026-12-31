@@ -640,6 +640,21 @@ class DescendantProcessStateTest(unittest.TestCase):
                 DescendantLivenessTest().wait_for_linux_descendant_exit(
                     4242, time.monotonic() - 1)
 
+    def test_zombie_task_ends_the_wait(self):
+        # A task that has exited but is not yet reaped still has an entry in state Z.
+        with mock.patch.object(Path, 'read_text',
+                               return_value='4242 (python) Z 1 4242 4242 0 -1 4194560'):
+            self.assertEqual(self.probe(), 'Z')
+            DescendantLivenessTest().wait_for_linux_descendant_exit(
+                4242, time.monotonic() - 1)
+
+    def test_dead_task_state_ends_the_wait(self):
+        with mock.patch.object(Path, 'read_text',
+                               return_value='4242 (python) X 1 4242 4242 0 -1 4194560'):
+            self.assertEqual(self.probe(), 'X')
+            DescendantLivenessTest().wait_for_linux_descendant_exit(
+                4242, time.monotonic() - 1)
+
 
 if __name__ == '__main__':
     unittest.main(verbosity=2)

@@ -62,8 +62,18 @@ void Export(const std::filesystem::path& dir,int index,const AlignedVector<uint8
     Write(stem.string()+".cfhd",frame.sample.data(),frame.sample.size());
     const auto color=ConvertFilmScan3Bgra(input.data(),input.size(),3840,2160,15360);
     std::ofstream f(stem.string()+".reference.yuv",std::ios::binary);
-    for(int c:{0,2,1})for(int y=0;y<color[c].height;++y)for(int x=0;x<color[c].width;++x) {
-        const auto v=static_cast<uint16_t>(color[c].pixels[y*color[c].stride+x]);f.put(static_cast<char>(v));f.put(static_cast<char>(v>>8));
+    std::vector<char> row;
+    for(int c:{0,2,1}) {
+        const auto& plane=color[c];
+        row.resize(static_cast<std::size_t>(plane.width)*2);
+        for(int y=0;y<plane.height;++y) {
+            for(int x=0;x<plane.width;++x) {
+                const auto v=static_cast<uint16_t>(plane.pixels[y*plane.stride+x]);
+                row[static_cast<std::size_t>(x)*2]=static_cast<char>(v);
+                row[static_cast<std::size_t>(x)*2+1]=static_cast<char>(v>>8);
+            }
+            f.write(row.data(),static_cast<std::streamsize>(row.size()));
+        }
     }
     Require(bool(f),"reference write");
     std::ofstream report(stem.string()+".json");

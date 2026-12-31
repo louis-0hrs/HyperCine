@@ -49,12 +49,13 @@ struct SignedPlaneDesc {
 // kOwnedBufferAlign; a caller-supplied descriptor that does not is rejected here
 // rather than at the consuming kernel. Pitch alignment and the byte extent apply
 // in every case. lowpass_output admits the doubled UPPER BOUNDS (960x540);
-// it does not prove that a plane is doubled. The predicate is `wavelet == 4`
-// (or `key.level == 4`), which is an eligibility tag, so a level-4 task may
-// legally publish a non-doubled plane such as 480x270. Exact doubling is
-// enforced downstream by consume_wavelet5_lowpass(), which requires
+// it does not prove that a plane is doubled. The predicate is `wavelet == 4 ||
+// wavelet == 2` (or `key.level == 4 || key.level == 2`), which is an
+// eligibility tag, so a level-4 task may legally publish a non-doubled plane
+// such as 480x270. Exact doubling is enforced downstream by
+// consume_wavelet5_lowpass() and InverseWavelet4To2Descale(), which require
 // output.width == band.width * 2 and the same for height, and the scalar
-// primitive repeats that check. Do not read this bound as a doubling
+// primitives repeat that check. Do not read this bound as a doubling
 // assertion; a graph-level doubling rule would need the producer's declared
 // input extent, which publish_plane() does not carry.
 // Legacy small synthetic lowpass records keep their existing lower bounds.
@@ -88,9 +89,11 @@ inline PlaneStatus check_signed_plane(const SignedPlaneDesc& plane,
 // TaskKey layout for this attachment (synthetic, one frame):
 //   channel   = 0 Y, 1 V, 2 U. V and U are not interchangeable.
 //   transform = 0 (spatial scale; not a second filter)
-//   level     = wavelet length (5 for the four inputs, 4 for the lowpass)
+//   level     = wavelet length: 5 for the four spatial inputs, 4 for the
+//               spatial lowpass and the four temporal inputs, 2 for the
+//               temporal lowpass
 //   frame     = 0
-//   band      = 0..3 on wavelet5 inputs, 0 on the lowpass output
+//   band      = 0..3 on wavelet5 and wavelet4 inputs, 0 on the lowpass outputs
 enum class EdgeStatus {
     Match = 0,
     Plane,
@@ -111,13 +114,17 @@ struct PlaneEdge {
 
 inline EdgeStatus match_plane_edge(const PlaneEdge& edge, const TaskKey& key, Generation graph,
                                    bool require_data_align = true) noexcept {
-    if (check_signed_plane(edge.plane, require_data_align, edge.wavelet == 4) != PlaneStatus::Ok)
+    if (check_signed_plane(edge.plane, require_data_align,
+                           edge.wavelet == 4 || edge.wavelet == 2) != PlaneStatus::Ok)
         return EdgeStatus::Plane;
     if (!(edge.generation == graph)) return EdgeStatus::Generation;
     if (edge.channel > 2 || edge.channel != key.channel) return EdgeStatus::Channel;
-    if (edge.wavelet != key.level || (edge.wavelet != 5 && edge.wavelet != 4))
+    if (edge.wavelet != key.level ||
+        (edge.wavelet != 5 && edge.wavelet != 4 && edge.wavelet != 2))
         return EdgeStatus::Wavelet;
-    if (edge.band > 3 || edge.band != key.band) return EdgeStatus::Band;
+    // The wavelet2 lowpass has band 0 only; wavelet5 and wavelet4 carry bands 0..3.
+    if (edge.band > 3 || edge.band != key.band || (edge.wavelet == 2 && edge.band != 0))
+        return EdgeStatus::Band;
     if (key.transform != 0 || key.frame != 0) return EdgeStatus::Scale;
     return EdgeStatus::Match;
 }

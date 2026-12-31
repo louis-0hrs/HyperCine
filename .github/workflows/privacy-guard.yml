@@ -17,6 +17,14 @@ jobs:
     name: Installed privacy hooks (Windows)
     runs-on: windows-2022
     timeout-minutes: 15
+    # This job inspects no history: it runs the hook unit tests without a
+    # commit-range argument, so cancelling a superseded run of the same PR
+    # loses only a stale checkout's test. publication-privacy stays without
+    # concurrency on purpose: a cancelled push run would leave every commit
+    # in its range scanned by no run at all.
+    concurrency:
+      group: ${{ github.workflow }}-windows-hooks-${{ github.event.pull_request.number || github.ref }}
+      cancel-in-progress: true
     steps:
       - name: Checkout repository
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4.4.0
