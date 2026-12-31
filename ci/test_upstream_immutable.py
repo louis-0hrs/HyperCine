@@ -95,6 +95,7 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/validation/WINDOWS_FS3_STAGES_20261230.md',
     'docs/validation/WINDOWS_PROFILE_REFERENCE_PLAN_20261027.md',
     'docs/validation/WINDOWS_QUALIFICATION_20261027.md',
+    'docs/validation/early_immutable_preflight_363_20261214.md',
     'docs/validation/frozen_reference_gates_363_windows_20261209.md',
     'tests/reference_rgb444/README.md',
 })

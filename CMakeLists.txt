@@ -251,7 +251,9 @@ function(hypercine_register_sdk_free_contracts)
             "${PROJECT_SOURCE_DIR}/tests/test_metal_packet_capture.py"
             "${PROJECT_SOURCE_DIR}/docs/validation/metal-packet-capture-381-20261117.json"
             "${PROJECT_SOURCE_DIR}/docs/validation/metal-packet-capture-381-20261118.json"
-            "${PROJECT_SOURCE_DIR}/tests/compatibility/matrix.json")
+            "${PROJECT_SOURCE_DIR}/tests/compatibility/matrix.json"
+            "${PROJECT_SOURCE_DIR}/tests/compatibility/matrix-windows-ffmpeg-9.0.2.json"
+            "${PROJECT_SOURCE_DIR}/tests/test_compat_windows_matrix.py")
         if(NOT EXISTS "${required_file}" OR IS_DIRECTORY "${required_file}")
             message(FATAL_ERROR "Required compatibility contract file missing: ${required_file}")
         endif()
@@ -265,6 +267,14 @@ function(hypercine_register_sdk_free_contracts)
             --verify "${contracts}/compatibility/matrix.json" --fixtures "${contracts}/fixtures")
     set_tests_properties(compat_qualification_matrix compat_qualification_matrix_optimized
         compat_qualification_committed_matrix PROPERTIES LABELS "contract" TIMEOUT 300)
+    # #381: the Windows FFmpeg 9.0.2 record is re-derived, never regenerated.
+    add_test(NAME compat_qualification_windows_record
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_compat_windows_matrix.py")
+    add_test(NAME compat_qualification_windows_record_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_compat_windows_matrix.py")
+    set_tests_properties(compat_qualification_windows_record
+        compat_qualification_windows_record_optimized PROPERTIES
+        LABELS "contract" TIMEOUT 120)
     # #34 S6: fixed-function video ASIC adapters (NVENC/AMF/oneVPL/VideoToolbox)
     # stay outside the CFHD sample path. The contract binds the architecture
     # page to tests/compatibility/asic-boundary.json and scans the product and
@@ -1500,6 +1510,22 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_filmscan3_cpu_parity PROPERTIES
                 LABELS "vulkan;gpu-required"
                 SKIP_RETURN_CODE 77)
+            # Issue #420: that skip is honest on a device-less host, but a
+            # required run that refuses and one that was never asked both end up
+            # as a skip. This control runs the same binary with and without
+            # --gpu-required and binds the two results, so a required run that
+            # degrades to a skip fails instead of disappearing.
+            add_test(NAME vulkan_filmscan3_device_refusal_control
+                COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/tests/test_vulkan_device_refusal.py"
+                $<TARGET_FILE:test_vulkan_filmscan3>)
+            add_test(NAME vulkan_filmscan3_device_refusal_control_optimized
+                COMMAND "${Python3_EXECUTABLE}" -B -O
+                "${PROJECT_SOURCE_DIR}/tests/test_vulkan_device_refusal.py"
+                $<TARGET_FILE:test_vulkan_filmscan3>)
+            set_tests_properties(vulkan_filmscan3_device_refusal_control
+                vulkan_filmscan3_device_refusal_control_optimized PROPERTIES
+                LABELS "vulkan;negative-control" TIMEOUT 1800)
             # #647: synthetic reopened-session identity decisions, no device needed.
             add_test(NAME vulkan_filmscan3_identity_self_test
                 COMMAND test_vulkan_filmscan3 --identity-self-test)
