@@ -206,6 +206,30 @@ bool CheckOldDeviceInfoGuardBytes() {
     return true;
 }
 
+// Sentinel/guard transfers in the CUDA API checks are evidence: a failed
+// cudaMemcpy must fail the check instead of comparing stale bytes as intact.
+cudaError_t SentinelCopy(void* dst, const void* src, size_t bytes,
+                         cudaMemcpyKind kind) {
+    const cudaError_t status = cudaMemcpy(dst, src, bytes, kind);
+    if (status != cudaSuccess) (void)cudaGetLastError();
+    return status;
+}
+
+template <typename Copy, typename Invoke>
+bool RunSentinelGuard(Copy&& copy, void* device_word, int16_t sentinel,
+                      Invoke&& invoke, int16_t* observed) {
+    if (copy(device_word, &sentinel, sizeof(sentinel), cudaMemcpyHostToDevice) !=
+        cudaSuccess) {
+        return false;
+    }
+    invoke();
+    if (copy(observed, device_word, sizeof(*observed), cudaMemcpyDeviceToHost) !=
+        cudaSuccess) {
+        return false;
+    }
+    return *observed == sentinel;
+}
+
 } // anonymous namespace
 
 int main() {
@@ -632,16 +656,19 @@ int main() {
                   HYPERCINE_STATUS_INVALID_ARGUMENT,
                   "ForwardPyramid rejects null d_src");
         const int16_t sentinel = 0x5A5A;
-        cudaMemcpy(d_dummy, &sentinel, sizeof(sentinel), cudaMemcpyHostToDevice);
-        check_api(HyperCine_ForwardPyramid_CUDA(
-                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
-                      2, levels, 0, nullptr) ==
-                  HYPERCINE_STATUS_INVALID_ARGUMENT,
-                  "ForwardPyramid rejects invalid level 1 before launching level 0");
         int16_t after_sentinel = 0;
-        cudaMemcpy(&after_sentinel, d_dummy, sizeof(after_sentinel), cudaMemcpyDeviceToHost);
-        check_api(after_sentinel == sentinel,
-                  "ForwardPyramid leaves level 0 output untouched on level 1 validation failure");
+        const bool sentinel_ok = RunSentinelGuard(
+            SentinelCopy, d_dummy, sentinel,
+            [&]() {
+                check_api(HyperCine_ForwardPyramid_CUDA(
+                              HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                              2, levels, 0, nullptr) ==
+                              HYPERCINE_STATUS_INVALID_ARGUMENT,
+                          "ForwardPyramid rejects invalid level 1 before launching level 0");
+            },
+            &after_sentinel);
+        check_api(sentinel_ok,
+                  "ForwardPyramid sentinel upload/readback succeeds and leaves level 0 output untouched on level 1 validation failure");
 
         // ------------------- Error-path and very-large-dimension checks -------------------
         constexpr int kIntMax = (std::numeric_limits<int>::max)();
@@ -862,31 +889,75 @@ int main() {
         levels[1] = { d_dummy, d_dummy, d_dummy, d_dummy, 8, 8,
                       kIntMax, 4, 4, 4, 1, 1, 1, 1 };
         const int16_t guard_value = static_cast<int16_t>(0x3C3C);
-        cudaMemcpy(d_dummy, &guard_value, sizeof(guard_value), cudaMemcpyHostToDevice);
-        check_api(HyperCine_ForwardPyramid_CUDA(
-                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
-                      2, levels, 0, nullptr) ==
-                  HYPERCINE_STATUS_INVALID_ARGUMENT,
-                  "ForwardPyramid rejects level 1 extent overflow before launching level 0");
         int16_t after_overflow_guard = 0;
-        cudaMemcpy(&after_overflow_guard, d_dummy, sizeof(after_overflow_guard),
-                   cudaMemcpyDeviceToHost);
-        check_api(after_overflow_guard == guard_value,
-                  "ForwardPyramid leaves level 0 output untouched on level 1 extent overflow");
+        const bool overflow_guard_ok = RunSentinelGuard(
+            SentinelCopy, d_dummy, guard_value,
+            [&]() {
+                check_api(HyperCine_ForwardPyramid_CUDA(
+                              HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 16, 16, 16,
+                              2, levels, 0, nullptr) ==
+                              HYPERCINE_STATUS_INVALID_ARGUMENT,
+                          "ForwardPyramid rejects level 1 extent overflow before launching level 0");
+            },
+            &after_overflow_guard);
+        check_api(overflow_guard_ok,
+                  "ForwardPyramid guard upload/readback succeeds and leaves level 0 output untouched on level 1 extent overflow");
 
         // A rejected very-large request must not write the destination.
-        cudaMemcpy(d_dummy, &guard_value, sizeof(guard_value), cudaMemcpyHostToDevice);
-        check_api(HyperCine_InverseSpatial2D_CUDA(
-                      HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 100000,
-                      d_dummy, 100000, d_dummy, 100000, d_dummy, 100000,
-                      100000, 100000, d_dummy, 200000, nullptr) ==
-                  HYPERCINE_STATUS_INVALID_ARGUMENT,
-                  "InverseSpatial2D rejects overflow extent");
         int16_t after_overflow_dst = 0;
-        cudaMemcpy(&after_overflow_dst, d_dummy, sizeof(after_overflow_dst),
-                   cudaMemcpyDeviceToHost);
-        check_api(after_overflow_dst == guard_value,
-                  "InverseSpatial2D leaves destination untouched on overflow rejection");
+        const bool overflow_dst_ok = RunSentinelGuard(
+            SentinelCopy, d_dummy, guard_value,
+            [&]() {
+                check_api(HyperCine_InverseSpatial2D_CUDA(
+                              HYPERCINE_BACKEND_CUDA_REFERENCE, d_dummy, 100000,
+                              d_dummy, 100000, d_dummy, 100000, d_dummy, 100000,
+                              100000, 100000, d_dummy, 200000, nullptr) ==
+                              HYPERCINE_STATUS_INVALID_ARGUMENT,
+                          "InverseSpatial2D rejects overflow extent");
+            },
+            &after_overflow_dst);
+        check_api(overflow_dst_ok,
+                  "InverseSpatial2D guard upload/readback succeeds and leaves destination untouched on overflow rejection");
+
+        // Negative witness: a failed sentinel upload or readback must fail
+        // closed. An upload failure prevents the guarded call; a readback
+        // failure fails the guard instead of accepting stale bytes.
+        {
+            const int16_t witness_sentinel = static_cast<int16_t>(0x7E7E);
+            int16_t witness_observed = 0;
+            bool upload_failure_invoked = false;
+            auto upload_fail_copy = [](void*, const void*, size_t,
+                                       cudaMemcpyKind) {
+                (void)cudaGetLastError();
+                return cudaErrorInvalidValue;
+            };
+            const bool upload_failure_rejected = !RunSentinelGuard(
+                upload_fail_copy, d_dummy, witness_sentinel,
+                [&]() { upload_failure_invoked = true; }, &witness_observed);
+            check_api(upload_failure_rejected && !upload_failure_invoked,
+                      "negative witness: failed sentinel upload cudaMemcpy status fails closed before the guarded call");
+
+            int witness_copy_calls = 0;
+            auto readback_fail_copy = [&](void* dst, const void* src,
+                                          size_t bytes, cudaMemcpyKind kind) {
+                ++witness_copy_calls;
+                if (witness_copy_calls == 2) {
+                    (void)cudaGetLastError();
+                    return cudaErrorInvalidValue;
+                }
+                return cudaMemcpy(dst, src, bytes, kind);
+            };
+            // Seed the host word with the sentinel so only the failed readback
+            // status can distinguish this negative witness.
+            witness_observed = witness_sentinel;
+            bool readback_failure_invoked = false;
+            const bool readback_failure_rejected = !RunSentinelGuard(
+                readback_fail_copy, d_dummy, witness_sentinel,
+                [&]() { readback_failure_invoked = true; }, &witness_observed);
+            check_api(readback_failure_rejected && readback_failure_invoked &&
+                          witness_copy_calls == 2,
+                      "negative witness: failed sentinel readback cudaMemcpy status fails closed after the guarded call");
+        }
 
 #ifdef HYPERCINE_CUDA_TEST_FAULT_INJECTION
         // Deterministic allocation failures and async-to-sync fallback in the
