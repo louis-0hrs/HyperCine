@@ -704,6 +704,20 @@
         }
       },
       "index_after": 1
+    },
+    {
+      "pr": 541,
+      "source": "2648596171c2e5bc4df1f4f2e328cb7b2596ecc1",
+      "scope": "#363 S2 Draft (#541): the unchanged frozen-reference verifier runs before Configure/Build on the non-Mac standalone lanes.",
+      "workflow": "ci-standalone.yml",
+      "job": "standalone",
+      "before": null,
+      "after": {
+        "name": "Verify upstream immutability",
+        "if": "runner.os != 'macOS'",
+        "run": "python ci/check_upstream_immutable.py"
+      },
+      "index_after": 3
     }
   ],
   "job_additions": [
