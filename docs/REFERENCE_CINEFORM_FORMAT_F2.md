@@ -131,6 +131,8 @@ cross-run byte gate.
 - Raw corpora are not part of the Git tree. Verify transferred copies with `--verify`.
 - The CTest additions cover only the tier label (list and invalid-value rejection); the 4K matrix
   itself stays an on-demand run because of its size.
+- Qualified use and open items for this F2 stage are collected in the
+  [format corpus ledger](validation/FORMAT_CORPUS_LEDGER_20261215.md).
 
 ## 6. Storage and transfer
 
