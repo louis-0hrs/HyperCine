@@ -368,6 +368,8 @@ void CheckPublicAviAdmission(const Bytes& control, const Bytes& control_golden) 
         }
         return packet;
     };
+    int admitted_count = 0;
+    int refused_count = 0;
     const auto admitted = [&](const Bytes& packet) {
         Require(status(packet) == DecodeError::None, "admitted control parser");
         DecodeError error{};
@@ -375,10 +377,12 @@ void CheckPublicAviAdmission(const Bytes& control, const Bytes& control_golden) 
         Require(ticket && error == DecodeError::None, "admitted control queue");
         CheckPicture(decoder, ticket, 3, control_golden);
         Require(decoder.ReleaseOutput(ticket), "admitted control release");
+        ++admitted_count;
     };
     const auto refused = [&](const Bytes& packet, DecodeError expected = DecodeError::InvalidSample) {
         Require(status(packet) == expected, "refused control parser");
         Failure(decoder, packet.data(), packet.size(), expected);
+        ++refused_count;
     };
     // Positive input-format hints are accepted from the upstream threshold 100.
     admitted(variant(71, 100, {}));
@@ -461,8 +465,10 @@ void CheckPublicAviAdmission(const Bytes& control, const Bytes& control_golden) 
     }
     Require(frames == 24 && pictures == 96 && pos == 6868704 && avi.size() - pos == 392,
             "public AVI admission counts");
-    std::cout << "CPU-HOST-ADMISSION: 10 accepted metadata variants pixel-exact against the SDK control; "
-                 "10 refusals; 24 public AVI packets at 4 stops Ready (" << pictures << " pictures)\n";
+    std::cout << "CPU-HOST-ADMISSION: " << admitted_count
+              << " accepted metadata variants pixel-exact against the SDK control; "
+              << refused_count << " refusals; " << frames
+              << " public AVI packets at 4 stops Ready (" << pictures << " pictures)\n";
 }
 
 // Independent flat, affine and detail packets exercise the complete parser and CPU path.

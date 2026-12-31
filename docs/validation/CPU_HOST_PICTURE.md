@@ -213,6 +213,20 @@ the [public AVI audit](macos-decode-p7/public-native-boundary-20261230.md)
 predates this parser change, and its manual refusal observation remains a
 separate follow-up.
 
+Decision record (2026-12-31): the positive input-format tag (71) is accepted
+for every value at or above the upstream threshold 100, not only 100 or 120,
+because the frozen upstream writer emits that required form for source-format
+hints (`COLOR_FORMAT_INPUT_FORMAT_TAG_REQUIRED`). Values below 100 are
+accepted only in the optional-signed form; positive values below 100 are
+refused. The profile still requires encoded format (+84) to be 1, so admission
+of the advisory hint does not change the coded format or sample processing.
+Encoded channel count (92) is accepted only as optional-signed 1..2 and
+channel number (93) only as optional-signed 0..1, each at most once before the
+channels, with index below count when both are present. These channel values
+are advisory admission metadata: they do not alter coded samples and are not
+surfaced by the API, so callers cannot read channel identity from a decoded
+picture. Positive 92/93, duplicates and out-of-range values remain refusals.
+
 The facade regression mutates each of the eight fields from the independent
 HOLD review separately. Each yields a Failed ticket with neither host nor
 device output, releases successfully, and leaves a retained Ready ticket
@@ -221,16 +235,22 @@ channel, stage completeness, duplicates, sign and height disagreement, and
 exact pixels when only the advisory scales are changed.
 
 The same facade regression now also checks the input-format and channel
-admission controls: positive input format 100 and 120, optional-signed channel
-metadata alone and combined, and refusal of +71 below 100, unsigned 92/93,
-duplicates, out-of-range counts or indices and an index at or above the count.
+admission controls: 9 accepted metadata variants (positive input format 100
+and 120, optional-signed channel metadata alone and combined) and 12 refusal
+controls (+71 below 100, unsigned 92/93, duplicates, out-of-range counts or
+indices and an index at or above the count). The printed admission marker uses
+counters incremented after each completed accepted/refused check, so the
+reported numbers are derived from executed controls rather than literals.
 Each accepted metadata variant must reproduce the existing SDK p10 control
 picture exactly. All 24 packets of the frozen public
 `upstream/Example/videos/CFHDsample422.AVI` must parse in the CPU profile and
-decode Ready at Full, Half, Quarter and Eighth with the expected geometry and
-p10 range. That structural and API admission check is not a new pixel or
-product qualification; the independent 24-picture reconstruction evidence
-remains the separate [#381 manual diagnostics](WINDOWS_AVI_CPU_LAYERS_20261230.md).
+decode Ready at 96 output pictures (24 packets at Full, Half, Quarter and
+Eighth) with the expected geometry and p10 sample range. Those 96 Ready
+pictures are a structural/API admission check only: the test checks ticket
+state, output descriptors, plane geometry and p10 range, not pixel equivalence
+against the AVI reference or a product/conformance qualification. The
+independent 24-picture reconstruction evidence remains the separate
+[#381 manual diagnostics](WINDOWS_AVI_CPU_LAYERS_20261230.md).
 
 ## Deliberate limits
 
