@@ -73,17 +73,22 @@ is the fail-closed refusal.
 and with `--gpu-required` — and binds the two results:
 
 * not required: 0 (parity PASS) or 77 (no device), nothing else
-* required: 0 (parity PASS) or 1 (documented refusal), **never 77**
-* a refusal must be the documented no-Vulkan-device refusal of both runs, so
-  a host without a Vulkan physical device cannot be mistaken for a device
-  that passed
+* required: 0 (real parity on GPU hardware) or 1 (documented device-less or
+  software-device refusal), **never 77**
+* a device-less refusal must be the documented no-Vulkan-device refusal of both
+  runs, so a host without a Vulkan physical device cannot be mistaken for a
+  device that passed
+* on a software Vulkan device (llvmpipe), the non-required run may pass, but
+  the required run must report `GPU REQUIRED run: FAIL (selected device is not
+  GPU hardware)`, never exit 0; the two runs must agree on software vs hardware
 * a parity mismatch stays a failure, and a fake PASS without a device line is
   rejected
 
 Registered as `vulkan_filmscan3_device_refusal_control` and
 `..._optimized` (labels `vulkan;negative-control`). It is device-independent:
-on a host with a Vulkan physical device both runs reach the parity harness,
-on a host without one the required run must refuse.
+on a host with GPU hardware both runs reach the parity harness, on a
+software-only host the required run must refuse, and on a host without a
+Vulkan physical device the required run must refuse.
 
 ### Causal controls (deterministic, disposable synthetic children)
 
@@ -101,6 +106,11 @@ The last column is the defect this control closes. On the existing registration
 alone, a required run that degrades to a skip and a run that prints a PASS
 without ever naming a device are both recorded as success; the control rejects
 each. Only the third regression was already caught by the exit code.
+
+Follow-up 2026-12-31: the control now also rejects a software device counted as
+a GPU-required success and accepts the documented software-device refusal.
+Deterministic cases cover both, and the real binary was exercised with the
+llvmpipe ICD (`--gpu-required` exits 1 with the hardware refusal line).
 
 Against the real binary the control passes on this host and states which
 evidence it produced:

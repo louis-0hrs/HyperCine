@@ -22,6 +22,9 @@ host with a device and on a device-less one:
   * required:     0 (real parity) or 1 (documented refusal), never 77
   * a refusal must be the documented refusal of a device-less host, and the
     non-required run must have reported the same absence
+  * on a software Vulkan device (llvmpipe) the non-required run may pass, but
+    the required run must fail with the documented non-GPU-hardware refusal,
+    never exit 0: software execution is not a GPU-hardware pass
   * a parity mismatch stays a failure here as well, never a PASS
 
 Only the real binary and the real Vulkan loader are used. This never
@@ -34,10 +37,12 @@ from pathlib import Path
 
 REFUSAL_DEVICE = 'Vulkan device unavailable: '
 REFUSAL_REQUIRED = 'GPU REQUIRED run: FAIL (no Vulkan device)'
+SOFTWARE_REFUSAL_REQUIRED = 'GPU REQUIRED run: FAIL (selected device is not GPU hardware)'
 SKIP_LINE = 'SKIP (no Vulkan device; not required)'
 PASS_LINE = 'RESULT: PASS (all samples bit-exact)'
 FAIL_LINE = 'RESULT: FAIL'
 DEVICE_LINE = 'Vulkan device: '
+DEVICE_TYPE_LINE = 'Vulkan device type: '
 # Generous: on a device host the required run performs the whole parity matrix.
 BUDGET_SECONDS = 1500.0
 
@@ -48,12 +53,35 @@ class ControlViolation(AssertionError):
     """The two runs disagree with the documented exit-code contract."""
 
 
+def software_device(output):
+    """Return True/False from the device-type line, or None when it is absent.
+
+    The real binary always prints exactly one device-type line after the
+    device line. Deterministic synthetic controls predating that line omit it;
+    a present line with no software marker is malformed, never an assumption.
+    """
+    lines = [line for line in output.splitlines()
+             if line.startswith(DEVICE_TYPE_LINE)]
+    if not lines:
+        return None
+    if len(lines) > 1:
+        raise ControlViolation(
+            'a run printed more than one Vulkan device type line')
+    line = lines[0]
+    if '(software=1)' in line:
+        return True
+    if '(software=0)' in line:
+        return False
+    raise ControlViolation(
+        'a Vulkan device type line must state software=0 or software=1')
+
+
 def evaluate(default, required):
     """Bind the non-required and the required run to one documented outcome.
 
     Each argument is a `(exit code, captured output)` pair. Returns
-    `device-pass`, `device-fail` or `no-device-refusal`; anything the contract
-    does not describe raises `ControlViolation`.
+    `device-pass`, `device-fail`, `no-device-refusal` or `software-refusal`;
+    anything the contract does not describe raises `ControlViolation`.
     """
     (default_code, default_out), (required_code, required_out) = default, required
     if default_code not in (0, 77):
@@ -95,10 +123,35 @@ def evaluate(default, required):
     if PASS_LINE not in default_out:
         raise ControlViolation(
             'a non-required PASS must carry the parity harness verdict')
+    default_software = software_device(default_out)
+    required_software = software_device(required_out)
+    if default_software is None:
+        default_software = False
+    if required_software is not None and required_software != default_software:
+        raise ControlViolation(
+            'the device class changed between the two runs')
+    if default_software:
+        if required_code == 0:
+            raise ControlViolation(
+                'a GPU-required run must not accept a software device as success')
+        if not required_out.startswith(DEVICE_LINE):
+            raise ControlViolation(
+                'a software-refused required run must name the Vulkan device')
+        if SOFTWARE_REFUSAL_REQUIRED not in required_out:
+            raise ControlViolation(
+                'a software-refused required run must report its documented failure')
+        if (PASS_LINE in required_out or FAIL_LINE in required_out
+                or 'MISMATCH' in required_out):
+            raise ControlViolation(
+                'a software-refused required run must not report a parity verdict')
+        return 'software-refusal'
     if required_code == 1:
         if REFUSAL_REQUIRED in required_out:
             raise ControlViolation(
                 'the required run lost the device the first run found')
+        if SOFTWARE_REFUSAL_REQUIRED in required_out:
+            raise ControlViolation(
+                'a hardware run must not claim the software-device refusal')
         if FAIL_LINE not in required_out:
             raise ControlViolation(
                 'a required failure must be the parity verdict')
@@ -106,6 +159,9 @@ def evaluate(default, required):
     if not required_out.startswith(DEVICE_LINE) or PASS_LINE not in required_out:
         raise ControlViolation(
             'a required PASS must carry the parity harness verdict')
+    if SOFTWARE_REFUSAL_REQUIRED in required_out:
+        raise ControlViolation(
+            'a hardware PASS must not carry a refusal line')
     return 'device-pass'
 
 
@@ -171,6 +227,55 @@ class DocumentedOutcomes(unittest.TestCase):
         # mismatch either; the only documented required failure is a refusal.
         self.violation(device, (1, DEVICE_LINE + 'test\n'))
 
+    def test_a_software_device_is_never_a_gpu_required_success(self):
+        software_head = (DEVICE_LINE + 'llvmpipe (LLVM 19.1.7, 256 bits)\n'
+                         + DEVICE_TYPE_LINE + 'cpu (software=1)\n')
+        software_pass = (0, software_head + PASS_LINE + '\n')
+        software_refused = (1, software_head + SOFTWARE_REFUSAL_REQUIRED + '\n')
+        self.assertEqual(evaluate(software_pass, software_refused),
+                         'software-refusal')
+        # The old control accepted this as device-pass.
+        self.violation(software_pass, software_pass)
+        # A required refusal must carry its documented hardware-failure line...
+        self.violation(software_pass, (1, software_head))
+        # ...and must not also claim a parity verdict.
+        self.violation(software_pass, (1, software_head + PASS_LINE + '\n'))
+        self.violation(software_pass, (1, software_head + FAIL_LINE + '\n'))
+        self.violation(software_pass, (1, software_head + 'MISMATCH frame=0\n'))
+        # A required skip is still a skip, even on software.
+        self.violation(software_pass, (77, software_head + SOFTWARE_REFUSAL_REQUIRED + '\n'))
+
+    def test_hardware_and_software_runs_cannot_be_mixed(self):
+        hardware_head = (DEVICE_LINE + 'NVIDIA A2\n'
+                         + DEVICE_TYPE_LINE + 'discrete-gpu (software=0)\n')
+        software_head = (DEVICE_LINE + 'llvmpipe (LLVM 19.1.7, 256 bits)\n'
+                         + DEVICE_TYPE_LINE + 'cpu (software=1)\n')
+        hardware_pass = (0, hardware_head + PASS_LINE + '\n')
+        software_refused = (1, software_head + SOFTWARE_REFUSAL_REQUIRED + '\n')
+        self.violation(hardware_pass, software_refused)
+        self.violation((0, software_head + PASS_LINE + '\n'),
+                       (0, hardware_head + PASS_LINE + '\n'))
+        self.violation(hardware_pass, (1, hardware_head
+                                       + SOFTWARE_REFUSAL_REQUIRED + '\n'))
+
+    def test_malformed_device_type_lines_are_violations(self):
+        for line in (DEVICE_TYPE_LINE + 'cpu\n',
+                     DEVICE_TYPE_LINE + 'cpu (software=yes)\n'):
+            with self.subTest(line=line):
+                default = (0, DEVICE_LINE + 'llvmpipe\n' + line
+                           + PASS_LINE + '\n')
+                required = (1, DEVICE_LINE + 'llvmpipe\n' + line
+                            + SOFTWARE_REFUSAL_REQUIRED + '\n')
+                self.violation(default, required)
+
+    def test_duplicate_device_type_lines_are_violations(self):
+        default = (0, DEVICE_LINE + 'NVIDIA A2\n'
+                   + DEVICE_TYPE_LINE + 'discrete-gpu (software=0)\n'
+                   + DEVICE_TYPE_LINE + 'discrete-gpu (software=0)\n'
+                   + PASS_LINE + '\n')
+        required = (0, default[1])
+        self.violation(default, required)
+
     def test_unknown_exit_codes_are_violations(self):
         for code in (-1073741819, 2, 255, -1):
             self.violation((code, ''), (0, DEVICE_LINE + 'test\n' + PASS_LINE))
@@ -204,11 +309,16 @@ class RealBinaryControl(unittest.TestCase):
         if outcome == 'no-device-refusal':
             print('RESULT: PASS (required run refused fail-closed; '
                   'Vulkan dispatch NOT_RUN on this host)')
+        elif outcome == 'software-refusal':
+            print('RESULT: PASS (required run refused a software Vulkan '
+                  'device fail-closed; software execution is not a '
+                  'GPU-hardware pass)')
         elif outcome == 'device-fail':
             print('RESULT: FAIL (required run reached the harness and mismatched)')
             self.fail('the required run reported parity mismatches')
         else:
-            print('RESULT: PASS (required run reached the Vulkan parity harness)')
+            print('RESULT: PASS (required run reached the Vulkan parity '
+                  'harness on GPU hardware)')
 
 
 if __name__ == '__main__':
