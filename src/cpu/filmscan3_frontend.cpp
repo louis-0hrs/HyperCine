@@ -27,7 +27,7 @@ void ValidateFilmScan3Geometry(FilmScan3Geometry g) {
             + " = " + std::to_string(static_cast<std::size_t>(g.width) * static_cast<std::size_t>(g.height))
             + " px > " + std::to_string(kMaxPlaneElements) + " px");
     const auto pixels=static_cast<std::size_t>(g.width)*g.height;
-    if (g.sample_capacity_bytes > 8*pixels+16384)
+    if (g.sample_capacity_bytes > FilmScan3SampleCapacity(pixels))
         throw std::length_error("FilmScan3 sample capacity exceeds geometric bound");
 }
 // Frozen CG709 conversion semantics from hybrid_kernels.cu, kept SDK-free.
@@ -154,12 +154,26 @@ void ValidateFilmScan3Planes(const Planes& planes, FilmScan3Geometry geometry) {
         // before Forward, so both entries reach the wavelet with one contract.
         detail::ValidateWaveletInput(plane,0);
         for (int y=0;y<plane.height;++y) {
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__apple_build_version__)
+            const auto* row=plane.pixels.data()+static_cast<std::size_t>(y)*plane.stride;
+            // AppleClang vectorizes this unsigned maximum on arm64. Negative
+            // words convert to [32768,65535]. Skip the pitch padding.
+            uint16_t maximum=0;
+            for (int x=0;x<plane.width;++x)
+                maximum=std::max(maximum,static_cast<uint16_t>(row[x]));
+            if (maximum>1024)
+                throw std::invalid_argument(
+                    "FilmScan3 plane sample is outside the 10-bit code range [0,1024]");
+#else
+            // Keep the original loop elsewhere. MSVC x64 emits a slower
+            // scalar dependency chain for the maximum (see #844).
             for (int x=0;x<plane.width;++x) {
                 const int value=plane.pixels[static_cast<std::size_t>(y)*plane.stride+x];
                 if (value<0 || value>1024)
                     throw std::invalid_argument(
                         "FilmScan3 plane sample is outside the 10-bit code range [0,1024]");
             }
+#endif
         }
     }
 }
