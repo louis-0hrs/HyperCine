@@ -1,8 +1,14 @@
 <!-- Copyright (c) 2026 HyperCine Contributors.
      Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE. -->
-# Tesla M4 / SM 5.2 native re-qualification on current main (2026-12-19)
+# Tesla M4 / SM 5.2 native re-qualification on main 58e43ae9 (2026-12-19)
 
 Status: read-only native evidence, issue [#116](https://github.com/louis-0hrs/HyperCine/issues/116), slice S5.
+The native M4 measurements in §1–§10 are dated **2026-12-19** and bound to
+base `main` `58e43ae97ac3f168e5597d3d94f6f7ad3200918a`; they are not
+measurements of the later current `main`
+`da498ac7fe51473b9cee705e3e03bbc895c1fa5a` (2026-12-31). §0 records the
+current-main CUDA delta, a native Linux A2 recheck on current `main`, and
+the still-open M4 status.
 Base: protected `main` `58e43ae97ac3f168e5597d3d94f6f7ad3200918a`
 (tree `684dedf5eccb201166c7ac7595fbfd9d3316f98d`).
 Branch: `test/issue116-m4-native-requalification-20261219`.
@@ -17,6 +23,79 @@ overwritten or cited as current-main measurement.
 
 Machine-identifying values (hostnames, share paths, GPU UUIDs, PCI IDs,
 serial numbers) are deliberately omitted.
+
+## 0. Current-main alignment (2026-12-31)
+
+This PR opened on 2026-12-19 against `58e43ae9`. Current `main` at
+2026-12-31 is `da498ac7` (tree
+`4be86d5bdfd6ccd141c9b0ea8befa5c631a663bd`). Between those points the
+CUDA composition changed in 14 files under `src/cuda/`,
+`include/hypercine/wavelet.h` and the CUDA tests (`+2981/-224`):
+
+- #785 (`db38dc62`, 2026-12-30) consolidated CUDA allocation, stride and
+  device-error handling, added the opt-in test fault-injection seam and
+  added `test_cuda_device_selection`.
+- #890 (`05676b4c`, 2026-12-31) guarded wavelet API extents and optimized
+  tile-halo arithmetic, expanded `test_cuda_wavelet` and added
+  `test_cuda_wavelet_tile_bounds`.
+- The build now enforces a consistent CUDA host compiler in
+  `cmake/cuda_host_compiler.cmake`. On the Linux/A2 host used below nvcc
+  12.4.131 links with GCC 13.3.0, so current `main` configures with
+  GCC/G++ 13 and `CUDAHOSTCXX=g++-13`; the older GCC 14.2.0 configuration
+  quoted in the #35 Linux/A2 report is rejected by this guard.
+
+The M4 numbers in §1–§8 therefore stay attributed to `58e43ae9`
+(2026-12-19) and are not reused as current-main measurements.
+
+### 0.1 Native Linux A2 recheck on current main (`da498ac7`)
+
+Hardware was reachable and idle before the run; this is Linux/A2 evidence,
+not SM 5.2 hardware.
+
+| Field | Value |
+| --- | --- |
+| Head / tree | `da498ac7fe51473b9cee705e3e03bbc895c1fa5a` / `4be86d5bdfd6ccd141c9b0ea8befa5c631a663bd` |
+| Device | NVIDIA A2, compute capability `8.6` |
+| `nvidia-smi` before | driver `550.163.01`, `15,356` MiB total, `14` MiB used, `14,865` MiB free, `0 %` utilization, no compute app |
+| Host toolchain | Linux 6.12.107+deb13-amd64 x86_64, CUDA `12.4.131`, GCC/G++ `13.3.0`, CMake `3.31.6`, Ninja `1.13.0` |
+| Configure | Release, `HYPERCINE_ENABLE_CUDA=ON`, `HYPERCINE_BUILD_UPSTREAM=ON`, `HYPERCINE_BUILD_TESTS=ON`, `CMAKE_CUDA_ARCHITECTURES=86`, `CUDAHOSTCXX=g++-13` |
+| Build | **270/270** Ninja steps, exit `0` |
+| Registered tests | **201** |
+| Focused CUDA subset | 13 selected: **8 passed / 5 skipped / 0 failed** (`188.68` s) |
+
+Focused subset details:
+
+- Passed: `cuda_wavelet_tile_bounds_host`, `test_cuda_wavelet`,
+  `test_cuda_pyramid`, `test_entropy_parallel`, `test_hybrid_roundtrip`,
+  `cuda_production_library_no_test_symbols`, `test_entropy_capacity`,
+  `test_phase3a`.
+- Skipped by contract: `test_cuda_device_selection` (named single-device
+  skip, exit `77`; 1/1 device selected) and `test_phase2a`, `test_phase2b`,
+  `test_phase2c`, `test_phase2d` (`BLOCKED_ORACLE`, exit `77`).
+- `test_cuda_wavelet` direct run: **2079 / 2079** transform checks
+  bit-exact, 1/1 CUDA device selected. The default production build reports
+  the allocation fault-injection checks as skipped (option OFF).
+- Instrumented current-main build (`HYPERCINE_CUDA_TEST_FAULT_INJECTION=ON`):
+  **270/270** Ninja steps, `test_cuda_wavelet`, `test_hybrid_roundtrip` and
+  `cuda_fault_injection_qualification` **3/3 passed** (`6.98` s).
+- `compute-sanitizer`: `memcheck` **0 errors** and `racecheck` **0 hazards**
+  on `test_cuda_wavelet`; `initcheck` **0 errors** on `test_cuda_pyramid`
+  and **73,100** uninitialized host-source reports on `test_cuda_wavelet`
+  (`cudaMemcpy` source; cause not triaged here). This is a new
+  current-main observation, not a claim of zero `initcheck` errors.
+- Full CTest: **194 passed / 6 skipped / 1 failed** of 201 (`969.17` s).
+  The only failure was `issue321_ledger_contract`, which compares two
+  temporary paths and fails when the worktree `TMPDIR` is used; the same
+  test passed in isolation with `TMPDIR=/tmp`. No CUDA test failed.
+
+### 0.2 M4 / SM 5.2 status on current main
+
+**NOT_RUN / OPEN.** The paired Windows 11 x64 guest holding the Tesla M4
+did not answer during the 2026-12-31 check (node RPC timeout and ICMP
+loss), so no native `sm_52`/CUDA 12.8 execution was repeated on
+`da498ac7`. The hosted `sm_52` job from #672 is compile-only. No claim is
+made here that the current-main CUDA changes compile or execute on SM 5.2;
+§1–§8 remain the 2026-12-19 evidence for `58e43ae9` only.
 
 ## 1. Device, toolchain and host
 
@@ -186,7 +265,10 @@ existing reference-oracle `BLOCKED_ORACLE_NOT_QUALIFIED` lane. The complete
 was not used as a gate source for this bounded receipt; the bounded probes in
 §4–§6 supply the 1080p repeatability and 8K 3x4 result.
 
-## 8. Gate status for this measured slice
+## 8. Gate status for this measured slice (base 58e43ae9, 2026-12-19)
+
+These gate rows are the 2026-12-19 M4 measurements and are not a gate
+result for current main (`da498ac7`); see §0.
 
 | Gate | Status | Basis |
 | --- | --- | --- |
