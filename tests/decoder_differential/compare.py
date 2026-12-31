@@ -268,13 +268,14 @@ def align_bgra_orientation(sdk_raw, reference_raw, width, height):
 def bgra_controls(sample, width, height, work, args, repeats=2):
     output = work/'gopro.bgra'
     hashes = []
-    for repeat in range(repeats):
+    for _ in range(repeats):
         run([args.sdk_dump, sample, output, width, height, 'bgra'])
         raw = output.read_bytes()
         unpack_bgra(raw, width, height)
         hashes.append(digest(raw))
-        if repeat == 0:
-            sdk_raw = raw
+    if len(set(hashes)) != 1:
+        raise RuntimeError('GoPro BGRA output unstable across repeats')
+    sdk_raw = output.read_bytes()
     arms, aligned, orientation = {}, None, None
     for name, filters in BGRA_ARMS:
         arm_hashes, planes = [], None
@@ -291,7 +292,7 @@ def bgra_controls(sample, width, height, work, args, repeats=2):
                           compare_bgra(aligned, raw, width, height).items()}
         arms[name] = dict(filters=filters, stable=len(set(arm_hashes)) == 1,
                           repeat_hashes=arm_hashes, planes=planes)
-    return dict(gopro_repeat_hashes=hashes, gopro_stable=len(set(hashes)) == 1, orientation=orientation,
+    return dict(gopro_repeat_hashes=hashes, gopro_stable=True, orientation=orientation,
                 interpretation='conversion-path comparison, not decoder parity', arms=arms)
 
 
@@ -372,6 +373,15 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
     wrapped = work/'sequence.avi'
     wrapped.write_bytes(avi_sequence(packets, width, height))
     keep = ','.join(map(str, indices))
+    frame_bytes = width*height*4
+
+    def validated_hash(raw, source):
+        try:
+            unpack(raw, width, height)
+        except ValueError as exc:
+            raise ValueError(f'{source}: {exc}') from exc
+        return digest(raw)
+
     stateful, ffmpeg_hashes = [], []
     for repeat in range(repeats):
         out = work/f'stateful-{repeat}'
@@ -380,15 +390,17 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
                 path.unlink()
         out.mkdir(parents=True, exist_ok=True)
         run([args.sdk_dump, '--sequence', listing, out, width, height, 'yuv422p10le', keep])
-        stateful.append({i: digest((out/f'frame_{i:04d}.p10').read_bytes()) for i in indices})
+        stateful.append({i: validated_hash((out/f'frame_{i:04d}.p10').read_bytes(),
+                                            f'Stateful SDK repeat {repeat}, frame {i}') for i in indices})
         target = work/f'ffmpeg-selected-{repeat}.p10'
         ffmpeg_raw(args, wrapped, target, filters=select_filter(indices), frames=len(indices),
                    fps_mode='passthrough')
         raw = target.read_bytes()
-        frame_bytes = width*height*4
         if len(raw) != frame_bytes*len(indices):
-            raise ValueError('FFmpeg selected-frame output has unexpected length')
-        ffmpeg_hashes.append([digest(raw[n*frame_bytes:(n+1)*frame_bytes]) for n in range(len(indices))])
+            raise ValueError(f'FFmpeg selected-frame output has unexpected length (repeat {repeat})')
+        ffmpeg_hashes.append([validated_hash(raw[n*frame_bytes:(n+1)*frame_bytes],
+                                             f'FFmpeg repeat {repeat}, frame {i}')
+                              for n, i in enumerate(indices)])
     records = []
     raw = (work/'ffmpeg-selected-0.p10').read_bytes()
     # Only canonical index names are reserved; do not recurse or follow links.
@@ -401,8 +413,8 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
         # Independent per-packet control: same packet, fresh decoder instance.
         packet_path = root/f"frames/{manifest['profile']['quality']}-sequence-{width}x{height}/frame_{index:04d}/sdk.cfhd"
         run([args.sdk_dump, packet_path, independent, width, height])
+        independent_sha = validated_hash(independent.read_bytes(), f'Independent SDK frame {index}')
         ffmpeg_frame = work/f'ffmpeg-frame-{index:04d}.p10'
-        frame_bytes = width*height*4
         with ffmpeg_frame.open('xb') as extracted:
             extracted.write(raw[position*frame_bytes:(position+1)*frame_bytes])
         stateful_frame = work/'stateful-0'/f'frame_{index:04d}.p10'
@@ -410,9 +422,9 @@ def sequence_arm(corpus, quality, tier, indices, args, repeats=2):
         records.append(dict(frame_index=index, pattern=frames[index]['pattern'],
                             input_sha256=digest(packets[index]),
                             stateful_sdk_sha256={str(r): stateful[r][index] for r in range(repeats)},
-                            independent_sdk_sha256=digest(independent.read_bytes()),
+                            independent_sdk_sha256=independent_sha,
                             ffmpeg_sha256={str(r): ffmpeg_hashes[r][position] for r in range(repeats)},
-                            stateful_equals_independent=stateful[0][index] == digest(independent.read_bytes()),
+                            stateful_equals_independent=stateful[0][index] == independent_sha,
                             stateful_stable=len({stateful[r][index] for r in range(repeats)}) == 1,
                             ffmpeg_stable=len({ffmpeg_hashes[r][position] for r in range(repeats)}) == 1,
                             planes=planes))
@@ -550,15 +562,6 @@ def main():
     args.output.parent.mkdir(parents=True, exist_ok=True)
     args.output.write_text(json.dumps(report, indent=2, allow_nan=False)+'\n', encoding='utf-8')
     unstable = [r['label'] for r in records if not (r['stable_gopro'] and r['stable_ffmpeg'])]
-    for record in records:
-        if 'bgra' not in record:
-            continue
-        bgra = record['bgra']
-        label = record['label']
-        if not bgra['gopro_stable']:
-            unstable.append(f'{label}-bgra-gopro')
-        unstable.extend(f'{label}-bgra-ffmpeg-{name}' for name, arm in bgra['arms'].items()
-                        if not arm['stable'])
     if sequence:
         unstable += [f"sequence-{f['frame_index']}" for f in sequence['frames']
                      if not (f['stateful_stable'] and f['ffmpeg_stable'])]

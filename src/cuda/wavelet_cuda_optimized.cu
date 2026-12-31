@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 
 #include "wavelet_cuda_common.cuh"
+#include "wavelet_cuda_tile_bounds.h"
 
 // Block dimensions for optimized kernels
 #define OPT_HORIZ_THREADS_X 128
@@ -51,10 +52,12 @@ __global__ void ForwardHorizontal26_OptKernel(
         }
         // Right halo (2 elements) loaded by thread 1
         if (tx == 1) {
-            int right_idx0 = block_in_start + TILE_IN_WIDTH;
-            int right_idx1 = right_idx0 + 1;
-            s_row[ty][TILE_IN_WIDTH + 2] = (right_idx0 < width) ? in_row[right_idx0] : 0;
-            s_row[ty][TILE_IN_WIDTH + 3] = (right_idx1 < width) ? in_row[right_idx1] : 0;
+            const int right_idx0 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_in_start, TILE_IN_WIDTH, width);
+            const int right_idx1 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_in_start, TILE_IN_WIDTH + 1, width);
+            s_row[ty][TILE_IN_WIDTH + 2] = (right_idx0 >= 0) ? in_row[right_idx0] : 0;
+            s_row[ty][TILE_IN_WIDTH + 3] = (right_idx1 >= 0) ? in_row[right_idx1] : 0;
         }
     }
 
@@ -92,13 +95,21 @@ __global__ void ForwardHorizontal26_OptKernel(
         int32_t sum = hp_sum + static_cast<int32_t>(s_row[ty][sx]) - static_cast<int32_t>(s_row[ty][sx + 1]);
         highpass[y * high_stride + c] = CUDASaturate16S(sum);
     } else {
-        // Global right border filter
+        // Global right border filter. When c == half_w - 1 lands at tx == 0 of
+        // a non-zero tile (width = 256*k + 2), the 2-pixel shared-memory halo
+        // does not cover sx - 3 / sx - 4, so read those two taps from src.
+        const int32_t p_m3 = (sx >= 3)
+            ? static_cast<int32_t>(s_row[ty][sx - 3])
+            : static_cast<int32_t>(src[y * src_stride + (2 * c - 3)]);
+        const int32_t p_m4 = (sx >= 4)
+            ? static_cast<int32_t>(s_row[ty][sx - 4])
+            : static_cast<int32_t>(src[y * src_stride + (2 * c - 4)]);
         int32_t sum = 11 * static_cast<int32_t>(s_row[ty][sx + 0])
                     - 5 * static_cast<int32_t>(s_row[ty][sx + 1])
                     - 4 * static_cast<int32_t>(s_row[ty][sx - 1])
                     - 4 * static_cast<int32_t>(s_row[ty][sx - 2])
-                    + 1 * static_cast<int32_t>(s_row[ty][sx - 3])
-                    + 1 * static_cast<int32_t>(s_row[ty][sx - 4]);
+                    + 1 * p_m3
+                    + 1 * p_m4;
         sum = (sum + 4) >> 3;
         highpass[y * high_stride + c] = CUDASaturate16S(sum);
     }
@@ -142,10 +153,12 @@ __global__ void ForwardVertical26_OptKernel(
         }
         // Bottom halo (2 rows) loaded by ty == 1
         if (ty == 1) {
-            int bot_y0 = block_in_start_y + TILE_IN_H;
-            int bot_y1 = bot_y0 + 1;
-            s_col[TILE_IN_H + 2][tx] = (bot_y0 < height) ? src[bot_y0 * src_stride + x] : 0;
-            s_col[TILE_IN_H + 3][tx] = (bot_y1 < height) ? src[bot_y1 * src_stride + x] : 0;
+            const int bot_y0 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_in_start_y, TILE_IN_H, height);
+            const int bot_y1 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_in_start_y, TILE_IN_H + 1, height);
+            s_col[TILE_IN_H + 2][tx] = (bot_y0 >= 0) ? src[bot_y0 * src_stride + x] : 0;
+            s_col[TILE_IN_H + 3][tx] = (bot_y1 >= 0) ? src[bot_y1 * src_stride + x] : 0;
         }
     }
 
@@ -183,13 +196,21 @@ __global__ void ForwardVertical26_OptKernel(
         int32_t sum = hp_sum + static_cast<int32_t>(s_col[sy][tx]) - static_cast<int32_t>(s_col[sy + 1][tx]);
         highpass[r * high_stride + x] = CUDASaturate16S(sum);
     } else {
-        // Global bottom border filter
+        // Global bottom border filter. When r == half_h - 1 lands at ty == 0 of
+        // a non-zero tile (height = 32*k + 2), the 2-row shared-memory halo
+        // does not cover sy - 3 / sy - 4, so read those two taps from src.
+        const int32_t p_m3 = (sy >= 3)
+            ? static_cast<int32_t>(s_col[sy - 3][tx])
+            : static_cast<int32_t>(src[(2 * r - 3) * src_stride + x]);
+        const int32_t p_m4 = (sy >= 4)
+            ? static_cast<int32_t>(s_col[sy - 4][tx])
+            : static_cast<int32_t>(src[(2 * r - 4) * src_stride + x]);
         int32_t sum = 11 * static_cast<int32_t>(s_col[sy + 0][tx])
                     - 5 * static_cast<int32_t>(s_col[sy + 1][tx])
                     - 4 * static_cast<int32_t>(s_col[sy - 1][tx])
                     - 4 * static_cast<int32_t>(s_col[sy - 2][tx])
-                    + 1 * static_cast<int32_t>(s_col[sy - 3][tx])
-                    + 1 * static_cast<int32_t>(s_col[sy - 4][tx]);
+                    + 1 * p_m3
+                    + 1 * p_m4;
         sum = (sum + 4) >> 3;
         highpass[r * high_stride + x] = CUDASaturate16S(sum);
     }
@@ -225,10 +246,12 @@ __global__ void InverseVertical26_OptKernel(
             s_low[1][tx] = (block_start_r >= 1) ? lowpass[(block_start_r - 1) * low_stride + x] : 0;
         }
         if (ty == 1) {
-            int bot_r0 = block_start_r + TILE_H;
-            int bot_r1 = bot_r0 + 1;
-            s_low[TILE_H + 2][tx] = (bot_r0 < height) ? lowpass[bot_r0 * low_stride + x] : 0;
-            s_low[TILE_H + 3][tx] = (bot_r1 < height) ? lowpass[bot_r1 * low_stride + x] : 0;
+            const int bot_r0 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_start_r, TILE_H, height);
+            const int bot_r1 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_start_r, TILE_H + 1, height);
+            s_low[TILE_H + 2][tx] = (bot_r0 >= 0) ? lowpass[bot_r0 * low_stride + x] : 0;
+            s_low[TILE_H + 3][tx] = (bot_r1 >= 0) ? lowpass[bot_r1 * low_stride + x] : 0;
         }
     }
 
@@ -316,10 +339,12 @@ __global__ void InverseHorizontal26_OptKernel(
             s_low[ty][1] = (block_start_c >= 1) ? low_row[block_start_c - 1] : 0;
         }
         if (tx == 1) {
-            int right_c0 = block_start_c + TILE_W;
-            int right_c1 = right_c0 + 1;
-            s_low[ty][TILE_W + 2] = (right_c0 < width) ? low_row[right_c0] : 0;
-            s_low[ty][TILE_W + 3] = (right_c1 < width) ? low_row[right_c1] : 0;
+            const int right_c0 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_start_c, TILE_W, width);
+            const int right_c1 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_start_c, TILE_W + 1, width);
+            s_low[ty][TILE_W + 2] = (right_c0 >= 0) ? low_row[right_c0] : 0;
+            s_low[ty][TILE_W + 3] = (right_c1 >= 0) ? low_row[right_c1] : 0;
         }
     }
 

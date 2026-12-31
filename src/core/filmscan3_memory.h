@@ -11,7 +11,9 @@ namespace hypercine { namespace standalone { namespace detail {
 // nothing and does not include Metal.
 //
 // Inventory: 1 input + 3 color + 36 bands (3 channels * 3 levels * 4 bands)
-// + 2 horizontal scratch surfaces = 42 buffers.
+// + 2 horizontal scratch surfaces = 42 buffers. Native input uses the same
+// surfaces without the single BGRA input allocation.
+enum class FilmScan3WorkspaceInput { Bgra, NativePlanes };
 inline constexpr std::size_t kFilmScan3WorkspaceBufferCount = 42;
 inline constexpr std::size_t kFilmScan3InputBufferCount = 1;
 inline constexpr std::size_t kFilmScan3ColorBufferCount = 3;
@@ -24,9 +26,10 @@ inline constexpr std::size_t kFilmScan3WriterChunkByteLimit =
 inline constexpr std::size_t kFilmScan3SampleOverheadBytes = 16384u;
 struct FilmScan3WorkspaceModel {
     // ok is true only when every arithmetic step completed without overflow,
-    // the input stride is 16-byte aligned, the inventory is exactly 42 and
-    // the input index product fits uint32. sample_capacity_fits_writer stays
-    // separate so 8K/12K/17K rows remain printable without becoming admitted.
+    // the BGRA stride (if present) is aligned and the inventory matches the input.
+    // Metal's uint32 addressing limit is independent of valid host byte counts.
+    // The writer limit also stays separate so large rows can be modeled without
+    // becoming admitted.
     bool ok = false;
     std::size_t width = 0;
     std::size_t height = 0;
@@ -40,15 +43,18 @@ struct FilmScan3WorkspaceModel {
     std::size_t buffer_count = 0;
     std::size_t resident_bytes = 0;
     std::size_t largest_buffer_bytes = 0;
+    // BGRA byte extent or highest native surface extent in int16 elements.
     std::size_t input_index_product = 0;
     bool input_index_fits_uint32 = false;
     std::size_t sample_capacity_bytes = 0;
     bool sample_capacity_fits_writer = false;
 };
-// padding is extra bytes per input row; stride must remain 16-byte aligned.
+// Padding is extra bytes per BGRA row. Native pitches are host-only and
+// independent of the resident surfaces, so native padding must be zero here.
 // Returns ok=false for zero dimensions, misalignment or any size_t overflow.
 FilmScan3WorkspaceModel ModelFilmScan3Workspace(
-    std::size_t width, std::size_t height, std::size_t padding = 0) noexcept;
+    std::size_t width, std::size_t height, std::size_t padding = 0,
+    FilmScan3WorkspaceInput input = FilmScan3WorkspaceInput::Bgra) noexcept;
 bool FilmScan3WorkspaceBufferCountOk(std::size_t count) noexcept;
 struct FilmScan3WorkspaceOverlap {
     bool ok = false;

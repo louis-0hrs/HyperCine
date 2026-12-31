@@ -14,8 +14,8 @@ pinned 30/1 timecode behaviour and `upstream/` are unchanged.
   1920x1080, 2048x1080 and 3840x2160. Shape legality is not qualification for
   other sizes, and CUDA gets its own evidence records: CPU or Metal evidence
   never qualifies a GPU, and Metal device limits never qualify CUDA.
-- `ProbeCudaEncoderDevice()` reads device count, device properties and total
-  device memory from the driver. It allocates no buffer, creates no stream,
+- `ProbeCudaEncoderDevice()` records the calling thread's current CUDA device
+  ordinal and its total global memory. It allocates no buffer, creates no stream,
   frame or workspace and launches no kernel. A build without CUDA reports the
   backend absent instead of relying on a later launch failure.
 - `cuda_available` is a runtime fact, and a CUDA session additionally requires
@@ -28,8 +28,13 @@ pinned 30/1 timecode behaviour and `upstream/` are unchanged.
   still fail.
 - Session construction invokes only the selected factory and checks exact
   geometry, sample capacity, frontend identity (`FrontendBackend::Cuda`) and the
-  GPU-identity ISA convention. The factory seam takes geometry only, so a
-  fault-injection test mode cannot be reached from the session table.
+  GPU-identity ISA convention. The factory still takes only geometry. A real
+  CUDA frontend also has to match the probed ordinal and memory size. A stale
+  probe returns `InitializationFailed` even with scalar fallback enabled.
+- Keep the probed CUDA device current on the thread that encodes each frame.
+  If the device changes, the frontend refuses before creating CUDA resources
+  or dispatching a kernel. The caller retains its device selection and can
+  restore the original device and retry the frame without resetting the session.
 - Refusal and fallback semantics are unchanged: absent-backend and
   unqualified-geometry results may use an explicitly requested scalar fallback
   only after a complete scalar re-query; format, profile, storage, resource and
@@ -50,7 +55,7 @@ errors propagate instead of being reported as an unavailable backend.
 
 `tests/test_encoder_cuda_session.cpp` is the native gate. It is registered only
 with `HYPERCINE_ENABLE_CUDA=ON`, is GPU-required with no skip exit, and is
-mandatory in the strict standalone inventory for CUDA builds. It checks the
+listed in the Linux CUDA standalone compile inventory. It checks the
 complete packet, all 36 quantization/scale entries, frame/rate state and the 30
 coefficient hashes against independent explicit-scalar sessions at the six
 geometries above, asserts six real spatial launches per frame (three channels,
@@ -58,6 +63,22 @@ two CUDA levels each; the prescale-2 middle level deliberately stays on the
 scalar CPU path), and covers padded storage rejection without GPU traffic,
 failure after real GPU completion with backend retention, `Reset`, and two
 concurrent 16-frame sessions with opposite hashing policies.
+
+The same gate checks active-device facts, stale probe refusal and a scalar
+comparison on the caller's device. With two visible devices it also switches
+in both directions between frames and verifies zero dispatches on refusal
+and an exact retry. With one visible device it reports that switch as
+`NOT_RUN`. For a focused Windows x64 Release check that requires two devices,
+use a CUDA-enabled Ninja build with both devices' architectures enabled.
+
+```powershell
+cmake --build build --target test_encoder_cuda_session
+build/test_encoder_cuda_session.exe --require-two-devices
+compute-sanitizer --tool memcheck --leak-check full --error-exitcode 9 build/test_encoder_cuda_session.exe --require-two-devices
+```
+
+This focused command runs the 128x24 device checks only. Run the full
+`encoder_cuda_session_packets` CTest separately for the geometry matrix.
 
 `tests/encoder_capability/test_encoder_cuda_backend_proof.cpp` is the #34 S5
 native admission proof (`encoder_cuda_backend_proof`, same CUDA-only

@@ -5,8 +5,24 @@
 #include "standalone_codebook.h"
 #include "entropy_fast.h"
 #include <algorithm>
+#include <array>
+#include <cstring>
 #include <stdexcept>
 #include <utility>
+#if defined(_MSC_VER)
+#include <cstdlib>
+#endif
+
+#if defined(_MSC_VER)
+#define HYPERCINE_ENTROPY_ALWAYS_INLINE __forceinline
+#define HYPERCINE_ENTROPY_NOINLINE __declspec(noinline)
+#elif defined(__GNUC__) || defined(__clang__)
+#define HYPERCINE_ENTROPY_ALWAYS_INLINE __attribute__((always_inline)) inline
+#define HYPERCINE_ENTROPY_NOINLINE __attribute__((noinline, cold))
+#else
+#define HYPERCINE_ENTROPY_ALWAYS_INLINE inline
+#define HYPERCINE_ENTROPY_NOINLINE
+#endif
 
 namespace hypercine { namespace standalone {
 namespace {
@@ -118,22 +134,110 @@ void Lowpass(Sample& s, const Plane& p) {
     s.Tag(kMarker,0x1B4B); s.End(start,kSubbandSize);
 }
 }
-std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
-    if (p.width<1 || p.width>kMaxDimension || p.width%8 || p.height<1 || p.height>kMaxDimension || p.stride<p.width || p.stride%8 ||
-        !PlaneStorageFits(p.stride,p.height) ||
-        p.pixels.size()<static_cast<std::size_t>(p.stride)*p.height)
-        throw std::invalid_argument("invalid entropy plane");
-    // <=26 bits per signed coefficient plus the 26-bit end marker and word
-    // padding fit in 4*(N+1) bytes: one bounded allocation, no vector growth.
-    detail::EntropyBits bits(capacity,4*(static_cast<std::size_t>(p.width)*p.height+1));
+struct FusedCode { uint32_t bits; uint8_t size; };
+constexpr std::array<FusedCode,1024> FusedMagnitude() {
+    std::array<FusedCode,1024> out{};
+    for (unsigned m=0;m<1024;++m) {
+        const auto code=detail::magnitude17[kInverseCubic[m]];
+        // Sign bit is OR-ed into the vacated low bit. Size already includes it.
+        out[m]=FusedCode{code.bits << 1, static_cast<uint8_t>(code.size + 1)};
+    }
+    return out;
+}
+inline constexpr auto kFusedMagnitude=FusedMagnitude();
+namespace {
+[[noreturn]] void EntropyCapacityExceeded() {
+    throw std::length_error("entropy capacity exceeded");
+}
+constexpr uint32_t PortableSwapBytes32(uint32_t word) noexcept {
+    return ((word & 0x000000FFu) << 24) | ((word & 0x0000FF00u) << 8) |
+           ((word & 0x00FF0000u) >> 8) | ((word & 0xFF000000u) >> 24);
+}
+static_assert(PortableSwapBytes32(0x01020304u) == 0x04030201u, "big-endian wire byte order");
+inline uint32_t SwapBytes32(uint32_t word) {
+#if defined(_MSC_VER)
+    return static_cast<uint32_t>(_byteswap_ulong(word));
+#elif defined(__GNUC__) || defined(__clang__)
+    return __builtin_bswap32(word);
+#else
+    return PortableSwapBytes32(word);
+#endif
+}
+HYPERCINE_ENTROPY_ALWAYS_INLINE void PutLocal(
+    uint64_t& cache, unsigned& pending, uint8_t*& out, uint8_t* end,
+    uint32_t code, unsigned size) {
+    cache = (cache << size) | code;
+    pending += size;
+    if (pending < 32u) return;
+    pending -= 32u;
+    if (end - out < 4) EntropyCapacityExceeded();
+    const auto word = static_cast<uint32_t>(cache >> pending);
+    const uint32_t be = SwapBytes32(word);
+    std::memcpy(out, &be, 4);
+    out += 4;
+}
+struct BitState { uint64_t cache; unsigned pending; uint8_t* out; };
+HYPERCINE_ENTROPY_NOINLINE
+BitState FlushLongRun(BitState s, uint8_t* end, unsigned run) {
+    for (const auto& r : detail::runs17) while (run >= r.count) {
+        PutLocal(s.cache, s.pending, s.out, end, r.code.bits, r.code.size);
+        run -= r.count;
+    }
+    return s;
+}
+// Copies into the cold call. The hot cache itself is never addressed, so a
+// run below 12 can stay in a register.
+HYPERCINE_ENTROPY_ALWAYS_INLINE void FlushRun(
+    uint64_t& cache, unsigned& pending, uint8_t*& out, uint8_t* end, unsigned run) {
+    if (run < 12u) {
+        PutLocal(cache, pending, out, end, 0, run);
+        return;
+    }
+    BitState s = FlushLongRun(BitState{cache, pending, out}, end, run);
+    cache = s.cache;
+    pending = s.pending;
+    out = s.out;
+}
+struct ReadyCode { uint32_t bits; unsigned size; };
+HYPERCINE_ENTROPY_ALWAYS_INLINE ReadyCode PrepCoefficient(int v) {
+    const unsigned magnitude = static_cast<unsigned>(v < 0 ? -v : v);
+    const auto code = kFusedMagnitude[magnitude < 1024u ? magnitude : 1023u];
+    return ReadyCode{code.bits | static_cast<uint32_t>(v < 0), code.size};
+}
+// Dense FilmScan 1 bands keep almost every nonzero inside -128..127.
+// The signed entry already includes the sign bit and the extra size.
+constexpr std::array<ReadyCode,256> HotSigned() {
+    std::array<ReadyCode,256> out{};
+    for (int i=0;i<256;++i) {
+        const int v=i-128;
+        const unsigned mag=static_cast<unsigned>(v<0 ? -v : v);
+        const auto code=kFusedMagnitude[mag];
+        out[static_cast<unsigned>(i)]=ReadyCode{code.bits | static_cast<uint32_t>(v<0), code.size};
+    }
+    return out;
+}
+inline constexpr auto kHotSigned=HotSigned();
+static_assert(kHotSigned[128].bits==0 && kHotSigned[128].size==2);
+HYPERCINE_ENTROPY_ALWAYS_INLINE ReadyCode PrepFast(int v) {
+    const unsigned idx=static_cast<unsigned>(v+128);
+    if (idx<256u) return kHotSigned[idx];
+    return PrepCoefficient(v);
+}
+HYPERCINE_ENTROPY_NOINLINE
+std::vector<uint8_t> PackHighpassChecked(const Plane& p, detail::EntropyBits& bits) {
     unsigned run=0;
     auto flush=[&] {
+        if(run<12u) {
+            if(run) bits.Put(0,run);
+            run=0;
+            return;
+        }
         for(const auto& r:detail::runs17) while(run>=r.count) {
             bits.Put(r.code.bits,r.code.size); run-=r.count;
         }
     };
     for(int y=0;y<p.height;++y) for(int x=0;x<p.width;++x) {
-        const int v=p.pixels[y*p.stride+x];
+        const int v=p.samples()[y*p.stride+x];
         if (!v) { ++run; continue; }
         if(run) flush();
         const auto magnitude=static_cast<unsigned>(v<0 ? -v:v);
@@ -141,6 +245,75 @@ std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
         bits.Put((code.bits<<1) | (v<0 ? 1u:0u),code.size+1);
     }
     flush(); bits.Put(detail::band_end17.bits,detail::band_end17.size); bits.Finish();
+    return std::move(bits.bytes);
+}
+}
+std::vector<uint8_t> PackHighpass(const Plane& p, std::size_t capacity) {
+    if (p.width<1 || p.width>kMaxDimension || p.width%8 || p.height<1 || p.height>kMaxDimension || p.stride<p.width || p.stride%8 ||
+        !PlaneStorageFits(p.stride,p.height) ||
+        p.sample_count()<static_cast<std::size_t>(p.stride)*p.height)
+        throw std::invalid_argument("invalid entropy plane");
+    // <=26 bits per signed coefficient plus the 26-bit end marker and word
+    // padding fit in 4*(N+1) bytes: one bounded allocation, no vector growth.
+    const std::size_t coefficients=static_cast<std::size_t>(p.width)*static_cast<std::size_t>(p.height);
+    const std::size_t bound=4*(coefficients+1);
+    // runs17 is greedy and has no length between 1 and 12. A shorter run is
+    // only the terminal 1-bit zero repeated, so it can be one shift.
+    static_assert(sizeof(detail::runs17)/sizeof(detail::runs17[0])==8);
+    static_assert(detail::runs17[6].count==12);
+    static_assert(detail::runs17[7].count==1 && detail::runs17[7].code.size==1 && detail::runs17[7].code.bits==0);
+    detail::EntropyBits bits(capacity,bound);
+    // The checked emitter rejects a short caller capacity. The unchecked emitter
+    // is only for a capacity that already covers the proven bound, so it cannot
+    // accept a coefficient stream the checked emitter would have refused.
+    if (capacity<bound) return PackHighpassChecked(p, bits);
+    bits.BeginUnchecked(bound);
+    unsigned run=0;
+    uint64_t cache=0;
+    unsigned pending=0;
+    uint8_t* out=bits.UncheckedData();
+    uint8_t* const end=out+bound;
+    const int width=p.width;
+    const int height=p.height;
+    const int stride=p.stride;
+    const int16_t* base=p.samples();
+    // The code for a coefficient does not depend on the bit cache. Load it
+    // before flushing the zero run that precedes it, and load the next one
+    // before shifting the current one in. A short run never takes the
+    // cache's address, so the cache stays in a register across it.
+    for(int y=0;y<height;++y) {
+        const int16_t* row=base+static_cast<std::size_t>(y)*static_cast<std::size_t>(stride);
+        int x=0;
+        while(x<width) {
+            while(x<width && row[x]==0) { ++run; ++x; }
+            if(x==width) break;
+            ReadyCode cur=PrepFast(row[x]);
+            ++x;
+            if(run) { FlushRun(cache, pending, out, end, run); run=0; }
+            // The table load is used a few instructions later in the one-ahead
+            // loop, so it does not hide. Hold one more code. The puts stay in
+            // order. This is not the four-wide unroll: that loaded a group and
+            // then shifted with no load in flight.
+            if(x<width && row[x]!=0) {
+                ReadyCode nxt=PrepFast(row[x]);
+                ++x;
+                while(x<width && row[x]!=0) {
+                    ReadyCode ahead=PrepFast(row[x]);
+                    PutLocal(cache, pending, out, end, cur.bits, cur.size);
+                    cur=nxt;
+                    nxt=ahead;
+                    ++x;
+                }
+                PutLocal(cache, pending, out, end, cur.bits, cur.size);
+                cur=nxt;
+            }
+            PutLocal(cache, pending, out, end, cur.bits, cur.size);
+        }
+    }
+    if(run) { FlushRun(cache, pending, out, end, run); run=0; }
+    PutLocal(cache, pending, out, end, detail::band_end17.bits, detail::band_end17.size);
+    if(pending) PutLocal(cache, pending, out, end, 0, 32u-pending);
+    bits.CommitUnchecked(static_cast<std::size_t>(out-bits.UncheckedData()));
     return std::move(bits.bytes);
 }
 std::vector<uint8_t> EncodeBgra(const uint8_t* data, std::size_t bytes, int width, int height, std::size_t stride) {
@@ -194,3 +367,5 @@ std::vector<uint8_t> EncodeBgra128(const uint8_t* data, std::size_t bytes, std::
     return EncodeBgra(data,bytes,128,128,stride);
 }
 }}
+#undef HYPERCINE_ENTROPY_ALWAYS_INLINE
+#undef HYPERCINE_ENTROPY_NOINLINE
