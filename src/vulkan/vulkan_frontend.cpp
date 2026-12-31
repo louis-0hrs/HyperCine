@@ -1438,6 +1438,24 @@ DeviceInfo describe(const InstanceBundle& b) {
     return out;
 }
 
+// The one population helper for the two host-memory report fields. Discovery
+// passes the memory properties of the device it enumerated; the opened
+// session passes properties queried again from the physical device it
+// actually reopened and used to create its logical device. The fields report
+// the preflight choice across all memory types; per-buffer allocation still
+// intersects each buffer's own memoryTypeBits via pick_buffer_memory_type().
+void populate_host_memory_fields(DeviceInfo& info,
+                                 const VkPhysicalDeviceMemoryProperties& mem) {
+    uint32_t flags[32];
+    const uint32_t n = mem.memoryTypeCount > 32u ? 32u : mem.memoryTypeCount;
+    for (uint32_t i = 0; i < n; ++i) flags[i] = mem.memoryTypes[i].propertyFlags;
+    const uint32_t base = VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+    const admission::PreflightMemoryChoice choice = admission::select_preflight_memory_type(
+        n, flags, base, VK_MEMORY_PROPERTY_HOST_CACHED_BIT);
+    info.host_memory_type_index = choice.type_index;
+    info.host_memory_cached = choice.preferred;
+}
+
 } // namespace
 
 VulkanFrontend::VulkanFrontend() : VulkanFrontend(kInvalid) {}
@@ -1506,9 +1524,12 @@ VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
         // reuse the separate discovery enumeration that ran before the reopen.
         VkPhysicalDeviceProperties session_props{};
         g_api.vkGetPhysicalDeviceProperties(impl_->physical, &session_props);
+        VkPhysicalDeviceMemoryProperties session_mem{};
+        g_api.vkGetPhysicalDeviceMemoryProperties(impl_->physical, &session_mem);
         impl_->props = session_props;
         // Re-derive the session limits and report from that same refreshed
         // identity before any test-seam restriction is applied.
+        impl_->mem = session_mem;
         impl_->limits.max_storage_buffer_range = session_props.limits.maxStorageBufferRange;
         impl_->limits.max_compute_workgroup_invocations =
             session_props.limits.maxComputeWorkGroupInvocations;
@@ -1517,6 +1538,9 @@ VulkanFrontend::VulkanFrontend(uint32_t index) : impl_(nullptr) {
         impl_->limits.max_compute_work_group_count[2] = session_props.limits.maxComputeWorkGroupCount[2];
         info_ = device_info_from_properties(session_props, impl_->queue_family);
         info_.physical_device_index = b.chosen_index;
+        // Report the S29 preflight host-memory choice from the same reopened
+        // physical device whose properties were just refreshed.
+        populate_host_memory_fields(info_, session_mem);
         // Report device-local capability from the reopened session's physical
         // device, alongside its refreshed hardware identity.
         for (uint32_t i = 0; i < impl_->mem.memoryTypeCount; ++i) {
@@ -1559,6 +1583,7 @@ DeviceInfo DiscoverDevice() {
         return out;
     }
     DeviceInfo out = describe(b);
+    populate_host_memory_fields(out, b.mem);
     if (b.instance && g_api.vkDestroyInstance) {
         g_api.vkDestroyInstance(b.instance, nullptr);
         g_objects_destroyed.fetch_add(1, std::memory_order_relaxed);

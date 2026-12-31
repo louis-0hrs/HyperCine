@@ -163,6 +163,20 @@ int32_t select_preferred_memory_type(uint32_t type_count,
                               base_required, forbidden);
 }
 
+PreflightMemoryChoice select_preflight_memory_type(uint32_t type_count,
+                                                   const uint32_t* property_flags,
+                                                   uint32_t base_required,
+                                                   uint32_t preferred_extra) {
+    PreflightMemoryChoice out;
+    const int32_t idx = select_preferred_memory_type(
+        type_count, property_flags, 0xFFFFFFFFu, base_required, preferred_extra, 0u);
+    if (idx < 0) return out;
+    out.type_index = static_cast<uint32_t>(idx);
+    out.preferred = preferred_extra != 0u &&
+                    (property_flags[idx] & preferred_extra) == preferred_extra;
+    return out;
+}
+
 const char* check_convert(const ConvertRequest& r, uint64_t* peak_buffer_bytes,
                           DispatchGeometry* geometry) {
     uint64_t scratch = 0; // per call: no state shared between threads
