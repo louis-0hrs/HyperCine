@@ -19,6 +19,7 @@ layout(std430, binding = 1) writeonly buffer Image {
 layout(push_constant) uniform Push {
     uint width;
     uint height;
+    uint cfhd; // 0: generic spatial inverse, 1: CFHD wavelet 5 to 4, scale 0
 } pc;
 
 int at(uint band, uint x, uint y) {
@@ -37,12 +38,34 @@ ivec2 predict(int center, int a, int b, uint index, uint last) {
 
 ivec2 vertical(uint band, uint x, uint y) {
     uint last = pc.height - 1u;
-    uint a = y == 0u ? 1u : y - 1u;
-    uint b = y == last ? y - 2u : (y == 0u ? 2u : y + 1u);
-    ivec2 p = predict(at(band, x, y), at(band, x, a), at(band, x, b), y, last);
+    // The CFHD scalar LL endpoint lags the LH ring by one row. Its high
+    // correction still uses the last HL row. This mode requires height >= 4.
+    uint row = (pc.cfhd == 1u && band == 0u && y == last) ? y - 1u : y;
+    uint a = y == 0u ? 1u : row - 1u;
+    uint b = y == last ? row - 2u : (y == 0u ? 2u : row + 1u);
+    ivec2 p = predict(at(band, x, row), at(band, x, a), at(band, x, b), y, last);
     int h = at(band + 2u, x, y);
-    // The scalar horizontal pass consumes signed 16-bit intermediate rows.
     return clamp((p + ivec2(h, -h)) >> 1, -32768, 32767);
+}
+
+ivec2 narrow16(ivec2 v, bool saturating) {
+    return saturating ? clamp(v, -32768, 32767) : bitfieldExtract(v, 0, 16);
+}
+
+ivec2 horizontal(uint x, int center, int a, int b, int high) {
+    uint last = pc.width - 1u;
+    ivec2 correction = ivec2(high, -high);
+    if (pc.cfhd == 1u && x > 0u && x < last) {
+        // Match decode_spatial_scalar.cpp at each operation. The vector
+        // region saturates, the scalar tail keeps the signed low 16 bits.
+        bool sat = x <= (last / 8u) * 8u;
+        ivec2 d = narrow16(ivec2(a - b, b - a), sat);
+        ivec2 p = narrow16(d + 4, sat) >> 3;
+        return narrow16(narrow16(p + center, sat) + correction, sat) >> 1;
+    }
+    ivec2 pair = (predict(center, a, b, x, last) + correction) >> 1;
+    // Only the CFHD left endpoint wraps on insertion.
+    return narrow16(pair, pc.cfhd == 0u || x != 0u);
 }
 
 void main() {
@@ -59,8 +82,7 @@ void main() {
 
     uint pitch = 2u * pc.width;
     for (int i = 0; i < 2; ++i) {
-        ivec2 pair = predict(low[i], a[i], b[i], x, pc.width - 1u);
-        pair = clamp((pair + ivec2(high[i], -high[i])) >> 1, -32768, 32767);
+        ivec2 pair = horizontal(x, low[i], a[i], b[i], high[i]);
         uint offset = (2u * y + uint(i)) * pitch + 2u * x;
         dst.samples[offset] = pair.x;
         dst.samples[offset + 1u] = pair.y;
