@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 
 #include "wavelet_cuda_common.cuh"
+#include "wavelet_cuda_tile_bounds.h"
 
 // Block dimensions for optimized kernels
 #define OPT_HORIZ_THREADS_X 128
@@ -51,10 +52,12 @@ __global__ void ForwardHorizontal26_OptKernel(
         }
         // Right halo (2 elements) loaded by thread 1
         if (tx == 1) {
-            int right_idx0 = block_in_start + TILE_IN_WIDTH;
-            int right_idx1 = right_idx0 + 1;
-            s_row[ty][TILE_IN_WIDTH + 2] = (right_idx0 < width) ? in_row[right_idx0] : 0;
-            s_row[ty][TILE_IN_WIDTH + 3] = (right_idx1 < width) ? in_row[right_idx1] : 0;
+            const int right_idx0 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_in_start, TILE_IN_WIDTH, width);
+            const int right_idx1 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_in_start, TILE_IN_WIDTH + 1, width);
+            s_row[ty][TILE_IN_WIDTH + 2] = (right_idx0 >= 0) ? in_row[right_idx0] : 0;
+            s_row[ty][TILE_IN_WIDTH + 3] = (right_idx1 >= 0) ? in_row[right_idx1] : 0;
         }
     }
 
@@ -150,10 +153,12 @@ __global__ void ForwardVertical26_OptKernel(
         }
         // Bottom halo (2 rows) loaded by ty == 1
         if (ty == 1) {
-            int bot_y0 = block_in_start_y + TILE_IN_H;
-            int bot_y1 = bot_y0 + 1;
-            s_col[TILE_IN_H + 2][tx] = (bot_y0 < height) ? src[bot_y0 * src_stride + x] : 0;
-            s_col[TILE_IN_H + 3][tx] = (bot_y1 < height) ? src[bot_y1 * src_stride + x] : 0;
+            const int bot_y0 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_in_start_y, TILE_IN_H, height);
+            const int bot_y1 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_in_start_y, TILE_IN_H + 1, height);
+            s_col[TILE_IN_H + 2][tx] = (bot_y0 >= 0) ? src[bot_y0 * src_stride + x] : 0;
+            s_col[TILE_IN_H + 3][tx] = (bot_y1 >= 0) ? src[bot_y1 * src_stride + x] : 0;
         }
     }
 
@@ -241,10 +246,12 @@ __global__ void InverseVertical26_OptKernel(
             s_low[1][tx] = (block_start_r >= 1) ? lowpass[(block_start_r - 1) * low_stride + x] : 0;
         }
         if (ty == 1) {
-            int bot_r0 = block_start_r + TILE_H;
-            int bot_r1 = bot_r0 + 1;
-            s_low[TILE_H + 2][tx] = (bot_r0 < height) ? lowpass[bot_r0 * low_stride + x] : 0;
-            s_low[TILE_H + 3][tx] = (bot_r1 < height) ? lowpass[bot_r1 * low_stride + x] : 0;
+            const int bot_r0 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_start_r, TILE_H, height);
+            const int bot_r1 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_start_r, TILE_H + 1, height);
+            s_low[TILE_H + 2][tx] = (bot_r0 >= 0) ? lowpass[bot_r0 * low_stride + x] : 0;
+            s_low[TILE_H + 3][tx] = (bot_r1 >= 0) ? lowpass[bot_r1 * low_stride + x] : 0;
         }
     }
 
@@ -332,10 +339,12 @@ __global__ void InverseHorizontal26_OptKernel(
             s_low[ty][1] = (block_start_c >= 1) ? low_row[block_start_c - 1] : 0;
         }
         if (tx == 1) {
-            int right_c0 = block_start_c + TILE_W;
-            int right_c1 = right_c0 + 1;
-            s_low[ty][TILE_W + 2] = (right_c0 < width) ? low_row[right_c0] : 0;
-            s_low[ty][TILE_W + 3] = (right_c1 < width) ? low_row[right_c1] : 0;
+            const int right_c0 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_start_c, TILE_W, width);
+            const int right_c1 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_start_c, TILE_W + 1, width);
+            s_low[ty][TILE_W + 2] = (right_c0 >= 0) ? low_row[right_c0] : 0;
+            s_low[ty][TILE_W + 3] = (right_c1 >= 0) ? low_row[right_c1] : 0;
         }
     }
 
