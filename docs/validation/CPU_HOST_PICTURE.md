@@ -187,15 +187,31 @@ The deliberately ignored advisory values are:
 - legacy band scale (54), optional only inside a highpass band and not the
   band quantization;
 - optional-signed pre-channel frame metadata: copy protection (64), picture
-  aspect (65/66), frame number (69), input format (71), encoder version (79),
-  requested quality (80/81) and encoded colorspace (91);
+  aspect (65/66), frame number (69), encoder version (79), requested
+  quality (80/81) and encoded colorspace (91);
+- input format (71): optional-signed, or positive when its value reaches the
+  upstream threshold 100 (`COLOR_FORMAT_INPUT_FORMAT_TAG_REQUIRED` in
+  `upstream/Codec/color.h`, which the frozen writer emits for source-format
+  hints). Values below 100 are accepted only in the optional-signed form; the
+  profile still requires encoded format (+84) to be 1;
+- optional-signed pre-channel channel metadata: encoded channel count (92,
+  value 1..2) and encoded channel number (93, value 0..1), each at most once.
+  When both are present the index must be below the count; an index without
+  a count is allowed. The values do not alter the coded samples and are not
+  exposed by the API;
 - optional-signed opaque metadata chunks `0x4002` (16-bit size field in
   4-byte word units) and `0x60xx` (24-bit size field in 4-byte word units);
   their contents are skipped after bounds checking, and multiple chunks are
   allowed before the channels.
 
 Unrecognized, unsigned-advisory or in-channel occurrences are rejected rather
-than treated as advisory.
+than treated as advisory. Positive channel metadata (92/93), duplicate or
+out-of-range channel fields and a channel index at or above its count are
+rejected. The positive input-format threshold and the signed channel metadata
+follow the [#47 assessment and prototype](https://github.com/louis-0hrs/HyperCine/issues/47#issuecomment-8234733004);
+the [public AVI audit](macos-decode-p7/public-native-boundary-20261230.md)
+predates this parser change, and its manual refusal observation remains a
+separate follow-up.
 
 The facade regression mutates each of the eight fields from the independent
 HOLD review separately. Each yields a Failed ticket with neither host nor
@@ -203,6 +219,18 @@ device output, releases successfully, and leaves a retained Ready ticket
 and all of its active samples unchanged. Additional controls cover the last
 channel, stage completeness, duplicates, sign and height disagreement, and
 exact pixels when only the advisory scales are changed.
+
+The same facade regression now also checks the input-format and channel
+admission controls: positive input format 100 and 120, optional-signed channel
+metadata alone and combined, and refusal of +71 below 100, unsigned 92/93,
+duplicates, out-of-range counts or indices and an index at or above the count.
+Each accepted metadata variant must reproduce the existing SDK p10 control
+picture exactly. All 24 packets of the frozen public
+`upstream/Example/videos/CFHDsample422.AVI` must parse in the CPU profile and
+decode Ready at Full, Half, Quarter and Eighth with the expected geometry and
+p10 range. That structural and API admission check is not a new pixel or
+product qualification; the independent 24-picture reconstruction evidence
+remains the separate [#381 manual diagnostics](WINDOWS_AVI_CPU_LAYERS_20261230.md).
 
 ## Deliberate limits
 

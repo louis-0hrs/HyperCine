@@ -329,6 +329,142 @@ void Failure(Decoder& d, const uint8_t* p, size_t n, DecodeError expected,
     Require(d.ReleaseOutput(t) && !d.ReleaseOutput(t), "failed ticket release");
 }
 
+// Public SDK AVI admission and advisory-tag controls for the CpuHost profile
+// (#47/#381). Only the pinned upstream sample and the accepted control fixture
+// enter; no SDK, FFmpeg or independent decoder runs.
+void CheckPublicAviAdmission(const Bytes& control, const Bytes& control_golden) {
+    DecoderConfig cfg;
+    cfg.backend = DecodeBackend::CpuHost;
+    cfg.slot_count = 1;
+    Decoder decoder(cfg);
+    Require(decoder.Initialize() == DecodeError::None && decoder.SlotCount() == 1,
+            "public AVI control init");
+    const auto set_word = [](Bytes& bytes, size_t at, uint16_t value) {
+        Require(at + 2 <= bytes.size(), "field extent");
+        bytes[at] = uint8_t(value >> 8);
+        bytes[at + 1] = uint8_t(value);
+    };
+    const auto status = [](const Bytes& packet) {
+        std::vector<GpuEntropyBandDescriptor> bands;
+        DecodeError error{};
+        const bool ok = ParseCineFormCpuHostSample(packet.data(), packet.size(), bands, &error);
+        Require(ok == (error == DecodeError::None) && (!ok || bands.size() == 30),
+                "parser admission status");
+        return ok ? DecodeError::None : error;
+    };
+    // Control anchors: -71/12 at byte 32 and the sample-size word at byte 96.
+    const auto variant = [&](int format, int format_value,
+                             const std::vector<std::pair<int, int>>& fields) {
+        Require(control.size() == 9184 && control[32] == 0xff && control[33] == 0xb9 &&
+                control[34] == 0 && control[35] == 12 && control[96] == 0xde && control[97] == 0,
+                "control field anchors");
+        auto packet = control;
+        packet.insert(packet.begin() + 96, fields.size() * 4, uint8_t(0));
+        set_word(packet, 32, uint16_t(format));
+        set_word(packet, 34, uint16_t(format_value));
+        for (size_t i = 0; i < fields.size(); ++i) {
+            set_word(packet, 96 + 4 * i, uint16_t(fields[i].first));
+            set_word(packet, 96 + 4 * i + 2, uint16_t(fields[i].second));
+        }
+        return packet;
+    };
+    const auto admitted = [&](const Bytes& packet) {
+        Require(status(packet) == DecodeError::None, "admitted control parser");
+        DecodeError error{};
+        const auto ticket = decoder.QueueDecode(packet.data(), packet.size(), Request(), &error);
+        Require(ticket && error == DecodeError::None, "admitted control queue");
+        CheckPicture(decoder, ticket, 3, control_golden);
+        Require(decoder.ReleaseOutput(ticket), "admitted control release");
+    };
+    const auto refused = [&](const Bytes& packet, DecodeError expected = DecodeError::InvalidSample) {
+        Require(status(packet) == expected, "refused control parser");
+        Failure(decoder, packet.data(), packet.size(), expected);
+    };
+    // Positive input-format hints are accepted from the upstream threshold 100.
+    admitted(variant(71, 100, {}));
+    admitted(variant(71, 120, {}));
+    // Optional-signed channel metadata before the channels, including the
+    // public AVI shape (-93/0 alone and both fields with index below count).
+    admitted(variant(-71, 12, {{-93, 0}}));
+    admitted(variant(-71, 12, {{-92, 1}}));
+    admitted(variant(-71, 12, {{-92, 2}}));
+    admitted(variant(-71, 12, {{-92, 1}, {-93, 0}}));
+    admitted(variant(-71, 12, {{-92, 2}, {-93, 0}}));
+    admitted(variant(-71, 12, {{-92, 2}, {-93, 1}}));
+    admitted(variant(71, 120, {{-92, 2}, {-93, 1}}));
+    // Threshold and range refusals: +71 below 100 stays invalid, unsigned
+    // channel tags are refused, duplicates and out-of-range values fail closed.
+    refused(variant(71, 12, {}));
+    refused(variant(71, 99, {}));
+    refused(variant(71, 0, {}));
+    refused(variant(-71, 12, {{92, 1}}));
+    refused(variant(-71, 12, {{93, 0}}));
+    refused(variant(-71, 12, {{-92, 1}, {-92, 1}}));
+    refused(variant(-71, 12, {{-93, 0}, {-93, 0}}));
+    refused(variant(-71, 12, {{-92, 0}}));
+    refused(variant(-71, 12, {{-92, 3}}));
+    refused(variant(-71, 12, {{-93, 2}}));
+    refused(variant(-71, 12, {{-92, 1}, {-93, 1}}));
+    refused(variant(-71, 12, {{-92, 2}, {-93, 2}}));
+
+    const auto avi = Read(fixtures.parent_path().parent_path() /
+                          "upstream/Example/videos/CFHDsample422.AVI", 6869096);
+    Require(avi.size() == 6869096, "public AVI size");
+    const auto matches = [&](size_t at, const char* four) {
+        return at + 4 <= avi.size() && std::equal(four, four + 4, avi.begin() + ptrdiff_t(at));
+    };
+    Require(matches(4104, "movi"), "public AVI movi list");
+    constexpr DecodeResolution levels[] = {DecodeResolution::Full, DecodeResolution::Half,
+                                           DecodeResolution::Quarter, DecodeResolution::Eighth};
+    constexpr int sides[][2] = {{1920, 1080}, {960, 540}, {480, 270}, {240, 135}};
+    size_t pos = 4108;
+    int frames = 0, pictures = 0;
+    while (!matches(pos, "idx1")) {
+        Require(frames < 24 && matches(pos, "00dc") && pos + 8 <= avi.size(), "public AVI video chunk");
+        const uint32_t size = uint32_t(avi[pos + 4]) | (uint32_t(avi[pos + 5]) << 8) |
+                              (uint32_t(avi[pos + 6]) << 16) | (uint32_t(avi[pos + 7]) << 24);
+        Require(size >= 36 && size <= 703168 && pos + 8 + size <= avi.size(), "public AVI packet extent");
+        const Bytes packet(avi.begin() + ptrdiff_t(pos + 8), avi.begin() + ptrdiff_t(pos + 8 + size));
+        Require(packet.size() == size && packet[32] == 0 && packet[33] == 71 &&
+                packet[34] == 0 && packet[35] == 120 && packet[96] == 0xff &&
+                packet[97] == 0xa3 && packet[98] == 0 && packet[99] == 0,
+                "public AVI field anchors");
+        Require(status(packet) == DecodeError::None, "public AVI parser admission");
+        for (size_t k = 0; k < 4; ++k) {
+            auto request = Request();
+            request.resolution = levels[k];
+            DecodeError error{};
+            const auto ticket = decoder.QueueDecode(packet.data(), packet.size(), request, &error);
+            Require(ticket && error == DecodeError::None, "public AVI queue");
+            Require(decoder.WaitForDecode(ticket).state == DecodeState::Ready, "public AVI ready");
+            HostOutput out{};
+            Require(decoder.GetHostOutput(ticket, &out) && out.width == sides[k][0] &&
+                    out.height == sides[k][1] && out.resolution == levels[k] &&
+                    out.precision == 10 && out.plane_count == 3, "public AVI output descriptor");
+            for (int c = 0; c < 3; ++c) {
+                const auto& plane = out.planes[c];
+                Require(plane.samples && reinterpret_cast<uintptr_t>(plane.samples) % 16 == 0 &&
+                        plane.width == (c ? sides[k][0] / 2 : sides[k][0]) &&
+                        plane.height == sides[k][1] && plane.pitch_bytes >= size_t(plane.width) * 2 &&
+                        plane.pitch_bytes % 16 == 0, "public AVI plane geometry");
+                for (int y = 0; y < plane.height; ++y) {
+                    const auto* row = plane.samples + size_t(y) * (plane.pitch_bytes / 2);
+                    for (int x = 0; x < plane.width; ++x)
+                        Require(row[x] <= 1023, "public AVI p10 range");
+                }
+            }
+            Require(decoder.ReleaseOutput(ticket), "public AVI release");
+            ++pictures;
+        }
+        ++frames;
+        pos += 8 + size + (size & 1);
+    }
+    Require(frames == 24 && pictures == 96 && pos == 6868704 && avi.size() - pos == 392,
+            "public AVI admission counts");
+    std::cout << "CPU-HOST-ADMISSION: 10 accepted metadata variants pixel-exact against the SDK control; "
+                 "10 refusals; 24 public AVI packets at 4 stops Ready (" << pictures << " pictures)\n";
+}
+
 // Independent flat, affine and detail packets exercise the complete parser and CPU path.
 // Use literal table-17 zero bits and the 26-bit end code. Each LL word is
 // one below a +4 rounding boundary. For a flat LL the three inverse
@@ -1024,6 +1160,7 @@ int main(int argc, char** argv) try {
     Rejections(d, gradient, Packet(0));
     StructuralRejections(d, gradient, golden[1], tickets[3], golden[3]);
     CheckPicture(d, tickets[3], 3, golden[3]); // failed tickets never damage unrelated ready output.
+    CheckPublicAviAdmission(Packet(3), golden[3]);
     d.Release();
     NoOutput(d, tickets[3]);
     Require(d.Initialize() == DecodeError::None, "reinitialize");
