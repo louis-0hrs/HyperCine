@@ -4,6 +4,11 @@ See LICENSE-MIT and LICENSE-APACHE for details. -->
 
 # P7.A · Native CPU results for the public SDK AVI
 
+> **Superseded on 31 December 2026.** The CpuHost profile now admits the
+> public AVI (#898); the [admission observation](public-native-admission-20261231.md)
+> replaces this refusal with a pixel comparison. The 30 December rows
+> below remain the record of the pre-admission parser on Apple M2 Pro.
+
 [Issue #47](https://github.com/louis-0hrs/HyperCine/issues/47) · 30 December 2026 · Apple M2 Pro, macOS 26.5.2 arm64
 
 **Native AVI output remains BLOCKED.** The opt-in CpuHost decoder produced

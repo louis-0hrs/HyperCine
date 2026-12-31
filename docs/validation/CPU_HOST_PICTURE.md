@@ -210,8 +210,9 @@ out-of-range channel fields and a channel index at or above its count are
 rejected. The positive input-format threshold and the signed channel metadata
 follow the [#47 assessment and prototype](https://github.com/louis-0hrs/HyperCine/issues/47#issuecomment-8234733004);
 the [public AVI audit](macos-decode-p7/public-native-boundary-20261230.md)
-predates this parser change, and its manual refusal observation remains a
-separate follow-up.
+recorded the pre-admission refusal, and the [admission observation](macos-decode-p7/public-native-admission-20261231.md)
+now reports 96/96 public CpuHost pictures with the published digest
+comparison.
 
 Decision record (2026-12-31): the positive input-format tag (71) is accepted
 for every value at or above the upstream threshold 100, not only 100 or 120,
