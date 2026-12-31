@@ -31,10 +31,12 @@ PlaneExtent SubbandExtent(const SpatialLevelRequest& request) noexcept {
 }
 
 PlaneExtent DestinationExtent(const SpatialLevelRequest& request) noexcept {
-    // The multiply is only evaluated after GeometryOverflow passed; callers that
-    // probe extents directly can still overflow, so clamp defensively.
+    // Direct callers may pass nonpositive or extreme extents; keep the helper
+    // total and never evaluate an overflowing multiply. ValidateLevel rejects
+    // nonpositive geometry and 2*extent overflow in rules 2 and 3 first.
     const auto limit = (std::numeric_limits<int>::max)() / 2;
-    if (request.subband_width > limit || request.subband_height > limit)
+    if (request.subband_width <= 0 || request.subband_height <= 0 ||
+        request.subband_width > limit || request.subband_height > limit)
         return PlaneExtent{0, 0};
     return PlaneExtent{request.subband_width * 2, request.subband_height * 2};
 }
@@ -94,16 +96,18 @@ Refusal ValidateLevel(const SpatialLevelRequest& request) noexcept {
     if (request.subband_width % 2 != 0) return Refusal::OddWidth;
     if (request.subband_height % 2 != 0) return Refusal::OddHeight;
 
-    // 6./7. Negative and short strides: a stride below the row extent would
-    // make rows overlap inside one plane.
+    // 6. Negative strides precede the short-stride rule (documented order).
+    for (const auto* plane : planes)
+        if (plane->stride < 0) return Refusal::StrideNegative;
+
+    // 7. Short strides: a stride below the row extent would make rows overlap
+    // inside one plane.
     const int extents[5] = {
         request.subband_width, request.subband_width, request.subband_width,
         request.subband_width, request.subband_width * 2
     };
-    for (int index = 0; index < 5; ++index) {
-        if (planes[index]->stride < 0) return Refusal::StrideNegative;
+    for (int index = 0; index < 5; ++index)
         if (planes[index]->stride < extents[index]) return Refusal::StrideTooSmall;
-    }
 
     // 8. Row pitch alignment: each row starts at a 32-byte boundary offset
     // from an already aligned base, so the shader's row offset stays aligned.

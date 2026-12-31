@@ -83,6 +83,8 @@ struct PlaneExtent {
 };
 
 PlaneExtent SubbandExtent(const SpatialLevelRequest& request) noexcept;
+// Returns {0,0} for nonpositive or unrepresentable (2*extent > int) inputs, so
+// direct callers never evaluate an overflowing multiply.
 PlaneExtent DestinationExtent(const SpatialLevelRequest& request) noexcept;
 
 // True when `columns x rows` at `stride` is representable in std::size_t;

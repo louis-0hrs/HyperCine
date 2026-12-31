@@ -121,7 +121,10 @@ Notes on scope, so nothing is overclaimed:
 
 `tests/test_inverse_spatial_admission.cpp` (`inverse_spatial26_admission`) covers
 every rule above plus the documented precedence order and the helpers
-(`RequiredSamples`, `RangesOverlap`), without a driver.
+(`DestinationExtent`, `RequiredSamples`, `RangesOverlap`), without a driver.
+`DestinationExtent` is total for direct callers: nonpositive or unrepresentable
+(`2*extent > int`) extents return `{0,0}` and never evaluate an overflowing
+multiply.
 
 ### Mutation control (negative direction)
 

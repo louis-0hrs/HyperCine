@@ -14,6 +14,7 @@
 #include <cstdlib>
 #include <limits>
 
+using hypercine::detail::DestinationExtent;
 using hypercine::detail::PlaneSpan;
 using hypercine::detail::Refusal;
 using hypercine::detail::RefusalName;
@@ -322,6 +323,14 @@ void CheckPrecedence() {
         Expect(Refusal::OddWidth, request, "odd width before negative stride");
     }
     {
+        // Documented order: negative stride precedes short stride even when the
+        // short stride is on an earlier plane.
+        auto request = Make(16, 8, 8, 32);
+        request.ll.stride = 8;
+        request.dst.stride = -32;
+        Expect(Refusal::StrideNegative, request, "negative stride before short stride");
+    }
+    {
         // Documented order: stride alignment before buffer length.
         auto request = Make(8, 8, 16, 16);
         request.ll.stride = 12;
@@ -343,6 +352,42 @@ void CheckPrecedence() {
         request.lh.data = g_ll;
         Expect(Refusal::MisalignedPointer, request, "alignment before alias");
     }
+}
+
+void CheckDirectExtents() {
+    auto request = Make(8, 6, 16, 16);
+    auto extent = DestinationExtent(request);
+    Check(extent.columns == 16 && extent.rows == 12,
+          "direct destination doubles valid extents");
+    const auto expect_zero = [](SpatialLevelRequest probe, const char* message) {
+        const auto result = DestinationExtent(probe);
+        Check(result.columns == 0 && result.rows == 0, message);
+    };
+    request = Make(8, 8, 16, 16);
+    request.subband_width = 0;
+    expect_zero(request, "direct destination rejects zero width");
+    request = Make(8, 8, 16, 16);
+    request.subband_height = -1;
+    expect_zero(request, "direct destination rejects negative height");
+    request = Make(8, 8, 16, 16);
+    request.subband_width = (std::numeric_limits<int>::min)();
+    expect_zero(request, "direct destination rejects minimum int width");
+    request = Make(8, 8, 16, 16);
+    request.subband_height = (std::numeric_limits<int>::min)();
+    expect_zero(request, "direct destination rejects minimum int height");
+    request = Make(8, 8, 16, 16);
+    request.subband_width = (std::numeric_limits<int>::max)();
+    expect_zero(request, "direct destination rejects largest int width");
+    const int limit = (std::numeric_limits<int>::max)() / 2;
+    request = Make(8, 8, 16, 16);
+    request.subband_height = limit + 1;
+    expect_zero(request, "direct destination rejects unrepresentable height");
+    request = Make(8, 8, 16, 16);
+    request.subband_width = limit;
+    request.subband_height = limit;
+    extent = DestinationExtent(request);
+    Check(extent.columns == limit * 2 && extent.rows == limit * 2,
+          "direct destination keeps representable extreme extents");
 }
 
 void CheckHelpers() {
@@ -371,6 +416,7 @@ int main() {
     CheckAliasing();
     CheckRangeOverflow();
     CheckPrecedence();
+    CheckDirectExtents();
     CheckHelpers();
     std::printf("inverse_spatial26 admission: %d checks, 0 failures\n", g_checks);
     return 0;
