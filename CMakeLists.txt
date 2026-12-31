@@ -486,6 +486,9 @@ if(HYPERCINE_BUILD_TESTS)
         # Corpus-free Windows provenance/origin/toolchain adversarial controls (#321).
         add_test(NAME issue321_provenance_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_issue321_provenance.py")
+        # Bounded corpus-free qualification ledger from the committed receipts (#321).
+        add_test(NAME issue321_ledger_contract COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_issue321_ledger.py")
         # Strict test-only decoder evidence classifier, no original SDK needed.
         add_test(NAME reference_decode_contract COMMAND "${Python3_EXECUTABLE}" -B
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_decode/test_contract.py")
@@ -1109,6 +1112,11 @@ if(HYPERCINE_BUILD_STANDALONE)
         # Issue #17 S2: research-only scalar reference from synthetic quantized
         # bands to p12 source pixels. It binds the measured B_QUANT/B_SCALE table
         # and the p12 prescale sequence, and pins only hashes, lengths and offsets.
+        # Issue #17 S3: research-only entropy frontend for the frozen public
+        # sample; it decodes the runlength-coded highpass bands (codebook set 17)
+        # and the raw int16 lowpass bands and pins the 720 coefficient hashes.
+        # Issue #17 S4: negative controls for the S2/S3 refusals and single-rule
+        # mutants compiled in throwaway copies outside the source tree.
         add_subdirectory(tests/rgb444_reference)
         add_executable(test_filmscan3_backend tests/test_filmscan3_backend.cpp)
         target_link_libraries(test_filmscan3_backend PRIVATE hypercine_standalone)
@@ -2124,6 +2132,12 @@ if(HYPERCINE_BUILD_STANDALONE)
         # F1 root is configured through HYPERCINE_RGB444_F1_ROOT.
         add_test(NAME rgb444_p12_quality_pin COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgb444_p12_quality.py")
+        # Issue #17 S4: the mutation runner compiles single-rule mutants of the
+        # p12 reference model in throwaway copies outside the source tree and
+        # requires a witnessed red predicate for each; a survivor fails.
+        add_test(NAME rgb444_p12_mutants COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/run_rgb444_p12_mutants.py"
+            --build-dir "${CMAKE_CURRENT_BINARY_DIR}")
         add_test(NAME windows_reference_sdk_coefficients COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_sample.py"
             --probe $<TARGET_FILE:hypercine_reference_probe>)
@@ -2402,6 +2416,10 @@ if(HYPERCINE_BUILD_STANDALONE)
         set_tests_properties(windows_reference_report_provenance PROPERTIES LABELS "report-provenance;validation" TIMEOUT 60)
         set_tests_properties(rgb444_rg48_replay_contract PROPERTIES LABELS "rg48;rgb444;validation" TIMEOUT 120)
         set_tests_properties(rgb444_packet_probe PROPERTIES LABELS "rgb444;validation" TIMEOUT 60)
+        # The mutation runner was measured at 316 s on Windows (nine MSVC
+        # rebuilds); 900 s leaves less than 3x headroom on a slower runner.
+        set_tests_properties(rgb444_p12_mutants PROPERTIES
+            LABELS "cpu;mutation-control;rgb444;reference" TIMEOUT 1800 RUN_SERIAL TRUE)
         set_tests_properties(rgba4444_family_identity PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
         set_tests_properties(rgba4444_reference_report PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
         set_tests_properties(rgba4444_f1_alpha_binding PROPERTIES LABELS "rgba4444;validation" TIMEOUT 60)
@@ -2574,6 +2592,30 @@ endif()
 if(HYPERCINE_BUILD_TESTS)
     enable_testing()
     add_subdirectory(tests)
+    # Issue #159 S4: bounded worker-cap / affinity arms (1, 2, 4, 8 LP) with a
+    # per-child timeout and clean-exit flags. The contract test carries the
+    # synthetic and negative controls; the positive arm runs the real probe on a
+    # synthetic gradient packet and is labelled as a synthetic control, never an
+    # oracle. Registered here because the probe target is defined above.
+    if(TARGET hypercine_decoder_thread_probe)
+        find_package(Python3 QUIET COMPONENTS Interpreter)
+        if(Python3_Interpreter_FOUND)
+            add_test(NAME rca159_worker_cap_affinity_contract
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/rca159_worker_cap/test_worker_cap_affinity.py")
+            set_tests_properties(rca159_worker_cap_affinity_contract PROPERTIES
+                LABELS "validation;rca159;worker-cap" TIMEOUT 120)
+            add_test(NAME rca159_worker_cap_affinity_positive
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/tests/rca159_worker_cap/worker_cap_affinity.py"
+                    --probe $<TARGET_FILE:hypercine_decoder_thread_probe>
+                    --out "${CMAKE_BINARY_DIR}/rca159-s4-arms"
+                    --skip-if-unavailable)
+            set_tests_properties(rca159_worker_cap_affinity_positive PROPERTIES
+                LABELS "validation;rca159;worker-cap;synthetic-control"
+                TIMEOUT 600 SKIP_RETURN_CODE 77)
+        endif()
+    endif()
 endif()
 
 # Benchmarks

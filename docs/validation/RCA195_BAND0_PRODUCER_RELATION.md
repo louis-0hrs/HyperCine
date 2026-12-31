@@ -21,16 +21,19 @@ separate typed overload from #578 are unchanged.
 
 ## Source anchors
 
-Both wrapper files match the S4 base `a990379dd077346491017411a59445e32bd5f543`
-(tree `931fcb6bc20fff0e3e4c757c42c07a63647112f3`). The structural pass
+Both wrapper files match the composed tree carrying the #144 two-stage
+spatial-to-temporal chain, whose wavelet2 lowpass extends the plane key. The
+S4 base was `a990379dd077346491017411a59445e32bd5f543` (tree
+`931fcb6bc20fff0e3e4c757c42c07a63647112f3`); this receipt is refreshed for
+the composed source. The structural pass
 (`derive`) tolerates line movement. The committed check compares every row here
 with the LF-normalized source and compares the current enumeration below with
 the computed model. Historical results cannot satisfy either check.
 
 | File | LF SHA-256 | Lines |
 | --- | --- | ---: |
-| `src/core/decode_task_graph.cpp` | `dc4db2a0fdc17b923f366498a98a8cb8ae34d55ed10d6014091584168b8598b6` | 633 |
-| `src/core/decode_task_graph.h` | `521cf83510e7a89107fb4be62f6cb881642049eb8248830f2f658d8230294a62` | 523 |
+| `src/core/decode_task_graph.cpp` | `f38d1cccbc08a211b0cc8e06ceb95f9811cbdbc89cc33cc038322251308651bb` | 636 |
+| `src/core/decode_task_graph.h` | `382ddfb6c915cbd8d0bc7dffbabcf4b06b978c8e366a2c8c925a828fe08e3434` | 533 |
 
 ## The relation derived from source
 
@@ -38,11 +41,11 @@ the computed model. Historical results cannot satisfy either check.
 | --- | --- | ---: | --- |
 | `producer-existence` | `DecodeTaskGraph::validate()` | 40 | duplicate key 52, duplicate edge 64, producer lookup 65–66, missing producer 67, successor 68, cycle 79 |
 | `producer-binding` | `DecodeTaskGraph::DecodeTaskGraph()` | 83 | validation 91, node construction 96, producer lookup 105–106, successor 110, producer slot 111 |
-| `input-slot` | `input_published()` / `input()` (positional) | 377 / 382 | bounds and selected input 379–380 / 384–385 |
-| `joint-admission` | `admitted_input()` | 348 | stop/error precedence 354, acquire-load 357, zero version 358, generation 361, payload and length 362–363, joint admission 368 |
-| `plane-key` | `publish_plane()` | 245 | key from publication target 254, key guard 257, extent 268, budget 272, copy commit 276 |
-| `plane-publication` | `publish_plane()` | 245 | state 251, version 252, field checks 253, extent 268, budget 272, copy commit 276 |
-| `typed-plane` | `input_plane()` | 284 | generation 291, stop/error 292, producer slot 293, key comparison 296, `admitted_input()` 300, extent 305 |
+| `input-slot` | `input_published()` / `input()` (positional) | 380 / 385 | bounds and selected input 382–383 / 387–388 |
+| `joint-admission` | `admitted_input()` | 351 | stop/error precedence 357, acquire-load 360, zero version 361, generation 364, payload and length 365–366, joint admission 371 |
+| `plane-key` | `publish_plane()` | 245 | key from publication target 254, key guard 258, extent 270, budget 275, copy commit 279 |
+| `plane-publication` | `publish_plane()` | 245 | state 251, version 252, field checks 253, extent 270, budget 275, copy commit 279 |
+| `typed-plane` | `input_plane()` | 287 | generation 294, stop/error 295, producer slot 296, key comparison 299, `admitted_input()` 303, extent 308 |
 | `producer-relation` | `TaskKey::operator==` | 49 | equality of channel, transform, level, frame and band |
 
 What the graph admits today:
@@ -60,9 +63,10 @@ What the graph admits today:
   graph-owned copy. The Python model uses object identity for shared storage.
   Equal byte values from a separate allocation cannot authorize a read.
 - **Plane key.** `publish_plane()` accepts only channel <= 2, band <= 3,
-  transform 0 and level 4 or 5, and at level 4 only band 0 (the wavelet4
-  lowpass). The parsed guard yields `max_channel=2`, `max_band=3`,
-  `transform=0`, `levels=[4, 5]`, `lowpass_level=4`, `lowpass_band=0`.
+  transform 0 and level 2, 4 or 5, and at level 2 only band 0 (the wavelet2
+  lowpass). Levels 4 and 5 carry bands 0..3 for the spatial and temporal
+  inputs. The parsed guard yields `max_channel=2`, `max_band=3`,
+  `transform=0`, `levels=[2, 4, 5]`, `lowpass_level=2`, `lowpass_band=0`.
 - **Typed read.** `input_plane()` binds generation, the full `TaskKey` tuple
   (channel, band, level, transform, frame), `admitted_input()` and the stored
   extent; another band's plane does not satisfy the edge. The untyped
@@ -72,10 +76,10 @@ What the graph admits today:
 ## Enumerated relation
 
 Plane-key space from the derived bounds (channel 0..3, transform 0..1,
-level 0..6, frame 0..1, band 0..4): **560 examined, 30 admitted, 530
-refused.** Admitted: level 5 with bands 0..3 and level 4 with band 0, for
-channels 0..2 and transform 0. Refused: level 4 with band >= 1, channel 3,
-transform 1, bands >= 4 and every other level. All six derived examples hold:
+level 0..6, frame 0..1, band 0..4): **560 examined, 54 admitted, 506
+refused.** Admitted: level 5 and level 4 with bands 0..3, and level 2 with
+band 0, for channels 0..2 and transform 0. Refused: level 2 with band >= 1,
+channel 3, transform 1, bands >= 4 and every other level. All six derived examples hold:
 high-level band 0 admitted, lowpass band 0 admitted, lowpass highpass refused,
 foreign channel refused, foreign transform refused, band above bound refused.
 
