@@ -203,6 +203,29 @@ def _check_inventory(directory, tree):
     require(seen == set(tree), 'unindexed or missing files')
 
 
+def parse_index_rows(data, count=None):
+    """Validate a bounded transfer snapshot without opening indexed files.
+
+    Both the full verifier and readers of a subset need an unambiguous
+    inventory, including rows outside that subset. Only the full verifier
+    checks the contents and directory membership of every artifact.
+    """
+    require(isinstance(data, bytes) and len(data) <= MAX_INDEX_BYTES, 'invalid transfer snapshot')
+    rows = {}
+    for line in data.decode('utf-8').splitlines():
+        fields = line.split('\t')
+        require(len(fields) == 3, 'malformed transfer row')
+        name, size, expected = fields
+        _parts(name)
+        require(name not in rows and name != 'TRANSFER_SHA256.tsv', 'duplicate/self transfer entry')
+        require(1 <= len(size) <= 20 and re.fullmatch('[0-9]+', size) and
+                re.fullmatch('[0-9a-f]{64}', expected), 'invalid transfer value')
+        rows[name] = (int(size), expected)
+        _pin(rows, name, MAX_ARTIFACT_BYTES)
+    require(count is None or len(rows) == count, 'transfer file count mismatch')
+    return rows, _inventory_shape(rows)
+
+
 def _verify_index_snapshot(root, count=None, digest=None):
     try:
         with contextlib.ExitStack() as stack:
@@ -210,20 +233,7 @@ def _verify_index_snapshot(root, count=None, digest=None):
             data = _read_snapshot(directory, 'TRANSFER_SHA256.tsv', MAX_INDEX_BYTES)
             actual_digest = sha(data)
             require(digest is None or actual_digest == digest, 'transfer index SHA-256 mismatch')
-            rows = {}
-            for line in data.decode('utf-8').splitlines():
-                fields = line.split('\t')
-                require(len(fields) == 3, 'malformed transfer row')
-                name, size, expected = fields
-                _parts(name)
-                require(name not in rows and name != 'TRANSFER_SHA256.tsv', 'duplicate/self transfer entry')
-                require(1 <= len(size) <= 20 and re.fullmatch('[0-9]+', size) and
-                        re.fullmatch('[0-9a-f]{64}', expected), 'invalid transfer value')
-                pin = (int(size), expected)
-                rows[name] = pin
-                _pin(rows, name, MAX_ARTIFACT_BYTES)
-            require(count is None or len(rows) == count, 'transfer file count mismatch')
-            tree = _inventory_shape(rows)
+            rows, tree = parse_index_rows(data, count)
             for name, (size, expected) in rows.items():
                 maximum = class_budget(name, MAX_ARTIFACT_BYTES)
                 require(_hash_artifact(directory, name, maximum, exact=size) == expected,

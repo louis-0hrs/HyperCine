@@ -112,3 +112,10 @@ Makefile
 
 # Handwritten telemetry test configuration
 !cmake/TelemetryTests.cmake
+
+# Local reference-corpus bundle outputs (raw frames and archives never in Git)
+tests/reference_corpus/SHA256SUMS
+tests/reference_corpus/bundle.sha256
+tests/reference_corpus/frames/
+tests/reference_corpus/*.zip
+tests/reference_corpus/*.zst

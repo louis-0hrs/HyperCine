@@ -7,6 +7,7 @@ import io
 import json
 import os
 from pathlib import Path
+import stat
 import struct
 import subprocess
 import sys
@@ -408,7 +409,7 @@ class InspectorTests(unittest.TestCase):
             real = os.fdopen
             requests = []
             class Spy:
-                def __init__(self, fd, mode): self.file = real(fd, mode)
+                def __init__(self, fd, mode, **kwargs): self.file = real(fd, mode, **kwargs)
                 def __enter__(self): return self
                 def __exit__(self, *args): self.file.close()
                 def fileno(self): return self.file.fileno()
@@ -429,14 +430,84 @@ class InspectorTests(unittest.TestCase):
                 fifo = Path(directory)/'fifo'; os.mkfifo(fifo)
                 with self.assertRaises(v.Refusal): v.read_bounded(fifo, 3)
 
+    def test_directory_admission_is_portable(self):
+        def refused(path):
+            try:
+                v.read_bounded(path, 3)
+            except Exception as exc:
+                self.assertIsInstance(exc, v.Refusal)
+                self.assertEqual(str(exc), 'REGULAR_FILE_REQUIRED')
+            else:
+                self.fail('directory accepted')
+
+        with tempfile.TemporaryDirectory() as directory:
+            p = Path(directory)/'input'; p.write_bytes(b'abc')
+            refused(Path(directory))
+            # Windows can report either error before fstat sees the directory.
+            for path, error in ((directory, PermissionError(13, 'denied')),
+                                (directory + os.sep, FileNotFoundError(2, 'missing'))):
+                with self.subTest(error=type(error).__name__), mock.patch.object(v.os, 'open', side_effect=error):
+                    refused(path)
+                    for other in (p, p.with_name('absent')):
+                        with self.assertRaises(type(error)) as raised:
+                            v.read_bounded(other, 3)
+                        self.assertIs(raised.exception, error)
+
+    def test_character_device_and_symlink_admission(self):
+        with self.assertRaisesRegex(v.Refusal, '^REGULAR_FILE_REQUIRED$'):
+            v.read_bounded(os.devnull, 3)
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; a.write_bytes(stream())
+            b = Path(directory)/'context'; b.write_text(json.dumps(context()))
+            link = Path(directory)/'link'
+            try:
+                os.symlink(a, link)
+            except (OSError, NotImplementedError):
+                link = None
+            r = subprocess.run([sys.executable, str(TOOL), '--input', os.devnull, '--context', str(b)],
+                               capture_output=True, timeout=5)
+            self.assertEqual((r.returncode, json.loads(r.stdout)['error']), (2, 'INSPECTION_REFUSED'))
+            if link is not None:
+                self.assertEqual(v.read_bounded(link, v.MAX_BYTES), stream())
+                r = subprocess.run([sys.executable, str(TOOL), '--input', str(link), '--context', str(b)],
+                                   capture_output=True, timeout=5)
+                self.assertEqual((r.returncode, json.loads(r.stdout)['verdict']), (3, 'UNQUALIFIED'))
+
+    def test_directory_paths_are_refused_consistently(self):
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; a.write_bytes(stream())
+            b = Path(directory)/'context'; b.write_text(json.dumps(context()))
+            report = Path(directory)/'report'; report.mkdir()
+
+            def invoke(sample, context_path, *extra):
+                args = [sys.executable, '-B' if __debug__ else '-BO', str(TOOL),
+                        '--input', str(sample), '--context', str(context_path)]
+                r = subprocess.run([*args, *extra], capture_output=True, timeout=5)
+                self.assertEqual(r.stderr, b'')
+                self.assertNotIn(directory.encode(), r.stdout)
+                return r.returncode, json.loads(r.stdout)
+
+            rejected = (1, {'error': 'REPORT_REJECTED', 'reason': 'REGULAR_FILE_REQUIRED'})
+            blocked = (2, {'error': 'INSPECTION_REFUSED', 'verdict': 'BLOCKED'})
+            # Pass the original CLI spelling. Path would strip the final separator.
+            for suffix in ('', os.sep, os.sep * 2):
+                with self.subTest(suffix=len(suffix)):
+                    path = str(report) + suffix
+                    self.assertEqual(invoke(a, b, '--verify-report', path), rejected)
+                    self.assertEqual(invoke(path, b), blocked)
+                    self.assertEqual(invoke(a, path), blocked)
+            self.assertEqual(invoke(a, b, '--verify-report', str(report/'absent') + os.sep), blocked)
+
 
     def test_nonregular_descriptor_rejected_before_read(self):
         with tempfile.TemporaryDirectory() as directory:
             p = Path(directory)/'input'; p.write_bytes(b'abc')
             real_fdopen = os.fdopen
-            reads = []
+            opens, reads = [], []
             class Spy:
-                def __init__(self, fd, mode): self.file = real_fdopen(fd, mode)
+                def __init__(self, fd, mode, **kwargs):
+                    opens.append(fd)
+                    self.file = real_fdopen(fd, mode, **kwargs)
                 def __enter__(self): return self
                 def __exit__(self, *args): self.file.close()
                 def fileno(self): return self.file.fileno()
@@ -444,11 +515,199 @@ class InspectorTests(unittest.TestCase):
                     reads.append(size)
                     return self.file.read(size)
             with mock.patch.object(v.os, 'fdopen', Spy), mock.patch.object(v.os, 'fstat') as fstat:
-                fstat.return_value.st_mode = 0
+                fstat.return_value.st_mode = stat.S_IFDIR
                 with self.assertRaisesRegex(v.Refusal, '^REGULAR_FILE_REQUIRED$'):
                     v.read_bounded(p, 3)
                 fstat.assert_called_once()
+            self.assertEqual(opens, [])
             self.assertEqual(reads, [])
+
+    def test_descriptor_lifetime(self):
+        for stage in ('fstat', 'directory', 'fdopen', 'read', 'success'):
+            with self.subTest(stage=stage), \
+                    mock.patch.object(v.os, 'open', return_value=123), \
+                    mock.patch.object(v.os, 'fstat') as fstat, \
+                    mock.patch.object(v.os, 'fdopen') as fdopen, \
+                    mock.patch.object(v.os, 'close') as close:
+                fstat.return_value.st_mode = stat.S_IFREG
+                read = fdopen.return_value.__enter__.return_value.read
+                if stage == 'directory':
+                    fstat.return_value.st_mode = stat.S_IFDIR
+                    with self.assertRaisesRegex(v.Refusal, '^REGULAR_FILE_REQUIRED$'):
+                        v.read_bounded('sample', 3)
+                elif stage == 'success':
+                    read.return_value = b'abc'
+                    self.assertEqual(v.read_bounded('sample', 3), b'abc')
+                else:
+                    error = OSError(stage)
+                    {'fstat': fstat, 'fdopen': fdopen, 'read': read}[stage].side_effect = error
+                    with self.assertRaises(OSError) as raised:
+                        v.read_bounded('sample', 3)
+                    self.assertIs(raised.exception, error)
+                self.assertEqual(close.call_args_list, [mock.call(123)])
+                self.assertEqual(fstat.call_args_list, [mock.call(123)])
+                expected = [] if stage in ('fstat', 'directory') else [mock.call(123, 'rb', closefd=False)]
+                self.assertEqual(fdopen.call_args_list, expected)
+
+    def test_cli_arguments_refused_before_file_access(self):
+        calls = []
+        def record(path, limit):
+            calls.append(path)
+            return stream()
+        output = io.StringIO()
+        with mock.patch.object(v, 'read_bounded', side_effect=record), \
+                contextlib.redirect_stdout(output):
+            code = v.main([])
+        self.assertEqual(code, 2)
+        self.assertEqual(calls, [])
+        self.assertEqual(json.loads(output.getvalue())['error'], 'INSPECTION_REFUSED')
+
+    def emitted(self):
+        return json.loads(json.dumps(v.evidence(stream(), context())))
+
+    def test_report_rederivation_accepts_the_emitted_report(self):
+        r = v.verify_report(self.emitted(), stream(), context())
+        self.assertEqual(r, {'status': 'VERIFIED', 'reason': 'REPORT_REDERIVED'})
+
+    def test_report_rederivation_refuses_doctored_claims(self):
+        base = self.emitted()
+        def changed(path, value):
+            document = json.loads(json.dumps(base))
+            target = document
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            return document
+        cases = [changed(('verdict',), 'PASS'),
+                 changed(('claim_classes', 0, 'status'), 'PASS'),
+                 changed(('checks', 0, 'status'), 'PASS'),
+                 changed(('coverage', 0, 'status'), 'PASS'),
+                 changed(('procedure', 'metadata'), 'COMPLETE'),
+                 changed(('decoder', 'qualified'), False),
+                 changed(('input', 'sha256'), '0'*64),
+                 changed(('inspector_sha256',), '0'*64),
+                 changed(('syntax', 'status'), 'BLOCKED'),
+                 dict(base, added=True),
+                 {key: value for key, value in base.items() if key != 'reason'}]
+        for document in cases:
+            with self.subTest(document=document):
+                with self.assertRaisesRegex(v.Refusal, '^REPORT_REDERIVATION_MISMATCH$'):
+                    v.verify_report(document, stream(), context())
+        for document in ([], 'report', None):
+            with self.subTest(document=document):
+                with self.assertRaisesRegex(v.Refusal, '^REPORT_OBJECT$'):
+                    v.verify_report(document, stream(), context())
+        with self.assertRaisesRegex(v.Refusal, '^REPORT_BUDGET$'):
+            v.verify_report({'x': 'y'*v.MAX_OUTPUT}, stream(), context())
+
+    def test_report_rederivation_rejects_nested_type_substitutions(self):
+        base = self.emitted()
+        expected = v.evidence(stream(), context())
+        def changed(path, value):
+            document = json.loads(json.dumps(base))
+            target = document
+            for key in path[:-1]:
+                target = target[key]
+            target[path[-1]] = value
+            return document
+        cases = [
+            ('source.dirty true to integer', ('source', 'dirty'), 1),
+            ('decoder.qualified true to integer', ('decoder', 'qualified'), 1),
+            ('decoder.warnings zero to false', ('decoder', 'warnings'), False),
+            ('input.bytes integer to float', ('input', 'bytes'), float(base['input']['bytes'])),
+            ('coverage part one to true', ('coverage', 0, 'part'), True),
+            ('coverage requested true to one', ('coverage', 0, 'requested'), 1),
+        ]
+        for label, path, value in cases:
+            with self.subTest(case=label):
+                document = changed(path, value)
+                with self.assertRaisesRegex(v.Refusal, '^REPORT_REDERIVATION_MISMATCH$'):
+                    v.verify_report(document, stream(), context())
+                self.assertTrue(document == expected,
+                                label + ': Python equality would accept this substitution')
+        with self.assertRaisesRegex(v.Refusal, '^REPORT_BUDGET$'):
+            v.verify_report(dict(base, input=dict(base['input'], bytes=float('nan'))),
+                            stream(), context())
+
+    def verify_cli(self, document, data, c):
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; b = Path(directory)/'context'; r = Path(directory)/'report'
+            a.write_bytes(data); b.write_text(json.dumps(c))
+            r.write_text(document if isinstance(document, str) else json.dumps(document))
+            result = subprocess.run([sys.executable, str(TOOL), '--input', str(a), '--context', str(b),
+                                     '--verify-report', str(r)], capture_output=True, timeout=5)
+        return result, directory.encode()
+
+    def test_report_serialization_failure_is_a_budget_refusal(self):
+        try:
+            v.verify_report({'unserializable': {1, 2}}, stream(), context())
+        except Exception as exc:
+            self.assertEqual((type(exc), str(exc)), (v.Refusal, 'REPORT_BUDGET'))
+        else:
+            self.fail('expected REPORT_BUDGET')
+
+    def test_report_json_refusals_in_process(self):
+        # In process: the mutation harness compiles report parsing in memory,
+        # so a subprocess would only load the unmutated tool file.
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; b = Path(directory)/'context'
+            a.write_bytes(stream()); b.write_text(json.dumps(context()))
+            text = json.dumps(self.emitted(), sort_keys=True, separators=(',', ':'))
+            for label, content in (('nonfinite', text[:-1]+', "extra": NaN}'),
+                                   ('malformed', '{"verdict": ')):
+                with self.subTest(case=label):
+                    r = Path(directory)/(label + '.json')
+                    r.write_text(content)
+                    output = io.StringIO()
+                    with contextlib.redirect_stdout(output):
+                        code = v.main(['--input', str(a), '--context', str(b),
+                                       '--verify-report', str(r)])
+                    self.assertEqual(code, 1)
+                    self.assertEqual(json.loads(output.getvalue()),
+                                     {'error': 'REPORT_REJECTED', 'reason': 'REPORT_JSON'})
+                    self.assertNotIn(directory, output.getvalue())
+
+    def test_report_verification_cli(self):
+        r, directory = self.verify_cli(self.emitted(), stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)),
+                         (0, {'status': 'VERIFIED', 'reason': 'REPORT_REDERIVED'}))
+        self.assertFalse(r.stderr)
+        r, directory = self.verify_cli(dict(self.emitted(), verdict='PASS'), stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)),
+                         (1, {'error': 'REPORT_REJECTED', 'reason': 'REPORT_REDERIVATION_MISMATCH'}))
+        self.assertNotIn(directory, r.stdout+r.stderr)
+        doctored = self.emitted()
+        doctored['input']['bytes'] = float(doctored['input']['bytes'])
+        r, directory = self.verify_cli(doctored, stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)),
+                         (1, {'error': 'REPORT_REJECTED', 'reason': 'REPORT_REDERIVATION_MISMATCH'}))
+        self.assertNotIn(directory, r.stdout+r.stderr)
+        text = json.dumps(self.emitted(), sort_keys=True, separators=(',', ':'))
+        r, directory = self.verify_cli(text[:-1]+',"schema":"hypercine.vc5-evidence/1"}', stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)['reason']), (1, 'DUPLICATE_JSON_KEY'))
+        self.assertNotIn(directory, r.stdout+r.stderr)
+        r, directory = self.verify_cli(text[:-1]+', "extra": NaN}', stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)),
+                         (1, {'error': 'REPORT_REJECTED', 'reason': 'REPORT_JSON'}))
+        self.assertNotIn(directory, r.stdout+r.stderr)
+        r, directory = self.verify_cli('{"verdict": ', stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)),
+                         (1, {'error': 'REPORT_REJECTED', 'reason': 'REPORT_JSON'}))
+        self.assertNotIn(directory, r.stdout+r.stderr)
+        r, directory = self.verify_cli(json.dumps({'x': 'y'*(v.MAX_OUTPUT+1)}), stream(), context())
+        self.assertEqual((r.returncode, json.loads(r.stdout)['reason']), (1, 'INPUT_BUDGET'))
+        self.assertNotIn(directory, r.stdout+r.stderr)
+        with tempfile.TemporaryDirectory() as directory:
+            a = Path(directory)/'sample'; a.write_bytes(stream())
+            b = Path(directory)/'context'; b.write_text(json.dumps(context()))
+            missing = str(Path(directory)/'missing-report')
+            r = subprocess.run([sys.executable, str(TOOL), '--input', str(a), '--context', str(b),
+                                '--verify-report', missing], capture_output=True, timeout=5)
+            self.assertEqual((r.returncode, json.loads(r.stdout)['error']), (2, 'INSPECTION_REFUSED'))
+            self.assertNotIn(directory.encode(), r.stdout+r.stderr)
+            r = subprocess.run([sys.executable, str(TOOL), '--verify-report', missing],
+                               capture_output=True, timeout=5)
+            self.assertEqual((r.returncode, json.loads(r.stdout)['error']), (2, 'INSPECTION_REFUSED'))
 
 
 if __name__ == '__main__':

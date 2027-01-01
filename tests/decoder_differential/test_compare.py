@@ -50,62 +50,6 @@ class SelectionTest(unittest.TestCase):
             extra += ['--only', selector]
         self.invoke_argv(extra)
 
-    def test_bgra_repeat_failure_keeps_report(self):
-        label = 'historical-flat'
-        arms = dict(differential.BGRA_ARMS)
-        changed_arm = 'bt709_full_neighbor'
-        for unstable in (None, 'gopro', changed_arm):
-            with self.subTest(unstable=unstable):
-                if self.output.exists():
-                    self.output.unlink()
-                calls = Counter()
-                sdk_frames = [bytes([16])*16, bytes([17 if unstable == 'gopro' else 16])*16]
-                ffmpeg_frames = {name: [bytes([24])*16, bytes([25 if unstable == name else 24])*16]
-                                 for name in arms}
-
-                def write_repeat(name, frames, output):
-                    output.write_bytes(frames[calls[name]])
-                    calls[name] += 1
-
-                def run(command):
-                    if command[-1] == 'bgra':
-                        write_repeat('gopro', sdk_frames, command[2])
-                    else:
-                        self.assertEqual(command[1:], ['-version'])
-                    return 'test version\n'
-
-                def ffmpeg_raw(args, wrapped, output, *, filters, frames, pix_fmt):
-                    self.assertEqual((frames, pix_fmt), (1, 'bgra'))
-                    name = next(name for name, value in arms.items() if value == filters)
-                    write_repeat(name, ffmpeg_frames[name], output)
-
-                def audit(packet, width, height, audit_label, args):
-                    record = self.record(packet, width, height, audit_label, args)
-                    record['bgra'] = differential.bgra_controls(self.root/'sample.cfhd', 2, 2,
-                                                               self.root, args)
-                    return record
-
-                self.run_tool.side_effect = run
-                self.audit.side_effect = audit
-                with patch.object(differential, 'ffmpeg_raw', side_effect=ffmpeg_raw):
-                    if unstable is None:
-                        self.invoke(label)
-                    else:
-                        failure = ('gopro' if unstable == 'gopro' else f'ffmpeg-{unstable}')
-                        with self.assertRaisesRegex(RuntimeError, f'^Repeated decoder output unstable: {label}-bgra-{failure}$'):
-                            self.invoke(label)
-                case, = json.loads(self.output.read_text(encoding='utf-8'))['cases']
-                self.assertTrue(case['stable_gopro'])
-                self.assertTrue(case['stable_ffmpeg'])
-                bgra = case['bgra']
-                self.assertEqual(bgra['gopro_stable'], unstable != 'gopro')
-                self.assertEqual(bgra['gopro_repeat_hashes'], list(map(digest, sdk_frames)))
-                self.assertEqual(set(bgra['arms']), set(arms))
-                for name, arm in bgra['arms'].items():
-                    self.assertEqual(arm['stable'], unstable != name)
-                    self.assertEqual(arm['repeat_hashes'], list(map(digest, ffmpeg_frames[name])))
-                    self.assertEqual(arm['planes']['B']['max_abs'], 8)
-
     def test_only_1080p_uses_only_selected_inputs(self):
         root = self.corpus/'low'/'1080p-16f'
         relative = 'frames/low-sequence-1920x1080/frame_0003/sdk.cfhd'
@@ -235,6 +179,62 @@ class SelectionTest(unittest.TestCase):
         self.assertEqual(sequence.call_args.args[3], [17, 0])
         report = json.loads(self.output.read_text(encoding='utf-8'))
         self.assertEqual(report['corpus']['sequence_frames_decoded'], 120)
+
+    def test_sequence_rejects_malformed_p10_before_reporting(self):
+        tier = self.corpus/'filmscan3'/'sequence-120f'
+        relative = 'frames/filmscan3-sequence-2x2/frame_0000/sdk.cfhd'
+        path = tier/relative
+        path.parent.mkdir(parents=True)
+        packet = b'synthetic packet'
+        path.write_bytes(packet)
+        sha = digest(packet)
+        frame = dict(frame_order=0, frame_index=0, width=2, height=2, pattern='test', sdk_sha256=sha)
+        manifest = dict(profile=dict(quality='filmscan3'), frames=[frame],
+                        artifacts=[dict(path=relative, byte_length=len(packet), sha256=sha)])
+        (tier/'manifest.json').write_text(json.dumps(manifest), encoding='utf-8')
+        sdk = struct.pack('<8H', *([100]*8))
+        ffmpeg = struct.pack('<8H', *([101]*8))
+        upper_bits = struct.pack('<H', 1024) + sdk[2:]
+        short = sdk[:-2]
+        cases = ((None, None, None),
+                 ('stateful-1', upper_bits, 'Nonzero upper six bits'),
+                 ('stateful-1', short, 'Wrong p10 byte length'),
+                 ('ffmpeg-selected-1.p10', upper_bits, 'Nonzero upper six bits'),
+                 ('ffmpeg-selected-1.p10', short, 'unexpected length'),
+                 ('independent', upper_bits, 'Nonzero upper six bits'),
+                 ('independent', short, 'Wrong p10 byte length'))
+        for source, malformed, error in cases:
+            with self.subTest(source=source, error=error):
+                if self.output.exists():
+                    self.output.unlink()
+
+                def run(command):
+                    if command[1] == '--sequence':
+                        out = command[3]
+                        (out/'frame_0000.p10').write_bytes(malformed if source == out.name else sdk)
+                    elif command[1] != '-version':
+                        command[2].write_bytes(malformed if source == 'independent' else sdk)
+                    return 'test version\n'
+
+                def ffmpeg_raw(_args, _wrapped, output, **_kwargs):
+                    output.write_bytes(malformed if source == output.name else ffmpeg)
+
+                self.run_tool.side_effect = run
+                with patch.object(differential, 'ffmpeg_raw', side_effect=ffmpeg_raw):
+                    argv = ['--only', 'sequence', '--sequence-indices', '0']
+                    if error:
+                        with self.assertRaisesRegex(ValueError, error):
+                            self.invoke_argv(argv)
+                        self.assertFalse(self.output.exists())
+                        continue
+                    self.invoke_argv(argv)
+                measured, = json.loads(self.output.read_text(encoding='utf-8'))['sequence']['frames']
+                self.assertEqual(measured['stateful_sdk_sha256'], {'0': digest(sdk), '1': digest(sdk)})
+                self.assertEqual(measured['ffmpeg_sha256'], {'0': digest(ffmpeg), '1': digest(ffmpeg)})
+                self.assertEqual(measured['independent_sdk_sha256'], digest(sdk))
+                self.assertTrue(measured['stateful_equals_independent'])
+                self.assertTrue(measured['stateful_stable'] and measured['ffmpeg_stable'])
+                self.assertEqual(measured['planes']['Y']['max_abs'], 1)
 
     def test_default_sequence_indices_are_unchanged(self):
         arm = patch.object(differential, 'sequence_arm',

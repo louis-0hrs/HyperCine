@@ -3,6 +3,36 @@ Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE. -->
 
 # Descale contract oracle, #144 slice 1 — 2026-12-14
 
+## Correction on 2026-12-30
+
+The original receipt below describes the earlier test files. Two of its
+conclusions about lane order and row selection are superseded. The design
+contract's vertical formula is correct.
+
+- In the [aligned horizontal measurement](https://github.com/louis-0hrs/HyperCine/pull/560#issuecomment-7742967089),
+  a shift right by four bytes moves lane `k+2` into lane `k`. For the even
+  sample at `i=k+1` the saturated difference is `S(L[i-1]-L[i+1])`.
+  With width 16, `L[7]=-32768`, `L[9]=32767` and zeros elsewhere, output
+  16 is **−8192**. The previously quoted 8190 belongs to output 17.
+  Reversing the inputs gives 8190 at output 16 and still exercises the
+  saturated +4. The wide scalar tail shares the even sign.
+- In the [vertical measurement](https://github.com/louis-0hrs/HyperCine/pull/560#issuecomment-7741904865),
+  only the highpass pointer advances after the top border
+  (`spatial.c` lines 22606–22616). At logical pair `r`, lowpass offsets
+  0, 1, 2 address rows `r-1, r, r+1` and the highpass uses row `r`.
+  The first interior pair for the five-row ramp below is **(100, 200)**.
+  The old (300, 600) result is now a negative control. The last interior
+  pair also has a regression test with a nonzero highpass correction.
+  A separate test reproduces the measured column-zero output **(574, 1224)**
+  at rows 200 and 201 for constant input rows 99–101 of 100, 900 and 2700.
+
+The Python checks retain the old reversed subtraction and shifted row as
+mutations. They also move the odd highpass tap independently. Run both test
+files named below with `python -B` and `python -B -O`. These checks cover
+synthetic arithmetic only. The original measurements are linked above.
+
+## Original receipt through the tail regression
+
 Test-only receipt. This change adds an executable model of the documented
 descale rules, a harness that changes selected source sites in that model,
 and their registrations. It contains **no product code**, adds no
@@ -130,7 +160,7 @@ The dispatch probe covers the even output on the aligned P4 path; native SDK
 execution, the odd lane, and alternate SIMD or unaligned routes are outside
 its scope.
 
-## Recorded disagreements in the design contract
+## Historical interpretation superseded by the 2026-12-30 correction
 
 `docs/NEXT_INVERSE_STAGE_144.md:92-96` describes a before-minus-after
 difference generically for the fast path. For the even output tested here,

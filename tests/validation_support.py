@@ -6,6 +6,15 @@ import array
 import sys
 
 
+# CMake reports an eight-digit build number for recent AppleClang releases.
+# Only that compiler's fourth field needs a wider bound. Producers match the
+# prefix before a local suffix, while published labels must match in full.
+COMPILER_LABEL = re.compile(
+    r'(?:AppleClang [0-9]{1,6}(?:[.][0-9]{1,6}){2}[.][0-9]{8}'
+    r'|(?:MSVC|GNU|AppleClang|Clang|IntelLLVM|Intel|NVHPC) [0-9]{1,6}(?:[.][0-9]{1,6}){0,3})'
+    r'(?=$|[ (])')
+
+
 def require(condition, message='validation failed'):
     if not condition:
         raise ValueError(str(message))

@@ -14,6 +14,7 @@ prove that the mapped control is what notices the missing check.
 """
 
 import csv
+import copy
 import io
 import hashlib
 import json
@@ -35,8 +36,10 @@ ARTIFACT = "benchmarks/phase3a2c_release_candidate.json"
 sys.path.insert(0, str(HERE))
 import validate as validator
 import generate_leaderboard as generate_tables
+import neon_sessions
 import phase3a2c
 import research
+import studies
 
 
 def load_base():
@@ -589,6 +592,29 @@ class SourceBinding(RecordTest):
 
 
 class Database(RecordTest):
+    def test_historical_rates_with_legacy_float_sum(self):
+        def legacy_sum(values):
+            total = 0
+            for value in values:
+                total += value
+            return total
+
+        with mock.patch.object(research, "sum", legacy_sum, create=True):
+            result = generate_tables.outputs()["m2-speed.csv"]
+        self.assertEqual(result, (HERE / "m2-speed.csv").read_text(encoding="utf-8"))
+
+    def test_offline_writers_use_utf8_lf(self):
+        import import_phase3a2c as importer
+        for module, attribute, expected in ((importer, "SUBMISSIONS", importer.records()),
+                                            (generate_tables, "HERE", generate_tables.outputs())):
+            with mock.patch.object(module, attribute, self.root):
+                for flag in ("--write", "--check"):
+                    with mock.patch.object(sys, "argv", ["tool", flag]):
+                        module.main()
+            for name, body in expected.items():
+                self.assertEqual((self.root / name).read_bytes(), body.encode("utf-8"))
+                self.assertNotIn("\r", body)
+
     def test_duplicate_source_and_record_id(self):
         self.build()
         self.build(lambda r: r.update(record_id="another-record"))
@@ -601,13 +627,31 @@ class Database(RecordTest):
     def test_deterministic_outputs_and_separate_classes(self):
         first = generate_tables.outputs()
         self.assertEqual(first, generate_tables.outputs())
-        self.assertEqual(6, len(first))
+        self.assertEqual(14, len(first))
         rows = list(csv.DictReader(io.StringIO(first["windows.csv"])))
         self.assertEqual(12, len(rows))
         self.assertEqual(12, len({r["Class"] for r in rows}))
         self.assertEqual({"FilmScan3"}, {r["Quality"] for r in rows})
         self.assertNotIn("ProRes", first["windows.csv"])
         self.assertNotIn("BGRA", first["m2-speed.csv"])
+        metal = list(csv.DictReader(io.StringIO(first["metal-4k.csv"])))
+        self.assertEqual(8, len(metal))
+        self.assertEqual({"CPU NEON", "Metal"}, {r["Path"] for r in metal})
+        self.assertEqual(4, len({r["Class"] for r in metal}))
+        self.assertEqual([2] * 4, sorted(
+            sum(r["Class"] == label for r in metal) for label in {r["Class"] for r in metal}))
+        self.assertEqual({"3840"}, {r["Width"] for r in metal})
+        controls = list(csv.DictReader(io.StringIO(first["metal-4k-controls.csv"])))
+        self.assertEqual(8, len(controls))
+        self.assertEqual(8, len({r["Class"] for r in controls}))
+        self.assertEqual({"E2E serial, hash-off diagnostic",
+                          "Overlap pipeline slot (not E2E)"}, {r["Scope"] for r in controls})
+        kernel = list(csv.DictReader(io.StringIO(first["wavelet-kernel.csv"])))
+        self.assertEqual(12, len(kernel))
+        self.assertEqual({"host", "device"}, {r["Lane"] for r in kernel})
+        self.assertEqual({"pinned", "pageable", "host"}, {r["Input"] for r in kernel})
+        self.assertNotIn("Metal", first["wavelet-kernel.csv"])
+        self.assertNotIn("wavelet", first["metal-4k.csv"].lower())
         for name, body in first.items():
             self.assertEqual(body, (HERE / name).read_text(encoding="utf-8"))
 
@@ -623,6 +667,236 @@ class Database(RecordTest):
         data["speed_batches"].append(data["speed_batches"][0])
         with self.assertRaisesRegex(ValueError, "duplicate"):
             research.speed(data)
+
+
+class NeonSessions(RecordTest):
+    def setUp(self):
+        super().setUp()
+        self.source = (REPO_ROOT / neon_sessions.PATH).read_bytes().replace(b"\r\n", b"\n")
+
+    def test_exact_projection_and_comparison_classes(self):
+        files = generate_tables.outputs()
+        self.assertIn("neon-sessions.csv", files)
+        data = list(csv.reader(io.StringIO(files["neon-sessions.csv"])))
+        self.assertEqual([row[1:] for row in data],
+                         list(csv.reader(io.StringIO(self.source.decode("ascii")))))
+        self.assertEqual(49, len(data))
+        classes = {}
+        for label, _, _, width, height, quality, isa, policy, *rest in data[1:]:
+            self.assertRegex(label, r"^session-[0-9a-f]{64}$")
+            classes.setdefault((width, height, quality, policy), []).append((isa, label))
+        self.assertEqual(24, len(classes))
+        self.assertEqual(24, len({r[0] for r in data[1:]}))
+        for pair in classes.values():
+            self.assertEqual(["scalar", "neon"], [isa for isa, _ in pair])
+            self.assertEqual(pair[0][1], pair[1][1])
+            self.assertEqual(1, files["neon-sessions.md"].count(pair[0][1][:15]))
+
+    def test_lf_pin_and_malformed_source(self):
+        path = self.root / neon_sessions.PATH
+        path.parent.mkdir(parents=True)
+        for eol in (b"\n", b"\r\n"):
+            path.write_bytes(self.source.replace(b"\n", eol))
+            self.assertEqual(neon_sessions.table(), neon_sessions.table(self.root))
+        for changed in (self.source + b"\n", self.source.replace(b"64.908707", b"64.908708"),
+                        self.source[:250], b"0" * 32769):
+            path.write_bytes(changed)
+            with self.assertRaises(ValueError):
+                neon_sessions.table(self.root)
+        path.unlink()
+        path.mkdir()
+        with self.assertRaises(ValueError):
+            neon_sessions.table(self.root)
+
+    def test_published_pins_and_session_pairs(self):
+        notes = (HERE / "RESEARCH.md").read_text(encoding="utf-8")
+        for value in (neon_sessions.CODEC, neon_sessions.HARNESS, neon_sessions.DIGEST):
+            self.assertIn(value, notes)
+        page = generate_tables.sessions()[0]
+        pairs = [line.split(" | ") for line in page.splitlines() if line.startswith("| session-")]
+        source = list(csv.DictReader(io.StringIO(self.source.decode("ascii"))))
+        self.assertEqual(len(pairs), 24)
+        for cells, scalar, neon in zip(pairs, source[::2], source[1::2]):
+            self.assertEqual(cells[1:4], [scalar["width"] + "×" + scalar["height"], scalar["quality"],
+                                         "full" if scalar["coefficient_hash"] == "full" else "off"])
+            expected = [format(float(row[key]), precision)
+                        for key, precision in (("fps", ".2f"), ("median_ms", ".3f"), ("p95_ms", ".3f"))
+                        for row in (scalar, neon)]
+            self.assertEqual([cell.rstrip(" |") for cell in cells[4:]], expected)
+
+    def test_schema_window_and_order(self):
+        lines = self.source.splitlines(keepends=True)
+        for bad in (lines[1:], lines[:-1], lines + lines[-1:], lines[:1] + lines[2:3] + lines[1:2] + lines[3:],
+                    lines[:2] + lines[1:2] + lines[3:], [lines[0].replace(b"runs", b"frames")] + lines[1:]):
+            with self.assertRaises(ValueError):
+                neon_sessions.rows(b"".join(bad))
+        for key, value in ((0, "4"), (1, "95"), (2, "3840"), (3, "1088"), (4, "high"),
+                           (5, "neon"), (6, "diagnostic_off"), (14, "0"), (14, "661585921"),
+                           (15, "A" * 64), (15, "a" * 64)):
+            self.change(key, value)
+
+    def change(self, index, value):
+        lines = self.source.splitlines()
+        first = lines[1].decode("ascii").split(",")
+        first[index] = value
+        lines[1] = ",".join(first).encode("ascii")
+        with self.subTest(column=index, value=value), self.assertRaises(ValueError):
+            neon_sessions.rows(b"\n".join(lines) + b"\n")
+
+    def test_rates_and_latency_order(self):
+        for i in range(7, 14):
+            for bad in ("NaN", "inf", "0.0", "-1.0", "1.0012345", "=1+2", "1,2"):
+                self.change(i, bad)
+        for i, bad in ((7, "64.908710"), (8, "134.594699"), (9, "15.0"), (10, "20.0"),
+                       (11, "15.406260"), (12, "13.0"), (13, "17.0")):
+            self.change(i, bad)
+
+    def test_trace_group_identity_and_class_independence(self):
+        a, b = [self.source.splitlines()[i].split(b",")[-1] for i in (1, 5)]
+        with self.assertRaises(ValueError):
+            neon_sessions.rows(self.source.replace(a, b))
+        changed = self.source.replace(a, b"a" * 64).replace(b"38.516625", b"38.616625")
+        self.assertEqual([r[0] for r in neon_sessions.rows(self.source)],
+                         [r[0] for r in neon_sessions.rows(changed)])
+
+
+class Studies(RecordTest):
+    def evidence(self, path):
+        data, _ = validator.artifact_snapshot(REPO_ROOT, path)
+        return data
+
+    def test_evidence_pins_and_merged_copy(self):
+        metal, metal_digest = validator.artifact_snapshot(REPO_ROOT, studies.METAL_PATH)
+        kernel, kernel_digest = validator.artifact_snapshot(REPO_ROOT, studies.KERNEL_PATH)
+        self.assertEqual(studies.METAL_DIGEST, metal_digest)
+        self.assertEqual(studies.KERNEL_DIGEST, kernel_digest)
+        self.assertEqual(studies.METAL_SOURCE_COMMIT, metal["commit"])
+        self.assertEqual(studies.METAL_SOURCE_TREE, metal["tree"])
+        self.assertEqual(studies.METAL_CPP_SHA256, metal["benchmark_cpp_sha256"])
+        self.assertTrue(studies.evidence_matches_merged_source())
+        rows, controls, kernel_rows = studies.tables()
+        self.assertEqual((8, 8, 12), (len(rows), len(controls), len(kernel_rows)))
+
+    def test_kernel_pin_is_documented(self):
+        notes = (HERE / "RESEARCH.md").read_text(encoding="utf-8")
+        self.assertIn(studies.KERNEL_CODE_COMMIT, notes)
+        self.assertIn(studies.KERNEL_CODE_TREE, notes)
+
+    def test_merged_copy_identity_is_line_ending_independent(self):
+        body = b'{"a": 1}\n'
+        for source_eol, copy_eol in ((b"\n", b"\n"), (b"\n", b"\r\n"),
+                                     (b"\r\n", b"\n"), (b"\r\n", b"\r\n")):
+            with self.subTest(source=source_eol, copy=copy_eol):
+                root = self.root / ("eol-%d-%d" % (len(source_eol), len(copy_eol)))
+                source = root / studies.KERNEL_SOURCE_PATH
+                copy = root / studies.KERNEL_PATH
+                source.parent.mkdir(parents=True)
+                copy.parent.mkdir(parents=True)
+                source.write_bytes(body.replace(b"\n", source_eol))
+                copy.write_bytes(body.replace(b"\n", copy_eol))
+                self.assertTrue(studies.evidence_matches_merged_source(root))
+                copy.write_bytes(body.replace(b"\n", copy_eol).replace(b"1", b"2"))
+                self.assertFalse(studies.evidence_matches_merged_source(root))
+
+    def test_metal_projection_and_tamper_controls(self):
+        data = self.evidence(studies.METAL_PATH)
+        rows = studies.metal_rows(data)
+        self.assertEqual(8, len(rows))
+        flat = [r for r in rows if r[2] == "flat mid-gray"]
+        self.assertEqual({"CPU NEON", "Metal"}, {r[1] for r in flat})
+        self.assertEqual(flat[0][0], flat[1][0])
+        metal_row = next(r for r in flat if r[1] == "Metal")
+        self.assertAlmostEqual(25.82336, metal_row[7])
+        self.assertAlmostEqual(38.72462, metal_row[12])
+        controls = studies.metal_control_rows(data)
+        self.assertEqual(8, len(controls))
+        self.assertEqual(8, len({r[0] for r in controls}))
+
+        bad = copy.deepcopy(data)
+        bad["scenarios"][5]["metal"]["fps"] = 1.0
+        with self.assertRaisesRegex(ValueError, "rate disagrees"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["packet_equality"] = "FAIL"
+        with self.assertRaisesRegex(ValueError, "unreviewed Metal"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][1]["scenario"] = 0
+        with self.assertRaisesRegex(ValueError, "duplicate"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][0]["width"] = 1280
+        with self.assertRaisesRegex(ValueError, "scenario 0 shape"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][3]["frames_per_trial"] = 32
+        with self.assertRaisesRegex(ValueError, "scenario 3 window"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][2]["warm_n"] = 85
+        with self.assertRaisesRegex(ValueError, "scenario 2 window"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][2]["warm_n"] = 84.0
+        with self.assertRaisesRegex(ValueError, "scenario 2 window"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][1]["metal"]["fps"] = 1.0
+        with self.assertRaisesRegex(ValueError, "scenario 1 metal rate disagrees"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][4]["cpu"]["min_ms"] = 999.0
+        with self.assertRaisesRegex(ValueError, "latency order"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][2]["ordered_input_sha256"] = "abc"
+        with self.assertRaisesRegex(ValueError, "scenario 2 input digest"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][0]["metal"]["first_frame_mean_ms"] = 0
+        with self.assertRaisesRegex(ValueError, "first_frame_mean_ms"):
+            studies.metal_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][5]["overlap_slots"]["warm_n"] = 0
+        with self.assertRaisesRegex(ValueError, "overlap-slot window"):
+            studies.metal_control_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["scenarios"][5]["metal_hash_off"]["fps"] = 1.0
+        with self.assertRaisesRegex(ValueError, "hash-off"):
+            studies.metal_control_rows(bad)
+
+    def test_kernel_projection_and_tamper_controls(self):
+        data = self.evidence(studies.KERNEL_PATH)
+        rows = studies.kernel_rows(data)
+        self.assertEqual(12, len(rows))
+        self.assertEqual(12, len({r[0] for r in rows}))
+        cpu = next(r for r in rows if r[3] == 128 and r[2] == "CPU scalar")
+        self.assertAlmostEqual(0.11655, cpu[7])
+        self.assertEqual("host", cpu[1])
+        self.assertEqual("", cpu[14])
+        self.assertEqual(4, len({r[3:5] for r in rows}))
+        self.assertEqual({"cpu_scalar", "cuda"}, {r[16] for r in rows})
+        self.assertEqual({"device", "host"}, {r[1] for r in rows})
+        self.assertNotEqual(
+            next(r for r in rows if r[3:5] == (128, 24) and r[2] == "CUDA pinned")[0],
+            next(r for r in rows if r[3:5] == (128, 24) and r[2] == "CUDA pageable")[0])
+
+        bad = copy.deepcopy(data)
+        bad["measurements"][1] = copy.deepcopy(bad["measurements"][0])
+        with self.assertRaisesRegex(ValueError, "duplicate kernel"):
+            studies.kernel_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["measurements"][0]["h2d_staging_bytes"] = 1
+        with self.assertRaisesRegex(ValueError, "pinned input has staging"):
+            studies.kernel_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["measurements"][0]["band_count"] = 29
+        with self.assertRaisesRegex(ValueError, "band count"):
+            studies.kernel_rows(bad)
+        bad = copy.deepcopy(data)
+        bad["selection"][0]["milliseconds"] = 9.0
+        with self.assertRaisesRegex(ValueError, "selection value"):
+            studies.kernel_rows(bad)
 
 
 if __name__ == "__main__":

@@ -60,6 +60,37 @@ private:
     std::array<standalone::AlignedVector<std::uint16_t>, 3> planes_;
 };
 
+// Issue #18 S6: four full-resolution p12 source planes for the RGBA4444
+// reference profile, stored without widening the three-plane Rgb444Frame.
+// The fourth plane is independent and full resolution here; this storage-only
+// type does not name or qualify alpha semantics.
+struct Rgba4444FrameView {
+    int width = 0;
+    int height = 0;
+    PlaneView red, green, blue, fourth;
+};
+
+class Rgba4444Frame {
+public:
+    // Copies all four full-resolution planes, independently of source padding.
+    // Throws invalid_argument for malformed views/p12 values, length_error for
+    // storage limits, or bad_alloc. No frame is returned on any failure.
+    static Rgba4444Frame Copy(const Rgba4444FrameView& source);
+    int width() const noexcept { return width_; }
+    int height() const noexcept { return height_; }
+    std::size_t stride_bytes() const noexcept { return stride_bytes_; }
+    const standalone::AlignedVector<std::uint16_t>& plane(Channel channel) const;
+    const standalone::AlignedVector<std::uint16_t>& fourth_plane() const noexcept {
+        return planes_[3];
+    }
+
+private:
+    Rgba4444Frame(int width, int height, std::size_t stride_bytes);
+    int width_, height_;
+    std::size_t stride_bytes_;
+    std::array<standalone::AlignedVector<std::uint16_t>, 4> planes_;
+};
+
 // No Encode method or RGB quality/metadata adapter is exposed before the F1
 // original-SDK RGB oracle qualifies transforms, band framing and p12 tables.
 }} // namespace hypercine::rgb444

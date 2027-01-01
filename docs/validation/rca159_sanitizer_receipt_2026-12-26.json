@@ -1,0 +1,228 @@
+{
+  "schema": "hypercine.rca159.sanitizer_receipt/1",
+  "schema_version": 1,
+  "internal_version": 1,
+  "issue": "https://github.com/louis-0hrs/HyperCine/issues/159",
+  "slice": "S5",
+  "license": "MIT OR Apache-2.0",
+  "measured_utc": "2026-12-25T23:44:26Z",
+  "measured_local_date": "2026-12-26",
+  "status": "PASS",
+  "status_scope": "Local Linux x86-64 standalone ASan/UBSan configure, build and full CTest suite only; TSan is a separate ADVISORY result. Not an oracle PASS.",
+  "claim_level": "local_linux_x86_64_standalone_sanitizer_receipt",
+  "is_oracle": false,
+  "oracle_kind": "original_sdk_matched_input",
+  "original_sdk_oracle": false,
+  "never_reported_as_oracle_pass": true,
+  "complete": true,
+  "scope": "S5: reproduce the local ASan/UBSan arm on Linux x86-64 in a private out-of-tree build directory, record the sanitized site list and positive controls, and keep TSan separate and advisory. Documentation only: no product code, no upstream/ edit, no merge.",
+  "source_binding": {
+    "base_commit": "7b50a543d739025b64c51546ca395a1b269555f2",
+    "base_tree": "f78f8ec748b27548c79e2db0d6cadd792b827c4c",
+    "base_label": "S2 head (PR #744), stacked on S1 c2f77f866058a8e2674407345368c7e6e3ee39df",
+    "origin_main_observed": "488fa42d66a8974ea0efe49e3f53976c356e77b5",
+    "branch": "test/159-s5-sanitizer-receipt-20261226",
+    "checkout": "git worktree created from origin refs at base_commit; working tree clean before this receipt was added",
+    "upstream_modified": false,
+    "source_files_changed": 0,
+    "head_commit_note": "This receipt is added in a docs-only commit on top of base_commit; no source or build input changes, so the measured base tree and the branch head tree are identical for src/ and upstream/."
+  },
+  "environment": {
+    "os": "Linux x86-64, Debian GNU/Linux 13 (trixie)",
+    "kernel": "6.12.107+deb13-amd64",
+    "cpu_model": "AMD EPYC 7601 32-Core Processor",
+    "logical_cpus": 48,
+    "sockets": 4,
+    "cores_per_socket": 6,
+    "threads_per_core": 2,
+    "ram_total_gib": 47.0,
+    "ram_available_at_start_gib": 27.0,
+    "disk_free_gib_at_start": 42,
+    "gpu_present": false,
+    "avx512": false,
+    "compiler": "g++ (Debian 14.2.0-19) 14.2.0",
+    "cmake": "3.31.6",
+    "ninja": "1.13.0.git.kitware.jobserver-pipe-1",
+    "python": "3.13.5",
+    "git": "2.47.3",
+    "glibc": "2.41",
+    "build_type": "Release"
+  },
+  "toolchain": {
+    "compiler": "GCC 14.2.0",
+    "asan_ubsan": {
+      "cxx_flags": "-fsanitize=address,undefined -fno-omit-frame-pointer",
+      "linker_flags": "-fsanitize=address,undefined",
+      "runtime": "GCC 14.2.0 libasan/libubsan/liblsan"
+    },
+    "tsan": {
+      "cxx_flags": "-fsanitize=thread -fno-omit-frame-pointer",
+      "linker_flags": "-fsanitize=thread",
+      "runtime": "GCC 14.2.0 libtsan"
+    }
+  },
+  "build_configuration": {
+    "generator": "Ninja",
+    "standalone": true,
+    "upstream": false,
+    "cuda": false,
+    "metal": false,
+    "vulkan": false,
+    "tests": true,
+    "benchmarks": false,
+    "require_external_decode": true,
+    "python3_executable": "/usr/bin/python3",
+    "build_type": "Release"
+  },
+  "asan_ubsan": {
+    "status": "PASS",
+    "build_dir": "private out-of-tree build directory outside the repository",
+    "configure": {
+      "command": "cmake -S <repo> -B <build-dir> -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=\"-fsanitize=address,undefined -fno-omit-frame-pointer\" -DCMAKE_EXE_LINKER_FLAGS=\"-fsanitize=address,undefined\" -DHYPERCINE_BUILD_STANDALONE=ON -DHYPERCINE_BUILD_UPSTREAM=OFF -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_METAL=OFF -DHYPERCINE_BUILD_TESTS=ON -DHYPERCINE_BUILD_BENCHMARKS=OFF -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=ON -DPython3_EXECUTABLE=/usr/bin/python3",
+      "exit_code": 0,
+      "wall_seconds": 5.71
+    },
+    "build": {
+      "command": "cmake --build <build-dir> -j8",
+      "exit_code": 0,
+      "wall_seconds": 49.52,
+      "targets_built": 165,
+      "warnings": 0
+    },
+    "instrumentation": {
+      "sanitizer_flag_occurrences_in_build_ninja": 223,
+      "fno_omit_frame_pointer_occurrences_in_build_ninja": 165,
+      "asan_or_ubsan_symbols_in_libhypercine_standalone": 192,
+      "asan_or_ubsan_symbols_in_test_scheduler_t4_plane_144": 10,
+      "verified": true
+    },
+    "test_inventory": {
+      "command": "ctest --test-dir <build-dir> -N",
+      "exit_code": 0,
+      "total_tests": 218
+    },
+    "test_suite": {
+      "command": "TMPDIR=/tmp ASAN_OPTIONS=\"detect_leaks=1:halt_on_error=1\" UBSAN_OPTIONS=\"halt_on_error=1:print_stacktrace=1\" ctest --test-dir <build-dir> -j8 --output-on-failure -V",
+      "exit_code": 0,
+      "passed": 218,
+      "failed": 0,
+      "total": 218,
+      "wall_seconds": 314.59,
+      "ctest_reported_wall_seconds": 314.55,
+      "environment_note": "TMPDIR=/tmp keeps upstream_immutable_guardrails in a neutral temp directory, matching the S1 receipt."
+    },
+    "sanitizer_sites": {
+      "count": 0,
+      "empty": true,
+      "sites": [],
+      "scan_pattern": "ERROR: AddressSanitizer|ERROR: LeakSanitizer|runtime error:",
+      "scan_command": "grep -cE 'ERROR: AddressSanitizer|ERROR: LeakSanitizer|runtime error:' <full-ctest-log>",
+      "matches": 0,
+      "note": "No AddressSanitizer, LeakSanitizer or UndefinedBehaviorSanitizer message was emitted by any of the 218 tests in this arm."
+    }
+  },
+  "positive_controls": {
+    "purpose": "Prove that the sanitizer flags instrument the toolchain and that the scan pattern used for the suite site list actually detects ASan, UBSan and LSan output.",
+    "status": "PASS",
+    "build_dir": "private out-of-tree probe directory outside the repository",
+    "compile_command": "g++ -O3 -g -fsanitize=address,undefined -fno-omit-frame-pointer <probe>.cpp -fsanitize=address,undefined -o <probe>",
+    "runtime_environment": "ASAN_OPTIONS=detect_leaks=1:halt_on_error=1 UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1",
+    "detector": "same scan pattern as asan_ubsan.sanitizer_sites; each probe's log yields a match count of 1",
+    "probes": [
+      {
+        "name": "asan_heap_buffer_overflow",
+        "source_file": "probe_asan_heap_overflow.cpp",
+        "compile_exit_code": 0,
+        "run_exit_code": 1,
+        "expected_signature": "ERROR: AddressSanitizer: heap-buffer-overflow",
+        "detected": true,
+        "detector_matches": 1,
+        "sanitized_summary": "heap-buffer-overflow read of 4 bytes immediately past a 16-byte heap allocation, in read_at() at probe_asan_heap_overflow.cpp:5"
+      },
+      {
+        "name": "ubsan_signed_integer_overflow",
+        "source_file": "probe_ubsan_signed_overflow.cpp",
+        "compile_exit_code": 0,
+        "run_exit_code": 1,
+        "expected_signature": "runtime error: signed integer overflow",
+        "detected": true,
+        "detector_matches": 1,
+        "sanitized_summary": "signed integer overflow: 2147483647 + 1 cannot be represented in type 'int', at probe_ubsan_signed_overflow.cpp:5"
+      },
+      {
+        "name": "lsan_memory_leak",
+        "source_file": "probe_lsan_leak.cpp",
+        "compile_exit_code": 0,
+        "run_exit_code": 1,
+        "expected_signature": "ERROR: LeakSanitizer: detected memory leaks",
+        "detected": true,
+        "detector_matches": 1,
+        "sanitized_summary": "LeakSanitizer reported 256 byte(s) leaked in 1 allocation(s); proves the detect_leaks=1 runtime path is active"
+      }
+    ]
+  },
+  "tsan_feasibility": {
+    "status": "ADVISORY",
+    "build_feasible": true,
+    "build_dir": "separate private out-of-tree build directory outside the repository",
+    "configure": {
+      "command": "cmake -S <repo> -B <tsan-build-dir> -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=\"-fsanitize=thread -fno-omit-frame-pointer\" -DCMAKE_EXE_LINKER_FLAGS=\"-fsanitize=thread\" -DHYPERCINE_BUILD_STANDALONE=ON -DHYPERCINE_BUILD_UPSTREAM=OFF -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_METAL=OFF -DHYPERCINE_BUILD_TESTS=ON -DHYPERCINE_BUILD_BENCHMARKS=OFF -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=ON -DPython3_EXECUTABLE=/usr/bin/python3",
+      "exit_code": 0,
+      "wall_seconds": 6.38
+    },
+    "build": {
+      "command": "cmake --build <tsan-build-dir> -j8",
+      "exit_code": 0,
+      "wall_seconds": 21.37,
+      "targets_built": 165,
+      "warnings": 0
+    },
+    "test_inventory": {
+      "command": "ctest --test-dir <tsan-build-dir> -N",
+      "exit_code": 0,
+      "total_tests": 218
+    },
+    "subset": {
+      "selection_note": "Bounded subset of 10 of 218 tests: four-worker scheduler, attachment, task-graph and scalar-inverse tests, the ISA session/parallel-session and concurrency contracts, and one standalone external decode test. Not the full suite.",
+      "command": "TMPDIR=/tmp TSAN_OPTIONS=\"halt_on_error=0:second_deadlock_stack=1\" ctest --test-dir <tsan-build-dir> -j4 -R '^(decode_task_graph_workers_4|decoder_attachment_292_workers_4|scheduler_band0_relation_195_workers_4|scheduler_premature_read_160_workers_4|scheduler_t5_publish_after_stop_144_workers_4|scalar_inverse_graph_workers_4|neon_concurrency_contract|wavelet_isa_parallel_sessions|wavelet_isa_session_policy|standalone_external_decode)$' --timeout 300 --output-on-failure -V",
+      "tests_ran": [
+        "wavelet_isa_session_policy",
+        "decode_task_graph_workers_4",
+        "scheduler_band0_relation_195_workers_4",
+        "scheduler_premature_read_160_workers_4",
+        "scalar_inverse_graph_workers_4",
+        "scheduler_t5_publish_after_stop_144_workers_4",
+        "decoder_attachment_292_workers_4",
+        "standalone_external_decode",
+        "neon_concurrency_contract",
+        "wavelet_isa_parallel_sessions"
+      ],
+      "exit_code": 0,
+      "passed": 10,
+      "failed": 0,
+      "wall_seconds": 6.26,
+      "ctest_reported_wall_seconds": 6.21,
+      "race_reports": {
+        "count": 0,
+        "warnings_thread_sanitizer": 0,
+        "scan_pattern": "WARNING: ThreadSanitizer|SUMMARY: ThreadSanitizer",
+        "detected": false
+      }
+    },
+    "limits": "Advisory feasibility only. Zero reports on a bounded 10/218 subset does not prove race-freedom, and code not compiled with TSan (including the frozen upstream/ codec, absent in this standalone arm) is not observed by TSan. No race is claimed fixed and no product-level race claim is made."
+  },
+  "reproduce": "cmake -S <repo> -B <build-dir> -G Ninja -DCMAKE_BUILD_TYPE=Release -DCMAKE_CXX_FLAGS=\"-fsanitize=address,undefined -fno-omit-frame-pointer\" -DCMAKE_EXE_LINKER_FLAGS=\"-fsanitize=address,undefined\" -DHYPERCINE_BUILD_STANDALONE=ON -DHYPERCINE_BUILD_UPSTREAM=OFF -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_METAL=OFF -DHYPERCINE_BUILD_TESTS=ON -DHYPERCINE_BUILD_BENCHMARKS=OFF -DHYPERCINE_REQUIRE_EXTERNAL_DECODE=ON -DPython3_EXECUTABLE=/usr/bin/python3 && cmake --build <build-dir> -j8 && TMPDIR=/tmp ASAN_OPTIONS=\"detect_leaks=1:halt_on_error=1\" UBSAN_OPTIONS=\"halt_on_error=1:print_stacktrace=1\" ctest --test-dir <build-dir> -j8 --output-on-failure",
+  "limits": [
+    "Linux x86-64 only, on the AMD EPYC 7601 48-logical-CPU host class; no GPU backend (CUDA/Metal/Vulkan disabled).",
+    "Both arms use the standalone SDK-free configuration with HYPERCINE_BUILD_UPSTREAM=OFF. The frozen upstream/ codec is not compiled or instrumented, so these results do not cover the suspected upstream/Codec race loci.",
+    "No private pinned packet, no original-SDK matched-input parity, no decode-output oracle; this receipt is not a substitute oracle and never an oracle PASS.",
+    "Sanitizer presence does not prove absence of races or undefined behavior; a green sanitizer suite is a local observation, and TSan is advisory only on a bounded subset.",
+    "Numbers are bound to base_commit/base_tree above and do not transfer to another SHA or another host class.",
+    "No product code, no upstream/ file, and no test was modified in this slice."
+  ],
+  "not_claimed": [
+    "No race in third-party frozen upstream code was diagnosed, reproduced, or fixed.",
+    "No claim that the standalone suite is race-free or free of undefined behavior under all inputs.",
+    "No hosted CI result is claimed by this local receipt; the hosted Standalone full decode (Linux x64 ASan UBSan) arm remains separate."
+  ]
+}

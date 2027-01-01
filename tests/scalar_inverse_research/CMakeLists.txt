@@ -19,9 +19,16 @@ set_tests_properties(scalar_inverse_arithmetic scalar_inverse_rejection
     PROPERTIES LABELS "scheduler;validation" TIMEOUT 60)
 add_test(NAME scalar_inverse_vectors COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_SOURCE_DIR}/tests/reference_scalar_inverse/generate_vectors.py" --check)
+# #542: the five independent scalar-oracle deviations are re-derived from the
+# signed-narrowing/wrap anchors of decode_spatial_scalar.cpp; a loosened
+# anchor, a changed expected sample or a stale record turns this red.
+add_test(NAME scalar_inverse_oracle_derivation_contract COMMAND "${Python3_EXECUTABLE}"
+    -B "${CMAKE_SOURCE_DIR}/tests/test_issue542_scalar_oracle_derivation.py")
 add_test(NAME scalar_inverse_replay_contract COMMAND "${Python3_EXECUTABLE}"
     "${CMAKE_SOURCE_DIR}/tests/test_scalar_inverse_replay.py" --probe $<TARGET_FILE:test_decode_spatial_scalar>)
 set_tests_properties(scalar_inverse_vectors scalar_inverse_replay_contract
+    PROPERTIES LABELS "scheduler;validation" TIMEOUT 120)
+set_tests_properties(scalar_inverse_oracle_derivation_contract
     PROPERTIES LABELS "scheduler;validation" TIMEOUT 120)
 set(HYPERCINE_SCALAR_ORACLE_ROOT "" CACHE PATH "Optional read-only original six-pair scalar corpus")
 if(HYPERCINE_SCALAR_ORACLE_ROOT)
