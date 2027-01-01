@@ -103,7 +103,7 @@ def _is_int(value):
 
 def _display_path(path):
     try:
-        return path.resolve().relative_to(ROOT).as_posix()
+        return path.relative_to(ROOT).as_posix()
     except ValueError:
         return path.name
 
@@ -552,7 +552,7 @@ def _read_document(path, maximum, prefix=None):
     try:
         entry = os.lstat(path)
     except OSError as exc:
-        fail(exc.strerror or str(exc))
+        fail(exc.strerror or type(exc).__name__)
     if not stat.S_ISREG(entry.st_mode):
         fail("not a regular file")
     if entry.st_size > maximum:
@@ -564,7 +564,7 @@ def _read_document(path, maximum, prefix=None):
     except OSError as exc:
         if getattr(exc, "errno", None) == getattr(errno, "ELOOP", -1):
             fail("not a regular file")
-        fail(exc.strerror or str(exc))
+        fail(exc.strerror or type(exc).__name__)
     try:
         info = os.fstat(descriptor)
         if not stat.S_ISREG(info.st_mode):
@@ -574,7 +574,7 @@ def _read_document(path, maximum, prefix=None):
         with os.fdopen(descriptor, "rb", closefd=False) as stream:
             raw = stream.read(maximum + 1)
     except OSError as exc:
-        fail(exc.strerror or str(exc))
+        fail(exc.strerror or type(exc).__name__)
     finally:
         os.close(descriptor)
     if len(raw) > maximum:
@@ -738,12 +738,16 @@ def run_reader_negative_controls(manifest_hashes):
     failures = []
     skipped = []
     checked = 0
-    provenance_bytes = PROVENANCE.read_bytes()
     manifest_bytes = b'{"schema_version": 1}\n'
+    provenance_bytes = (
+        b'{"files": [{"path": "tests/reference_corpus/manifest.json", "sha256": "'
+        + b"0" * 64 + b'"}]}\n')
     with tempfile.TemporaryDirectory(prefix="filmscan3-corpus-reader-") as temporary:
         root = Path(temporary)
         target = root / "target.json"
         target.write_bytes(manifest_bytes)
+        provenance_target = root / "provenance-target.json"
+        provenance_target.write_bytes(provenance_bytes)
 
         link = root / "manifest-link.json"
         if _symlink(link, target):
@@ -764,8 +768,19 @@ def run_reader_negative_controls(manifest_hashes):
         if problem:
             failures.append(problem)
 
+        missing = root / "missing-manifest.json"
+        checked += 1
+        try:
+            load_manifest(missing)
+        except ManifestContractError as exc:
+            if "missing-manifest.json" not in str(exc) or str(root) in str(exc):
+                failures.append(
+                    "manifest-missing: diagnostic must use a public relative name")
+        else:
+            failures.append("manifest-missing: accepted instead of refused")
+
         provenance_link = root / "provenance-link.json"
-        if _symlink(provenance_link, PROVENANCE):
+        if _symlink(provenance_link, provenance_target):
             checked += 1
             problem = _expect_refusal(
                 lambda: verify_provenance(manifest_hashes, path=provenance_link),
