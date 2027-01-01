@@ -4,7 +4,7 @@
 # See LICENSE-MIT and LICENSE-APACHE for details.
 """L2 corpus-manifest data contract (Python standard library only).
 
-The two committed Windows FilmScan3 manifests are checked as data on Linux.
+The two committed Windows FilmScan3 manifests (profile quality "filmscan3") are checked as data on Linux.
 This test does not run an encoder, open a golden archive, contact a network
 share, or require a Windows binary.  A 128x128 frame is never promoted to an
 oracle: its normalized_equal field must stay false and the summary labels
@@ -14,10 +14,15 @@ from __future__ import annotations
 
 import argparse
 import copy
+import errno
 import hashlib
 import json
+import os
 import re
+import stat
+import subprocess
 import sys
+import tempfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Mapping, Optional, Sequence, Tuple
@@ -25,6 +30,7 @@ from typing import Mapping, Optional, Sequence, Tuple
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / "tests" / "reference_corpus"
 PROVENANCE = CORPUS / "import_provenance.json"
+MAX_DOCUMENT_BYTES = 4 * 1024 * 1024
 
 HEX64 = re.compile(r"^[0-9a-f]{64}$")
 HEX16 = re.compile(r"^[0-9a-f]{16}$")
@@ -97,7 +103,7 @@ def _is_int(value):
 
 def _display_path(path):
     try:
-        return path.resolve().relative_to(ROOT).as_posix()
+        return path.relative_to(ROOT).as_posix()
     except ValueError:
         return path.name
 
@@ -138,8 +144,8 @@ def validate_manifest_data(data, spec):
     profile = data["profile"]
     if not isinstance(profile, dict):
         fail("profile must be an object")
-    if profile.get("quality") != "FilmScan3":
-        fail(f"profile.quality={profile.get('quality')!r}, expected 'FilmScan3'")
+    if profile.get("quality") != "filmscan3":
+        fail(f"profile.quality={profile.get('quality')!r}, expected 'filmscan3'")
     if not _is_int(profile.get("gop")) or profile.get("gop") != 1:
         fail(f"profile.gop={profile.get('gop')!r}, expected 1")
     if not _is_int(profile.get("precision")) or profile.get("precision") != 10:
@@ -529,12 +535,55 @@ def validate_manifest_data(data, spec):
     }
 
 
-def load_manifest(path):
+def _read_document(path, maximum, prefix=None):
+    """Read one regular file once, within an explicit byte budget.
+
+    O_NONBLOCK keeps a FIFO from blocking the open; O_NOFOLLOW and the lstat
+    check refuse symlinks (O_NOFOLLOW is absent on Windows, where lstat and the
+    descriptor check remain the guards). A path is never trusted as a regular
+    document without checking the opened descriptor's own extent.
+    """
+    label = _display_path(path)
+    lead = f"{prefix}: " if prefix else ""
+
+    def fail(reason):
+        raise ManifestContractError(f"{lead}cannot read {label}: {reason}")
+
     try:
-        raw = path.read_bytes()
+        entry = os.lstat(path)
     except OSError as exc:
-        raise ManifestContractError(
-            f"cannot read {_display_path(path)}: {exc.strerror or exc}") from None
+        fail(exc.strerror or type(exc).__name__)
+    if not stat.S_ISREG(entry.st_mode):
+        fail("not a regular file")
+    if entry.st_size > maximum:
+        fail(f"exceeds {maximum}-byte size budget")
+    flags = (os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) |
+             getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0))
+    try:
+        descriptor = os.open(path, flags)
+    except OSError as exc:
+        if getattr(exc, "errno", None) == getattr(errno, "ELOOP", -1):
+            fail("not a regular file")
+        fail(exc.strerror or type(exc).__name__)
+    try:
+        info = os.fstat(descriptor)
+        if not stat.S_ISREG(info.st_mode):
+            fail("not a regular file")
+        if info.st_size > maximum:
+            fail(f"exceeds {maximum}-byte size budget")
+        with os.fdopen(descriptor, "rb", closefd=False) as stream:
+            raw = stream.read(maximum + 1)
+    except OSError as exc:
+        fail(exc.strerror or type(exc).__name__)
+    finally:
+        os.close(descriptor)
+    if len(raw) > maximum:
+        fail(f"exceeds {maximum}-byte size budget")
+    return raw
+
+
+def load_manifest(path):
+    raw = _read_document(path, MAX_DOCUMENT_BYTES)
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -543,13 +592,9 @@ def load_manifest(path):
     return raw, data
 
 
-def verify_provenance(manifest_hashes):
-    try:
-        raw = PROVENANCE.read_bytes()
-    except OSError as exc:
-        raise ManifestContractError(
-            f"import-provenance: cannot read {_display_path(PROVENANCE)}: "
-            f"{exc.strerror or exc}") from None
+def verify_provenance(manifest_hashes, path=None):
+    source = PROVENANCE if path is None else path
+    raw = _read_document(source, MAX_DOCUMENT_BYTES, prefix="import-provenance")
     try:
         data = json.loads(raw.decode("utf-8"))
     except (UnicodeDecodeError, json.JSONDecodeError) as exc:
@@ -640,6 +685,177 @@ def run_negative_controls():
     return len(cases)
 
 
+def _symlink(link, target):
+    try:
+        link.symlink_to(target)
+    except OSError as exc:
+        if os.name == "nt" and getattr(exc, "winerror", None) == 1314:
+            return False
+        raise
+    return True
+
+
+def _expect_refusal(call, fragment, label):
+    try:
+        call()
+    except ManifestContractError as exc:
+        if fragment in str(exc):
+            return None
+        return f"{label}: unexpected refusal: {exc}"
+    return f"{label}: accepted instead of refused"
+
+
+def _fifo_refused(kind, path, manifest_hashes):
+    script = (
+        "import importlib.util, json, sys\n"
+        "spec = importlib.util.spec_from_file_location('corpus_manifest', sys.argv[1])\n"
+        "module = importlib.util.module_from_spec(spec)\n"
+        "sys.modules['corpus_manifest'] = module\n"
+        "spec.loader.exec_module(module)\n"
+        "kind, path = sys.argv[2], module.Path(sys.argv[3])\n"
+        "try:\n"
+        "    if kind == 'manifest':\n"
+        "        module.load_manifest(path)\n"
+        "    else:\n"
+        "        module.verify_provenance(json.loads(sys.argv[4]), path=path)\n"
+        "except module.ManifestContractError as exc:\n"
+        "    sys.exit(0 if 'not a regular file' in str(exc) else 4)\n"
+        "sys.exit(2)\n"
+    )
+    try:
+        result = subprocess.run(
+            [sys.executable, "-B", "-c", script, str(Path(__file__).resolve()),
+             kind, str(path), json.dumps(manifest_hashes)],
+            stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL, timeout=5,
+            check=False)
+    except subprocess.TimeoutExpired:
+        return False
+    return result.returncode == 0
+
+
+class _ForbiddenProvenance:
+    """Fail if a reader control touches the real provenance document.
+
+    The synthetic receiver controls carry their own provenance bytes; reading
+    PROVENANCE here would be the unbounded read those controls must exclude.
+    """
+
+    def _reject(self, attribute):
+        raise ManifestContractError(
+            "reader negative controls must not read the real provenance "
+            f"(attempted {attribute})")
+
+    def __getattr__(self, attribute):
+        self._reject(f"PROVENANCE.{attribute}")
+
+    def __fspath__(self):
+        self._reject("filesystem access to PROVENANCE")
+
+
+def run_reader_negative_controls(manifest_hashes):
+    """Prove both document readers refuse symlinks, FIFOs and oversized files.
+
+    While the synthetic receiver controls run, the real provenance document
+    is replaced by a sentinel that fails on any read.
+    """
+    global PROVENANCE
+    saved_provenance = PROVENANCE
+    PROVENANCE = _ForbiddenProvenance()
+    try:
+        return _run_synthetic_reader_controls(manifest_hashes)
+    finally:
+        PROVENANCE = saved_provenance
+
+
+def _run_synthetic_reader_controls(manifest_hashes):
+    failures = []
+    skipped = []
+    checked = 0
+    manifest_bytes = b'{"schema_version": 1}\n'
+    provenance_bytes = (
+        b'{"files": [{"path": "tests/reference_corpus/manifest.json", "sha256": "'
+        + b"0" * 64 + b'"}]}\n')
+    with tempfile.TemporaryDirectory(prefix="filmscan3-corpus-reader-") as temporary:
+        root = Path(temporary)
+        target = root / "target.json"
+        target.write_bytes(manifest_bytes)
+        provenance_target = root / "provenance-target.json"
+        provenance_target.write_bytes(provenance_bytes)
+
+        link = root / "manifest-link.json"
+        if _symlink(link, target):
+            checked += 1
+            problem = _expect_refusal(
+                lambda: load_manifest(link), "not a regular file", "manifest-symlink")
+            if problem:
+                failures.append(problem)
+        else:
+            skipped.append("manifest-symlink")
+
+        oversized = root / "manifest-oversized.json"
+        oversized.write_bytes(
+            manifest_bytes + b" " * (MAX_DOCUMENT_BYTES + 1 - len(manifest_bytes)))
+        checked += 1
+        problem = _expect_refusal(
+            lambda: load_manifest(oversized), "size budget", "manifest-oversized")
+        if problem:
+            failures.append(problem)
+
+        # A path outside the repository must be reported by its public name,
+        # never by its absolute directory.
+        missing = ROOT.parent / "missing-manifest.json"
+        checked += 1
+        try:
+            load_manifest(missing)
+        except ManifestContractError as exc:
+            if ("missing-manifest.json" not in str(exc) or
+                    str(missing.parent) in str(exc)):
+                failures.append(
+                    "manifest-missing: diagnostic must use a public relative name")
+        else:
+            failures.append("manifest-missing: accepted instead of refused")
+
+        provenance_link = root / "provenance-link.json"
+        if _symlink(provenance_link, provenance_target):
+            checked += 1
+            problem = _expect_refusal(
+                lambda: verify_provenance(manifest_hashes, path=provenance_link),
+                "not a regular file", "provenance-symlink")
+            if problem:
+                failures.append(problem)
+        else:
+            skipped.append("provenance-symlink")
+
+        provenance_oversized = root / "provenance-oversized.json"
+        provenance_oversized.write_bytes(
+            provenance_bytes + b" " * (MAX_DOCUMENT_BYTES + 1 - len(provenance_bytes)))
+        checked += 1
+        problem = _expect_refusal(
+            lambda: verify_provenance(manifest_hashes, path=provenance_oversized),
+            "size budget", "provenance-oversized")
+        if problem:
+            failures.append(problem)
+
+        if hasattr(os, "mkfifo"):
+            manifest_fifo = root / "manifest-fifo.json"
+            os.mkfifo(manifest_fifo)
+            checked += 1
+            if not _fifo_refused("manifest", manifest_fifo, manifest_hashes):
+                failures.append("manifest-fifo: accepted or blocked")
+            provenance_fifo = root / "provenance-fifo.json"
+            os.mkfifo(provenance_fifo)
+            checked += 1
+            if not _fifo_refused("provenance", provenance_fifo, manifest_hashes):
+                failures.append("provenance-fifo: accepted or blocked")
+        else:
+            skipped.extend(("manifest-fifo", "provenance-fifo"))
+
+    if failures:
+        raise ManifestContractError(
+            "reader negative controls failed: " + "; ".join(failures))
+    return checked, skipped
+
+
 def main(argv: Optional[Sequence[str]] = None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--manifest", type=Path,
@@ -679,6 +895,10 @@ def main(argv: Optional[Sequence[str]] = None):
         rejected = run_negative_controls()
         print(f"negative_controls: {rejected}/{rejected} rejected "
               "(band-count, quant-length, normalized-equal-128)")
+        checked, skipped = run_reader_negative_controls(manifest_hashes)
+        suffix = f" (skipped: {', '.join(skipped)})" if skipped else ""
+        print(f"reader_negative_controls: {checked}/{checked} rejected "
+              f"(symlink, FIFO, size budget){suffix}")
         return 0
     except ManifestContractError as exc:
         print(f"FILMSCAN3_CORPUS_MANIFEST_FAIL: {exc}", file=sys.stderr)

@@ -1,8 +1,8 @@
 # RCA #159 — thread oversubscription, not "1 logical processor"
 
-**Scope:** Linux CPU-only, pristine frozen upstream SDK (`upstream/` untouched).
-**Status of this document:** measurement and method correction. No production change, no merge, no release.
-**Evidence:** [`docs/validation/rca159_thread_oversubscription_2026-10-18.json`](validation/rca159_thread_oversubscription_2026-10-18.json).
+**Scope:** Linux CPU-only. Sections through the 2026-10-24 measurements use the pristine frozen upstream SDK (`upstream/` untouched); the S2 matched-input gate is contract-only (its Python contract also runs in the standalone build); the S3 synthetic probe and the S4 worker-cap probe link the frozen `CFHDCodecStatic` and are registered only in the default SDK build on Linux (`HYPERCINE_BUILD_STANDALONE=OFF`, `HYPERCINE_BUILD_UPSTREAM=ON`; the standalone build registers neither); the S5 receipt uses the standalone SDK-free configuration (`HYPERCINE_BUILD_UPSTREAM=OFF`). No section claims a Windows parity result.
+**Status of this document:** measurement, method correction, and claim-level reconciliation for slices S1-S5. No production change, no merge, no release. S6 remains `BLOCKED_MATCHED_INPUT`; the gate stays `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
+**Evidence:** claim-level map below; packet-based measurements in [`docs/validation/rca159_thread_oversubscription_2026-10-18.json`](validation/rca159_thread_oversubscription_2026-10-18.json), [`rca159_ratio_boundary_2026-10-18.json`](validation/rca159_ratio_boundary_2026-10-18.json) and [`rca159_prefix_mechanism_2026-10-24.json`](validation/rca159_prefix_mechanism_2026-10-24.json); slice receipts in the table below.
 
 ## Why this exists
 
@@ -43,19 +43,45 @@ CPUs available to an unchanged 36-thread decode**. That is a different experimen
 the one they were described as running, and it is the experiment that turns out to
 matter.
 
-## Evidence tiers
+## Claim levels and evidence map (S7, 2026-12-26; reconciled to #900)
 
-This document separates three claims that are easy to read into each other, and
-each section below is labelled with the tier it belongs to:
+**Plan:** S7 of the [2026-12-13 slice plan](https://github.com/louis-0hrs/HyperCine/issues/159#issuecomment-7677997467).
+This is the single claim -> evidence -> test/job map for the #159 Linux CPU-only
+lane. It keeps the two evidence classes in separate columns:
 
-| Tier | Meaning | Where |
-| --- | --- | --- |
-| **OBSERVED** | directly measured on the recorded hardware and tools, with run counts | [What was measured](#what-was-measured-observed), [Ratio sweep](#ratio-sweep--where-the-transition-actually-is-observed-and-correlated), [Hash domain](#hash-domain-observed) |
-| **CORRELATED** | a statistical association with the test that supports it, stated as association only | [Ratio sweep](#ratio-sweep--where-the-transition-actually-is-observed-and-correlated) (Fisher tests) |
-| **PROVEN CAUSE** | a mechanism shown to produce the defect | none — see [What is *not* claimed](#what-is-not-claimed) |
+- **Synthetic Linux control** — locally generated synthetic input; evidence kind
+  `linux_synthetic_control`, classification `SYNTHETIC_CONTROL`; never `PASS`
+  and never `original_sdk_matched_input`.
+- **Original SDK oracle** — the matched-input arm, evidence kind
+  `original_sdk_matched_input`; a lane is `BLOCKED_MATCHED_INPUT` or
+  `MATCHED_INPUT_MISMATCH` until both pinned artifacts verify.
 
-Nothing in the third tier exists for this defect. The gate stays
-`REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
+**Integration status:** S1 is on main. S2, S3 and S4 were integrated into main by
+#900, including the corrected S3 `19`-method contract count. The S5 receipt is
+carried from #748 as source-bound historical evidence; it was not re-measured on
+the #900-integrated tree. S6 remains `BLOCKED_MATCHED_INPUT`.
+
+Claim-level words in the section headings keep their earlier meaning:
+**OBSERVED** = directly measured on the recorded hardware and tools, with run
+counts; **CORRELATED** = a statistical association with the test that supports
+it, stated as association only; **PROVEN CAUSE** = a mechanism shown to produce
+the defect (none exists; see [What is *not* claimed](#what-is-not-claimed)).
+`Test / job` names the local CTest target or hosted matrix entry; a row with no
+automated job says so.
+
+| Claim | Evidence receipt | Synthetic Linux control | Original SDK oracle | Test / job |
+| --- | --- | --- | --- | --- |
+| CPU-only configure, build and full CTest suite on Linux x86-64 (S1; OBSERVED, local) | [`rca159_cpu_baseline_2026-12-25.json`](validation/rca159_cpu_baseline_2026-12-25.json): 118/118 passed, 0 failed, 39 targets, 2 warnings (frozen `upstream/` sources) | n/a — build/suite receipt, no decode-output claim | no — no packet, no parity | Local `ctest` 118/118 (receipt commands). Hosted matrix entry `Standalone full decode (Linux x64 Release)` is SDK-free (`HYPERCINE_BUILD_STANDALONE=ON`, `HYPERCINE_BUILD_UPSTREAM=OFF`) and is not this 118-test configuration. |
+| Fail-closed matched-input gate and evidence-class labels (S2; contract, integrated via #900) | `tests/reference_decode/matched_input.py`, [`docs/REFERENCE_DECODE_CONTRACT.md`](REFERENCE_DECODE_CONTRACT.md) | negative/classifier controls only; synthetic stays `SYNTHETIC_CONTROL`, never `PASS` | gate defined; positive arm needs private bytes and exits 77 `BLOCKED_MATCHED_INPUT` on runners without them | CTest `reference_decode_contract` (required synthetic/absent-input/BLOCKED controls) and `reference_decode_matched_input_positive` (non-required; default SDK build only; CTest SKIP/77 without private bytes). |
+| Bounded synthetic control rate and digest population (S3; OBSERVED, host-specific; integrated via #900) | [`rca159_synthetic_control_2026-12-25.json`](validation/rca159_synthetic_control_2026-12-25.json); 160 calls, 41 divergent (25.6%); `within_process` 23/100 = 23.0% (Wilson 95% 15.84–32.15%), `fresh_process` 18/60 = 30.0% (19.90–42.51%); all `code = 0` | **yes** — `linux_synthetic_control`; synthetic packet (364240 B), not the pinned 900396-byte packet | no — `original_sdk_oracle: false` | `tests/reference_decode/synthetic_control.py`; CTest `reference_decode_synthetic_control_contract` (`19` methods) and `reference_decode_synthetic_control_probe` (both registered only in the default SDK build on Linux; the standalone build registers neither). |
+| Worker-cap/affinity arms 1, 2, 4, 8 LP with clean exit and timeout recording (S4; OBSERVED, host-contended; integrated via #900) | [`rca159_worker_cap_affinity_2026-12-25.json`](validation/rca159_worker_cap_affinity_2026-12-25.json); 4 arms x 20 fresh processes, 80 calls, 0 timeouts, 20/20 clean per arm; divergent 0/20 lp1, 1/20 lp2, 1/20 lp4, 0/20 lp8; `host_contended: true`, `vm_controlled: false`; see [`RCA159_WORKER_CAP_AFFINITY.md`](RCA159_WORKER_CAP_AFFINITY.md) | **yes** — `linux_synthetic_control`; synthetic gradient packet | no — `original_sdk_oracle: false` | `tests/rca159_worker_cap/worker_cap_affinity.py`; CTest `rca159_worker_cap_affinity_contract` and `rca159_worker_cap_affinity_positive` (default SDK build only; the standalone build registers none; the positive arm skips with 77 when host prerequisites are absent). |
+| Standalone ASan/UBSan suite clean; TSan feasibility (S5; OBSERVED local / TSan ADVISORY; source-bound historical receipt from #748, not re-measured on current main) | [`rca159_sanitizer_receipt_2026-12-26.json`](validation/rca159_sanitizer_receipt_2026-12-26.json): 218/218 passed, 0 sanitizer sites, 3 positive controls; TSan bounded 10/218 subset, 10/10, 0 race reports; measured 2026-12-26 at base `7b50a543` / tree `f78f8ec7`, standalone `HYPERCINE_BUILD_UPSTREAM=OFF`; numbers bind to that commit/tree | n/a — standalone SDK-free suite; no packet and no synthetic decode control | no — `upstream/` codec not compiled or instrumented; `original_sdk_oracle: false` | Local `ctest` 218/218 with ASan/UBSan; TSan subset 10/218. Hosted `Standalone full decode (Linux x64 ASan UBSan)` is a separate arm and is not claimed by the local receipt. |
+| Matched-input original-SDK parity arm (S6) | Slice plan S6 (2026-12-13); no receipt on current main | n/a — a synthetic control can never satisfy S6 | **status `BLOCKED_MATCHED_INPUT`**; no parity claim in this slice | None on current main; hosted CI cannot supply the private bytes. |
+| Oversubscription/ratio/prefix measurements on the pinned packet (2026-10-18, 2026-10-24; OBSERVED / CORRELATED, no PROVEN CAUSE) | [`rca159_thread_oversubscription_2026-10-18.json`](validation/rca159_thread_oversubscription_2026-10-18.json), [`rca159_ratio_boundary_2026-10-18.json`](validation/rca159_ratio_boundary_2026-10-18.json), [`rca159_prefix_mechanism_2026-10-24.json`](validation/rca159_prefix_mechanism_2026-10-24.json) | no — pinned 900396-byte packet, not synthetic input | no — Linux original-SDK decode of the pinned packet; not the S6 matched-input parity arm | `tools/hypercine_decoder_thread_probe.cpp`; `ci/rca159_thread_sweep.sh`, `ci/rca159_ratio_sweep.sh`, `ci/rca159_interleaved.sh`, `ci/rca159_smt_control.sh`, `ci/rca159_cliff.sh`; builders `ci/build_rca159_evidence.py` and `ci/build_rca159_ratio_evidence.py`. |
+
+**Gate status:** `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`. S6 stays
+`BLOCKED_MATCHED_INPUT`. No row is a Windows parity, release-gate or
+safety-certification claim.
 
 ## What was measured (OBSERVED)
 
@@ -252,12 +278,15 @@ Windows parity or release claim. The gate stays
   necessary condition in these runs; which specific interleaving corrupts the frame
   is not established. A race that only manifests under preemption is consistent with
   the data, but consistent is not proven.
-- **No sanitizer conclusion is revised.** The previous ASan/UBSan/TSan results stand
-  as recorded; they were obtained on arms whose thread counts are now known to have
-  been unrecorded.
+- **No sanitizer conclusion is revised.** The 2026-10-18 ASan/UBSan/TSan results
+  stand as recorded; they were obtained on arms whose thread counts were not
+  recorded. The S5 standalone receipt does not revise them either: it was measured
+  on the earlier `7b50a543` tree with `HYPERCINE_BUILD_UPSTREAM=OFF`, so it does not
+  compile or instrument the frozen `upstream/Codec` loci.
 - **No Windows parity claim.** These are Linux CPU-only measurements on the frozen
-  upstream tree. A Linux build reproducing the Windows modal frame on the pinned
-  packet (recorded earlier on this issue) does not extend to this failure mode.
+  upstream tree. S6 (the matched-input original-SDK parity arm) remains
+  `BLOCKED_MATCHED_INPUT`; earlier issue-comment observations are not receipts and
+  do not extend to this failure mode.
 
 ## Reproduction
 
@@ -306,11 +335,158 @@ not skip the gap and still report success. `environment.logical_cpus` is
 records do not contain the measurement host's logical CPU count; a previous
 revision stamped the integer 48 anyway.
 
-## Suggested next step
+## CPU-only Linux lane baseline receipt (S1, 2026-12-25)
 
-The ratio walk requested by the previous pass is done, and it replaced the "sharp at
-1.0" boundary with a gradient. The remaining questions, in the order the evidence
-supports them:
+**Evidence:** [`docs/validation/rca159_cpu_baseline_2026-12-25.json`](validation/rca159_cpu_baseline_2026-12-25.json).
+
+This section and the JSON are the S1 receipt for the Linux x86-64 CPU-only lane:
+one documented command set and one committed sanitized JSON, so later slices cite a
+receipt instead of a plan comment. All values below were measured on 2026-12-25 at
+base commit `34cb6583bb83640f8bb61cc0fdb16f42393ee4e9`, tree
+`d0299bbaac82b552ba8771aafc3b0e8c6e23c744` (clean shallow clone of `origin/main`),
+not transcribed from the 2026-12-13 slice-plan numbers.
+
+- **Host class:** AMD EPYC 7601, 48 logical CPUs (4 sockets x 6 cores x 2 threads),
+  no GPU, no AVX-512 flags, Debian GNU/Linux 13, GCC 14.2.0, CMake 3.31.6,
+  Python 3.13.5.
+- **Configure:** exit 0, 5.76 s wall; options listed in the command below.
+  Vulkan, Vulkan-inverse and standalone stay at their default `OFF`, which is what
+  makes the lane GPU-free without any extra flag.
+- **Build:** exit 0, 30.8 s wall with `-j8`, 39 targets linked, 2 warnings — both
+  in frozen `upstream/` sources (`DemoasicFrames.cpp`, `convert.c`).
+- **Inventory:** `ctest -N` reports 118 tests.
+- **Suite:** 118/118 passed, 0 failed, 96.36 s wall with `-j8`.
+
+Reproduce from the repository root:
+
+```sh
+cmake -S . -B build -DCMAKE_BUILD_TYPE=Release \
+      -DHYPERCINE_ENABLE_CUDA=OFF -DHYPERCINE_ENABLE_METAL=OFF \
+      -DPython3_EXECUTABLE=/usr/bin/python3 -DHYPERCINE_BUILD_TESTS=ON
+cmake --build build -j8
+ctest --test-dir build -N
+TMPDIR=/tmp ctest --test-dir build -j8 --output-on-failure
+```
+
+A neutral `TMPDIR` matters for the negative subtest `test_nonrepository_fails` of
+`upstream_immutable_guardrails`: if the caller's `TMPDIR` is itself inside a git
+checkout, that subtest fails while the other 117 pass. With a neutral `TMPDIR` the
+suite is 118/118. This is a shell-environment effect, not a repository defect.
+
+**Scope:** build and CPU-only test suite only. No packet, no original-SDK
+matched-packet parity, no decode-output oracle and no GPU backend were exercised;
+the numbers bind to the commit/tree above and do not transfer to another SHA.
+The gate stays `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
+
+## Bounded synthetic control arm (S3, pre-registered 2026-12-25)
+
+This slice adds a bounded, test-only synthetic control probe
+(`tests/reference_decode/synthetic_control.py`) that records a divergent-frame
+rate and the frame-digest population on a Linux CPU-only host **without** the
+private pinned packet. It needs no private bytes and is not a substitute
+oracle: its evidence kind is `linux_synthetic_control`, its classification is
+`SYNTHETIC_CONTROL`, and it is **never** reported as `PASS` and never as
+`original_sdk_matched_input`.
+
+**Pre-registered before any measured run** (fixed in code as `PREREGISTRATION`
+and in this section):
+
+| Arm | Fresh processes | Calls per process | Decode calls |
+| --- | ---: | ---: | ---: |
+| `within_process` | 10 | 10 | **100** |
+| `fresh_process` | 60 | 1 | **60** |
+
+- Input: deterministic 1920x1080 BGRA gradient encoded **once per run** by the
+  test-only `tests/reference_decode/rca159_synthetic_probe.cpp`; every call
+  decodes a fresh copy of the same synthetic packet bytes (no private packet,
+  and an in-place bitstream mutation cannot leak between calls).
+- Arm configuration: `TAG_CPU_MAX` metadata cap 8, single-CPU affinity
+  (`affinity_cpus = 1`); both values are recorded on every call.
+- Child deadline: **20 s**; on expiry the child process group is killed.
+- Bounds: one fixed-size child stdout read buffer (64 KiB) and a bounded child
+  output size; the process file reader is bounded too. No private paths and no
+  raw packet bytes are written to the summary.
+- Statistic: divergent calls are calls whose `frame_sha256` differs from the
+  modal digest for the **same call ordinal within the arm**. Repeated decodes
+  in one process advance a deterministic per-call phase in the frozen SDK, so
+  ordinal grouping separates that phase from true non-determinism; the
+  fresh-process arm has only ordinal 0. Each arm reports its digest population
+  and a **Wilson 95% interval**, not a bare point estimate.
+- Output: one `*.jsonl` per fresh process under
+  `<out>/within_process/` and `<out>/fresh_process/`, in the existing probe
+  vocabulary consumed by `ci/build_rca159_evidence.py`, plus a sanitized
+  `synthetic_control_summary.json`.
+- Report path: `ci/build_rca159_evidence.py` keeps the legacy single-call
+  receipt unchanged and emits a separate synthetic-control document for
+  multi-call sweeps (`evidence_kind = linux_synthetic_control`,
+  `classification = SYNTHETIC_CONTROL`, `original_sdk_oracle = false`,
+  `matched_input_evidence = false`). That document takes the packet pin from
+  the sweep headers, records `measured_utc = null` because the JSONL sweep
+  carries no date, and does not copy the October date, the 900396-byte pin or
+  the one-call-per-process method. A multi-call sweep with zero or conflicting
+  packet pins is rejected (exit 3).
+- Fail-closed: a missing arm, missing/truncated process file, missing
+  measurement field, non-zero decode code, skipped call ordinal, timeout, or a
+  run whose sample sizes differ from the pre-registered n reports
+  `BLOCKED_INCOMPLETE` and exits 1; it never silently passes.
+
+Reproduce (with the built `rca159_synthetic_probe` target):
+
+```sh
+python3 -B tests/reference_decode/synthetic_control.py \
+  --probe build/tests/rca159_synthetic_probe --out rca159-synthetic
+python3 ci/build_rca159_evidence.py rca159-synthetic-builder.json rca159-synthetic
+# Re-evaluate an existing sweep without running; exits 1 if any arm is missing:
+python3 -B tests/reference_decode/synthetic_control.py --evaluate rca159-synthetic
+```
+
+Measured receipt: [`docs/validation/rca159_synthetic_control_2026-12-25.json`](validation/rca159_synthetic_control_2026-12-25.json).
+See the result section immediately below.
+
+### Result — pre-registered synthetic control run (2026-12-25)
+
+Run on this host (AMD EPYC 7601, 48 logical CPUs, Linux x86-64 CPU-only) after
+the pre-registration above, with one synthetic packet of 364240 bytes
+(`packet_sha256` recorded in the receipt) decoded by every process. The
+receipt is the sanitized summary written by the probe; it carries **no private
+paths and no raw packet bytes**.
+
+| Arm | Processes | Calls | Divergent | Rate | Wilson 95% interval | Distinct digests |
+| --- | ---: | ---: | ---: | ---: | --- | ---: |
+| `within_process` (10 x 10) | 10 | 100 | 23 | **23.0%** | 15.84% – 32.15% | 31 |
+| `fresh_process` (60 x 1) | 60 | 60 | 18 | **30.0%** | 19.90% – 42.51% | 13 |
+| combined (descriptive) | 70 | 160 | 41 | **25.6%** | 19.49% – 32.91% | 42 |
+
+- Arm configuration recorded on every call: `cpu_max = 8`,
+  `decoder_threads = 5`, `worker_threads = 4`, `affinity_cpus = 1`,
+  `oversubscribed = true`; all 160 calls returned `code = 0` at
+  1920x1080, pitch 7680.
+- Evidence kind: `linux_synthetic_control`; classification:
+  `SYNTHETIC_CONTROL`; `original_sdk_oracle = false`; never `PASS`.
+- The fresh-process arm's modal digest is the single-call digest
+  (`b9312ee5...`); the within-process arm reports a modal digest per call
+  ordinal because repeated decodes advance the frozen SDK's deterministic
+  per-call phase. Ordinal 9 was 10/10 modal; ordinals 0 and 1 showed the most
+  scatter, consistent with sampling noise under a shared host.
+- These rates agree in order with the earlier packet-based synthetic batches
+  (19.4% / 23.0% range), but they are **host-specific**: this is a synthetic
+  gradient control without the private packet, not an oracle, not matched-input
+  parity, and not a release gate. The gate stays
+  `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.
+- Negative and mutation controls: the contract test (`19` methods) covers
+  missing/truncated arms, a packet digest that differs across processes, an
+  encode failure, failed children, a removed/non-positive timeout, a hanging
+  child killed at the deadline, and label/interval/count mutation checks; all
+  fail-closed paths report `BLOCKED_INCOMPLETE` and exit 1, never `PASS`.
+  `ci/build_rca159_evidence.py` consumes the same sweep directory and reports
+  the same 2 cells / 160 calls at 23.0% and 30.0% (ordinal-aware builder).
+
+## Open questions after the 2026-10-24 measurements
+
+At the close of the 2026-10-24 mechanism pass, these questions remained open
+(retained here so later slices are read against the same limits). The ratio walk
+requested by the previous pass is done, and it replaced the "sharp at 1.0" boundary
+with a gradient. The questions, in the order the evidence supports them:
 
 1. **Why does a preempted worker produce a partially reconstructed frame at all?**
    That is the mechanism question this lane keeps deferring, and it is now the only
@@ -441,3 +617,46 @@ than captured. The demand-zero result explains *what* the reader consumed, not
 *which* scheduling step let it run. That remains the instrumented-copy
 experiment, and it needs an owner decision because it cannot be done in the
 tracked `upstream/` tree.
+
+## Sanitizer receipt — ASan/UBSan arm and TSan feasibility (S5, 2026-12-26)
+
+**Evidence:** [`docs/validation/rca159_sanitizer_receipt_2026-12-26.json`](validation/rca159_sanitizer_receipt_2026-12-26.json).
+
+**Source-bound historical receipt, carried from #748.** It was measured on
+2026-12-26 at base commit `7b50a543d739025b64c51546ca395a1b269555f2` (S2 head,
+tree `f78f8ec748b27548c79e2db0d6cadd792b827c4c`), not on the #900-integrated
+tree. The numbers bind to that commit/tree and host class and do not transfer
+to another SHA. No repeat sanitizer campaign was run for this documentation
+overlay.
+
+Local Linux x86-64 receipt, standalone ON, upstream OFF, CUDA/Metal OFF,
+GCC 14.2.0, Release, `-fsanitize=address,undefined -fno-omit-frame-pointer`.
+Documentation-only slice: no source or `upstream/` change, no merge.
+
+- **ASan/UBSan arm (status PASS, local build/suite only, not an oracle PASS):**
+  configure exit 0 in 5.71 s; `-j8` build exit 0 in 49.52 s (165 targets,
+  0 warnings); `ctest -N` 218 tests; full suite 218/218 passed, 0 failed,
+  exit 0 in 314.55 s with `TMPDIR=/tmp`,
+  `ASAN_OPTIONS=detect_leaks=1:halt_on_error=1`,
+  `UBSAN_OPTIONS=halt_on_error=1:print_stacktrace=1`.
+- **Sanitizer site list: empty** — 0 matches for
+  `ERROR: AddressSanitizer|ERROR: LeakSanitizer|runtime error:` in the full
+  suite log. Instrumentation is verified (223 sanitizer flag occurrences in
+  `build.ninja` across compile and link, 192 ASan/UBSan symbols in
+  `libhypercine_standalone.a`), and three positive controls compiled with the
+  same flags each exit 1 and are caught by the same scan pattern: ASan
+  heap-buffer-overflow, UBSan signed-integer-overflow, and LSan leak
+  (256 bytes in 1 allocation). The clean suite is therefore not a vacuous run.
+- **TSan feasibility (ADVISORY):** separate build dir with `-fsanitize=thread`
+  configures (exit 0, 6.38 s) and builds (exit 0, 21.37 s, 165 targets,
+  0 warnings). A bounded subset of 10/218 multi-threaded scheduler/attachment/
+  ISA-session tests plus one standalone external decode test passes 10/10,
+  exit 0, 6.26 s with 0 race reports
+  (`TSAN_OPTIONS=halt_on_error=0:second_deadlock_stack=1`, `-j4`, 300 s
+  per-test timeout). Not the full suite.
+- **Limits:** x86-64 only, no GPU; the standalone SDK-free arm has `upstream/`
+  OFF, so the frozen upstream codec (the suspected race loci) is not compiled
+  or instrumented; no private packet and no original-SDK matched-input oracle;
+  sanitizer presence does not prove absence of races, and the TSan subset
+  result is advisory only. The gate stays
+  `REFERENCE_DECODER_NONDETERMINISTIC / UNRESOLVED`.

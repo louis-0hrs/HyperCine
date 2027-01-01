@@ -12,6 +12,7 @@ import sys
 import tempfile
 import unittest
 
+import check_windows_report_artifact as artifact
 import validate_windows_reference as windows
 from validation_support import portable_command
 
@@ -56,6 +57,12 @@ class WindowsReportProvenance(unittest.TestCase):
             ('GNU 14.2.0 (/private/SECRET_EXAMPLE_COMPILER_PATH)', 'GNU 14.2.0'),
             ('MSVC 19.44.35211.0 (C:/Synthetic/SECRET_EXAMPLE_PATH/cl.exe)', 'MSVC 19.44.35211.0'),
             ('AppleClang 16.0.0 (/synthetic/SECRET_EXAMPLE_PATH/clang++)', 'AppleClang 16.0.0'),
+            ('AppleClang 21.0.0.21000101 (SECRET_EXAMPLE_PATH)', 'AppleClang 21.0.0.21000101'),
+            ('AppleClang 21.0.0.210001010', 'NOT_RECORDED'),
+            ('AppleClang 21.0.0.21000101.1', 'NOT_RECORDED'),
+            ('AppleClang 21.0.0.21000101/SECRET_EXAMPLE_SUFFIX', 'NOT_RECORDED'),
+            ('AppleClang 21.0.21000101', 'NOT_RECORDED'),
+            ('Clang 21.0.0.21000101', 'NOT_RECORDED'),
             ('Clang 18.1.7', 'Clang 18.1.7'),
             ('IntelLLVM 2026.1.0', 'IntelLLVM 2026.1.0'),
             ('/private/SECRET_EXAMPLE_PATH GNU 14.2', 'NOT_RECORDED'),
@@ -69,11 +76,35 @@ class WindowsReportProvenance(unittest.TestCase):
                     os.environ, {'HYPERCINE_TEST_COMPILER': configured}):
                 actual = windows.compiler_info()
                 self.assertEqual(actual, expected)
+                if expected != 'NOT_RECORDED':
+                    self.assertIsNotNone(artifact.COMPILER.fullmatch(actual))
+                if configured != expected:
+                    self.assertIsNone(artifact.COMPILER.fullmatch(configured))
                 self.assertNotIn('SECRET_EXAMPLE_', actual)
                 self.assertNotIn('/', actual)
                 self.assertNotIn('\\\\', actual)
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(windows.compiler_info(), 'NOT_RECORDED')
+
+    def test_cmake_label_accepts_vs_bundled_suffix_and_refuses_unqualified_values(self):
+        # The report artifact validator accepts the VS-bundled CMake banner.
+        cases = [
+            ('cmake version 3.31.6', True),
+            ('cmake version 3.31.6-msvc6', True),
+            ('cmake version 4.1.2-msvc12', True),
+            ('cmake version 3.31.6-msvc', False),
+            ('cmake version 3.31.6-msvc6 SECRET_EXAMPLE_PATH', False),
+            ('cmake version 3.31.6-msvc6x', False),
+            ('cmake version 3.31.6-msvc6-msvc6', False),
+            ('cmake version 3.31.6-MSVC6', False),
+            ('cmake version 3.31-DEV', False),
+            ('cmake version 3.31.6.1234567', False),
+            ('cmake version SECRET_EXAMPLE_VERSION', False),
+            ('', False),
+        ]
+        for label, accepted in cases:
+            with self.subTest(label=label):
+                self.assertEqual(bool(artifact.CMAKE.fullmatch(label)), accepted)
 
     def test_report_compiler_provider_does_not_run_unbounded_version_probe(self):
         # A fake banner might contain a home path or token: never invoke it.

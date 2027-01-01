@@ -1,0 +1,90 @@
+// Copyright (c) 2026 HyperCine Contributors.
+// Dual-licensed under the MIT License or Apache License, Version 2.0.
+// See LICENSE-MIT and LICENSE-APACHE for details.
+
+#version 450
+
+// One invocation reconstructs a 2x2 block. Recompute the vertical neighbors
+// locally so no intermediate plane or workgroup synchronization is needed.
+layout(local_size_x = 8, local_size_y = 8) in;
+
+layout(std430, binding = 0) readonly buffer Bands {
+    int samples[]; // LL, LH, HL, HH, each a compact plane of sign-extended S16
+} src;
+
+layout(std430, binding = 1) writeonly buffer Image {
+    int samples[];
+} dst;
+
+layout(push_constant) uniform Push {
+    uint width;
+    uint height;
+    uint cfhd; // 0: generic spatial inverse, 1: CFHD wavelet 5 to 4, scale 0
+} pc;
+
+int at(uint band, uint x, uint y) {
+    return src.samples[(band * pc.height + y) * pc.width + x];
+}
+
+// Each pair is ordered even, odd. Signed GLSL shifts implement floor division.
+ivec2 predict(int center, int a, int b, uint index, uint last) {
+    if (index == 0u || index == last) {
+        ivec2 border = ivec2(11 * center - 4 * a + b,
+                              5 * center + 4 * a - b);
+        return ((index == 0u ? border : border.yx) + 4) >> 3;
+    }
+    return center + ((ivec2(a - b, b - a) + 4) >> 3);
+}
+
+ivec2 vertical(uint band, uint x, uint y) {
+    uint last = pc.height - 1u;
+    // The CFHD scalar LL endpoint lags the LH ring by one row. Its high
+    // correction still uses the last HL row. This mode requires height >= 4.
+    uint row = (pc.cfhd == 1u && band == 0u && y == last) ? y - 1u : y;
+    uint a = y == 0u ? 1u : row - 1u;
+    uint b = y == last ? row - 2u : (y == 0u ? 2u : row + 1u);
+    ivec2 p = predict(at(band, x, row), at(band, x, a), at(band, x, b), y, last);
+    int h = at(band + 2u, x, y);
+    return clamp((p + ivec2(h, -h)) >> 1, -32768, 32767);
+}
+
+ivec2 narrow16(ivec2 v, bool saturating) {
+    return saturating ? clamp(v, -32768, 32767) : bitfieldExtract(v, 0, 16);
+}
+
+ivec2 horizontal(uint x, int center, int a, int b, int high) {
+    uint last = pc.width - 1u;
+    ivec2 correction = ivec2(high, -high);
+    if (pc.cfhd == 1u && x > 0u && x < last) {
+        // Match decode_spatial_scalar.cpp at each operation. The vector
+        // region saturates, the scalar tail keeps the signed low 16 bits.
+        bool sat = x <= (last / 8u) * 8u;
+        ivec2 d = narrow16(ivec2(a - b, b - a), sat);
+        ivec2 p = narrow16(d + 4, sat) >> 3;
+        return narrow16(narrow16(p + center, sat) + correction, sat) >> 1;
+    }
+    ivec2 pair = (predict(center, a, b, x, last) + correction) >> 1;
+    // Only the CFHD left endpoint wraps on insertion.
+    return narrow16(pair, pc.cfhd == 0u || x != 0u);
+}
+
+void main() {
+    uint x = gl_GlobalInvocationID.x;
+    uint y = gl_GlobalInvocationID.y;
+    if (x >= pc.width || y >= pc.height) return;
+
+    uint left = x == 0u ? 1u : x - 1u;
+    uint right = x + 1u == pc.width ? x - 2u : (x == 0u ? 2u : x + 1u);
+    ivec2 a = vertical(0u, left, y);
+    ivec2 b = vertical(0u, right, y);
+    ivec2 low = vertical(0u, x, y);
+    ivec2 high = vertical(1u, x, y);
+
+    uint pitch = 2u * pc.width;
+    for (int i = 0; i < 2; ++i) {
+        ivec2 pair = horizontal(x, low[i], a[i], b[i], high[i]);
+        uint offset = (2u * y + uint(i)) * pitch + 2u * x;
+        dst.samples[offset] = pair.x;
+        dst.samples[offset + 1u] = pair.y;
+    }
+}

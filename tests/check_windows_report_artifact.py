@@ -9,8 +9,8 @@ from pathlib import Path
 import re
 import sys
 
-COMPILER = re.compile(r"(?:MSVC|GNU|AppleClang|Clang|IntelLLVM|Intel|NVHPC) [0-9]{1,6}(?:[.][0-9]{1,6}){0,3}\Z")
-CMAKE = re.compile(r"cmake version [0-9]{1,6}(?:[.][0-9]{1,6}){1,3}\Z")
+from validation_support import CMAKE_LABEL as CMAKE, COMPILER_LABEL as COMPILER
+
 HEX = re.compile(r"[0-9a-f]{64}\Z")
 REQUIRED_SOURCES = frozenset((
     "CMakeLists.txt", "tests/reference_frame_generator.h",
