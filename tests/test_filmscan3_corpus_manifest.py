@@ -733,8 +733,41 @@ def _fifo_refused(kind, path, manifest_hashes):
     return result.returncode == 0
 
 
+class _ForbiddenProvenance:
+    """Fail if a reader control touches the real provenance document.
+
+    The synthetic receiver controls carry their own provenance bytes; reading
+    PROVENANCE here would be the unbounded read those controls must exclude.
+    """
+
+    def _reject(self, attribute):
+        raise ManifestContractError(
+            "reader negative controls must not read the real provenance "
+            f"(attempted {attribute})")
+
+    def __getattr__(self, attribute):
+        self._reject(f"PROVENANCE.{attribute}")
+
+    def __fspath__(self):
+        self._reject("filesystem access to PROVENANCE")
+
+
 def run_reader_negative_controls(manifest_hashes):
-    """Prove both document readers refuse symlinks, FIFOs and oversized files."""
+    """Prove both document readers refuse symlinks, FIFOs and oversized files.
+
+    While the synthetic receiver controls run, the real provenance document
+    is replaced by a sentinel that fails on any read.
+    """
+    global PROVENANCE
+    saved_provenance = PROVENANCE
+    PROVENANCE = _ForbiddenProvenance()
+    try:
+        return _run_synthetic_reader_controls(manifest_hashes)
+    finally:
+        PROVENANCE = saved_provenance
+
+
+def _run_synthetic_reader_controls(manifest_hashes):
     failures = []
     skipped = []
     checked = 0
