@@ -11,15 +11,16 @@ CTest) are **not** described and **not** implemented here.
 
 ## 1. The oracle is one level
 
-- `HyperCine_InverseSpatial2D_CPU` (`src/cpu/wavelet_cpu.cpp:619`) synthesizes
+- `HyperCine_InverseSpatial2D_CPU` (`src/cpu/wavelet_cpu.cpp`) synthesizes
   four `subband_width x subband_height` bands (LL, LH, HL, HH) into one
   `2*subband_width x 2*subband_height` frame. It is composed of a vertical pass
-  (`:474`) and a horizontal pass (`:546`).
-- Guards: null base `:627`; `subband_width < 3 || subband_height < 3` plus the
-  `int` overflow limit `:628-631`; extent/stride checks through
-  `CpuPlaneExtentFits` (`:20`) at `:635-640`.
-- Arithmetic: border taps `11/-4/1` with `(+4)>>3` (`:499-535`), interior
-  `(a-c+4)>>3` (`:512-522`), saturation per sample (`:538-539`), then `>>1`.
+  (`HyperCine_InverseVertical26_CPU`) and a horizontal pass
+  (`HyperCine_InverseHorizontal26_CPU`).
+- Guards in `HyperCine_InverseSpatial2D_CPU`: null base; `subband_width < 3 ||
+  subband_height < 3` plus the `int` overflow limit; extent/stride checks
+  through `CpuPlaneExtentFits`.
+- Arithmetic in both inverse passes: border taps `11/-4/1` with `(+4)>>3`,
+  interior `(a-c+4)>>3`, saturation per sample (`Saturate16S`), then `>>1`.
 - **No multistage driver exists in `src/`.** Upstream only declares
   `TransformInverseSpatial(..., int scale)` (`upstream/Codec/wavelet.h:580`).
   The level loop, level geometry and per-level pitch are therefore **host
@@ -34,8 +35,9 @@ part of these slices.
 ## 2. Padding decision (explicit, and it is part of the contract)
 
 The generic scalar path only requires every stride to cover its extent
-(`src/cpu/wavelet_cpu.cpp:635-640`). It gives **no** guarantee for the output
-padding bytes beyond the active `2*width x 2*height` region.
+(`CpuPlaneExtentFits` checks in `HyperCine_InverseSpatial2D_CPU`). It gives
+**no** guarantee for the output padding bytes beyond the active
+`2*width x 2*height` region.
 
 Decision, recorded in the test as well:
 

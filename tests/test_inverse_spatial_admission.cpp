@@ -243,6 +243,18 @@ void CheckBuffers() {
 
 void CheckAlignment() {
     {
+        // 16-byte alignment is not enough: the rule requires 32-byte bases.
+        // g_ll is 64-byte aligned, so base + 16 is 16- but not 32-byte aligned.
+        auto request = Make(8, 8, 16, 16);
+        const auto base = reinterpret_cast<std::uintptr_t>(g_ll);
+        Check(base % 32 == 0, "g_ll is 32-byte aligned for the offset probe");
+        request.ll.data = reinterpret_cast<void*>(base + 16);
+        Expect(Refusal::MisalignedPointer, request,
+               "16-byte aligned LL is not 32-byte aligned");
+        request.ll.data = reinterpret_cast<void*>(base + 32);
+        Expect(Refusal::None, request, "32-byte aligned LL base");
+    }
+    {
         auto request = Make(8, 8, 16, 16);
         request.ll.data = reinterpret_cast<void*>(
             reinterpret_cast<std::uintptr_t>(g_ll) + sizeof(int16_t));

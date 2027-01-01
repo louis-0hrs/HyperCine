@@ -4,7 +4,7 @@
 //
 // Issue #542, slice S1: frozen contract for one generic 2-6 inverse spatial
 // level. The oracle is exactly one level: HyperCine_InverseSpatial2D_CPU
-// (src/cpu/wavelet_cpu.cpp:619), LL/LH/HL/HH -> 2x2 frame. There is no
+// in src/cpu/wavelet_cpu.cpp, LL/LH/HL/HH -> 2x2 frame. There is no
 // multistage driver in src/; the level loop is host business and upstream only
 // has the signature TransformInverseSpatial(..., int scale)
 // (upstream/Codec/wavelet.h:580). This test therefore asserts nothing about
@@ -12,12 +12,12 @@
 //
 // Padding decision (see docs/validation/SCALAR_INVERSE_2D_CONTRACT_542.md):
 // the generic scalar path only requires every stride to cover its extent
-// (src/cpu/wavelet_cpu.cpp:635-640) and guarantees nothing about the output
-// padding bytes. The comparison contract is therefore the active
-// 2*width x 2*height region only; padding is excluded. This test additionally
-// pins today's observed behaviour that the oracle leaves the destination
-// padding untouched, so a future change of that observation fails here instead
-// of silently invalidating the comparison rule.
+// (CpuPlaneExtentFits in HyperCine_InverseSpatial2D_CPU) and guarantees
+// nothing about the output padding bytes. The comparison contract is therefore
+// the active 2*width x 2*height region only; padding is excluded. This test
+// additionally pins today's observed behaviour that the oracle leaves the
+// destination padding untouched, so a future change of that observation fails
+// here instead of silently invalidating the comparison rule.
 //
 // Reference hashes were captured at origin/main head
 // 4334d3aca9701347be7648d871ff2659557349c8 and are reproducible with

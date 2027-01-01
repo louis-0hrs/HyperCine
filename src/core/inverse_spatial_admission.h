@@ -16,8 +16,9 @@ namespace detail {
 // test build with HYPERCINE_ENABLE_VULKAN=OFF and import no Vk type, so every
 // refusal rule below is unit- and mutation-testable without a driver. The scalar
 // arithmetic it guards is HyperCine_InverseSpatial2D_CPU
-// (src/cpu/wavelet_cpu.cpp:619) with its own guards at :627-631 and :635-640;
-// this layer neither widens nor relaxes them, it only rejects earlier.
+// (src/cpu/wavelet_cpu.cpp) with its own null, minimum/overflow and
+// CpuPlaneExtentFits checks; this layer neither widens nor relaxes them, it
+// only rejects earlier.
 //
 // Scope: geometry, pointer, stride, buffer and alias checks for one level. The
 // multistage driver is host business and stays out of src/: upstream only has
