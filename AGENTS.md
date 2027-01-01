@@ -10,7 +10,20 @@ Every agent operating in this repository must strictly adhere to these rules.
 - The entire contents of the `upstream/` directory are **frozen reference code**.
 - **NEVER** edit, refactor, reformat, modernize, or patch any file inside `upstream/`.
 - Do not fix compiler warnings, change CRT calls, or modernize CMake inside `upstream/`. Suppress warnings or configure flags in root `CMakeLists.txt` or wrapper layers instead.
-- If upstream behavior has a quirk or bug, document it in `docs/UPSTREAM.md` and handle or bypass it in the `hypercine/` wrapper layer.
+- Develop and qualify HyperCine's encoder, decoder and backends. Keep external
+  implementations pinned and immutable for their documented roles. The frozen
+  GoPro SDK is a legacy CFHD interoperability peer. Use FFmpeg for smoke tests
+  and separately labeled compatibility checks only. External code changes
+  require a separate owner decision. The `upstream/` freeze is absolute.
+- Investigate external behavior only to attribute a concrete, reproducible
+  blocker to a stated HyperCine acceptance criterion. Do not patch, refactor,
+  tune or debug external code as HyperCine development, or pursue standalone
+  external generation quality, performance or instability studies. Bind any
+  necessary attribution to the exact input, external version and failed HyperCine
+  requirement. Document known limitations or `UNQUALIFIED` evidence, use qualified
+  independent evidence, and correct HyperCine's implementation, wrapper,
+  interoperability code or test harness. Record upstream quirks relevant to
+  HyperCine in `docs/UPSTREAM.md`.
 - Upstream baseline commit: `11574d0295771edccadd17af14af74a539f924c7`.
 
 ---
@@ -49,8 +62,18 @@ Every agent operating in this repository must strictly adhere to these rules.
 - Bidirectional GoPro compatibility remains required for the declared supported
   CFHD mode: valid GoPro samples must decode correctly in HyperCine, and HyperCine
   samples must decode correctly with pinned GoPro and independent decoder builds.
-  Qualify FFmpeg and each claimed application/version separately; opening a file
-  or receiving a success return is insufficient.
+  Preserve exact same-packet active-component comparisons with independently
+  qualified pixel evidence in the declared domain. Establish decoder correctness
+  using edition- and part-specific normative evidence or independently validated
+  mathematical or reference evidence appropriate to the dialect. Scope pinned
+  GoPro evidence to declared legacy CFHD compatibility. Nondeterministic
+  reference output is `UNQUALIFIED`. Qualify each claimed application/version
+  separately. A successful FFmpeg decode can witness interoperability, but FFmpeg
+  is not an authoritative pixel reference or conformance oracle. Preserve the
+  decoder safety, integration and oracle gates in
+  [#13](https://github.com/louis-0hrs/HyperCine/issues/13),
+  [#16](https://github.com/louis-0hrs/HyperCine/issues/16), and
+  [#120](https://github.com/louis-0hrs/HyperCine/issues/120).
 - Prefer standard-permitted VC-5 choices that also interoperate with GoPro and
   other decoders. Where the wire formats cannot be shared, use explicit output
   modes and share internal arithmetic only where its semantics are proven equal.
@@ -63,10 +86,19 @@ Every agent operating in this repository must strictly adhere to these rules.
   Keep all old inputs, packets, decoded captures and indexes immutable. Qualify
   their uses separately; neither hashes nor majority-vote decoding prove correctness.
   Do not reproduce an SDK race just to obtain parity.
-- Measure initial compression loss and additional decode/re-encode drift separately
-  under [#383](https://github.com/louis-0hrs/HyperCine/issues/383). No universal
-  lossless-recompression promise is established; any fixed-point claim needs its
-  exact pixel, quantization, state and conversion domain plus measured evidence.
+- For product generation quality under [#383](https://github.com/louis-0hrs/HyperCine/issues/383),
+  use only `x[n+1] = HyperCineDecode(HyperCineEncode(x[n]))` with pinned native
+  mode, format, precision and state. Measure initial loss against the original
+  separately from later drift against generation 1 and the predecessor. Check
+  for fixed points and cycles with exact active-component equality. Bind any
+  fixed-point claim to the measured pixel, quantization, state and conversion
+  domain. If a qualified HyperCine decoder is unavailable for that domain, mark
+  product generation quality `BLOCKED` and prioritize qualifying the native
+  decoder. Keep existing FFmpeg-only and mixed-path reports as historical
+  diagnostics. Do not run FFmpeg generation-loss campaigns, including
+  HyperCine-encode/FFmpeg-decode loops, or tune HyperCine to compensate for its
+  rounding. Run existing required checks in their declared scope until reviewed
+  replacements are in place.
 - Report each acceptance class separately. `SKIP`, `BLOCKED`, `UNQUALIFIED` and
   missing coverage are never `PASS`. External standards materials stay out of
   the repository unless their use and redistribution rights are established.
@@ -189,6 +221,11 @@ Every agent operating in this repository must strictly adhere to these rules.
   code files to modify. If the GitHub CLI or connector is unavailable,
   report `BLOCKED_GITHUB_ACCESS`; do not claim an invented issue status.
   CLI example: `gh issue view 62 -R louis-0hrs/HyperCine`.
+- Apply section 1 to new and resumed work. Pause out-of-scope external
+  investigations at the next safe boundary, retain existing evidence, and note
+  the concrete HyperCine acceptance blocker or proposed redirection in the
+  owning issue. Coordinate with the current owner and respect existing HOLDs,
+  claims and required tests.
 - **Claim before editing:** post a short comment to the specific issue with
   agent platform, existing worktree/branch, status `IN_PROGRESS`, and
   expected first verifiable deliverable. If a different live agent already
@@ -236,6 +273,14 @@ Every agent operating in this repository must strictly adhere to these rules.
   overwrite another worktree, change unrelated branches, silently replace
   upstream reference bits or start a consumer before its required shared
   interface has passed review.
+- Archive approved reusable test inputs, finished test builds/runtimes and
+  verification receipts on the private NAS rather than relying on another
+  agent’s workstation. Bind them in a private manifest to the exact source
+  commit/tree, platform/architecture/runtime, SHA-256 hashes and expected test.
+  Verify the files and hashes from the target before dispatch. If anything is
+  missing, assign one owner to stage it in the existing issue. Keep local
+  paths and private identifiers out of GitHub; preserve section 12 and the
+  existing `HYPERCINE_GOLDEN_DIR` reference-corpus workflow.
 - At **every handoff or blocker**, update the assigned issue with:
   status; PR URL; exact head SHA; tests actually run with platform and
   result; files/interfaces modified; dependency/blocker; and one specific

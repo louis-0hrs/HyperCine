@@ -1,0 +1,107 @@
+{
+  "copyright": "Copyright (c) 2026 HyperCine Contributors.",
+  "license": "MIT OR Apache-2.0",
+  "issue": 17,
+  "slice": "S4",
+  "status": "RESEARCH_NEGATIVE_MUTATION_CONTROL_ONLY",
+  "scope": "Negative and single-rule mutation controls for the research-only RGB444 p12 reference model (S2) and entropy frontend (S3) on the frozen public sample. Mutants are compiled in throwaway copies outside the source tree; no production source, packet writer, SDK comparison, pixel parity or production result is claimed.",
+  "model": "rgb444_p12_negative_mutation_v1",
+  "sample": {
+    "path": "upstream/Example/videos/CFHDsample444.AVI",
+    "bytes": 9558660,
+    "sha256": "ce018f56f9b1aa29d8844722be506315837d948eaa5da3d5c7e4cbd53818c5ea"
+  },
+  "mutated_source_sha256": {
+    "tests/rgb444_reference/rgb444_p12_reference.cpp": "9e38ce688fdcbb1fedea7888ad99526dda9554565db464e9878b81fdc05cd677"
+  },
+  "positive_control": {
+    "before_mutants": "PASS",
+    "after_mutants": "PASS",
+    "reference_model_report": "benchmarks/results/issue17_rgb444_p12_reference_model.json",
+    "entropy_model_report": "benchmarks/results/issue17_rgb444_p12_entropy_model.json"
+  },
+  "negative_case_count": 6,
+  "negative_cases_rejected": 6,
+  "negative_cases": [
+    "truncated_payload",
+    "extra_byte",
+    "num_channels_4",
+    "precision_10",
+    "wrong_subband_count",
+    "wrong_band_geometry"
+  ],
+  "mutant_count": 8,
+  "mutants_killed": 8,
+  "survivors": 0,
+  "mutants": [
+    {
+      "name": "gr_swap",
+      "file": "tests/rgb444_reference/rgb444_p12_reference.cpp",
+      "test": "test_rgb444_p12_reference",
+      "rule": "stream G/R source order replaced by R/G (kSourceOrder 1,0,2 -> 0,1,2)",
+      "killed": true,
+      "witness": "stream channel leaked into another source channel"
+    },
+    {
+      "name": "level3_prescale_removed",
+      "file": "tests/rgb444_reference/rgb444_p12_reference.cpp",
+      "test": "test_rgb444_p12_reference",
+      "rule": "level-3 prescale restore skipped (prescale 0 instead of 2)",
+      "killed": true,
+      "witness": "reference model report drifted from the committed hash pins"
+    },
+    {
+      "name": "p10_quality_table_on_p12",
+      "file": "tests/rgb444_reference/rgb444_p12_reference.cpp",
+      "test": "test_rgb444_p12_reference",
+      "rule": "measured p12 band table replaced by the p10 YUV calculator table (precision 10)",
+      "killed": true,
+      "witness": "does not bind to the measured profile table"
+    },
+    {
+      "name": "band_geometry_off_by_one",
+      "file": "tests/rgb444_reference/rgb444_p12_reference.cpp",
+      "test": "test_rgb444_p12_reference",
+      "rule": "expected band width reduced by one pixel",
+      "killed": true,
+      "witness": "band geometry mismatch at band 0"
+    },
+    {
+      "name": "three_channel_check_removed",
+      "file": "tests/rgb444_reference/rgb444_p12_reference.cpp",
+      "test": "test_rgb444_p12_reference",
+      "rule": "num_channels == 3 check removed from the p12 input contract",
+      "killed": true,
+      "witness": "four channels must be rejected"
+    },
+    {
+      "name": "precision_10_accepted",
+      "file": "tests/rgb444_reference/rgb444_p12_reference.cpp",
+      "test": "test_rgb444_p12_reference",
+      "rule": "precision 10 accepted alongside p12 on the RGB444 reference path",
+      "killed": true,
+      "witness": "p10 precision must be rejected"
+    },
+    {
+      "name": "truncation_accepted",
+      "file": "tests/rgb444_reference/rgb444_p12_reference.cpp",
+      "test": "test_rgb444_p12_reference",
+      "rule": "truncated band coefficients accepted and read as zero instead of refused",
+      "killed": true,
+      "witness": "truncated band payload must be rejected"
+    },
+    {
+      "name": "clamp_signed_boundary_removed",
+      "file": "tests/rgb444_reference/rgb444_p12_reference.cpp",
+      "test": "test_rgb444_p12_reference",
+      "rule": "signed int16 saturation in ClampInt16 replaced by a narrowing cast",
+      "killed": true,
+      "witness": "reference model report drifted from the committed hash pins"
+    }
+  ],
+  "no_op_control": {
+    "file": "tests/rgb444_reference/rgb444_p12_reference.cpp",
+    "edit": "comment-only text in the kSourceOrder comment",
+    "survived": true
+  }
+}

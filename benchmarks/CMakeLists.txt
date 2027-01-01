@@ -120,6 +120,20 @@ if(HYPERCINE_ENABLE_CUDA AND TARGET CFHDCodecStatic)
         HYPERCINE_TARGET_CUDA_ARCH="$<JOIN:$<TARGET_PROPERTY:hypercine_wavelet,CUDA_ARCHITECTURES>,;>"
         HYPERCINE_CMAKE_OPTS="HYPERCINE_ENABLE_CUDA=${HYPERCINE_ENABLE_CUDA},HYPERCINE_BUILD_UPSTREAM=${HYPERCINE_BUILD_UPSTREAM},HYPERCINE_BUILD_TESTS=${HYPERCINE_BUILD_TESTS},HYPERCINE_BUILD_BENCHMARKS=${HYPERCINE_BUILD_BENCHMARKS}")
 
+    # Issue #34 slice S7: per-device real measurement (CPU and CUDA kept
+    # separate, implicit pageable-copy staging and sync waits explicit) and
+    # the measured-performance selection seam. The seam is compiled into this
+    # target directly; hypercine_standalone compiles the same TU for its own
+    # contract test.
+    add_executable(benchmark_media_measurement
+        benchmark_media_measurement.cpp
+        ${CMAKE_SOURCE_DIR}/src/core/measured_backend_selection.cpp
+    )
+    target_include_directories(benchmark_media_measurement PRIVATE
+        ${CMAKE_SOURCE_DIR}/src)
+    target_link_libraries(benchmark_media_measurement PRIVATE hypercine_wavelet CFHDCodecStatic)
+    hypercine_bench_compiler_metadata(benchmark_media_measurement)
+
     if(WIN32)
         target_link_libraries(benchmark_wavelet PRIVATE psapi)
         target_link_libraries(benchmark_phase1b PRIVATE psapi)
@@ -131,6 +145,7 @@ if(HYPERCINE_ENABLE_CUDA AND TARGET CFHDCodecStatic)
         target_link_libraries(benchmark_phase2d PRIVATE psapi)
         target_link_libraries(benchmark_phase3a PRIVATE psapi)
         target_link_libraries(benchmark_phase3a1 PRIVATE psapi)
+        target_link_libraries(benchmark_media_measurement PRIVATE psapi)
     endif()
 elseif(HYPERCINE_ENABLE_CUDA)
     message(STATUS
@@ -191,4 +206,31 @@ if(HYPERCINE_BUILD_TESTS AND TARGET benchmark_codec)
                 -P "${CMAKE_SOURCE_DIR}/tests/verify_benchmark_fail_closed.cmake")
         set_tests_properties(benchmark_phase1b_artifact_contract PROPERTIES TIMEOUT 600)
     endif()
+endif()
+
+# Issue #34 slice S7: the per-device measurement artifact is fail-closed on
+# every sink, and the real artifact must pass the schema and selection
+# validator. Both are GPU-required: a host without a usable device fails, it
+# never skips as a pass. Registered outside the benchmark_codec block so a
+# missing codec target cannot silently drop them.
+if(HYPERCINE_BUILD_TESTS AND TARGET benchmark_media_measurement)
+    add_test(NAME media_measurement_artifact_contract
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBENCH=$<TARGET_FILE:benchmark_media_measurement>"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/media-measurement-artifact-contract"
+            "-DSUCCESS_BANNER=Saved media measurement"
+            "-DJSON_KEY=measurements"
+            -P "${CMAKE_SOURCE_DIR}/tests/verify_benchmark_fail_closed.cmake")
+    set_tests_properties(media_measurement_artifact_contract PROPERTIES
+        LABELS "cuda;gpu-required;measurement" RUN_SERIAL TRUE TIMEOUT 600)
+
+    add_test(NAME media_measurement_real_artifact_contract
+        COMMAND "${CMAKE_COMMAND}"
+            "-DBENCH=$<TARGET_FILE:benchmark_media_measurement>"
+            "-DWORK=${CMAKE_CURRENT_BINARY_DIR}/media-measurement-real-artifact-contract"
+            "-DPYTHON=${Python3_EXECUTABLE}"
+            "-DVERIFIER=${CMAKE_SOURCE_DIR}/tests/test_measurement_artifact_contract.py"
+            -P "${CMAKE_SOURCE_DIR}/tests/verify_measurement_artifact_contract.cmake")
+    set_tests_properties(media_measurement_real_artifact_contract PROPERTIES
+        LABELS "cuda;gpu-required;measurement;schema" RUN_SERIAL TRUE TIMEOUT 600)
 endif()

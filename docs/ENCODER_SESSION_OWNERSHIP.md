@@ -49,12 +49,14 @@ The source becomes **inactive**, and `active()` reports `false`.
 | `state()` | Default frame/rate state; transferred diagnostic identity cleared | No public state accessor |
 | `session_quality()` / `coefficient_hashing()` | Default FilmScan3 / hashing enabled, with no active session | Policies are represented by the default config |
 | `SetSessionQuality` | Throws `std::logic_error` | No such setter |
+| `FrontendAccess::SetDiagnosticSerial` / `SetHashSession` | Throws `std::logic_error` before re-stamping the identity | Not applicable |
 | `SetCoefficientHashing` / `Reset` | No-op; cannot reactivate the encoder | `Reset` is a no-op and `noexcept` |
 | `config()` / `selection()` | Not applicable | Default config, empty frontend and refused selection |
 | Move assignment from an active owner | Installs the transferred session | Installs its config, selection and encoder together |
 | Move from another inactive owner | Remains inactive | Remains inactive |
 
-The internal frontend-injection seam also refuses an inactive encoder. A
+The internal frontend-injection seam and the internal diagnostic-identity
+setters also refuse an inactive encoder. A
 fresh session must be constructed before ownership can be assigned back into
 the old owner. A session's diagnostic identity continues at its destination;
 constructing a separate replacement session creates a new identity when its
@@ -100,9 +102,9 @@ multisession tests remain necessary on their actual supported hardware. CUDA
 device selection is the separate A10 follow-up. No codec-quality, performance
 or original-SDK compatibility claim follows from ownership tests alone.
 
-## Recorded Linux qualification
+## Recorded Linux qualification (2026-11-12, base `dca0c07`)
 
-The final main-based source passed the complete strict standalone gate:
+That `main`-based source passed the complete strict standalone gate:
 **128/128 CTests, zero failure/error/skip**, with real FFmpeg/ffprobe required.
 All nine implementation/build/test fingerprints matched before and after the
 run. The CTest wall time was 355.83 seconds during concurrent local qualification;
@@ -117,3 +119,34 @@ stale successful backend selection. Those earlier probe/mutation outputs were
 observed, but separate raw logs were not retained. The full-suite log is retained
 outside Git and its hash is recorded with the source fingerprints in
 [`ENCODER_OWNERSHIP_371_20261112.json`](validation/ENCODER_OWNERSHIP_371_20261112.json).
+
+## Recorded Windows qualification (2026-12-12, base `6a39248`)
+
+The Windows MSVC x86_64 run at `6a39248`, before #506, passed the strict
+standalone gate: **181/181 CTests, zero failure/error/skip**, with real
+FFmpeg/ffprobe required and serial CTest. The counts come from the runner's
+registration check and JUnit report. The runner refuses a missing, duplicate
+or skipped test and verifies the frozen `upstream/` tree before running.
+All nine fingerprints matched before and after the run. They are SHA-256
+digests of the Windows worktree bytes at that base, including CRLF line
+endings. The log is retained outside Git; its SHA-256, the wall time and the
+exact command are in
+[`ENCODER_OWNERSHIP_371_20261212.json`](validation/ENCODER_OWNERSHIP_371_20261212.json).
+
+The Windows timings and retained raw-log hash are author-recorded; the private
+raw log was not independently reviewed here. The separate
+[independent Linux validation](https://github.com/louis-0hrs/HyperCine/pull/510#issuecomment-7661372465)
+records 181/181 at earlier Draft head `ff8694a` with Linux/GCC. That receipt
+applies to its own source tree and platform.
+
+The 181 registrations at `6a39248` are 53 more than the 128 the 2026-11-12
+record counted at base `dca0c07`. This slice adds no test, registration, gate
+or source line, and it does not investigate that delta; the two records are
+separate host runs at separate bases, and neither count describes the other's.
+The earlier Linux record, its probe and its mutations stay attached to their
+base and are not rewritten.
+
+Neither record qualifies native Metal/CUDA execution, native resource
+destruction, cross-thread moves, CUDA device switching, the 120-frame manifest
+replay or the Windows-SDK oracle. The remaining `S2` slice of the plan therefore
+stays unproven, and the copy/move contract above remains the CPU-proven one.

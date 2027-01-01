@@ -8,6 +8,7 @@ import math
 import struct
 import hashlib
 import json
+import os
 from pathlib import Path
 import platform
 import re
@@ -84,6 +85,65 @@ def cmake_version():
                                     stderr=subprocess.DEVNULL).splitlines()
     first = lines[0] if lines else ''
     return first if re.fullmatch(r'cmake version [0-9]+(?:\.[0-9]+){1,3}', first) else 'NOT_RECORDED'
+
+
+PROVENANCE_TIMEOUT = 10
+_GIT_OVERRIDE_ENVIRONMENT = frozenset({
+    'GIT_DIR', 'GIT_WORK_TREE', 'GIT_INDEX_FILE', 'GIT_OBJECT_DIRECTORY',
+    'GIT_ALTERNATE_OBJECT_DIRECTORIES', 'GIT_COMMON_DIR', 'GIT_NAMESPACE',
+    'GIT_CEILING_DIRECTORIES', 'GIT_DISCOVERY_ACROSS_FILESYSTEM',
+    'GIT_REPLACE_REF_BASE', 'GIT_CONFIG', 'GIT_CONFIG_PARAMETERS',
+    'GIT_CONFIG_COUNT', 'GIT_CONFIG_GLOBAL', 'GIT_CONFIG_SYSTEM',
+    'GIT_CONFIG_NOSYSTEM',
+})
+
+
+def git_environment():
+    """Return the environment without inherited Git location or config overrides."""
+    return {key: value for key, value in os.environ.items()
+            if key not in _GIT_OVERRIDE_ENVIRONMENT
+            and not key.startswith(('GIT_CONFIG_KEY_', 'GIT_CONFIG_VALUE_'))}
+
+
+def _same_checkout_root(reported, root):
+    try:
+        path = Path(reported)
+        if not reported or not path.is_absolute():
+            return False
+        return os.path.normcase(str(path.resolve())) == os.path.normcase(str(root.resolve()))
+    except (OSError, ValueError):
+        return False
+
+
+def source_provenance():
+    """Record the validation checkout's commit and dirty state without git output.
+
+    This identifies the checkout that contains gate.ROOT, not the build
+    provenance of independently supplied probe or encoder binaries. Missing
+    git, a nested export inside another repository, a mismatched top level,
+    inherited Git overrides, a probe timeout, a decode failure or an
+    unqualified commit yields the fixed NOT_RECORDED sentinel for both fields
+    instead of raw command or exception text.
+    """
+    environment = git_environment()
+    root = gate.ROOT
+
+    def git(*arguments):
+        return subprocess.check_output(['git', '-C', str(root), *arguments], text=True,
+                                       encoding='utf-8', errors='replace', env=environment,
+                                       stderr=subprocess.DEVNULL, timeout=PROVENANCE_TIMEOUT)
+
+    try:
+        top = git('rev-parse', '--show-toplevel').strip()
+        if not _same_checkout_root(top, root):
+            return 'NOT_RECORDED', 'NOT_RECORDED'
+        commit = git('rev-parse', 'HEAD').strip()
+        if not re.fullmatch(r'[0-9a-f]{40}|[0-9a-f]{64}', commit):
+            return 'NOT_RECORDED', 'NOT_RECORDED'
+        status = git('status', '--porcelain', '--untracked-files=all')
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return 'NOT_RECORDED', 'NOT_RECORDED'
+    return commit, bool(status.strip())
 
 
 def compare_run(probe, encoder, manifest, corpus, directory, ffmpeg=None, inject=False, cpu_encoder=None, geometry=(1920, 1080)):
@@ -230,6 +290,7 @@ def main():
         parser.exit(2, f'{error}\n')
     if args.inject_metadata and not args.corpus_root:
         parser.exit(2, 'explicit metadata injection requires verified actual originals\n')
+    source_commit, source_dirty = source_provenance()
     command_template = portable_command('validate_filmscan3.py', sys.argv[1:])
     name = 'phase3a_1080p_120_manifest.json' if args.sequence else 'manifest.json'
     manifest = gate.load_manifest(gate.CORPUS/name)
@@ -243,6 +304,7 @@ def main():
         directory = (args.output_dir or Path(tmp)).resolve()
         result = compare_run(args.probe, args.encoder, manifest, args.corpus_root, directory, args.ffmpeg, args.inject_metadata, args.cpu_encoder, args.geometry)
     result.update({'copyright': 'Copyright (c) 2026 HyperCine Contributors.', 'license': 'MIT OR Apache-2.0',
+                   'source_commit': source_commit, 'source_dirty': source_dirty,
                    'manifest': name, 'inventory': inventory, 'machine': platform.platform(), 'architecture': platform.machine(),
                    'encoder_sha256': gate.sha(args.encoder.read_bytes()),
                    'probe_sha256': gate.sha(args.probe.read_bytes()),

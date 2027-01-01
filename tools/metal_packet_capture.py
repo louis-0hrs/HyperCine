@@ -27,12 +27,12 @@ What this tool actually does:
 6. Compares the capture against the already-committed macOS decode digest for
    the same packet and frame.
 
-What this is **not**: a compatibility verdict. There is no committed encoder
-input (`macos-filmscan3/flat.input-p10`, SHA-256 `760ea8d6…`) and no committed
-macOS capture bytes in this repository, so no sample-level difference against a
-source pattern can be recomputed here. The matrix row therefore stays
-`NOT_OBSERVABLE`; reproducing the recorded macOS digest proves decoder agreement
-on these exact packet bytes, which is a narrower statement.
+The matrix row stays `NOT_OBSERVABLE` because neither the encoder input
+nor the macOS capture bytes are committed. The frame-zero input SHA-256
+`760ea8d6…` identifies bottom-up BGRA8. Its converted p10 digest starts
+with `41c87838`. See docs/validation/METAL_RETAINED_INPUT_381.md for the
+separate retained-source comparison. This tool verifies decoder agreement
+on the committed packet.
 
 `--verify` is hash-only and needs no decoder: it re-checks the committed
 evidence file against the fixture manifest and the retained macOS evidence, so
