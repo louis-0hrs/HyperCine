@@ -1,15 +1,15 @@
 {
   "$schema": "http://json-schema.org/draft-07/schema#",
   "$id": "https://github.com/louis-0hrs/HyperCine/tests/reference_formats/manifest.schema.json",
-  "title": "HyperCine issue #36 F1 format corpus manifest",
-  "description": "Index for a pristine-SDK golden corpus exported by tools/format_corpus_export.cpp. Raw corpus bytes live outside Git; artifacts are verified by SHA-256 and byte length.",
+  "title": "HyperCine issue #36 F1/F2 format corpus manifest",
+  "description": "Index for a pristine-SDK golden corpus exported by tools/format_corpus_export.cpp. stage names the corpus tier: F1 for the 128 px and 1920x1080 corpora, F2 for the bounded 3840x2160 corpus. Raw corpus bytes live outside Git; artifacts are verified by SHA-256 and byte length.",
   "type": "object",
   "additionalProperties": false,
   "required": ["schema", "issue", "stage", "sdk", "host", "generator", "selection", "normalization", "limits", "transfer_manifest", "summary", "cases", "artifacts"],
   "properties": {
     "schema": { "const": "hypercine.format_corpus/1" },
     "issue": { "const": 36 },
-    "stage": { "const": "F1" },
+    "stage": { "type": "string", "enum": ["F1", "F2"] },
     "description": { "type": "string" },
     "sdk": {
       "type": "object",
