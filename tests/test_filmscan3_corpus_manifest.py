@@ -768,12 +768,15 @@ def run_reader_negative_controls(manifest_hashes):
         if problem:
             failures.append(problem)
 
-        missing = root / "missing-manifest.json"
+        # A path outside the repository must be reported by its public name,
+        # never by its absolute directory.
+        missing = ROOT.parent / "missing-manifest.json"
         checked += 1
         try:
             load_manifest(missing)
         except ManifestContractError as exc:
-            if "missing-manifest.json" not in str(exc) or str(root) in str(exc):
+            if ("missing-manifest.json" not in str(exc) or
+                    str(missing.parent) in str(exc)):
                 failures.append(
                     "manifest-missing: diagnostic must use a public relative name")
         else:
