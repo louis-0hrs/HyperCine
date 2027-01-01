@@ -9,6 +9,15 @@ measurements of the later current `main`
 `c6c468ed55a0c213429eb633471f0da8c05b3007` (2026-12-31). §0 records the
 current-main CUDA delta, a native Linux A2 recheck on current `main`, and
 the native M4 focused recheck run on current `main`.
+Composition at the PR head (2027-01-01): the branch merges current `main`
+`48c58e3b0c34b1e875a146f4a81f22f5c35b2466` (#906 and #559 on top of
+`2c66dc11`). The measured M4 build stays
+`c6c468ed55a0c213429eb633471f0da8c05b3007` (tree
+`aa825e82e746d051c4ea2aea89e2877622a13943`); `c6c468ed..48c58e3b` changes no
+`src/cuda/`, `include/hypercine/wavelet.h`, `cmake/` or CUDA-named path, but
+does change root/tests `CMakeLists.txt` and CPU/tests. No new M4 or A2 run was
+performed for this composition; the measured scope is exactly what is stated
+in §0.1 and §0.2.
 Base: protected `main` `58e43ae97ac3f168e5597d3d94f6f7ad3200918a`
 (tree `684dedf5eccb201166c7ac7595fbfd9d3316f98d`).
 Branch: `test/issue116-m4-native-requalification-20261219`.
@@ -113,6 +122,18 @@ Focused subset details:
 
 Hardware was reachable and idle before the run; this is native SM 5.2
 evidence, not Linux/A2 and not a reuse of the 2026-12-19 M4 numbers.
+
+**Measured scope at `c6c468ed` (exact):** one Windows x64 guest with one Tesla
+M4 (SM 5.2); one Release `sm_52` configure/build (266/266 Ninja steps); 207
+registered tests; a focused 12-test subset (7 passed, 4 skipped by contract,
+1 hard failure `test_phase2c` at 8K device-input); direct `test_cuda_wavelet`
+2079/2079; instrumented fault-injection subset 3/3; one diagnostic 1080p probe
+(`ok=0`). At this head no full CTest, no compute-sanitizer pass, no 20-run
+identity repeat and no wider 8K/slot matrix was run. The #35 active-width
+readback narrowing in §0.1 is Linux/A2 (SM 8.6) evidence only and was not
+measured on this M4 or at this head; the 73,100 `initcheck` observation belongs
+to the Linux/A2 snapshot, not to this M4 focused run. §1–§10 remain the
+2026-12-19 `58e43ae9` record.
 
 | Field | Value |
 | --- | --- |
