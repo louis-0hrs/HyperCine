@@ -84,6 +84,12 @@ REQUIRED = {
     # #18 S4: the synthetic RGBA4444 p12 reference-model report must stay
     # byte-identical to its fixture regeneration and keep its exclusions named.
     'rgba4444_reference_report',
+    # #36: the manifest schema must admit both exporter tiers and the
+    # qualified-use ledger must stay relative and corpus-free.
+    'format_manifest_schema',
+    # #23 slice L2: the committed FilmScan3 manifests are checked as data with
+    # 128x128 kept NOT_ORACLE; losing this registration drops that contract.
+    'filmscan3_corpus_manifest',
     # #18/#36: the three-sample F1 hash binding. Losing it would drop the
     # only check that channel 3 stays present and the prescale word stays
     # unqualified on the bound original packets.
@@ -800,6 +806,8 @@ REQUIRED_COMMAND_SPECS = {
     'bitexact_oracle_gate': (('{python}', '-B', '{source}/tests/test_bitexact_oracle_gate.py', '--probe', '{target:test_bitexact_oracle_probe}',), ('bit-exact', 'reference-oracle', 'validation',), 300),
     'bitexact_oracle_gate_optimized': (('{python}', '-B', '-O', '{source}/tests/test_bitexact_oracle_gate.py', '--probe', '{target:test_bitexact_oracle_probe}',), ('bit-exact', 'reference-oracle', 'validation',), 300),
     'rgba4444_family_identity': (('{python}', '{source}/tests/reference_formats/test_rgba4444_identity.py',), ('rgba4444', 'validation',), 60),
+    'format_manifest_schema': (('{python}', '-B', '{source}/tests/reference_formats/test_manifest_schema.py',), ('reference-oracle', 'validation',), 60),
+    'filmscan3_corpus_manifest': (('{python}', '-B', '{source}/tests/test_filmscan3_corpus_manifest.py',), ('validation', 'reference-oracle',), 120),
     'rgba4444_f1_alpha_binding': (('{python}', '{source}/tests/reference_formats/test_rgba4444_f1_alpha_binding.py',), ('rgba4444', 'validation',), 60),
     'rgba4444_frame_rejection': (('{target:test_rgba4444_frame}', 'rejection',), ('cpu', 'negative-control', 'rgba4444',), 60),
     'rgba4444_frame_storage': (('{target:test_rgba4444_frame}', 'storage',), ('cpu', 'rgba4444',), 60),

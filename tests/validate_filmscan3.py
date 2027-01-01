@@ -18,7 +18,7 @@ import tempfile
 import reference_sample as sample
 import validate_windows_reference as gate
 from validate_standalone import avi
-from validation_support import parse_geometry, portable_command, p10_samples, require, integer, hex_digest
+from validation_support import CMAKE_LABEL, parse_geometry, portable_command, p10_samples, require, integer, hex_digest
 
 
 class GeometryNotValidated(ValueError):
@@ -84,7 +84,7 @@ def cmake_version():
     lines = subprocess.check_output(['cmake', '--version'], text=True,
                                     stderr=subprocess.DEVNULL).splitlines()
     first = lines[0] if lines else ''
-    return first if re.fullmatch(r'cmake version [0-9]+(?:\.[0-9]+){1,3}', first) else 'NOT_RECORDED'
+    return first if CMAKE_LABEL.fullmatch(first) else 'NOT_RECORDED'
 
 
 PROVENANCE_TIMEOUT = 10

@@ -49,6 +49,7 @@ DOCUMENTED_PINS = {
                                         FROZEN_UPSTREAM_BASELINE),
     'docs/SMALL_CHROMA_ORACLE.md': (FROZEN_UPSTREAM_BASELINE,),
     'docs/UPSTREAM.md': (FROZEN_UPSTREAM_BASELINE,),
+    'docs/validation/FORMAT_CORPUS_LEDGER_20261215.md': (FROZEN_UPSTREAM_BASELINE,),
     'docs/SAFETY_ACCEPTANCE_364.md': (FROZEN_UPSTREAM_TREE,),
     'docs/validation/frozen_reference_gates_363.md': (FROZEN_UPSTREAM_TREE,
                                                      FROZEN_UPSTREAM_BASELINE),

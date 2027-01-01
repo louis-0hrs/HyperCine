@@ -205,3 +205,5 @@ thresholds for HyperCine's own codec.
 - The 4K F2 stage is recorded separately in
   [REFERENCE_CINEFORM_FORMAT_F2.md](REFERENCE_CINEFORM_FORMAT_F2.md). 8K, stereo, interlace/GOP2,
   KEYING and uncompressed remain untouched.
+- Qualified use and open items for this F1 stage are collected in the
+  [format corpus ledger](validation/FORMAT_CORPUS_LEDGER_20261215.md).
