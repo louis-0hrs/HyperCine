@@ -286,6 +286,29 @@ void NegativeBands(Prepared& fixture) {
     for (int value : {-1, IMAGE_NUM_BANDS, INT_MAX}) {
         auto bad = good; bad.band = value; RejectBoth(fixture, bad, "band");
     }
+    // Band indices are per-image, so a negative band whose subband formula
+    // still matches a prepared highpass position must be rejected on every
+    // deeper level, not only where the formula happens to go negative.
+    for (const auto& ref : fixture.refs) {
+        if (ref.lowpass || ref.band != 1 || ref.subband < 4) continue;
+        const int expected_subband = ref.subband;
+        AlignedVector<int16_t> level_data(static_cast<std::size_t>(ref.width) * ref.height, 3);
+        const auto level_good = Coeff(ref, level_data.data());
+        for (int value : {-1, -2, -3}) {
+            auto bad = level_good;
+            bad.band = value;
+            bad.subband = expected_subband + value - 1;
+            RejectBoth(fixture, bad, "negative band on deeper level");
+        }
+        // A per-image upper bound with a still-valid matching subband index.
+        const int upper = fixture.Image(ref)->num_bands;
+        if (expected_subband + upper - 1 < fixture.encoder->num_subbands) {
+            auto bad = level_good;
+            bad.band = upper;
+            bad.subband = expected_subband + upper - 1;
+            RejectBoth(fixture, bad, "band at image upper bound with matching subband");
+        }
+    }
     for (int value : {-1, 0, fixture.transforms[0]->num_levels + 1, TRANSFORM_MAX_LEVELS + 1, INT_MAX}) {
         auto bad = good; bad.level = value; RejectBoth(fixture, bad, "level");
     }
@@ -429,6 +452,35 @@ void Assembly(Prepared& fixture) {
     }
     for (int band : {-1, IMAGE_NUM_BANDS, INT_MAX}) {
         auto bad = pieces; bad[1].band = band; RejectAssembly(fixture, bad, "assembly band");
+    }
+    std::size_t deeper_index = pieces.size();
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        if (!pieces[i].lowpass && pieces[i].subband == 4) {
+            deeper_index = i;
+            break;
+        }
+    }
+    Require(deeper_index < pieces.size(), "assembly deeper-level band piece");
+    {
+        int upper = 0;
+        for (const auto& ref : fixture.refs) {
+            if (ref.channel == pieces[deeper_index].channel &&
+                ref.level == pieces[deeper_index].level && ref.subband == 4 && ref.band == 1) {
+                upper = fixture.Image(ref)->num_bands;
+                break;
+            }
+        }
+        Require(upper > 0, "assembly deeper-level image band count");
+        for (int value : {-1, -2, -3}) {
+            auto bad = pieces;
+            bad[deeper_index].band = value;
+            bad[deeper_index].subband = 4 + value - 1;
+            RejectAssembly(fixture, bad, "assembly negative band on deeper level");
+        }
+        auto bad = pieces;
+        bad[deeper_index].band = upper;
+        bad[deeper_index].subband = 4 + upper - 1;
+        RejectAssembly(fixture, bad, "assembly band at upper bound with matching subband");
     }
     auto bad = pieces; bad[1].subband++; RejectAssembly(fixture, bad, "assembly subband belongs to another band");
     bad = pieces; bad[1].lowpass = true; RejectAssembly(fixture, bad, "assembly highpass marked lowpass");

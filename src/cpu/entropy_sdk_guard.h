@@ -125,7 +125,7 @@ inline const IMAGE* MatchPreparedBand(const TRANSFORM* transform, const ENCODER*
     for (int k = transform->num_wavelets - 1; k >= 0; --k) {
         const IMAGE* image = transform->wavelet[k];
         if (image->level == level) {
-            if (band >= image->num_bands) return nullptr;
+            if (band < 0 || band >= image->num_bands) return nullptr;
             if (lowpass) {
                 if (k != transform->num_wavelets - 1 || band != LL_BAND || subband != 0) return nullptr;
             } else if (band == LL_BAND || subband != expected_subband + band - 1) {
