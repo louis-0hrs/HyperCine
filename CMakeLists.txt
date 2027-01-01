@@ -199,6 +199,15 @@ function(hypercine_register_sdk_free_contracts)
         "${PROJECT_SOURCE_DIR}/tests/test_vulkan_host_cached_memory_4k_a2_ceilings_controls.py")
     set_tests_properties(s28_a2_ceilings_controls s28_a2_ceilings_controls_optimized
         PROPERTIES LABELS "validation;s28-a2-controls" TIMEOUT 120)
+    # S29: wrapper and opt-in inventory controls are pure-Python contract
+    # checks and stay registered unconditionally; the two-device hardware proof
+    # itself is gated on the explicit A2 + llvmpipe ICD opt-ins above.
+    add_test(NAME s29_host_memory_type_controls COMMAND "${Python3_EXECUTABLE}" -B
+        "${PROJECT_SOURCE_DIR}/tests/test_vulkan_host_memory_type_controls.py")
+    add_test(NAME s29_host_memory_type_controls_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+        "${PROJECT_SOURCE_DIR}/tests/test_vulkan_host_memory_type_controls.py")
+    set_tests_properties(s29_host_memory_type_controls s29_host_memory_type_controls_optimized
+        PROPERTIES LABELS "validation;s29-host-memory-controls" TIMEOUT 120)
     # #259: the CUDA multigeometry test reads the two tool paths from its
     # environment. Pin the actual registration contract without CUDA or a GPU.
     add_test(NAME cuda_multigeometry_tools_registration COMMAND "${Python3_EXECUTABLE}" -B
@@ -243,7 +252,9 @@ function(hypercine_register_sdk_free_contracts)
             "${PROJECT_SOURCE_DIR}/tests/test_metal_packet_capture.py"
             "${PROJECT_SOURCE_DIR}/docs/validation/metal-packet-capture-381-20261117.json"
             "${PROJECT_SOURCE_DIR}/docs/validation/metal-packet-capture-381-20261118.json"
-            "${PROJECT_SOURCE_DIR}/tests/compatibility/matrix.json")
+            "${PROJECT_SOURCE_DIR}/tests/compatibility/matrix.json"
+            "${PROJECT_SOURCE_DIR}/tests/compatibility/matrix-windows-ffmpeg-9.0.2.json"
+            "${PROJECT_SOURCE_DIR}/tests/test_compat_windows_matrix.py")
         if(NOT EXISTS "${required_file}" OR IS_DIRECTORY "${required_file}")
             message(FATAL_ERROR "Required compatibility contract file missing: ${required_file}")
         endif()
@@ -257,6 +268,14 @@ function(hypercine_register_sdk_free_contracts)
             --verify "${contracts}/compatibility/matrix.json" --fixtures "${contracts}/fixtures")
     set_tests_properties(compat_qualification_matrix compat_qualification_matrix_optimized
         compat_qualification_committed_matrix PROPERTIES LABELS "contract" TIMEOUT 300)
+    # #381: the Windows FFmpeg 9.0.2 record is re-derived, never regenerated.
+    add_test(NAME compat_qualification_windows_record
+        COMMAND "${Python3_EXECUTABLE}" -B "${contracts}/test_compat_windows_matrix.py")
+    add_test(NAME compat_qualification_windows_record_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O "${contracts}/test_compat_windows_matrix.py")
+    set_tests_properties(compat_qualification_windows_record
+        compat_qualification_windows_record_optimized PROPERTIES
+        LABELS "contract" TIMEOUT 120)
     # #34 S6: fixed-function video ASIC adapters (NVENC/AMF/oneVPL/VideoToolbox)
     # stay outside the CFHD sample path. The contract binds the architecture
     # page to tests/compatibility/asic-boundary.json and scans the product and
@@ -1475,14 +1494,35 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_packet_parity PROPERTIES
                 LABELS "vulkan;encoder" SKIP_RETURN_CODE 77 TIMEOUT 1800)
 
-            # CPU<->Vulkan parity. GPU-required run fails closed when no Vulkan
-            # compute device is usable; the same binary is a skip when not required.
+            # CPU<->Vulkan parity can run on a software ICD. The separate
+            # explicit --gpu-required run needs actual GPU and device-local evidence.
+            add_executable(test_vulkan_resident tests/test_vulkan_resident.cpp)
+            target_link_libraries(test_vulkan_resident PRIVATE hypercine_standalone)
+            add_test(NAME vulkan_resident_parity COMMAND test_vulkan_resident)
+            set_tests_properties(vulkan_resident_parity PROPERTIES
+                LABELS "vulkan;encoder" SKIP_RETURN_CODE 77 TIMEOUT 1800)
             add_executable(test_vulkan_filmscan3 tests/test_vulkan_filmscan3.cpp)
             target_link_libraries(test_vulkan_filmscan3 PRIVATE hypercine_standalone)
             add_test(NAME vulkan_filmscan3_cpu_parity COMMAND test_vulkan_filmscan3)
             set_tests_properties(vulkan_filmscan3_cpu_parity PROPERTIES
                 LABELS "vulkan;gpu-required"
                 SKIP_RETURN_CODE 77)
+            # Issue #420: that skip is honest on a device-less host, but a
+            # required run that refuses and one that was never asked both end up
+            # as a skip. This control runs the same binary with and without
+            # --gpu-required and binds the two results, so a required run that
+            # degrades to a skip fails instead of disappearing.
+            add_test(NAME vulkan_filmscan3_device_refusal_control
+                COMMAND "${Python3_EXECUTABLE}" -B
+                "${PROJECT_SOURCE_DIR}/tests/test_vulkan_device_refusal.py"
+                $<TARGET_FILE:test_vulkan_filmscan3>)
+            add_test(NAME vulkan_filmscan3_device_refusal_control_optimized
+                COMMAND "${Python3_EXECUTABLE}" -B -O
+                "${PROJECT_SOURCE_DIR}/tests/test_vulkan_device_refusal.py"
+                $<TARGET_FILE:test_vulkan_filmscan3>)
+            set_tests_properties(vulkan_filmscan3_device_refusal_control
+                vulkan_filmscan3_device_refusal_control_optimized PROPERTIES
+                LABELS "vulkan;negative-control" TIMEOUT 1800)
             # #647: synthetic reopened-session identity decisions, no device needed.
             add_test(NAME vulkan_filmscan3_identity_self_test
                 COMMAND test_vulkan_filmscan3 --identity-self-test)
@@ -1504,7 +1544,7 @@ if(HYPERCINE_BUILD_STANDALONE)
             # it asserts on balanced create/destroy counts either side of a real
             # driver call, so it skips (77) where none exists.
             add_executable(test_vulkan_resource_faults tests/test_vulkan_resource_faults.cpp)
-            target_link_libraries(test_vulkan_resource_faults PRIVATE hypercine_standalone)
+            target_link_libraries(test_vulkan_resource_faults PRIVATE hypercine_standalone Threads::Threads)
             add_test(NAME vulkan_resource_faults COMMAND test_vulkan_resource_faults)
             set_tests_properties(vulkan_resource_faults PROPERTIES
                 LABELS "vulkan;negative-control"
@@ -1526,7 +1566,8 @@ if(HYPERCINE_BUILD_STANDALONE)
             if(HYPERCINE_ENABLE_VULKAN_INVERSE)
                 add_executable(test_vulkan_inverse_spatial tests/test_vulkan_inverse_spatial.cpp)
                 target_include_directories(test_vulkan_inverse_spatial PRIVATE "${CMAKE_CURRENT_SOURCE_DIR}/src/vulkan")
-                target_link_libraries(test_vulkan_inverse_spatial PRIVATE hypercine_standalone)
+                target_link_libraries(test_vulkan_inverse_spatial PRIVATE
+                    hypercine_standalone hypercine_decode_spatial_attachment)
                 add_test(NAME vulkan_inverse_spatial26 COMMAND test_vulkan_inverse_spatial)
                 set_tests_properties(vulkan_inverse_spatial26 PROPERTIES
                     LABELS "vulkan;gpu-required" SKIP_RETURN_CODE 77 TIMEOUT 120)
@@ -1671,6 +1712,28 @@ if(HYPERCINE_BUILD_STANDALONE)
             set_tests_properties(vulkan_throughput_table PROPERTIES
                 LABELS "vulkan;throughput;linux"
                 TIMEOUT 600)
+            if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+                add_executable(test_vulkan_host_memory_type tests/test_vulkan_host_memory_type.cpp)
+                target_link_libraries(test_vulkan_host_memory_type PRIVATE hypercine_standalone)
+                # S29 shares the explicit A2 and llvmpipe ICD opt-ins: without
+                # both HYPERCINE_A2_ICD and HYPERCINE_LLVMPIPE_ICD the
+                # two-device wrapper is not registered, so a default Linux
+                # Vulkan configuration stays green instead of failing before
+                # launch on a host without those specific ICDs. With the
+                # opt-ins set (even to missing/invalid paths) the test stays
+                # registered and fails closed at run time; there is no
+                # SKIP_RETURN_CODE.
+                if(HYPERCINE_A2_ICD AND HYPERCINE_LLVMPIPE_ICD)
+                    add_test(NAME vulkan_host_memory_type
+                        COMMAND "${Python3_EXECUTABLE}" -B
+                            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_vulkan_host_memory_type_devices.py"
+                            "$<TARGET_FILE:test_vulkan_host_memory_type>")
+                    set_tests_properties(vulkan_host_memory_type PROPERTIES
+                        LABELS "vulkan;linux;a2-opt-in;llvmpipe-opt-in" TIMEOUT 180 RUN_SERIAL TRUE
+                        ENVIRONMENT "HYPERCINE_A2_ICD=${HYPERCINE_A2_ICD};HYPERCINE_LLVMPIPE_ICD=${HYPERCINE_LLVMPIPE_ICD}")
+                endif()
+            endif()
+
         endif()
         if(HYPERCINE_ENABLE_CUDA)
             # Test-only archived-input replay. Keep the default CLI CPU-only.

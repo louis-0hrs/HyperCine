@@ -3,7 +3,7 @@
 HyperCine tests each implementation within a defined scope. A passing test for one does not certify every codec profile, operating system, GPU, decoder, or editing application. This page describes the checked-in `main` source and preserves the Phase 3A.2c CUDA benchmark scope rather than combining results from unrelated development branches.
 
 > [!IMPORTANT]
-> **Bitstream equivalence is not decoder correctness.** Phase 3A.2c demonstrates upstream-encoder equivalence for specified inputs and states. The frozen GoPro decoder has produced different pixels from identical packets. [#120](https://github.com/louis-0hrs/HyperCine/issues/120) records the quarantine decision. Follow-up investigations remain open in [#159](https://github.com/louis-0hrs/HyperCine/issues/159) and [#160](https://github.com/louis-0hrs/HyperCine/issues/160). Neither successful API return nor a shared CFHD FourCC establishes application-wide interoperability.
+> **Bitstream equivalence is not decoder correctness.** Phase 3A.2c demonstrates upstream-encoder equivalence for specified inputs and states. The frozen GoPro decoder has produced different pixels from identical packets. [#120](https://github.com/louis-0hrs/HyperCine/issues/120) records the quarantine decision. The Linux investigation [#159](https://github.com/louis-0hrs/HyperCine/issues/159) is closed without qualifying the reference pixels; the wavelet dependency investigation [#160](https://github.com/louis-0hrs/HyperCine/issues/160) remains open. Neither successful API return nor a shared CFHD FourCC establishes application-wide interoperability.
 
 ## New acceptance contract, unchanged measured history
 
@@ -46,7 +46,7 @@ Missing, skipped, unstable or unqualified results cannot turn into a PASS.
 | **Native reduced CPU host decode** | Half, Quarter and Eighth within the same coded bounds as Full | [`cpu_host_picture_reduced` and `cpu_host_encoder_packets`](validation/CPU_HOST_REDUCED.md) cover reduced reconstruction. The latter checks 36 new packets at all four scales. Skipped entropy data remains unverified. |
 | **Phase 3B-0 capability baseline (S2)** | Windows SDK-lane test for legacy CFHD fixtures, parser and reference observations | `test_decode_phase3b0` is separate from the SDK-free suite. Its forward-port is test-only and does not qualify a HyperCine pixel backend. [Baseline and mainline scope](DECODE_PHASE3B0.md). |
 | **Portable decode task graph** | Synthetic scheduler and dependency tests | **No production CFHD decoding** from this module; entropy, inverse wavelet and output implementation require separate integration. [Task-graph record](DECODE_TASK_GRAPH_147.md). |
-| **NVIDIA Tesla M4 (SM 5.2) legacy lane** | Pinned CUDA 12.x `sm_52` build and diagnostic Phase 2 runs on a 4 GiB-class device | Clean build, strict encode-equivalence and capacity diagnostics only. Decoded-pixel acceptance and release status are **blocked** on the [#120](https://github.com/louis-0hrs/HyperCine/issues/120) oracle; 8K 3-slot × 4-stream is a measured capacity failure. [Support policy](TESLA_M4_SM52_SUPPORT_POLICY.md). |
+| **NVIDIA Tesla M4 (SM 5.2) legacy lane** | Pinned CUDA 12.x `sm_52` build and diagnostic Phase 2 runs on a 4 GiB-class device | Clean build, strict encode-equivalence and capacity diagnostics only. Decoded-pixel acceptance and release status remain **blocked** without a qualified independent pixel oracle; [#120](https://github.com/louis-0hrs/HyperCine/issues/120) quarantined the original SDK pixel gate. 8K 3-slot × 4-stream is a measured capacity failure. [Support policy](TESLA_M4_SM52_SUPPORT_POLICY.md). |
 | **Complete GPU decoder** | Pending | Encoder stages and synthetic scheduler tests do not establish device pixel output. |
 
 ## What the CUDA encoder actually supports
@@ -77,7 +77,7 @@ These are **CUDA release-candidate** assertions, not an exhaustive inventory of 
 
 ## Reference-decoder reproducibility and release gate
 
-The original upstream `CFHD_DecodeSample` can return `CFHD_ERROR_OKAY` and expected geometry while decoded pixels differ for identical input on some CPU/thread configurations. Issue [#120](https://github.com/louis-0hrs/HyperCine/issues/120) tracks test classification and safe verification; [#159](https://github.com/louis-0hrs/HyperCine/issues/159) tracks Linux behavior, and [#160](https://github.com/louis-0hrs/HyperCine/issues/160) tracks causal investigation. A one-worker decoder configuration is **a diagnostic constraint, not a general repair or release certification**. The actual root cause is not declared solved here.
+The original upstream `CFHD_DecodeSample` can return `CFHD_ERROR_OKAY` and expected geometry while decoded pixels differ for identical input on some CPU/thread configurations. Closed issues [#120](https://github.com/louis-0hrs/HyperCine/issues/120) and [#159](https://github.com/louis-0hrs/HyperCine/issues/159) record the Windows quarantine and bounded Linux findings, respectively. Neither supplies a qualified pixel oracle. The causal investigation continues in [#160](https://github.com/louis-0hrs/HyperCine/issues/160). A one-worker decoder configuration is **a diagnostic constraint, not a general repair or release certification**. The actual root cause is not declared solved here.
 
 ## Reference artifact qualification
 

@@ -30,6 +30,10 @@ REQUIRED = {
     'independent_ffmpeg_1080_contract', 'independent_ffmpeg_1080_optimized',
     'compat_qualification_matrix', 'compat_qualification_matrix_optimized',
     'compat_qualification_committed_matrix',
+    # #381: losing this pair would leave the second host measurement unchecked
+    # against the Linux record and the committed fixtures.
+    'compat_qualification_windows_record',
+    'compat_qualification_windows_record_optimized',
     'ffmpeg_oracle_process_contract', 'ffmpeg_oracle_process_contract_optimized',
     # #381: bounded decoded-pixel capture; both Python modes plus evidence.
     'metal_packet_capture_contract', 'metal_packet_capture_contract_optimized',
@@ -264,10 +268,10 @@ def cmake_enabled(value):
 
 # Backend-dependent registrations required only when their CMake cache option
 # is enabled. Each entry is (option, command templates, label set, timeout
-# seconds, skip return code). The Vulkan registration is optional,
-# software-capable evidence: it may exit 77 when no device is present.
-# Explicit --gpu-required runs remain separate native evidence, so its label
-# set excludes gpu-required and the bound command is the bare target. The
+# seconds, skip return code). The two Vulkan parity tests can use software
+# devices and may return 77 if no device is present. The strict completion
+# check still rejects skips. Only explicit GPU-required runs establish
+# native evidence, so the parity entries use the bare targets.
 # 1800 s ceiling keeps software Vulkan (llvmpipe/lavapipe) bounded but viable.
 # The Vulkan identity self-test is a separate CPU-only control bound to the
 # same option; it has no skip escape and must use --identity-self-test.
@@ -292,6 +296,9 @@ CONDITIONAL_COMMAND_SPECS = {
          '--binary', '{target:test_opencl_filmscan3}',
          '--source-root', '{source}'),
         ('opencl', 'packaging'), 120, None),
+    'vulkan_resident_parity': (
+        'HYPERCINE_ENABLE_VULKAN', ('{target:test_vulkan_resident}',),
+        ('encoder', 'vulkan'), 1800, 77),
 }
 
 
@@ -950,6 +957,10 @@ COMPAT_COMMAND_PROPERTIES = {
     'compat_qualification_matrix': (('contract',), 300),
     'compat_qualification_matrix_optimized': (('contract',), 300),
     'compat_qualification_committed_matrix': (('contract',), 300),
+    # #381: the Windows FFmpeg 9.0.2 record guards are registered beside the
+    # Linux compat matrix; the pair must stay bound in the strict gate.
+    'compat_qualification_windows_record': (('contract',), 120),
+    'compat_qualification_windows_record_optimized': (('contract',), 120),
 }
 
 
