@@ -95,8 +95,15 @@ Focused subset details:
 - `compute-sanitizer`: `memcheck` **0 errors** and `racecheck` **0 hazards**
   on `test_cuda_wavelet`; `initcheck` **0 errors** on `test_cuda_pyramid`
   and **73,100** uninitialized host-source reports on `test_cuda_wavelet`
-  (`cudaMemcpy` source; cause not triaged here). This is a new
-  current-main observation, not a claim of zero `initcheck` errors.
+  (`cudaMemcpy` source). The later Draft #35 A2 diagnosis narrowed these to
+  padding-only readback beyond the active width (representative 18x16
+  geometry, first padding byte at offset `0x12`) with the active comparison
+  unchanged; copying only active columns gives **0** initcheck errors and
+  **2079 / 2079** bit-exact active checks, without zero-fill or checker
+  suppression:
+  https://github.com/louis-0hrs/HyperCine/pull/35#issuecomment-8281355948
+  The 73,100 figure stays this snapshot's current-main observation, not a
+  claim of zero `initcheck` errors for the unmodified main tree.
 - Full CTest: **194 passed / 6 skipped / 1 failed** of 201 (`969.17` s).
   The only failure was `issue321_ledger_contract`, which compares two
   temporary paths and fails when the worktree `TMPDIR` is used; the same
