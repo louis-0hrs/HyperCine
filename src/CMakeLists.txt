@@ -34,6 +34,13 @@ if(HYPERCINE_ENABLE_CUDA)
         CUDA_STANDARD_REQUIRED ON
         CUDA_SEPARABLE_COMPILATION OFF
     )
+    if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+        set_source_files_properties(
+            cuda/wavelet_cuda_api.cu
+            cuda/hybrid_kernels.cu
+            PROPERTIES COMPILE_DEFINITIONS "HYPERCINE_CUDA_TEST_FAULT_INJECTION=1"
+        )
+    endif()
     # C++ TUs in this target include <cuda_runtime.h>; CMake only injects toolkit includes for CUDA compiles.
     target_include_directories(hypercine_wavelet PUBLIC
         ${CMAKE_SOURCE_DIR}/include
@@ -42,9 +49,16 @@ if(HYPERCINE_ENABLE_CUDA)
     )
     target_compile_definitions(hypercine_wavelet PUBLIC HYPERCINE_CUDA_AVAILABLE=1)
 else()
+    # The real wrapper needs both the SDK's x86 headers and the archive.
+    # A static library may otherwise hide missing symbols until first use.
+    if(TARGET CFHDCodecStatic)
+        set(upstream_wavelet_source cpu/upstream_wrapper.cpp)
+    else()
+        set(upstream_wavelet_source cpu/upstream_stub.cpp)
+    endif()
     add_library(hypercine_wavelet STATIC
         cpu/wavelet_cpu.cpp
-        cpu/upstream_wrapper.cpp
+        ${upstream_wavelet_source}
         cuda/wavelet_cuda_stub.cpp
     )
     target_include_directories(hypercine_wavelet PUBLIC

@@ -87,6 +87,34 @@ def test_line(index, name):
     return "  Test {}#{}: {}".format(pad, index, name)
 
 
+def write_cuobjdump_shim(root, elf, ptx, exit_code=0):
+    """Write a cuobjdump stand-in that prints fixed --list-elf/--list-ptx output."""
+    (root / "cuobjdump-elf.txt").write_text(
+        "".join(line + "\n" for line in elf), encoding="utf-8")
+    (root / "cuobjdump-ptx.txt").write_text(
+        "".join(line + "\n" for line in ptx), encoding="utf-8")
+    script = root / "cuobjdump-shim.py"
+    script.write_text(
+        'import sys\n'
+        'from pathlib import Path\n'
+        'here = Path(__file__).resolve().parent\n'
+        'name = ("cuobjdump-ptx.txt" if "--list-ptx" in sys.argv\n'
+        '        else "cuobjdump-elf.txt")\n'
+        'print((here / name).read_text(encoding="utf-8"), end="")\n'
+        'raise SystemExit({})\n'.format(exit_code),
+        encoding="utf-8")
+    if os.name == 'nt':
+        shim = root / "cuobjdump-shim.cmd"
+        shim.write_text('@"{}" "{}" %*\n'.format(sys.executable, script),
+                        encoding="utf-8")
+    else:
+        shim = root / "cuobjdump-shim"
+        shim.write_text('#!/bin/sh\nexec "{}" "{}" "$@"\n'.format(
+            sys.executable, script), encoding="utf-8")
+        shim.chmod(0o755)
+    return str(shim)
+
+
 class SyntheticInventoryTree(unittest.TestCase):
     """Synthetic build tree shared by the inventory and sm_52 gate controls."""
 
@@ -266,30 +294,7 @@ class Sm52ElfGateTests(SyntheticInventoryTree):
         self._executable(self.root / "hypercine_m4_resolution_probe")
 
     def _cuobjdump(self, elf, ptx, exit_code=0):
-        (self.root / "cuobjdump-elf.txt").write_text(
-            "".join(line + "\n" for line in elf), encoding="utf-8")
-        (self.root / "cuobjdump-ptx.txt").write_text(
-            "".join(line + "\n" for line in ptx), encoding="utf-8")
-        script = self.root / "cuobjdump-shim.py"
-        script.write_text(
-            'import sys\n'
-            'from pathlib import Path\n'
-            'here = Path(__file__).resolve().parent\n'
-            'name = ("cuobjdump-ptx.txt" if "--list-ptx" in sys.argv\n'
-            '        else "cuobjdump-elf.txt")\n'
-            'print((here / name).read_text(encoding="utf-8"), end="")\n'
-            'raise SystemExit({})\n'.format(exit_code),
-            encoding="utf-8")
-        if os.name == 'nt':
-            shim = self.root / "cuobjdump-shim.cmd"
-            shim.write_text('@"{}" "{}" %*\n'.format(sys.executable, script),
-                            encoding="utf-8")
-        else:
-            shim = self.root / "cuobjdump-shim"
-            shim.write_text('#!/bin/sh\nexec "{}" "{}" "$@"\n'.format(
-                sys.executable, script), encoding="utf-8")
-            shim.chmod(0o755)
-        return str(shim)
+        return write_cuobjdump_shim(self.root, elf, ptx, exit_code)
 
     def run_sm52(self, cuobjdump):
         return self.run_gate("--cuobjdump", cuobjdump, "--require-sm52-elf",
@@ -360,6 +365,142 @@ class Sm52ElfGateTests(SyntheticInventoryTree):
             "PTX file    1: test_phase2c.1.compute_52.ptx"))
         self.assertFalse(checker.SM52_ELF_LINE.match(
             "ELF file    1: test_phase2c.1.sm_520.cubin"))
+
+
+class StandaloneCudaGateTests(SyntheticInventoryTree):
+    """Issue #33/#759: the standalone+CUDA compile-only target gate.
+
+    The audit executable is configured only when HYPERCINE_BUILD_STANDALONE
+    and HYPERCINE_ENABLE_CUDA are both ON, while both hosted upstream-enabled
+    CUDA compile gates configure STANDALONE=OFF. Each control below deletes or
+    omits exactly one required artefact and requires the gate to refuse it.
+    """
+
+    def setUp(self):
+        super().setUp()
+        sys.path.insert(0, str(HERE))
+        import check_cuda_build_inventory as checker
+        self.checker = checker
+        self.audit = self.root / checker.STANDALONE_CUDA_EXECUTABLE
+        self._executable(self.audit)
+        self._standalone_commands()
+        self._standalone_log()
+        self.cuobjdump = write_cuobjdump_shim(
+            self.root, ["ELF file    1: audit.1.sm_86.cubin"], [])
+
+    def _standalone_commands(self, omitted=(), audit_command=None):
+        entries = []
+        for source in self.checker.STANDALONE_CUDA_SOURCES:
+            if source in omitted:
+                continue
+            command = "c++ -c " + source
+            if source == self.checker.STANDALONE_CUDA_AUDIT_SOURCE:
+                command = (audit_command if audit_command is not None else
+                           "c++ -c {} {}".format(
+                               self.checker.STANDALONE_CUDA_AUDIT_DEFINE,
+                               source))
+            entries.append({"file": "/work/" + source, "command": command})
+        (self.root / "compile_commands.json").write_text(
+            json.dumps(entries), encoding="utf-8")
+
+    def _standalone_log(self, omitted=(), errors=0, link=True, sep="/"):
+        lines = []
+        for index, source in enumerate(self.checker.STANDALONE_CUDA_SOURCES):
+            if source in omitted:
+                continue
+            object_path = sep.join(
+                ("CMakeFiles", "hypercine_standalone.dir", source + ".o"))
+            lines.append("[{}/{}] Building CXX object {}".format(
+                index + 1, len(lines) + 2, object_path))
+        if link:
+            lines.append("[{}/{}] Linking CXX executable {}".format(
+                len(lines) + 1, len(lines) + 1, self.checker.STANDALONE_CUDA_EXECUTABLE))
+        lines.extend("error: synthetic failure" for _ in range(errors))
+        (self.root / "build.log").write_text(
+            "\n".join(lines) + "\n", encoding="utf-8")
+
+    def run_standalone(self, cuobjdump=None):
+        result = subprocess.run(
+            [sys.executable, str(CHECKER), "--standalone-cuda",
+             "--build-dir", str(self.root), "--log",
+             str(self.root / "build.log"),
+             "--cuobjdump", cuobjdump or self.cuobjdump],
+            stdout=subprocess.PIPE, stderr=subprocess.STDOUT, text=True)
+        return result.returncode, result.stdout
+
+    # -- positive baseline ---------------------------------------------------
+    def test_complete_standalone_tree_passes(self):
+        code, out = self.run_standalone()
+        self.assertEqual(code, 0, out)
+        self.assertIn("PASS: standalone CUDA-ON build inventory complete", out)
+        self.assertIn("{} translation units compiled".format(
+            len(self.checker.STANDALONE_CUDA_SOURCES)), out)
+        self.assertIn("CUDA ELF verified in "
+                      "hypercine_encode_filmscan3_cuda_audit: 1 ELF entries", out)
+
+    def test_windows_backslash_object_paths_pass(self):
+        self._standalone_log(sep="\\")
+        code, out = self.run_standalone()
+        self.assertEqual(code, 0, out)
+
+    # -- deletion / omission controls ---------------------------------------
+    def test_deleted_audit_executable_fails(self):
+        self.audit.unlink()
+        code, out = self.run_standalone()
+        self.assertEqual(code, 1, out)
+        self.assertIn("standalone CUDA executable "
+                      "hypercine_encode_filmscan3_cuda_audit was never built", out)
+
+    def test_omitted_cuda_source_fails(self):
+        source = "src/cuda/wavelet_cuda_reference.cu"
+        self._standalone_log(omitted=(source,))
+        code, out = self.run_standalone()
+        self.assertEqual(code, 1, out)
+        self.assertIn("1 of {} expected translation units were not compiled"
+                      .format(len(self.checker.STANDALONE_CUDA_SOURCES)), out)
+        self.assertIn(source, out)
+
+    def test_unregistered_source_fails(self):
+        source = "src/cuda/wavelet_cuda_api.cu"
+        self._standalone_commands(omitted=(source,))
+        code, out = self.run_standalone()
+        self.assertEqual(code, 1, out)
+        self.assertIn("compile_commands.json does not register 1 of", out)
+        self.assertIn(source, out)
+
+    def test_missing_audit_define_fails(self):
+        self._standalone_commands(
+            audit_command="c++ -c " + self.checker.STANDALONE_CUDA_AUDIT_SOURCE)
+        code, out = self.run_standalone()
+        self.assertEqual(code, 1, out)
+        self.assertIn("is not compiled with -DHYPERCINE_CUDA_AUDIT=1", out)
+
+    def test_missing_link_line_fails(self):
+        self._standalone_log(link=False)
+        code, out = self.run_standalone()
+        self.assertEqual(code, 1, out)
+        self.assertIn("build log has no link line for "
+                      "hypercine_encode_filmscan3_cuda_audit", out)
+
+    def test_build_error_line_fails(self):
+        self._standalone_log(errors=1)
+        code, out = self.run_standalone()
+        self.assertEqual(code, 1, out)
+        self.assertIn("build log contains 1 error line(s)", out)
+
+    def test_missing_cuda_elf_cubin_fails(self):
+        shim = write_cuobjdump_shim(
+            self.root, [], ["PTX file    1: audit.1.compute_86.ptx"])
+        code, out = self.run_standalone(shim)
+        self.assertEqual(code, 1, out)
+        self.assertIn("contains no CUDA ELF cubin in cuobjdump --list-elf", out)
+
+    def test_cuobjdump_failure_fails(self):
+        shim = write_cuobjdump_shim(
+            self.root, ["ELF file    1: audit.1.sm_86.cubin"], [], exit_code=1)
+        code, out = self.run_standalone(shim)
+        self.assertEqual(code, 1, out)
+        self.assertIn("cuobjdump --list-elf exited 1", out)
 
 
 if __name__ == "__main__":

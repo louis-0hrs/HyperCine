@@ -11,9 +11,8 @@ a later C++ unit is graded against this file instead of against itself.
 Frozen source: `upstream/Codec/InvertHorizontalStrip16s.c:1700`
 (`InvertHorizontalStripDescale16s`, the Pentium-4 branch) and
 `upstream/Codec/spatial.c:22956`/`:23069` (the vertical lowpass pair and its
-bottom border). The formulas printed in `docs/NEXT_INVERSE_STAGE_144.md` are
-compared against those lines; the one disagreement is pinned by
-`DocumentedContract.test_documented_vertical_boundary_disagrees_with_source`.
+bottom border). The row indices below are logical output pairs. See
+`docs/NEXT_INVERSE_STAGE_144.md` and the measured corrections on #560.
 
 Terminology follows the contract: F(v,k) = floor(v / 2**k), S(v) = clamp to
 signed 16 bits, W(v) = signed low 16 bits of v.
@@ -74,14 +73,14 @@ def restore_scale(value, rules):
 def horizontal_point(low, high, column, rules=SOURCE):
     """Even output sample (2 * column) of the horizontal descale stage.
 
-    The aligned P4 fast loop shifts the packed input before subtracting,
-    giving L[i+1] - L[i-1] in the even lane (:1844-1879, :1956-1988).
-    The scalar tail instead computes L[i-1] - L[i+1] in wide ints and
-    saturates at the store (:2080-2095).
+    In the aligned P4 fast loop the right byte shift brings lane k+2
+    into lane k. With i=k+1 the even difference is L[i-1] - L[i+1]
+    (:1844-1879, :1956-1988). The scalar tail uses the same sign in
+    wide ints and saturates at the store (:2080-2095).
     """
     before, after = low[column - 1], low[column + 1]
     if rules.interior == 'saturated':
-        value = sat(after - before)
+        value = sat(before - after)
         value = sat(value + rules.rounding) >> rules.shift
         value = sat(value + low[column])
         value = sat(value + high[column])
@@ -142,23 +141,20 @@ def horizontal_even_at(low, high, column):
 
 
 def vertical_interior_pair(lowlow, highlow, row, rules=SOURCE):
-    """The vertical lowpass pair at an interior row (:22956-22980)."""
+    """Vertical lowpass pair for output rows 2*row and 2*row+1.
+
+    Only the highpass pointer advances after the top border (:22606-22616).
+    Offsets 0,1,2 at :22952-22978 therefore start one row behind highlow.
+    """
     if rules.vertical == 'source':
-        even = floor_shift(lowlow[row] - lowlow[row + 2] + 4, 3)
-        odd = floor_shift(lowlow[row + 2] - lowlow[row] + 4, 3)
-        even = (even + lowlow[row + 1] + highlow[row]) >> 1
-        odd = (odd + lowlow[row + 1] - highlow[row]) >> 1
-    elif rules.vertical == 'documented':
-        # docs/NEXT_INVERSE_STAGE_144.md:80-81; kept to pin the difference.
-        even = floor_shift(
-            lowlow[row] + floor_shift(lowlow[row - 1] - lowlow[row + 1] + 4, 3)
-            + highlow[row], 1)
-        odd = floor_shift(
-            lowlow[row]
-            + floor_shift(-lowlow[row - 1] + lowlow[row + 1] + 4, 3)
-            - highlow[row], 1)
+        center = row
+    elif rules.vertical == 'shifted':
+        center = row + 1
     else:
         raise ValueError(rules.vertical)
+    delta = lowlow[center - 1] - lowlow[center + 1]
+    even = (lowlow[center] + floor_shift(delta + 4, 3) + highlow[row]) >> 1
+    odd = (lowlow[center] + floor_shift(-delta + 4, 3) - highlow[row]) >> 1
     return sat(even), sat(odd)
 
 
@@ -214,7 +210,7 @@ MUTATIONS = (
     ('border', Rules(border='saturate_insert'), border_point),
     ('post', Rules(post='width'), lambda rules: post_column(16, rules)),
     ('anchor', Rules(anchor=2), bottom_point),
-    ('vertical', Rules(vertical='documented'), vertical_point),
+    ('vertical', Rules(vertical='shifted'), vertical_point),
 )
 
 
@@ -231,16 +227,24 @@ class DocumentedContract(unittest.TestCase):
 
         fast = [0] * 16
         fast[7], fast[9] = INT16_MIN, INT16_MAX
+        self.assertEqual(horizontal_even_at(fast, high, 8), -8192)
+        fast[7], fast[9] = INT16_MAX, INT16_MIN
         self.assertEqual(horizontal_even_at(fast, high, 8), 8190)
 
         tail = [0] * 16
         tail[8], tail[10] = INT16_MAX, INT16_MIN
         self.assertEqual(horizontal_even_at(tail, high, 9), 16384)
+        tail[8], tail[10] = INT16_MIN, INT16_MAX
+        self.assertEqual(horizontal_even_at(tail, high, 9), -16384)
+
+    def test_even_lane_sign_and_rounding(self):
+        self.assertEqual(rounding_point(SOURCE), 36)
+        self.assertEqual(limit_point(SOURCE), -8192)
 
     def test_positive_overflow_stays_in_the_int16_lane(self):
-        # The fast even lane subtracts L[i-1] from L[i+1]. The +4 must
+        # The fast even lane subtracts L[i+1] from L[i-1]. The +4 must
         # saturate too: removing that clamp gives 8192 instead of 8190.
-        low = [0, INT16_MIN, 0, INT16_MAX, 0]
+        low = [0, INT16_MAX, 0, INT16_MIN, 0]
         self.assertEqual(horizontal_point(low, [0] * 5, 2), 8190)
 
     def test_scale0_short_tail_wrap_is_the_other_sign(self):
@@ -280,12 +284,23 @@ class DocumentedContract(unittest.TestCase):
         self.assertNotEqual(post_column(16),
                             post_column(16, Rules(post='width')))
 
-    def test_documented_vertical_boundary_disagrees_with_source(self):
-        self.assertEqual(vertical_point(SOURCE), (300, 600))
-        documented = vertical_point(Rules(vertical='documented'))
-        self.assertEqual(documented, (100, 200))
-        self.assertNotEqual(vertical_point(SOURCE),
-                            vertical_point(Rules(vertical='documented')))
+    def test_vertical_lowpass_lags_highpass(self):
+        self.assertEqual(vertical_point(SOURCE), (100, 200))
+        self.assertEqual(vertical_point(Rules(vertical='shifted')), (300, 600))
+
+    def test_measured_constant_row_probe_at_column_zero(self):
+        # #560, frozen probe on 240x270 bands. Only band 0 is nonzero.
+        low = [0] * 270
+        low[99:102] = [100, 900, 2700]
+        pair = vertical_interior_pair(low, [0] * 270, 100)
+        # Each intermediate row is constant, so the first three taps suffice.
+        output = tuple(left_border_points([v] * 3, [0] * 3)[0] for v in pair)
+        self.assertEqual(output, (574, 1224))
+
+    def test_vertical_interior_first_and_last_highpass(self):
+        high = [0, 5, 0, -3, 0]
+        self.assertEqual(vertical_interior_pair(RAMP_LOW, high, 1), (102, 197))
+        self.assertEqual(vertical_interior_pair(RAMP_LOW, high, 3), (898, 1801))
 
 
 class RuleFalsifiability(unittest.TestCase):
