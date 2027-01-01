@@ -308,11 +308,133 @@ void bench_wavelet(hypercine::vulkan::VulkanFrontend& vk, int w, int h, int reps
 }
 } // namespace
 
+// ---- #420 S23 reopened-session identity -----------------------------------
+// Discovery runs in one temporary instance before the real frontend session.
+// It describes the device that was enumerated, not the physical device the
+// session actually reopened and dispatches on. The S23 qualification path
+// therefore requires the reopened session to match discovery on every identity
+// field and, when --require-a2 is set, to be the exact discrete NVIDIA A2.
+constexpr const char* kS23DeviceName = "NVIDIA A2";
+constexpr uint32_t kS23VendorId = 0x10de;
+constexpr uint32_t kS23DeviceId = 0x25b6;
+constexpr uint32_t kS23DiscreteGpu = 2;
+
+bool same_device_identity(const hypercine::vulkan::DeviceInfo& a,
+                          const hypercine::vulkan::DeviceInfo& b) {
+    return a.available == b.available &&
+           a.device_name == b.device_name &&
+           a.driver_name == b.driver_name &&
+           a.driver_info == b.driver_info &&
+           a.vendor_id == b.vendor_id &&
+           a.device_id == b.device_id &&
+           a.device_type == b.device_type &&
+           a.software_device == b.software_device &&
+           a.api_version == b.api_version &&
+           a.driver_version == b.driver_version &&
+           a.compute_queue_family == b.compute_queue_family &&
+           a.max_storage_buffer_range == b.max_storage_buffer_range &&
+           a.max_compute_workgroup_invocations == b.max_compute_workgroup_invocations;
+}
+
+// Returns nullptr when the reopened session is acceptable, otherwise the reason.
+// Discovery identity is always checked; the exact A2 requirements apply in the
+// S23 mode (--require-a2).
+const char* session_identity_refusal(const hypercine::vulkan::DeviceInfo& session,
+                                     const hypercine::vulkan::DeviceInfo& discovery,
+                                     bool require_a2) {
+    if (!session.available) return "no reopened Vulkan session";
+    if (!same_device_identity(session, discovery))
+        return "reopened session identity differs from discovery";
+    if (!require_a2) return nullptr;
+    if (session.software_device) return "software device";
+    if (session.device_name != kS23DeviceName)
+        return "device name is not exactly \"NVIDIA A2\"";
+    if (session.vendor_id != kS23VendorId) return "vendor ID is not 0x10de";
+    if (session.device_id != kS23DeviceId) return "device ID is not 0x25b6";
+    if (session.device_type != kS23DiscreteGpu)
+        return "device type is not discrete-gpu";
+    return nullptr;
+}
+
+bool session_identity_selftest() {
+    using hypercine::vulkan::DeviceInfo;
+    DeviceInfo discovery;
+    discovery.available = true;
+    discovery.device_name = kS23DeviceName;
+    discovery.vendor_id = kS23VendorId;
+    discovery.device_id = kS23DeviceId;
+    discovery.device_type = kS23DiscreteGpu;
+    discovery.software_device = false;
+    discovery.api_version = 0x00403115u;
+    discovery.driver_version = 0x89a8c040u;
+    discovery.compute_queue_family = 0;
+    discovery.max_storage_buffer_range = 1ull << 32;
+    discovery.max_compute_workgroup_invocations = 1024;
+
+    struct Case {
+        const char* name;
+        DeviceInfo session;
+        DeviceInfo discovery_device;
+        bool require_a2;
+        bool expect_accept;
+    };
+    const Case cases[] = {
+        {"exact reopened A2 session", discovery, discovery, true, true},
+        {"optional mode accepts matching non-A2",
+         [] { DeviceInfo d; d.available = true; d.device_name = "llvmpipe (LLVM 19.1.7, 256 bits)";
+              d.vendor_id = 0x10005; d.device_id = 0; d.device_type = 4; d.software_device = true;
+              return d; }(),
+         [] { DeviceInfo d; d.available = true; d.device_name = "llvmpipe (LLVM 19.1.7, 256 bits)";
+              d.vendor_id = 0x10005; d.device_id = 0; d.device_type = 4; d.software_device = true;
+              return d; }(),
+         false, true},
+        {"missing reopened session", [&] { DeviceInfo d = discovery; d.available = false; return d; }(),
+         discovery, true, false},
+        {"reopened software device after A2 discovery",
+         [&] { DeviceInfo d = discovery; d.software_device = true; d.device_type = 4; return d; }(),
+         discovery, true, false},
+        {"changed PCI device after discovery",
+         [&] { DeviceInfo d = discovery; d.device_id = 0x25b7; return d; }(), discovery, true, false},
+        {"changed driver after discovery",
+         [&] { DeviceInfo d = discovery; d.driver_version = 0x12345678u; return d; }(), discovery, true, false},
+        {"name with suffix",
+         [&] { DeviceInfo d = discovery; d.device_name = "NVIDIA A2 (extra)"; return d; }(),
+         [&] { DeviceInfo d = discovery; d.device_name = "NVIDIA A2 (extra)"; return d; }(), true, false},
+        {"wrong vendor",
+         [&] { DeviceInfo d = discovery; d.vendor_id = 0x1002; return d; }(),
+         [&] { DeviceInfo d = discovery; d.vendor_id = 0x1002; return d; }(), true, false},
+        {"integrated device with A2 ids",
+         [&] { DeviceInfo d = discovery; d.device_type = 1; return d; }(),
+         [&] { DeviceInfo d = discovery; d.device_type = 1; return d; }(), true, false},
+    };
+
+    bool ok = true;
+    int decisions = 0;
+    for (const Case& c : cases) {
+        const char* refusal = session_identity_refusal(c.session, c.discovery_device, c.require_a2);
+        ++decisions;
+        if ((refusal == nullptr) != c.expect_accept) {
+            std::printf("S23 IDENTITY_SELFTEST FAIL: %s accepted=%d expected=%d\n",
+                        c.name, refusal == nullptr ? 1 : 0, c.expect_accept ? 1 : 0);
+            ok = false;
+        }
+    }
+    std::printf("S23 IDENTITY_SELFTEST: %d synthetic session identity decisions %s\n",
+                decisions, ok ? "passed" : "FAILED");
+    return ok;
+}
+
 int main(int argc, char** argv) {
+    if (argc == 2 && std::strcmp(argv[1], "--identity-self-test") == 0) {
+        return session_identity_selftest() ? 0 : 1;
+    }
     bool gpu_required = false;
+    bool require_a2 = false;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--gpu-required") == 0) gpu_required = true;
+        if (std::strcmp(argv[i], "--require-a2") == 0) require_a2 = true;
     }
+    if (require_a2) gpu_required = true;
 
     auto info = hypercine::vulkan::DiscoverDevice();
     if (!info.available) {
@@ -332,12 +454,38 @@ int main(int argc, char** argv) {
                 info.device_name.c_str(), info.vendor_id, info.device_id,
                 (info.api_version >> 22) & 0x7Fu, (info.api_version >> 12) & 0x3FFu, info.api_version & 0xFFFu,
                 info.compute_queue_family);
+    // #419/#420: name the execution device type, and never let a non-physical
+    // device satisfy a GPU-required run. VkPhysicalDeviceType values are
+    // 0 other, 1 integrated-gpu, 2 discrete-gpu, 3 virtual-gpu, 4 cpu; only the
+    // two physical GPU types (1/2) are accepted. A missing, CPU, virtual or
+    // other/unknown type is a refusal, never an implicit hardware assumption.
+    const bool physical_gpu =
+        !info.software_device && (info.device_type == 1 || info.device_type == 2);
+    std::printf("Vulkan device type: %s (software=%d)\n",
+                hypercine::vulkan::DeviceTypeName(info.device_type),
+                physical_gpu ? 0 : 1);
+    if (gpu_required && !physical_gpu) {
+        std::printf("GPU REQUIRED run: FAIL (selected device is not GPU hardware)\n");
+        return 1;
+    }
 
     hypercine::vulkan::VulkanFrontend vk;
     if (!vk.info().available) {
         std::printf("Vulkan frontend init failed: %s\n", vk.info().notes.c_str());
         if (gpu_required) return 1;
         return 77;
+    }
+    const hypercine::vulkan::DeviceInfo& session = vk.info();
+    std::printf("Vulkan session: %s (vendor 0x%04x, device 0x%04x, type %s, "
+                "software=%d, api %u.%u.%u, compute family %u)\n",
+                session.device_name.c_str(), session.vendor_id, session.device_id,
+                hypercine::vulkan::DeviceTypeName(session.device_type),
+                session.software_device ? 1 : 0,
+                (session.api_version >> 22) & 0x7Fu, (session.api_version >> 12) & 0x3FFu,
+                session.api_version & 0xFFFu, session.compute_queue_family);
+    if (const char* refusal = session_identity_refusal(session, info, require_a2)) {
+        std::printf("Vulkan session identity: FAIL (%s)\n", refusal);
+        return 1;
     }
     std::printf("%s", vk.ShaderFingerprint().c_str());
 

@@ -27,6 +27,8 @@ WIDTH, HEIGHT, REPEATS = 1920, 1080, 5
 PACKET_SHA = '2b9a28dec5b015bf76a1ba3bce5a458167bd07bd061dbb59a97c00eece4fec52'
 SOURCE_SHA = '45c166c3d6a3710d620ff5d738980224edf53cf9ce1bceb87267e474294afff1'
 PIXELS = WIDTH * HEIGHT * 4
+PACKET_BYTES = 900396
+MAX_READ_CHUNK = 1 << 20
 
 
 class CandidateUnavailable(Exception):
@@ -42,9 +44,34 @@ def sha(data):
     return hashlib.sha256(data).hexdigest()
 
 
+def read_bounded(stream, length, chunk=MAX_READ_CHUNK):
+    """Read exactly `length` bytes in bounded chunks.
+
+    Legitimate short reads are accumulated. The single probe after the admitted
+    extent is the only read beyond it, and its result is never returned.
+    """
+    require(length >= 0 and 0 < chunk <= MAX_READ_CHUNK, 'invalid read budget')
+    data = bytearray()
+    while len(data) < length:
+        part = stream.read(min(chunk, length - len(data)))
+        if not part:
+            break
+        data += part
+    require(len(data) == length, 'bound file length mismatch')
+    require(not stream.read(1), 'bound file grew after its size was checked')
+    return bytes(data)
+
+
+def artifact_bytes(path, length):
+    """Read a pinned artifact through its own descriptor within its extent."""
+    require(length >= 0, 'invalid read budget')
+    with path.open('rb') as stream:
+        require(os.fstat(stream.fileno()).st_size == length, 'bound file length mismatch')
+        return read_bounded(stream, length)
+
+
 def bound(path, length, digest):
-    require(path.stat().st_size == length, 'bound file length mismatch')
-    data = path.read_bytes()
+    data = artifact_bytes(path, length)
     require(sha(data) == digest, 'bound file SHA mismatch')
     return data
 
@@ -97,7 +124,7 @@ def mutation_result(status, raw, baseline):
 
 def experiment(packet, source, ffmpeg, ffprobe, work):
     # Bind both originals and tools before writing the plan or starting decodes.
-    data = bound(packet, 900396, PACKET_SHA)
+    data = bound(packet, PACKET_BYTES, PACKET_SHA)
     pixels = bound(source, PIXELS, SOURCE_SHA)
     tools = {'ffmpeg': tool_identity(ffmpeg, 'ffmpeg'),
              'ffprobe': tool_identity(ffprobe, 'ffprobe')}
@@ -192,7 +219,8 @@ def experiment(packet, source, ffmpeg, ffprobe, work):
         report['zero_initial_tag_output_equal_original'] = raw == native
         if report['state'] != 'STRICT_CONTROL_FAILURE':
             report['state'] = 'CONTROL_NOT_DISCRIMINATED'
-    require(sha(packet.read_bytes()) == PACKET_SHA and sha(source.read_bytes()) == SOURCE_SHA,
+    require(sha(artifact_bytes(packet, PACKET_BYTES)) == PACKET_SHA and
+            sha(artifact_bytes(source, PIXELS)) == SOURCE_SHA,
             'original input changed during experiment')
     return report
 

@@ -90,6 +90,12 @@ BackendSelection SelectBackend(const EncoderSessionConfig& config, const Encoder
         } else if (factories.scalar) {
             result.frontend = factories.scalar(geometry, WaveletIsa::Scalar);
         }
+#ifdef HYPERCINE_CUDA_AVAILABLE
+        // A probe can predate a device switch. Treat a mismatched CUDA
+        // binding like any other failed initialization, without fallback.
+        if (cuda && result.frontend && !CudaSessionMatchesProbe(*result.frontend, device))
+            result.frontend.reset();
+#endif
         // GPU backends are not a CPU ISA: only the scalar session pins Scalar and
         // only Metal claims Auto. Anything else would let one GPU frontend pass
         // for another or for the scalar reference.
@@ -122,6 +128,11 @@ BackendSelectionError::BackendSelectionError(const BackendSelection& result)
 
 EncoderSession::EncoderSession(const EncoderSessionConfig& config, const EncoderDevice& device)
     : config_(config), selection_(RequireSelection(SelectBackend(config_, device))) {
+    // S3: the already-admitted caller ceiling must reach the Metal workspace
+    // precheck before the first frame, not only the capability gate. Only the
+    // effective Metal backend is touched; no capability or fallback policy change.
+    if (selection_.effective.effective_backend == SessionBackend::Metal)
+        SetMetalWorkspaceBudget(*selection_.frontend, config_.gpu_memory_budget_bytes);
     FrontendAccess::Use(encoder_, selection_.frontend);
     // The profile travels through the one existing writer entry point, and only
     // after capability permission admitted this profile for the selected

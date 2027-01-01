@@ -104,6 +104,10 @@ void InactiveEncoder(FilmScan3Encoder& encoder, const Input& input) {
     InactiveRefusal([&] { encoder.Encode(nullptr, 0, 0, FilmScan3Metadata{}); });
     InactiveRefusal([&] { encoder.SetSessionQuality(EncodingQuality::High); });
     InactiveRefusal([&] { FrontendAccess::Use(encoder, CpuFrontend(input.geometry, WaveletIsa::Scalar)); });
+    InactiveRefusal([&] { FrontendAccess::SetDiagnosticSerial(encoder, 7u); });
+    InactiveRefusal([&] { FrontendAccess::SetHashSession(encoder, 0x2Au); });
+    Require(FrontendAccess::HashSession(encoder) == 0 && FrontendAccess::DiagnosticSerial(encoder) == 1,
+            "refused re-stamp still changed the diagnostic identity");
     encoder.Reset();
     encoder.SetCoefficientHashing(false);
     Require(!encoder.active() && encoder.coefficient_hashing(), "noexcept source operation reactivated it");

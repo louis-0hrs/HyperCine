@@ -24,6 +24,7 @@ import json
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -51,6 +52,11 @@ SDK_FREE_TESTS = (
 
 # Targets that reference the archive anywhere in a generated build tree.
 ARCHIVE_RE = re.compile(r'CFHDCodecStatic')
+
+# A generated build file is searched only within a diagnostic extent. The bound
+# applies to the bytes actually read, never to a size observed before the read.
+ARCHIVE_READ_LIMIT = 4 * 1024 * 1024
+ARCHIVE_READ_CHUNK = 64 * 1024
 
 
 def _generator_args():
@@ -81,14 +87,19 @@ def _configure(build_dir, **defines):
     return completed.returncode, log
 
 
-def _tool_is_built(build_dir, name):
-    """Inspect exact executable targets for VS, Ninja and Make alike."""
+def _codemodel(build_dir):
     reply = Path(build_dir) / '.cmake/api/v1/reply'
     models = list(reply.glob('codemodel-v2-*.json'))
     if len(models) != 1:
         raise AssertionError('expected one fresh CMake codemodel reply')
     model = json.loads(models[0].read_text())
-    for config in model['configurations']:
+    return reply, model['configurations']
+
+
+def _tool_is_built(build_dir, name):
+    """Inspect exact executable targets for VS, Ninja and Make alike."""
+    reply, configs = _codemodel(build_dir)
+    for config in configs:
         for target in config.get('targets', []):
             if target['name'] == name:
                 details = json.loads((reply / target['jsonFile']).read_text())
@@ -106,20 +117,68 @@ def _registered_tests(build_dir):
             'ctest -N failed in {}:\n{}{}'.format(
                 build_dir, completed.stdout, completed.stderr))
     listed = completed.stdout + completed.stderr
-    return {name for name in SDK_BACKED_TARGETS + SDK_FREE_TESTS
+    return {name for name in SDK_BACKED_TARGETS + SDK_FREE_TESTS + ('wavelet_sdk_off',)
             if re.search(r'\b{}\b'.format(re.escape(name)), listed)}
+
+
+def _read_extent(stream, maximum):
+    """Read at most `maximum` bytes, accumulating legitimate short reads.
+
+    A size observed before the read is not a read bound: a generated file can
+    grow or be replaced after that check. Every read therefore carries the
+    remaining budget, and the one read after the extent is only a probe whose
+    result is never returned. The admitted extent comes from the configured
+    limit, not from a caller's arbitrary request.
+    """
+    if type(maximum) is not int or not 0 < maximum <= ARCHIVE_READ_LIMIT:
+        raise ValueError('invalid build-file read extent')
+    chunks = []
+    remaining = maximum
+    while remaining:
+        block = stream.read(min(ARCHIVE_READ_CHUNK, remaining))
+        if not block:
+            break
+        chunks.append(block)
+        remaining -= len(block)
+    if not remaining and stream.read(1):
+        raise ValueError('generated build file exceeds the search extent')
+    return b''.join(chunks)
+
+
+def _searchable_text(path):
+    """Read one generated build file through one descriptor within its extent.
+
+    The directory walk cannot pin what the path still refers to, so the
+    regular-file check belongs to the descriptor that is read. It has to run
+    before the descriptor is wrapped: POSIX opens a directory successfully and
+    only fdopen refuses it, so a check placed after the wrap would turn a
+    directory into an exception instead of a skip. A file beyond the
+    diagnostic extent is out of scope for this scan: its prefix is not
+    interpreted as if it were the whole file. A path that cannot be opened is
+    skipped, as before.
+    """
+    flags = os.O_RDONLY | getattr(os, 'O_NONBLOCK', 0) | getattr(os, 'O_BINARY', 0)
+    try:
+        descriptor = os.open(str(path), flags)
+    except OSError:
+        return None
+    if not stat.S_ISREG(os.fstat(descriptor).st_mode):
+        os.close(descriptor)
+        return None
+    with os.fdopen(descriptor, 'rb', buffering=0) as stream:
+        try:
+            return _read_extent(stream, ARCHIVE_READ_LIMIT).decode('utf-8', 'ignore')
+        except ValueError:
+            return None
 
 
 def _archive_references(build_dir):
     hits = []
     for path in sorted(Path(build_dir).rglob('*')):
-        if not path.is_file() or path.stat().st_size > 4 * 1024 * 1024:
-            continue
         if path.name in ('CMakeCache.txt', 'ConfigureLog.txt'):
             continue
-        try:
-            text = path.read_text(errors='ignore')
-        except OSError:
+        text = _searchable_text(path)
+        if text is None:
             continue
         for line in text.splitlines():
             if ARCHIVE_RE.search(line):
@@ -195,6 +254,23 @@ class UpstreamOffContractTests(unittest.TestCase):
             hits, [],
             'generated build tree still links the frozen archive without the '
             'SDK built:\n' + '\n'.join(hits))
+
+    def test_wavelet_wrapper_matches_sdk_availability(self):
+        # A static archive can hide an unresolved SDK dependency until a
+        # consumer calls the wrapper. Check every generated configuration.
+        for directory, enabled in ((self.off_dir, False), (self.on_dir, True)):
+            reply, configs = _codemodel(directory)
+            self.assertTrue(configs)
+            self.assertEqual('wavelet_sdk_off' in _registered_tests(directory), not enabled)
+            for config in configs:
+                targets = [t for t in config['targets'] if t['name'] == 'hypercine_wavelet']
+                self.assertEqual(len(targets), 1)
+                target = json.loads((reply / targets[0]['jsonFile']).read_text())
+                # HEADER_FILE_ONLY entries also appear in the source list.
+                sources = [Path(s['path']).as_posix() for s in target['sources']
+                           if 'compileGroupIndex' in s]
+                self.assertEqual(sources.count('src/cpu/upstream_wrapper.cpp'), int(enabled))
+                self.assertEqual(sources.count('src/cpu/upstream_stub.cpp'), int(not enabled))
 
     def test_upstream_off_reports_the_omission(self):
         self.assertIn('HYPERCINE_BUILD_UPSTREAM=OFF', self.off_log)
