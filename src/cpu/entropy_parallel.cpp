@@ -982,6 +982,19 @@ EntropyOutput AssembleEncodedPieces(encoder* enc_opaque, transform* transforms_o
                 return result;
             }
         }
+        // Pin the complete prepared band set before any frame/metadata mutation.
+        // Placement and uniqueness alone would accept a silent subset.
+        const std::vector<BandRef> prepared = EnumerateTransform(transforms, channel_count);
+        if (placements.size() != prepared.size()) {
+            result.error = "incomplete prepared piece set";
+            return result;
+        }
+        for (const BandRef& ref : prepared) {
+            if (placements.count(std::make_tuple(ref.channel, ref.level, ref.band)) == 0) {
+                result.error = "missing prepared piece";
+                return result;
+            }
+        }
     }
     for (EncodedPiece& piece : pieces) {
         if (!piece.ok || piece.bits_free != BITSTREAM_BUFFER_SIZE) jobs_ok = false;

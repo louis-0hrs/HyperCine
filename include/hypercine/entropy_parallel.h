@@ -161,8 +161,10 @@ bool EncodeOneExternalBand(encoder* encoder,
                            const ExternalCoeff& coeff,
                            EncodedPiece* piece);
 
-// Concatenate pieces in canonical order. compare_serial runs EncodeQuantizedGroup
-// on the coefficients currently stored in the wavelets.
+// Concatenate pieces in canonical order. The piece vector must contain exactly
+// one piece for every band prepared in the transforms; incomplete or duplicate
+// sets are rejected before any frame number or metadata is mutated. compare_serial
+// runs EncodeQuantizedGroup on the coefficients currently stored in the wavelets.
 EntropyOutput AssembleEncodedPieces(encoder* encoder,
                                     transform* transforms[],
                                     int channel_count,

@@ -425,11 +425,25 @@ std::vector<EncodedPiece> EncodeAllBands(Prepared& fixture) {
 void RejectAssembly(Prepared& fixture, const std::vector<EncodedPiece>& pieces, const std::string& label) {
     const Snapshot before(fixture);
     const uint32_t frame_number = fixture.encoder->frame_number;
+    const auto* metadata = &fixture.encoder->metadata;
+    std::vector<uint8_t> global_meta, local_meta;
+    if (metadata->global.block && metadata->global.size)
+        global_meta.assign(static_cast<uint8_t*>(metadata->global.block),
+                           static_cast<uint8_t*>(metadata->global.block) + metadata->global.size);
+    if (metadata->local.block && metadata->local.size)
+        local_meta.assign(static_cast<uint8_t*>(metadata->local.block),
+                          static_cast<uint8_t*>(metadata->local.block) + metadata->local.size);
     std::vector<EncodedPiece> copy = pieces;
     const EntropyOutput out = AssembleEncodedPieces(fixture.encoder, fixture.transforms, fixture.channels,
                                                    copy, false);
     Require(!out.success && !out.error.empty() && out.bitstream.empty(), label + ": assembled invalid pieces");
     Require(fixture.encoder->frame_number == frame_number, label + ": rejection consumed a frame number");
+    if (!global_meta.empty())
+        Require(std::memcmp(metadata->global.block, global_meta.data(), global_meta.size()) == 0,
+                label + ": rejection mutated global metadata");
+    if (!local_meta.empty())
+        Require(std::memcmp(metadata->local.block, local_meta.data(), local_meta.size()) == 0,
+                label + ": rejection mutated local metadata");
     before.Check(fixture, label);
     ++negatives;
 }
@@ -485,6 +499,28 @@ void Assembly(Prepared& fixture) {
     auto bad = pieces; bad[1].subband++; RejectAssembly(fixture, bad, "assembly subband belongs to another band");
     bad = pieces; bad[1].lowpass = true; RejectAssembly(fixture, bad, "assembly highpass marked lowpass");
     bad = pieces; bad.push_back(bad[0]); RejectAssembly(fixture, bad, "duplicate prepared band");
+
+    // Every prepared band is required before frame or metadata mutation. An
+    // omitted piece must be rejected even when compare_serial is false.
+    for (std::size_t omitted = 0; omitted < pieces.size(); ++omitted) {
+        auto partial = pieces;
+        partial.erase(partial.begin() + static_cast<std::ptrdiff_t>(omitted));
+        RejectAssembly(fixture, partial, "omitted prepared piece " + std::to_string(omitted));
+    }
+    {
+        auto single = pieces;
+        single.resize(1);
+        RejectAssembly(fixture, single, "single piece of prepared set");
+    }
+    {
+        // Correlated negative control: same total count as the full set, with
+        // one prepared band omitted and another duplicated. Membership, not
+        // count alone, must still reject it.
+        auto replaced = pieces;
+        replaced.erase(replaced.begin() + 1);
+        replaced.push_back(replaced[0]);
+        RejectAssembly(fixture, replaced, "omitted piece with duplicate peer");
+    }
 
     // The frozen SDK group extension carries per-call state, so a repeated
     // assembly is not required to be byte-identical. A fresh, self-consistent
