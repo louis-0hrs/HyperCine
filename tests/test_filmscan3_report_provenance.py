@@ -285,6 +285,8 @@ except subprocess.CalledProcessError:
 
     def test_successful_cmake_version_is_allowlisted(self):
         for output, expected in (('cmake version 3.31.5\n', 'cmake version 3.31.5'),
+                                 ('cmake version 3.31.6-msvc6\n', 'cmake version 3.31.6-msvc6'),
+                                 ('cmake version 3.31.6-msvc\n', 'NOT_RECORDED'),
                                  ('cmake version 3.31.5 SYNTHETIC_PRIVATE_VALUE\n', 'NOT_RECORDED'),
                                  ('', 'NOT_RECORDED')):
             with self.subTest(output=output), patch.object(filmscan3.subprocess, 'check_output', return_value=output):

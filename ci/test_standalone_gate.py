@@ -427,12 +427,12 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 205)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 211)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
-        self.assertEqual(len(paths), 80)
-        self.assertEqual(len(set(paths)), 80)
+        self.assertEqual(len(paths), 84)
+        self.assertEqual(len(set(paths)), 84)
         self.assertEqual(paths, tuple(sorted(paths)))
-        self.assertEqual(sum(path.endswith('.py') for path in paths), 74)
+        self.assertEqual(sum(path.endswith('.py') for path in paths), 78)
         self.assertEqual(sum(path.endswith('.json') for path in paths), 6)
         self.assertNotIn('..', paths)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in paths))
@@ -449,25 +449,25 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
         guarded = set(self.legacy_guarded_sources)
         self.assertEqual(len(guarded), 6)
         self.assertTrue(guarded <= set(paths))
-        self.assertEqual(len(set(paths) - guarded), 74)
+        self.assertEqual(len(set(paths) - guarded), 78)
         for path_class in (PurePosixPath, PureWindowsPath):
             with self.subTest(path_class=path_class.__name__):
                 self.assertEqual(
                     source_guard.required_command_source_paths(
                         runner.REQUIRED_COMMAND_SPECS, path_class),
                     paths)
-        self.assertEqual(source_guard.check_required_command_sources(self.root), 80)
+        self.assertEqual(source_guard.check_required_command_sources(self.root), 84)
         result = subprocess.run(
             [sys.executable, '-B',
              str(self.root / 'ci' / 'check_required_command_sources.py'), str(self.root)],
             capture_output=True, text=True)
         self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertEqual(result.stdout.strip(), 'Required standalone command sources: 80')
+        self.assertEqual(result.stdout.strip(), 'Required standalone command sources: 84')
         self.assertEqual(result.stderr, '')
 
     def test_missing_or_directory_command_source_is_refused(self):
         paths = source_guard.required_command_source_paths()
-        self.assertEqual(len(paths), 80)
+        self.assertEqual(len(paths), 84)
         for relative in self.representative_sources:
             self.assertIn(relative, paths)
         helper = self.root / 'ci' / 'check_required_command_sources.py'
@@ -477,7 +477,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
                 target = tree.joinpath(*relative.split('/'))
                 target.parent.mkdir(parents=True, exist_ok=True)
                 target.write_text('placeholder\n', encoding='utf-8')
-            self.assertEqual(source_guard.check_required_command_sources(tree), 80)
+            self.assertEqual(source_guard.check_required_command_sources(tree), 84)
             for relative in paths:
                 target = tree.joinpath(*relative.split('/'))
                 expected = 'Required standalone command source missing: ' + relative
@@ -955,7 +955,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 205)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 211)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -1191,6 +1191,8 @@ class ReferenceReplayTests(unittest.TestCase):
 class ConditionalCommandBindingTests(unittest.TestCase):
     root = Path(__file__).resolve().parent.parent
     name = 'vulkan_packet_parity'
+    resident = 'vulkan_resident_parity'
+    targets = {name: 'test_vulkan_packet_parity', resident: 'test_vulkan_resident'}
 
     @staticmethod
     def platforms():
@@ -1202,7 +1204,24 @@ class ConditionalCommandBindingTests(unittest.TestCase):
         )
 
     @classmethod
+    def resident_entry(cls, path_class, build):
+        suffix = '.exe' if isinstance(path_class(build), PureWindowsPath) else ''
+        return {
+            'name': cls.resident,
+            'command': [str(path_class(build) / ('test_vulkan_resident' + suffix))],
+            'properties': [
+                {'name': 'LABELS', 'value': ['vulkan', 'encoder']},
+                {'name': 'TIMEOUT', 'value': 1800},
+                {'name': 'SKIP_RETURN_CODE', 'value': 77}]}
+
+    @classmethod
     def canonical_document(cls, path_class, build):
+        document = cls.nonresident_document(path_class, build)
+        document['tests'].append(cls.resident_entry(path_class, build))
+        return document
+
+    @classmethod
+    def nonresident_document(cls, path_class, build):
         executable = path_class(build) / (
             'test_vulkan_packet_parity.exe' if path_class is PureWindowsPath
             else 'test_vulkan_packet_parity')
@@ -1228,7 +1247,7 @@ class ConditionalCommandBindingTests(unittest.TestCase):
             for value in ('ON', 'TRUE', 'YES', 'Y', '1', '2', 'custom', 'on', 'true'):
                 cache = {'HYPERCINE_ENABLE_VULKAN': value}
                 with self.subTest(path_class=path_class.__name__, enabled=value):
-                    self.assertIn(self.name, required_tests(cache))
+                    self.assertTrue(self.targets.keys() <= required_tests(cache))
                     runner.validate_conditional_commands(
                         document, cache, root, python, build, path_class)
                     if path_class is PureWindowsPath:
@@ -1242,7 +1261,7 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                           'device-NOTFOUND', 'off', 'false'):
                 cache = {'HYPERCINE_ENABLE_VULKAN': value}
                 with self.subTest(path_class=path_class.__name__, disabled=value):
-                    self.assertNotIn(self.name, required_tests(cache))
+                    self.assertTrue(self.targets.keys().isdisjoint(required_tests(cache)))
                     runner.validate_conditional_commands(
                         {'tests': []}, cache, root, python, build, path_class)
                     with self.assertRaisesRegex(ValueError, self.name):
@@ -1260,14 +1279,14 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                 else 'test_vulkan_filmscan3'
             other_real_test = str(path_class(build) / executable)
             mutations = {
-                'missing': lambda tests: tests.clear(),
+                'missing': lambda tests: tests.pop(0),
                 'duplicate': lambda tests: tests.append(copy.deepcopy(tests[0])),
                 'other-real-test': lambda tests: tests[0].__setitem__(
                     'command', [other_real_test]),
                 'extra-gpu-required': lambda tests: tests[0]['command'].append(
                     '--gpu-required'),
                 'renamed-target': lambda tests: tests[0]['command'].__setitem__(
-                    0, tests[0]['command'][0].replace('packet_parity', 'other')),
+                    0, tests[0]['command'][0].replace('test_vulkan_', 'other_vulkan_')),
                 'labels-missing': lambda tests: tests[0]['properties'][0].__setitem__(
                     'value', ['encoder']),
                 'labels-extra': lambda tests: tests[0]['properties'][0].__setitem__(
@@ -1305,13 +1324,15 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                          'ENVIRONMENT', 'ENVIRONMENT_MODIFICATION'):
                 mutations[prop] = lambda tests, key=prop: tests[0]['properties'].append(
                     {'name': key, 'value': True if key == 'DISABLED' else ['synthetic']})
-            for label, mutate in mutations.items():
-                changed = copy.deepcopy(document)
-                mutate(changed['tests'])
-                with self.subTest(path_class=path_class.__name__, label=label), \
-                     self.assertRaisesRegex(ValueError, self.name):
-                    runner.validate_conditional_commands(
-                        changed, cache, root, python, build, path_class)
+            for name in self.targets:
+                for label, mutate in mutations.items():
+                    changed = copy.deepcopy(document)
+                    changed['tests'].sort(key=lambda row: row['name'] != name)
+                    mutate(changed['tests'])
+                    with self.subTest(path_class=path_class.__name__, name=name, label=label), \
+                         self.assertRaisesRegex(ValueError, name):
+                        runner.validate_conditional_commands(
+                            changed, cache, root, python, build, path_class)
 
     def test_real_ctest_cannot_turn_a_parity_failure_into_a_pass(self):
         # Use a portable child with a controlled exit instead of requiring a GPU.
@@ -1323,9 +1344,13 @@ class ConditionalCommandBindingTests(unittest.TestCase):
             root = Path(temp).resolve()
             build = root / 'build'
             python = Path(sys.executable).resolve()
-            (root / 'probe.py').write_text(
-                'from pathlib import Path\nprint("parity_witness")\n'
-                'raise SystemExit(int(Path("exit.txt").read_text()))\n', encoding='utf-8')
+            runner.CONDITIONAL_COMMAND_SPECS[self.resident] = (
+                option, ('{python}', '-B', '{source}/resident.py'), labels, timeout, skip)
+            for script in ('probe', 'resident'):
+                (root / (script + '.py')).write_text(
+                    'from pathlib import Path\nprint("parity_witness")\n'
+                    f'raise SystemExit(int(Path("{script}.txt").read_text()))\n',
+                    encoding='utf-8')
             (root / 'CMakeLists.txt').write_text(
                 'cmake_minimum_required(VERSION 3.25)\nproject(parity NONE)\n'
                 'enable_testing()\n'
@@ -1333,18 +1358,22 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                 '"${CMAKE_CURRENT_SOURCE_DIR}\\n${CMAKE_CURRENT_BINARY_DIR}\\n")\n'
                 'add_test(NAME vulkan_packet_parity COMMAND "${CHILD}" -B '
                 '"${CMAKE_CURRENT_SOURCE_DIR}/probe.py")\n'
-                'set_tests_properties(vulkan_packet_parity PROPERTIES '
+                'add_test(NAME vulkan_resident_parity COMMAND "${CHILD}" -B '
+                '"${CMAKE_CURRENT_SOURCE_DIR}/resident.py")\n'
+                'set_tests_properties(vulkan_packet_parity vulkan_resident_parity PROPERTIES '
                 'LABELS "encoder;vulkan" TIMEOUT 1800 SKIP_RETURN_CODE 77 ${EXTRA})\n',
                 encoding='utf-8')
             ctest = ['ctest', '--test-dir', str(build), '-C', 'Release']
             report = build / 'results.xml'
-            for extra, code in (('', 0), ('', 1), ('WILL_FAIL;TRUE', 1),
-                                ('PASS_REGULAR_EXPRESSION;parity_witness', 1)):
-                with self.subTest(extra=extra, code=code):
+            for extra, packet, resident in (
+                    ('', 0, 0), ('', 1, 0), ('', 0, 1), ('', 77, 0), ('', 0, 77),
+                    ('WILL_FAIL;TRUE', 1, 1), ('PASS_REGULAR_EXPRESSION;parity_witness', 1, 1)):
+                with self.subTest(extra=extra, packet=packet, resident=resident):
                     subprocess.run(['cmake', '-S', str(root), '-B', str(build),
                                     '-DCHILD=' + python.as_posix(), '-DEXTRA=' + extra],
                                    check=True, capture_output=True, timeout=30)
-                    (build / 'exit.txt').write_text(str(code), encoding='ascii')
+                    (build / 'probe.txt').write_text(str(packet), encoding='ascii')
+                    (build / 'resident.txt').write_text(str(resident), encoding='ascii')
                     doc = json.loads(subprocess.check_output(
                         ctest + ['--show-only=json-v1'], timeout=30))
                     # macOS CMake can shorten a resolved temporary directory alias.
@@ -1363,17 +1392,25 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                     report.unlink(missing_ok=True)
                     run = subprocess.run(ctest + ['--output-junit', str(report)],
                                          capture_output=True, timeout=30)
-                    if code and not extra:
-                        self.assertNotEqual(run.returncode, 0)
-                        with self.assertRaisesRegex(ValueError, self.name):
-                            completed_tests(report, {self.name})
+                    if (packet or resident) and not extra:
+                        if 77 in (packet, resident):
+                            self.assertEqual(run.returncode, 0)
+                        else:
+                            self.assertNotEqual(run.returncode, 0)
+                        failed = self.name if packet else self.resident
+                        with self.assertRaisesRegex(ValueError, 'CTest did not pass: ' + failed):
+                            completed_tests(report, set(self.targets))
                     else:
                         self.assertEqual(run.returncode, 0)
-                        self.assertEqual(completed_tests(report, {self.name}), 1)
+                        self.assertEqual(completed_tests(report, set(self.targets)), 2)
 
     def test_cmake_registration_and_runner_order_match_the_spec(self):
-        self.assertNotIn(self.name, REQUIRED)
+        self.assertTrue(self.targets.keys().isdisjoint(REQUIRED))
+        self.assertEqual(runner.CONDITIONAL_COMMAND_SPECS[self.resident], (
+            'HYPERCINE_ENABLE_VULKAN', ('{target:test_vulkan_resident}',),
+            ('encoder', 'vulkan'), 1800, 77))
         self.assertEqual(set(runner.CONDITIONAL_COMMAND_SPECS),
+                         {self.resident} |
                          {self.name, 'opencl_filmscan3_gpu_parity',
                           'opencl_sdk_free_contract',
                           'vulkan_filmscan3_identity_self_test'})
@@ -1407,6 +1444,13 @@ class ConditionalCommandBindingTests(unittest.TestCase):
         marker = ('if(HYPERCINE_ENABLE_VULKAN)\n'
                   '            add_executable(test_vulkan_packet_parity')
         self.assertIn(marker, cmake)
+        block = cmake[cmake.index(marker):]
+        self.assertIn('add_test(NAME vulkan_resident_parity COMMAND test_vulkan_resident)', block)
+        props = block.split('set_tests_properties(vulkan_resident_parity', 1)[1].split(')', 1)[0]
+        self.assertIn('LABELS "vulkan;encoder"', props)
+        self.assertIn('SKIP_RETURN_CODE 77', props)
+        self.assertIn('TIMEOUT 1800', props)
+        self.assertNotIn('gpu-required', props)
         registration = cmake[cmake.index(marker):].split(
             'add_test(NAME vulkan_packet_parity', 1)[1]
         registration = registration.split(f'set_tests_properties({self.name}', 1)[0]
@@ -1504,6 +1548,7 @@ class ConditionalCommandBindingTests(unittest.TestCase):
                 {'name': 'LABELS', 'value': ['validation', 'gate-integrity']},
                 {'name': 'TIMEOUT', 'value': 180}]})
         if vulkan_enabled:
+            tests.append(ConditionalCommandBindingTests.resident_entry(Path, build))
             suffix = '.exe' if bool(Path('C:/build').drive) else ''
             tests.append({
                 'name': 'vulkan_packet_parity',
@@ -1587,15 +1632,16 @@ class ConditionalCommandBindingTests(unittest.TestCase):
             self.assertEqual(result['status'], 'PASS')
             self.assertEqual(result['registered_tests'], len(document['tests']))
 
-            mutant = copy.deepcopy(document)
-            for test in mutant['tests']:
-                if test['name'] == self.name:
-                    test['command'] = [str(build / (
-                        'test_vulkan_filmscan3.exe' if bool(Path('C:/build').drive)
-                        else 'test_vulkan_filmscan3'))]
-            with self.assertRaisesRegex(ValueError, self.name):
-                invoke(mutant)
-            self.assertFalse((build / 'standalone-gate.json').exists())
+            for name in self.targets:
+                mutant = copy.deepcopy(document)
+                for test in mutant['tests']:
+                    if test['name'] == name:
+                        test['command'] = [str(build / (
+                            'test_vulkan_filmscan3.exe' if bool(Path('C:/build').drive)
+                            else 'test_vulkan_filmscan3'))]
+                with self.assertRaisesRegex(ValueError, name):
+                    invoke(mutant)
+                self.assertFalse((build / 'standalone-gate.json').exists())
 
             off_document = self.runner_document(source, python, build, tools, False)
             cache = (build / 'CMakeCache.txt').read_text().replace(
@@ -2097,15 +2143,15 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         return bindings
 
     def test_six_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 205)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 211)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
-        self.assertEqual(len(paths), 87)
+        self.assertEqual(len(paths), 91)
         self.assertNotIn('..', paths)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in paths))
         py_json = tuple(path for path in paths if path.endswith(('.py', '.json')))
-        self.assertEqual(len(py_json), 80)
-        self.assertEqual(sum(path.endswith('.py') for path in py_json), 74)
+        self.assertEqual(len(py_json), 84)
+        self.assertEqual(sum(path.endswith('.py') for path in py_json), 78)
         self.assertEqual(sum(path.endswith('.json') for path in py_json), 6)
         self.assertEqual(
             py_json, source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS))
@@ -2172,7 +2218,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         return paths
 
     def test_six_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 205)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 211)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -2181,12 +2227,12 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
                         with_path += 1
                     else:
                         root_tokens += 1
-        self.assertEqual((with_path, root_tokens), (135, 2))
+        self.assertEqual((with_path, root_tokens), (141, 2))
         source_paths = self.all_source_paths()
-        self.assertEqual(len(source_paths), 87)
+        self.assertEqual(len(source_paths), 91)
         py_json = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
-        self.assertEqual(len(py_json), 80)
-        self.assertEqual(sum(path.endswith('.py') for path in py_json), 74)
+        self.assertEqual(len(py_json), 84)
+        self.assertEqual(sum(path.endswith('.py') for path in py_json), 78)
         self.assertEqual(sum(path.endswith('.json') for path in py_json), 6)
         remaining = source_paths - set(py_json)
         expected = set(self.fixture_files) | set(self.fixture_directories)
@@ -2218,7 +2264,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         self.assertEqual(occurrences, 21)
         self.assertEqual(sum(len(names) for names in bindings.values()), 21)
         self.assertFalse(remaining & set(py_json))
-        self.assertEqual(len(remaining | set(py_json)), 87)
+        self.assertEqual(len(remaining | set(py_json)), 91)
         self.assertNotIn('..', remaining)
         self.assertFalse(any(Path(path).is_absolute() or '\\' in path for path in remaining))
         self.assertFalse(any(':' in path for path in remaining))
@@ -2243,7 +2289,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
     def test_missing_or_wrong_type_fixture_source_is_refused(self):
         py_json = source_guard.required_command_source_paths()
         entries = fixture_guard.required_command_fixture_source_paths()
-        self.assertEqual(len(py_json), 80)
+        self.assertEqual(len(py_json), 84)
         self.assertEqual(len(entries), 7)
         helper = self.root / 'ci' / 'check_required_command_fixture_sources.py'
         with tempfile.TemporaryDirectory() as directory:
@@ -3305,7 +3351,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 205
+    specifications = 211
     fixture_files = 5
     fixture_directories = 2
     fixture_paths = 7
@@ -3314,13 +3360,13 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     file_literals = 20
     directory_literals = 8
     pairwise_comparisons = 6
-    source_tokens = 137
-    path_tokens = 135
+    source_tokens = 143
+    path_tokens = 141
     root_token_count = 2
-    py_json_paths = 80
-    py_paths = 74
+    py_json_paths = 84
+    py_paths = 78
     json_paths = 6
-    unique_paths = 87
+    unique_paths = 91
 
     @classmethod
     def source_token_bindings(cls, specs=None):
@@ -3513,10 +3559,10 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 205)
+        self.assertEqual(len(specs), 211)
         with_path, roots, other = self.source_token_bindings(specs)
-        self.assertEqual((len(with_path), len(roots), other), (135, 2, 0))
-        self.assertEqual(len(with_path) + len(roots) + other, 137)
+        self.assertEqual((len(with_path), len(roots), other), (141, 2, 0))
+        self.assertEqual(len(with_path) + len(roots) + other, 143)
         self.assertEqual(with_path.count('tests/test_media_asic_boundary.py'), 2)
         self.assertEqual(with_path.count('tests/test_media_surface_include_boundary.py'), 2)
         self.assertEqual(with_path.count('tests/test_measurement_artifact_contract.py'), 2)
@@ -3525,10 +3571,10 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         unique = tuple(sorted(set(with_path)))
         py_json = tuple(path for path in unique if path.endswith(('.py', '.json')))
         fixture = tuple(path for path in unique if path not in set(py_json))
-        self.assertEqual((len(unique), len(py_json), len(fixture)), (87, 80, 7))
+        self.assertEqual((len(unique), len(py_json), len(fixture)), (91, 84, 7))
         self.assertEqual(len(unique), len(py_json) + len(fixture))
         self.assertEqual((sum(path.endswith('.py') for path in py_json),
-                          sum(path.endswith('.json') for path in py_json)), (74, 6))
+                          sum(path.endswith('.json') for path in py_json)), (78, 6))
         entries = fixture_guard.required_command_fixture_source_paths(specs)
         files = tuple(path for path, directory in entries if not directory)
         directories = tuple(path for path, directory in entries if directory)
@@ -3578,7 +3624,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (205, 137, 135, 2, 0, 87, 80, 74, 6, 7, 5, 2, 4, 28, 20, 8, 6, 20, 21))
+            (211, 143, 141, 2, 0, 91, 84, 78, 6, 7, 5, 2, 4, 28, 20, 8, 6, 20, 21))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
             self.assertEqual((len(paths), len(files), len(directories)), (7, 5, 2))
@@ -3609,7 +3655,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         self.assertEqual(len(entries), 7)
         self.assertEqual(sum(directory for _path, directory in entries), 2)
         self.assertEqual(sum(not directory for _path, directory in entries), 5)
-        self.assertEqual(len(source.command_source_bindings()), 87)
+        self.assertEqual(len(source.command_source_bindings()), 91)
 
     def test_derivation_and_root_token_drift_is_refused(self):
         specs = runner.REQUIRED_COMMAND_SPECS
@@ -3705,7 +3751,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
         derived = self.source_token_bindings(specs)
         counts = self.check_derivation_sync(derived, literals, roots, specs)
         self.assertEqual((counts['source_tokens'], counts['literal_sets'],
-                          counts['path_literals']), (137, 4, 28))
+                          counts['path_literals']), (143, 4, 28))
 
 
 class RequiredCommandFixtureAttributeBindingTests(unittest.TestCase):
@@ -9015,9 +9061,9 @@ class RequiredCommandSafetyContinuationContentTests(_Vc5ContentBase, unittest.Te
     }
     FILES = {
         'docs/SAFETY_CONTINUATION_20261112.md': (
-            11499,
-            '67fed577c148e8364371ce8b347dce2d02a586a5b99e8e63803445aee74bb8f6',
-            153, 'markdown'),
+            11925,
+            'd87985866e91db6dc78cb21d10beafbcdb4e222a980502fa3edac19218d6fe02',
+            160, 'markdown'),
         'docs/FUNDAMENTAL_SAFETY_FOLLOWUP_20261112.md': (
             7917,
             'f977a9cfbf6d63cac79e1200eb5fc058c47d4711ded1f756017d0686b98931a8',

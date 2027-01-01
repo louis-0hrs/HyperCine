@@ -84,6 +84,12 @@ REQUIRED = {
     # #18 S4: the synthetic RGBA4444 p12 reference-model report must stay
     # byte-identical to its fixture regeneration and keep its exclusions named.
     'rgba4444_reference_report',
+    # #36: the manifest schema must admit both exporter tiers and the
+    # qualified-use ledger must stay relative and corpus-free.
+    'format_manifest_schema',
+    # #23 slice L2: the committed FilmScan3 manifests are checked as data with
+    # 128x128 kept NOT_ORACLE; losing this registration drops that contract.
+    'filmscan3_corpus_manifest',
     # #18/#36: the three-sample F1 hash binding. Losing it would drop the
     # only check that channel 3 stays present and the prescale word stays
     # unqualified on the bound original packets.
@@ -128,6 +134,9 @@ REQUIRED = {
     'filmscan3_geometry_validation', 'filmscan3_geometry_reference_p10',
     'filmscan3_geometry_bounds', 'filmscan3_geometry_bounds_optimized',
     'filmscan3_report_provenance', 'filmscan3_report_provenance_optimized',
+    # #364: lose either bounded corpus read and the growth control would
+    # disappear from the standalone gate without the inventory noticing.
+    'filmscan3_bounded_corpus_read', 'filmscan3_bounded_corpus_read_optimized',
     # #364: lose either bounded archive scan and the growth probe would
     # disappear from the standalone gate without the inventory noticing.
     'upstream_off_archive_scan', 'upstream_off_archive_scan_optimized',
@@ -197,6 +206,9 @@ REQUIRED = {
     'standalone_oracle_fixtures', 'windows_reference_inputs',
     'windows_reference_report_artifact', 'windows_reference_report_provenance',
     'windows_reference_guardrails', 'windows_reference_parser',
+    # #364: losing the bounded corpus-artifact read would let read_bytes()
+    # return without the inventory noticing.
+    'windows_reference_bounds', 'windows_reference_bounds_optimized',
     'windows_reference_sdk_coefficients', 'filmscan3_autonomous_manifest',
     'filmscan3_sequence_manifest', 'filmscan3_external_decode',
     'standalone_external_decode', 'standalone_windows_oracle_replay',
@@ -260,10 +272,10 @@ def cmake_enabled(value):
 
 # Backend-dependent registrations required only when their CMake cache option
 # is enabled. Each entry is (option, command templates, label set, timeout
-# seconds, skip return code). The Vulkan registration is optional,
-# software-capable evidence: it may exit 77 when no device is present.
-# Explicit --gpu-required runs remain separate native evidence, so its label
-# set excludes gpu-required and the bound command is the bare target. The
+# seconds, skip return code). The two Vulkan parity tests can use software
+# devices and may return 77 if no device is present. The strict completion
+# check still rejects skips. Only explicit GPU-required runs establish
+# native evidence, so the parity entries use the bare targets.
 # 1800 s ceiling keeps software Vulkan (llvmpipe/lavapipe) bounded but viable.
 # The Vulkan identity self-test is a separate CPU-only control bound to the
 # same option; it has no skip escape and must use --identity-self-test.
@@ -288,6 +300,9 @@ CONDITIONAL_COMMAND_SPECS = {
          '--binary', '{target:test_opencl_filmscan3}',
          '--source-root', '{source}'),
         ('opencl', 'packaging'), 120, None),
+    'vulkan_resident_parity': (
+        'HYPERCINE_ENABLE_VULKAN', ('{target:test_vulkan_resident}',),
+        ('encoder', 'vulkan'), 1800, 77),
 }
 
 
@@ -709,6 +724,9 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_autonomous_manifest': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}',), ('filmscan3', 'reference-oracle', 'validation',), 300),
     'filmscan3_backend_selection': (('{target:test_filmscan3_backend}',), ('cpu', 'encoder', 'filmscan3',), 120),
     'filmscan3_cg709_simd': (('{target:test_cg709_simd}',), ('cpu', 'simd', 'filmscan3',), 180),
+    # #364: the pinned FilmScan3 corpus read stays bounded in both Python modes.
+    'filmscan3_bounded_corpus_read': (('{python}', '-B', '{source}/tests/test_validate_filmscan3_bounded.py',), ('bounded-read', 'validation',), 30),
+    'filmscan3_bounded_corpus_read_optimized': (('{python}', '-B', '-O', '{source}/tests/test_validate_filmscan3_bounded.py',), ('bounded-read', 'validation',), 30),
     'filmscan3_cg709_neon': (('{target:test_neon_cg709}',), ('cpu', 'filmscan3', 'neon',), 120),
     'filmscan3_cli_4k_ffmpeg_gate': (('{python}', '{source}/tests/validate_filmscan3_4k_ffmpeg.py', '--encoder', '{target:hypercine_encode_filmscan3}', '--frames', '1', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}',), ('cli', 'cpu', 'external-decode', 'output-safety',), 180),
     'filmscan3_external_decode': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}', '--ffmpeg', '{ffmpeg}',), ('external-decode', 'filmscan3', 'validation',), 300),
@@ -792,6 +810,8 @@ REQUIRED_COMMAND_SPECS = {
     'bitexact_oracle_gate': (('{python}', '-B', '{source}/tests/test_bitexact_oracle_gate.py', '--probe', '{target:test_bitexact_oracle_probe}',), ('bit-exact', 'reference-oracle', 'validation',), 300),
     'bitexact_oracle_gate_optimized': (('{python}', '-B', '-O', '{source}/tests/test_bitexact_oracle_gate.py', '--probe', '{target:test_bitexact_oracle_probe}',), ('bit-exact', 'reference-oracle', 'validation',), 300),
     'rgba4444_family_identity': (('{python}', '{source}/tests/reference_formats/test_rgba4444_identity.py',), ('rgba4444', 'validation',), 60),
+    'format_manifest_schema': (('{python}', '-B', '{source}/tests/reference_formats/test_manifest_schema.py',), ('reference-oracle', 'validation',), 60),
+    'filmscan3_corpus_manifest': (('{python}', '-B', '{source}/tests/test_filmscan3_corpus_manifest.py',), ('validation', 'reference-oracle',), 120),
     'rgba4444_f1_alpha_binding': (('{python}', '{source}/tests/reference_formats/test_rgba4444_f1_alpha_binding.py',), ('rgba4444', 'validation',), 60),
     'rgba4444_frame_rejection': (('{target:test_rgba4444_frame}', 'rejection',), ('cpu', 'negative-control', 'rgba4444',), 60),
     'rgba4444_frame_storage': (('{target:test_rgba4444_frame}', 'storage',), ('cpu', 'rgba4444',), 60),
@@ -924,6 +944,9 @@ REQUIRED_COMMAND_SPECS = {
     'wavelet_simd_exact': (('{target:test_wavelet_simd}',), ('cpu', 'simd', 'wavelet',), 300),
     'wavelet_simd_packets': (('{target:test_wavelet_simd_packets}', '{source}/tests/fixtures/macos-filmscan3/flat.cfhd',), ('cpu', 'simd', 'wavelet',), 300),
     'windows_reference_guardrails': (('{python}', '{source}/tests/test_windows_reference.py',), ('reference-oracle', 'validation',), 120),
+    # #364: the bounded corpus-artifact read is registered in both Python modes.
+    'windows_reference_bounds': (('{python}', '-B', '{source}/tests/test_windows_reference_bounds.py',), ('bounded-read', 'reference-oracle', 'validation'), 60),
+    'windows_reference_bounds_optimized': (('{python}', '-B', '-O', '{source}/tests/test_windows_reference_bounds.py',), ('bounded-read', 'reference-oracle', 'validation'), 60),
     'windows_reference_inputs': (('{python}', '{source}/tests/validate_windows_reference.py', '--probe', '{target:hypercine_reference_probe}', '--inputs-only', '--output', '{build}/windows-reference-inputs-report.json',), ('reference-oracle', 'validation',), 120),
     'windows_reference_parser': (('{python}', '{source}/tests/test_reference_sample.py',), ('reference-oracle', 'validation',), 60),
     'windows_reference_process_contract': (('{python}', '-B', '{source}/tests/test_windows_reference_process.py',), ('reference-oracle', 'validation',), 120),
