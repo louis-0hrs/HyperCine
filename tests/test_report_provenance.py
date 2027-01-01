@@ -86,6 +86,26 @@ class WindowsReportProvenance(unittest.TestCase):
         with patch.dict(os.environ, {}, clear=True):
             self.assertEqual(windows.compiler_info(), 'NOT_RECORDED')
 
+    def test_cmake_label_accepts_vs_bundled_suffix_and_refuses_unqualified_values(self):
+        # The report artifact validator accepts the VS-bundled CMake banner.
+        cases = [
+            ('cmake version 3.31.6', True),
+            ('cmake version 3.31.6-msvc6', True),
+            ('cmake version 4.1.2-msvc12', True),
+            ('cmake version 3.31.6-msvc', False),
+            ('cmake version 3.31.6-msvc6 SECRET_EXAMPLE_PATH', False),
+            ('cmake version 3.31.6-msvc6x', False),
+            ('cmake version 3.31.6-msvc6-msvc6', False),
+            ('cmake version 3.31.6-MSVC6', False),
+            ('cmake version 3.31-DEV', False),
+            ('cmake version 3.31.6.1234567', False),
+            ('cmake version SECRET_EXAMPLE_VERSION', False),
+            ('', False),
+        ]
+        for label, accepted in cases:
+            with self.subTest(label=label):
+                self.assertEqual(bool(artifact.CMAKE.fullmatch(label)), accepted)
+
     def test_report_compiler_provider_does_not_run_unbounded_version_probe(self):
         # A fake banner might contain a home path or token: never invoke it.
         self.assertIn("'compiler': compiler_info()", inspect.getsource(windows.main))
