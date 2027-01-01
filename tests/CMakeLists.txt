@@ -11,11 +11,37 @@ include_directories(
     ${CMAKE_SOURCE_DIR}/upstream/Example/WaveletDemo
 )
 
+# Issue #159 S3: test-only synthetic control probe. Linux only because it
+# records sched_getaffinity() and /proc/self/status worker threads.
+if(TARGET CFHDCodecStatic AND UNIX AND NOT APPLE)
+    add_executable(rca159_synthetic_probe
+        reference_decode/rca159_synthetic_probe.cpp)
+    target_link_libraries(rca159_synthetic_probe PRIVATE CFHDCodecStatic)
+endif()
+
 # 0. SDK-free fail-closed reference-oracle contract.
 # Runs on every platform and does not require the original GoPro SDK.
 add_executable(test_reference_oracle test_reference_oracle.cpp)
 add_test(NAME test_reference_oracle COMMAND test_reference_oracle)
 set_tests_properties(test_reference_oracle PROPERTIES LABELS "reference-oracle")
+
+# Issue #16 S1: CPU/CUDA-off decoder facade contract. Also registered in the
+# standalone block, which returns before this file is included.
+add_executable(test_decoder_cpu test_decoder_cpu.cpp)
+target_link_libraries(test_decoder_cpu PRIVATE HyperCine::Decoder)
+add_test(NAME test_decoder_cpu COMMAND test_decoder_cpu)
+set_tests_properties(test_decoder_cpu PROPERTIES LABELS "cpu;decoder" TIMEOUT 60)
+hypercine_add_cpu_host_picture_test()
+
+# Issue #16: fresh GOP1 packets, separate from the SDK-free CPU test.
+if(MSVC AND CMAKE_SIZEOF_VOID_P EQUAL 8 AND TARGET CFHDCodecStatic)
+    add_executable(test_cpu_host_geometry test_cpu_host_geometry.cpp)
+    target_compile_definitions(test_cpu_host_geometry PRIVATE _ALLOCATOR=1)
+    target_link_libraries(test_cpu_host_geometry PRIVATE HyperCine::Decoder CFHDCodecStatic)
+    add_test(NAME cpu_host_geometry COMMAND test_cpu_host_geometry)
+    set_tests_properties(cpu_host_geometry PROPERTIES LABELS "cpu;decoder;compatibility"
+        TIMEOUT 120 SKIP_RETURN_CODE 77)
+endif()
 
 # Issue #46. Also registered in the quality-only and standalone blocks, which
 # return before this file is included.
@@ -28,6 +54,42 @@ find_package(Python3 QUIET COMPONENTS Interpreter)
 if(Python3_Interpreter_FOUND)
     # Shared with the standalone build, which never reaches this file.
     hypercine_register_sdk_free_contracts()
+    # Issue #159 S2: fail-closed matched-input positive arm. It needs private
+    # pinned bytes (not on hosted runners); without them it exits 77 and CTest
+    # records SKIP with BLOCKED_MATCHED_INPUT, never PASS. Deliberately not in
+    # the standalone REQUIRED inventory: the synthetic contract carries the
+    # negative and classifier controls, and reference_decode_contract remains
+    # required.
+    add_test(NAME reference_decode_matched_input_positive
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/reference_decode/matched_input.py"
+            --evidence-kind original_sdk_matched_input)
+    set_tests_properties(reference_decode_matched_input_positive PROPERTIES
+        LABELS "reference-decoder-matched-input;validation"
+        SKIP_RETURN_CODE 77 TIMEOUT 120)
+    # Issue #159 S3: bounded synthetic control probe contract. Uses a fake
+    # child (no decoder, no private packet) to prove the pre-registered n,
+    # the linux_synthetic_control label, Wilson intervals, and fail-closed
+    # behaviour for missing/truncated arms, failed children, and timeouts.
+    if(CMAKE_SYSTEM_NAME STREQUAL "Linux")
+        add_test(NAME reference_decode_synthetic_control_contract
+            COMMAND "${Python3_EXECUTABLE}" -B
+                "${CMAKE_CURRENT_SOURCE_DIR}/reference_decode/test_synthetic_control.py")
+        set_tests_properties(reference_decode_synthetic_control_contract PROPERTIES
+            LABELS "reference-decoder-synthetic-control;validation" TIMEOUT 180)
+        if(TARGET rca159_synthetic_probe)
+            # Actual bounded probe run on this host (synthetic input only, no
+            # private packet): validates the pre-registered 10x10 / 60 arms and
+            # writes only sanitized JSONL + summary under the build tree.
+            add_test(NAME reference_decode_synthetic_control_probe
+                COMMAND "${Python3_EXECUTABLE}" -B
+                    "${CMAKE_CURRENT_SOURCE_DIR}/reference_decode/synthetic_control.py"
+                    --probe "$<TARGET_FILE:rca159_synthetic_probe>"
+                    --out "${CMAKE_CURRENT_BINARY_DIR}/rca159-synthetic-control")
+            set_tests_properties(reference_decode_synthetic_control_probe PROPERTIES
+                LABELS "reference-decoder-synthetic-control;validation" TIMEOUT 300)
+        endif()
+    endif()
     # The runner must use the CTest that configured this build. CMAKE_CTEST_COMMAND
     # is only set by include(CTest); this project calls enable_testing() directly.
     if(CMAKE_CTEST_COMMAND)
@@ -47,6 +109,28 @@ if(Python3_Interpreter_FOUND)
             --output "${CMAKE_BINARY_DIR}/reference-release.json"
         DEPENDS test_reference_oracle
         USES_TERMINAL VERBATIM)
+    # Issue #10 slice 5: portable verifier for extracted reference corpora.
+    # Runner-free and stdlib-only; manifest-only mode reports bytes as PENDING.
+    add_test(NAME reference_corpus_portable_verify_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_verify_reference_corpus.py")
+    add_test(NAME reference_corpus_portable_verify_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_verify_reference_corpus.py")
+    set_tests_properties(reference_corpus_portable_verify_contract
+        reference_corpus_portable_verify_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
+    # Issue #10 slice 6: bundle/SHA256SUMS and repository-boundary contracts.
+    # Runner-free and stdlib-only; archive bytes stay PENDING when unavailable.
+    add_test(NAME reference_bundle_boundary_contract
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_verify_reference_bundle.py")
+    add_test(NAME reference_bundle_boundary_contract_optimized
+        COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/test_verify_reference_bundle.py")
+    set_tests_properties(reference_bundle_boundary_contract
+        reference_bundle_boundary_contract_optimized
+        PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 300)
 endif()
 
 # Issue #253: every target below links the frozen `CFHDCodecStatic` archive,
@@ -141,11 +225,59 @@ if(TARGET CFHDCodecStatic)
     add_test(NAME test_avi_sample
         COMMAND test_avi_sample "${CMAKE_SOURCE_DIR}/upstream/Example/videos/CFHDsample422.AVI"
     )
+
+    # Issue #16 S2: Phase 3B-0 capability baseline probe (research harness).
+    # Drives the unchanged upstream encoder, walks tags without the production
+    # gate, and decodes with the upstream reference. It enables no new
+    # production format and makes no pixel-correctness claim.
+    # The baseline's fault rows rely on Windows SEH (tests/seh_guard.c); the
+    # non-Windows fallback does not catch signals and no non-Windows baseline
+    # was measured, so the probe is registered on Windows only.
+    if(WIN32)
+        add_executable(test_decode_phase3b0
+            test_decode_phase3b0.cpp
+            seh_guard.c
+            ${CMAKE_SOURCE_DIR}/upstream/Example/readavi.cpp
+            ${CMAKE_SOURCE_DIR}/upstream/Example/mp4reader.cpp
+            ${CMAKE_SOURCE_DIR}/upstream/Example/fileio.cpp)
+        target_compile_definitions(test_decode_phase3b0 PRIVATE _ALLOCATOR=1)
+        target_link_libraries(test_decode_phase3b0 PRIVATE HyperCine::Decoder hypercine_wavelet CFHDCodecStatic psapi)
+        # Issue #16 S2: the probe writes its regenerated JSON output into the build
+        # tree and verifies the committed pinned fixtures and baseline facts, so a
+        # test run never rewrites tracked evidence.
+        add_test(NAME test_decode_phase3b0 COMMAND test_decode_phase3b0
+            "${CMAKE_CURRENT_BINARY_DIR}/phase3b0_results"
+            "${CMAKE_SOURCE_DIR}/tests/fixtures/phase3b0"
+            "${CMAKE_SOURCE_DIR}")
+        set_tests_properties(test_decode_phase3b0 PROPERTIES TIMEOUT 1800)
+
+        # Issue #16 S4: Phase 3B-2R FIELDPLUS/GOP-2 reference model (research
+        # harness). Runs the temporal arithmetic vectors and compares the frozen
+        # upstream-CPU decoder frame hashes against pinned research fixtures.
+        # It enables no production format and makes no pixel-correctness claim.
+        # No non-Windows run has been measured, so it is registered on Windows
+        # only, as the S2 probe is.
+        add_executable(test_decode_phase3b2r test_decode_phase3b2r.cpp)
+        target_compile_definitions(test_decode_phase3b2r PRIVATE _ALLOCATOR=1)
+        target_link_libraries(test_decode_phase3b2r PRIVATE HyperCine::Decoder hypercine_wavelet CFHDCodecStatic psapi)
+        add_test(NAME test_decode_phase3b2r_math COMMAND test_decode_phase3b2r --math)
+        add_test(NAME test_decode_phase3b2r_reference COMMAND test_decode_phase3b2r --reference-smoke
+            "${CMAKE_SOURCE_DIR}")
+        set_tests_properties(test_decode_phase3b2r_reference PROPERTIES TIMEOUT 180)
+    endif()
 else()
     # test_transform_wavelet above deliberately stays: it compiles the frozen
     # WaveletDemo helper sources but links no SDK archive.
+    add_executable(test_wavelet_sdk_off test_wavelet_sdk_off.cpp)
+    target_link_libraries(test_wavelet_sdk_off PRIVATE hypercine_wavelet)
+    add_test(NAME wavelet_sdk_off COMMAND test_wavelet_sdk_off)
+    set_tests_properties(wavelet_sdk_off PROPERTIES LABELS "build-contract" TIMEOUT 30)
+
     hypercine_test_needs_sdk(
         test_codec_roundtrip test_yuy2_stability test_avi_sample)
+    if(WIN32)
+        hypercine_test_needs_sdk(test_decode_phase3b0 test_decode_phase3b2r)
+    endif()
 endif()
 
 # 4. Phase 1A CUDA wavelet transform test
@@ -154,7 +286,19 @@ if(HYPERCINE_ENABLE_CUDA)
         test_cuda_wavelet.cpp
     )
     target_link_libraries(test_cuda_wavelet PRIVATE hypercine_core)
+    if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+        target_compile_definitions(test_cuda_wavelet PRIVATE HYPERCINE_CUDA_TEST_FAULT_INJECTION=1)
+    endif()
     add_test(NAME test_cuda_wavelet COMMAND test_cuda_wavelet)
+
+    add_executable(test_cuda_device_selection
+        test_cuda_device_selection.cpp
+    )
+    target_link_libraries(test_cuda_device_selection PRIVATE hypercine_wavelet CFHDCodecStatic)
+    add_test(NAME test_cuda_device_selection COMMAND test_cuda_device_selection)
+    # Exit 77 is the explicit named single-device skip; a two-device host
+    # (or --require-two-devices) must select every enumerated device and pass.
+    set_tests_properties(test_cuda_device_selection PROPERTIES SKIP_RETURN_CODE 77)
 endif()
 
 
@@ -169,7 +313,27 @@ if(HYPERCINE_ENABLE_CUDA AND TARGET CFHDCodecStatic)
 
     add_executable(test_hybrid_roundtrip test_hybrid_roundtrip.cpp)
     target_link_libraries(test_hybrid_roundtrip PRIVATE hypercine_wavelet CFHDCodecStatic)
+    if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+        target_compile_definitions(test_hybrid_roundtrip PRIVATE HYPERCINE_CUDA_TEST_FAULT_INJECTION=1)
+    endif()
     add_test(NAME test_hybrid_roundtrip COMMAND test_hybrid_roundtrip)
+    if(HYPERCINE_CUDA_TEST_FAULT_INJECTION)
+        # Required instrumented qualification entry: fails if the fault-injection
+        # suites are absent or skipped instead of passing as a generic roundtrip.
+        add_test(NAME cuda_fault_injection_qualification
+                 COMMAND test_hybrid_roundtrip --require-fault-injection)
+        set_tests_properties(cuda_fault_injection_qualification PROPERTIES
+            LABELS "cuda;fault-injection")
+    elseif(CMAKE_NM)
+        # Ordinary production archive: no test seam symbols may leak into it.
+        add_test(NAME cuda_production_library_no_test_symbols
+                 COMMAND ${CMAKE_COMMAND}
+                         "-DNM=${CMAKE_NM}"
+                         "-DARCHIVE=$<TARGET_FILE:hypercine_wavelet>"
+                         -P "${CMAKE_CURRENT_SOURCE_DIR}/check_cuda_prod_symbols.cmake")
+        set_tests_properties(cuda_production_library_no_test_symbols PROPERTIES
+            LABELS "cuda;abi")
+    endif()
 
     add_executable(test_phase2a test_phase2a.cpp)
     target_link_libraries(test_phase2a PRIVATE hypercine_wavelet CFHDCodecStatic)
