@@ -219,7 +219,7 @@ is a separate producer/consumer model, not the synchronous CPU picture path.
 
 ### Concurrency and safety distinction
 
-The GoPro SDK decoder has reproducible success-status / pixel-output divergence on certain hosts and worker topologies. The closed [Windows investigation #120](https://github.com/louis-0hrs/HyperCine/issues/120) records the quarantine decision, not a decoder fix or qualification. The [Linux investigation #159](https://github.com/louis-0hrs/HyperCine/issues/159) and the [wavelet dependency investigation #160](https://github.com/louis-0hrs/HyperCine/issues/160) remain open, independently of GPU encoder parity. Limiting workers may change whether the bug manifests but is not a causal fix. Code-level explanations remain hypotheses unless reproduced by controlled diagnostics.
+The GoPro SDK decoder has reproducible success-status / pixel-output divergence on certain hosts and worker topologies. The closed [Windows investigation #120](https://github.com/louis-0hrs/HyperCine/issues/120) records the quarantine decision, not a decoder fix or qualification. The closed [Linux investigation #159](https://github.com/louis-0hrs/HyperCine/issues/159) records bounded diagnostics, not pixel qualification. The [wavelet dependency investigation #160](https://github.com/louis-0hrs/HyperCine/issues/160) remains open, independently of GPU encoder parity. Limiting workers may change whether the bug manifests but is not a causal fix. Code-level explanations remain hypotheses unless reproduced by controlled diagnostics.
 
 
 ---

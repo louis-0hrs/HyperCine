@@ -17,6 +17,13 @@
 //   neither    - neither cached nor base is available; the call is refused (-1)
 //   tie        - two cached types are eligible; the lowest index is chosen
 //
+// The S29 preflight cases additionally pin select_preflight_memory_type(), the
+// helper that fills DeviceInfo::host_memory_type_index/host_memory_cached for
+// both discovery and an opened session: the cached [0x6, 0xe] probe, the
+// permitted non-cached fallback (cached=false, not refused), the no-type
+// sentinel, and a per-buffer mask that excludes the preferred type while the
+// preflight report still names it.
+//
 // No wall-clock value is measured or claimed here. The timed A2 run is a
 // separate gate (test_vulkan_host_cached_memory). The selector's post-warmup
 // calls are still checked against poisoned outputs and an independent CPU
@@ -49,6 +56,14 @@ struct MatrixCase {
     uint32_t mask;
     uint32_t flags[8];
     int32_t expected;
+};
+
+struct PreflightCase {
+    const char* name;
+    uint32_t n;
+    uint32_t flags[8];
+    uint32_t expected_index;
+    bool expected_preferred;
 };
 
 // Independent reference implementation of the two-pass policy. It is deliberately
@@ -111,6 +126,64 @@ int main() {
     };
 
     for (const MatrixCase& c : cases) run_matrix_case(c);
+
+    // S29 preflight report: both DeviceInfo producers (discovery and the opened
+    // session) report the selector's choice across ALL memory types through
+    // select_preflight_memory_type(). These portable cases pin the permitted
+    // non-cached fallback, the no-type sentinel and the review probe
+    // [0x6, 0xe] -> index 1 / cached, and keep the preflight fact distinct from
+    // a per-buffer mask that excludes the preferred type.
+    const PreflightCase preflight_matrix[] = {
+        // Review probe flags: base-only 0, base+cached 1 -> cached type wins.
+        {"cached", 2, {kBase, kBaseCached}, 1, true},
+        // No type carries HOST_CACHED: the session stays permitted and the
+        // report names the base fallback with cached=false.
+        {"noncached_fallback", 2, {kBase, kBase}, 0, false},
+        // Cached-but-not-coherent is not a valid copy-out type: base fallback.
+        {"not_coherent", 2, {kBase, kVisible | kCached}, 0, false},
+        // No host-visible coherent type at all: sentinel and cached=false.
+        {"none", 2, {kDeviceLocal, 0u}, 0xFFFFFFFFu, false},
+    };
+    uint64_t preflight_cases = 0;
+    for (const PreflightCase& c : preflight_matrix) {
+        const hypercine::vulkan::admission::PreflightMemoryChoice got =
+            hypercine::vulkan::admission::select_preflight_memory_type(
+                c.n, c.flags, kBase, kCached);
+        ++preflight_cases;
+        ++g_checks;
+        const bool ok = got.type_index == c.expected_index &&
+                        got.preferred == c.expected_preferred;
+        std::printf("SELECTOR preflight=%s n=%u expected_index=%u actual_index=%u "
+                    "expected_cached=%d actual_cached=%d %s\n",
+                    c.name, c.n, c.expected_index, got.type_index,
+                    c.expected_preferred ? 1 : 0, got.preferred ? 1 : 0,
+                    ok ? "PASS" : "FAIL");
+        if (!ok) ++g_failures;
+    }
+    // Preflight vs per-buffer: the same [0x6, 0xe] device reports cached type 1
+    // across all types, yet a buffer whose mask excludes type 1 selects base
+    // type 0, and one allowing both selects type 1. The report must not be
+    // confused with the per-buffer choice in either direction.
+    {
+        const uint32_t probe_flags[2] = {kBase, kBaseCached};
+        const hypercine::vulkan::admission::PreflightMemoryChoice report =
+            hypercine::vulkan::admission::select_preflight_memory_type(
+                2, probe_flags, kBase, kCached);
+        const int32_t masked = hypercine::vulkan::admission::select_preferred_memory_type(
+            2, probe_flags, 0x1u, kBase, kCached, 0u);
+        const int32_t allowed = hypercine::vulkan::admission::select_preferred_memory_type(
+            2, probe_flags, 0x3u, kBase, kCached, 0u);
+        ++preflight_cases;
+        ++g_checks;
+        const bool ok = report.type_index == 1 && report.preferred &&
+                        masked == 0 && allowed == 1;
+        std::printf("SELECTOR preflight=versus_buffer_mask report_index=%u "
+                    "report_cached=%d masked_buffer=%d allowed_buffer=%d %s\n",
+                    report.type_index, report.preferred ? 1 : 0,
+                    static_cast<int>(masked), static_cast<int>(allowed),
+                    ok ? "PASS" : "FAIL");
+        if (!ok) ++g_failures;
+    }
 
     // Deterministic randomized parity: vary the advertised properties and the
     // per-buffer mask, then compare with the independent reference. No clocks.
@@ -190,17 +263,20 @@ int main() {
                 static_cast<unsigned long long>(measured_changed),
                 static_cast<unsigned long long>(measured_mismatches));
 
-    if (g_failures != 0 || parity_calls != 2048 || measured_calls != 512 ||
-        measured_changed != measured_calls || parity_mismatches != 0 ||
-        measured_mismatches != 0) {
-        std::printf("SELECTOR RESULT: FAIL (failures=%d parity=%llu measured_changed=%llu)\n",
-                    g_failures, static_cast<unsigned long long>(parity_calls),
+    if (g_failures != 0 || preflight_cases != 5 || parity_calls != 2048 ||
+        measured_calls != 512 || measured_changed != measured_calls ||
+        parity_mismatches != 0 || measured_mismatches != 0) {
+        std::printf("SELECTOR RESULT: FAIL (failures=%d preflight=%llu parity=%llu "
+                    "measured_changed=%llu)\n",
+                    g_failures, static_cast<unsigned long long>(preflight_cases),
+                    static_cast<unsigned long long>(parity_calls),
                     static_cast<unsigned long long>(measured_changed));
         return 1;
     }
 
-    std::printf("SELECTOR RESULT: PASS (6 matrix cases, %llu parity calls, "
-                "%llu poisoned-output calls, no wall-clock claim)\n",
+    std::printf("SELECTOR RESULT: PASS (6 matrix cases, %llu preflight cases, "
+                "%llu parity calls, %llu poisoned-output calls, no wall-clock claim)\n",
+                static_cast<unsigned long long>(preflight_cases),
                 static_cast<unsigned long long>(parity_calls),
                 static_cast<unsigned long long>(measured_calls));
     return 0;
