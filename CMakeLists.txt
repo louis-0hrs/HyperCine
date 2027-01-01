@@ -538,7 +538,7 @@ if(HYPERCINE_BUILD_TESTS)
         "${CMAKE_CURRENT_SOURCE_DIR}/include")
     add_test(NAME inverse_spatial_multilevel COMMAND test_inverse_spatial_multilevel)
     set_tests_properties(inverse_spatial_multilevel PROPERTIES
-        LABELS "cpu;wavelet;contract")
+        LABELS "cpu;wavelet;contract" TIMEOUT 60)
 
     # Issue #47: pin the scalar CPU arithmetic witness on a synthetic flat
     # 4:2:2 fixture. No wire-contract or Metal claim.
