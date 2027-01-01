@@ -236,8 +236,13 @@ def control_sealing_provenance(tool, root):
 
 def control_sha_sidecar(tool, root):
     args = sealed(tool, root)
-    (root / 'stages/stage_observations.json.sha256').write_text(
-        '0' * 64 + '  stage_observations.json\n', encoding='ascii')
+    path = root / 'stages/stage_observations.json.sha256'
+    digest = base.digest(root / 'stages/stage_observations.json')['sha256']
+    # Wrong digest with a literal LF ending, then the valid digest under a
+    # different file name with a literal CRLF ending: both must still refuse.
+    path.write_bytes(b'0' * 64 + b'  stage_observations.json\n')
+    expect_refusal('SHA sidecar differs', tool.verify, args)
+    path.write_bytes(digest.encode('ascii') + b'  other_observations.json\r\n')
     expect_refusal('SHA sidecar differs', tool.verify, args)
 
 
@@ -467,6 +472,18 @@ class StageSealTests(unittest.TestCase):
         result = contract.verify(arguments(root, 'verify'))
         self.assertEqual(result['reference_result'], 'PASS')
         self.assertEqual(result['release_gate'], 'OWNER_REVIEW_REQUIRED')
+
+    def test_literal_lf_and_crlf_sidecars_verify(self):
+        for ending in (b'\n', b'\r\n'):
+            with self.subTest(ending=ending):
+                root = self.fresh_tree()
+                args = sealed(contract, root)
+                sidecars = sorted(root.rglob('*.sha256'))
+                self.assertTrue(sidecars)
+                for sidecar in sidecars:
+                    line = sidecar.read_bytes().rstrip(b'\r\n')
+                    sidecar.write_bytes(line + ending)
+                self.assertEqual(contract.verify(args)['reference_result'], 'PASS')
 
     def test_every_registered_control_passes(self):
         for message, control in CONTROLS.items():
