@@ -25,6 +25,9 @@ add_executable(test_reference_oracle test_reference_oracle.cpp)
 add_test(NAME test_reference_oracle COMMAND test_reference_oracle)
 set_tests_properties(test_reference_oracle PROPERTIES LABELS "reference-oracle")
 
+# Issue #36 stage F1 helper checks are SDK-free and run on every platform.
+hypercine_register_format_corpus_helper_test()
+
 # Issue #16 S1: CPU/CUDA-off decoder facade contract. Also registered in the
 # standalone block, which returns before this file is included.
 add_executable(test_decoder_cpu test_decoder_cpu.cpp)
@@ -458,9 +461,6 @@ endif()
 if(WIN32 AND TARGET CFHDCodecStatic)
     add_executable(format_corpus_export ../tools/format_corpus_export.cpp)
     target_link_libraries(format_corpus_export PRIVATE CFHDCodecStatic bcrypt)
-    add_executable(test_format_corpus_export test_format_corpus_export.cpp)
-    target_link_libraries(test_format_corpus_export PRIVATE bcrypt)
-    add_test(NAME format_corpus_export_helpers COMMAND test_format_corpus_export)
     if(MSVC)
         target_compile_options(format_corpus_export PRIVATE /EHs)
     endif()

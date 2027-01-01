@@ -6,6 +6,7 @@
 import contextlib
 import hashlib
 import importlib.util
+import io
 import inspect
 import json
 import os
@@ -501,8 +502,159 @@ class InventoryTests(unittest.TestCase):
                 {'frame_index': 0, 'id': 'BGRA'}] * 112})
 
 
-class ComparisonVerificationTests(unittest.TestCase):
-    """Tiny synthetic files exercise integrity, never real codec qualification."""
+class ManifestReadTests(unittest.TestCase):
+    """Synthetic provenance documents; a reader may not load an unbounded path."""
+    def setUp(self):
+        self.temporary = tempfile.TemporaryDirectory(prefix='gop2-document-read-')
+        self.addCleanup(self.temporary.cleanup)
+        self.root = Path(self.temporary.name).resolve()
+        self.artifact = self.root / 'original_sdk.cfhd'
+        self.artifact.write_bytes(b'synthetic provenance bytes')
+        self.item = {'id': self.artifact.name, **module.digest(self.artifact)}
+        module.write_new(self.root / (self.artifact.name + '.json'), self.item)
+        (self.root / (self.artifact.name + '.sha256')).write_text(
+            self.item['sha256'] + '  ' + self.artifact.name + '\n', encoding='ascii')
+        module.write_new(self.root / 'manifest.json', {
+            'schema': 'hypercine.gop2.manifest/1', 'artifacts': [self.item],
+            'reference_status': 'MISSING'})
+        (self.root / 'manifest.json.sha256').write_text(
+            module.digest(self.root / 'manifest.json')['sha256'] + '  manifest.json\n',
+            encoding='ascii')
+
+    def document(self, name):
+        return self.root / name
+
+    def oversized(self, name, body=b'{}'):
+        self.document(name).write_bytes(body + b' ' * (module.MAX_DOCUMENT_BYTES + 1 - len(body)))
+
+    def test_oversized_manifest_refused_before_parsing(self):
+        # Valid JSON: only the read budget can refuse it, not the parser.
+        self.oversized('manifest.json',
+                       b'{"schema":"hypercine.gop2.manifest/1","artifacts":[]}')
+        with mock.patch.object(module.json, 'loads') as parse:
+            with self.assertRaisesRegex(ValueError, 'read budget'):
+                module.verify(self.root)
+        parse.assert_not_called()
+
+    def test_actual_document_boundary_is_inclusive(self):
+        budget = module.MAX_DOCUMENT_BYTES
+        self.assertEqual(budget, 4 * 1024 * 1024)
+        body = json.dumps({'schema': 'hypercine.gop2.manifest/1', 'artifacts': [self.item],
+                           'reference_status': 'MISSING'}).encode()
+        self.assertLess(len(body), budget)
+        self.document('manifest.json').write_bytes(body + b' ' * (budget - len(body)))
+        self.document('manifest.json.sha256').write_text(
+            module.digest(self.document('manifest.json'))['sha256'] + '  manifest.json\n',
+            encoding='ascii')
+        data, record = module.read_snapshot(self.root, 'manifest.json')
+        self.assertEqual(record['byte_length'], budget)
+        self.assertEqual(record['sha256'], hashlib.sha256(data).hexdigest())
+        self.assertEqual(module.verify(self.root)['verified_artifacts'], 1)
+
+    def test_oversized_artifact_sidecar_refused_before_parsing(self):
+        self.oversized(self.artifact.name + '.json')
+        with mock.patch.object(module.json, 'loads', wraps=json.loads) as parse:
+            with self.assertRaisesRegex(ValueError, 'read budget'):
+                module.verify(self.root)
+        # Only the manifest was parsed; the sidecar never reached the parser.
+        self.assertEqual(parse.call_count, 1)
+
+    def test_oversized_artifact_sha256_refused_before_comparison(self):
+        self.document(self.artifact.name + '.sha256').write_bytes(
+            b'0' * module.MAX_SHA256_BYTES + b'\n')
+        with self.assertRaisesRegex(ValueError, 'read budget'):
+            module.verify(self.root)
+
+    def test_growth_after_the_admission_check_refused_before_parsing(self):
+        payload = self.document('manifest.json').read_bytes()
+
+        def grow():
+            with self.document('manifest.json').open('ab') as writer:
+                writer.write(b' ' * 100)
+        with probe_reads('manifest.json', before_first=grow) as probes, \
+                mock.patch.object(module.json, 'loads') as parse:
+            with self.assertRaisesRegex(ValueError, 'grew beyond'):
+                module.verify(self.root)
+        parse.assert_not_called()
+        self.assertEqual(probes[0].returned, len(payload) + 1)
+
+    def test_provenance_document_is_read_once_through_the_pinned_chain(self):
+        unbounded = []
+        original_open = io.open
+        original_file = module.Directory.file
+
+        def counted_open(file, mode='r', *args, **kwargs):
+            # os.fdopen also routes through io.open, but by descriptor.
+            if isinstance(file, (str, bytes, os.PathLike)):
+                if Path(os.fsdecode(file)).name == 'manifest.json' and 'r' in mode:
+                    unbounded.append(mode)
+            return original_open(file, mode, *args, **kwargs)
+
+        read_once = []
+
+        @contextlib.contextmanager
+        def counted_file(directory, filename, create=False):
+            if filename == 'manifest.json' and not create:
+                read_once.append(filename)
+            with original_file(directory, filename, create=create) as stream:
+                yield stream
+
+        with mock.patch('io.open', counted_open), \
+                mock.patch.object(module.Directory, 'file', counted_file):
+            module.verify(self.root)
+        self.assertEqual(unbounded, [])
+        self.assertEqual(read_once, ['manifest.json'])
+
+    def test_symlinked_provenance_document_is_rejected(self):
+        target = self.root / 'unowned-manifest.json'
+        target.write_bytes(self.document('manifest.json').read_bytes())
+        linked = self.document('manifest.json')
+        linked.unlink()
+        try:
+            linked.symlink_to(target)
+        except (OSError, NotImplementedError):
+            self.skipTest('host cannot create a symlink')
+        with self.assertRaises(ValueError):
+            module.verify(self.root)
+
+    def test_nonregular_provenance_document_is_rejected(self):
+        self.document('manifest.json').unlink()
+        self.document('manifest.json').mkdir()
+        with self.assertRaises(ValueError):
+            module.verify(self.root)
+
+    def test_nested_artifact_sidecars_are_read_through_their_chain(self):
+        stages = self.root / 'stages'
+        stages.mkdir()
+        nested = stages / 'wavelet4_ll.i16le'
+        nested.write_bytes(b'synthetic nested band')
+        item = {'id': 'stages/wavelet4_ll.i16le', **module.digest(nested)}
+        module.write_new(stages / 'wavelet4_ll.i16le.json', item)
+        (stages / 'wavelet4_ll.i16le.sha256').write_text(
+            item['sha256'] + '  ' + nested.name + '\n', encoding='ascii')
+        self.document('manifest.json').unlink()
+        module.write_new(self.root / 'manifest.json', {
+            'schema': 'hypercine.gop2.manifest/1', 'artifacts': [self.item, item],
+            'reference_status': 'MISSING'})
+        (self.root / 'manifest.json.sha256').write_text(
+            module.digest(self.root / 'manifest.json')['sha256'] + '  manifest.json\n',
+            encoding='ascii')
+        self.assertEqual(module.verify(self.root)['verified_artifacts'], 2)
+        (stages / 'wavelet4_ll.i16le.sha256').write_bytes(
+            b'0' * module.MAX_SHA256_BYTES + b'\n')
+        with self.assertRaisesRegex(ValueError, 'read budget'):
+            module.verify(self.root)
+
+    def test_oversized_observations_refused_before_parsing(self):
+        self.oversized('observations.json', b'{"schema":"hypercine.gop2.observations/1"}')
+        with mock.patch.object(module.json, 'loads') as parse:
+            with self.assertRaisesRegex(ValueError, 'read budget'):
+                module.seal(self.root, self.artifact, self.artifact)
+        parse.assert_not_called()
+
+
+class ComparisonFixture(unittest.TestCase):
+    """A valid synthetic comparison tree, shared by the shape and read controls."""
     template_builds = 0
 
     @classmethod
@@ -614,6 +766,9 @@ class ComparisonVerificationTests(unittest.TestCase):
         self.assertEqual(artifact.with_name(artifact.name + '.sha256').read_text(encoding='ascii'),
                          item['actual']['sha256'] + '  ' + artifact.name + '\n')
 
+
+class ComparisonVerificationTests(ComparisonFixture):
+    """Tiny synthetic files exercise integrity, never real codec qualification."""
     def test_save_reseals_restored_item(self):
         item = self.index['comparisons'][0]
         original = item['input_sha256']
@@ -770,6 +925,40 @@ class ComparisonVerificationTests(unittest.TestCase):
         self.save()
         self.assert_item_sidecars(item)
         self.assertEqual(module.verify_comparison(self.root, self.refs)['mismatched'], 0)
+
+
+class ComparisonReadTests(ComparisonFixture):
+    """The comparison readers are bounded too; synthetic data is not a codec."""
+    def test_oversized_comparison_report_refused_before_parsing(self):
+        marker = b'unparsed-comparison-report'
+        (self.root / 'comparison.json').write_bytes(
+            b'{"marker":"' + marker + b'"}' + b' ' * module.MAX_DOCUMENT_BYTES)
+        with mock.patch.object(module.json, 'loads', wraps=json.loads) as parse:
+            with self.assertRaisesRegex(ValueError, 'read budget'):
+                module.verify_comparison(self.root, self.refs)
+        parsed = b''.join(argument if isinstance(argument, bytes) else str(argument).encode()
+                          for call in parse.call_args_list
+                          for argument in call.args[:1])
+        self.assertNotIn(marker, parsed)
+
+    def test_oversized_comparison_index_refused_before_parsing(self):
+        (self.root / 'comparison_index.json').write_bytes(
+            b'{}' + b' ' * module.MAX_DOCUMENT_BYTES)
+        with self.assertRaisesRegex(ValueError, 'read budget'):
+            module.verify_comparison(self.root, self.refs)
+
+    def test_oversized_comparison_index_sha256_refused_before_comparison(self):
+        (self.root / 'comparison_index.json.sha256').write_bytes(
+            b'0' * module.MAX_SHA256_BYTES + b'\n')
+        with self.assertRaisesRegex(ValueError, 'read budget'):
+            module.verify_comparison(self.root, self.refs)
+
+    def test_oversized_comparison_sidecar_refused_before_parsing(self):
+        item = self.index['comparisons'][0]
+        path = self.root / (item['artifact'] + '.json')
+        path.write_bytes(b'{}' + b' ' * module.MAX_DOCUMENT_BYTES)
+        with self.assertRaisesRegex(ValueError, 'read budget'):
+            module.verify_comparison(self.root, self.refs)
 
 
 if __name__ == '__main__':
