@@ -286,6 +286,29 @@ void NegativeBands(Prepared& fixture) {
     for (int value : {-1, IMAGE_NUM_BANDS, INT_MAX}) {
         auto bad = good; bad.band = value; RejectBoth(fixture, bad, "band");
     }
+    // Band indices are per-image, so a negative band whose subband formula
+    // still matches a prepared highpass position must be rejected on every
+    // deeper level, not only where the formula happens to go negative.
+    for (const auto& ref : fixture.refs) {
+        if (ref.lowpass || ref.band != 1 || ref.subband < 4) continue;
+        const int expected_subband = ref.subband;
+        AlignedVector<int16_t> level_data(static_cast<std::size_t>(ref.width) * ref.height, 3);
+        const auto level_good = Coeff(ref, level_data.data());
+        for (int value : {-1, -2, -3}) {
+            auto bad = level_good;
+            bad.band = value;
+            bad.subband = expected_subband + value - 1;
+            RejectBoth(fixture, bad, "negative band on deeper level");
+        }
+        // A per-image upper bound with a still-valid matching subband index.
+        const int upper = fixture.Image(ref)->num_bands;
+        if (expected_subband + upper - 1 < fixture.encoder->num_subbands) {
+            auto bad = level_good;
+            bad.band = upper;
+            bad.subband = expected_subband + upper - 1;
+            RejectBoth(fixture, bad, "band at image upper bound with matching subband");
+        }
+    }
     for (int value : {-1, 0, fixture.transforms[0]->num_levels + 1, TRANSFORM_MAX_LEVELS + 1, INT_MAX}) {
         auto bad = good; bad.level = value; RejectBoth(fixture, bad, "level");
     }
@@ -375,6 +398,142 @@ void NegativeBands(Prepared& fixture) {
     });
 }
 
+// AssembleEncodedPieces receives its pieces from callers and from GPU workers.
+// Their channel/level/band/subband must name one prepared band; otherwise a
+// payload is silently dropped (or appended twice) while assembly reports success.
+std::vector<EncodedPiece> EncodeAllBands(Prepared& fixture) {
+    std::vector<EncodedPiece> pieces;
+    for (const auto& ref : fixture.refs) {
+        IMAGE* image = fixture.Image(ref);
+        AlignedVector<int16_t> tight(static_cast<std::size_t>(ref.width) * ref.height);
+        const int stride = image->pitch / static_cast<int>(sizeof(PIXEL));
+        for (int y = 0; y < ref.height; ++y)
+            std::copy_n(image->band[ref.band] + static_cast<std::size_t>(y) * stride, ref.width,
+                        tight.data() + static_cast<std::size_t>(y) * ref.width);
+        const auto coeff = Coeff(ref, tight.data());
+        EncodedPiece piece;
+        Require(EncodeOneExternalBand(fixture.encoder, fixture.transforms, fixture.channels, coeff, &piece),
+                "assembly source band rejected: " + std::to_string(ref.level));
+        Require(piece.ok, "assembly source band is not byte aligned");
+        pieces.push_back(std::move(piece));
+    }
+    Require(static_cast<int>(pieces.size()) == static_cast<int>(fixture.refs.size()),
+            "assembly source piece count");
+    return pieces;
+}
+
+void RejectAssembly(Prepared& fixture, const std::vector<EncodedPiece>& pieces, const std::string& label) {
+    const Snapshot before(fixture);
+    const uint32_t frame_number = fixture.encoder->frame_number;
+    const auto* metadata = &fixture.encoder->metadata;
+    std::vector<uint8_t> global_meta, local_meta;
+    if (metadata->global.block && metadata->global.size)
+        global_meta.assign(static_cast<uint8_t*>(metadata->global.block),
+                           static_cast<uint8_t*>(metadata->global.block) + metadata->global.size);
+    if (metadata->local.block && metadata->local.size)
+        local_meta.assign(static_cast<uint8_t*>(metadata->local.block),
+                          static_cast<uint8_t*>(metadata->local.block) + metadata->local.size);
+    std::vector<EncodedPiece> copy = pieces;
+    const EntropyOutput out = AssembleEncodedPieces(fixture.encoder, fixture.transforms, fixture.channels,
+                                                   copy, false);
+    Require(!out.success && !out.error.empty() && out.bitstream.empty(), label + ": assembled invalid pieces");
+    Require(fixture.encoder->frame_number == frame_number, label + ": rejection consumed a frame number");
+    if (!global_meta.empty())
+        Require(std::memcmp(metadata->global.block, global_meta.data(), global_meta.size()) == 0,
+                label + ": rejection mutated global metadata");
+    if (!local_meta.empty())
+        Require(std::memcmp(metadata->local.block, local_meta.data(), local_meta.size()) == 0,
+                label + ": rejection mutated local metadata");
+    before.Check(fixture, label);
+    ++negatives;
+}
+
+void Assembly(Prepared& fixture) {
+    const std::vector<EncodedPiece> pieces = EncodeAllBands(fixture);
+    std::vector<EncodedPiece> good_pieces = pieces;
+    const EntropyOutput good = AssembleEncodedPieces(fixture.encoder, fixture.transforms, fixture.channels,
+                                                    good_pieces, true);
+    Require(good.success && good.byte_match && !good.bitstream.empty(),
+            "valid piece set did not assemble: " + good.error);
+    Require(good.band_count == static_cast<int>(pieces.size()), "assembled band count changed");
+    ++positives;
+
+    for (int channel : {-1, fixture.channels, INT_MAX}) {
+        auto bad = pieces; bad[0].channel = channel; RejectAssembly(fixture, bad, "assembly channel");
+    }
+    for (int level : {-1, 0, fixture.transforms[0]->num_levels + 1, INT_MAX}) {
+        auto bad = pieces; bad[0].level = level; RejectAssembly(fixture, bad, "assembly level");
+    }
+    for (int band : {-1, IMAGE_NUM_BANDS, INT_MAX}) {
+        auto bad = pieces; bad[1].band = band; RejectAssembly(fixture, bad, "assembly band");
+    }
+    std::size_t deeper_index = pieces.size();
+    for (std::size_t i = 0; i < pieces.size(); ++i) {
+        if (!pieces[i].lowpass && pieces[i].subband == 4) {
+            deeper_index = i;
+            break;
+        }
+    }
+    Require(deeper_index < pieces.size(), "assembly deeper-level band piece");
+    {
+        int upper = 0;
+        for (const auto& ref : fixture.refs) {
+            if (ref.channel == pieces[deeper_index].channel &&
+                ref.level == pieces[deeper_index].level && ref.subband == 4 && ref.band == 1) {
+                upper = fixture.Image(ref)->num_bands;
+                break;
+            }
+        }
+        Require(upper > 0, "assembly deeper-level image band count");
+        for (int value : {-1, -2, -3}) {
+            auto bad = pieces;
+            bad[deeper_index].band = value;
+            bad[deeper_index].subband = 4 + value - 1;
+            RejectAssembly(fixture, bad, "assembly negative band on deeper level");
+        }
+        auto bad = pieces;
+        bad[deeper_index].band = upper;
+        bad[deeper_index].subband = 4 + upper - 1;
+        RejectAssembly(fixture, bad, "assembly band at upper bound with matching subband");
+    }
+    auto bad = pieces; bad[1].subband++; RejectAssembly(fixture, bad, "assembly subband belongs to another band");
+    bad = pieces; bad[1].lowpass = true; RejectAssembly(fixture, bad, "assembly highpass marked lowpass");
+    bad = pieces; bad.push_back(bad[0]); RejectAssembly(fixture, bad, "duplicate prepared band");
+
+    // Every prepared band is required before frame or metadata mutation. An
+    // omitted piece must be rejected even when compare_serial is false.
+    for (std::size_t omitted = 0; omitted < pieces.size(); ++omitted) {
+        auto partial = pieces;
+        partial.erase(partial.begin() + static_cast<std::ptrdiff_t>(omitted));
+        RejectAssembly(fixture, partial, "omitted prepared piece " + std::to_string(omitted));
+    }
+    {
+        auto single = pieces;
+        single.resize(1);
+        RejectAssembly(fixture, single, "single piece of prepared set");
+    }
+    {
+        // Correlated negative control: same total count as the full set, with
+        // one prepared band omitted and another duplicated. Membership, not
+        // count alone, must still reject it.
+        auto replaced = pieces;
+        replaced.erase(replaced.begin() + 1);
+        replaced.push_back(replaced[0]);
+        RejectAssembly(fixture, replaced, "omitted piece with duplicate peer");
+    }
+
+    // The frozen SDK group extension carries per-call state, so a repeated
+    // assembly is not required to be byte-identical. A fresh, self-consistent
+    // encode after the rejections must still succeed.
+    std::vector<EncodedPiece> still_good = EncodeAllBands(fixture);
+    const EntropyOutput again = AssembleEncodedPieces(fixture.encoder, fixture.transforms, fixture.channels,
+                                                     still_good, true);
+    Require(again.success && again.byte_match && !again.bitstream.empty(),
+            "rejection poisoned later assembly: " + again.error);
+    Require(again.band_count == static_cast<int>(still_good.size()), "later assembly band count changed");
+    ++positives;
+}
+
 void RejectRefresh(Prepared& fixture, TRANSFORM** transforms, int channels, const std::string& label) {
     const RefreshSnapshot before(fixture);
     Require(!RefreshUpstreamPyramid(fixture.encoder, transforms, channels,
@@ -424,6 +583,7 @@ void NegativeRefresh(Prepared& fixture) {
 int main() {
     try {
         Prepared fixture;
+        Assembly(fixture);
         PositiveBands(fixture);
         NegativeBands(fixture);
         NegativeRefresh(fixture);
