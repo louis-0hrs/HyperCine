@@ -45,7 +45,18 @@ the finite indexed shape.
 | Transfer index | 8 MiB |
 | Manifest or trace consumed as metadata | 4 MiB |
 | Parsed packet | 128 MiB |
-| Any inventory or provenance artifact hashed by this tool | 128 MiB |
+| Any other inventory or provenance artifact hashed by this tool | 128 MiB |
+
+An indexed artifact whose exact leaf name is `manifest.json` or `trace.tsv` is
+admitted at the 4 MiB metadata ceiling wherever it is indexed, including in the
+inventory pin and the inventory hash. The class is keyed on the leaf name, not
+on the path's role: a packet whose own path ends in `manifest.json` is capped
+here at 4 MiB, while on the historical combined `#496`+`#474` tree the P6
+replay gate (#474) reads that packet at its declared extent up to 128 MiB. On
+that combined tree the SDK trace at `packets/trace.tsv` agrees at 4 MiB in
+both tools; on this branch's own base the P6 tool has no trace budget. That is
+a recorded limit of this verifier, not a corpus recommendation, and the
+combined-tree comparison does not accept `#474`.
 
 An indexed size is additionally an exact length. Reads use at most 64 KiB per
 request and at most one overflow-probe byte beyond the admitted extent. The
@@ -140,13 +151,17 @@ They do not require or mutate a private corpus.
 
 ## Remaining work and qualification limits
 
-The P6 replay gates still need their own correction. In
-`tools/p6_sdk_gap_gate.py` and `tools/p6_windows_sdk_gate.py`, the encoder receives
-original input paths after verification. A complete repair must copy verified
-input bytes into an exclusively owned staging directory and pass those copies
-to the child process. Reference manifests, traces, packets and transfer indexes
-must likewise be interpreted from hash-bound bounded snapshots. Merely bounding
-a later `read_bytes()` would leave the child-process handoff unprotected.
+The P6 replay gates now stage their verified inputs. In
+`tools/p6_sdk_gap_gate.py` and `tools/p6_windows_sdk_gate.py`, the encoder
+receives copies written into an exclusively owned staging directory inside the
+run; the verified corpus paths are never handed to the child. Reference
+manifests, traces, packets, transfer indexes and the capture source are read
+once with an explicit budget and interpreted from those same hash-bound bytes,
+so a replacement of the path after the gate started cannot change what it
+consumed. The correction and its controls are recorded in
+[the P6 gate snapshot and handoff receipt](validation/P6_GATE_SNAPSHOT_HANDOFF_364_20261210.md).
+That correction does not extend this document's own snapshot contract to other
+callers or qualify them beyond its stated controls.
 
 Other reader work listed in the parent audit remains open. This patch does not
 import the separate #361/#370 lineage or resolve its historical publication

@@ -53,6 +53,34 @@ Hosted workflows at those heads are green, but they run with CUDA disabled and
 neither compile nor execute the Phase 2 CUDA tests. They cannot substitute for
 native evidence in either direction.
 
+### Hardware status and evidence age (2026-12-19)
+
+The measurements in this document and in the October capability note are
+**historical records at the heads listed above**, not measurements of
+the then-current `main` (`1828a46`, 2026-12-19). This status record
+does not report a new native SM 5.2 gate run; every SM 5.2 result below
+keeps its dated source.
+
+The hardware boundary reported on 2026-10-25 for one test environment
+is that, since 2026-09-27, it had an NVIDIA A2 (SM 8.6) instead of a
+Tesla M4 ([#116
+comment](https://github.com/louis-0hrs/HyperCine/issues/116#issuecomment-6397885216)).
+On a host without an SM 5.2 device the native M4 gates in §6 (N1-N3, N5)
+are `BLOCKED_HARDWARE_MISSING`: not a skip and not a failure, and not
+replaceable by an A2 run, because SM 8.6 is not an SM 5.2 substitute.
+A separate Windows test environment reported one Tesla M4 on
+2026-12-19 (`nvidia-smi -L`; [dated presence report](https://github.com/louis-0hrs/HyperCine/issues/116#issuecomment-7860801118)).
+This is a device-presence report, not a new driver or runtime qualification;
+the `BLOCKED_HARDWARE_MISSING` status is host-specific and only each
+host's own device query decides it.
+
+The 8K 3-slot × 4-stream row stays **Unsupported (hard failure)** for the
+4 GiB-class M4 device: `state=FAIL`, `gate_exit=1`, never `SKIP` or `PASS`.
+`STRICT_FAILURE_CAPACITY_BOUND` remains the observed marker
+classification of that historical run, not a general root-cause proof;
+without an M4 run no new causal claim is made and no 8K envelope is
+inferred.
+
 ## 2. Gates that must stay separate
 
 A single green test count does not establish any of these gates. They are
@@ -116,7 +144,7 @@ These labels describe what evidence exists, not what customers may ship.
 | 4K UHD (3840×2160), 3 slots / 4 streams, host input, band-streamed D2H | **Diagnostic (strict gates)** | G0–G2 evidence at that configuration. |
 | 8K UHD (7680×4320), exactly 1 slot × 4 streams / 2 slots × 4 streams / 3 slots × 2 streams (device input, two frames) | **Diagnostic (strict gates), measured points only** | Three bounded runs; strict encoder/bitstream gates passed and the included PSNR gate happened to pass. Not an envelope, not repeated-stateful, no free-memory preflight. |
 | 8K UHD, any other slot/stream combination | **Unmeasured** | No evidence; not inferred from the three measured points. |
-| 8K UHD, 3 slots × 4 streams on a 4 GiB-class device | **Unsupported (hard failure)** | Measured request exceeds free memory; must fail, not skip. |
+| 8K UHD, 3 slots × 4 streams on a 4 GiB-class device | **Unsupported (hard failure)** | Measured request exceeds free memory; must fail (`state=FAIL`, `gate_exit=1`), never skip or pass. |
 | Any decoded-pixel / PSNR acceptance | **Blocked** | #120 oracle not qualified. |
 | Production decoder or NLE interoperability | **Out of scope** | No decoder promotion in #116. |
 | Performance acceptance | **Not measured on this class** | No SM 5.2 FPS claim exists. |

@@ -14,7 +14,6 @@ import hashlib
 import json
 from pathlib import Path
 import platform
-import re
 import os
 import shutil
 import struct
@@ -22,7 +21,7 @@ import subprocess
 import tempfile
 import sys
 import reference_sample as sample
-from validation_support import portable_command
+from validation_support import COMPILER_LABEL, portable_command
 
 ROOT = Path(__file__).resolve().parents[1]
 CORPUS = ROOT / 'tests/reference_corpus'
@@ -217,11 +216,8 @@ def compiler_info():
     to publishing an arbitrary --version banner.
     """
     configured = os.environ.get('HYPERCINE_TEST_COMPILER', '')
-    match = re.match(
-        r'^(MSVC|GNU|AppleClang|Clang|IntelLLVM|Intel|NVHPC) '
-        r'([0-9]{1,6}(?:[.][0-9]{1,6}){0,3})(?=$|[ (])',
-        configured)
-    return '%s %s' % match.groups() if match else 'NOT_RECORDED'
+    match = COMPILER_LABEL.match(configured)
+    return match.group() if match else 'NOT_RECORDED'
 
 
 class QuietArgumentParser(argparse.ArgumentParser):

@@ -10,6 +10,8 @@ import io
 import json
 import os
 from pathlib import Path, PurePosixPath, PureWindowsPath
+import signal
+import subprocess
 import sys
 import tempfile
 import threading
@@ -17,8 +19,10 @@ import unittest
 from unittest import mock
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "tools"))
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 import p6_writer_parity as gate
 import p6_output_paths as paths
+import validate_p6_output_integration as integration
 from test_p6_profile_measure import P6ProfileReportSafety
 
 
@@ -253,6 +257,12 @@ class OutputOwnership(unittest.TestCase):
         self.update_manifest()
         self.sentinel = self.root / "previous-evidence.bin"
         self.sentinel.write_bytes(b"retained evidence")
+        self.previous = self.root / "previous-run"
+        (self.previous / "filmscan3" / "samples").mkdir(parents=True)
+        (self.previous / "filmscan3" / "samples" / "frame_0000.cfhd").write_bytes(b"previous packet")
+        (self.previous / "filmscan3" / "samples" / "trace.json").write_bytes(b'{"frames": []}')
+        (self.previous / "report.json").write_bytes(b'{"status": "FAIL", "failures": ["previous"]}')
+        self.previous_before = self.tree(self.previous)
         self.args = argparse.Namespace(corpus=self.corpus, work=self.work,
             encoder=self.root / "synthetic-encoder", geometry="1080p-16f",
             profiles="filmscan3", max_frames=2, report=self.report)
@@ -266,9 +276,47 @@ class OutputOwnership(unittest.TestCase):
     def snapshot(self):
         return {p: gate.sha_file(p) for p in self.corpus.rglob("*") if p.is_file()}
 
+    def tree(self, directory):
+        return {p.relative_to(directory).as_posix(): gate.sha_file(p)
+                for p in sorted(directory.rglob("*")) if p.is_file()}
+
+    def foreign_evidence(self):
+        """Staging shapes an interrupted run leaves; this process owns neither."""
+        incomplete = self.root / ".hypercine-incomplete-999-0"
+        (incomplete / "nested").mkdir(parents=True)
+        (incomplete / "frame_0000.cfhd").write_bytes(b"prior interrupted frame")
+        (incomplete / "nested" / "trace.json").write_bytes(b"prior incomplete trace")
+        staged = self.root / (".p6-report-" + "0" * 32)
+        staged.mkdir()
+        (staged / "report.json").write_bytes(b"prior staged report")
+        return {p: self.tree(p) for p in (incomplete, staged)}
+
     def preserved(self, snapshot):
         self.assertEqual(snapshot, self.snapshot())
         self.assertEqual(self.sentinel.read_bytes(), b"retained evidence")
+        self.assertEqual(self.previous_before, self.tree(self.previous))
+
+    def preserved_foreign(self, evidence):
+        for path, before in evidence.items():
+            self.assertEqual(self.tree(path), before)
+
+    def tree_snapshot(self):
+        entries = {}
+        for path in sorted(self.root.rglob("*")):
+            relative = path.relative_to(self.root).as_posix()
+            if path.is_symlink():
+                entries[relative] = "link:" + os.readlink(path)
+            elif path.is_dir():
+                entries[relative] = "directory"
+            else:
+                entries[relative] = "file:" + gate.sha_file(path)
+        return entries
+
+    def refused_before_creation(self, emit=None):
+        before = self.tree_snapshot()
+        child = self.refused(emit)
+        self.assertEqual(self.tree_snapshot(), before)
+        return child
 
     def emit(self, command, **kwargs):
         output = Path(command[command.index("--quality") + 2])
@@ -313,6 +361,8 @@ class OutputOwnership(unittest.TestCase):
         report = json.loads(self.report.read_text())
         self.assertEqual(report["status"], "PASS")
         self.assertEqual(report["failures"], [])
+        self.assertEqual(set(report["profiles"]), {"filmscan3"})
+        self.assertEqual(report["profiles"]["filmscan3"]["requested_frames"], 2)
         self.assertTrue((self.work / "filmscan3" / "inputs" / "input_0000.bgra").is_file())
         self.assertTrue((self.work / "filmscan3" / "samples" / "trace.json").is_file())
         self.preserved(before)
@@ -340,8 +390,13 @@ class OutputOwnership(unittest.TestCase):
         old = self.work / "filmscan3" / "samples" / "frame_0000.cfhd"
         old.parent.mkdir(parents=True)
         old.write_bytes(b"previous sample")
+        stale = self.work / ".hypercine-incomplete-999-0"
+        stale.mkdir()
+        (stale / "frame_0000.cfhd").write_bytes(b"previous interrupted frame")
+        before = self.tree(self.work)
         self.refused().assert_not_called()
         self.assertEqual(old.read_bytes(), b"previous sample")
+        self.assertEqual(self.tree(self.work), before)
 
     def test_existing_work_file_is_not_replaced(self):
         self.work.write_bytes(b"previous file")
@@ -364,6 +419,35 @@ class OutputOwnership(unittest.TestCase):
                 self.args.work = work
                 self.refused().assert_not_called()
         self.assertFalse((self.corpus / "new-run").exists())
+
+    def test_resolved_corpus_root_is_rejected_through_aliased_spellings(self):
+        # S2 shapes not already exercised by #516's alias/new-run case: the
+        # destination's parent aliases a corpus subdirectory, or the retained
+        # corpus is spelled through an alias while the destination names the
+        # physical root. Each shape uses its own physical work leaf and its own
+        # pre-mutation inventory, so one case cannot mask another.
+        corpus_alias = self.root / "corpus-alias"
+        self.symlink(self.corpus, corpus_alias, directory=True)
+        subdirectory_alias = self.root / "subdirectory-alias"
+        self.symlink(self.base, subdirectory_alias, directory=True)
+        cases = (
+            ("parent-alias-subdirectory", self.corpus,
+             subdirectory_alias / "parent-alias-subdirectory-run", self.base),
+            ("corpus-alias-root", corpus_alias,
+             self.corpus / "corpus-alias-root-run", self.corpus),
+        )
+        for label, corpus, work, target in cases:
+            with self.subTest(label=label):
+                self.args.corpus = corpus
+                self.args.work = work
+                self.args.report = self.root / ("report-%s.json" % label)
+                before = self.snapshot()
+                with self.harness() as child:
+                    with self.assertRaisesRegex(SystemExit, "^work and corpus must be disjoint$"):
+                        gate._run(self.args)
+                child.assert_not_called()
+                self.preserved(before)
+                self.assertFalse((target / work.name).exists())
 
     def test_physical_corpus_ancestor_guard_does_not_depend_on_spelling(self):
         # Simulate a path-spelling comparison that misses a physical alias
@@ -401,15 +485,22 @@ class OutputOwnership(unittest.TestCase):
 
     def test_invalid_selectors_fail_before_any_output_creation(self):
         cases = [("profiles", value) for value in ("", "../filmscan3", "filmscan3,filmscan3", "C:escape", "filmscan3,")]
-        cases += [("geometry", value) for value in ("../1080p-16f", "a/b", "a\\b", "C:escape", "CON", "name.")]
+        cases += [("geometry", value) for value in (
+            "../1080p-16f", "a/b", "a\\b", "C:escape", "CON", "name.",
+            "_hidden", "-hidden", ".hidden")]
         cases += [("max_frames", value) for value in (0, -1)]
-        for field, value in cases:
+        for position, (field, value) in enumerate(cases):
             old = getattr(self.args, field)
+            old_work, old_report = self.args.work, self.args.report
+            self.args.work = self.root / ("refused-work-%d" % position)
+            self.args.report = self.root / ("refused-report-%d.json" % position)
             with self.subTest(field=field, value=value):
                 setattr(self.args, field, value)
-                self.refused().assert_not_called()
-                self.assertFalse(self.work.exists())
+                self.refused_before_creation().assert_not_called()
+                self.assertFalse(self.args.work.exists())
+                self.assertFalse(self.args.report.exists())
             setattr(self.args, field, old)
+            self.args.work, self.args.report = old_work, old_report
 
     def test_windows_special_report_components_are_rejected_portably(self):
         for name in ("NUL", "CON.json", "file:stream", "trailing.", "trailing "):
@@ -423,8 +514,24 @@ class OutputOwnership(unittest.TestCase):
             with self.subTest(value=value):
                 self.frames[0]["frame_index"] = value
                 self.update_manifest()
-                self.refused().assert_not_called()
+                self.refused_before_creation().assert_not_called()
                 self.assertFalse(self.work.exists())
+
+    def test_manifest_frame_pins_disagreeing_with_transfer_index_are_refused(self):
+        for field, value in (("input_byte_length", 65), ("sdk_sha256", "0" * 64)):
+            original = self.frames[0][field]
+            with self.subTest(field=field):
+                self.frames[0][field] = value
+                self.update_manifest()
+                before = self.tree_snapshot()
+                with self.harness() as child:
+                    with self.assertRaisesRegex(SystemExit, "disagrees with the transfer index"):
+                        gate._run(self.args)
+                child.assert_not_called()
+                self.assertEqual(self.tree_snapshot(), before)
+                self.assertFalse(self.work.exists())
+            self.frames[0][field] = original
+            self.update_manifest()
 
     def test_tampered_original_input_and_sdk_rejected_before_creation(self):
         folder = self.base / "frames" / "filmscan3-sequence-1920x1080" / "frame_0000"
@@ -433,7 +540,7 @@ class OutputOwnership(unittest.TestCase):
             original = path.read_bytes()
             with self.subTest(name=name):
                 path.write_bytes(bytes([99]) + original[1:])
-                self.refused().assert_not_called()
+                self.refused_before_creation().assert_not_called()
                 self.assertFalse(self.work.exists())
             path.write_bytes(original)
 
@@ -443,18 +550,66 @@ class OutputOwnership(unittest.TestCase):
         for rel in ("../escape", "C:escape", "a\\b", "/absolute", "a//b", "NUL"):
             with self.subTest(rel=rel):
                 path.write_bytes(original + (rel + "\t1\t" + "0" * 64 + "\n").encode("ascii"))
-                self.refused().assert_not_called()
+                self.refused_before_creation().assert_not_called()
                 self.assertFalse(self.work.exists())
 
     def test_encoder_failure_does_not_publish_or_echo_untrusted_child_text(self):
         def failed(command, **kwargs):
-            output = Path(command[command.index("--quality") + 2])
-            output.mkdir()
-            (output / "frame_0000.cfhd").write_bytes(b"partial owned data")
+            # A failed child can still leave a complete-looking trace; the
+            # non-zero status alone must publish nothing and echo no text.
+            self.emit(command, **kwargs)
             return mock.Mock(returncode=17, stderr="status=PASS credential=SYNTHETIC_CHILD_CANARY")
         self.refused(failed).assert_called_once()
         self.assertFalse(self.report.exists())
         self.assertNotIn("SYNTHETIC_CHILD_CANARY", self.stdout.getvalue() + self.stderr.getvalue())
+
+    def test_truncated_trace_never_publishes_a_report(self):
+        def truncated(command, **kwargs):
+            done = self.emit(command, **kwargs)
+            output = Path(command[command.index("--quality") + 2])
+            (output / "trace.json").write_bytes(b'{"frames": [{"frame_index": 0')
+            return done
+        self.refused(truncated).assert_called_once()
+        self.assertFalse(self.report.exists())
+        self.assertEqual((self.work / "filmscan3" / "samples" / "trace.json").read_bytes(),
+                         b'{"frames": [{"frame_index": 0')
+
+    def test_foreign_staging_evidence_survives_a_published_run(self):
+        evidence = self.foreign_evidence()
+        with self.harness():
+            self.assertEqual(gate._run(self.args), 0)
+        self.preserved_foreign(evidence)
+        self.assertEqual(json.loads(self.report.read_text())["status"], "PASS")
+
+    def test_foreign_staging_evidence_survives_a_refused_run(self):
+        evidence = self.foreign_evidence()
+        self.work.mkdir()
+        (self.work / "previous.bin").write_bytes(b"previous evidence")
+        self.refused().assert_not_called()
+        self.preserved_foreign(evidence)
+
+    def test_main_failure_preserves_foreign_staging_previous_run_and_report(self):
+        evidence = self.foreign_evidence()
+        before = self.snapshot()
+        original = gate.Directory.file
+        @contextlib.contextmanager
+        def fail(directory, name, create=False):
+            if create and name == "input_0001.bgra":
+                raise OSError("injected write failure")
+            with original(directory, name, create=create) as stream:
+                yield stream
+        argv = ["p6_writer_parity.py", "--corpus", str(self.corpus),
+                "--work", str(self.work), "--encoder", str(self.args.encoder),
+                "--geometry", self.args.geometry, "--profiles", self.args.profiles,
+                "--max-frames", str(self.args.max_frames), "--report", str(self.report)]
+        with mock.patch.object(sys, "argv", argv), \
+                mock.patch.object(gate.Directory, "file", fail), self.harness() as child:
+            with self.assertRaises(SystemExit):
+                gate.main()
+        child.assert_not_called()
+        self.assertFalse(self.report.exists())
+        self.preserved(before)
+        self.preserved_foreign(evidence)
 
     def test_input_copy_write_failure_preserves_prior_evidence(self):
         original = gate.Directory.file
@@ -568,18 +723,25 @@ class OutputOwnership(unittest.TestCase):
 
     def test_transfer_index_growth_rejected_before_parsing_or_work_creation(self):
         index = self.corpus / "TRANSFER_SHA256.tsv"
-        limit = index.stat().st_size
+        original = index.read_bytes()
+        limit = len(original)
+        before = self.tree_snapshot()
         def grow():
             with index.open("ab") as writer:
                 writer.write(b"extra" * 20)
-        with mock.patch.object(gate, "MAX_TRANSFER_INDEX_BYTES", limit), \
-                probe_reads(index.name, before_first=grow) as probes, \
-                mock.patch.object(gate, "parse_transfer_index") as parse, self.harness() as child:
-            with self.assertRaisesRegex(ValueError, "grew beyond"):
-                gate._run(self.args)
+        try:
+            with mock.patch.object(gate, "MAX_TRANSFER_INDEX_BYTES", limit), \
+                    probe_reads(index.name, before_first=grow) as probes, \
+                    mock.patch.object(gate, "parse_transfer_index") as parse, self.harness() as child:
+                with self.assertRaisesRegex(ValueError, "grew beyond"):
+                    gate._run(self.args)
+        finally:
+            index.write_bytes(original)
         parse.assert_not_called()
         child.assert_not_called()
         self.assertFalse(self.work.exists())
+        self.assertFalse(self.report.exists())
+        self.assertEqual(self.tree_snapshot(), before)
         self.assertEqual(probes[0].returned, limit + 1)
 
     def test_transfer_index_parser_and_report_hash_share_the_same_snapshot(self):
@@ -595,23 +757,30 @@ class OutputOwnership(unittest.TestCase):
 
     def test_manifest_growth_after_fstat_rejected_before_json_or_work(self):
         manifest = self.base / "manifest.json"
-        length = manifest.stat().st_size
+        original = manifest.read_bytes()
+        length = len(original)
+        before = self.tree_snapshot()
         def grow():
             with manifest.open("ab") as writer:
                 writer.write(b" " * 100)
-        with probe_reads(manifest.name, before_first=grow) as probes, \
-                mock.patch.object(gate.json, "loads") as parse, self.harness() as child:
-            with self.assertRaisesRegex(ValueError, "grew beyond"):
-                gate._run(self.args)
+        try:
+            with probe_reads(manifest.name, before_first=grow) as probes, \
+                    mock.patch.object(gate.json, "loads") as parse, self.harness() as child:
+                with self.assertRaisesRegex(ValueError, "grew beyond"):
+                    gate._run(self.args)
+        finally:
+            manifest.write_bytes(original)
         parse.assert_not_called()
         child.assert_not_called()
         self.assertFalse(self.work.exists())
+        self.assertFalse(self.report.exists())
+        self.assertEqual(self.tree_snapshot(), before)
         self.assertEqual(probes[0].returned, length + 1)
 
     def test_transfer_manifest_trace_and_packet_budgets_are_enforced(self):
         for constant in ("MAX_TRANSFER_INDEX_BYTES", "MAX_MANIFEST_BYTES", "MAX_INPUT_BYTES", "MAX_PACKET_BYTES"):
             with self.subTest(budget=constant), mock.patch.object(gate, constant, 1):
-                self.refused().assert_not_called()
+                self.refused_before_creation().assert_not_called()
                 self.assertFalse(self.work.exists())
         with mock.patch.object(gate, "MAX_TRACE_BYTES", 1):
             self.refused().assert_called_once()
@@ -660,6 +829,60 @@ class OutputOwnership(unittest.TestCase):
         data = b"artifact.bin\t" + b"9" * 10000 + b"\t" + b"0" * 64 + b"\n"
         with self.assertRaisesRegex(SystemExit, "invalid transfer size/hash"):
             gate.parse_transfer_index(data)
+
+    def test_overlong_transfer_size_rejected_before_work_creation(self):
+        index = self.corpus / "TRANSFER_SHA256.tsv"
+        original = index.read_bytes()
+        before = self.tree_snapshot()
+        try:
+            index.write_bytes(b"artifact.bin\t" + b"9" * 10000 + b"\t" + b"0" * 64 + b"\n")
+            self.refused_before_creation().assert_not_called()
+            self.assertFalse(self.work.exists())
+            self.assertFalse(self.report.exists())
+        finally:
+            index.write_bytes(original)
+        self.assertEqual(self.tree_snapshot(), before)
+
+
+class PeerPairLifecycle(unittest.TestCase):
+    """Bounded timeout/early-exit/partial-launch controls for the peer pair."""
+
+    def test_lifecycle_control_bounds_timeout_early_exit_and_partial_launch(self):
+        with tempfile.TemporaryDirectory(prefix="p6-pair-lifecycle-") as temporary:
+            root = Path(temporary).resolve()
+            timed_out, early, partial = integration.lifecycle_control(root)
+        self.assertGreaterEqual(timed_out, 1.5)
+        self.assertLess(timed_out, 20.0)
+        self.assertLess(early, 20.0)
+        self.assertLess(partial, 20.0)
+
+    def test_lifecycle_control_is_bound_to_process_tree_termination(self):
+        # Causal mutation: without tree termination the peer's inherited-pipe
+        # child survives and the control must go red.
+        if os.name == "nt":
+            mutation = mock.patch.object(integration, "_process_job", lambda: None)
+        else:
+            mutation = mock.patch.object(integration.os, "killpg", lambda *args: None)
+        with tempfile.TemporaryDirectory(prefix="p6-pair-mutant-") as temporary:
+            root = Path(temporary).resolve()
+            try:
+                with mutation, self.assertRaisesRegex(
+                        integration.IntegrationFailure, "left an owned child alive"):
+                    integration.lifecycle_control(root, cleanup_timeout=0.5)
+            finally:
+                for path in root.rglob("child-*.pid"):
+                    self._kill_orphan(int(path.read_text(encoding="ascii")))
+
+    @staticmethod
+    def _kill_orphan(pid):
+        if os.name == "nt":
+            subprocess.run(["taskkill", "/F", "/PID", str(pid)],
+                           stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        else:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except OSError:
+                pass
 
 
 if __name__ == "__main__":

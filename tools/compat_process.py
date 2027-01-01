@@ -425,7 +425,8 @@ def _windows_open_pipe(kernel):
     return _WindowsPipe(kernel)
 
 
-def _run_windows(argv, timeout, stdout_limit, discard_stdout=False):
+def _run_windows(argv, timeout, stdout_limit, discard_stdout=False,
+                 reject_any_stderr=False):
     process = kernel = job = None
     streams = []
     output = bytearray()
@@ -470,6 +471,10 @@ def _run_windows(argv, timeout, stdout_limit, discard_stdout=False):
                     # stdout bytes never enter memory or a public receipt.
                     if index == 0 and discard_stdout:
                         continue
+                    if index == 1 and reject_any_stderr:
+                        # Fail on the first captured stderr byte; the payload is
+                        # never retained, so a flood cannot grow this process.
+                        raise ToolFailure('tool stderr not permitted')
                     counts[index] += len(chunk)
                     if counts[index] > stdout_limit:
                         raise ToolFailure('tool output limit exceeded')
@@ -597,7 +602,8 @@ def _supervise(control_fd, argv):
         signal.pause()
 
 
-def _run_posix(argv, timeout, stdout_limit, discard_stdout=False):
+def _run_posix(argv, timeout, stdout_limit, discard_stdout=False,
+               reject_any_stderr=False):
     anchor = None
     control_r = control_w = None
     streams = []
@@ -669,6 +675,10 @@ def _run_posix(argv, timeout, stdout_limit, discard_stdout=False):
                     # stderr retains the caller's finite byte cap.
                     if key.data == 'out' and discard_stdout:
                         continue
+                    if key.data == 'err' and reject_any_stderr:
+                        # Fail on the first captured stderr byte; the payload is
+                        # never retained, so a flood cannot grow this process.
+                        raise ToolFailure('tool stderr not permitted')
                     counts[key.data] += len(chunk)
                     if counts[key.data] > stdout_limit:
                         raise ToolFailure('tool output limit exceeded')
@@ -750,20 +760,26 @@ def _run_posix(argv, timeout, stdout_limit, discard_stdout=False):
     return bytes(output)
 
 
-def run_bounded(argv, timeout=15.0, stdout_limit=65536, *, discard_stdout=False):
+def run_bounded(argv, timeout=15.0, stdout_limit=65536, *, discard_stdout=False,
+                reject_any_stderr=False):
     """Run a contained tool. Opt-in discard drains stdout without storing it.
 
     stdout_limit remains a mandatory, positive bound for stderr even in
-    discard mode. Inherited pipes, timeouts, nonzero exits and cleanup errors
+    discard mode. Opt-in reject_any_stderr fails on the first stderr byte
+    instead of accepting a payload up to that bound; the bytes are never
+    retained or returned, and the caller receives only a fixed failure
+    category. Inherited pipes, timeouts, nonzero exits and cleanup errors
     remain fail-closed. No unbounded bytes are returned to the caller.
     """
     if not (type(timeout) in (int, float) and 0 < timeout <= 120 and
             type(stdout_limit) is int and 0 < stdout_limit <= 134217728 and
-            type(discard_stdout) is bool):
+            type(discard_stdout) is bool and type(reject_any_stderr) is bool):
         raise ToolFailure('invalid tool budget')
     if os.name == 'nt':
-        return _run_windows(argv, timeout, stdout_limit, discard_stdout)
-    return _run_posix(argv, timeout, stdout_limit, discard_stdout)
+        return _run_windows(argv, timeout, stdout_limit, discard_stdout,
+                            reject_any_stderr)
+    return _run_posix(argv, timeout, stdout_limit, discard_stdout,
+                      reject_any_stderr)
 
 
 if __name__ == '__main__':
