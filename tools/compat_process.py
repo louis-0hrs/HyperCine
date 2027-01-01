@@ -429,6 +429,7 @@ def _run_windows(argv, timeout, stdout_limit, discard_stdout=False,
                  reject_any_stderr=False):
     process = kernel = job = None
     streams = []
+    stdin_fds = []
     output = bytearray()
     primary = pending_interrupt = None
     cleanup_failed = containment_unconfirmed = False
@@ -442,12 +443,28 @@ def _run_windows(argv, timeout, stdout_limit, discard_stdout=False,
         if not isinstance(exc, Exception) and pending_interrupt is None:
             pending_interrupt = exc
 
+    def close_stdin():
+        # Pop before closing so a failed close is never retried on a reused fd.
+        while stdin_fds:
+            fd = stdin_fds.pop(0)
+            try:
+                os.close(fd)
+            except BaseException as exc:
+                cleanup_error(exc)
+
     try:
         kernel, job = _windows_job()
         streams.append(_windows_open_pipe(kernel))
         streams.append(_windows_open_pipe(kernel))
-        process = subprocess.Popen(argv, stdin=subprocess.DEVNULL, stdout=streams[0].writer,
+        # Windows NUL is a character device that MSVCRT reports as a tty, so
+        # an interactive tool can mistake it for a console (CPython 3.14
+        # _pyrepl then spins on console APIs). A pipe whose writer closes at
+        # spawn gives the child an empty, non-console stdin that reaches EOF.
+        stdin_read, stdin_write = os.pipe()
+        stdin_fds.extend((stdin_read, stdin_write))
+        process = subprocess.Popen(argv, stdin=stdin_read, stdout=streams[0].writer,
                                    stderr=streams[1].writer, creationflags=0x4, bufsize=0)
+        close_stdin()
         for stream in streams:
             stream.close_writer()
         if not kernel.AssignProcessToJobObject(job, int(process._handle)):
@@ -499,6 +516,7 @@ def _run_windows(argv, timeout, stdout_limit, discard_stdout=False,
         pending_interrupt = exc
     finally:
         end = time.monotonic() + 2.0
+        close_stdin()
         if job is not None:
             try:
                 if not kernel.CloseHandle(job):

@@ -27,7 +27,7 @@ void ValidateFilmScan3Geometry(FilmScan3Geometry g) {
             + " = " + std::to_string(static_cast<std::size_t>(g.width) * static_cast<std::size_t>(g.height))
             + " px > " + std::to_string(kMaxPlaneElements) + " px");
     const auto pixels=static_cast<std::size_t>(g.width)*g.height;
-    if (g.sample_capacity_bytes > 8*pixels+16384)
+    if (g.sample_capacity_bytes > FilmScan3SampleCapacity(pixels))
         throw std::length_error("FilmScan3 sample capacity exceeds geometric bound");
 }
 // Frozen CG709 conversion semantics from hybrid_kernels.cu, kept SDK-free.
@@ -60,6 +60,83 @@ Planes ConvertFilmScan3Bgra(const uint8_t* input, std::size_t bytes, int width, 
     }
     return out;
 }
+#if defined(__ARM_NEON)
+namespace {
+int16x8_t ScaleCg709Pixels(uint8x8_t pixels) {
+    return vreinterpretq_s16_u16(vshll_n_u8(pixels, 6));
+}
+
+template <int Cr, int Cg, int Cb, int Offset>
+int16x8_t Cg709ChannelNeon(int16x8_t r, int16x8_t g, int16x8_t b) {
+    // SQDMULH doubles the signed product, then takes the high 16 bits
+    // without rounding. With pixels shifted by 6 (and no possible product
+    // saturation), this is exactly floor(((pixel << 7) * coeff) / 65536),
+    // including the negative chroma terms.
+    auto v = vqaddq_s16(vqdmulhq_n_s16(r, Cr), vqdmulhq_n_s16(g, Cg));
+    v = vqaddq_s16(v, vqdmulhq_n_s16(b, Cb));
+    v = vshlq_n_s16(v, 2); // wrap before interpreting again as signed
+    v = vqaddq_s16(v, vdupq_n_s16(Offset));
+    v = vqaddq_s16(v, vdupq_n_s16(16383));
+    const auto nonnegative = vqsubq_u16(vreinterpretq_u16_s16(v), vdupq_n_u16(16383));
+    return vreinterpretq_s16_u16(vshrq_n_u16(vshlq_n_u16(nonnegative, 2), 6));
+}
+
+uint8x8_t EvenCg709Pixels(uint8x16_t pixels) {
+    return vuzp_u8(vget_low_u8(pixels), vget_high_u8(pixels)).val[0];
+}
+} // namespace
+
+namespace detail {
+void ConvertCg709NeonRow(const uint8_t* src, int width, int16_t* y, int16_t* cr, int16_t* cb) {
+    int x = 0;
+    for (; x <= width - 16; x += 16) {
+        const auto bgra = vld4q_u8(src + static_cast<std::size_t>(x) * 4);
+        const auto b = bgra.val[0], g = bgra.val[1], r = bgra.val[2];
+        // Stores are kept separate: vst1q_s16 is a function-like macro on
+        // Apple arm64, so template commas must not appear inside its argument.
+        const auto ylo = Cg709ChannelNeon<1499, 5029, 507, 1024>(
+            ScaleCg709Pixels(vget_low_u8(r)), ScaleCg709Pixels(vget_low_u8(g)),
+            ScaleCg709Pixels(vget_low_u8(b)));
+        vst1q_s16(y + x, ylo);
+        const auto yhi = Cg709ChannelNeon<1499, 5029, 507, 1024>(
+            ScaleCg709Pixels(vget_high_u8(r)), ScaleCg709Pixels(vget_high_u8(g)),
+            ScaleCg709Pixels(vget_high_u8(b)));
+        vst1q_s16(y + x + 8, yhi);
+        const auto re = ScaleCg709Pixels(EvenCg709Pixels(r));
+        const auto ge = ScaleCg709Pixels(EvenCg709Pixels(g));
+        const auto be = ScaleCg709Pixels(EvenCg709Pixels(b));
+        const auto vcr = Cg709ChannelNeon<3596, -3268, -327, 8192>(re, ge, be);
+        vst1q_s16(cr + x / 2, vcr);
+        const auto vcb = Cg709ChannelNeon<-827, -2768, 3596, 8192>(re, ge, be);
+        vst1q_s16(cb + x / 2, vcb);
+    }
+    // Current frame geometry has width divisible by 128; keep the row kernel
+    // correct for any even width without reading SIMD lanes beyond the row.
+    for (; x < width; ++x) {
+        const auto* p = src + static_cast<std::size_t>(x) * 4;
+        const int b = p[0], g = p[1], r = p[2];
+        y[x] = static_cast<int16_t>(ReferenceChannel(r, g, b, 1499, 5029, 507, 1024));
+        if (!(x & 1)) {
+            cr[x / 2] = static_cast<int16_t>(ReferenceChannel(r, g, b, 3596, -3268, -327, 8192));
+            cb[x / 2] = static_cast<int16_t>(ReferenceChannel(r, g, b, -827, -2768, 3596, 8192));
+        }
+    }
+}
+
+Planes ConvertFilmScan3BgraNeon(const uint8_t* input, std::size_t bytes, int width, int height,
+                              std::size_t stride) {
+    ValidateFilmScan3Input(input, bytes, width, height, stride);
+    Planes out{Plane(width, height), Plane(width / 2, height), Plane(width / 2, height)};
+    for (int y = 0; y < height; ++y) {
+        ConvertCg709NeonRow(input + static_cast<std::size_t>(height - 1 - y) * stride, width,
+            out[0].pixels.data() + static_cast<std::size_t>(y) * out[0].stride,
+            out[1].pixels.data() + static_cast<std::size_t>(y) * out[1].stride,
+            out[2].pixels.data() + static_cast<std::size_t>(y) * out[2].stride);
+    }
+    return out;
+}
+} // namespace detail
+#endif
 // Native planes-domain contract. The BGRA path converts into exactly this
 // layout; accepting any other shape or an out-of-range sample would let the
 // native entry encode something the converted entry can never produce.
@@ -77,12 +154,26 @@ void ValidateFilmScan3Planes(const Planes& planes, FilmScan3Geometry geometry) {
         // before Forward, so both entries reach the wavelet with one contract.
         detail::ValidateWaveletInput(plane,0);
         for (int y=0;y<plane.height;++y) {
+#if defined(__APPLE__) && defined(__aarch64__) && defined(__ARM_NEON) && defined(__apple_build_version__)
+            const auto* row=plane.pixels.data()+static_cast<std::size_t>(y)*plane.stride;
+            // AppleClang vectorizes this unsigned maximum on arm64. Negative
+            // words convert to [32768,65535]. Skip the pitch padding.
+            uint16_t maximum=0;
+            for (int x=0;x<plane.width;++x)
+                maximum=std::max(maximum,static_cast<uint16_t>(row[x]));
+            if (maximum>1024)
+                throw std::invalid_argument(
+                    "FilmScan3 plane sample is outside the 10-bit code range [0,1024]");
+#else
+            // Keep the original loop elsewhere. MSVC x64 emits a slower
+            // scalar dependency chain for the maximum (see #844).
             for (int x=0;x<plane.width;++x) {
                 const int value=plane.pixels[static_cast<std::size_t>(y)*plane.stride+x];
                 if (value<0 || value>1024)
                     throw std::invalid_argument(
                         "FilmScan3 plane sample is outside the 10-bit code range [0,1024]");
             }
+#endif
         }
     }
 }

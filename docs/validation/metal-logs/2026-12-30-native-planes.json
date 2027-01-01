@@ -1,0 +1,113 @@
+{
+  "executables": {
+    "cpu": "31415397546cd7e90a6e4644065ae50586fad801f72f4d755ec2ddcb6c1ffeaa",
+    "metal": "de515ca61fc84c581c0b2cd237bcf26ea9e803a4f08083a7ef778fd7a8e40996"
+  },
+  "metal_inputs": [
+    "bgra",
+    "native-p10"
+  ],
+  "native_guid_control": true,
+  "ordered_sha256": "68d5a4c10a0d448f04bd35b84affa9911c5f8410692a30a1b55125b0c2553a8a",
+  "rows": [
+    {
+      "count": 1,
+      "geometry": "3840x2160-1f",
+      "packets_sha256": "88596adf5ceec9933a3f3c0b3f7f87d8dd5baed362dc78e89315901a4bc6c6a5",
+      "quality": "low",
+      "trace_sha256": "a51145f2a38ff8f791b9840b6d197af8a30bb927b1410e5d433e97fb0cb64032"
+    },
+    {
+      "count": 1,
+      "geometry": "3840x2160-1f",
+      "packets_sha256": "a4db2a740439de980d1c36d15d5de378da5f4812fda818b3066f5710247a2574",
+      "quality": "medium",
+      "trace_sha256": "04c9fb5bca08cd58cf5169aaf21ea5eb5f14e6dbc5ef953f129172df096f87de"
+    },
+    {
+      "count": 1,
+      "geometry": "3840x2160-1f",
+      "packets_sha256": "802c6fd77cfc5f66208fbe9b363313917d96b87e490ddab24b33ed4414455e68",
+      "quality": "high",
+      "trace_sha256": "15f6cb2013a27356be7773e13b61ba287d48be5b01b5ccb6606d5bc9ce8206d0"
+    },
+    {
+      "count": 1,
+      "geometry": "3840x2160-1f",
+      "packets_sha256": "548e82005db138d58dcec122e2a0e2fcd738668a4dde6f7ba0cb3b86784db7a7",
+      "quality": "filmscan1",
+      "trace_sha256": "ef7e8bd541e44fc89229b5320200b7a06f608ba893daf4a4826b2decf5aada57"
+    },
+    {
+      "count": 1,
+      "geometry": "3840x2160-1f",
+      "packets_sha256": "8ea4ce212cb7ccc1e3711c33ecd552643b77affe36d8d73ad500c67e5988248f",
+      "quality": "filmscan2",
+      "trace_sha256": "f41799de0497b8d8c97ffd186a40153927278320def037493918a6bf8527795e"
+    },
+    {
+      "count": 1,
+      "geometry": "3840x2160-1f",
+      "packets_sha256": "1db27f73cf09b4161dc88954f39d5330600b0423ac24b4aa5e8906a3f906c602",
+      "quality": "filmscan3",
+      "trace_sha256": "1286a17ee64c0619c3b6598cfaaf4c068495222cbd836b01a1fa5cd2de437ed1"
+    },
+    {
+      "count": 16,
+      "geometry": "1080p-16f",
+      "packets_sha256": "0f1136e9dee6b97d02aa092205220dcd98417b1029de9740f6f257fd72591cac",
+      "quality": "low",
+      "trace_sha256": "14d5d5491ed4d8f821044414dd90e7ff10f2dc8313f263f8429dc6356e64923c"
+    },
+    {
+      "count": 16,
+      "geometry": "1080p-16f",
+      "packets_sha256": "aec784f00f82c39fa0ee862bb71364ad9694ae0bad77231284db899ea6c58966",
+      "quality": "medium",
+      "trace_sha256": "bcf37983055414db09532cc886432de9d68956128e0f95ebe30f71210ce2b032"
+    },
+    {
+      "count": 16,
+      "geometry": "1080p-16f",
+      "packets_sha256": "0bd37f1f65a498b21dad2b328fbeb36056d1dd11adcf1789621dd0d2f5949bbd",
+      "quality": "high",
+      "trace_sha256": "d025b94049c9264375fd32450b7ae10c4aa8c20eb958a985772cfb0ad7ab846d"
+    },
+    {
+      "count": 16,
+      "geometry": "1080p-16f",
+      "packets_sha256": "3e08efed59a3c43cf5c06e38fb9dd9e11184328ad42143482eb77606687de8e0",
+      "quality": "filmscan1",
+      "trace_sha256": "8c1c653679144b47be1e877c6e5686bc0fd777e1ff1e7aa3517a394439ab9010"
+    },
+    {
+      "count": 16,
+      "geometry": "1080p-16f",
+      "packets_sha256": "ab6fc9ef57329ac46bbd7de105c7dbf05d6e8e4277bdb2d41d3c3c2202f7ad8b",
+      "quality": "filmscan2",
+      "trace_sha256": "e3425785590cc9edb956780c7a10ce972fb0b87abf9a9e8addd8154e5f295170"
+    },
+    {
+      "count": 16,
+      "geometry": "1080p-16f",
+      "packets_sha256": "a88214730aa1cb9934dde927121d06cc1aa88a88c37aba3b934bc0fc6a1b9b7f",
+      "quality": "filmscan3",
+      "trace_sha256": "385b8994330a1c673cff0da192a5bfc6467cea2f296f6a03a4650dca81e8aca3"
+    },
+    {
+      "count": 120,
+      "geometry": "sequence-120f",
+      "packets_sha256": "41bed4fc5e38fa9252297fb515985a878af02d2f45c3eb89ab3a1df02d0a45de",
+      "quality": "filmscan2",
+      "trace_sha256": "73ff08af95fa0529bb6e9eac6c5a19ba2446999bf5341808bdf1055186da8469"
+    },
+    {
+      "count": 120,
+      "geometry": "sequence-120f",
+      "packets_sha256": "424e694325b40a352d9537e6d4cb36b4b78b53c4d4fe3c0093775773d7a98710",
+      "quality": "filmscan3",
+      "trace_sha256": "a64550be6dc7f6c85c358acb4bb2969688cb3e60ef36d767ba2832ad80da6f5e"
+    }
+  ],
+  "transfer_sha256": "2343a5efae40590de81cc87b275fce382cc59565f3ae4689f21cc83f48218205"
+}

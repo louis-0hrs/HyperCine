@@ -14,9 +14,11 @@
 
 #include <cstddef>
 #include <cstdio>
+#include <cstdlib>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
+#include <limits>
 #include <ostream>
 #include <string>
 
@@ -28,12 +30,44 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <psapi.h>
 #else
 #include <cerrno>
 #include <sys/stat.h>
 #endif
 
 namespace hypercine::bench {
+
+// Process peak resident set size in bytes, or 0 when this platform has no
+// measurement. 0 means "unavailable", never a measured zero.
+inline std::size_t PeakResidentBytes() {
+#if defined(_WIN32)
+    PROCESS_MEMORY_COUNTERS counters{};
+    if (GetProcessMemoryInfo(GetCurrentProcess(), &counters, sizeof(counters))) {
+        return counters.PeakWorkingSetSize;
+    }
+    return 0;
+#elif defined(__linux__)
+    std::ifstream status("/proc/self/status");
+    std::string line;
+    static constexpr const char prefix[] = "VmHWM:";
+    while (std::getline(status, line)) {
+        if (line.compare(0, sizeof(prefix) - 1, prefix) != 0) continue;
+        const char* first = line.c_str() + sizeof(prefix) - 1;
+        while (*first == ' ' || *first == '\t') ++first;
+        char* end = nullptr;
+        const unsigned long long kib = std::strtoull(first, &end, 10);
+        if (end == first || kib == 0 ||
+            kib > std::numeric_limits<std::size_t>::max() / 1024u) {
+            return 0;
+        }
+        return static_cast<std::size_t>(kib) * 1024u;
+    }
+    return 0;
+#else
+    return 0;
+#endif
+}
 
 inline void WriteCompilerField(std::ostream& out, const char* indent = "    ") {
 #if defined(HYPERCINE_BENCH_COMPILER)

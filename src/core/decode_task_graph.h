@@ -19,6 +19,12 @@
 
 namespace hypercine::detail {
 
+#ifdef HYPERCINE_DECODE_TASK_GRAPH_TEST_HOOK
+// Publication CV wait attempts by this thread (both input overloads).
+// Snapshot inside the callback to exclude scheduler and other workers' waits.
+std::size_t input_wait_attempts_for_test() noexcept;
+#endif
+
 // Synthetic infrastructure only: no codec profile is qualified by this module.
 enum class GraphProfile { Synthetic, Unsupported };
 enum class TaskState { Pending, Ready, Running, Completed, Failed, Canceled };
@@ -201,12 +207,52 @@ public:
     // This span is untyped. It does not check channel, band or plane extent.
     BufferVersion input(std::size_t index) const;
 
+    // Typed read of one declared input, admitted by the producer relation
+    // rather than by the ordinal alone (S1, issue #195; the reported case is
+    // band 0, but every band uses this contract). The untyped input() above
+    // addresses the i-th declared input, so a consumer that declares
+    // {band 1, band 0} and reads index 0 is handed band 1 under the name
+    // band 0. `expected` is the producer key this consumer claims for the
+    // edge, and that key -- not the declared position -- is the relation.
+    //
+    // `index` still bounds the request: it must name a declared ordinal of
+    // this consumer, so a caller cannot probe an edge it never declared. The
+    // key then selects the edge among those declared inputs. An ordinal whose
+    // producer is another key does not veto a declared key: the order in
+    // TaskSpec::inputs was never the publication's identity.
+    //
+    // Fail-closed. A key that no declared input names returns an empty view:
+    // a producer of another band is never handed out under this name, and no
+    // payload byte is exposed. Stop, the first recorded error and a stale
+    // generation apply the same precedence as input(): the view is empty even
+    // when that source already published a version.
+    BufferVersion input(std::size_t index, const TaskKey& expected) const;
+
+    // Bounded consumer wait for the declared producer `expected` (S1). Same
+    // parking, deadline and precedence as wait_for_input(index, timeout):
+    // stop or the first error throws PublicationTimeout before any version is
+    // considered. Two fail-closed additions. A key that no declared input
+    // names is not an edge of this consumer and is never published for it, so
+    // it throws PublicationTimeout without parking. A version that is not a
+    // jointly valid owned buffer of this generation does not release the
+    // caller either: it keeps waiting, so a typed wait cannot surface bytes
+    // that the typed read would refuse.
+    void wait_for_input(std::size_t index, const TaskKey& expected,
+                        std::chrono::milliseconds timeout) const;
+
+    // Read-only probe of the typed edge. True only when `expected` names a
+    // declared input and that producer holds a jointly valid owned buffer of
+    // this generation while the generation is still open. Same fail-closed
+    // answer as input_published(index) for stop, error and an undeclared key.
+    bool input_published(std::size_t index, const TaskKey& expected) const;
+
     // Plane publication (T4). Copies into graph-owned storage before the version
     // release-store, like publish(). The caller may free `data` when this
     // returns. Not a publication, and does not wake a waiter or charge the
     // budget, when the signed-plane extent is illegal, the node key is not a
-    // Y/V/U wavelet5 band or the wavelet4 lowpass, or the copy would exceed the
-    // generation budget. Channel and band are the node key, not a caller tag.
+    // Y/V/U wavelet5 or wavelet4 band or the wavelet2 lowpass (level 2, band 0),
+    // or the copy would exceed the generation budget. Channel and band are the
+    // node key, not a caller tag.
     // A later legal publish of the same task is still admitted.
     bool publish_plane(const void* data, std::size_t bytes, std::uint32_t width,
                        std::uint32_t height, std::size_t pitch) const noexcept;
@@ -265,11 +311,19 @@ struct TaskSpec {
     std::function<bool()> published{};
 };
 
-// Three SDK channels (Y, V, U) times four wavelet5 bands times the 2 MiB plane
-// cap is 24 MiB of owned input, plus one 2 MiB lowpass. Synthetic ceiling for
-// one generation, not a frame cache and not a licence to overlap generations.
+// Two-stage spatial->temporal chain ceiling (#144 slice 4). One generation may
+// retain, per SDK channel (Y, V, U), four wavelet5 bands, four wavelet4 bands
+// (the spatial lowpass is one of the temporal inputs) and one wavelet2 lowpass.
+// At the 2 MiB plane cap that is 3 * (4 + 4) * 2 MiB + 3 * 2 MiB = 54 MiB of
+// owned storage: a synthetic ceiling for the two-stage chain, not a frame cache
+// and not a licence to overlap generations. The previous 26 MiB ceiling was
+// sized for the spatial stage alone and refuses a real padded two-stage chain,
+// which retains up to 31,363,203 bytes for all three channels. A tighter
+// GraphLimits::generation_budget_bytes value is honored; a larger one is
+// clamped down to this ceiling; zero admits no owned publication.
 inline constexpr std::size_t kPlaneGenerationBudget =
-    (24u * 1024u * 1024u) + (2u * 1024u * 1024u);
+    (3u * 4u * 2u * 1024u * 1024u) + (3u * 4u * 2u * 1024u * 1024u) +
+    (3u * 2u * 1024u * 1024u);
 
 // Graph-owned copies are read by later SIMD consumers that require 32-byte
 // data alignment (kS3PlaneAlign). std::vector<unsigned char> does not promise
@@ -320,9 +374,10 @@ struct GraphLimits {
     // way to make a decoder graph lax -- a graph that publishes keeps the rule.
     bool require_published_output = true;
     // T4. Ceiling for graph-owned publication, typed and untyped alike. The
-    // absolute maximum is kPlaneGenerationBudget; a smaller value is a tighter
-    // cap; a larger value is clamped down to it; zero admits no owned publication
-    // of any kind. The decision and the charge both live in
+    // absolute maximum is the two-stage kPlaneGenerationBudget (54 MiB); a
+    // smaller value is a tighter cap; a larger value is clamped down to it;
+    // zero admits no owned publication of any kind. The decision and the charge
+    // both live in
     // commit_copy_locked(), which every publication path calls, so a plain
     // publish() pays exactly like publish_plane(). This comment previously said
     // untyped publish() did not spend the budget -- true before BUDGET-ALL, false
@@ -436,6 +491,17 @@ private:
                         std::chrono::milliseconds timeout) const;
     BufferVersion input(std::size_t node, std::size_t input) const;
     bool input_published(std::size_t node, std::size_t input) const;
+    // S1 (issue #195). mutex_ must be held. Resolves a typed read to the
+    // producer index of this node's declared input. `input` must name a
+    // declared ordinal and `expected` must name one of this node's declared
+    // inputs; no_node when either is false, so no caller can address an edge
+    // it did not declare. The key, not `input`, selects the edge.
+    std::size_t source_of_locked(std::size_t node, std::size_t input,
+                                const TaskKey& expected) const;
+    BufferVersion input(std::size_t node, std::size_t input, const TaskKey& expected) const;
+    void wait_for_input(std::size_t node, std::size_t input, const TaskKey& expected,
+                        std::chrono::milliseconds timeout) const;
+    bool input_published(std::size_t node, std::size_t input, const TaskKey& expected) const;
     // mutex_ must be held. Empty unless the generation is open and `source`
     // holds one jointly valid owned buffer of this generation.
     BufferVersion admitted_input(const Node& source) const;

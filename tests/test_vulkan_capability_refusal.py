@@ -194,15 +194,15 @@ def row_format_contract(probe, fake_dir, filmscan3):
         shutil.rmtree(cwd, ignore_errors=True)
 
     check_probe(probe, ["--use-color", "width_1"], env, EXPECT_USE_THREW,
-                expect_error="invalid color input", label="format_contract/width_1")
+                expect_error="color request rejected: color-width-too-small", label="format_contract/width_1")
     check_probe(probe, ["--use-color", "stride"], env, EXPECT_USE_THREW,
-                expect_error="stride too small", label="format_contract/stride")
+                expect_error="color request rejected: source-stride-too-small", label="format_contract/stride")
     check_probe(probe, ["--use-color", "bytes"], env, EXPECT_USE_THREW,
-                expect_error="input bytes too small", label="format_contract/bytes")
+                expect_error="color request rejected: source-bytes-too-small", label="format_contract/bytes")
     check_probe(probe, ["--use-wavelet", "h"], env, EXPECT_USE_THREW,
-                expect_error="invalid wavelet dimensions", label="format_contract/wavelet_h")
+                expect_error="horizontal wavelet request rejected: width-too-small", label="format_contract/wavelet_h")
     check_probe(probe, ["--use-wavelet", "v"], env, EXPECT_USE_THREW,
-                expect_error="invalid wavelet dimensions", label="format_contract/wavelet_v")
+                expect_error="vertical wavelet request rejected: height-too-small", label="format_contract/wavelet_v")
 
 
 def row_memory_type(probe, fake_dir, filmscan3):
@@ -231,7 +231,7 @@ def row_queue_family(probe, fake_dir, filmscan3):
 
 ROWS = (
     ("no_device", "no Vulkan physical devices", row_no_device),
-    ("format_contract", "invalid color input", row_format_contract),
+    ("format_contract", "color request rejected: color-width-too-small", row_format_contract),
     ("memory_type", "no host-visible memory type", row_memory_type),
     ("queue_family", "no compute-capable queue family", row_queue_family),
 )
