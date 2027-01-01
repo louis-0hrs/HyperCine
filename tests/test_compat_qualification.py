@@ -1416,6 +1416,16 @@ class ProcessControls(unittest.TestCase):
             with self.subTest(executable=type(executable).__name__):
                 self.assertEqual(run_bounded(executable, timeout=5), b'')
 
+    def test_stdin_is_empty_and_not_a_console(self):
+        # Windows NUL is a character device that MSVCRT reports as a tty, so an
+        # interactive child would mistake it for a console (CPython 3.14's
+        # _pyrepl spins on console APIs and floods stderr past the byte cap).
+        script = ("import sys\n"
+                  "data = sys.stdin.buffer.read()\n"
+                  "print(sys.stdin.isatty(), len(data))\n")
+        expected = b'False 0\n' if sys.platform != 'win32' else b'False 0\r\n'
+        self.assertEqual(self.run_tool(script, timeout=5), expected)
+
     def test_hanging(self):
         with self.assertRaisesRegex(ValueError, '^tool timeout$'):
             self.run_tool('import time; time.sleep(60)', timeout=0.2)
@@ -2647,6 +2657,39 @@ class WindowsCleanupModelControls(unittest.TestCase):
         self.assertEqual(kwargs['stdout'], 1001)
         self.assertEqual(kwargs['stderr'], 1002)
         self.assertTrue(self.out.closed and self.err.closed)
+
+    def test_non_console_stdin_pipe_is_passed_and_closed_after_spawn(self):
+        closed = []
+        with mock.patch('compat_process.os.pipe', return_value=(77, 78)), \
+             mock.patch('compat_process.os.close', side_effect=closed.append):
+            self.assertEqual(self.execute(), b'')
+        self.assertEqual(self.mocks[2].call_args.kwargs['stdin'], 77)
+        self.assertEqual(closed, [77, 78])
+
+    def test_stdin_pipe_is_closed_when_launch_fails(self):
+        self.mocks[2].side_effect = OSError('PRIVATE_LAUNCH_CANARY')
+        closed = []
+        with mock.patch('compat_process.os.pipe', return_value=(77, 78)), \
+             mock.patch('compat_process.os.close', side_effect=closed.append):
+            with self.assertRaises(compat_process.ToolFailure) as caught:
+                self.execute()
+        self.assertEqual(caught.exception.primary_category, 'tool launch failed')
+        self.assertNotIn('PRIVATE_LAUNCH_CANARY', str(caught.exception))
+        self.assertEqual(closed, [77, 78])
+
+    def test_stdin_close_failure_still_closes_the_other_end_and_fails_closed(self):
+        closed = []
+        def close(fd):
+            closed.append(fd)
+            if fd == 77:
+                raise OSError('PRIVATE_CLOSE_CANARY')
+        with mock.patch('compat_process.os.pipe', return_value=(77, 78)), \
+             mock.patch('compat_process.os.close', side_effect=close):
+            with self.assertRaises(compat_process.ToolFailure) as caught:
+                self.execute()
+        self.assertTrue(caught.exception.cleanup_failed)
+        self.assertNotIn('PRIVATE_CLOSE_CANARY', str(caught.exception))
+        self.assertEqual(closed, [77, 78])
 
     def test_job_close_failure_never_returns_bytes_and_retains_owner(self):
         self.kernel.CloseHandle.return_value = 0
