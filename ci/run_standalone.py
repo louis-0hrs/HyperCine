@@ -186,6 +186,10 @@ REQUIRED = {
     # task-graph guard would stay green in the standalone gate.
     'test_rca195_band0_relation_contract',
     'qualification_report_contract', 'cuda_output_dir_platform_contract',
+    # #789 HOLD: the portable output-dir contract never skips, so losing its
+    # registration must not leave the strict inventory green; the live symlink
+    # arm stays a separate platform-required skip (77).
+    'cuda_filmscan3_output_dir_negative',
     'windows_reference_process_contract',
     'windows_sdk_corpus_contract', 'windows_sdk_snapshot_contract',
     'windows_sdk_snapshot_optimized',
@@ -691,6 +695,7 @@ REQUIRED_COMMAND_SPECS = {
     'cpu_host_encoder_packets': (('{target:test_cpu_host_encoder_packets}',), ('cpu', 'decoder',), 180),
     'test_decoder_cpu': (('{target:test_decoder_cpu}',), ('cpu', 'decoder',), 60),
     'cuda_output_dir_platform_contract': (('{python}', '-B', '{source}/tests/test_cuda_output_dir_platform.py',), ('cuda', 'no-gpu', 'output-dir', 'platform-required',), 120),
+    'cuda_filmscan3_output_dir_negative': (('{python}', '-B', '{source}/tests/validate_cuda_filmscan3_output_dir.py', '--arm', 'portable'), ('cuda', 'output-dir', 'no-gpu'), 120),
     'dialect_capability_proof': (('{target:test_dialect_capability_proof}',), ('api', 'cpu',), 60),
     'encoder_backend_selection_contract': (('{target:test_encoder_backend_selection}', 'contract',), ('cpu', 'encoder', 'session',), 180),
     'encoder_backend_session_packets': (('{target:test_encoder_backend_selection}', 'packets',), ('cpu', 'encoder', 'session',), 180),
