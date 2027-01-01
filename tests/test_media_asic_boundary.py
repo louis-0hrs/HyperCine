@@ -28,6 +28,7 @@ import re
 import subprocess
 import tempfile
 import unittest
+from unittest import mock
 
 ROOT = Path(__file__).resolve().parents[1]
 DOC_PATH = ROOT / 'docs' / 'architecture' / 'MEDIA_ASIC_BOUNDARY.md'
@@ -485,6 +486,16 @@ class MediaAsicBoundary(unittest.TestCase):
         self.doc_text = DOC_PATH.read_text(encoding='utf-8')
         self.record = json.loads(RECORD_PATH.read_text(encoding='utf-8'))
 
+    def symlink(self, target, link, target_is_directory=False):
+        # Creating a link needs a privilege a Windows host may not grant; the
+        # synthetic symlink arms cannot run there and an error would misreport it.
+        try:
+            os.symlink(target, link, target_is_directory=target_is_directory)
+        except OSError as error:
+            if os.name == 'nt' and getattr(error, 'winerror', None) == 1314:
+                self.skipTest('Windows symlink privilege is unavailable')
+            raise
+
     def _git(self, root, *args):
         result = subprocess.run(['git', '-C', str(root), *args],
                                 stdout=subprocess.PIPE, stderr=subprocess.PIPE,
@@ -620,12 +631,13 @@ class MediaAsicBoundary(unittest.TestCase):
                     scan_tree(root, record)
                 original.unlink()
                 aside.mkdir()
-                os.symlink(aside, original, target_is_directory=True)
-                with self.subTest(base=base, state='symlink'), \
-                        self.assertRaisesRegex(ValueError,
-                                               'symlink scanned root'):
-                    scan_tree(root, record)
-                original.unlink()
+                with self.subTest(base=base, state='symlink'):
+                    self.symlink(aside, original, target_is_directory=True)
+                    with self.assertRaisesRegex(ValueError,
+                                                'symlink scanned root'):
+                        scan_tree(root, record)
+                if original.is_symlink():
+                    original.unlink()
                 aside.rmdir()
                 original.mkdir()
             self.assertEqual(scan_tree(root, record), [])
@@ -638,13 +650,13 @@ class MediaAsicBoundary(unittest.TestCase):
             (root / 'src' / 'real.c').write_text(
                 'NV_ENC_OpenEncodeSession();\n', encoding='utf-8')
             link = root / 'src' / 'link.c'
-            os.symlink(root / 'src' / 'real.c', link)
+            self.symlink(root / 'src' / 'real.c', link)
             with self.assertRaisesRegex(ValueError, 'refuses symlink'):
                 scan_tree(root, record)
             link.unlink()
             linked_dir = root / 'src' / 'linked_dir'
-            os.symlink(root / 'include', linked_dir,
-                       target_is_directory=True)
+            self.symlink(root / 'include', linked_dir,
+                         target_is_directory=True)
             with self.assertRaisesRegex(ValueError, 'refuses symlink'):
                 scan_tree(root, record)
             linked_dir.unlink()
@@ -694,21 +706,25 @@ class MediaAsicBoundary(unittest.TestCase):
             original.unlink()
             aside = root / 'aside'
             aside.mkdir()
-            os.symlink(aside, original, target_is_directory=True)
-            with self.assertRaisesRegex(ValueError, 'symlink scanned root'):
-                scan_repository(root, record)
-            original.unlink()
+            with self.subTest(state='symlink root'):
+                self.symlink(aside, original, target_is_directory=True)
+                with self.assertRaisesRegex(ValueError, 'symlink scanned root'):
+                    scan_repository(root, record)
+            if original.is_symlink():
+                original.unlink()
             aside.rmdir()
             original.mkdir()
             tracked_tool.write_text(tracked_text, encoding='utf-8')
-            os.symlink(root / 'include' / 'clean.h', root / 'src' / 'link.h')
-            self._git(root, 'add', 'src/link.h')
-            self._git(root, '-c', 'user.name=hypercine-test',
-                      '-c', 'user.email=test@example.invalid',
-                      '-c', 'commit.gpgsign=false', 'commit', '-q', '-m',
-                      'tracked symlink')
-            with self.assertRaisesRegex(ValueError, 'refuses symlink'):
-                scan_repository(root, record)
+            with self.subTest(state='tracked symlink'):
+                self.symlink(root / 'include' / 'clean.h',
+                             root / 'src' / 'link.h')
+                self._git(root, 'add', 'src/link.h')
+                self._git(root, '-c', 'user.name=hypercine-test',
+                          '-c', 'user.email=test@example.invalid',
+                          '-c', 'commit.gpgsign=false', 'commit', '-q', '-m',
+                          'tracked symlink')
+                with self.assertRaisesRegex(ValueError, 'refuses symlink'):
+                    scan_repository(root, record)
 
     def _prose_fixture(self, root):
         make_fixture_roots(root)
@@ -976,6 +992,23 @@ class MediaAsicBoundary(unittest.TestCase):
         missing = self.doc_text.split('```asic-boundary', 1)[0]
         with self.assertRaisesRegex(ValueError, 'missing asic-boundary block'):
             load_boundary(missing, copy.deepcopy(self.record))
+
+    @unittest.skipUnless(os.name == 'nt', 'Windows symlink-privilege semantics')
+    def test_only_a_denied_symlink_privilege_is_skipped(self):
+        """A denied link privilege is an environment limit; any other error is not."""
+        denial = OSError(13, 'symlink', 'target', 1314)
+        with mock.patch.object(os, 'symlink', side_effect=denial):
+            with self.assertRaises(unittest.SkipTest):
+                self.symlink('target', 'link')
+        for other in (OSError(2, 'symlink'),
+                      OSError(13, 'symlink', 'target', 5)):
+            with self.subTest(winerror=other.winerror), \
+                    mock.patch.object(os, 'symlink', side_effect=other):
+                try:
+                    with self.assertRaises(OSError):
+                        self.symlink('target', 'link')
+                except unittest.SkipTest:
+                    self.fail('only winerror 1314 is an environment skip')
 
 
 if __name__ == '__main__':
