@@ -69,6 +69,11 @@ jobs:
       - name: Test CI performance helpers
         if: runner.os != 'macOS'
         run: python ci/test_ci_performance.py
+      # #363: refuse a changed frozen reference before paying for Configure/Build.
+      # The same verifier still runs inside the standalone preflight afterwards.
+      - name: Verify upstream immutability
+        if: runner.os != 'macOS'
+        run: python ci/check_upstream_immutable.py
       - name: Install FFmpeg and Ninja (macOS)
         if: runner.os == 'macOS' && runner.environment != 'self-hosted'
         run: brew install ffmpeg ninja

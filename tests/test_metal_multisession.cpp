@@ -18,16 +18,21 @@
 //   - a Metal session contaminating a scalar session's output
 //   - a failed frame in one session corrupting another
 //
-// Every scenario runs the sessions in separate threads and compares each session
+// The concurrency scenarios run the sessions in separate threads and compare each session
 // against a *sequential reference run of the same session*, not against the other
 // session. Comparing the two sessions against each other would pass even if both
 // were wrong in the same way.
+// The #46 profile test interleaves sessions on one thread so that the failure
+// and retry points are deterministic.
 #include "metal_audit.h"
 #include "reference_frame_generator.h"
+#include <algorithm>
 #include <atomic>
+#include <cstdint>
 #include <cstdio>
 #include <cstring>
 #include <fstream>
+#include <memory>
 #include <sstream>
 #include <stdexcept>
 #include <string>
@@ -217,11 +222,130 @@ void CheckMetadataIsolation(const SessionResult& a, const SessionResult& b) {
     // genuinely differ.
 }
 
+// #46: stream one pair of packets at a time. Keeping every 1080p packet
+// (as in the short concurrent tests above) would hide workspace growth.
+using hypercine::EncodingQuality;
+
+bool SameState(const FilmScan3State& a, const FilmScan3State& b) {
+    return a.frame_index == b.frame_index && a.previous_sample_bytes == b.previous_sample_bytes &&
+           a.fs_rate_limiter == b.fs_rate_limiter && a.fs_overbitrate == b.fs_overbitrate;
+}
+
+struct ProfileSequence {
+    const EncodingQuality quality;
+    std::shared_ptr<detail::Frontend> gpu;
+    FilmScan3Encoder cpu, metal;
+    std::size_t previous_bytes = 0;
+    int minimum = 20, maximum = 0;
+    unsigned retries = 0, rises = 0, falls = 0;
+
+    ProfileSequence(FilmScan3Geometry geometry, EncodingQuality profile)
+        : quality(profile), gpu(detail::MetalFrontend(geometry)),
+          cpu(geometry, WaveletIsa::Scalar), metal(geometry, WaveletIsa::Scalar) {
+        // Scalar color and wavelets. Both paths use the shared block quantizer,
+        // which includes NEON on arm64 even for the Scalar quantizer selection.
+        // The Metal frontend is for internal qualification only. In particular
+        // this does not change public FilmScan 2 session admission.
+        detail::FrontendAccess::Use(cpu, detail::CpuFrontend(
+            geometry, WaveletIsa::Scalar, detail::Cg709Isa::Scalar), hypercine::detail::CpuIsa::Scalar);
+        Require(gpu && gpu->Backend() == detail::FrontendBackend::Metal, "Metal required");
+        detail::FrontendAccess::Use(metal, gpu);
+        cpu.SetSessionQuality(profile);
+        metal.SetSessionQuality(profile);
+    }
+
+    void Step(unsigned index, const uint8_t* input, std::size_t bytes, std::size_t pitch, bool inject) {
+        const auto label = std::string(EncodingQualityName(quality)) + " frame " + std::to_string(index);
+        const auto saved = metal.state();
+        Require(saved.frame_index == index && saved.previous_sample_bytes == previous_bytes &&
+                SameState(saved, cpu.state()), label + " lost the previous state");
+        if (inject) {
+            detail::FailNextMetalCompletion(*gpu);
+            bool failed = false;
+            try {
+                (void)metal.Encode(input, bytes, pitch);
+            } catch (const std::runtime_error& error) {
+                if (std::string(error.what()) != "Injected Metal completion failure after GPU completion")
+                    throw;
+                failed = true;
+            }
+            Require(failed && SameState(saved, metal.state()), label + " rollback failed");
+            ++retries;
+        }
+        const auto expected = cpu.Encode(input, bytes, pitch);
+        const auto actual = metal.Encode(input, bytes, pitch);
+        Require(!expected.sample.empty() && actual.sample == expected.sample, label + " packet differs");
+        Require(actual.tables.quant == expected.tables.quant && actual.tables.scale == expected.tables.scale &&
+                FilmScan3FullCoefficientHashesEqual(expected, actual), label + " tables or hashes differ");
+        Require(actual.state.frame_index == index && actual.state.previous_sample_bytes == previous_bytes &&
+                actual.state.fs_overbitrate == 0 && SameState(expected.state, actual.state),
+                label + " frame state differs");
+        const int limiter = actual.state.fs_rate_limiter;
+        Require(limiter >= 0 && limiter <= 20, label + " invalid limiter");
+        if (index == 0)
+            Require(limiter == (quality == EncodingQuality::FilmScan2 ? 8 : 4), label + " wrong profile");
+        else if (limiter > saved.fs_rate_limiter) ++rises;
+        else if (limiter < saved.fs_rate_limiter) ++falls;
+        minimum = std::min(minimum, limiter);
+        maximum = std::max(maximum, limiter);
+        previous_bytes = actual.sample.size();
+        const FilmScan3State committed{index + 1, limiter, previous_bytes, 0};
+        Require(SameState(committed, cpu.state()) && SameState(committed, metal.state()),
+                label + " bad commit");
+
+        // Count completed failures too. Every submitted frame must run the full
+        // pyramid and reuse the same single BGRA workspace, even after retry.
+        const auto t = detail::ReadMetalTiming(*gpu);
+        const unsigned attempts = index + 1 + retries;
+        Require(t.color_dispatches == attempts && t.wavelet_dispatches == 27 * attempts &&
+                t.command_buffers == attempts && t.waits == attempts && t.upload_copies == attempts,
+                label + " missing or extra GPU work");
+        Require(t.workspace_generation == 1 && t.buffer_allocations == 42,
+                label + " workspace was replaced");
+    }
+
+    void Report(unsigned frames) const {
+        const auto t = detail::ReadMetalTiming(*gpu);
+        std::printf("PROFILE_SEQUENCE quality=%s frames=%u limiter=%d..%d up=%u down=%u retries=%u commands=%u "
+                    "wavelets=%u buffers=%u peak_buffer_bytes=%zu\n",
+                    EncodingQualityName(quality), frames, minimum, maximum, rises, falls, retries, t.command_buffers,
+                    t.wavelet_dispatches, t.buffer_allocations, t.peak_buffer_bytes);
+        Require(retries == 1 && rises && falls, "sequence did not exercise both feedback directions and retry");
+    }
+};
+
+void InterleavedProfiles(FilmScan3Geometry geometry, unsigned frames) {
+    const int pitch = geometry.width * 4 + 64;
+    AlignedVector<uint32_t> input(static_cast<std::size_t>(geometry.height) * (pitch / 4), 0xa5a5a5a5u);
+    auto* pixels = reinterpret_cast<uint8_t*>(input.data());
+    ProfileSequence second(geometry, EncodingQuality::FilmScan2);
+    ProfileSequence third(geometry, EncodingQuality::FilmScan3);
+    std::printf("Interleaved Metal device=%s geometry=%dx%d pitch=%d\n",
+                second.gpu->DeviceName().c_str(), geometry.width, geometry.height, pitch);
+    for (unsigned i = 0; i < frames; ++i) {
+        // Bursts of detailed and compressible pictures exercise both directions
+        // of the limiter. The generator stamps the index in active pixels.
+        const auto pattern = i % 32 < 20 ? Phase3APattern::DeterministicNoise
+                                         : Phase3APattern::FlatMidGray;
+        GeneratePhase3AFrame(geometry.width, geometry.height, static_cast<int>(i), pattern,
+                             pixels, pitch, 0x1337beef);
+        second.Step(i, pixels, input.size() * sizeof(uint32_t), pitch, i == frames / 2);
+        third.Step(i, pixels, input.size() * sizeof(uint32_t), pitch, i == frames - 1);
+    }
+    second.Report(frames);
+    third.Report(frames);
+}
+
 }  // namespace
 
 int main(int argc, char** argv) try {
-    const std::string dump = argc > 1 ? argv[1] : std::string();
-    (void)dump;
+    if (argc == 2 && std::string(argv[1]) == "--profile-stress") {
+        InterleavedProfiles({1920, 1080}, 1001);
+        std::puts("PASS 1001 interleaved frames per profile (scalar vs Metal, SDK not compared)");
+        return 0;
+    }
+    Require(argc == 1, "usage: test_metal_multisession [--profile-stress]");
+    InterleavedProfiles({640, 360}, 32);
 
     {
         auto probe = detail::MetalFrontend(FilmScan3Geometry{1280, 720});

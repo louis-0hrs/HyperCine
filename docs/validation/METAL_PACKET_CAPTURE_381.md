@@ -155,7 +155,12 @@ exact integration head/tree and executed platform receipts are recorded in
 165-test capture tree nor the 162-test native-session tree substitutes for
 those combined-tree checks. The compatibility verdict remains unchanged.
 
-## What this still does not establish
+## Scope of the November capture
+
+The [December retained-input check](METAL_RETAINED_INPUT_381.md) verified
+that the manifest input digest below identifies bottom-up BGRA8. With
+authorized access to those bytes, the optional check recomputes the p10
+conversion and sample differences. The committed-only matrix is unchanged.
 
 The compatibility row `hypercine-metal-filmscan3-packets` stays
 `NOT_OBSERVABLE`. A verdict needs a sample-level difference against a known
