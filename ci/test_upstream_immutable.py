@@ -94,8 +94,10 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/validation/WINDOWS_FS3_STAGES_20261230.md',
     'docs/validation/WINDOWS_PROFILE_REFERENCE_PLAN_20261027.md',
     'docs/validation/WINDOWS_QUALIFICATION_20261027.md',
+    'docs/validation/WINDOWS_REFERENCE_BOUNDS_364_20261211.md',
     'docs/validation/early_immutable_preflight_363_20261214.md',
     'docs/validation/frozen_reference_gates_363_windows_20261209.md',
+    'docs/validation/reference_decode_bounded_read_364_20261210.md',
     'tests/reference_rgb444/README.md',
 })
 # C/C++ sources that state the reference commit as current identity. They

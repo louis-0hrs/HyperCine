@@ -128,6 +128,9 @@ REQUIRED = {
     'filmscan3_geometry_validation', 'filmscan3_geometry_reference_p10',
     'filmscan3_geometry_bounds', 'filmscan3_geometry_bounds_optimized',
     'filmscan3_report_provenance', 'filmscan3_report_provenance_optimized',
+    # #364: lose either bounded corpus read and the growth control would
+    # disappear from the standalone gate without the inventory noticing.
+    'filmscan3_bounded_corpus_read', 'filmscan3_bounded_corpus_read_optimized',
     # #364: lose either bounded archive scan and the growth probe would
     # disappear from the standalone gate without the inventory noticing.
     'upstream_off_archive_scan', 'upstream_off_archive_scan_optimized',
@@ -197,6 +200,9 @@ REQUIRED = {
     'standalone_oracle_fixtures', 'windows_reference_inputs',
     'windows_reference_report_artifact', 'windows_reference_report_provenance',
     'windows_reference_guardrails', 'windows_reference_parser',
+    # #364: losing the bounded corpus-artifact read would let read_bytes()
+    # return without the inventory noticing.
+    'windows_reference_bounds', 'windows_reference_bounds_optimized',
     'windows_reference_sdk_coefficients', 'filmscan3_autonomous_manifest',
     'filmscan3_sequence_manifest', 'filmscan3_external_decode',
     'standalone_external_decode', 'standalone_windows_oracle_replay',
@@ -712,6 +718,9 @@ REQUIRED_COMMAND_SPECS = {
     'filmscan3_autonomous_manifest': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}',), ('filmscan3', 'reference-oracle', 'validation',), 300),
     'filmscan3_backend_selection': (('{target:test_filmscan3_backend}',), ('cpu', 'encoder', 'filmscan3',), 120),
     'filmscan3_cg709_simd': (('{target:test_cg709_simd}',), ('cpu', 'simd', 'filmscan3',), 180),
+    # #364: the pinned FilmScan3 corpus read stays bounded in both Python modes.
+    'filmscan3_bounded_corpus_read': (('{python}', '-B', '{source}/tests/test_validate_filmscan3_bounded.py',), ('bounded-read', 'validation',), 30),
+    'filmscan3_bounded_corpus_read_optimized': (('{python}', '-B', '-O', '{source}/tests/test_validate_filmscan3_bounded.py',), ('bounded-read', 'validation',), 30),
     'filmscan3_cg709_neon': (('{target:test_neon_cg709}',), ('cpu', 'filmscan3', 'neon',), 120),
     'filmscan3_cli_4k_ffmpeg_gate': (('{python}', '{source}/tests/validate_filmscan3_4k_ffmpeg.py', '--encoder', '{target:hypercine_encode_filmscan3}', '--frames', '1', '--ffmpeg', '{ffmpeg}', '--ffprobe', '{ffprobe}',), ('cli', 'cpu', 'external-decode', 'output-safety',), 180),
     'filmscan3_external_decode': (('{python}', '{source}/tests/validate_filmscan3.py', '--probe', '{target:hypercine_reference_probe}', '--encoder', '{target:hypercine_encode_filmscan3}', '--ffmpeg', '{ffmpeg}',), ('external-decode', 'filmscan3', 'validation',), 300),
@@ -927,6 +936,9 @@ REQUIRED_COMMAND_SPECS = {
     'wavelet_simd_exact': (('{target:test_wavelet_simd}',), ('cpu', 'simd', 'wavelet',), 300),
     'wavelet_simd_packets': (('{target:test_wavelet_simd_packets}', '{source}/tests/fixtures/macos-filmscan3/flat.cfhd',), ('cpu', 'simd', 'wavelet',), 300),
     'windows_reference_guardrails': (('{python}', '{source}/tests/test_windows_reference.py',), ('reference-oracle', 'validation',), 120),
+    # #364: the bounded corpus-artifact read is registered in both Python modes.
+    'windows_reference_bounds': (('{python}', '-B', '{source}/tests/test_windows_reference_bounds.py',), ('bounded-read', 'reference-oracle', 'validation'), 60),
+    'windows_reference_bounds_optimized': (('{python}', '-B', '-O', '{source}/tests/test_windows_reference_bounds.py',), ('bounded-read', 'reference-oracle', 'validation'), 60),
     'windows_reference_inputs': (('{python}', '{source}/tests/validate_windows_reference.py', '--probe', '{target:hypercine_reference_probe}', '--inputs-only', '--output', '{build}/windows-reference-inputs-report.json',), ('reference-oracle', 'validation',), 120),
     'windows_reference_parser': (('{python}', '{source}/tests/test_reference_sample.py',), ('reference-oracle', 'validation',), 60),
     'windows_reference_process_contract': (('{python}', '-B', '{source}/tests/test_windows_reference_process.py',), ('reference-oracle', 'validation',), 120),
