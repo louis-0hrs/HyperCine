@@ -20,7 +20,9 @@
 #include <chrono>
 #include <cstring>
 #include <mutex>
+#include <set>
 #include <thread>
+#include <tuple>
 #include <numeric>
 
 extern "C" {
@@ -964,6 +966,36 @@ EntropyOutput AssembleEncodedPieces(encoder* enc_opaque, transform* transforms_o
     std::vector<Job> jobs;
     jobs.reserve(pieces.size());
     bool jobs_ok = true;
+    {
+        // Pieces arrive from callers and from GPU workers with their own channel,
+        // level, band and subband. Reject a placement the prepared pyramid does not
+        // have before any frame number or metadata is touched, so an impossible
+        // piece cannot be dropped (or appended twice) under a successful group.
+        std::set<std::tuple<int, int, int>> placements;
+        for (const EncodedPiece& piece : pieces) {
+            if (!entropy_detail::ValidPiecePlacement(transforms, channel_count, encoder, piece)) {
+                result.error = "piece does not name a prepared band";
+                return result;
+            }
+            if (!placements.emplace(piece.channel, piece.level, piece.band).second) {
+                result.error = "duplicate piece for one prepared band";
+                return result;
+            }
+        }
+        // Pin the complete prepared band set before any frame/metadata mutation.
+        // Placement and uniqueness alone would accept a silent subset.
+        const std::vector<BandRef> prepared = EnumerateTransform(transforms, channel_count);
+        if (placements.size() != prepared.size()) {
+            result.error = "incomplete prepared piece set";
+            return result;
+        }
+        for (const BandRef& ref : prepared) {
+            if (placements.count(std::make_tuple(ref.channel, ref.level, ref.band)) == 0) {
+                result.error = "missing prepared piece";
+                return result;
+            }
+        }
+    }
     for (EncodedPiece& piece : pieces) {
         if (!piece.ok || piece.bits_free != BITSTREAM_BUFFER_SIZE) jobs_ok = false;
         Job job;

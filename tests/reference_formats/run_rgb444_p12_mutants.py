@@ -51,6 +51,7 @@ COPY_FILES = (
     'src/core/rgb444_quality.cpp',
     'src/core/quality_state.cpp',
     'src/cpu/wavelet_cpu.cpp',
+    'src/cpu/wavelet_cpu_bounds.h',
     'src/cpu/standalone_frontend.cpp',
     'src/cpu/rgb444_frontend.cpp',
     'src/cpu/rgb444_transform.cpp',
