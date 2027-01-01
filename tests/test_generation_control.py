@@ -50,6 +50,37 @@ def mapped(fn):
     return lambda raw, generation: (pack([fn(v) for v in struct.unpack("<8H", raw)]), {})
 
 
+def symlink(link, target, target_is_directory=False):
+    # Creating a link needs a privilege a Windows host may not grant; the
+    # synthetic symlink arms cannot run there and an error would misreport it.
+    try:
+        link.symlink_to(target, target_is_directory=target_is_directory)
+    except OSError as error:
+        if os.name == "nt" and getattr(error, "winerror", None) == 1314:
+            raise unittest.SkipTest("Windows symlink privilege is unavailable") from None
+        raise
+
+
+class SymlinkPrivilegeControl(unittest.TestCase):
+    """A denied Windows link privilege is an environment limit, not a defect."""
+
+    @unittest.skipUnless(os.name == "nt", "Windows symlink-privilege semantics")
+    def test_only_a_denied_link_privilege_is_skipped(self):
+        denial = OSError(13, "symlink", "target", 1314)
+        with mock.patch.object(Path, "symlink_to", side_effect=denial):
+            with self.assertRaises(unittest.SkipTest):
+                symlink(Path("link"), Path("target"))
+        for other in (OSError(2, "symlink"),
+                      OSError(13, "symlink", "target", 5)):
+            with self.subTest(winerror=other.winerror), \
+                    mock.patch.object(Path, "symlink_to", side_effect=other):
+                try:
+                    with self.assertRaises(OSError):
+                        symlink(Path("link"), Path("target"))
+                except unittest.SkipTest:
+                    self.fail("only winerror 1314 is an environment skip")
+
+
 class GenerationControls(unittest.TestCase):
     def test_identity(self):
         r = m.run_chain(pack(range(8)), mapped(lambda v: v), 5, COUNTS)
@@ -1465,7 +1496,7 @@ class ScratchAdmissionControls(unittest.TestCase):
         big = 2 * 1024 * 1024
         makers = {
             "directory": lambda path: (path / "child-dir").mkdir(),
-            "symlink": lambda path: (path / "link.raw").symlink_to(path / "target.raw"),
+            "symlink": lambda path: symlink(path / "link.raw", path / "target.raw"),
             "fifo": lambda path: os.mkfifo(path / "fifo.raw"),
         }
         for name, make in makers.items():
@@ -1609,7 +1640,7 @@ class ScratchAdmissionMutations(unittest.TestCase):
         links = self.root / "links"
         links.mkdir()
         (links / "target.raw").write_bytes(b"\0" * big)
-        (links / "link.raw").symlink_to(links / "target.raw")
+        symlink(links / "link.raw", links / "target.raw")
         ledger = m.ScratchLedger(links, self.limit)
         with self.assertRaisesRegex(RuntimeError, "unexpected scratch entry"):
             ledger.settle()
@@ -1686,7 +1717,7 @@ class ExpectedOutputOrdering(unittest.TestCase):
             target = Path(argv[-1])
             calls.append(target)
             if len(calls) == child:
-                target.symlink_to(self.target)
+                symlink(target, self.target)
             else:
                 target.write_bytes(b"synthetic AVI" if target.suffix == ".avi" else self.flat)
         return run
