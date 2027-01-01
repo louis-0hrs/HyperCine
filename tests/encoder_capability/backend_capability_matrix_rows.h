@@ -352,4 +352,3 @@ inline bool Covers(const MatrixRow& row, const std::string& required) {
 }
 
 }}}
-

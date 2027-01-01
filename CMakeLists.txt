@@ -243,6 +243,14 @@ function(hypercine_register_sdk_free_contracts)
     set_tests_properties(reference_corpus_manifest_contract
         reference_corpus_manifest_contract_optimized
         PROPERTIES LABELS "validation;reference-oracle" TIMEOUT 120)
+    # Issue #23 slice L2: the committed Windows corpus manifests are validated
+    # as data without a golden archive, encoder, or Windows binary. 128x128
+    # frames remain NOT_ORACLE; the runner reads only the committed JSON.
+    add_test(NAME filmscan3_corpus_manifest
+        COMMAND "${Python3_EXECUTABLE}" -B
+            "${PROJECT_SOURCE_DIR}/tests/test_filmscan3_corpus_manifest.py")
+    set_tests_properties(filmscan3_corpus_manifest PROPERTIES
+        LABELS "validation;reference-oracle" TIMEOUT 120)
     set(contracts "${PROJECT_SOURCE_DIR}/tests")
     foreach(required_file IN ITEMS
             "${PROJECT_SOURCE_DIR}/tests/test_compat_qualification.py"
@@ -463,6 +471,22 @@ function(hypercine_register_sdk_free_contracts)
     set_tests_properties(vulkan_s23_diagnostic_privacy
         vulkan_s23_diagnostic_privacy_optimized
         PROPERTIES LABELS "validation;s23-diagnostic-privacy" TIMEOUT 30)
+endfunction()
+
+# Issue #36 stage F1 format-corpus helpers are header-only and need no CineForm
+# SDK. Register their unit test from both the regular test tree and the
+# standalone branch, which returns before add_subdirectory(tests). Windows uses
+# CNG bcrypt; non-Windows uses the portable FIPS 180-4 path in the header.
+function(hypercine_register_format_corpus_helper_test)
+    if(TARGET test_format_corpus_export)
+        return()
+    endif()
+    add_executable(test_format_corpus_export
+        "${PROJECT_SOURCE_DIR}/tests/test_format_corpus_export.cpp")
+    if(WIN32)
+        target_link_libraries(test_format_corpus_export PRIVATE bcrypt)
+    endif()
+    add_test(NAME format_corpus_export_helpers COMMAND test_format_corpus_export)
 endfunction()
 
 # Private synthetic scheduler: no SDK, codec kernels or GPU linkage.
@@ -943,6 +967,7 @@ if(HYPERCINE_BUILD_STANDALONE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/fixtures/macos-filmscan3/flat.cfhd")
         # This branch returns before add_subdirectory(tests), so the SDK-free
         # contracts must be registered here as well.
+        hypercine_register_format_corpus_helper_test()
         hypercine_register_sdk_free_contracts()
         # Issue #16 S1: the decoder facade must stay registered in the strict
         # standalone inventory; its causal control fails if the CPU/CUDA-off
@@ -2085,6 +2110,14 @@ if(HYPERCINE_BUILD_STANDALONE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_filmscan3_report_provenance.py")
         set_tests_properties(filmscan3_report_provenance filmscan3_report_provenance_optimized
             PROPERTIES LABELS "validation;report-provenance" TIMEOUT 120)
+        # #364: the pinned FilmScan3 corpus read must stay within its manifest
+        # extent in both modes, so -O cannot drop a control.
+        add_test(NAME filmscan3_bounded_corpus_read COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_validate_filmscan3_bounded.py")
+        add_test(NAME filmscan3_bounded_corpus_read_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_validate_filmscan3_bounded.py")
+        set_tests_properties(filmscan3_bounded_corpus_read filmscan3_bounded_corpus_read_optimized
+            PROPERTIES LABELS "validation;bounded-read" TIMEOUT 30)
         # #364: the generated-build-tree archive scan must stay within its
         # extent in both modes, so -O cannot drop a read control.
         add_test(NAME upstream_off_archive_scan COMMAND "${Python3_EXECUTABLE}" -B
@@ -2134,6 +2167,15 @@ if(HYPERCINE_BUILD_STANDALONE)
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_reference.py")
         add_test(NAME windows_reference_parser COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_reference_sample.py")
+        # Issue #364: corpus artifacts are admitted by their pinned byte_length
+        # and read in bounded chunks; a grown, truncated or non-regular artifact
+        # is refused before it is hashed.
+        add_test(NAME windows_reference_bounds COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_reference_bounds.py")
+        add_test(NAME windows_reference_bounds_optimized COMMAND "${Python3_EXECUTABLE}" -B -O
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_windows_reference_bounds.py")
+        set_tests_properties(windows_reference_bounds windows_reference_bounds_optimized
+            PROPERTIES LABELS "validation;reference-oracle;bounded-read" TIMEOUT 60)
         add_test(NAME optimized_standalone_acceptance COMMAND "${Python3_EXECUTABLE}" -O
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/test_optimized_standalone_acceptance.py")
         # Issue #303 S9: the mandatory gate binds its own source files. A
@@ -2199,6 +2241,12 @@ if(HYPERCINE_BUILD_STANDALONE)
         # must be a tested rule rather than an assumption in the probe.
         add_test(NAME rgba4444_family_identity COMMAND "${Python3_EXECUTABLE}"
             "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_rgba4444_identity.py")
+        # Issue #36: the manifest schema must admit both exporter tiers and the
+        # qualified-use ledger must stay relative and corpus-free.
+        add_test(NAME format_manifest_schema COMMAND "${Python3_EXECUTABLE}" -B
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/reference_formats/test_manifest_schema.py")
+        set_tests_properties(format_manifest_schema PROPERTIES
+            LABELS "reference-oracle;validation" TIMEOUT 60)
         # Issue #18 S4: the synthetic RGBA4444 p12 reference-model report. The
         # gate regenerates the committed report from the deterministic fixture;
         # it is not an original-packet, alpha-pixel or production claim.
