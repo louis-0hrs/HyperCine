@@ -7,6 +7,13 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 using namespace hypercine::standalone;
 using hypercine::detail::CpuIsa;
@@ -49,6 +56,70 @@ void Compare(CpuIsa isa, int w, int h, int pad, unsigned start) {
         const auto& b = scalar[c];
         Check(a.width==b.width && a.height==b.height && a.stride==b.stride &&
               a.pixels==b.pixels, "CG709 plane mismatch");
+    }
+}
+struct GuardedBytes {
+    void* allocation = nullptr;
+    std::size_t total = 0;
+    uint8_t* data = nullptr;
+    explicit GuardedBytes(std::size_t bytes) {
+#ifdef _WIN32
+        SYSTEM_INFO info; GetSystemInfo(&info); const std::size_t page = info.dwPageSize;
+#else
+        const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+#endif
+        const std::size_t payload = ((bytes + page - 1) / page) * page;
+        total = payload + page;
+#ifdef _WIN32
+        allocation = VirtualAlloc(nullptr, total, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!allocation) throw std::runtime_error("VirtualAlloc failed");
+        DWORD prev = 0;
+        if (!VirtualProtect(static_cast<char*>(allocation) + payload, page, PAGE_NOACCESS, &prev)) {
+            VirtualFree(allocation, 0, MEM_RELEASE);
+            throw std::runtime_error("VirtualProtect failed");
+        }
+#else
+        allocation = mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (allocation == MAP_FAILED) throw std::runtime_error("mmap failed");
+        if (mprotect(static_cast<char*>(allocation) + payload, page, PROT_NONE)) {
+            munmap(allocation, total);
+            throw std::runtime_error("mprotect failed");
+        }
+#endif
+        // Align start down to 16 bytes (bytes here is always a multiple of 16).
+        data = static_cast<uint8_t*>(allocation) + payload - bytes;
+    }
+    GuardedBytes(const GuardedBytes&) = delete;
+    GuardedBytes& operator=(const GuardedBytes&) = delete;
+    ~GuardedBytes() {
+#ifdef _WIN32
+        VirtualFree(allocation, 0, MEM_RELEASE);
+#else
+        munmap(allocation, total);
+#endif
+    }
+};
+void PageBounds(CpuIsa isa) {
+    const auto convert = detail::SelectCg709(isa);
+    for (int w : {128, 256}) for (int pad : {0, 16, 32, 48}) {
+        constexpr int h = 24;
+        const std::size_t stride = static_cast<std::size_t>(w) * 4 + pad;
+        const std::size_t bytes = stride * (h - 1) + static_cast<std::size_t>(w) * 4;
+        GuardedBytes src(bytes);
+        uint32_t seed = 0x1337beefu;
+        for (int y = 0; y < h; ++y) {
+            auto* row = src.data + static_cast<std::size_t>(y) * stride;
+            for (int x = 0; x < w * 4; ++x) {
+                seed = seed * 1664525u + 1013904223u;
+                row[x] = static_cast<uint8_t>(seed >> 24);
+            }
+        }
+        const auto scalar = ConvertFilmScan3Bgra(src.data, bytes, w, h, stride);
+        const auto before = detail::Cg709Calls(isa);
+        const auto actual = convert(src.data, bytes, w, h, stride);
+        Check(detail::Cg709Calls(isa) == before + 1, "CG709 guard-page missing kernel entry");
+        for (int c = 0; c < 3; ++c)
+            Check(actual[c].pixels == scalar[c].pixels, "CG709 guard-page mismatch");
     }
 }
 void Sessions(CpuIsa isa) {
@@ -101,9 +172,13 @@ int main() try {
         Reject([&]{ convert(in.data()+1,in.size(),128,24,512); });
         Reject([&]{ convert(in.data(),in.size()-1,128,24,512); });
         Reject([&]{ convert(in.data(),in.size(),128,24,496); });
+        Reject([&]{ convert(in.data(),in.size(),128,24,520); });
+        Reject([&]{ convert(in.data(),in.size(),128,24,516); });
+        Reject([&]{ convert(in.data(),in.size(),128,24,513); });
         Reject([&]{ convert(in.data(),in.size(),126,24,512); });
         Reject([&]{ convert(in.data(),in.size(),128,24,(std::numeric_limits<std::size_t>::max)()-15); });
         Check(detail::Cg709Calls(isa)==0,"malformed input entered kernel");
+        PageBounds(isa);
         Compare(isa,128,24,0,0);
         Compare(isa,1920,1080,16,0x1337beefu);
         Compare(isa,3840,2160,48,0x53ac1u);

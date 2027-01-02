@@ -7,6 +7,13 @@
 #include <iostream>
 #include <limits>
 #include <stdexcept>
+#ifdef _WIN32
+#define NOMINMAX
+#include <windows.h>
+#else
+#include <sys/mman.h>
+#include <unistd.h>
+#endif
 
 using namespace hypercine::standalone;
 using hypercine::detail::CpuIsa;
@@ -71,6 +78,67 @@ struct NonCpu final : detail::Frontend {
     WaveletLevel Forward(const Plane&,int) override { throw std::logic_error("unexpected transform"); }
 };
 
+struct GuardedSamples {
+    void* allocation = nullptr;
+    std::size_t total = 0;
+    int16_t* data = nullptr;
+    explicit GuardedSamples(std::size_t count) {
+#ifdef _WIN32
+        SYSTEM_INFO info; GetSystemInfo(&info); const std::size_t page = info.dwPageSize;
+#else
+        const auto page = static_cast<std::size_t>(sysconf(_SC_PAGESIZE));
+#endif
+        const std::size_t payload = ((count * sizeof(int16_t) + page - 1) / page) * page;
+        total = payload + page;
+#ifdef _WIN32
+        allocation = VirtualAlloc(nullptr, total, MEM_COMMIT | MEM_RESERVE, PAGE_READWRITE);
+        if (!allocation) throw std::runtime_error("VirtualAlloc failed");
+        DWORD prev = 0;
+        if (!VirtualProtect(static_cast<char*>(allocation) + payload, page, PAGE_NOACCESS, &prev)) {
+            VirtualFree(allocation, 0, MEM_RELEASE);
+            throw std::runtime_error("VirtualProtect failed");
+        }
+#else
+        allocation = mmap(nullptr, total, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        if (allocation == MAP_FAILED) throw std::runtime_error("mmap failed");
+        if (mprotect(static_cast<char*>(allocation) + payload, page, PROT_NONE)) {
+            munmap(allocation, total);
+            throw std::runtime_error("mprotect failed");
+        }
+#endif
+        data = reinterpret_cast<int16_t*>(static_cast<char*>(allocation) + payload) - count;
+    }
+    GuardedSamples(const GuardedSamples&) = delete;
+    GuardedSamples& operator=(const GuardedSamples&) = delete;
+    ~GuardedSamples() {
+#ifdef _WIN32
+        VirtualFree(allocation, 0, MEM_RELEASE);
+#else
+        munmap(allocation, total);
+#endif
+    }
+};
+void PageBounds(CpuIsa isa) {
+    const auto run = detail::SelectQuantizer(isa);
+    uint32_t seed = 0x1337beefu;
+    for (std::size_t count = 1; count <= 97; ++count) {
+        GuardedSamples block(count);
+        std::vector<int16_t> original(count);
+        for (std::size_t i = 0; i < count; ++i) {
+            seed = seed * 1664525u + 1013904223u;
+            original[i] = i == 0 ? int16_t(-32768) : static_cast<int16_t>(int(seed >> 16) - 32768);
+        }
+        for (unsigned q : {2u, 3u, 5u, 32767u, 32768u}) {
+            std::copy(original.begin(), original.end(), block.data);
+            auto expected = original;
+            for (auto& v : expected) v = QuantizeFilmScan3(v, q);
+            const auto before = detail::QuantizeCalls(isa);
+            run(block.data, count, q);
+            Check(detail::QuantizeCalls(isa) == before + 1, "quantize guard-page missing kernel entry");
+            Check(std::equal(expected.begin(), expected.end(), block.data), "quantize guard-page mismatch");
+        }
+    }
+}
 void Sessions(CpuIsa isa) {
     const FilmScan3Geometry g{256,128};
     AlignedVector<uint8_t> in(g.width*g.height*4);
@@ -121,6 +189,7 @@ int main() try {
             continue;
         }
         Blocks(isa);
+        PageBounds(isa);
         Sessions(isa);
         std::cout << "PASS quantization ISA=" << int(isa) << " all signed inputs, all divisors, 18 packets\n";
     }

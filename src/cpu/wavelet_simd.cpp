@@ -9,6 +9,7 @@ namespace hypercine { namespace detail {
 #ifdef HYPERCINE_WAVELET_X86
 #define DECLARE_KERNELS(suffix) \
 void Horizontal26_##suffix(const int16_t*, int, int, int, int16_t*, int, int16_t*, int); \
+void Horizontal26Prescale2_##suffix(const int16_t*, int, int, int, int16_t*, int, int16_t*, int); \
 void Vertical26_##suffix(const int16_t*, int, int, int, int16_t*, int, int16_t*, int);
 DECLARE_KERNELS(Avx2)
 DECLARE_KERNELS(Avx512)
@@ -49,6 +50,51 @@ HyperCineStatus ForwardHorizontal26(CpuIsa isa, const int16_t* src,
     else
 #endif
         return HyperCine_ForwardHorizontal26_CPU(src,w,h,ss,low,ls,high,hs);
+    return HYPERCINE_STATUS_SUCCESS;
+}
+namespace {
+int16_t NarrowP2(int v) {
+    return static_cast<int16_t>(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
+}
+int Floor4P2(int v) { return v >= 0 ? v/4 : -((-v+3)/4); }
+int Floor8P2(int v) { return v >= 0 ? v/8 : -((-v+7)/8); }
+void HorizontalPrescale2Scalar(const int16_t* src, int w, int h, int ss,
+                                 int16_t* low, int ls, int16_t* high, int hs) {
+    const int pairs = w / 2;
+    for (int y = 0; y < h; ++y) {
+        const auto* p = src + static_cast<std::ptrdiff_t>(y) * ss;
+        auto* l = low + static_cast<std::ptrdiff_t>(y) * ls;
+        auto* q = high + static_cast<std::ptrdiff_t>(y) * hs;
+        for (int c = 0; c < pairs; ++c) {
+            const int x = 2 * c;
+            l[c] = NarrowP2(Floor4P2(int(p[x]) + p[x + 1] + 3));
+            const int a = Floor4P2(int(p[x]) + 3), b = Floor4P2(int(p[x + 1]) + 3);
+            if (c == 0) {
+                q[0] = NarrowP2(Floor8P2(5*a - 11*b + 4*Floor4P2(int(p[2]) + 3) + 4*Floor4P2(int(p[3]) + 3)
+                                         - Floor4P2(int(p[4]) + 3) - Floor4P2(int(p[5]) + 3) + 4));
+            } else if (c == pairs - 1) {
+                q[c] = NarrowP2(Floor8P2(11*a - 5*b - 4*Floor4P2(int(p[x - 1]) + 3) - 4*Floor4P2(int(p[x - 2]) + 3)
+                                         + Floor4P2(int(p[x - 3]) + 3) + Floor4P2(int(p[x - 4]) + 3) + 4));
+            } else {
+                q[c] = NarrowP2(a - b + Floor8P2(-Floor4P2(int(p[x - 2]) + 3) - Floor4P2(int(p[x - 1]) + 3)
+                                                 + Floor4P2(int(p[x + 2]) + 3) + Floor4P2(int(p[x + 3]) + 3) + 4));
+            }
+        }
+    }
+}
+}
+HyperCineStatus ForwardHorizontal26Prescale2(CpuIsa isa, const int16_t* src,
+    int w, int h, int ss, int16_t* low, int ls, int16_t* high, int hs) {
+    if (!src || !low || !high || w < 6 || w % 2 ||
+        !Fits(h,ss,w) || !Fits(h,ls,w/2) || !Fits(h,hs,w/2))
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    if (!WaveletSimdAvailable(isa)) return HYPERCINE_STATUS_NOT_SUPPORTED;
+#ifdef HYPERCINE_WAVELET_X86
+    if (isa == CpuIsa::Avx2) Horizontal26Prescale2_Avx2(src,w,h,ss,low,ls,high,hs);
+    else if (isa == CpuIsa::Avx512) Horizontal26Prescale2_Avx512(src,w,h,ss,low,ls,high,hs);
+    else
+#endif
+        HorizontalPrescale2Scalar(src,w,h,ss,low,ls,high,hs);
     return HYPERCINE_STATUS_SUCCESS;
 }
 HyperCineStatus ForwardVertical26(CpuIsa isa, const int16_t* src,

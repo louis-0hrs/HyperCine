@@ -46,7 +46,11 @@ bool SessionAvailable(WaveletIsa isa, bool kernel) {
 }
 
 void CheckLevels(WaveletIsa isa) {
-    for (int w : {6, 16, 34, 66, 128}) {
+    static constexpr int16_t kEdges[] = {
+        -32768,-32767,-9,-8,-7,-6,-5,-4,-3,-2,-1,0,1,2,3,4,5,11,32766,32767
+    };
+    constexpr int16_t kCanary = 12345;
+    for (int w : {6, 14, 16, 18, 30, 32, 34, 66, 128}) {
         Plane input(w, 14);
         uint32_t seed = 0x1337beef;
         for (auto& sample : input.pixels) {
@@ -60,6 +64,43 @@ void CheckLevels(WaveletIsa isa) {
             Require(detail::WaveletAvxDispatchCount(isa) - before == 3, "missing AVX level dispatch");
             for (int i = 0; i < 4; ++i)
                 Require(reference.bands[i].pixels == actual.bands[i].pixels, "signed level mismatch");
+        }
+    }
+    // Padded stride, poisoned padding, and exact +/- rounding boundaries for prescale=2.
+    for (int w : {6, 14, 16, 18, 30, 32, 34, 66}) {
+        for (int h : {6, 14}) {
+            Plane input(w, h);
+            input.stride = ((w + 7) & ~7) + 8;
+            input.pixels.assign(static_cast<std::size_t>(input.stride) * h, kCanary);
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x)
+                    input.pixels[static_cast<std::size_t>(y) * input.stride + x] =
+                        kEdges[(x * 7 + y * 13) % (sizeof(kEdges) / sizeof(kEdges[0]))];
+            }
+            const auto reference = ForwardLevel(input, 2, WaveletIsa::Scalar);
+            for (int16_t poison : {kCanary, int16_t(-32768), int16_t(32767)}) {
+                for (int y = 0; y < h; ++y)
+                    for (int x = w; x < input.stride; ++x)
+                        input.pixels[static_cast<std::size_t>(y) * input.stride + x] = poison;
+                const auto before = detail::WaveletAvxDispatchCount(isa);
+                const auto actual = ForwardLevel(input, 2, isa);
+                Require(detail::WaveletAvxDispatchCount(isa) - before == 3,
+                        "missing AVX prescale=2 dispatch");
+                for (int b = 0; b < 4; ++b) {
+                    const auto& ref = reference.bands[b];
+                    const auto& act = actual.bands[b];
+                    Require(ref.width == act.width && ref.height == act.height &&
+                            ref.stride == act.stride && ref.pixels == act.pixels,
+                            "prescale=2 edge/padding mismatch");
+                }
+            }
+            // Verify forced-unsupported fails closed on prescale=2 as well.
+            detail::SetWaveletVectorForcedUnsupported(true);
+            bool refused = false;
+            try { (void)ForwardLevel(input, 2, isa); }
+            catch (const std::runtime_error&) { refused = true; }
+            detail::SetWaveletVectorForcedUnsupported(false);
+            Require(refused, "prescale=2 did not fail closed when forced unsupported");
         }
     }
 }
