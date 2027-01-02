@@ -26,6 +26,7 @@
 #include "hypercine/wavelet.h"
 
 #include <algorithm>
+#include <charconv>
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
@@ -658,21 +659,35 @@ void run_measurements(hypercine::vulkan::VulkanFrontend& vk, int w, int h, int f
 
 int main(int argc, char** argv) {
     bool gpu_required = false, do_bench = false;
+    uint32_t device_index = UINT32_MAX;
     for (int i = 1; i < argc; ++i) {
         if (std::strcmp(argv[i], "--gpu-required") == 0 && !gpu_required) gpu_required = true;
         else if (std::strcmp(argv[i], "--bench") == 0 && !do_bench) do_bench = true;
-        else {
-            std::fprintf(stderr, "Usage: test_vulkan_resident [--gpu-required] [--bench]\n");
+        else if (std::strcmp(argv[i], "--device") == 0 && i + 1 < argc && device_index == UINT32_MAX) {
+            const char* arg = argv[++i];
+            const auto len = std::strlen(arg);
+            const auto parsed = std::from_chars(arg, arg + len, device_index);
+            if (parsed.ec != std::errc{} || parsed.ptr != arg + len || device_index == UINT32_MAX) {
+                std::fprintf(stderr, "invalid --device index\n");
+                return 1;
+            }
+        } else {
+            std::fprintf(stderr, "Usage: test_vulkan_resident [--gpu-required] [--bench] [--device <index>]\n");
             return 1;
         }
     }
 
-    hypercine::vulkan::VulkanFrontend vk;
+    hypercine::vulkan::VulkanFrontend vk(device_index);
     const auto& info = vk.info();
     if (!info.available) {
         std::printf("%s (Vulkan frontend unavailable: %s)\n",
                     gpu_required ? "GPU REQUIRED: FAIL" : "SKIP", info.notes.c_str());
         return gpu_required ? 1 : 77;
+    }
+    if (device_index != UINT32_MAX && info.physical_device_index != device_index) {
+        std::printf("FAIL (opened physical device index %u != requested %u)\n",
+                    info.physical_device_index, device_index);
+        return 1;
     }
     const bool hardware = vk.is_hardware_gpu();
     std::printf("Vulkan session: %s vendor=0x%04x device=0x%04x type=%s hardware=%s "

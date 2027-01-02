@@ -18,6 +18,8 @@
 #include <memory>
 #include <stdexcept>
 #include <string>
+#include <string_view>
+#include <vector>
 
 namespace {
 using namespace hypercine::standalone;
@@ -140,7 +142,9 @@ Planes Padded(const Planes& src) {
     auto dst = src;
     for (int c = 0; c < 3; ++c) {
         auto& p = dst[c];
-        p.stride += 8 * (c + 1);
+        const int next_stride = p.stride + 8 * (c + 1);
+        if (!PlaneStorageFits(next_stride, p.height)) continue;
+        p.stride = next_stride;
         p.pixels.assign(static_cast<std::size_t>(p.stride) * p.height, -12345);
         for (int y = 0; y < p.height; ++y)
             std::copy_n(src[c].pixels.data() + y * src[c].stride, p.width, p.pixels.data() + y * p.stride);
@@ -219,10 +223,65 @@ void RunSequence(VulkanFrontend& vk, FilmScan3Geometry g, EncodingQuality qualit
         std::cout << std::dec << '\n';
     }
 }
+void CheckUnequalChromaAndDiagOff(VulkanFrontend& vk, FilmScan3Geometry g) {
+    const auto scalar = detail::CpuFrontend(g, WaveletIsa::Scalar);
+    const auto stages = std::make_shared<StageAdapter>(vk, g);
+    using namespace reference_fixture;
+    const int row = g.width * 4;
+    AlignedVector<uint8_t> pixels(static_cast<std::size_t>(row) * g.height);
+    GeneratePhase3AFrame(g.width, g.height, 0, Phase3APattern::DeterministicNoise, pixels.data(), row, 0x1337BEEFu);
+    auto base_planes = ConvertFilmScan3Bgra(pixels.data(), pixels.size(), g.width, g.height, row);
+    // Unequal chroma strides (Cr.stride != Cb.stride) with distinct poisoned sentinels.
+    const int pads[3] = {16, 8, 24};
+    const int16_t sentinels[3] = {-11111, -22222, 22222};
+    Planes planes{Plane(g.width, g.height), Plane(g.width / 2, g.height), Plane(g.width / 2, g.height)};
+    for (int c = 0; c < 3; ++c) {
+        auto& p = planes[c];
+        const int tight = (p.width + 7) & ~7;
+        const int wanted = tight + pads[c];
+        p.stride = PlaneStorageFits(wanted, p.height) ? wanted : tight;
+        p.pixels.assign(static_cast<std::size_t>(p.stride) * p.height, sentinels[c]);
+        for (int y = 0; y < p.height; ++y)
+            std::copy_n(base_planes[c].pixels.data() + static_cast<std::size_t>(y) * base_planes[c].stride,
+                        p.width, p.pixels.data() + static_cast<std::size_t>(y) * p.stride);
+        p.pixels[0] = c == 0 ? 1024 : 0;
+        p.pixels[static_cast<std::size_t>(p.height - 1) * p.stride + p.width - 1] = c == 2 ? 1024 : 512;
+    }
+    const std::array<AlignedVector<int16_t>, 3> saved{{planes[0].pixels, planes[1].pixels, planes[2].pixels}};
+    ComparePyramid(scalar->TransformPlanes(planes, true), stages->TransformPlanes(planes, true),
+                   "unequal-chroma " + std::to_string(g.width) + "x" + std::to_string(g.height));
+    FilmScan3Encoder enc_cpu(g, WaveletIsa::Scalar), enc_gpu(g), enc_off(g);
+    detail::FrontendAccess::Use(enc_gpu, stages);
+    detail::FrontendAccess::Use(enc_off, stages);
+    enc_cpu.SetSessionQuality(EncodingQuality::FilmScan3);
+    enc_gpu.SetSessionQuality(EncodingQuality::FilmScan3);
+    enc_off.SetSessionQuality(EncodingQuality::FilmScan3);
+    enc_off.SetCoefficientHashing(false);
+    const auto p_cpu = enc_cpu.Encode(planes);
+    const auto p_gpu = enc_gpu.Encode(planes);
+    const auto p_off = enc_off.Encode(planes);
+    ComparePacket(p_cpu, p_gpu, "unequal-chroma packet");
+    Require(p_off.coefficient_hash == FilmScan3CoefficientHash::DiagnosticOff &&
+            p_off.sample == p_cpu.sample && p_off.tables.quant == p_cpu.tables.quant &&
+            p_off.tables.scale == p_cpu.tables.scale && SameState(p_off.state, p_cpu.state),
+            "diagnostics-off parity failed on unequal chroma");
+    for (int c = 0; c < 3; ++c)
+        Require(planes[c].pixels == saved[c], "Vulkan modified unequal-chroma input or padding");
+    std::cout << "PASS V2 unequal-chroma+diag-off " << g.width << "x" << g.height
+              << " strides=" << planes[0].stride << "/" << planes[1].stride << "/" << planes[2].stride << '\n';
+}
+
 } // namespace
 
 int main(int argc, char** argv) try {
-    const auto options = hypercine_test::ParseVulkanOptions(argc, argv);
+    bool uhd = false;
+    std::vector<char*> filtered;
+    filtered.push_back(argv[0]);
+    for (int i = 1; i < argc; ++i) {
+        if (std::string_view(argv[i]) == "--uhd") uhd = true;
+        else filtered.push_back(argv[i]);
+    }
+    const auto options = hypercine_test::ParseVulkanOptions(static_cast<int>(filtered.size()), filtered.data());
     const bool required = options.required;
     const auto discovery = hypercine::vulkan::DiscoverDevice();
     if (!discovery.available) {
@@ -239,11 +298,17 @@ int main(int argc, char** argv) try {
     Require(!required || vk.is_hardware_gpu(), "physical GPU required");
     std::cout << vk.ShaderFingerprint();
     CheckPrescale(vk);
+    for (auto shape : {FilmScan3Geometry{128, 24}, FilmScan3Geometry{256, 256},
+                       FilmScan3Geometry{1920, 1080}})
+        CheckUnequalChromaAndDiagOff(vk, shape);
+    if (uhd) CheckUnequalChromaAndDiagOff(vk, {3840, 2160});
     using Q = EncodingQuality;
-    for (auto q : {Q::Low, Q::Medium, Q::High, Q::FilmScan1, Q::FilmScan2, Q::FilmScan3})
+    for (auto q : {Q::Low, Q::Medium, Q::High, Q::FilmScan1, Q::FilmScan2, Q::FilmScan3}) {
         for (auto shape : {FilmScan3Geometry{128, 24}, FilmScan3Geometry{256, 256},
                            FilmScan3Geometry{1920, 1080}})
             RunSequence(vk, shape, q);
+        if (uhd) RunSequence(vk, {3840, 2160}, q);
+    }
     std::cout << "RESULT: PASS (Vulkan CFHD stage and packet parity, dispatches="
               << vk.completed_dispatches() << ")\n";
     return 0;
