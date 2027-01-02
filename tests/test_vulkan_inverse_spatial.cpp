@@ -11,8 +11,11 @@
 
 #include <algorithm>
 #include <array>
+#include <cmath>
+#include <cstdint>
 #include <iostream>
 #include <limits>
+#include <random>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -127,6 +130,10 @@ struct Coverage {
             actual.stride < actual.width || actual.stride % 8 ||
             actual.pixels.size() != static_cast<std::size_t>(actual.stride) * actual.height)
             throw std::runtime_error(name + ": invalid output shape or storage");
+        // Active region and output padding are tracked independently per the #916 contract:
+        // active signed samples must match bit-for-bit; Vulkan wrapper zero-padding is checked separately.
+        std::array<std::size_t, 9> local_regions{};
+        std::size_t local_neg = 0, local_pos = 0, local_pad = 0;
         for (int y = 0; y < actual.height; ++y) {
             for (int x = 0; x < actual.width; ++x) {
                 const int rx = x < 2 ? 0 : (x >= actual.width - 2 ? 2 : 1);
@@ -137,16 +144,21 @@ struct Coverage {
                     throw std::runtime_error(name + ": exact S16 mismatch at (" +
                         std::to_string(x) + "," + std::to_string(y) + "), expected " +
                         std::to_string(want) + ", got " + std::to_string(got));
-                ++regions[3 * ry + rx];
-                negative += got < 0;
-                positive += got > 0;
+                ++local_regions[3 * ry + rx];
+                local_neg += got < 0;
+                local_pos += got > 0;
             }
             for (int x = actual.width; x < actual.stride; ++x) {
                 if (actual.pixels[static_cast<std::size_t>(y) * actual.stride + x] != 0)
-                    throw std::runtime_error(name + ": nonzero output padding");
-                ++padding;
+                    throw std::runtime_error(name + ": nonzero output padding at (" +
+                        std::to_string(x) + "," + std::to_string(y) + ")");
+                ++local_pad;
             }
         }
+        for (std::size_t i = 0; i < regions.size(); ++i) regions[i] += local_regions[i];
+        negative += local_neg;
+        positive += local_pos;
+        padding += local_pad;
         ++dispatches;
     }
 };
@@ -189,18 +201,306 @@ void invalid_inputs(VulkanFrontend& gpu) {
     std::cout << "PASS invalid input refusals=" << count << '\n';
 }
 
+// Frozen S1 contract constants & golden hashes copied verbatim from
+// tests/test_inverse_spatial26_contract.cpp (merged #916, origin/main d2f86270).
+// Note the exact 19-digit offset basis used by the frozen S1 contract.
+constexpr std::uint64_t kS1FnvOffset = 1469598103934665603ull;
+constexpr std::uint64_t kS1FnvPrime = 1099511628211ull;
+
+int16_t S1Sample(int plane, int y, int x) {
+    std::uint32_t value = static_cast<std::uint32_t>(plane) * 0x9E3779B1u;
+    value += static_cast<std::uint32_t>(y) * 0x85EBCA6Bu;
+    value += static_cast<std::uint32_t>(x) * 0xC2B2AE35u;
+    value ^= value >> 15;
+    value *= 0x2545F491u;
+    value ^= value >> 13;
+    return static_cast<int16_t>(value & 0xFFFFu);
+}
+
+std::uint64_t S1HashRegion(const Plane& plane, int x_begin, int x_end,
+                           int y_begin, int y_end) {
+    std::uint64_t hash = kS1FnvOffset;
+    for (int y = y_begin; y < y_end; ++y) {
+        for (int x = x_begin; x < x_end; ++x) {
+            const auto value = static_cast<std::uint16_t>(
+                plane.pixels[static_cast<std::size_t>(y) * plane.stride + x]);
+            hash = (hash ^ (value & 0xFFu)) * kS1FnvPrime;
+            hash = (hash ^ ((value >> 8) & 0xFFu)) * kS1FnvPrime;
+        }
+    }
+    return hash;
+}
+
+struct S1FrozenCase {
+    int width;
+    int height;
+    std::uint64_t total;
+    std::uint64_t top_row;
+    std::uint64_t bottom_row;
+    std::uint64_t left_column;
+    std::uint64_t right_column;
+    std::uint64_t interior;
+};
+
+const S1FrozenCase kS1Cases[] = {
+    {3, 3, 0xf3cf59d00fd1b808ull, 0x99e524e95b05781bull, 0xd7f27cfa525d0d8dull, 0x5902c3c723b64ccfull, 0x28bec1e73b89dcb8ull, 0x8191bd0cf55751acull},
+    {4, 4, 0x94dad353bad35d1cull, 0xbdc79523c9bff4a5ull, 0x7cb00f031e4fdd83ull, 0x2680989e8a14f209ull, 0x871f3949b2c5e5d9ull, 0x96d50db7158062e1ull},
+    {5, 4, 0x18471b35a8a0b0fcull, 0x6801c87579633af1ull, 0x327c515ff8227335ull, 0x2680989e8a14f209ull, 0x791890b232c5bff6ull, 0x414213dc66bff932ull},
+    {5, 7, 0x030ea8bb810bde70ull, 0x6801c87579633af1ull, 0x382a0f140022ee08ull, 0x420bcd7864e4acaaull, 0x78dba1ed15cdef54ull, 0x6d24bfa73ed89c1eull},
+    {8, 8, 0xcf27fa2c40a44fc4ull, 0x5cd29b462bc0b51eull, 0x6659da97bb36a3b8ull, 0x1195966c3713ca49ull, 0xcd258779e7b16a43ull, 0x2465e61df4dc5434ull},
+    {17, 9, 0xcbb8a056a7a1323full, 0x9b7ce3f881988e80ull, 0x01c861b2236785f8ull, 0x4fa1f8e5acb1a387ull, 0x4808d8012bcf7c31ull, 0xf1413e8342ed16a2ull},
+    {32, 17, 0xd425ca4b4a149bfbull, 0x9c5a630ba3374a70ull, 0x718db043d0c99b4aull, 0x0bb1d5e91c41c3daull, 0x07ba6837457baeafull, 0x3b376be0dd9b3a73ull},
+    {64, 36, 0x504f652bc8b7c23eull, 0xceddb8481a148160ull, 0x8f6248c8110808c3ull, 0x76abffdf45d95ff4ull, 0x4ed75fb799bf5861ull, 0xf2e66c9e3233eeb1ull},
+    {128, 72, 0x8ac1c56f132b2c0full, 0xd5c53005f722d870ull, 0xd0634bd2478f6427ull, 0x20ae2e4c740c4b95ull, 0x906a6205498303ebull, 0x9f5edd714e63a852ull},
+    {960, 540, 0x3f747227cd2c0b93ull, 0xc959076bb729c6d0ull, 0x4d139e7503c41a7full, 0xffea8d9bce88bd4dull, 0x141351c59a2e102cull, 0x6ef61271d6607113ull},
+};
+
+WaveletLevel s1_fixture(int w, int h, int extra_pad = 0, int16_t sentinel = 0x5A5A) {
+    WaveletLevel level{{Plane(w, h), Plane(w, h), Plane(w, h), Plane(w, h)}};
+    for (int b = 0; b < 4; ++b) {
+        auto& p = level.bands[b];
+        p.stride = ((w + 7) & ~7) + extra_pad * (b + 1);
+        p.pixels.assign(static_cast<std::size_t>(p.stride) * h, sentinel);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                p.pixels[static_cast<std::size_t>(y) * p.stride + x] = S1Sample(b, y, x);
+    }
+    return level;
+}
+
+void frozen_s1_contract_parity(VulkanFrontend& gpu, Coverage& coverage) {
+    for (const auto& c : kS1Cases) {
+        const auto tight = s1_fixture(c.width, c.height, 0, 0x5A5A);
+        const auto wide = s1_fixture(c.width, c.height, 16, -21234);
+        const Plane cpu = scalar(tight);
+        const Plane gpu_tight = InverseSpatial26(gpu, tight);
+        const Plane gpu_wide = InverseSpatial26(gpu, wide);
+        const std::string name = "S1 frozen " + std::to_string(c.width) + "x" + std::to_string(c.height);
+        coverage.compare(name + " tight", cpu, gpu_tight);
+        coverage.compare(name + " wide", scalar(wide), gpu_wide);
+        const int w = c.width * 2, h = c.height * 2;
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < w; ++x)
+                if (gpu_tight.pixels[static_cast<std::size_t>(y) * gpu_tight.stride + x] !=
+                    gpu_wide.pixels[static_cast<std::size_t>(y) * gpu_wide.stride + x])
+                    throw std::runtime_error(name + ": stride independence mismatch at (" +
+                                             std::to_string(x) + "," + std::to_string(y) + ")");
+        for (const Plane* p : {&gpu_tight, &gpu_wide}) {
+            if (S1HashRegion(*p, 0, w, 0, h) != c.total ||
+                S1HashRegion(*p, 0, w, 0, 1) != c.top_row ||
+                S1HashRegion(*p, 0, w, h - 1, h) != c.bottom_row ||
+                S1HashRegion(*p, 0, 1, 0, h) != c.left_column ||
+                S1HashRegion(*p, w - 1, w, 0, h) != c.right_column ||
+                S1HashRegion(*p, 1, w - 1, 1, h - 1) != c.interior)
+                throw std::runtime_error(name + ": frozen #916 FNV-1a-64 region hash mismatch on GPU output");
+        }
+    }
+    std::cout << "PASS #916 S1 frozen geometries=10 (tight + wide asymmetric stride, 6 region hashes each)\n";
+}
+
+void analytic_constant_parity(VulkanFrontend& gpu, Coverage& coverage) {
+    // Analytic constant LL=1000 with zero highpass planes reconstructs to 250 everywhere
+    // (including all four borders and corners), independently of hashes.
+    for (const auto shape : {std::pair<int, int>{4, 4}, {8, 8}, {17, 9}}) {
+        WaveletLevel level{{Plane(shape.first, shape.second), Plane(shape.first, shape.second),
+                            Plane(shape.first, shape.second), Plane(shape.first, shape.second)}};
+        for (int b = 0; b < 4; ++b) {
+            auto& p = level.bands[b];
+            p.stride = ((shape.first + 7) & ~7) + 8;
+            p.pixels.assign(static_cast<std::size_t>(p.stride) * shape.second,
+                            b == 0 ? int16_t{1000} : int16_t{0});
+            for (int y = 0; y < shape.second; ++y)
+                for (int x = shape.first; x < p.stride; ++x)
+                    p.pixels[static_cast<std::size_t>(y) * p.stride + x] = static_cast<int16_t>(0x5A5A);
+        }
+        const Plane cpu = scalar(level);
+        const Plane actual = InverseSpatial26(gpu, level);
+        const std::string name = "S1 analytic constant " + std::to_string(shape.first) + "x" +
+                                 std::to_string(shape.second);
+        coverage.compare(name, cpu, actual);
+        for (int y = 0; y < actual.height; ++y)
+            for (int x = 0; x < actual.width; ++x)
+                if (actual.pixels[static_cast<std::size_t>(y) * actual.stride + x] != 250)
+                    throw std::runtime_error(name + ": expected 250 at (" + std::to_string(x) +
+                                             "," + std::to_string(y) + ")");
+    }
+    std::cout << "PASS #916 S1 analytic constant=3\n";
+}
+
 Plane pyramid(VulkanFrontend& gpu, Coverage& coverage, bool perturb) {
-    auto coefficients = fixture(240, 135, 0xcafe1234u);
-    if (perturb) coefficients.bands[0].pixels[0] = -32768;
+    auto cpu_coeffs = fixture(240, 135, 0xcafe1234u);
+    auto gpu_coeffs = fixture(240, 135, 0xcafe1234u);
+    if (perturb) {
+        const int16_t orig = cpu_coeffs.bands[0].pixels[0];
+        const int16_t changed = static_cast<int16_t>(orig + 97 <= 32767 ? orig + 97 : orig - 97);
+        if (changed == orig) throw std::runtime_error("LL perturbation did not alter sample");
+        cpu_coeffs.bands[0].pixels[0] = changed;
+        gpu_coeffs.bands[0].pixels[0] = changed;
+    }
     for (int depth = 0; depth < 3; ++depth) {
-        const Plane cpu = scalar(coefficients);
-        Plane result = InverseSpatial26(gpu, coefficients);
-        coverage.compare("pyramid level " + std::to_string(depth + 1), cpu, result);
-        if (depth == 2) return result;
-        coefficients = fixture(cpu.width, cpu.height, 0x9e3779b9u + static_cast<uint32_t>(depth));
-        coefficients.bands[0] = std::move(result); // exact parity at the previous level already checked
+        // CPU and GPU pyramids each propagate strictly from their OWN previous level.
+        Plane cpu_ll = scalar(cpu_coeffs);
+        Plane gpu_ll = InverseSpatial26(gpu, gpu_coeffs);
+        coverage.compare((perturb ? "perturbed pyramid level " : "pyramid level ") +
+                         std::to_string(depth + 1), cpu_ll, gpu_ll);
+        if (depth == 2) return gpu_ll;
+        const int next_w = cpu_ll.width;
+        const int next_h = cpu_ll.height;
+        const auto next_seed = 0x9e3779b9u + static_cast<uint32_t>(depth);
+        cpu_coeffs = fixture(next_w, next_h, next_seed);
+        gpu_coeffs = fixture(next_w, next_h, next_seed);
+        cpu_coeffs.bands[0] = std::move(cpu_ll);
+        gpu_coeffs.bands[0] = std::move(gpu_ll);
     }
     throw std::logic_error("unreachable pyramid level");
+}
+
+struct ForwardPyramid {
+    std::vector<Plane> ll, lh, hl, hh;
+    std::vector<int> side;
+    Plane coarsest{1, 1};
+    int coarsest_side = 0;
+};
+
+Plane make_mt_image(int base, int amplitude, unsigned seed) {
+    Plane img(base, base);
+    std::mt19937 rng(seed);
+    const unsigned span = static_cast<unsigned>(2 * amplitude + 1);
+    for (int y = 0; y < base; ++y)
+        for (int x = 0; x < base; ++x)
+            img.pixels[static_cast<std::size_t>(y) * img.stride + x] =
+                static_cast<int16_t>(static_cast<int>(rng() % span) - amplitude);
+    return img;
+}
+
+bool at_int16_bound(const Plane& p) {
+    for (int y = 0; y < p.height; ++y)
+        for (int x = 0; x < p.width; ++x) {
+            const auto v = p.pixels[static_cast<std::size_t>(y) * p.stride + x];
+            if (v == -32768 || v == 32767) return true;
+        }
+    return false;
+}
+
+bool any_band_at_bound(const ForwardPyramid& p) {
+    if (at_int16_bound(p.coarsest)) return true;
+    for (std::size_t i = 0; i < p.side.size(); ++i)
+        if (at_int16_bound(p.ll[i]) || at_int16_bound(p.lh[i]) ||
+            at_int16_bound(p.hl[i]) || at_int16_bound(p.hh[i]))
+            return true;
+    return false;
+}
+
+ForwardPyramid build_forward_pyramid(const Plane& input, int levels) {
+    ForwardPyramid out;
+    Plane cur = input;
+    for (int l = 0; l < levels; ++l) {
+        const int hw = cur.width / 2, hh = cur.height / 2;
+        Plane ll(hw, hh), lh(hw, hh), hl(hw, hh), hh_b(hw, hh);
+        if (HyperCine_ForwardSpatial2D_CPU(
+                cur.pixels.data(), cur.width, cur.height, cur.stride,
+                ll.pixels.data(), ll.stride, lh.pixels.data(), lh.stride,
+                hl.pixels.data(), hl.stride, hh_b.pixels.data(), hh_b.stride)
+            != HYPERCINE_STATUS_SUCCESS)
+            throw std::runtime_error("HyperCine_ForwardSpatial2D_CPU failed");
+        out.ll.push_back(ll);
+        out.lh.push_back(std::move(lh));
+        out.hl.push_back(std::move(hl));
+        out.hh.push_back(std::move(hh_b));
+        out.side.push_back(hw);
+        cur = std::move(ll);
+    }
+    out.coarsest_side = cur.width;
+    out.coarsest = std::move(cur);
+    return out;
+}
+
+std::pair<Plane, Plane> run_independent_inverse(VulkanFrontend& gpu, Coverage& coverage,
+                                                const std::string& tag, const ForwardPyramid& p) {
+    Plane cpu_ll = p.coarsest;
+    Plane gpu_ll = p.coarsest;
+    for (int l = static_cast<int>(p.side.size()) - 1; l >= 0; --l) {
+        const auto idx = static_cast<std::size_t>(l);
+        WaveletLevel cpu_in{{cpu_ll, p.lh[idx], p.hl[idx], p.hh[idx]}};
+        WaveletLevel gpu_in{{gpu_ll, p.lh[idx], p.hl[idx], p.hh[idx]}};
+        cpu_ll = scalar(cpu_in);
+        gpu_ll = InverseSpatial26(gpu, gpu_in);
+        coverage.compare(tag + " level=" + std::to_string(l) +
+                         " sub=" + std::to_string(p.side[idx]), cpu_ll, gpu_ll);
+    }
+    return {std::move(cpu_ll), std::move(gpu_ll)};
+}
+
+long max_active_error(const Plane& a, const Plane& b) {
+    if (a.width != b.width || a.height != b.height)
+        throw std::runtime_error("plane dimensions differ for error check");
+    long worst = 0;
+    for (int y = 0; y < a.height; ++y)
+        for (int x = 0; x < a.width; ++x)
+            worst = std::max(worst, std::labs(
+                static_cast<long>(a.pixels[static_cast<std::size_t>(y) * a.stride + x]) -
+                static_cast<long>(b.pixels[static_cast<std::size_t>(y) * b.stride + x])));
+    return worst;
+}
+
+void forward_multilevel_parity(VulkanFrontend& gpu, Coverage& coverage) {
+    // 1. #916 exact 3-level 10-bit round-trip (96x96, amp=1023, seed=24).
+    {
+        const Plane input = make_mt_image(96, 1023, 24u);
+        const auto fwd = build_forward_pyramid(input, 3);
+        if (any_band_at_bound(fwd))
+            throw std::runtime_error("96x96 10-bit pyramid unexpectedly hit int16 bound");
+        const auto [cpu_out, gpu_out] = run_independent_inverse(gpu, coverage, "rt96x3", fwd);
+        if (max_active_error(input, cpu_out) != 0 || max_active_error(input, gpu_out) != 0)
+            throw std::runtime_error("96x96 3-level 10-bit round-trip was not bit-exact");
+    }
+    // 2. #916 coarsest LL perturbation propagates through depth 3 (96x96, amp=100, seed=41).
+    {
+        const Plane input = make_mt_image(96, 100, 41u);
+        const auto base_fwd = build_forward_pyramid(input, 3);
+        const auto [cpu_base, gpu_base] = run_independent_inverse(gpu, coverage, "llp96", base_fwd);
+        auto pert_fwd = base_fwd;
+        const int px = pert_fwd.coarsest.width / 2, py = pert_fwd.coarsest.height / 2;
+        auto& cell = pert_fwd.coarsest.pixels[static_cast<std::size_t>(py) * pert_fwd.coarsest.stride + px];
+        cell = static_cast<int16_t>(cell + 97 <= 32767 ? cell + 97 : cell - 97);
+        const auto [cpu_pert, gpu_pert] = run_independent_inverse(gpu, coverage, "llp96+", pert_fwd);
+        if (max_active_error(cpu_base, cpu_pert) == 0 || max_active_error(gpu_base, gpu_pert) == 0)
+            throw std::runtime_error("coarsest LL perturbation did not propagate on 96x96");
+    }
+    // 3. #916 intermediate-level detail (LH level 1 of 3) perturbation (96x96, amp=100, seed=43).
+    {
+        const Plane input = make_mt_image(96, 100, 43u);
+        const auto base_fwd = build_forward_pyramid(input, 3);
+        const auto [cpu_base, gpu_base] = run_independent_inverse(gpu, coverage, "lhp96", base_fwd);
+        auto pert_fwd = base_fwd;
+        auto& lh = pert_fwd.lh[1];
+        auto& cell = lh.pixels[static_cast<std::size_t>(lh.height / 2) * lh.stride + lh.width / 2];
+        cell = static_cast<int16_t>(cell + 97 <= 32767 ? cell + 97 : cell - 97);
+        const auto [cpu_pert, gpu_pert] = run_independent_inverse(gpu, coverage, "lhp96+", pert_fwd);
+        if (max_active_error(cpu_base, cpu_pert) == 0 || max_active_error(gpu_base, gpu_pert) == 0)
+            throw std::runtime_error("intermediate LH perturbation did not propagate on 96x96");
+    }
+    // 4. 6-level minimum-dimension exact round-trip (192x192, amp=100 -> coarsest 3x3, no saturation).
+    {
+        const Plane input = make_mt_image(192, 100, 61u);
+        const auto fwd = build_forward_pyramid(input, 6);
+        if (fwd.coarsest_side != 3)
+            throw std::runtime_error("expected 3x3 coarsest subband for 6-level 192x192 exact chain");
+        if (any_band_at_bound(fwd))
+            throw std::runtime_error("192x192 amp=100 6-level pyramid unexpectedly hit int16 bound");
+        const auto [cpu_out, gpu_out] = run_independent_inverse(gpu, coverage, "rt192x6", fwd);
+        if (max_active_error(input, cpu_out) != 0 || max_active_error(input, gpu_out) != 0)
+            throw std::runtime_error("192x192 6-level exact round-trip failed");
+    }
+    // 5. 6-level saturated CPU-vs-GPU parity (192x192, amp=1023 -> hits int16 bound at deep levels).
+    {
+        const Plane input = make_mt_image(192, 1023, 61u);
+        const auto fwd = build_forward_pyramid(input, 6);
+        if (fwd.coarsest_side != 3 || !any_band_at_bound(fwd))
+            throw std::runtime_error("expected saturated 3x3 coarsest subband for 6-level 192x192 amp=1023");
+        (void)run_independent_inverse(gpu, coverage, "sat192x6", fwd);
+    }
+    std::cout << "PASS #916 forward->inverse multilevel chains (96x3 rt + LL/LH pert + 192x6 exact + 192x6 sat)\n";
 }
 
 void gpu_parity(VulkanFrontend& gpu, Coverage& coverage) {
@@ -219,10 +519,13 @@ void gpu_parity(VulkanFrontend& gpu, Coverage& coverage) {
                     (x + y) % 2 ? -32768 : 32767;
     }
     compare_case(gpu, coverage, "vertical saturation", extreme);
+    frozen_s1_contract_parity(gpu, coverage);
+    analytic_constant_parity(gpu, coverage);
     const auto base = pyramid(gpu, coverage, false);
     const auto perturbed = pyramid(gpu, coverage, true);
     if (base.width != 1920 || base.height != 1080 || base.pixels == perturbed.pixels)
         throw std::runtime_error("coarsest LL perturbation must propagate to 1920x1080");
+    forward_multilevel_parity(gpu, coverage);
 }
 
 // A forward call creates the full session bundle and dispatches once. Its wait
@@ -649,8 +952,10 @@ int main(int argc, char** argv) {
         Coverage coverage;
         gpu_parity(gpu, coverage);
         Cfhd(gpu);
-        if (coverage.dispatches != 12 || gpu.completed_dispatches() != 19)
-            throw std::runtime_error("unexpected inverse dispatch inventory");
+        if (coverage.dispatches != 62 || gpu.completed_dispatches() != 69)
+            throw std::runtime_error("unexpected inverse dispatch inventory: coverage=" +
+                                     std::to_string(coverage.dispatches) + " total=" +
+                                     std::to_string(gpu.completed_dispatches()));
         if (!coverage.positive || !coverage.negative || !coverage.padding ||
             std::find(coverage.regions.begin(), coverage.regions.end(), 0) != coverage.regions.end())
             throw std::runtime_error("missing signed, padding or edge/corner coverage");
