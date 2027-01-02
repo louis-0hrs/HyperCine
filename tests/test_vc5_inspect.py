@@ -103,6 +103,63 @@ class InspectorTests(unittest.TestCase):
         c['claim'] = 'legacy-cfhd'
         self.assertEqual(v.evidence(stream(), c)['verdict'], 'FAIL')
 
+    def test_legacy_unaligned_and_embedded_vc5(self):
+        prefix = bytes.fromhex('00010009')
+        # Pin the prefix-only legacy shortcut explicitly: non-4-byte trailing
+        # fragments and an embedded VC-5 stream remain legacy-cfhd and must
+        # never yield VC-5 PASS or UNQUALIFIED conformance claims.
+        for tail in (b'\xff', b'\x00\x01', b'\x00\x01\x02', stream()):
+            data = prefix + tail
+            with self.subTest(tail_len=len(tail)):
+                vc5_report = v.evidence(data, context())
+                syntax = vc5_report['syntax']
+                self.assertEqual(syntax['dialect'], 'legacy-cfhd')
+                self.assertEqual(syntax['status'], 'FAIL')
+                self.assertEqual(syntax['reason'], 'DIALECT_CLAIM_MISMATCH')
+                self.assertEqual(syntax['chunks'], 0)
+                self.assertIsNone(syntax['prescale'])
+                self.assertEqual(vc5_report['verdict'], 'FAIL')
+                self.assertEqual(vc5_report['reason'], 'DIALECT_CLAIM_MISMATCH')
+                self.assertEqual(vc5_report['claim_classes'][0]['status'], 'FAIL')
+                for claim in ('legacy-cfhd', 'identify'):
+                    c = context()
+                    c['claim'] = claim
+                    rep = v.evidence(data, c)
+                    self.assertEqual(rep['syntax']['status'], 'NOT_APPLICABLE')
+                    self.assertEqual(rep['syntax']['reason'], 'LEGACY_FRAMING_ONLY')
+                    self.assertEqual(rep['verdict'], 'NOT_APPLICABLE')
+                    self.assertEqual(rep['reason'], 'LEGACY_DIALECT_NO_VC5_CLAIM')
+        # Contrast: VC-5 strictly enforces 4-byte segment alignment.
+        for tail in (b'\xff', b'\x00\x01', b'\x00\x01\x02'):
+            with self.subTest(vc5_tail_len=len(tail)):
+                self.refusal(stream() + tail, 'TRUNCATED_SEGMENT')
+                rep = v.evidence(stream() + tail, context())
+                self.assertEqual((rep['syntax']['dialect'], rep['verdict'], rep['reason']),
+                                 ('vc5', 'FAIL', 'TRUNCATED_SEGMENT'))
+
+    def test_signed_required_tag_folding_documented(self):
+        # Document current behavior without asserting an unverified normative
+        # rule: inspect_bytes folds negated optional 16-bit tag numbers into
+        # their positive magnitude (tag < 32768 else 65536 - tag), so negated
+        # -12/-20/-21 satisfy REQUIRED={12,20,21} in partial syntax inspection,
+        # collide with positive counterparts as DUPLICATE_HEADER, and evidence()
+        # still refuses to emit PASS (remains UNQUALIFIED).
+        neg_variants = [
+            b'VC-5' + pair(-12, 3) + pair(20, 48) + pair(21, 48) + pair(0x6000, 1) + b'abcd',
+            b'VC-5' + pair(12, 3) + pair(-20, 48) + pair(21, 48) + pair(0x6000, 1) + b'abcd',
+            b'VC-5' + pair(12, 3) + pair(20, 48) + pair(-21, 48) + pair(0x6000, 1) + b'abcd',
+            b'VC-5' + pair(-12, 3) + pair(-20, 48) + pair(-21, 48) + pair(0x6000, 1) + b'abcd',
+        ]
+        for data in neg_variants:
+            rep = v.evidence(data, context())
+            r = rep['syntax']
+            self.assertEqual((r['dialect'], r['status'], r['chunks']), ('vc5', 'PASS', 1))
+            self.assertEqual(rep['verdict'], 'UNQUALIFIED')
+            self.assertNotEqual(rep['claim_classes'][0]['status'], 'PASS')
+        self.refusal(stream(pair(-12, 3)), 'DUPLICATE_HEADER')
+        self.refusal(stream(pair(-20, 48)), 'DUPLICATE_HEADER')
+        self.refusal(stream(pair(-21, 48)), 'DUPLICATE_HEADER')
+
     def test_missing_enabled_parts(self):
         for key in ('build_parts', 'runtime_parts'):
             c = context(); c[key] = [1]
