@@ -497,21 +497,22 @@ struct OpenCLFrontend::Impl {
         peak_bytes = std::max(peak_bytes, bytes_live);
         return Mem(this, m, n);
     }
-    // CL_MEM_COPY_HOST_PTR snapshots the source at creation. Only a
-    // complete, aligned, padding-free plane can be passed as-is.
+    // CL_MEM_COPY_HOST_PTR snapshots the source synchronously at creation. Only a
+    // complete, aligned, padding-free plane can be passed as-is. Enabled on all
+    // platforms to avoid redundant row-by-row host staging copies for tight inputs.
     template<class T>
     Mem upload(const T* src, size_t stride, size_t width, size_t pitch, size_t rows,
                AlignedVector<T>& staging, const char* what) {
         const auto count = mul(pitch, rows);
         const auto bytes = mul(count, sizeof(T));
-#if defined(__APPLE__)
         if (stride == width && width == pitch && reinterpret_cast<std::uintptr_t>(src) % 16 == 0) {
             auto buffer = make_buffer(CL_MEM_READ_ONLY, bytes, src, what);
+#if defined(__APPLE__)
             ++direct_uploads;
             direct_upload_bytes += bytes;
+#endif
             return buffer;
         }
-#endif
         staging.resize(count);
         for (size_t y = 0; y < rows; ++y)
             std::copy_n(src + y * stride, width, staging.data() + y * pitch);
@@ -527,14 +528,11 @@ struct OpenCLFrontend::Impl {
         Output(Destination destination, AlignedVector<int16_t>& scratch, int16_t* data,
                size_t step, size_t w, size_t h, size_t gpu_pitch)
             : staging(scratch), out(data), stride(step), width(w), rows(h), pitch(gpu_pitch) {
-#if defined(__APPLE__)
-            // A failed session drops these planes without publishing them.
-            // Never copy unwritten GPU row padding into an owned Plane.
+            // A failed session drops these freshly allocated planes without
+            // publishing them. Never copy unwritten GPU row padding into a Plane.
+            // Caller buffers still stage so read failures never partially publish.
             private_plane = destination == Destination::PendingSession && stride == width &&
                             width == pitch && reinterpret_cast<std::uintptr_t>(out) % 16 == 0;
-#else
-            (void)destination;
-#endif
             if (!private_plane) staging.resize(mul(pitch, rows));
         }
         int16_t* data() const { return private_plane ? out : staging.data(); }
@@ -730,7 +728,7 @@ void OpenCLFrontend::convert(Destination dest, const uint8_t* data, size_t bytes
     impl_->budget(ibytes); impl_->budget(ybytes); impl_->budget(cbytes);
     if (ibytes > kHostLimit - ybytes || cbytes > (kHostLimit - ibytes - ybytes) / 2)
         throw std::length_error("total memory budget exceeded");
-    impl_->staging.reset(new Staging);
+    if (!impl_->staging) impl_->staging.reset(new Staging);
     auto& temp = *impl_->staging;
     Impl::Output vy(dest, temp.first, y, ys, w, h, yst);
     Impl::Output vr(dest, temp.second, cr, cs, w / 2, h, cst);
@@ -757,7 +755,6 @@ void OpenCLFrontend::convert(Destination dest, const uint8_t* data, size_t bytes
     vy.publish();
     vr.publish();
     vb.publish();
-    impl_->staging.reset();
 }
 void OpenCLFrontend::ForwardHorizontal26(const int16_t* src, int w, int h, int ss, int16_t* low,
                                          int ls, int16_t* high, int hs, int prescale) {
@@ -778,7 +775,7 @@ void OpenCLFrontend::horizontal(Destination dest, const int16_t* src, int w, int
     size_t outbytes = mul(mul(op, size_t(h)), sizeof(int16_t));
     impl_->budget(inbytes); impl_->budget(outbytes);
     if (outbytes > (kHostLimit - inbytes) / 2) throw std::length_error("total memory budget exceeded");
-    impl_->staging.reset(new Staging);
+    if (!impl_->staging) impl_->staging.reset(new Staging);
     auto& temp = *impl_->staging;
     Impl::Output l(dest, temp.second, low, ls, w / 2, h, op);
     Impl::Output r(dest, temp.third, high, hs, w / 2, h, op);
@@ -801,7 +798,6 @@ void OpenCLFrontend::horizontal(Destination dest, const int16_t* src, int w, int
     impl_->read(c, r, true);
     l.publish();
     r.publish();
-    impl_->staging.reset();
 }
 void OpenCLFrontend::ForwardVertical26(const int16_t* src, int w, int h, int ss, int16_t* low,
                                        int ls, int16_t* high, int hs) {
@@ -819,7 +815,7 @@ void OpenCLFrontend::vertical(Destination dest, const int16_t* src, int w, int h
     size_t inbytes = mul(mul(pitch, size_t(h)), sizeof(int16_t)), outbytes = inbytes / 2;
     impl_->budget(inbytes); impl_->budget(outbytes);
     if (outbytes > (kHostLimit - inbytes) / 2) throw std::length_error("total memory budget exceeded");
-    impl_->staging.reset(new Staging);
+    if (!impl_->staging) impl_->staging.reset(new Staging);
     auto& temp = *impl_->staging;
     Impl::Output l(dest, temp.second, low, ls, w, h / 2, pitch);
     Impl::Output r(dest, temp.third, high, hs, w, h / 2, pitch);
@@ -842,7 +838,6 @@ void OpenCLFrontend::vertical(Destination dest, const int16_t* src, int w, int h
     impl_->read(c, r, true);
     l.publish();
     r.publish();
-    impl_->staging.reset();
 }
 
 namespace {

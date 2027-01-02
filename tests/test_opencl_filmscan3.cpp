@@ -365,6 +365,165 @@ void policy_control(const OpenCLFrontend& cl, bool gpu_required) {
         else std::printf("policy PASS CpuOnly selected a CPU device\n");
     }
 }
+
+// #421 O2: verify unequal padded native plane strides (Cr.stride != Cb.stride)
+// with poisoned sentinels, verifying input & padding immutability, all 36
+// pyramid bands, and complete CFHD packet parity.
+void unequal_padded_native_planes_case(DevicePolicy policy, int w, int h) {
+    using namespace hypercine::standalone;
+    const FilmScan3Geometry geometry{w, h};
+    const auto cpu = detail::CpuFrontend(geometry, WaveletIsa::Scalar, detail::Cg709Isa::Scalar);
+    const auto gpu = std::make_shared<hypercine::opencl::FilmScanFrontend>(geometry, policy);
+    const int pads[3] = {16, 8, 24};
+    const int16_t sentinels[3] = {-11111, -22222, 22222};
+    Planes planes{Plane(w, h), Plane(w / 2, h), Plane(w / 2, h)};
+    HyperCineTest::DeterministicPRNG rng(0x1337BEEFu + static_cast<uint32_t>(w * 13 + h));
+    for (int c = 0; c < 3; ++c) {
+        auto& p = planes[c];
+        p.stride = align8(p.width) + pads[c];
+        p.pixels.assign(static_cast<size_t>(p.stride) * h, sentinels[c]);
+        for (int y = 0; y < h; ++y)
+            for (int x = 0; x < p.width; ++x)
+                p.pixels[static_cast<size_t>(y) * p.stride + x] =
+                    static_cast<int16_t>(rng.Next() % 1025);
+        p.pixels[0] = c == 0 ? 1024 : 0;
+        p.pixels[static_cast<size_t>(h - 1) * p.stride + p.width - 1] = c == 2 ? 1024 : 512;
+    }
+    const std::array<hypercine::standalone::AlignedVector<int16_t>, 3> saved{
+        {planes[0].pixels, planes[1].pixels, planes[2].pixels}};
+    const auto cpu_pyr = cpu->TransformPlanes(planes, true);
+    const auto gpu_pyr = gpu->TransformPlanes(planes, true);
+    opencl_test::pyramid(cpu_pyr, gpu_pyr);
+    FilmScan3Encoder enc_cpu(geometry), enc_gpu(geometry);
+    detail::FrontendAccess::Use(enc_cpu, cpu, hypercine::detail::CpuIsa::Scalar);
+    detail::FrontendAccess::Use(enc_gpu, gpu);
+    enc_cpu.SetSessionQuality(hypercine::EncodingQuality::FilmScan3);
+    enc_gpu.SetSessionQuality(hypercine::EncodingQuality::FilmScan3);
+    const auto pkt_cpu = enc_cpu.Encode(planes);
+    const auto pkt_gpu = enc_gpu.Encode(planes);
+    opencl_test::packet(pkt_cpu, pkt_gpu, 0, 0);
+    for (int c = 0; c < 3; ++c) {
+        if (planes[c].pixels != saved[c]) {
+            std::printf("FAIL unequal padded native plane %d modified input/padding at %dx%d\n", c, w, h);
+            ++failures;
+        }
+    }
+    const auto res = gpu->stages().resources();
+    if (res.buffers_live != 0 || res.bytes_live != 0) {
+        std::printf("FAIL unequal padded native live buffers %u at %dx%d\n", res.buffers_live, w, h);
+        ++failures;
+    }
+    std::printf("O2 PASS unequal-padded native %dx%d strides=%d/%d/%d\n",
+                w, h, planes[0].stride, planes[1].stride, planes[2].stride);
+}
+
+// #421 O2: temporal 6-frame varied sequence across all 6 quality profiles,
+// plus diagnostics on/off parity and post-error fresh-session recovery.
+void temporal_diag_and_recovery_cases(DevicePolicy policy, int w, int h) {
+    using namespace hypercine::standalone;
+    using Q = hypercine::EncodingQuality;
+    const FilmScan3Geometry geometry{w, h};
+    const auto cpu = detail::CpuFrontend(geometry, WaveletIsa::Scalar, detail::Cg709Isa::Scalar);
+    const auto gpu = std::make_shared<hypercine::opencl::FilmScanFrontend>(geometry, policy);
+    const size_t pitch = static_cast<size_t>(w) * 4;
+    AlignedVector<uint8_t> bgra(pitch * h, 0);
+    HyperCineTest::DeterministicPRNG rng(0x1337BEEFu + static_cast<uint32_t>(w));
+    auto fill_frame = [&](int f) {
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                auto* p = bgra.data() + static_cast<size_t>(y) * pitch + 4 * x;
+                const int m = f % 3;
+                if (m == 0) {
+                    p[0] = static_cast<uint8_t>((x * 5 + y * 3 + f * 37) & 255);
+                    p[1] = static_cast<uint8_t>((x * 7 + y * 11 + f * 19) & 255);
+                    p[2] = static_cast<uint8_t>((x * 13 + y * 2 + f * 53) & 255);
+                } else if (m == 1) {
+                    p[0] = rng.NextByte(); p[1] = rng.NextByte(); p[2] = rng.NextByte();
+                } else {
+                    const uint8_t bar = static_cast<uint8_t>(((x / 16 + f) & 1) ? 240 : 16);
+                    p[0] = bar;
+                    p[1] = static_cast<uint8_t>(255 - bar);
+                    p[2] = static_cast<uint8_t>(((y / 8 + f) & 1) ? 220 : 35);
+                }
+                p[3] = 255;
+            }
+        }
+    };
+    unsigned total_packets = 0;
+    for (Q q : {Q::Low, Q::Medium, Q::High, Q::FilmScan1, Q::FilmScan2, Q::FilmScan3}) {
+        FilmScan3Encoder enc_cpu(geometry), enc_gpu(geometry), enc_off(geometry);
+        detail::FrontendAccess::Use(enc_cpu, cpu, hypercine::detail::CpuIsa::Scalar);
+        detail::FrontendAccess::Use(enc_gpu, gpu);
+        detail::FrontendAccess::Use(enc_off, gpu);
+        enc_cpu.SetSessionQuality(q);
+        enc_gpu.SetSessionQuality(q);
+        enc_off.SetSessionQuality(q);
+        enc_off.SetCoefficientHashing(false);
+        size_t prev = 0;
+        for (int f = 0; f < 6; ++f) {
+            fill_frame(f);
+            const auto r_cpu = enc_cpu.Encode(bgra.data(), bgra.size(), pitch);
+            const auto r_gpu = enc_gpu.Encode(bgra.data(), bgra.size(), pitch);
+            opencl_test::packet(r_cpu, r_gpu, static_cast<unsigned>(f), prev);
+            // Diagnostics-off parity on frame 0 and 5.
+            if (f == 0 || f == 5) {
+                const auto r_off = enc_off.Encode(bgra.data(), bgra.size(), pitch);
+                if (r_off.coefficient_hash != FilmScan3CoefficientHash::DiagnosticOff ||
+                    r_off.sample != r_cpu.sample ||
+                    r_off.tables.quant != r_cpu.tables.quant ||
+                    r_off.tables.scale != r_cpu.tables.scale ||
+                    !opencl_test::same(r_off.state, r_cpu.state)) {
+                    std::printf("FAIL diagnostics-off parity %dx%d frame=%d\n", w, h, f);
+                    ++failures;
+                }
+            } else {
+                (void)enc_off.Encode(bgra.data(), bgra.size(), pitch);
+            }
+            prev = r_gpu.sample.size();
+            ++total_packets;
+        }
+    }
+    // Post-error fresh-session recovery: poison one frontend, verify state
+    // rollback and refused retry, then bind a fresh frontend and confirm exact output.
+    {
+        auto poisoned = std::make_shared<hypercine::opencl::FilmScanFrontend>(geometry, policy);
+        FilmScan3Encoder enc_cpu(geometry), enc_gpu(geometry);
+        detail::FrontendAccess::Use(enc_cpu, cpu, hypercine::detail::CpuIsa::Scalar);
+        detail::FrontendAccess::Use(enc_gpu, poisoned);
+        enc_cpu.SetSessionQuality(Q::FilmScan3);
+        enc_gpu.SetSessionQuality(Q::FilmScan3);
+        fill_frame(0);
+        const auto p0_cpu = enc_cpu.Encode(bgra.data(), bgra.size(), pitch);
+        const auto p0_gpu = enc_gpu.Encode(bgra.data(), bgra.size(), pitch);
+        opencl_test::packet(p0_cpu, p0_gpu, 0, 0);
+        const auto saved_state = enc_gpu.state();
+        fill_frame(1);
+        poisoned->fail_next_final_read_for_testing();
+        bool threw = false;
+        try { (void)enc_gpu.Encode(bgra.data(), bgra.size(), pitch); } catch (const std::runtime_error&) { threw = true; }
+        if (!threw || !poisoned->stages().poisoned() || !opencl_test::same(enc_gpu.state(), saved_state) ||
+            poisoned->stages().resources().buffers_live != 0 ||
+            poisoned->stages().resources().bytes_live != 0) {
+            std::printf("FAIL post-error poison contract at %dx%d\n", w, h);
+            ++failures;
+        }
+        const auto disp_after = poisoned->stages().dispatch_count();
+        threw = false;
+        try { (void)enc_gpu.Encode(bgra.data(), bgra.size(), pitch); } catch (const std::runtime_error&) { threw = true; }
+        if (!threw || poisoned->stages().dispatch_count() != disp_after) {
+            std::printf("FAIL poisoned frontend allowed retry dispatch at %dx%d\n", w, h);
+            ++failures;
+        }
+        // Recover using a fresh session bound to the same encoder.
+        auto fresh = std::make_shared<hypercine::opencl::FilmScanFrontend>(geometry, policy);
+        detail::FrontendAccess::Use(enc_gpu, fresh);
+        const auto p1_cpu = enc_cpu.Encode(bgra.data(), bgra.size(), pitch);
+        const auto p1_gpu = enc_gpu.Encode(bgra.data(), bgra.size(), pitch);
+        opencl_test::packet(p1_cpu, p1_gpu, 1, p0_gpu.sample.size());
+    }
+    std::printf("O2 PASS temporal %dx%d profiles=6 frames=6 packets=%u diag-off+recovery=OK\n",
+                w, h, total_packets);
+}
 } // namespace
 
 int main(int argc, char** argv) {
@@ -422,6 +581,10 @@ int main(int argc, char** argv) {
             }
         }
         policy_control(cl, required);
+        for (const auto geometry : {std::pair<int,int>{128, 24}, {256, 256}, {1920, 1080}})
+            unequal_padded_native_planes_case(policy, geometry.first, geometry.second);
+        for (const auto geometry : {std::pair<int,int>{256, 256}, {1920, 1080}})
+            temporal_diag_and_recovery_cases(policy, geometry.first, geometry.second);
         opencl_test::run(policy, required, uhd);
         const auto resources = cl.resources();
         if (resources.buffers_live != 0 || resources.bytes_live != 0 ||
