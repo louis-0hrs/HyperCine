@@ -115,9 +115,14 @@ void CheckInjectedFailure(session::Frontend& frontend, FilmScan3Encoder& gpu, co
 void CheckSequence(FilmScan3Geometry geometry, bool inject_failure) {
     auto frontend = session::CudaSessionFrontend(geometry);
     Require(frontend->Backend() == session::FrontendBackend::Cuda, "native test lost its CUDA frontend");
+    const auto init_ws = session::ReadCudaWorkspaceStats(*frontend);
+    Require(init_ws.stream_creations == 0 && init_ws.buffer_allocations == 0 &&
+                init_ws.workspace_bytes == 0,
+            "native CUDA frontend allocated stream or workspace before first frame");
     const auto scalar_frontend = session::CpuFrontend(geometry, WaveletIsa::Scalar);
     FilmScan3Encoder gpu(geometry, WaveletIsa::Scalar), cpu(geometry, WaveletIsa::Scalar);
     session::FrontendAccess::Use(gpu, frontend);
+    std::size_t expected_ws_bytes = 0;
     for (int frame = 0; frame < 3; ++frame) {
         const auto packed = MakeFrame(geometry, frame);
         const auto planes = frame == 0 ? packed : Pad(packed);
@@ -139,6 +144,11 @@ void CheckSequence(FilmScan3Geometry geometry, bool inject_failure) {
         CheckDispatch(*frontend, before);
         EqualPacket(actual, expected);
         EqualState(gpu.state(), cpu.state());
+        const auto ws = session::ReadCudaWorkspaceStats(*frontend);
+        if (frame == 0) expected_ws_bytes = ws.workspace_bytes;
+        Require(ws.stream_creations == 1 && ws.buffer_allocations == 1 &&
+                    ws.workspace_bytes > 0 && ws.workspace_bytes == expected_ws_bytes,
+                "native CUDA packed/padded sequence reallocated stream or workspace");
         if (frame < 2) {
             Require(FilmScan3FullCoefficientHashesEqual(actual, expected),
                     "native CUDA coefficient hashes differ");
@@ -155,6 +165,24 @@ void CheckSequence(FilmScan3Geometry geometry, bool inject_failure) {
             }
         }
     }
+    // Reset and encode a distinct padded native frame (frame=9) to verify zero
+    // stale workspace contamination and zero reallocation across Reset().
+    gpu.Reset();
+    cpu.Reset();
+    gpu.SetCoefficientHashing(true);
+    const auto post_reset_packed = MakeFrame(geometry, 9);
+    const auto post_reset_padded = Pad(post_reset_packed);
+    const auto reset_before = session::CudaSpatialDispatchCount(*frontend);
+    const auto reset_actual = gpu.Encode(post_reset_padded);
+    const auto reset_expected = cpu.Encode(post_reset_packed);
+    CheckDispatch(*frontend, reset_before);
+    EqualPacket(reset_actual, reset_expected);
+    Require(FilmScan3FullCoefficientHashesEqual(reset_actual, reset_expected),
+            "post-Reset native CUDA coefficient hashes differ");
+    const auto final_ws = session::ReadCudaWorkspaceStats(*frontend);
+    Require(final_ws.stream_creations == 1 && final_ws.buffer_allocations == 1 &&
+                final_ws.workspace_bytes == expected_ws_bytes,
+            "post-Reset native CUDA reallocated stream or workspace");
     std::cout << "PASS native FilmScan3 CUDA " << geometry.width << 'x' << geometry.height
               << " packed/padded active bands, packets and state"
               << (inject_failure ? " with failure/retry" : " with fault injection disabled")

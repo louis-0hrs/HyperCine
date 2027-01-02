@@ -304,6 +304,10 @@ void CheckDeviceBinding(bool require_two) {
         ++stale.cuda_total_global_memory_bytes;
         reject_probe(stale, active);
         FilmScan3Encoder scalar(session.geometry(), WaveletIsa::Scalar);
+        const auto init_ws = ReadCudaWorkspaceStats(*frontend);
+        Require(init_ws.stream_creations == 0 && init_ws.buffer_allocations == 0 &&
+                init_ws.workspace_bytes == 0,
+                "CUDA session allocated stream or workspace before first frame");
         const auto encode = [&] { return session.Encode(input.data(), input.size(), c.input_stride_bytes); };
         const auto compare = [&] {
             const auto before = CudaSpatialDispatchCount(*frontend);
@@ -312,8 +316,28 @@ void CheckDeviceBinding(bool require_two) {
             Equal(frame, scalar.Encode(input.data(), input.size(), c.input_stride_bytes), true);
             Dispatch(before, CudaSpatialDispatchCount(*frontend), frame);
         };
+        if (count >= 2) {
+            // Device switch BEFORE first frame must refuse without creating stream or workspace.
+            const int pre_alt = active == original ? other : original;
+            Fill(input, c, 0);
+            Require(cudaSetDevice(pre_alt) == cudaSuccess, "switch device before first CUDA frame");
+            bool pre_refused = false;
+            try { (void)encode(); }
+            catch (const std::runtime_error& error) {
+                pre_refused = std::string_view(error.what()) == "CUDA FilmScan3 session device changed";
+            }
+            const auto pre_ws = ReadCudaWorkspaceStats(*frontend);
+            Require(pre_refused && pre_ws.stream_creations == 0 &&
+                    pre_ws.buffer_allocations == 0 && pre_ws.workspace_bytes == 0,
+                    "pre-first-frame device switch created CUDA stream or workspace");
+            Require(cudaSetDevice(active) == cudaSuccess, "restore CUDA device before first frame");
+        }
         Fill(input, c, 0);
         compare();
+        const auto active_ws = ReadCudaWorkspaceStats(*frontend);
+        Require(active_ws.stream_creations == 1 && active_ws.buffer_allocations == 1 &&
+                active_ws.workspace_bytes > 0,
+                "first CUDA frame did not initialize single reusable stream/workspace");
         if (count < 2) {
             std::cout << "NOT_RUN CUDA device switch (one visible device)\n";
             break;
@@ -337,6 +361,10 @@ void CheckDeviceBinding(bool require_two) {
         reject_probe(facts, alternate);
         Require(cudaSetDevice(active) == cudaSuccess, "restore CUDA session device");
         compare(); // same next packet, tables, state and hashes as the uninterrupted scalar session
+        const auto retry_ws = ReadCudaWorkspaceStats(*frontend);
+        Require(retry_ws.stream_creations == 1 && retry_ws.buffer_allocations == 1 &&
+                retry_ws.workspace_bytes == active_ws.workspace_bytes,
+                "device-switch retry reallocated CUDA stream or workspace");
         std::cout << "PASS CUDA " << active << " -> " << alternate << " refusal and exact retry\n";
     }
     Require(cudaSetDevice(original) == cudaSuccess && CurrentDevice() == original, "restore caller device");
@@ -411,6 +439,10 @@ void Run(int w, int h, unsigned frames, bool hashes, EncoderDevice device,
             "CUDA-required unified session silently fell back");
     Require(session.geometry().sample_capacity_bytes == c.max_sample_bytes,
             "CUDA session lost sample capacity");
+    const auto initial_ws = ReadCudaWorkspaceStats(*frontend);
+    Require(initial_ws.stream_creations == 0 && initial_ws.buffer_allocations == 0 &&
+            initial_ws.workspace_bytes == 0,
+            "CUDA session allocated workspace before first Encode");
     FilmScan3Encoder scalar({w, h, static_cast<std::size_t>(c.max_sample_bytes)}, WaveletIsa::Scalar);
     AlignedVector<std::uint8_t> input(static_cast<std::size_t>(c.input_bytes), 0xa5);
     // Both caller-owned objects may change after construction; session policy may not.
@@ -451,6 +483,10 @@ void Run(int w, int h, unsigned frames, bool hashes, EncoderDevice device,
     session.Reset(); scalar.Reset();
     Equal(session.Encode(input.data(), input.size(), c.input_stride_bytes),
           scalar.Encode(input.data(), input.size(), c.input_stride_bytes), hashes);
+    const auto final_ws = ReadCudaWorkspaceStats(*frontend);
+    Require(final_ws.stream_creations == 1 && final_ws.buffer_allocations == 1 &&
+            final_ws.workspace_bytes > 0,
+            "CUDA session did not reuse single stream/workspace across frames, failure retry and Reset");
     Require(session.selection().frontend == frontend &&
             session.config().backend == SessionBackend::Cuda &&
             session.config().diagnostic == (hashes ? DiagnosticMode::CoefficientFnv64 : DiagnosticMode::None),
@@ -594,6 +630,110 @@ void MoveSession(EncoderDevice device) {
             "self-move changed the diagnostic session identity or serial");
     std::cout << "PASS CUDA session move construction/assignment, moved-from refusal, Reset and self-move\n";
 }
+
+// Wave 2 C3 (#259): Verify sequential multi-geometry sessions, Reset with distinct
+// post-reset input (no stale workspace bleed), partial-progress error recovery after
+// 2 spatial launches (L1 Cr), repeated create/destroy VRAM stability, and multi-frame
+// SkipKernel poison negative control on a reused workspace.
+void CheckSequentialWorkspaceReuseAndTeardown(EncoderDevice device) {
+    std::size_t first_ws_bytes = 0;
+    {
+        const auto c1 = Config(256, 256, true);
+        EncoderSession s1(c1, device);
+        const auto fe1 = s1.selection().frontend;
+        FilmScan3Encoder cpu1({256, 256, static_cast<std::size_t>(c1.max_sample_bytes)},
+                              WaveletIsa::Scalar);
+        AlignedVector<std::uint8_t> in1(static_cast<std::size_t>(c1.input_bytes), 0xa5);
+        Fill(in1, c1, 0);
+        Equal(s1.Encode(in1.data(), in1.size(), c1.input_stride_bytes),
+              cpu1.Encode(in1.data(), in1.size(), c1.input_stride_bytes), true);
+        const auto ws1 = ReadCudaWorkspaceStats(*fe1);
+        Require(ws1.stream_creations == 1 && ws1.buffer_allocations == 1 && ws1.workspace_bytes > 0,
+                "256x256 session did not allocate 1 stream + 1 workspace buffer");
+        first_ws_bytes = ws1.workspace_bytes;
+
+        // Fail mid-frame after 2 successful spatial launches (L1 Y + L1 Cr), then
+        // recover with DIFFERENT input content (frame 5) and verify scalar exactness.
+        Fill(in1, c1, 1);
+        const auto before_fail = CudaSpatialDispatchCount(*fe1);
+        ArmCudaMidframeFailureAfter(*fe1, before_fail + 2);
+        bool failed = false;
+        try { (void)s1.Encode(in1.data(), in1.size(), c1.input_stride_bytes); }
+        catch (const std::runtime_error& err) {
+            failed = std::string_view(err.what()).find("CUDA FilmScan3 mid-frame failure: ") == 0;
+        }
+        ArmCudaMidframeFailureAfter(*fe1, 0);
+        Require(failed && CudaSpatialDispatchCount(*fe1) == before_fail + 2 &&
+                cudaPeekAtLastError() == cudaSuccess,
+                "2-dispatch partial-progress failure did not unwind cleanly");
+
+        Fill(in1, c1, 5);
+        Equal(s1.Encode(in1.data(), in1.size(), c1.input_stride_bytes),
+              cpu1.Encode(in1.data(), in1.size(), c1.input_stride_bytes), true);
+
+        // Reset and encode a brand-new pattern (frame 9 != frame 0) to prove stale
+        // device workspace coefficients never leak across Reset().
+        s1.Reset();
+        cpu1.Reset();
+        Fill(in1, c1, 9);
+        Equal(s1.Encode(in1.data(), in1.size(), c1.input_stride_bytes),
+              cpu1.Encode(in1.data(), in1.size(), c1.input_stride_bytes), true);
+        const auto ws1_after = ReadCudaWorkspaceStats(*fe1);
+        Require(ws1_after.stream_creations == 1 && ws1_after.buffer_allocations == 1 &&
+                ws1_after.workspace_bytes == first_ws_bytes,
+                "256x256 recovery/Reset reallocated stream or workspace");
+    }
+
+    // Sequential larger geometry session (1920x1080) after 256x256 teardown, plus
+    // repeated teardown check for zero VRAM leak.
+    std::size_t baseline_used = 0;
+    for (int cycle = 0; cycle < 3; ++cycle) {
+        {
+            const auto c2 = Config(1920, 1080, true);
+            EncoderSession s2(c2, device);
+            const auto fe2 = s2.selection().frontend;
+            FilmScan3Encoder cpu2({1920, 1080, static_cast<std::size_t>(c2.max_sample_bytes)},
+                                  WaveletIsa::Scalar);
+            AlignedVector<std::uint8_t> in2(static_cast<std::size_t>(c2.input_bytes), 0x5a);
+            for (unsigned f = 0; f < 2; ++f) {
+                Fill(in2, c2, f + static_cast<unsigned>(cycle * 3));
+                Equal(s2.Encode(in2.data(), in2.size(), c2.input_stride_bytes),
+                      cpu2.Encode(in2.data(), in2.size(), c2.input_stride_bytes), true);
+            }
+            const auto ws2 = ReadCudaWorkspaceStats(*fe2);
+            Require(ws2.stream_creations == 1 && ws2.buffer_allocations == 1 &&
+                    ws2.workspace_bytes > first_ws_bytes,
+                    "sequential 1920x1080 session workspace stats unexpected");
+        }
+        Require(cudaDeviceSynchronize() == cudaSuccess, "post-teardown sync");
+        std::size_t free_b = 0, total_b = 0;
+        Require(cudaMemGetInfo(&free_b, &total_b) == cudaSuccess, "cudaMemGetInfo");
+        const std::size_t used = total_b - free_b;
+        if (cycle == 0) baseline_used = used;
+        else Require(used <= baseline_used, "sequential CUDA session teardown leaked VRAM");
+    }
+
+    // Multi-frame SkipKernel poison negative control on reused workspace.
+    {
+        const FilmScan3Geometry g{128, 24, 0};
+        auto skip_fe = CudaFrontend(g, CudaTestMode::SkipKernel);
+        FilmScan3Encoder skip_enc(g, WaveletIsa::Scalar), cpu_enc(g, WaveletIsa::Scalar);
+        FrontendAccess::Use(skip_enc, skip_fe);
+        const auto c_small = Config(128, 24, true);
+        AlignedVector<std::uint8_t> in_small(static_cast<std::size_t>(c_small.input_bytes), 0);
+        for (unsigned f = 0; f < 2; ++f) {
+            Fill(in_small, c_small, f);
+            const auto bad = skip_enc.Encode(in_small.data(), in_small.size(), c_small.input_stride_bytes);
+            const auto good = cpu_enc.Encode(in_small.data(), in_small.size(), c_small.input_stride_bytes);
+            Require(bad.sample != good.sample && !FilmScan3FullCoefficientHashesEqual(bad, good),
+                    "SkipKernel on reused workspace matched scalar output");
+        }
+        const auto skip_ws = ReadCudaWorkspaceStats(*skip_fe);
+        Require(skip_ws.stream_creations == 1 && skip_ws.buffer_allocations == 1,
+                "SkipKernel reused workspace did not keep 1 stream + 1 buffer");
+    }
+    std::cout << "PASS sequential multi-geometry CUDA workspace reuse, teardown VRAM stability and SkipKernel poison control\n";
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -622,6 +762,7 @@ int main(int argc, char** argv) try {
                       {2048, 1080}, {3840, 2160}})
         Run(size.first, size.second, 1, true, device, {}, dump);
     MoveSession(device);
+    CheckSequentialWorkspaceReuseAndTeardown(device);
     std::promise<void> start;
     const auto ready = start.get_future().share();
     std::promise<void> on_prepared, off_prepared;

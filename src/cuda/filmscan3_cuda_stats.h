@@ -2,6 +2,7 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #pragma once
+#include <cstddef>
 #include <cstdint>
 #include <stdexcept>
 
@@ -22,6 +23,16 @@ std::uint64_t CudaSpatialDispatchCount(const Frontend& frontend) noexcept;
 // Monotonic process-wide total of successful spatial launches. Accounting only:
 // nothing reads it to decide a failure, so it cannot leak state between sessions.
 std::uint64_t ProcessCudaSpatialDispatchTotal() noexcept;
+
+// Per-frontend stream and device-workspace reuse telemetry (#259 C3).
+// Lazily initialized on the first valid spatial launch after active-device
+// validation, then reused across dispatches, frames, Reset, and error retries.
+struct CudaWorkspaceStats {
+    std::uint64_t stream_creations = 0;
+    std::uint64_t buffer_allocations = 0;
+    std::size_t workspace_bytes = 0;
+};
+CudaWorkspaceStats ReadCudaWorkspaceStats(const Frontend& frontend) noexcept;
 
 // Arms this session only. 0 disarms. The next spatial launch whose success count is
 // already >= successful_dispatches throws before that kernel, after a real failing

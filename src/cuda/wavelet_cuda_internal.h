@@ -85,4 +85,26 @@ HyperCineStatus InverseHorizontal26_Optimized(
     cudaStream_t stream
 );
 
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// Internal 2D forward 2-6 spatial transform using caller-owned horizontal
+// scratch buffers (d_horiz_low and d_horiz_high, each at least (width/2)*height
+// int16_t elements). Eliminates per-dispatch cudaMallocAsync/cudaFreeAsync.
+HyperCineStatus HyperCine_ForwardSpatial2DWithScratch_CUDA(
+    HyperCineTransformBackend backend,
+    const int16_t* d_src, int width, int height, int src_stride,
+    int16_t* d_horiz_low, int16_t* d_horiz_high,
+    int16_t* d_ll, int ll_stride,
+    int16_t* d_lh, int lh_stride,
+    int16_t* d_hl, int hl_stride,
+    int16_t* d_hh, int hh_stride,
+    void* cuda_stream
+);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif // HYPERCINE_WAVELET_CUDA_INTERNAL_H
