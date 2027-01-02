@@ -3,11 +3,13 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "../src/core/decode_cpu.h"
 #include <algorithm>
+#include <cmath>
 #include <cstdint>
 #include <filesystem>
 #include <fstream>
 #include <iostream>
 #include <iterator>
+#include <limits>
 #include <stdexcept>
 #include <string>
 #include <utility>
@@ -512,7 +514,14 @@ DcPacket SyntheticGeometry(int width, int height, bool ramp = false, int detail_
     };
     const auto finish = [&](size_t start) {
         Require((b.size() - start) % 4 == 0, "test chunk alignment");
-        patch(start - 2, (b.size() - start) / 4);
+        const size_t words = (b.size() - start) / 4;
+        if (words > 65535 && start >= 4 && b[start - 4] == 0xde && b[start - 3] == 0x00) {
+            Require(words <= 0xffffffu, "test sample extent");
+            patch(start - 4, uint16_t(-int(0x2200u | (words >> 16))));
+            patch(start - 2, words & 0xffffu);
+        } else {
+            patch(start - 2, words);
+        }
     };
     tag(1, 9); tag(2, 3); // group and three channel byte counts
     const auto index = b.size();
@@ -563,7 +572,9 @@ DcPacket SyntheticGeometry(int width, int height, bool ramp = false, int detail_
             tag(4, 0x0c0c);
             finish(stage);
         }
-        patch(index + 4 * c + 2, b.size() - channel);
+        const size_t ch_bytes = b.size() - channel;
+        patch(index + 4 * c, (ch_bytes >> 16) & 0xffffu);
+        patch(index + 4 * c + 2, ch_bytes & 0xffffu);
     }
     tag(24, 0);
     finish(sample);
@@ -1019,6 +1030,367 @@ size_t CheckEighthPair(Decoder& decoder, int width, int channel, bool sloped) {
     }
     return count;
 }
+// Independent exact-double 1D zero-detail 2-6 inverse (shares zero math with
+// src/cpu/decode_cpu.cpp). Used to cross-check asymmetric H/V ramps, isolated
+// chroma impulses, and active p10 clamping boundaries across all four stops.
+struct RefPlane {
+    int width = 0, height = 0;
+    std::vector<int16_t> samples;
+    int16_t At(int x, int y) const { return samples[size_t(y) * size_t(width) + size_t(x)]; }
+};
+RefPlane RefExpand1D(const RefPlane& low, bool horizontal, bool prescale) {
+    RefPlane dst{horizontal ? 2 * low.width : low.width,
+                 horizontal ? low.height : 2 * low.height, {}};
+    dst.samples.resize(size_t(dst.width) * size_t(dst.height));
+    const int count = horizontal ? low.width : low.height;
+    for (int y = 0; y < dst.height; ++y) {
+        for (int x = 0; x < dst.width; ++x) {
+            const int i = horizontal ? x : y, k = i / 2, sign = (i & 1) ? -1 : 1;
+            const auto at = [&](int p) -> int { return horizontal ? low.At(p, y) : low.At(x, p); };
+            int delta = 0;
+            if (k == 0) delta = 3 * at(0) - 4 * at(1) + at(2);
+            else if (k == count - 1) delta = -3 * at(k) + 4 * at(k - 1) - at(k - 2);
+            else delta = at(k - 1) - at(k + 1);
+            const double pred = std::floor(at(k) + 0.5 + sign * delta / 8.0);
+            const int code = int(std::floor(pred * (prescale ? 2.0 : 0.5)));
+            Require(code >= -32768 && code <= 32767, "ref inverse range");
+            dst.samples[size_t(y) * size_t(dst.width) + size_t(x)] = int16_t(code);
+        }
+    }
+    return dst;
+}
+std::array<std::array<RefPlane, 3>, 4> BuildRefPyramid(const std::array<RefPlane, 3>& ll_wire) {
+    // Public order [0]=Y, [1]=Cb(wire 2), [2]=Cr(wire 1); levels [0]=Full..[3]=Eighth.
+    std::array<std::array<RefPlane, 3>, 4> pyr;
+    for (int ch = 0; ch < 3; ++ch) {
+        const int pub = ch == 0 ? 0 : 3 - ch;
+        pyr[3][pub] = ll_wire[ch];
+        for (int lvl = 2; lvl >= 0; --lvl) {
+            const bool prescale = (lvl == 1);
+            const auto vert = RefExpand1D(pyr[lvl + 1][pub], false, false);
+            pyr[lvl][pub] = RefExpand1D(vert, true, prescale);
+        }
+    }
+    return pyr;
+}
+void WriteRawLlWords(DcPacket& packet, const GpuEntropyBandDescriptor& ll,
+                     const RefPlane& raw_words) {
+    Require(raw_words.width == ll.width && raw_words.height == ll.height &&
+            ll.payload_bytes == size_t(ll.width) * size_t(ll.height) * 2 &&
+            ll.payload_offset + ll.payload_bytes <= packet.size(), "raw LL write bounds");
+    for (int y = 0; y < ll.height; ++y) {
+        for (int x = 0; x < ll.width; ++x) {
+            const uint16_t u = static_cast<uint16_t>(raw_words.At(x, y));
+            const size_t at = ll.payload_offset + 2 * (size_t(y) * size_t(ll.width) + size_t(x));
+            packet[at] = uint8_t(u >> 8);
+            packet[at + 1] = uint8_t(u & 0xffu);
+        }
+    }
+}
+void CheckPaddingZero(const HostOutput& out) {
+    for (int p = 0; p < 3; ++p) {
+        const auto& pl = out.planes[p];
+        const size_t pitch_samples = pl.pitch_bytes / 2;
+        for (int y = 0; y < pl.height; ++y) {
+            const auto* row = pl.samples + size_t(y) * pitch_samples;
+            for (size_t x = size_t(pl.width); x < pitch_samples; ++x)
+                Require(row[x] == 0, "trailing row padding must be zero");
+        }
+    }
+}
+// D1: Asymmetric axis-aligned ramps (H-only Y, V-only Cr, diagonal Cb) and
+// isolated single-sample Cb/Cr impulses across both odd (80x72) and even (96x72)
+// chroma LL widths at all four resolutions, plus zero cross-plane leakage and
+// trailing row-padding zero checks.
+void CheckReducedAsymmetricRampsAndImpulses(Decoder& decoder) {
+    constexpr DecodeResolution levels[] = {DecodeResolution::Full, DecodeResolution::Half,
+                                            DecodeResolution::Quarter, DecodeResolution::Eighth};
+    constexpr int shift_div[] = {1, 4, 4, 16};
+    size_t checked_samples = 0;
+    for (int width : {80, 96}) {
+        constexpr int height = 72;
+        auto base_pkt = SyntheticGeometry(width, height);
+        std::vector<GpuEntropyBandDescriptor> bands;
+        Require(ParseCineFormCpuHostSample(base_pkt.data(), base_pkt.size(), bands, nullptr) &&
+                bands.size() == 30, "asym ramp parse");
+        std::array<RefPlane, 3> raw_base, biased_base;
+        for (int ch = 0; ch < 3; ++ch) {
+            const int w = width / (ch ? 16 : 8), h = height / 8;
+            const int bias = CpuHostLowpassBias(w);
+            raw_base[ch] = {w, h, std::vector<int16_t>(size_t(w) * size_t(h))};
+            biased_base[ch] = {w, h, std::vector<int16_t>(size_t(w) * size_t(h))};
+            for (int y = 0; y < h; ++y) {
+                for (int x = 0; x < w; ++x) {
+                    // Distinct orientation & range per channel exposes swaps or transposes.
+                    const int dc = ch == 0 ? (100 + 8 * x)             // Y: horizontal only
+                                 : ch == 1 ? (700 - 16 * y)            // Cr: vertical only
+                                           : (200 + 4 * x + 16 * y);   // Cb: diagonal
+                    const int raw = 16 * dc - 5;
+                    raw_base[ch].samples[size_t(y) * size_t(w) + size_t(x)] = int16_t(raw);
+                    biased_base[ch].samples[size_t(y) * size_t(w) + size_t(x)] =
+                        int16_t(std::min(32767, raw + bias));
+                }
+            }
+            WriteRawLlWords(base_pkt, bands[size_t(ch) * 10], raw_base[ch]);
+        }
+        auto imp_pkt = base_pkt;
+        auto biased_imp = biased_base;
+        auto raw_imp = raw_base;
+        // Isolated Cb (wire 2) impulse (+192) at (2, 4) and Cr (wire 1) impulse (-192) at (3, 2).
+        const int cw = width / 16;
+        raw_imp[2].samples[size_t(4) * size_t(cw) + 2] = int16_t(raw_imp[2].At(2, 4) + 192);
+        biased_imp[2].samples[size_t(4) * size_t(cw) + 2] =
+            int16_t(std::min(32767, raw_imp[2].At(2, 4) + CpuHostLowpassBias(cw)));
+        raw_imp[1].samples[size_t(2) * size_t(cw) + 3] = int16_t(raw_imp[1].At(3, 2) - 192);
+        biased_imp[1].samples[size_t(2) * size_t(cw) + 3] =
+            int16_t(std::min(32767, raw_imp[1].At(3, 2) + CpuHostLowpassBias(cw)));
+        WriteRawLlWords(imp_pkt, bands[20], raw_imp[2]);
+        WriteRawLlWords(imp_pkt, bands[10], raw_imp[1]);
+
+        const auto pyr_base = BuildRefPyramid(biased_base);
+        const auto pyr_imp = BuildRefPyramid(biased_imp);
+        for (int lvl = 0; lvl < 4; ++lvl) {
+            auto r = Request();
+            r.resolution = levels[lvl];
+            std::array<std::vector<uint16_t>, 3> saved_base;
+            for (bool with_imp : {false, true}) {
+                const auto& pkt = with_imp ? imp_pkt : base_pkt;
+                const auto& pyr = with_imp ? pyr_imp : pyr_base;
+                DecodeError e{};
+                const auto t = decoder.QueueDecode(pkt.data(), pkt.size(), r, &e);
+                Require(t && e == DecodeError::None, "asym ramp queue");
+                checked_samples += CheckNativeOutput(decoder, t, r.resolution, width >> lvl, height >> lvl,
+                    [&](int plane, int x, int y) {
+                        const int v = pyr[lvl][plane].At(x, y);
+                        const int d = shift_div[lvl];
+                        const int scaled = v <= 0 ? 0 : (v / d);
+                        return std::min(1023, scaled);
+                    });
+                HostOutput out{};
+                Require(decoder.GetHostOutput(t, &out), "asym ramp host output");
+                CheckPaddingZero(out);
+                if (!with_imp) {
+                    for (int p = 0; p < 3; ++p)
+                        saved_base[p].assign(out.planes[p].samples,
+                                             out.planes[p].samples + out.planes[p].height * (out.planes[p].pitch_bytes / 2));
+                } else {
+                    // Zero cross-plane leakage: luma is identical; Cb and Cr actually change.
+                    const auto& yp = out.planes[0];
+                    Require(std::equal(saved_base[0].begin(), saved_base[0].end(), yp.samples),
+                            "chroma impulse leaked into luma");
+                    for (int p : {1, 2}) {
+                        const auto& cp = out.planes[p];
+                        Require(!std::equal(saved_base[p].begin(), saved_base[p].end(), cp.samples),
+                                "chroma impulse must change its own plane");
+                    }
+                }
+                Require(decoder.ReleaseOutput(t), "asym ramp release");
+            }
+        }
+    }
+    std::cout << "CPU-HOST-ASYM-RAMP-IMPULSE: 4 packets (80x72 & 96x72), 32 pictures, "
+              << checked_samples << " exact active samples, padding=0, zero leakage\n";
+}
+
+// D1: Active 10-bit clamping boundaries (0 and 1023, negative intermediate and
+// overflow clamping, odd-width unsigned 0x8000 saturation vs even-width signed
+// -32768) verified at all four resolutions with non-vacuity checks.
+void CheckReducedActiveP10Clamping(Decoder& decoder) {
+    constexpr int width = 80, height = 72;
+    auto pkt = SyntheticGeometry(width, height);
+    std::vector<GpuEntropyBandDescriptor> bands;
+    Require(ParseCineFormCpuHostSample(pkt.data(), pkt.size(), bands, nullptr) &&
+            bands.size() == 30, "clamp parse");
+    std::array<RefPlane, 3> raw_ll, biased_ll;
+    for (int ch = 0; ch < 3; ++ch) {
+        const int w = width / (ch ? 16 : 8), h = height / 8;
+        const bool odd = (w & 1) != 0;
+        const int bias = CpuHostLowpassBias(w);
+        raw_ll[ch] = {w, h, std::vector<int16_t>(size_t(w) * size_t(h))};
+        biased_ll[ch] = {w, h, std::vector<int16_t>(size_t(w) * size_t(h))};
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                int raw = 0;
+                if (ch == 0) {
+                    // Even LL width (10): 0x8000 is signed -32768 -> clamped 0.
+                    if (y == 0) raw = -32768;
+                    else if (y == 1) raw = -160;
+                    else if (y == 2) raw = -5;           // +4 = -1 -> clamped 0
+                    else if (y == 3) raw = -4;           // +4 = 0
+                    else if (y == 4) raw = 16 * 512 - 4;
+                    else if (y == 5) raw = 16 * 1023 - 4;
+                    else raw = 16 * 1080 - 4;            // over-1023 -> clamped 1023
+                } else if (ch == 1) {
+                    // Odd LL width (5): 0x8000 is unsigned 32768 -> saturated 32767 -> clamped 1023.
+                    raw = y <= 2 ? 0 : y == 3 ? 16 * 1023 - 5 : y == 4 ? 16 * 1200 : -32768;
+                } else {
+                    raw = y <= 2 ? 0 : y == 3 ? 16 * 512 - 5 : -1; // 0xffff -> unsigned 65535 -> 32767
+                }
+                raw_ll[ch].samples[size_t(y) * size_t(w) + size_t(x)] = static_cast<int16_t>(uint16_t(raw));
+                const int decoded = (odd || int16_t(raw) >= 0) ? int(uint16_t(raw)) : int(int16_t(raw));
+                biased_ll[ch].samples[size_t(y) * size_t(w) + size_t(x)] =
+                    static_cast<int16_t>(std::min(32767, decoded + bias));
+            }
+        }
+        WriteRawLlWords(pkt, bands[size_t(ch) * 10], raw_ll[ch]);
+    }
+    const auto pyr = BuildRefPyramid(biased_ll);
+    constexpr DecodeResolution levels[] = {DecodeResolution::Full, DecodeResolution::Half,
+                                            DecodeResolution::Quarter, DecodeResolution::Eighth};
+    constexpr int shift_div[] = {1, 4, 4, 16};
+    size_t checked_samples = 0;
+    for (int lvl = 0; lvl < 4; ++lvl) {
+        auto r = Request();
+        r.resolution = levels[lvl];
+        DecodeError e{};
+        const auto t = decoder.QueueDecode(pkt.data(), pkt.size(), r, &e);
+        Require(t && e == DecodeError::None, "clamp queue");
+        std::array<bool, 3> hit0{}, hit1023{};
+        checked_samples += CheckNativeOutput(decoder, t, r.resolution, width >> lvl, height >> lvl,
+            [&](int plane, int x, int y) {
+                const int v = pyr[lvl][plane].At(x, y);
+                const int scaled = v <= 0 ? 0 : (v / shift_div[lvl]);
+                const int want = std::min(1023, scaled);
+                if (want == 0) hit0[plane] = true;
+                if (want == 1023) hit1023[plane] = true;
+                return want;
+            });
+        for (int p = 0; p < 3; ++p)
+            Require(hit0[p] && hit1023[p], "clamp non-vacuity: both 0 and 1023 must appear");
+        HostOutput out{};
+        Require(decoder.GetHostOutput(t, &out), "clamp host output");
+        CheckPaddingZero(out);
+        Require(decoder.ReleaseOutput(t), "clamp release");
+    }
+    std::cout << "CPU-HOST-P10-CLAMP: 80x72, 4 stops, " << checked_samples
+              << " exact active samples, 0/1023 extremes hit on all planes\n";
+}
+
+// D1/D2: Maximum contract ceiling (1920x1088) acceptance & refusal guards plus
+// exhaustive skipped-band isolation (ALL 9/18/27 omitted bands poisoned for the
+// public API and payload_offset=SIZE_MAX for the direct worker, plus per-band
+// trailer corruption failing closed even at reduced resolution).
+void CheckContractBoundsAndExhaustiveSkippedBands(const Bytes& real_gradient) {
+    DecoderConfig max_cfg;
+    max_cfg.backend = DecodeBackend::CpuHost;
+    max_cfg.maximum_width = CpuHostMaximumWidth;
+    max_cfg.maximum_height = CpuHostMaximumHeight;
+    max_cfg.slot_count = 1;
+    Decoder max_dec(max_cfg);
+    Require(max_dec.Initialize() == DecodeError::None, "max ceiling init");
+    const auto base_cap = max_dec.MemoryStats().pageable_capacity_bytes;
+
+    const auto hd1088 = SyntheticGeometry(CpuHostMaximumWidth, CpuHostMaximumHeight);
+    std::vector<GpuEntropyBandDescriptor> hd_bands;
+    Require(ParseCineFormCpuHostSample(hd1088.data(), hd1088.size(), hd_bands, nullptr) &&
+            hd_bands.size() == 30, "1920x1088 parse");
+    constexpr DecodeResolution all_levels[] = {DecodeResolution::Full, DecodeResolution::Half,
+                                               DecodeResolution::Quarter, DecodeResolution::Eighth};
+    for (int lvl = 0; lvl < 4; ++lvl) {
+        auto r = Request();
+        r.resolution = all_levels[lvl];
+        auto copy = hd1088;
+        DecodeError e{};
+        const auto t = max_dec.QueueDecode(copy.data(), copy.size(), r, &e);
+        std::fill(copy.begin(), copy.end(), uint8_t(0xAA));
+        Require(t && e == DecodeError::None, "1920x1088 queue");
+        CheckNativeOutput(max_dec, t, r.resolution,
+                          CpuHostMaximumWidth >> lvl, CpuHostMaximumHeight >> lvl,
+                          [](int plane, int, int) {
+                              constexpr int dc[] = {383, 296, 669}; // 1920/16 = 120 (even)
+                              return dc[plane];
+                          });
+        Require(max_dec.ReleaseOutput(t), "1920x1088 release");
+        Require(max_dec.MemoryStats().pageable_capacity_bytes == base_cap,
+                "1920x1088 capacity returned to base");
+    }
+    // Coded-frame height 1088 must be refused when maximum_height is 1080 even at Eighth.
+    DecoderConfig short_cfg = max_cfg;
+    short_cfg.maximum_height = 1080;
+    Decoder short_dec(short_cfg);
+    Require(short_dec.Initialize() == DecodeError::None, "short ceiling init");
+    for (const auto res : reduced_levels) {
+        auto r = Request();
+        r.resolution = res;
+        Failure(short_dec, hd1088.data(), hd1088.size(), DecodeError::InvalidSample, r);
+        Failure(max_dec, hd1088.data(), 32u * 1024 * 1024 + 1, DecodeError::SampleTooLarge, r);
+    }
+
+    // Exhaustive skipped-band proof on BOTH 1920x1088 synthetic and real 128x128 gradient.
+    size_t trailer_refusals = 0;
+    const auto check_packet = [&](const uint8_t* data, size_t size, const char* label) {
+        std::vector<GpuEntropyBandDescriptor> bands;
+        Require(ParseCineFormCpuHostSample(data, size, bands, nullptr) && bands.size() == 30, label);
+        constexpr int first_omitted[] = {7, 4, 1};
+        for (size_t ridx = 0; ridx < 3; ++ridx) {
+            auto r = Request();
+            r.resolution = reduced_levels[ridx];
+            CpuDecodedFrame ref_frame;
+            CpuDecodeTrace trace;
+            Require(ReconstructCpuHostFrame(data, size, bands, r.resolution, ref_frame, &trace), label);
+            CheckReducedTrace(trace, ridx);
+
+            // Poison ALL omitted entropy payloads simultaneously (9 / 18 / 27 bands)
+            // while preserving exact chunk sizes and trailers.
+            std::vector<uint8_t> poisoned(data, data + size);
+            auto unreachable = bands;
+            for (int ch = 0; ch < 3; ++ch) {
+                for (int sb = first_omitted[ridx]; sb < 10; ++sb) {
+                    const auto& b = bands[size_t(ch) * 10 + size_t(sb)];
+                    std::fill_n(poisoned.begin() + ptrdiff_t(b.payload_offset),
+                                b.payload_bytes, uint8_t(0xFF));
+                    unreachable[size_t(ch) * 10 + size_t(sb)].payload_offset = std::numeric_limits<size_t>::max();
+                    unreachable[size_t(ch) * 10 + size_t(sb)].payload_bytes = 0;
+                }
+            }
+            CpuDecodedFrame worker_out;
+            Require(ReconstructCpuHostFrame(data, size, unreachable, r.resolution, worker_out),
+                    "worker must never read omitted descriptors");
+            for (int p = 0; p < 3; ++p)
+                Require(worker_out.planes[p].samples == ref_frame.planes[p].samples,
+                        "unreachable omitted band output parity");
+            auto finer = Request();
+            if (ridx) finer.resolution = reduced_levels[ridx - 1];
+            Require(!ReconstructCpuHostFrame(data, size, unreachable, finer.resolution, worker_out),
+                    "finer stop must fail when omitted descriptors are unreachable");
+            Failure(max_dec, poisoned.data(), poisoned.size(), DecodeError::InvalidSample, finer);
+
+            DecodeError e{};
+            const auto t = max_dec.QueueDecode(poisoned.data(), poisoned.size(), r, &e);
+            Require(t && e == DecodeError::None && max_dec.WaitForDecode(t).state == DecodeState::Ready,
+                    "public reduced decode must skip ALL omitted entropy payloads");
+            HostOutput out{};
+            Require(max_dec.GetHostOutput(t, &out), "poisoned reduced host view");
+            for (int p = 0; p < 3; ++p) {
+                const auto& dst = out.planes[p];
+                const auto& ref = ref_frame.planes[p];
+                Require(dst.width == ref.width && dst.height == ref.height &&
+                        dst.pitch_bytes == ref.stride * 2 &&
+                        std::equal(ref.samples.begin(), ref.samples.end(), dst.samples),
+                        "poisoned reduced output mismatch");
+            }
+            Require(max_dec.ReleaseOutput(t), "poisoned reduced release");
+
+            // Flip 1 bit in the trailer of EVERY omitted band: framing must still fail closed.
+            for (int ch = 0; ch < 3; ++ch) {
+                for (int sb = first_omitted[ridx]; sb < 10; ++sb) {
+                    const auto& b = bands[size_t(ch) * 10 + size_t(sb)];
+                    std::vector<uint8_t> bad_trailer(data, data + size);
+                    bad_trailer[b.payload_offset + b.payload_bytes + 3] ^= 1;
+                    Failure(max_dec, bad_trailer.data(), bad_trailer.size(), DecodeError::InvalidSample, r);
+                    ++trailer_refusals;
+                }
+            }
+        }
+    };
+    check_packet(hd1088.data(), hd1088.size(), "1920x1088 exhaustive skip");
+    check_packet(real_gradient.data(), real_gradient.size(), "128x128 gradient exhaustive skip");
+    Require(trailer_refusals == 108, "expected 2 * (9 + 18 + 27) trailer refusals");
+    std::cout << "CPU-HOST-CEILING-AND-SKIP: 1920x1088 accepted at 4 stops, coded-height & 32MiB+1 enforced, "
+              << "9/18/27 omitted entropy bands isolated on synthetic+gradient, "
+              << trailer_refusals << " omitted-band trailer refusals\n";
+}
+
 int RunReduced() {
     DecoderConfig c;
     c.backend = DecodeBackend::CpuHost;
@@ -1033,6 +1405,9 @@ int RunReduced() {
     Require(flat.size() == edge * edge * 4, "flat full capture extent");
     CheckReducedGeometry(decoder);
     CheckPitchedDetails(decoder);
+    CheckReducedAsymmetricRampsAndImpulses(decoder);
+    CheckReducedActiveP10Clamping(decoder);
+    CheckContractBoundsAndExhaustiveSkippedBands(Packet(1));
     size_t pair_samples = 0;
     for (int width : {80, 96})
         for (int channel : {1, 2})
