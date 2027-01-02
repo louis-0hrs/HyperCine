@@ -1695,16 +1695,6 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
 
     // Input: one uint per pixel (b | g<<8 | r<<16), stride in uints.
     const uint32_t in_stride = static_cast<uint32_t>(width);
-    std::vector<uint32_t> packed(static_cast<size_t>(in_stride) * static_cast<size_t>(height));
-    for (int row = 0; row < height; ++row) {
-        const uint8_t* src = data + static_cast<size_t>(row) * stride;
-        for (int x = 0; x < width; ++x) {
-            const uint8_t* p = src + static_cast<size_t>(x) * 4u;
-            packed[static_cast<size_t>(row) * in_stride + x] =
-                static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16);
-        }
-    }
-
     const uint32_t y_str = static_cast<uint32_t>(y_stride);
     // The stride is used exactly as admitted above. It is no longer silently
     // widened here while the download kept the caller's smaller value: that
@@ -1717,7 +1707,8 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
         ~Buffers() { for (auto& b : items) self->destroy(b); }
     } owned{impl_.get(), {}};
     owned.items.reserve(4);
-    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(in_stride) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    const VkDeviceSize in_bytes = static_cast<VkDeviceSize>(in_stride) * height * 4u;
+    owned.items.push_back(impl_->make_buffer(in_bytes, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(y_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(c_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(c_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
@@ -1725,8 +1716,18 @@ void VulkanFrontend::ConvertBgra(const uint8_t* data, std::size_t bytes,
     auto& y_buf = owned.items[1];
     auto& cr_buf = owned.items[2];
     auto& cb_buf = owned.items[3];
-    std::memcpy(in_buf.mapped, packed.data(), packed.size() * 4u);
-    impl_->count_write(static_cast<uint64_t>(packed.size()) * 4u);
+    // Pack directly into mapped host-visible storage (avoids redundant host vector + memcpy).
+    uint32_t* packed = static_cast<uint32_t*>(in_buf.mapped);
+    for (int row = 0; row < height; ++row) {
+        const uint8_t* src = data + static_cast<size_t>(row) * stride;
+        uint32_t* dst_row = packed + static_cast<size_t>(row) * in_stride;
+        for (int x = 0; x < width; ++x) {
+            const uint8_t* p = src + static_cast<size_t>(x) * 4u;
+            dst_row[x] =
+                static_cast<uint32_t>(p[0]) | (static_cast<uint32_t>(p[1]) << 8) | (static_cast<uint32_t>(p[2]) << 16);
+        }
+    }
+    impl_->count_write(static_cast<uint64_t>(in_bytes));
 
     struct Push { uint32_t width, height, in_stride, y_stride, c_stride; } push{};
     push.width = static_cast<uint32_t>(width);
@@ -1791,11 +1792,7 @@ void VulkanFrontend::forward_horizontal(const int16_t* src, int width, int heigh
     const uint32_t src_str = static_cast<uint32_t>(src_stride);
     const uint32_t low_str = static_cast<uint32_t>(low_stride);
     const uint32_t high_str = static_cast<uint32_t>(high_stride);
-
-    std::vector<int32_t> in(static_cast<size_t>(src_str) * static_cast<size_t>(height), 0);
-    for (int row = 0; row < height; ++row)
-        for (int x = 0; x < width; ++x)
-            in[static_cast<size_t>(row) * src_str + x] = src[static_cast<size_t>(row) * src_stride + x];
+    const size_t in_elems = static_cast<size_t>(src_str) * static_cast<size_t>(height);
 
     struct Buffers {
         Impl* self;
@@ -1803,14 +1800,21 @@ void VulkanFrontend::forward_horizontal(const int16_t* src, int width, int heigh
         ~Buffers() { for (auto& b : items) self->destroy(b); }
     } owned{impl_.get(), {}};
     owned.items.reserve(3);
-    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(in.size()) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(in_elems) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(low_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(high_str) * height * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     auto& in_buf = owned.items[0];
     auto& low_buf = owned.items[1];
     auto& high_buf = owned.items[2];
-    std::memcpy(in_buf.mapped, in.data(), in.size() * 4u);
-    impl_->count_write(static_cast<uint64_t>(in.size()) * 4u);
+    int32_t* in = static_cast<int32_t*>(in_buf.mapped);
+    for (int row = 0; row < height; ++row) {
+        const int16_t* src_row = src + static_cast<size_t>(row) * src_stride;
+        int32_t* dst_row = in + static_cast<size_t>(row) * src_str;
+        for (int x = 0; x < width; ++x) dst_row[x] = src_row[x];
+        if (src_str > static_cast<uint32_t>(width))
+            std::fill_n(dst_row + width, src_str - static_cast<uint32_t>(width), 0);
+    }
+    impl_->count_write(static_cast<uint64_t>(in_elems) * 4u);
 
     struct Push { uint32_t width, height, src_stride, low_stride, high_stride, prescale; } push{};
     push.prescale = static_cast<uint32_t>(prescale);
@@ -1869,11 +1873,7 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
     const uint32_t low_str = static_cast<uint32_t>(low_stride);
     const uint32_t high_str = static_cast<uint32_t>(high_stride);
     const uint32_t half_h = static_cast<uint32_t>(height / 2);
-
-    std::vector<int32_t> in(static_cast<size_t>(src_str) * static_cast<size_t>(height), 0);
-    for (int row = 0; row < height; ++row)
-        for (int x = 0; x < width; ++x)
-            in[static_cast<size_t>(row) * src_str + x] = src[static_cast<size_t>(row) * src_stride + x];
+    const size_t in_elems = static_cast<size_t>(src_str) * static_cast<size_t>(height);
 
     struct Buffers {
         Impl* self;
@@ -1881,14 +1881,21 @@ void VulkanFrontend::ForwardVertical26(const int16_t* src, int width, int height
         ~Buffers() { for (auto& b : items) self->destroy(b); }
     } owned{impl_.get(), {}};
     owned.items.reserve(3);
-    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(in.size()) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
+    owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(in_elems) * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(low_str) * half_h * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     owned.items.push_back(impl_->make_buffer(static_cast<VkDeviceSize>(high_str) * half_h * 4u, VK_BUFFER_USAGE_STORAGE_BUFFER_BIT));
     auto& in_buf = owned.items[0];
     auto& low_buf = owned.items[1];
     auto& high_buf = owned.items[2];
-    std::memcpy(in_buf.mapped, in.data(), in.size() * 4u);
-    impl_->count_write(static_cast<uint64_t>(in.size()) * 4u);
+    int32_t* in = static_cast<int32_t*>(in_buf.mapped);
+    for (int row = 0; row < height; ++row) {
+        const int16_t* src_row = src + static_cast<size_t>(row) * src_stride;
+        int32_t* dst_row = in + static_cast<size_t>(row) * src_str;
+        for (int x = 0; x < width; ++x) dst_row[x] = src_row[x];
+        if (src_str > static_cast<uint32_t>(width))
+            std::fill_n(dst_row + width, src_str - static_cast<uint32_t>(width), 0);
+    }
+    impl_->count_write(static_cast<uint64_t>(in_elems) * 4u);
 
     struct Push { uint32_t width, height, src_stride, low_stride, high_stride, pad0; } push{};
     push.width = static_cast<uint32_t>(width);
