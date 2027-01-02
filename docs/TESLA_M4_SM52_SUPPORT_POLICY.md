@@ -12,10 +12,12 @@ explicit PASS / FAIL / SKIP semantics.
 
 It is **not** a release qualification, a production-decoder certificate or a
 pixel-accuracy claim. The original GoPro decoder reference remains
-`BLOCKED_ORACLE_NOT_QUALIFIED` under
-[#120](https://github.com/louis-0hrs/HyperCine/issues/120), so no decoded-pixel
-result below is evidence of codec quality. Machine-identifying values
-(hostnames, share paths, GPU UUIDs, PCI IDs) are deliberately omitted.
+`BLOCKED_ORACLE_NOT_QUALIFIED`. Closed
+[#120](https://github.com/louis-0hrs/HyperCine/issues/120) records the quarantine
+of the nondeterministic original SDK pixel gate, not qualification of a
+replacement. No decoded-pixel result below is evidence of codec quality.
+Machine-identifying values (hostnames, share paths, GPU UUIDs, PCI IDs)
+are deliberately omitted.
 
 ## 1. Evidence boundary
 
@@ -145,7 +147,7 @@ These labels describe what evidence exists, not what customers may ship.
 | 8K UHD (7680×4320), exactly 1 slot × 4 streams / 2 slots × 4 streams / 3 slots × 2 streams (device input, two frames) | **Diagnostic (strict gates), measured points only** | Three bounded runs; strict encoder/bitstream gates passed and the included PSNR gate happened to pass. Not an envelope, not repeated-stateful, no free-memory preflight. |
 | 8K UHD, any other slot/stream combination | **Unmeasured** | No evidence; not inferred from the three measured points. |
 | 8K UHD, 3 slots × 4 streams on a 4 GiB-class device | **Unsupported (hard failure)** | Measured request exceeds free memory; must fail (`state=FAIL`, `gate_exit=1`), never skip or pass. |
-| Any decoded-pixel / PSNR acceptance | **Blocked** | #120 oracle not qualified. |
+| Any decoded-pixel / PSNR acceptance | **Blocked** | No independently qualified pixel oracle; #120 records the original SDK quarantine. |
 | Production decoder or NLE interoperability | **Out of scope** | No decoder promotion in #116. |
 | Performance acceptance | **Not measured on this class** | No SM 5.2 FPS claim exists. |
 
@@ -174,7 +176,7 @@ Policy rules that follow:
 
 | Observed result | Meaning | Allowed use |
 | :--- | :--- | :--- |
-| Exit `0` | The test's complete contract passed, including any pixel gate it owns. | Only tests without an unqualified pixel gate can reach this on the M4. Phase 2 tests do not, until #120 qualifies an oracle. |
+| Exit `0` | The test's complete contract passed, including any pixel gate it owns. | Only tests without an unqualified pixel gate can reach this on the M4. Phase 2 tests with that gate cannot reach this until a reviewed, independently qualified pixel oracle is available. |
 | Exit `1` | A strict contract failed: encoder payload, geometry, metadata, decode error, capacity or resource bound. | Always fatal. Must be fixed or reported as a supported-configuration limit. Never relabeled as skip. |
 | Exit `77` | The strict encoder gates passed, but the original-SDK pixel gate is `BLOCKED_ORACLE_NOT_QUALIFIED` or quarantined as nondeterministic. | Reported as `BLOCKED`, registered with `SKIP_RETURN_CODE=77`. Never counted as a pass, coverage or release evidence. CTest overall success with skips is not a release gate. |
 | Build / configure failure | The lane did not produce a binary. | FAIL. No test result exists. |
@@ -196,7 +198,7 @@ shared device.
 | **N1 native build + launch** | SM 5.2 device, pinned CUDA 12.x, `-DCMAKE_CUDA_ARCHITECTURES=52` | Clean configure and full build; `test_entropy_capacity`; bounded 1080p Phase 2 run | PASS only if the build is clean and the strict gates report PASS or the expected oracle-blocked `77`. No pixel claim. |
 | **N2 native 4K (optional)** | Same | The measured 4K configuration | Strict PASS or explicit FAIL. Pixel gate remains `BLOCKED`. |
 | **N3 native 8K capacity** | Same, opt-in | Capacity preflight and one bounded 8K attempt | On a 4 GiB-class device the 3×4 case must **FAIL** with a resource classification. A skip or a green rerun is a defect. |
-| **N4 pixel oracle** | Independent qualified decoder, same immutable packet and normalized output | Decoded pixels / PSNR | Unavailable; **BLOCKED** until #120 delivers a reviewed adapter. |
+| **N4 pixel oracle** | Independent qualified decoder, same immutable packet and normalized output | Decoded pixels / PSNR | Unavailable; **BLOCKED** until an independently qualified pixel oracle and its adapter have been reviewed. |
 | **N5 performance** | Same as N1 | Declared configuration, warmed, pinned measurement | Only after N1–N3 strict correctness; no cross-class extrapolation. |
 
 Ordering: H1 -> N1 -> (N2) -> (N3) -> N4 -> N5. A later lane never upgrades an
@@ -210,7 +212,7 @@ toolchain with an explicit `sm_52` architecture and a classical allocator
 fallback, under the fail-closed rules above. Do **not** promote any M4
 configuration to production or release status until:
 
-1. #120 qualifies and reviews an independent pixel oracle;
+1. an independent pixel oracle is qualified and its adapter reviewed (N4);
 2. targeted 1080p and 4K runs compare source, coefficients, entropy payload
    and decoded pixels separately at the same immutable packet SHA;
 3. repeated stateful 1080p runs are stable under that oracle;

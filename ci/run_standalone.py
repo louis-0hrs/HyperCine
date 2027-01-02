@@ -117,6 +117,10 @@ REQUIRED = {
     # #47: pin the actual-band p10 tail diagnostic so a conversion-path
     # change cannot silently hide the remaining plane difference.
     'cpu_inverse_plane_tail',
+    # #542: the multilevel inverse composition is the reference the opt-in
+    # backend stages compare against; losing this registration would leave
+    # the gate green while the comparison target disappeared.
+    'inverse_spatial_multilevel',
     'cpu_isa_selection', 'gop2_reference_inventory_integrity', 'gop2_original_stage_contract',
     'gop2_stage_seal_contract',
     'filmscan3_quantize_simd',
@@ -943,6 +947,8 @@ REQUIRED_COMMAND_SPECS = {
     'upstream_off_archive_scan_optimized': (('{python}', '-B', '-O', '{source}/tests/test_upstream_off_archive_scan.py',), ('bounded-read', 'validation',), 30),
     'cpu_inverse_arithmetic_discriminator': (('{target:test_inverse_cpu_arithmetic}',), ('cpu', 'wavelet', 'arithmetic',), 60),
     'cpu_inverse_plane_tail': (('{target:test_inverse_plane_tail}',), ('cpu', 'wavelet', 'arithmetic',), 60),
+    # #542: pin the multilevel inverse composition target and its 60 s ceiling.
+    'inverse_spatial_multilevel': (('{target:test_inverse_spatial_multilevel}',), ('cpu', 'wavelet', 'contract'), 60),
     'wavelet_cpu_bounds': (('{target:test_wavelet_cpu_bounds}',), ('api', 'cpu', 'memory-safety',), 300),
     'wavelet_isa_parallel_sessions': (('{target:test_wavelet_isa_parallel_sessions}',), ('concurrency', 'cpu', 'neon',), 900),
     'wavelet_isa_session_policy': (('{target:test_wavelet_isa_policy}',), ('concurrency', 'cpu', 'neon',), 600),
