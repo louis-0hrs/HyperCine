@@ -23,6 +23,7 @@
 #include <fstream>
 #include <future>
 #include <iostream>
+#include <limits>
 #include <set>
 #include <string>
 #include <string_view>
@@ -594,6 +595,177 @@ void MoveSession(EncoderDevice device) {
             "self-move changed the diagnostic session identity or serial");
     std::cout << "PASS CUDA session move construction/assignment, moved-from refusal, Reset and self-move\n";
 }
+
+void CompareCg709Planes(const Planes& expected, const Planes& actual, const char* context) {
+    for (int c = 0; c < 3; ++c) {
+        const auto& a = expected[static_cast<std::size_t>(c)];
+        const auto& b = actual[static_cast<std::size_t>(c)];
+        Require(a.width == b.width && a.height == b.height, "CUDA CG709 plane dimensions differ");
+        for (int y = 0; y < a.height; ++y) {
+            const auto* row_a = a.pixels.data() + static_cast<std::size_t>(y) * a.stride;
+            const auto* row_b = b.pixels.data() + static_cast<std::size_t>(y) * b.stride;
+            for (int x = 0; x < a.width; ++x) {
+                if (row_a[x] != row_b[x]) {
+                    throw std::runtime_error(
+                        std::string(context) + " CUDA CG709 mismatch channel=" +
+                        std::to_string(c) + " x=" + std::to_string(x) + " y=" +
+                        std::to_string(y) + " scalar=" + std::to_string(row_a[x]) +
+                        " cuda=" + std::to_string(row_b[x]));
+                }
+            }
+        }
+    }
+}
+
+void CheckCudaCg709ColorConversion(bool exhaustive_rgb_cube) {
+    // 1. Frozen 8 RGB-cube corner codes + bottom-up row flip + odd-pixel decimation
+    //    origin + poisoned row padding + strict input validation before any launch.
+    {
+        constexpr int16_t kCornerCodes[8][3] = {
+            {64, 512, 512},  {250, 959, 409}, {690, 105, 167}, {876, 552, 64},
+            {127, 471, 959}, {313, 918, 856}, {753, 64, 614},  {939, 511, 511}};
+        constexpr int w = 128, h = 24;
+        const std::size_t stride = static_cast<std::size_t>(w) * 4u + 48u;
+        AlignedVector<std::uint8_t> bgra(stride * (h - 1) + static_cast<std::size_t>(w) * 4u, 0xa5u);
+        const auto stripe = [](int x, int source_y) { return (x / 8 + source_y) % 8; };
+        for (int y = 0; y < h; ++y) {
+            for (int x = 0; x < w; ++x) {
+                const int code = stripe(x, y) ^ ((x & 1) ? 7 : 0);
+                auto* p = bgra.data() + static_cast<std::size_t>(y) * stride + 4u * static_cast<std::size_t>(x);
+                p[0] = (code & 4) ? 255u : 0u;
+                p[1] = (code & 2) ? 255u : 0u;
+                p[2] = (code & 1) ? 255u : 0u;
+                p[3] = static_cast<std::uint8_t>((x * 13 + y * 29) & 255);
+            }
+        }
+        auto frontend = CudaSessionFrontend({w, h});
+        const auto color_before = CudaColorDispatchCount(*frontend);
+        const auto spatial_before = CudaSpatialDispatchCount(*frontend);
+        const auto reject = [&](auto call, const char* message) {
+            bool threw = false;
+            try { (void)call(); } catch (const std::invalid_argument&) { threw = true; }
+            Require(threw, message);
+        };
+        reject([&] { return frontend->Convert(nullptr, bgra.size(), w, h, stride); },
+               "CUDA CG709 accepted null BGRA");
+        reject([&] { return frontend->Convert(bgra.data() + 1, bgra.size() - 1, w, h, stride); },
+               "CUDA CG709 accepted unaligned BGRA");
+        reject([&] { return frontend->Convert(bgra.data(), bgra.size() - 1, w, h, stride); },
+               "CUDA CG709 accepted truncated BGRA");
+        reject([&] { return frontend->Convert(bgra.data(), bgra.size(), w, h, stride - 1); },
+               "CUDA CG709 accepted unaligned BGRA stride");
+        reject([&] { return frontend->Convert(bgra.data(), bgra.size(), w, h, static_cast<std::size_t>(w) * 4u - 16u); },
+               "CUDA CG709 accepted short BGRA stride");
+        const auto overflow_stride = std::numeric_limits<std::size_t>::max() & ~std::size_t{15};
+        reject([&] { return frontend->Convert(bgra.data(), bgra.size(), w, h, overflow_stride); },
+               "CUDA CG709 accepted overflowing BGRA stride");
+        reject([&] { return frontend->Convert(bgra.data(), bgra.size(), w - 2, h, stride); },
+               "CUDA CG709 accepted invalid frame width");
+        Require(CudaColorDispatchCount(*frontend) == color_before &&
+                CudaSpatialDispatchCount(*frontend) == spatial_before,
+                "invalid BGRA inputs reached CUDA CG709 or spatial kernels");
+
+        const auto proc_color_before = ProcessCudaColorDispatchTotal();
+        const auto actual = frontend->Convert(bgra.data(), bgra.size(), w, h, stride);
+        Require(CudaColorDispatchCount(*frontend) == color_before + 1u &&
+                ProcessCudaColorDispatchTotal() >= proc_color_before + 1u &&
+                CudaSpatialDispatchCount(*frontend) == spatial_before,
+                "Convert did not record exactly one CUDA CG709 dispatch and zero spatial dispatches");
+        const auto expected = ConvertFilmScan3Bgra(bgra.data(), bgra.size(), w, h, stride);
+        CompareCg709Planes(expected, actual, "stripes");
+        for (int c = 0; c < 3; ++c) {
+            for (int y = 0; y < actual[static_cast<std::size_t>(c)].height; ++y) {
+                for (int x = 0; x < actual[static_cast<std::size_t>(c)].width; ++x) {
+                    const int src_x = c == 0 ? x : (x * 2);
+                    const int code = stripe(src_x, h - 1 - y) ^ ((src_x & 1) ? 7 : 0);
+                    Require(actual[static_cast<std::size_t>(c)].pixels[
+                                static_cast<std::size_t>(y) * actual[static_cast<std::size_t>(c)].stride + x] ==
+                                kCornerCodes[code][c],
+                            "CUDA CG709 corner code differed from frozen table");
+                }
+            }
+        }
+
+        // Verify Transform(audit=true) populates audit.color bit-identically and
+        // records +1 color dispatch and +6 spatial dispatches, while TransformPlanes
+        // records +0 color dispatches and +6 spatial dispatches.
+        const auto c_before_audit = CudaColorDispatchCount(*frontend);
+        const auto s_before_audit = CudaSpatialDispatchCount(*frontend);
+        const auto gpu_audit = frontend->Transform(bgra.data(), bgra.size(), w, h, stride, true);
+        Require(CudaColorDispatchCount(*frontend) == c_before_audit + 1u &&
+                CudaSpatialDispatchCount(*frontend) == s_before_audit + 6u,
+                "Transform(audit=true) did not record 1 color and 6 spatial dispatches");
+        CompareCg709Planes(expected, gpu_audit.color, "Transform(audit=true)");
+
+        const auto c_before_planes = CudaColorDispatchCount(*frontend);
+        const auto s_before_planes = CudaSpatialDispatchCount(*frontend);
+        (void)frontend->TransformPlanes(expected, false);
+        Require(CudaColorDispatchCount(*frontend) == c_before_planes &&
+                CudaSpatialDispatchCount(*frontend) == s_before_planes + 6u,
+                "TransformPlanes unexpectedly dispatched CUDA CG709 color conversion");
+    }
+
+    // 2. Seeded 1080p padded BGRA8 direct Convert parity (seed 0x1337BEEF).
+    {
+        constexpr int w = 1920, h = 1080;
+        const std::size_t stride = static_cast<std::size_t>(w) * 4u + 80u;
+        AlignedVector<std::uint8_t> bgra(stride * h, 0xf3u);
+        std::uint32_t rng = 0x1337BEEFu;
+        for (int y = 0; y < h; ++y) {
+            auto* row = bgra.data() + static_cast<std::size_t>(y) * stride;
+            for (int x = 0; x < w; ++x) {
+                rng = rng * 1664525u + 1013904223u;
+                row[4 * x + 0] = static_cast<std::uint8_t>(rng);
+                row[4 * x + 1] = static_cast<std::uint8_t>(rng >> 8);
+                row[4 * x + 2] = static_cast<std::uint8_t>(rng >> 16);
+                row[4 * x + 3] = static_cast<std::uint8_t>(rng >> 24);
+            }
+        }
+        auto frontend = CudaSessionFrontend({w, h});
+        CompareCg709Planes(
+            ConvertFilmScan3Bgra(bgra.data(), bgra.size(), w, h, stride),
+            frontend->Convert(bgra.data(), bgra.size(), w, h, stride),
+            "1080p seeded padded BGRA");
+    }
+
+    // 3. Exhaustive 2^24 (16,777,216) 24-bit RGB-cube proof across 8 tiles of 2048x2048.
+    //    Every possible (R, G, B) triple in [0..255]^3 is tested at a chroma-bearing
+    //    even pixel while odd pixels carry complementary (R^255, G^255, B^255).
+    if (exhaustive_rgb_cube) {
+        constexpr int tile_w = 2048, tile_h = 2048;
+        const std::size_t stride = static_cast<std::size_t>(tile_w) * 4u + 32u;
+        AlignedVector<std::uint8_t> tile(stride * tile_h, 0x5au);
+        auto frontend = CudaSessionFrontend({tile_w, tile_h});
+        constexpr std::uint32_t kRgbCount = 1u << 24;
+        std::uint32_t rgb = 0;
+        while (rgb < kRgbCount) {
+            for (int y = 0; y < tile_h; ++y) {
+                auto* row = tile.data() + static_cast<std::size_t>(y) * stride;
+                for (int x = 0; x < tile_w; x += 2, ++rgb) {
+                    auto* p = row + 4u * static_cast<std::size_t>(x);
+                    p[0] = static_cast<std::uint8_t>(rgb);
+                    p[1] = static_cast<std::uint8_t>(rgb >> 8);
+                    p[2] = static_cast<std::uint8_t>(rgb >> 16);
+                    p[3] = static_cast<std::uint8_t>(x);
+                    p[4] = static_cast<std::uint8_t>(p[0] ^ 255u);
+                    p[5] = static_cast<std::uint8_t>(p[1] ^ 255u);
+                    p[6] = static_cast<std::uint8_t>(p[2] ^ 255u);
+                    p[7] = static_cast<std::uint8_t>(y);
+                }
+            }
+            const auto before = CudaColorDispatchCount(*frontend);
+            const auto actual = frontend->Convert(tile.data(), tile.size(), tile_w, tile_h, stride);
+            Require(CudaColorDispatchCount(*frontend) == before + 1u,
+                    "RGB-cube tile did not dispatch CUDA CG709");
+            const auto expected = ConvertFilmScan3Bgra(tile.data(), tile.size(), tile_w, tile_h, stride);
+            CompareCg709Planes(expected, actual, "full 2^24 RGB cube");
+        }
+        Require(rgb == kRgbCount, "incomplete 2^24 RGB-cube sweep");
+        std::cout << "PASS CUDA CG709 exhaustive 16777216 RGB triples + padded/corner/audit/counter contract\n";
+    } else {
+        std::cout << "PASS CUDA CG709 padded/corner/audit/counter contract (memcheck slice)\n";
+    }
+}
 }  // namespace
 
 int main(int argc, char** argv) try {
@@ -603,9 +775,16 @@ int main(int argc, char** argv) try {
     Require(CoversOverbitrateRecovery({0, 2, 1, 0}),
             "decreasing positive overbitrate followed by zero was not recognized");
     if (argc != 1 && argc != 2)
-        throw std::invalid_argument("expected an optional packet dump directory or --require-two-devices");
+        throw std::invalid_argument(
+            "expected an optional packet dump directory, --require-two-devices, --cg709-only, or --cg709-memcheck");
     const std::string dump = argc == 2 ? argv[1] : "";
     const bool require_two = dump == "--require-two-devices";
+    const bool cg709_only = dump == "--cg709-only";
+    const bool cg709_memcheck = dump == "--cg709-memcheck";
+    if (cg709_only || cg709_memcheck) {
+        CheckCudaCg709ColorConversion(cg709_only);
+        return 0;
+    }
     CheckDeviceBinding(require_two);
     if (require_two) return 0;
     const auto device = ProbeCudaEncoderDevice();
@@ -614,6 +793,7 @@ int main(int argc, char** argv) try {
             "real CUDA device facts unavailable");
     std::cout << "Required CUDA device memory: " << device.cuda_total_global_memory_bytes
               << " bytes; frontend: " << CudaSessionFrontend({128, 24})->DeviceName() << '\n';
+    CheckCudaCg709ColorConversion(true);
     for (const auto quality : kProfiles) ProfileDiagnosticOff(quality);
     Profiles(128, 24, 2);
     Profiles(256, 256, 2);

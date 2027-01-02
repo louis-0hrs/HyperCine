@@ -23,6 +23,12 @@ std::uint64_t CudaSpatialDispatchCount(const Frontend& frontend) noexcept;
 // nothing reads it to decide a failure, so it cannot leak state between sessions.
 std::uint64_t ProcessCudaSpatialDispatchTotal() noexcept;
 
+// Counts successful CUDA CG709 BGRA8 -> {Y, Cr, Cb} color-conversion kernel
+// launches on this session and across the process. Tracked separately from
+// CudaSpatialDispatchCount so the 6-spatial-launch wavelet contract is unchanged.
+std::uint64_t CudaColorDispatchCount(const Frontend& frontend) noexcept;
+std::uint64_t ProcessCudaColorDispatchTotal() noexcept;
+
 // Arms this session only. 0 disarms. The next spatial launch whose success count is
 // already >= successful_dispatches throws before that kernel, after a real failing
 // CUDA allocation. The runtime's sticky last-error is cleared before the exception

@@ -437,3 +437,94 @@ HyperCineStatus InverseHorizontal26_Reference(
     CUDA_CHECK_KERNEL();
     return HYPERCINE_STATUS_SUCCESS;
 }
+
+namespace {
+
+__device__ __forceinline__ int32_t CudaCg709FloorDiv65536(int32_t value) {
+    return value >= 0 ? (value / 65536) : -((-value + 65535) / 65536);
+}
+
+__device__ __forceinline__ int32_t CudaCg709Sat16(int32_t value) {
+    return value > 32767 ? 32767 : (value < -32768 ? -32768 : value);
+}
+
+// Bit-exact device implementation of FilmScan3 ReferenceChannel (CG709 BGRA8 -> 10-bit).
+__device__ __forceinline__ int16_t CudaCg709Channel(
+    int32_t r, int32_t g, int32_t b,
+    int32_t cr, int32_t cg, int32_t cb, int32_t offset
+) {
+    int32_t v = CudaCg709FloorDiv65536((r << 7) * cr);
+    v = CudaCg709Sat16(v + CudaCg709FloorDiv65536((g << 7) * cg));
+    v = CudaCg709Sat16(v + CudaCg709FloorDiv65536((b << 7) * cb));
+    const uint16_t wrapped = static_cast<uint16_t>(static_cast<uint16_t>(v) * 4u);
+    v = wrapped <= 32767u ? static_cast<int32_t>(wrapped)
+                          : (static_cast<int32_t>(wrapped) - 65536);
+    v = CudaCg709Sat16(v + offset);
+    v = CudaCg709Sat16(v + 16383);
+    const uint16_t u = static_cast<uint16_t>(v);
+    const uint32_t nonnegative = u < 16383u ? 0u : (static_cast<uint32_t>(u) - 16383u);
+    return static_cast<int16_t>(static_cast<uint16_t>(nonnegative * 4u) >> 6);
+}
+
+__global__ void ConvertCg709Bgra_RefKernel(
+    const uint8_t* __restrict__ d_bgra,
+    int width, int height, size_t bgra_stride_bytes,
+    int16_t* __restrict__ d_y, int y_stride,
+    int16_t* __restrict__ d_cr, int cr_stride,
+    int16_t* __restrict__ d_cb, int cb_stride
+) {
+    const int cx = static_cast<int>(blockIdx.x * blockDim.x + threadIdx.x);
+    const int y = static_cast<int>(blockIdx.y * blockDim.y + threadIdx.y);
+    const int half_w = width / 2;
+    if (cx >= half_w || y >= height) return;
+
+    const size_t src_y = static_cast<size_t>(height - 1 - y);
+    const uint8_t* p = d_bgra + src_y * bgra_stride_bytes + static_cast<size_t>(cx) * 8u;
+
+    const int32_t b0 = p[0];
+    const int32_t g0 = p[1];
+    const int32_t r0 = p[2];
+    const int32_t b1 = p[4];
+    const int32_t g1 = p[5];
+    const int32_t r1 = p[6];
+
+    const size_t y_offset = static_cast<size_t>(y) * static_cast<size_t>(y_stride);
+    d_y[y_offset + static_cast<size_t>(2 * cx)] =
+        CudaCg709Channel(r0, g0, b0, 1499, 5029, 507, 1024);
+    d_y[y_offset + static_cast<size_t>(2 * cx + 1)] =
+        CudaCg709Channel(r1, g1, b1, 1499, 5029, 507, 1024);
+
+    d_cr[static_cast<size_t>(y) * static_cast<size_t>(cr_stride) + static_cast<size_t>(cx)] =
+        CudaCg709Channel(r0, g0, b0, 3596, -3268, -327, 8192);
+    d_cb[static_cast<size_t>(y) * static_cast<size_t>(cb_stride) + static_cast<size_t>(cx)] =
+        CudaCg709Channel(r0, g0, b0, -827, -2768, 3596, 8192);
+}
+
+}  // namespace
+
+HyperCineStatus ConvertCg709Bgra_Reference(
+    const uint8_t* d_bgra, int width, int height, size_t bgra_stride_bytes,
+    int16_t* d_y, int y_stride,
+    int16_t* d_cr, int cr_stride,
+    int16_t* d_cb, int cb_stride,
+    cudaStream_t stream
+) {
+    if (!d_bgra || !d_y || !d_cr || !d_cb) return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    if (width < 2 || (width & 1) != 0 || height < 1) return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    const int half_w = width / 2;
+    if (bgra_stride_bytes < static_cast<size_t>(width) * 4u ||
+        y_stride < width || cr_stride < half_w || cb_stride < half_w) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+    dim3 block(32, 8);
+    dim3 grid((static_cast<unsigned>(half_w) + block.x - 1u) / block.x,
+              (static_cast<unsigned>(height) + block.y - 1u) / block.y);
+    ConvertCg709Bgra_RefKernel<<<grid, block, 0, stream>>>(
+        d_bgra, width, height, bgra_stride_bytes,
+        d_y, y_stride,
+        d_cr, cr_stride,
+        d_cb, cb_stride
+    );
+    CUDA_CHECK_KERNEL();
+    return HYPERCINE_STATUS_SUCCESS;
+}
