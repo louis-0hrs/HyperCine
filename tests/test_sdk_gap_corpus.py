@@ -1,0 +1,131 @@
+#!/usr/bin/env python3
+# Copyright (c) 2026 HyperCine Contributors.
+# Dual-licensed under MIT OR Apache-2.0. See LICENSE-MIT and LICENSE-APACHE.
+"""Corpus-free controls for the SDK-gap capture's own snapshot reads.
+
+These do not run the original SDK capture. They check the property the capture
+needs in order to report anything: the bytes it pins are the bytes it parses,
+and a recorded length is the number of bytes that were hashed.
+"""
+import hashlib
+import importlib.util
+from pathlib import Path
+import sys
+import tempfile
+import unittest
+from unittest import mock
+
+ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "tools"))
+SPEC = importlib.util.spec_from_file_location(
+    "sdk_gap_corpus", ROOT / "tools" / "sdk_gap_corpus.py")
+corpus = importlib.util.module_from_spec(SPEC)
+SPEC.loader.exec_module(corpus)
+
+
+class PinnedSourceReads(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name).resolve()
+
+    def write(self, name, data):
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def test_pinned_source_bytes_are_the_bytes_that_are_used(self):
+        original = b'{"frames": []}'
+        target = self.write("low/1080p-16f/manifest.json", original)
+        pin = (len(original), hashlib.sha256(original).hexdigest())
+        index = {"low/1080p-16f/manifest.json": pin}
+        real_read = corpus._read_snapshot
+
+        def replaced_after_read(*args, **kwargs):
+            snapshot = real_read(*args, **kwargs)
+            target.write_bytes(b'{"frames": [1]}')
+            return snapshot
+
+        with mock.patch.object(corpus, "_read_snapshot", side_effect=replaced_after_read):
+            data = corpus.pinned_bytes(target, pin[0], pin[1], index, self.root, "source manifest")
+        self.assertEqual(data, original)
+
+    def test_index_length_or_hash_disagreement_is_refused(self):
+        data = b"source"
+        target = self.write("low/1080p-16f/manifest.json", data)
+        digest = hashlib.sha256(data).hexdigest()
+        rel = "low/1080p-16f/manifest.json"
+        cases = [
+            ({}, len(data), digest),
+            ({rel: (len(data), "a" * 64)}, len(data), digest),
+            ({rel: (len(data), digest)}, len(data) + 1, digest),
+            ({rel: (len(data), digest)}, len(data), "b" * 64),
+        ]
+        for index, size, expected in cases:
+            with self.subTest(size=size):
+                with self.assertRaises(SystemExit):
+                    corpus.pinned_bytes(target, size, expected, index, self.root, "source manifest")
+
+    def test_source_outside_the_corpus_is_refused(self):
+        with tempfile.TemporaryDirectory() as other:
+            target = Path(other).resolve() / "manifest.json"
+            target.write_bytes(b"{}")
+            pin = (2, hashlib.sha256(b"{}").hexdigest())
+            with self.assertRaises(SystemExit):
+                corpus.pinned_bytes(target, pin[0], pin[1], {target.name: pin},
+                                    self.root, "source manifest")
+
+    def test_index_is_parsed_from_the_bytes_that_were_digested(self):
+        rows = ["safe/frame_0000.cfhd\t16\t" + "a" * 64]
+        data = ("\n".join(rows) + "\n").encode("ascii")
+        target = self.write("TRANSFER_SHA256.tsv", data)
+        index, digest = corpus.load_source_index(self.root)
+        self.assertEqual(index, {"safe/frame_0000.cfhd": (16, "a" * 64)})
+        self.assertEqual(digest, hashlib.sha256(data).hexdigest())
+        real_read = corpus.bounded_file
+
+        def replaced_after_read(path, maximum):
+            snapshot = real_read(path, maximum)
+            target.write_bytes(b"evil/frame_0000.cfhd\t0\t" + b"b" * 64 + b"\n")
+            return snapshot
+
+        with mock.patch.object(corpus, "bounded_file", side_effect=replaced_after_read):
+            self.assertEqual(corpus.load_source_index(self.root), (index, digest))
+
+
+class MeasuredOutputReads(unittest.TestCase):
+    def setUp(self):
+        work = tempfile.TemporaryDirectory()
+        self.addCleanup(work.cleanup)
+        self.root = Path(work.name).resolve()
+
+    def test_recorded_length_is_the_length_that_was_hashed(self):
+        target = self.root / "frame_0000.cfhd"
+        target.write_bytes(b"x" * 32)
+        real_read = corpus.bounded_chunks
+
+        def short_blocks(stream, maximum, exact=None):
+            for block in real_read(stream, maximum, exact):
+                yield block[:8]
+
+        with mock.patch.object(corpus, "bounded_chunks", side_effect=short_blocks):
+            size, digest = corpus.measure_output(target, 1024)
+        # A stat-based length would report 32 and would not describe this digest.
+        self.assertEqual(size, 8)
+        self.assertEqual(digest, hashlib.sha256(b"x" * 8).hexdigest())
+
+    def test_oversized_missing_or_unreadable_files_are_refused(self):
+        target = self.root / "frame_0000.cfhd"
+        target.write_bytes(b"x" * 64)
+        for path, maximum in ((target, 32), (self.root / "missing.cfhd", 32)):
+            with self.subTest(path=path.name):
+                with self.assertRaises(SystemExit):
+                    corpus.bounded_file(path, maximum)
+                with self.assertRaises(SystemExit) as caught:
+                    corpus.measure_output(path, maximum)
+                self.assertNotIn(str(self.root), str(caught.exception))
+
+
+if __name__ == "__main__":
+    unittest.main()
