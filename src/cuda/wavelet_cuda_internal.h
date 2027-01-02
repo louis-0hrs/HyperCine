@@ -54,6 +54,14 @@ HyperCineStatus InverseHorizontal26_Reference(
     cudaStream_t stream
 );
 
+HyperCineStatus ConvertCg709Bgra_Reference(
+    const uint8_t* d_bgra, int width, int height, size_t bgra_stride_bytes,
+    int16_t* d_y, int y_stride,
+    int16_t* d_cr, int cr_stride,
+    int16_t* d_cb, int cb_stride,
+    cudaStream_t stream
+);
+
 // Optimized kernels
 HyperCineStatus ForwardHorizontal26_Optimized(
     const int16_t* d_src, int width, int height, int src_stride,
