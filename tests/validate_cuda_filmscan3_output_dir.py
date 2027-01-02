@@ -9,6 +9,11 @@ subdirectory, not a symlink. This test drives the real output-directory helpers
 from `validate_cuda_filmscan3` directly, so it stays honest about what the
 production path actually does, and it needs no GPU.
 
+The portable file/subdirectory contract and the live symlink contract have
+separate arms so a Windows host without the symlink privilege can still pass
+the portable contract; its live symlink arm remains explicit blocked evidence
+(exit 77). `--arm all` is the combined manual run.
+
 Deliberately mutation-checked: with `prepare_output_dir` replaced by
 `shutil.rmtree`, the sentinel assertions below fail.
 """
@@ -64,7 +69,10 @@ def main():
     checks, failures = 0, []
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--keep', action='store_true', help='leave the scratch tree in place')
+    parser.add_argument('--arm', choices=('all', 'portable', 'symlink'), default='all',
+                        help='portable contract only, live symlink contract only, or both')
     args = parser.parse_args()
+    symlink_arm = args.arm in ('all', 'symlink')
 
     with tempfile.TemporaryDirectory(prefix='cuda-outdir-') as scratch:
         # macOS exposes its system temp directory through /var -> /private/var.
@@ -76,17 +84,20 @@ def main():
         output_dir.mkdir()
 
         # A caller who already used this directory: sentinels, an earlier run's
-        # subdirectory, and a symlink pointing somewhere it must keep pointing.
+        # subdirectory, and (in the symlink arms) a symlink pointing somewhere
+        # it must keep pointing.
         (output_dir / 'KEEP_PARENT').write_bytes(b'sentinel-parent\n')
         previous = output_dir / 'cuda-filmscan3-run'
         previous.mkdir()
         (previous / 'KEEP_CHILD').write_bytes(b'sentinel-child\n')
         (previous / 'trace.json').write_bytes(b'{"previous":true}\n')
         real_target = root / 'real-target'
-        real_target.mkdir()
-        (real_target / 'KEEP_TARGET').write_bytes(b'sentinel-target\n')
         link = output_dir / 'outlink'
-        symlink_available = create_directory_symlink(link, real_target)
+        symlink_available = False
+        if symlink_arm:
+            real_target.mkdir()
+            (real_target / 'KEEP_TARGET').write_bytes(b'sentinel-target\n')
+            symlink_available = create_directory_symlink(link, real_target)
 
         before = digest_tree(root)
 
@@ -117,8 +128,9 @@ def main():
               'KEEP_CHILD content changed')
         check((previous / 'trace.json').read_bytes() == b'{"previous":true}\n',
               'previous run trace.json was overwritten')
-        check((real_target / 'KEEP_TARGET').read_bytes() == b'sentinel-target\n',
-              'symlink target content changed')
+        if symlink_arm:
+            check((real_target / 'KEEP_TARGET').read_bytes() == b'sentinel-target\n',
+                  'symlink target content changed')
 
         # 3. The symlink still points where it did; it was not followed or replaced.
         if symlink_available:
@@ -144,8 +156,9 @@ def main():
             except ValueError as error:
                 refused = 'symlink' in str(error)
             check(refused, 'prepare_output_dir accepted a symlink output directory')
-        check((real_target / 'KEEP_TARGET').read_bytes() == b'sentinel-target\n',
-              'symlink target changed after the refused call')
+        if symlink_arm:
+            check((real_target / 'KEEP_TARGET').read_bytes() == b'sentinel-target\n',
+                  'symlink target changed after the refused call')
 
         if args.keep:
             print(f'SCRATCH: {scratch}')
@@ -155,12 +168,19 @@ def main():
         for failure in failures:
             print(f'FAIL: {failure}')
         return 1
-    if not symlink_available:
+    if symlink_arm and not symlink_available:
         print('BLOCKED_SYMLINK_PRIVILEGE: file/directory sentinels verified; '
               'live symlink checks require Windows symlink privilege or Developer Mode')
         return 77
-    print('CUDA-OUTPUT-DIR-NEGATIVE: PASS pre-existing files, subdirectories and '
-          'symlinks survive repeated runs unchanged')
+    if args.arm == 'portable':
+        print('CUDA-OUTPUT-DIR-NEGATIVE: PASS pre-existing files and subdirectories '
+              'survive repeated runs unchanged')
+    elif args.arm == 'symlink':
+        print('CUDA-OUTPUT-DIR-SYMLINK-NEGATIVE: PASS pre-existing symlinks survive '
+              'repeated runs unchanged and a symlink output directory is refused')
+    else:
+        print('CUDA-OUTPUT-DIR-NEGATIVE: PASS pre-existing files, subdirectories and '
+              'symlinks survive repeated runs unchanged')
     return 0
 
 
