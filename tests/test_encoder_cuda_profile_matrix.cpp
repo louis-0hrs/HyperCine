@@ -21,6 +21,7 @@
 
 #include <cuda_runtime.h>
 
+#include <algorithm>
 #include <array>
 #include <climits>
 #include <cstdint>
@@ -337,6 +338,149 @@ void ReportSdkNotCompared() {
               << " and_no_source_bound_original_sdk_packet_fixture_is_compiled_in"
               << " counted_as_pass=no\n";
 }
+
+EncoderSessionConfig MakeGeometryConfig(EncodingQuality quality, SessionBackend backend,
+                                        int width, int height) {
+    EncoderSessionConfig config;
+    config.quality = quality;
+    config.backend = backend;
+    config.width = width;
+    config.height = height;
+    config.input_stride_bytes = static_cast<std::uint64_t>(width) * 4u + 64u;
+    config.input_bytes = config.input_stride_bytes * static_cast<std::uint64_t>(height);
+    config.max_sample_bytes =
+        8u * static_cast<std::uint64_t>(width) * static_cast<std::uint64_t>(height) + 16384u;
+    config.diagnostic = DiagnosticMode::CoefficientFnv64;
+    return config;
+}
+
+void FillExtremeBgraStimulus(AlignedVector<std::uint8_t>& input, const EncoderSessionConfig& config,
+                             unsigned frame) {
+    // Frame 0: Full-frame 8-bar saturated primaries (White/Yellow/Cyan/Green/Magenta/Red/Blue/Black).
+    //          Blue ({255,0,0,255}) hits the exact 1024 CG709 chroma boundary.
+    // Frame 1: Full-frame all-white ({255,255,255,255}).
+    // Frame 2: Full-frame all-black ({0,0,0,255}).
+    // Frame 3: Full-frame 1-pixel alternating Red/Blue high-frequency saturated chroma stress.
+    static constexpr std::array<std::array<std::uint8_t, 4>, 8> kBars{{
+        {255, 255, 255, 255},
+        {0, 255, 255, 255},
+        {255, 255, 0, 255},
+        {0, 255, 0, 255},
+        {255, 0, 255, 255},
+        {0, 0, 255, 255},
+        {255, 0, 0, 255},
+        {0, 0, 0, 255}
+    }};
+    for (int y = 0; y < config.height; ++y) {
+        auto* row = input.data() + static_cast<std::size_t>(y) * config.input_stride_bytes;
+        for (int x = 0; x < config.width; ++x) {
+            auto* px = row + 4u * static_cast<unsigned>(x);
+            if (frame == 0) {
+                const auto bar = static_cast<std::size_t>((x * 8) / config.width);
+                const auto& c = kBars[bar < 8 ? bar : 7];
+                px[0] = c[0]; px[1] = c[1]; px[2] = c[2]; px[3] = c[3];
+            } else if (frame == 1) {
+                px[0] = 255; px[1] = 255; px[2] = 255; px[3] = 255;
+            } else if (frame == 2) {
+                px[0] = 0; px[1] = 0; px[2] = 0; px[3] = 255;
+            } else {
+                const bool blue = ((x + y) & 1) == 0;
+                px[0] = blue ? 255 : 0;
+                px[1] = 0;
+                px[2] = blue ? 0 : 255;
+                px[3] = 255;
+            }
+        }
+    }
+}
+
+void RunExtremeAndGeometryGapMatrix(const EncoderDevice& cuda_device) {
+    const EncodingQuality kProfiles[] = {
+        EncodingQuality::Low, EncodingQuality::Medium, EncodingQuality::High,
+        EncodingQuality::FilmScan1, EncodingQuality::FilmScan2, EncodingQuality::FilmScan3};
+
+    // Verify once that our 8-bar saturated primary BGRA8 stimulus exercises the full
+    // studio-range CG709 luma/chroma extremes (White Y=939, Black Y=64, Red Cr=959,
+    // Blue Cb=959, Cyan Cr=65, Yellow Cb=65).
+    {
+        const auto probe_cfg = MakeGeometryConfig(EncodingQuality::FilmScan3, SessionBackend::CpuScalar, 256, 24);
+        AlignedVector<std::uint8_t> bars(static_cast<std::size_t>(probe_cfg.input_bytes), 0xa5);
+        FillExtremeBgraStimulus(bars, probe_cfg, 0);
+        const auto converted = ConvertFilmScan3Bgra(
+            bars.data(), bars.size(), 256, 24, static_cast<std::size_t>(probe_cfg.input_stride_bytes));
+        const bool saw_max_cb = std::find(converted[2].pixels.begin(), converted[2].pixels.end(),
+                                          static_cast<std::int16_t>(959)) != converted[2].pixels.end();
+        const bool saw_min_cb = std::any_of(converted[2].pixels.begin(), converted[2].pixels.end(),
+                                            [](std::int16_t v) { return v <= 66; });
+        const bool saw_max_cr = std::find(converted[1].pixels.begin(), converted[1].pixels.end(),
+                                          static_cast<std::int16_t>(959)) != converted[1].pixels.end();
+        const bool saw_min_cr = std::any_of(converted[1].pixels.begin(), converted[1].pixels.end(),
+                                            [](std::int16_t v) { return v <= 66; });
+        Require(saw_max_cb && saw_min_cb && saw_max_cr && saw_min_cr,
+                "saturated color-bar BGRA stimulus did not hit studio-range [64, 959] chroma extremes");
+    }
+
+    auto run_pair = [&](int width, int height, EncodingQuality quality,
+                        unsigned frames, bool extreme_stimulus) {
+        const auto cpu_cfg = MakeGeometryConfig(quality, SessionBackend::CpuScalar, width, height);
+        const auto cuda_cfg = MakeGeometryConfig(quality, SessionBackend::Cuda, width, height);
+        const auto cap = CheckEncoderCapability(cuda_cfg, cuda_device);
+        const bool admitted = quality == EncodingQuality::FilmScan3;
+        Require(cap.profile_admitted == admitted, "CUDA profile admission changed on geometry matrix");
+        Require(admitted ? cap.allocation_permitted
+                         : (!cap.allocation_permitted &&
+                            cap.primary == CapabilityReason::ProfileNotQualifiedForBackend),
+                "CUDA geometry/profile matrix lost typed refusal");
+
+        EncoderSession cpu(cpu_cfg, EncoderDevice{});
+        const FilmScan3Geometry geometry{width, height, 0};
+        const auto cuda_frontend = CudaSessionFrontend(geometry);
+        Require(cuda_frontend && cuda_frontend->Backend() == FrontendBackend::Cuda,
+                "geometry/profile matrix lost CUDA frontend");
+        FilmScan3Encoder cuda(geometry, WaveletIsa::Scalar);
+        FrontendAccess::Use(cuda, cuda_frontend);
+        cuda.SetSessionQuality(quality);
+        cuda.SetCoefficientHashing(true);
+
+        AlignedVector<std::uint8_t> input(static_cast<std::size_t>(cpu_cfg.input_bytes), 0xa5);
+        std::size_t carried = 0;
+        for (unsigned frame = 0; frame < frames; ++frame) {
+            if (extreme_stimulus) {
+                FillExtremeBgraStimulus(input, cpu_cfg, frame);
+            } else {
+                Fill(input, cpu_cfg, frame, frame > 0);
+            }
+            const auto before = CudaSpatialDispatchCount(*cuda_frontend);
+            const auto cpu_frame = cpu.Encode(input.data(), input.size(), cpu_cfg.input_stride_bytes);
+            const auto cuda_frame = cuda.Encode(input.data(), input.size(), cuda_cfg.input_stride_bytes);
+            const auto launches = CudaSpatialDispatchCount(*cuda_frontend) - before;
+            Require(launches == kSpatialLaunchesPerFrame,
+                    "CUDA spatial launch count mismatch in geometry/stimulus matrix");
+            CompareFrame(cpu_frame, cuda_frame, frame, carried, quality);
+            carried = cpu_frame.sample.size();
+        }
+    };
+
+    // 1. Saturated color bars + all-white + all-black + 1024-chroma alternating extremes
+    //    at 1920x1080 across all 6 profiles, and at 3840x2160 across Low & FilmScan3.
+    for (const auto quality : kProfiles) {
+        run_pair(1920, 1080, quality, 4, true);
+    }
+    run_pair(3840, 2160, EncodingQuality::Low, 4, true);
+    run_pair(3840, 2160, EncodingQuality::FilmScan3, 4, true);
+    std::cout << "EXTREME_STIMULI status=match geometries=1920x1080,3840x2160"
+              << " stimuli=saturated_bars_1024,all_white,all_black,alt_red_blue\n";
+
+    // 2. Remaining qualified geometries (1280x720, 2048x1080, 3840x2160) across all 6 profiles.
+    for (const auto quality : kProfiles) {
+        run_pair(1280, 720, quality, 2, false);
+        run_pair(2048, 1080, quality, 2, false);
+        if (quality != EncodingQuality::Low && quality != EncodingQuality::FilmScan3) {
+            run_pair(3840, 2160, quality, 1, true);
+        }
+    }
+    std::cout << "MULTIGEOMETRY_PROFILES status=match geometries=1280x720,2048x1080,3840x2160 profiles=6\n";
+}
 }  // namespace
 
 int main() try {
@@ -436,6 +580,7 @@ int main() try {
         throw std::runtime_error(
             "required overbitrate>1 state was not observed on low/medium/high; " + coverage_gap.str());
     }
+    RunExtremeAndGeometryGapMatrix(device);
     std::cout << "PASS cuda profile matrix 6/6 cpu-vs-cuda frames=" << kFrames
               << " sdk=not_compared\n";
     return 0;
