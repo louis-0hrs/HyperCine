@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "../src/core/encoder_backend_selection.h"
 #include "../src/cuda/filmscan3_cuda_stats.h"
+#include "test_cuda_level2_prescale2.h"
 #include <algorithm>
 #include <iostream>
 #include <stdexcept>
@@ -93,6 +94,54 @@ void CheckDispatch(const session::Frontend& frontend, std::uint64_t before) {
     // Three channels, with levels 1 and 3 on CUDA and the prescale-2 level on CPU.
     Require(session::CudaSpatialDispatchCount(frontend) == before + 6,
             "native frame did not execute six CUDA spatial launches");
+    Require(session::CudaLevel2SpatialDispatchCount(frontend) == 0,
+            "default native frontend unexpectedly dispatched CUDA Level-2");
+}
+
+void CheckOptInLevel2NativeSequence(FilmScan3Geometry geometry) {
+    auto frontend = session::CudaLevel2OptInFrontend(geometry);
+    Require(frontend && frontend->Backend() == session::FrontendBackend::Cuda,
+            "opt-in Level-2 native test lost its CUDA frontend");
+    const auto scalar_frontend = session::CpuFrontend(geometry, WaveletIsa::Scalar);
+    FilmScan3Encoder gpu(geometry, WaveletIsa::Scalar), cpu(geometry, WaveletIsa::Scalar);
+    session::FrontendAccess::Use(gpu, frontend);
+
+    // Invalid native inputs must be refused with zero total and zero L2 dispatches.
+    auto invalid = Pad(MakeFrame(geometry, 0));
+    invalid[2].pixels.front() = 1025;
+    bool rejected = false;
+    try { (void)gpu.Encode(invalid); } catch (const std::invalid_argument&) { rejected = true; }
+    Require(rejected &&
+            session::CudaSpatialDispatchCount(*frontend) == 0 &&
+            session::CudaLevel2SpatialDispatchCount(*frontend) == 0,
+            "invalid native input reached opt-in Level-2 CUDA");
+
+    for (int frame = 0; frame < 2; ++frame) {
+        const auto packed = MakeFrame(geometry, frame);
+        const auto planes = (frame == 0) ? packed : Pad(packed);
+        const auto b_tot = session::CudaSpatialDispatchCount(*frontend);
+        const auto b_l2 = session::CudaLevel2SpatialDispatchCount(*frontend);
+        const auto actual_pyr = frontend->TransformPlanes(planes, true);
+        const auto expected_pyr = scalar_frontend->TransformPlanes(packed, true);
+        Require(session::CudaSpatialDispatchCount(*frontend) == b_tot + 9 &&
+                session::CudaLevel2SpatialDispatchCount(*frontend) == b_l2 + 3,
+                "opt-in Level-2 TransformPlanes did not execute 9 total / 3 L2 CUDA dispatches");
+        EqualPyramids(actual_pyr, expected_pyr);
+
+        const auto e_tot = session::CudaSpatialDispatchCount(*frontend);
+        const auto e_l2 = session::CudaLevel2SpatialDispatchCount(*frontend);
+        const auto actual = gpu.Encode(planes);
+        const auto expected = cpu.Encode(packed);
+        Require(session::CudaSpatialDispatchCount(*frontend) == e_tot + 9 &&
+                session::CudaLevel2SpatialDispatchCount(*frontend) == e_l2 + 3,
+                "opt-in Level-2 native Encode did not execute 9 total / 3 L2 CUDA dispatches");
+        EqualPacket(actual, expected);
+        EqualState(gpu.state(), cpu.state());
+        Require(FilmScan3FullCoefficientHashesEqual(actual, expected),
+                "opt-in Level-2 native CUDA coefficient hashes differ");
+    }
+    std::cout << "PASS opt-in Level-2 native FilmScan3 CUDA " << geometry.width << 'x' << geometry.height
+              << " packed/padded active bands, packets, state and 9-launch/3-L2 counters\n";
 }
 
 void CheckInjectedFailure(session::Frontend& frontend, FilmScan3Encoder& gpu, const Planes& planes) {
@@ -237,6 +286,10 @@ int main(int argc, char** argv) try {
     CheckSequence(minimum, !memcheck);
     CheckSequence({256, 256}, !memcheck);
     CheckSequence({1920, 1080}, !memcheck);
+    hypercine::cuda_level2_test::RunLevel2EdgeCaseVectorSuite();
+    CheckOptInLevel2NativeSequence(minimum);
+    CheckOptInLevel2NativeSequence({256, 256});
+    CheckOptInLevel2NativeSequence({1920, 1080});
     return 0;
 } catch (const std::exception& error) {
     std::cerr << "FAIL " << error.what() << '\n';

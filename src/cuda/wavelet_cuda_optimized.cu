@@ -478,3 +478,117 @@ HyperCineStatus InverseHorizontal26_Optimized(
     CUDA_CHECK_KERNEL();
     return HYPERCINE_STATUS_SUCCESS;
 }
+
+__global__ void ForwardHorizontal26Prescale2_OptKernel(
+    const int16_t* __restrict__ src, int width, int height, int src_stride,
+    int16_t* __restrict__ lowpass, int low_stride,
+    int16_t* __restrict__ highpass, int high_stride
+) {
+    const int TILE_IN_WIDTH = OPT_HORIZ_THREADS_X * 2;
+    __shared__ int16_t s_row[OPT_HORIZ_THREADS_Y][TILE_IN_WIDTH + 4];
+
+    const int tx = threadIdx.x;
+    const int ty = threadIdx.y;
+    const int bx = blockIdx.x;
+    const int by = blockIdx.y;
+
+    const int y = by * OPT_HORIZ_THREADS_Y + ty;
+    const int half_w = width / 2;
+    const int block_in_start = bx * TILE_IN_WIDTH;
+
+    if (y < height) {
+        const int16_t* in_row = src + y * src_stride;
+        const int in_x0 = block_in_start + tx * 2;
+        const int in_x1 = in_x0 + 1;
+
+        s_row[ty][tx * 2 + 2] = (in_x0 < width) ? in_row[in_x0] : 0;
+        s_row[ty][tx * 2 + 3] = (in_x1 < width) ? in_row[in_x1] : 0;
+
+        if (tx == 0) {
+            s_row[ty][0] = (block_in_start >= 2) ? in_row[block_in_start - 2] : 0;
+            s_row[ty][1] = (block_in_start >= 1) ? in_row[block_in_start - 1] : 0;
+        }
+        if (tx == 1) {
+            const int right_idx0 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_in_start, TILE_IN_WIDTH, width);
+            const int right_idx1 = hypercine::cuda_wavelet::TileSampleIndex(
+                block_in_start, TILE_IN_WIDTH + 1, width);
+            s_row[ty][TILE_IN_WIDTH + 2] = (right_idx0 >= 0) ? in_row[right_idx0] : 0;
+            s_row[ty][TILE_IN_WIDTH + 3] = (right_idx1 >= 0) ? in_row[right_idx1] : 0;
+        }
+    }
+
+    __syncthreads();
+
+    if (y >= height) return;
+
+    const int c = bx * OPT_HORIZ_THREADS_X + tx;
+    if (c >= half_w) return;
+
+    const int sx = tx * 2 + 2;
+
+    // Lowpass: round the raw int32_t pair sum once.
+    const int32_t low_pair_sum = static_cast<int32_t>(s_row[ty][sx]) + static_cast<int32_t>(s_row[ty][sx + 1]);
+    lowpass[y * low_stride + c] = CUDASaturate16S(CUDAPrescale2Round(low_pair_sum));
+
+    // Highpass: prescale each individual tap before filtering.
+    if (c == 0) {
+        const int32_t t0 = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx + 0]));
+        const int32_t t1 = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx + 1]));
+        const int32_t t2 = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx + 2]));
+        const int32_t t3 = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx + 3]));
+        const int32_t t4 = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx + 4]));
+        const int32_t t5 = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx + 5]));
+        int32_t sum = 5 * t0 - 11 * t1 + 4 * t2 + 4 * t3 - 1 * t4 - 1 * t5;
+        sum = CUDAFloorDivide8(sum + 4);
+        highpass[y * high_stride + 0] = CUDASaturate16S(sum);
+    } else if (c < half_w - 1) {
+        const int32_t tm2 = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx - 2]));
+        const int32_t tm1 = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx - 1]));
+        const int32_t t0  = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx + 0]));
+        const int32_t t1  = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx + 1]));
+        const int32_t tp2 = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx + 2]));
+        const int32_t tp3 = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx + 3]));
+        int32_t hp_sum = -tm2 - tm1 + tp2 + tp3;
+        hp_sum = CUDAFloorDivide8(hp_sum + 4);
+        int32_t sum = hp_sum + t0 - t1;
+        highpass[y * high_stride + c] = CUDASaturate16S(sum);
+    } else {
+        // When c == half_w - 1 lands at tx == 0 of a non-zero tile (width = 256*k + 2),
+        // sx - 3 and sx - 4 fall outside the 2-sample left halo; read & prescale from src.
+        const int32_t raw_m3 = (sx >= 3)
+            ? static_cast<int32_t>(s_row[ty][sx - 3])
+            : static_cast<int32_t>(src[y * src_stride + (2 * c - 3)]);
+        const int32_t raw_m4 = (sx >= 4)
+            ? static_cast<int32_t>(s_row[ty][sx - 4])
+            : static_cast<int32_t>(src[y * src_stride + (2 * c - 4)]);
+        const int32_t t0  = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx + 0]));
+        const int32_t t1  = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx + 1]));
+        const int32_t tm1 = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx - 1]));
+        const int32_t tm2 = CUDAPrescale2Round(static_cast<int32_t>(s_row[ty][sx - 2]));
+        const int32_t tm3 = CUDAPrescale2Round(raw_m3);
+        const int32_t tm4 = CUDAPrescale2Round(raw_m4);
+        int32_t sum = 11 * t0 - 5 * t1 - 4 * tm1 - 4 * tm2 + 1 * tm3 + 1 * tm4;
+        sum = CUDAFloorDivide8(sum + 4);
+        highpass[y * high_stride + c] = CUDASaturate16S(sum);
+    }
+}
+
+HyperCineStatus ForwardHorizontal26Prescale2_Optimized(
+    const int16_t* d_src, int width, int height, int src_stride,
+    int16_t* d_low, int low_stride,
+    int16_t* d_high, int high_stride,
+    cudaStream_t stream
+) {
+    const int half_w = width / 2;
+    dim3 block(OPT_HORIZ_THREADS_X, OPT_HORIZ_THREADS_Y);
+    dim3 grid((half_w + block.x - 1) / block.x, (height + block.y - 1) / block.y);
+
+    ForwardHorizontal26Prescale2_OptKernel<<<grid, block, 0, stream>>>(
+        d_src, width, height, src_stride,
+        d_low, low_stride,
+        d_high, high_stride
+    );
+    CUDA_CHECK_KERNEL();
+    return HYPERCINE_STATUS_SUCCESS;
+}
