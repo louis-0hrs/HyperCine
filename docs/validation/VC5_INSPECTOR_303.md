@@ -316,7 +316,7 @@ python3 -B tests/test_vc5_inspect.py -v
 python3 -B tests/test_vc5_inspect_mutations.py -v
 ```
 
-52 contract tests cover structure positives, malformed framing/header/chunks,
+54 contract tests cover structure positives, malformed framing/header/chunks,
 PatternWidth context, both prescale interpretations, dialect claims, parts,
 reference false-PASS controls, strict context fields and identities, budgets,
 privacy and finite CLI, plus report re-derivation: the positive re-derivation,
@@ -348,7 +348,11 @@ partial-syntax coverage reason. The in-process CLI regressions assert the
 verdict-to-exit mapping (FAIL 1, BLOCKED 2, UNQUALIFIED 3), the `BLOCKED` verdict
 of a generic refusal report, and a deeply nested context refused within the
 16 KiB bound instead of escaping as a traceback.
-The 80 mutations include delaying the descriptor check until after stream
+The two added regression tests pin the prefix-only legacy-CFHD classification
+for non-aligned tails and embedded VC-5 streams, and negated required-tag
+folding with the positive-tag DUPLICATE_HEADER collision. Partial syntax
+remains UNQUALIFIED; these are observed inspector behaviors, not new normative rules.
+The 83 mutations include delaying the descriptor check until after stream
 creation, dropping the explicit close, transferring descriptor ownership
 to the stream, dropping the trailing-separator correction,
 blanket-FAIL promotion, restoring default argparse argument echo and
@@ -369,6 +373,9 @@ check; it must fail the nested type-substitution controls, proving that
 restoring equality turns them red. They need in-process tests, because a mutant
 is never written to the tool file and every subprocess CLI test keeps loading
 the real one.
+The added legacy_prefix, legacy_verdict and optional_tag_fold mutation rows
+explicitly bind these regression controls. The previous suite already caught
+all three, so no additional mutation-detection coverage is claimed.
 The `RecursionError` removal is only observable where deep JSON nesting
 overflows the interpreter's recursion. CPython 3.15.2 parses the same input
 without raising it, so the harness probes the parser once and reports that one
