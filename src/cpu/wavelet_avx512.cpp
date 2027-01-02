@@ -14,7 +14,15 @@ struct Avx512 {
     static Reg Sub(Reg a,Reg b) { return _mm512_sub_epi32(a,b); }
     static Reg Mul(Reg a,int b) { return _mm512_mullo_epi32(a,Set(b)); }
     static Reg Shift3(Reg a) { return _mm512_srai_epi32(a,3); }
+    static Reg Shift2(Reg a) { return _mm512_srai_epi32(a,2); }
     static Reg Shift1(Reg a) { return _mm512_srai_epi32(a,1); }
+    static void PrescaledEvenOdd(const int16_t* p, Reg& ev, Reg& od) {
+        const auto raw = _mm512_loadu_si512(p);
+        const auto even_i32 = _mm512_srai_epi32(_mm512_slli_epi32(raw, 16), 16);
+        const auto odd_i32 = _mm512_srai_epi32(raw, 16);
+        ev = _mm512_srai_epi32(_mm512_add_epi32(even_i32, Set(3)), 2);
+        od = _mm512_srai_epi32(_mm512_add_epi32(odd_i32, Set(3)), 2);
+    }
     static void Interleave(int16_t* p, Reg a, Reg b) {
         // packs_epi32 yields four even then four odd values per 128-bit lane.
         const auto pairs = _mm512_packs_epi32(a,b);
@@ -39,6 +47,9 @@ struct Avx512 {
 }
 void Horizontal26_Avx512(const int16_t* p,int w,int h,int ss,int16_t* l,int ls,int16_t* q,int hs) {
     Horizontal<Avx512>(p,w,h,ss,l,ls,q,hs);
+}
+void Horizontal26Prescale2_Avx512(const int16_t* p,int w,int h,int ss,int16_t* l,int ls,int16_t* q,int hs) {
+    HorizontalPrescale2<Avx512>(p,w,h,ss,l,ls,q,hs);
 }
 void Vertical26_Avx512(const int16_t* p,int w,int h,int ss,int16_t* l,int ls,int16_t* q,int hs) {
     Vertical<Avx512>(p,w,h,ss,l,ls,q,hs);

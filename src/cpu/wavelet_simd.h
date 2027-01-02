@@ -12,6 +12,9 @@ bool WaveletSimdAvailable(CpuIsa isa) noexcept;
 HyperCineStatus ForwardHorizontal26(CpuIsa isa, const int16_t* src,
     int width, int height, int src_stride, int16_t* low, int low_stride,
     int16_t* high, int high_stride);
+HyperCineStatus ForwardHorizontal26Prescale2(CpuIsa isa, const int16_t* src,
+    int width, int height, int src_stride, int16_t* low, int low_stride,
+    int16_t* high, int high_stride);
 HyperCineStatus ForwardVertical26(CpuIsa isa, const int16_t* src,
     int width, int height, int src_stride, int16_t* low, int low_stride,
     int16_t* high, int high_stride);

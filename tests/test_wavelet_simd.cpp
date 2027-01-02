@@ -109,6 +109,43 @@ struct Guarded {
 #endif
     }
 };
+void ComparePrescale2(CpuIsa isa,int w,int h,int pad,int offset,int pattern) {
+    const int ss=w+pad, ow=w/2, oh=h;
+    const int ls=ow+pad, hs=ow+pad+3;
+    const std::size_t prefix=32+offset, suffix=32;
+    Buffer src(prefix+std::size_t(ss)*h+suffix,canary);
+    Buffer l(prefix+std::size_t(ls)*oh+suffix,canary),q(prefix+std::size_t(hs)*oh+suffix,canary);
+    auto rl=l,rq=q;
+    uint32_t seed=0x1337beefu;
+    for (int y=0;y<h;++y) for (int x=0;x<w;++x)
+        src[prefix+std::size_t(y)*ss+x]=Pattern(x,y,w,h,pattern,seed);
+    const auto original=src;
+    auto floor4=[](int v)->int16_t { return static_cast<int16_t>(v>=0?v/4:-((-v+3)/4)); };
+    Buffer scaled(std::size_t(w)*h,0);
+    for (int y=0;y<h;++y) for (int x=0;x<w;++x)
+        scaled[std::size_t(y)*w+x]=floor4(int(src[prefix+std::size_t(y)*ss+x])+3);
+    Check(HyperCine_ForwardHorizontal26_CPU(scaled.data(),w,h,w,rl.data()+prefix,ls,rq.data()+prefix,hs)==0,
+          "prescale2 reference status");
+    for (int y=0;y<h;++y) for (int x=0;x<ow;++x)
+        rl[prefix+std::size_t(y)*ls+x]=floor4(
+            int(src[prefix+std::size_t(y)*ss+2*x])+src[prefix+std::size_t(y)*ss+2*x+1]+3);
+    for (int repeat=0;repeat<2;++repeat) {
+        Check(ForwardHorizontal26Prescale2(isa,src.data()+prefix,w,h,ss,
+            l.data()+prefix,ls,q.data()+prefix,hs)==0,"prescale2 SIMD status");
+        Check(l==rl && q==rq,"prescale2 coefficient or output redzone/padding mismatch");
+        Check(src==original,"prescale2 source modified");
+        for (std::size_t i=0;i<src.size();++i) {
+            bool active=i>=prefix && i<prefix+std::size_t(ss)*h && (i-prefix)%ss<std::size_t(w);
+            if (!active) src[i]=static_cast<int16_t>(repeat?32767:-32768);
+        }
+        auto poisoned=src;
+        Check(ForwardHorizontal26Prescale2(isa,src.data()+prefix,w,h,ss,
+            l.data()+prefix,ls,q.data()+prefix,hs)==0,"prescale2 poison status");
+        Check(l==rl && q==rq && src==poisoned,"prescale2 padding-dependent result or source write");
+        src=original;
+    }
+    ++cases;
+}
 void PageBounds(CpuIsa isa) {
     for (int w=6;w<=98;w+=2) for (bool vertical:{false,true}) {
         const int h=6,ow=vertical?w:w/2,oh=vertical?h/2:h;
@@ -116,6 +153,23 @@ void PageBounds(CpuIsa isa) {
         std::fill_n(src.data,w*h,int16_t(-32768));
         Check((vertical?ForwardVertical26:ForwardHorizontal26)(isa,src.data,w,h,w,
             low.data,ow,high.data,ow)==0,"page-boundary status");
+        ++cases;
+    }
+    for (int w=6;w<=98;w+=2) {
+        const int h=6,ow=w/2;
+        Guarded src(w*h),low(ow*h),high(ow*h);
+        std::fill_n(src.data,w*h,int16_t(-32768));
+        Check(ForwardHorizontal26Prescale2(isa,src.data,w,h,w,low.data,ow,high.data,ow)==0,
+              "prescale2 page-boundary status");
+        ++cases;
+    }
+    // Narrow odd widths are legal for vertical passes (e.g., odd chroma columns).
+    for (int w : {1,3,5,7,9,15,17,31,33,63,65}) {
+        const int h=6;
+        Guarded src(w*h),low(w*(h/2)),high(w*(h/2));
+        std::fill_n(src.data,w*h,int16_t(-32768));
+        Check(ForwardVertical26(isa,src.data,w,h,w,low.data,w,high.data,w)==0,
+              "narrow odd vertical page-boundary status");
         ++cases;
     }
 }
@@ -185,6 +239,15 @@ void InversePages(CpuIsa isa) {
             ++cases;
         }
     }
+    // Width 1 and 2 are legal for vertical inverse (axis check is height >= 3).
+    for (int w : {1,2}) {
+        Guarded left(3*w), right(3*w), out(6*w);
+        std::fill_n(left.data,3*w,int16_t(-32768));
+        std::fill_n(right.data,3*w,int16_t(32767));
+        Check(InverseVertical26(isa,left.data,w,right.data,w,w,3,out.data,w)==0,
+              "narrow vertical inverse guard");
+        ++cases;
+    }
 }
 
 void InversePyramid(CpuIsa isa, int w, int h) {
@@ -207,7 +270,7 @@ void InversePyramid(CpuIsa isa, int w, int h) {
 void Invalid(CpuIsa isa) {
     InverseBounds(isa);
     int16_t src[64]={},low[64]={},high[64]={};
-    for (auto kernel:{ForwardHorizontal26,ForwardVertical26}) {
+    for (auto kernel:{ForwardHorizontal26,ForwardHorizontal26Prescale2,ForwardVertical26}) {
         Check(kernel(isa,nullptr,6,6,6,low,6,high,6)==HYPERCINE_STATUS_INVALID_ARGUMENT,"null source accepted");
         Check(kernel(isa,src,6,6,6,nullptr,6,high,6)==HYPERCINE_STATUS_INVALID_ARGUMENT,"null low accepted");
         Check(kernel(isa,src,6,6,6,low,6,nullptr,6)==HYPERCINE_STATUS_INVALID_ARGUMENT,"null high accepted");
@@ -218,6 +281,7 @@ void Invalid(CpuIsa isa) {
             (WaveletSimdAvailable(isa)?HYPERCINE_STATUS_SUCCESS:HYPERCINE_STATUS_NOT_SUPPORTED),"unsupported ISA did not fail closed");
     }
     Check(ForwardHorizontal26(isa,src,5,6,6,low,6,high,6)==HYPERCINE_STATUS_INVALID_ARGUMENT,"odd/short width");
+    Check(ForwardHorizontal26Prescale2(isa,src,5,6,6,low,6,high,6)==HYPERCINE_STATUS_INVALID_ARGUMENT,"prescale2 odd/short width");
     Check(ForwardVertical26(isa,src,6,5,6,low,6,high,6)==HYPERCINE_STATUS_INVALID_ARGUMENT,"odd/short height");
 }
 }
@@ -230,6 +294,8 @@ int main() { try {
         for (int n=6;n<=130;n+=2) for (int pattern=0;pattern<8;++pattern) {
             Compare(isa,false,n,6,0,0,pattern);
             Compare(isa,false,n,8,7,1,pattern);
+            ComparePrescale2(isa,n,6,0,0,pattern);
+            ComparePrescale2(isa,n,8,7,1,pattern);
             Compare(isa,true,n-5,n,0,0,pattern);
             Compare(isa,true,n-5,n,9,3,pattern);
         }

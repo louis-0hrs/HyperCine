@@ -128,19 +128,22 @@ hypercine::detail::CpuIsa X86Isa(WaveletIsa isa) {
 }
 #endif
 
-template<bool Vertical>
+template<bool Vertical, bool Prescale2 = false>
 HyperCineStatus Forward26(const int16_t* src, int width, int height, int src_stride,
                           int16_t* lowpass, int low_stride, int16_t* highpass, int high_stride,
                           WaveletIsa isa, bool allow_fallback) {
     HyperCineStatus status = HYPERCINE_STATUS_NOT_SUPPORTED;
     if (!t_vector_forced_unsupported) {
-        if (isa == WaveletIsa::Neon) {
-            const auto neon = Vertical ? HyperCine_ForwardVertical26_NEON : HyperCine_ForwardHorizontal26_NEON;
-            status = neon(src, width, height, src_stride, lowpass, low_stride, highpass, high_stride);
+        if constexpr (!Prescale2) {
+            if (isa == WaveletIsa::Neon) {
+                const auto neon = Vertical ? HyperCine_ForwardVertical26_NEON : HyperCine_ForwardHorizontal26_NEON;
+                status = neon(src, width, height, src_stride, lowpass, low_stride, highpass, high_stride);
+            }
         }
 #ifdef HYPERCINE_ENABLE_AVX_SESSIONS
         if (IsAvx(isa)) {
-            const auto avx = Vertical ? hypercine::detail::ForwardVertical26 : hypercine::detail::ForwardHorizontal26;
+            const auto avx = Vertical ? hypercine::detail::ForwardVertical26
+                : (Prescale2 ? hypercine::detail::ForwardHorizontal26Prescale2 : hypercine::detail::ForwardHorizontal26);
             status = avx(X86Isa(isa), src, width, height, src_stride, lowpass, low_stride, highpass, high_stride);
         }
 #endif
@@ -157,8 +160,12 @@ HyperCineStatus Forward26(const int16_t* src, int width, int height, int src_str
         break;
     }
     ++t_scalar_dispatches;
-    const auto scalar = Vertical ? HyperCine_ForwardVertical26_CPU : HyperCine_ForwardHorizontal26_CPU;
-    return scalar(src, width, height, src_stride, lowpass, low_stride, highpass, high_stride);
+    if constexpr (Prescale2) {
+        return HYPERCINE_STATUS_NOT_SUPPORTED;
+    } else {
+        const auto scalar = Vertical ? HyperCine_ForwardVertical26_CPU : HyperCine_ForwardHorizontal26_CPU;
+        return scalar(src, width, height, src_stride, lowpass, low_stride, highpass, high_stride);
+    }
 }
 } // namespace
 
@@ -234,52 +241,61 @@ WaveletLevel ForwardLevel(const Plane& in, int prescale, WaveletIsa isa) {
                 low.pixels.data(),low.stride,high.pixels.data(),high.stride,resolved,allow_fallback) != HYPERCINE_STATUS_SUCCESS)
             throw std::runtime_error("horizontal transform failed");
     } else {
-        // Round each tap before the highpass filter. That rounding is not the
-        // NEON lowpass identity, so the lowpass is rewritten from the original
-        // pair sum below. The highpass of the rounded plane matches either
-        // kernel, and the normal dispatch keeps the scalar fallback.
-        // Floor-divide by 4. The negative arm is not C++ toward-zero division;
-        // an arithmetic shift of this range matches it, which is what the NEON
-        // path uses.
-        auto floor_div4 = [](int v) -> int16_t {
-            return static_cast<int16_t>(v >= 0 ? v / 4 : -((-v + 3) / 4));
-        };
-        Plane scaled(in.width,in.height);
-        for (int y=0;y<in.height;++y) {
-            const int16_t* row = in.pixels.data() + static_cast<std::size_t>(y) * in.stride;
-            int16_t* dst = scaled.pixels.data() + static_cast<std::size_t>(y) * scaled.stride;
-            int x = 0;
-#if defined(__ARM_NEON)
-            if (resolved == WaveletIsa::Neon) {
-                for (; x + 8 <= in.width; x += 8) {
-                    const int16x8_t s = vld1q_s16(row + x);
-                    const int32x4_t lo = vaddq_s32(vmovl_s16(vget_low_s16(s)), vdupq_n_s32(3));
-                    const int32x4_t hi = vaddq_s32(vmovl_s16(vget_high_s16(s)), vdupq_n_s32(3));
-                    vst1q_s16(dst + x, vqmovn_high_s32(vqmovn_s32(vshrq_n_s32(lo, 2)), vshrq_n_s32(hi, 2)));
-                }
-            }
+#ifdef HYPERCINE_ENABLE_AVX_SESSIONS
+        if (IsAvx(resolved)) {
+            if (Forward26<false, true>(in.pixels.data(),in.width,in.height,in.stride,
+                    low.pixels.data(),low.stride,high.pixels.data(),high.stride,resolved,allow_fallback) != HYPERCINE_STATUS_SUCCESS)
+                throw std::runtime_error("prescaled horizontal transform failed");
+        } else
 #endif
-            for (; x < in.width; ++x) dst[x] = floor_div4(row[x] + 3);
-        }
-        if (Forward26<false>(scaled.pixels.data(),in.width,in.height,scaled.stride,
-                low.pixels.data(),low.stride,high.pixels.data(),high.stride,resolved,allow_fallback) != HYPERCINE_STATUS_SUCCESS)
-            throw std::runtime_error("prescaled horizontal transform failed");
-        // Lowpass rounding is applied to the pair sum, not each individual tap.
-        for (int y=0;y<in.height;++y) {
-            const int16_t* row = in.pixels.data() + static_cast<std::size_t>(y) * in.stride;
-            int16_t* dst = low.pixels.data() + static_cast<std::size_t>(y) * low.stride;
-            int x = 0;
+        {
+            // Round each tap before the highpass filter. That rounding is not the
+            // NEON lowpass identity, so the lowpass is rewritten from the original
+            // pair sum below. The highpass of the rounded plane matches either
+            // kernel, and the normal dispatch keeps the scalar fallback.
+            // Floor-divide by 4. The negative arm is not C++ toward-zero division;
+            // an arithmetic shift of this range matches it, which is what the NEON
+            // path uses.
+            auto floor_div4 = [](int v) -> int16_t {
+                return static_cast<int16_t>(v >= 0 ? v / 4 : -((-v + 3) / 4));
+            };
+            Plane scaled(in.width,in.height);
+            for (int y=0;y<in.height;++y) {
+                const int16_t* row = in.pixels.data() + static_cast<std::size_t>(y) * in.stride;
+                int16_t* dst = scaled.pixels.data() + static_cast<std::size_t>(y) * scaled.stride;
+                int x = 0;
 #if defined(__ARM_NEON)
-            if (resolved == WaveletIsa::Neon) {
-                for (; x + 8 <= in.width / 2; x += 8) {
-                    const int16x8x2_t ab = vld2q_s16(row + 2 * x);
-                    const int32x4_t lo = vaddq_s32(vaddl_s16(vget_low_s16(ab.val[0]), vget_low_s16(ab.val[1])), vdupq_n_s32(3));
-                    const int32x4_t hi = vaddq_s32(vaddl_s16(vget_high_s16(ab.val[0]), vget_high_s16(ab.val[1])), vdupq_n_s32(3));
-                    vst1q_s16(dst + x, vqmovn_high_s32(vqmovn_s32(vshrq_n_s32(lo, 2)), vshrq_n_s32(hi, 2)));
+                if (resolved == WaveletIsa::Neon) {
+                    for (; x + 8 <= in.width; x += 8) {
+                        const int16x8_t s = vld1q_s16(row + x);
+                        const int32x4_t lo = vaddq_s32(vmovl_s16(vget_low_s16(s)), vdupq_n_s32(3));
+                        const int32x4_t hi = vaddq_s32(vmovl_s16(vget_high_s16(s)), vdupq_n_s32(3));
+                        vst1q_s16(dst + x, vqmovn_high_s32(vqmovn_s32(vshrq_n_s32(lo, 2)), vshrq_n_s32(hi, 2)));
+                    }
                 }
-            }
 #endif
-            for (; x < in.width / 2; ++x) dst[x] = floor_div4(row[2 * x] + row[2 * x + 1] + 3);
+                for (; x < in.width; ++x) dst[x] = floor_div4(row[x] + 3);
+            }
+            if (Forward26<false>(scaled.pixels.data(),in.width,in.height,scaled.stride,
+                    low.pixels.data(),low.stride,high.pixels.data(),high.stride,resolved,allow_fallback) != HYPERCINE_STATUS_SUCCESS)
+                throw std::runtime_error("prescaled horizontal transform failed");
+            // Lowpass rounding is applied to the pair sum, not each individual tap.
+            for (int y=0;y<in.height;++y) {
+                const int16_t* row = in.pixels.data() + static_cast<std::size_t>(y) * in.stride;
+                int16_t* dst = low.pixels.data() + static_cast<std::size_t>(y) * low.stride;
+                int x = 0;
+#if defined(__ARM_NEON)
+                if (resolved == WaveletIsa::Neon) {
+                    for (; x + 8 <= in.width / 2; x += 8) {
+                        const int16x8x2_t ab = vld2q_s16(row + 2 * x);
+                        const int32x4_t lo = vaddq_s32(vaddl_s16(vget_low_s16(ab.val[0]), vget_low_s16(ab.val[1])), vdupq_n_s32(3));
+                        const int32x4_t hi = vaddq_s32(vaddl_s16(vget_high_s16(ab.val[0]), vget_high_s16(ab.val[1])), vdupq_n_s32(3));
+                        vst1q_s16(dst + x, vqmovn_high_s32(vqmovn_s32(vshrq_n_s32(lo, 2)), vshrq_n_s32(hi, 2)));
+                    }
+                }
+#endif
+                for (; x < in.width / 2; ++x) dst[x] = floor_div4(row[2 * x] + row[2 * x + 1] + 3);
+            }
         }
     }
     auto& b=out.bands;

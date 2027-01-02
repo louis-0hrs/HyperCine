@@ -14,7 +14,15 @@ struct Avx2 {
     static Reg Sub(Reg a,Reg b) { return _mm256_sub_epi32(a,b); }
     static Reg Mul(Reg a,int b) { return _mm256_mullo_epi32(a,Set(b)); }
     static Reg Shift3(Reg a) { return _mm256_srai_epi32(a,3); }
+    static Reg Shift2(Reg a) { return _mm256_srai_epi32(a,2); }
     static Reg Shift1(Reg a) { return _mm256_srai_epi32(a,1); }
+    static void PrescaledEvenOdd(const int16_t* p, Reg& ev, Reg& od) {
+        const auto raw = _mm256_loadu_si256(reinterpret_cast<const Reg*>(p));
+        const auto even_i32 = _mm256_srai_epi32(_mm256_slli_epi32(raw, 16), 16);
+        const auto odd_i32 = _mm256_srai_epi32(raw, 16);
+        ev = _mm256_srai_epi32(_mm256_add_epi32(even_i32, Set(3)), 2);
+        od = _mm256_srai_epi32(_mm256_add_epi32(odd_i32, Set(3)), 2);
+    }
     static void Interleave(int16_t* p, Reg a, Reg b) {
         const auto even = _mm_packs_epi32(_mm256_castsi256_si128(a),_mm256_extracti128_si256(a,1));
         const auto odd = _mm_packs_epi32(_mm256_castsi256_si128(b),_mm256_extracti128_si256(b,1));
@@ -39,6 +47,9 @@ struct Avx2 {
 }
 void Horizontal26_Avx2(const int16_t* p,int w,int h,int ss,int16_t* l,int ls,int16_t* q,int hs) {
     Horizontal<Avx2>(p,w,h,ss,l,ls,q,hs);
+}
+void Horizontal26Prescale2_Avx2(const int16_t* p,int w,int h,int ss,int16_t* l,int ls,int16_t* q,int hs) {
+    HorizontalPrescale2<Avx2>(p,w,h,ss,l,ls,q,hs);
 }
 void Vertical26_Avx2(const int16_t* p,int w,int h,int ss,int16_t* l,int ls,int16_t* q,int hs) {
     Vertical<Avx2>(p,w,h,ss,l,ls,q,hs);
