@@ -85,4 +85,46 @@ HyperCineStatus InverseHorizontal26_Optimized(
     cudaStream_t stream
 );
 
+// Opt-in Level-2 signed prescale-2 horizontal & 2D spatial transforms (#259 C2).
+// Isolated to src/cuda/*; not part of public wavelet.h or default session admission.
+HyperCineStatus ForwardHorizontal26Prescale2_Reference(
+    const int16_t* d_src, int width, int height, int src_stride,
+    int16_t* d_low, int low_stride,
+    int16_t* d_high, int high_stride,
+    cudaStream_t stream
+);
+
+HyperCineStatus ForwardHorizontal26Prescale2_Optimized(
+    const int16_t* d_src, int width, int height, int src_stride,
+    int16_t* d_low, int low_stride,
+    int16_t* d_high, int high_stride,
+    cudaStream_t stream
+);
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+HyperCineStatus HyperCine_ForwardHorizontal26Prescale2_CUDA(
+    HyperCineTransformBackend backend,
+    const int16_t* d_src, int width, int height, int src_stride,
+    int16_t* d_low, int low_stride,
+    int16_t* d_high, int high_stride,
+    void* cuda_stream
+);
+
+HyperCineStatus HyperCine_ForwardSpatial2DPrescale2_CUDA(
+    HyperCineTransformBackend backend,
+    const int16_t* d_src, int width, int height, int src_stride,
+    int16_t* d_ll, int ll_stride,
+    int16_t* d_lh, int lh_stride,
+    int16_t* d_hl, int hl_stride,
+    int16_t* d_hh, int hh_stride,
+    void* cuda_stream
+);
+
+#ifdef __cplusplus
+}
+#endif
+
 #endif // HYPERCINE_WAVELET_CUDA_INTERNAL_H

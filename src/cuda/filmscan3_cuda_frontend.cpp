@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "../core/encoder_backend_selection.h"
 #include "filmscan3_cuda_stats.h"
+#include "wavelet_cuda_internal.h"
 #include "hypercine/wavelet.h"
 #include <atomic>
 #include <cuda_runtime.h>
@@ -12,10 +13,11 @@
 #include <utility>
 
 namespace hypercine { namespace standalone { namespace detail {
-// Accounting only: a monotonic total of successful spatial launches across every
-// session in this process. It is never read to decide whether a launch should fail,
-// so it cannot make one session observe another session's state.
+// Accounting only: monotonic totals of successful spatial launches across every
+// session in this process. Never read to decide whether a launch should fail,
+// so they cannot make one session observe another session's state.
 std::atomic<std::uint64_t> g_cuda_spatial_dispatches_total{0};
+std::atomic<std::uint64_t> g_cuda_level2_spatial_dispatches_total{0};
 namespace {
 
 [[noreturn]] void ThrowCuda(cudaError_t error, const char* operation) {
@@ -60,8 +62,8 @@ private:
 
 class Cuda final : public Frontend {
 public:
-    Cuda(FilmScan3Geometry geometry, CudaTestMode mode)
-        : geometry_(geometry), mode_(mode) {
+    Cuda(FilmScan3Geometry geometry, CudaTestMode mode, bool cuda_level2_enabled = false)
+        : geometry_(geometry), mode_(mode), cuda_level2_enabled_(cuda_level2_enabled) {
         ValidateFilmScan3Geometry(geometry_);
         if (!HyperCine_IsCUDAAvailable()) throw std::runtime_error("CUDA device unavailable");
         // Allocations, streams and spatial kernels use the calling thread's
@@ -84,6 +86,9 @@ public:
     std::uint64_t DispatchCount() const noexcept {
         return dispatches_.load(std::memory_order_relaxed);
     }
+    std::uint64_t Level2DispatchCount() const noexcept {
+        return level2_dispatches_.load(std::memory_order_relaxed);
+    }
     void ArmFailureAfter(std::uint64_t value) noexcept {
         fail_after_.store(value, std::memory_order_relaxed);
     }
@@ -93,9 +98,13 @@ public:
         if (!fail_after) return false;
         return dispatches_.load(std::memory_order_relaxed) >= fail_after;
     }
-    void NoteDispatch() noexcept {
+    void NoteDispatch(bool is_level2) noexcept {
         dispatches_.fetch_add(1, std::memory_order_relaxed);
         g_cuda_spatial_dispatches_total.fetch_add(1, std::memory_order_relaxed);
+        if (is_level2) {
+            level2_dispatches_.fetch_add(1, std::memory_order_relaxed);
+            g_cuda_level2_spatial_dispatches_total.fetch_add(1, std::memory_order_relaxed);
+        }
     }
 private:
     Planes Convert(const uint8_t* data, std::size_t bytes, int width, int height,
@@ -116,9 +125,11 @@ private:
     }
     WaveletLevel Forward(const Plane& input, int prescale) override {
         ValidateWaveletInput(input, prescale);
-        // The middle level has FilmScan3's special prescale-2 rounding semantics
-        // and intentionally remains on the existing CPU path.
-        if (prescale == 2) return ForwardLevel(input, prescale);
+        // By default, the middle level has FilmScan3's special prescale-2 rounding
+        // semantics and intentionally remains on the existing CPU path (6 CUDA
+        // spatial launches/frame). Only the private opt-in Level-2 frontend routes
+        // prescale-2 through HyperCine_ForwardSpatial2DPrescale2_CUDA.
+        if (prescale == 2 && !cuda_level2_enabled_) return ForwardLevel(input, prescale);
 
         // A caller can move the session to another thread or change its
         // current device between frames. Refuse before creating a stream
@@ -167,14 +178,24 @@ private:
                         << " code=" << static_cast<int>(err);
                 throw std::runtime_error(message.str());
             }
-            CheckWavelet(HyperCine_ForwardSpatial2D_CUDA(
-                HYPERCINE_BACKEND_CUDA_REFERENCE,
-                source.get(),input.width,input.height,input.stride,
-                ll.get(),output.bands[0].stride,
-                lh.get(),output.bands[1].stride,
-                hl.get(),output.bands[2].stride,
-                hh.get(),output.bands[3].stride,stream),"CUDA FilmScan3 spatial wavelet");
-            NoteDispatch();
+            if (prescale == 2) {
+                CheckWavelet(HyperCine_ForwardSpatial2DPrescale2_CUDA(
+                    HYPERCINE_BACKEND_CUDA_REFERENCE,
+                    source.get(),input.width,input.height,input.stride,
+                    ll.get(),output.bands[0].stride,
+                    lh.get(),output.bands[1].stride,
+                    hl.get(),output.bands[2].stride,
+                    hh.get(),output.bands[3].stride,stream),"CUDA FilmScan3 Level-2 prescale-2 spatial wavelet");
+            } else {
+                CheckWavelet(HyperCine_ForwardSpatial2D_CUDA(
+                    HYPERCINE_BACKEND_CUDA_REFERENCE,
+                    source.get(),input.width,input.height,input.stride,
+                    ll.get(),output.bands[0].stride,
+                    lh.get(),output.bands[1].stride,
+                    hl.get(),output.bands[2].stride,
+                    hh.get(),output.bands[3].stride,stream),"CUDA FilmScan3 spatial wavelet");
+            }
+            NoteDispatch(prescale == 2);
         }
 
         int16_t* device_bands[]={ll.get(),lh.get(),hl.get(),hh.get()};
@@ -194,12 +215,14 @@ private:
     }
     FilmScan3Geometry geometry_;
     CudaTestMode mode_;
+    bool cuda_level2_enabled_ = false;
     int device_ = -1;
     cudaDeviceProp properties_{};
     // Fault injection is per session, not per process. A test that arms one session
     // must not be able to trip a concurrent unrelated session's launch, which is
     // exactly what a shared counter did.
     mutable std::atomic<std::uint64_t> dispatches_{0};
+    mutable std::atomic<std::uint64_t> level2_dispatches_{0};
     mutable std::atomic<std::uint64_t> fail_after_{0};
 };
 } // namespace
@@ -226,8 +249,15 @@ std::uint64_t CudaSpatialDispatchCount(const Frontend& frontend) noexcept {
     const Cuda* cuda = AsCudaConst(frontend);
     return cuda ? cuda->DispatchCount() : 0;
 }
+std::uint64_t CudaLevel2SpatialDispatchCount(const Frontend& frontend) noexcept {
+    const Cuda* cuda = AsCudaConst(frontend);
+    return cuda ? cuda->Level2DispatchCount() : 0;
+}
 std::uint64_t ProcessCudaSpatialDispatchTotal() noexcept {
     return g_cuda_spatial_dispatches_total.load(std::memory_order_relaxed);
+}
+std::uint64_t ProcessCudaLevel2SpatialDispatchTotal() noexcept {
+    return g_cuda_level2_spatial_dispatches_total.load(std::memory_order_relaxed);
 }
 void ArmCudaMidframeFailureAfter(Frontend& frontend, std::uint64_t successful_dispatches) {
     Cuda* cuda = AsCuda(frontend);
@@ -245,6 +275,10 @@ std::shared_ptr<Frontend> CudaFrontend(FilmScan3Geometry geometry, CudaTestMode 
 
 std::shared_ptr<Frontend> CudaSessionFrontend(FilmScan3Geometry geometry) {
     return std::make_shared<Cuda>(geometry,CudaTestMode::Normal);
+}
+
+std::shared_ptr<Frontend> CudaLevel2OptInFrontend(FilmScan3Geometry geometry) {
+    return std::make_shared<Cuda>(geometry,CudaTestMode::Normal,true);
 }
 
 EncoderDevice ProbeCudaEncoderDevice() {

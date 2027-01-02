@@ -39,4 +39,20 @@ __device__ __forceinline__ int16_t CUDASaturate16S(int32_t val) {
 #endif
 }
 
+// Explicit signed floor division matching scalar C++ (src/cpu/wavelet_cpu.cpp &
+// src/cpu/standalone_frontend.cpp). C++17 signed right shifts are
+// implementation-defined; spell out negative rounding explicitly in int32_t.
+__host__ __device__ __forceinline__ int32_t CUDAFloorDivide4(int32_t val) {
+    return (val >= 0) ? (val / 4) : -((-val + 3) / 4);
+}
+
+__host__ __device__ __forceinline__ int32_t CUDAFloorDivide8(int32_t val) {
+    return (val >= 0) ? (val / 8) : -((-val + 7) / 8);
+}
+
+// Level-2 prescale-2 tap and pair-sum rounding: floor((val + 3) / 4).
+__host__ __device__ __forceinline__ int32_t CUDAPrescale2Round(int32_t val) {
+    return CUDAFloorDivide4(val + 3);
+}
+
 #endif // HYPERCINE_WAVELET_CUDA_COMMON_CUH

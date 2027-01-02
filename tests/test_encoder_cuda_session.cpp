@@ -18,6 +18,7 @@
 // caught both by the dispatch counter and by the identity assertions.
 #include "../src/core/encoder_backend_selection.h"
 #include "../src/cuda/filmscan3_cuda_stats.h"
+#include "test_cuda_level2_prescale2.h"
 #include <cuda_runtime.h>
 #include <algorithm>
 #include <fstream>
@@ -614,6 +615,12 @@ int main(int argc, char** argv) try {
             "real CUDA device facts unavailable");
     std::cout << "Required CUDA device memory: " << device.cuda_total_global_memory_bytes
               << " bytes; frontend: " << CudaSessionFrontend({128, 24})->DeviceName() << '\n';
+    {
+        const auto l2_vectors = hypercine::cuda_level2_test::RunLevel2EdgeCaseVectorSuite();
+        hypercine::cuda_level2_test::VerifyOptInFrontendParityAndCounters();
+        std::cout << "PASS opt-in CUDA Level-2 signed prescale-2 edge-case vectors ("
+                  << l2_vectors << " cases), intermediate stages, pre-quant subbands and 9-launch opt-in vs 6-launch default contract\n";
+    }
     for (const auto quality : kProfiles) ProfileDiagnosticOff(quality);
     Profiles(128, 24, 2);
     Profiles(256, 256, 2);

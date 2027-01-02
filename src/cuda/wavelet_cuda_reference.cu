@@ -437,3 +437,80 @@ HyperCineStatus InverseHorizontal26_Reference(
     CUDA_CHECK_KERNEL();
     return HYPERCINE_STATUS_SUCCESS;
 }
+
+__global__ void ForwardHorizontal26Prescale2_RefKernel(
+    const int16_t* __restrict__ src, int width, int height, int src_stride,
+    int16_t* __restrict__ lowpass, int low_stride,
+    int16_t* __restrict__ highpass, int high_stride
+) {
+    const int c = blockIdx.x * blockDim.x + threadIdx.x;
+    const int y = blockIdx.y * blockDim.y + threadIdx.y;
+    const int half_w = width / 2;
+
+    if (c >= half_w || y >= height) return;
+
+    const int16_t* in_row = src + y * src_stride;
+    const int x = c * 2;
+
+    // Lowpass: prescale-2 rounds the full int32_t pair sum once, never the two
+    // individually rounded highpass taps (src/cpu/standalone_frontend.cpp).
+    const int32_t low_pair_sum = static_cast<int32_t>(in_row[x]) + static_cast<int32_t>(in_row[x + 1]);
+    lowpass[y * low_stride + c] = CUDASaturate16S(CUDAPrescale2Round(low_pair_sum));
+
+    // Highpass: prescale each individual tap before the 2-6 biorthogonal filter,
+    // preserving exact one-sided 6-tap borders and scalar int32_t accumulator order.
+    if (c == 0) {
+        // Left border filter: [5, -11, 4, 4, -1, -1] / 8 on prescaled taps
+        const int32_t t0 = CUDAPrescale2Round(static_cast<int32_t>(in_row[0]));
+        const int32_t t1 = CUDAPrescale2Round(static_cast<int32_t>(in_row[1]));
+        const int32_t t2 = CUDAPrescale2Round(static_cast<int32_t>(in_row[2]));
+        const int32_t t3 = CUDAPrescale2Round(static_cast<int32_t>(in_row[3]));
+        const int32_t t4 = CUDAPrescale2Round(static_cast<int32_t>(in_row[4]));
+        const int32_t t5 = CUDAPrescale2Round(static_cast<int32_t>(in_row[5]));
+        int32_t sum = 5 * t0 - 11 * t1 + 4 * t2 + 4 * t3 - 1 * t4 - 1 * t5;
+        sum = CUDAFloorDivide8(sum + 4);
+        highpass[y * high_stride + 0] = CUDASaturate16S(sum);
+    } else if (c < half_w - 1) {
+        // Interior filter: [-1, -1, 8, -8, 1, 1] / 8 on prescaled taps
+        const int32_t tm2 = CUDAPrescale2Round(static_cast<int32_t>(in_row[x - 2]));
+        const int32_t tm1 = CUDAPrescale2Round(static_cast<int32_t>(in_row[x - 1]));
+        const int32_t t0  = CUDAPrescale2Round(static_cast<int32_t>(in_row[x]));
+        const int32_t t1  = CUDAPrescale2Round(static_cast<int32_t>(in_row[x + 1]));
+        const int32_t tp2 = CUDAPrescale2Round(static_cast<int32_t>(in_row[x + 2]));
+        const int32_t tp3 = CUDAPrescale2Round(static_cast<int32_t>(in_row[x + 3]));
+        int32_t hp_sum = -tm2 - tm1 + tp2 + tp3;
+        hp_sum = CUDAFloorDivide8(hp_sum + 4);
+        int32_t sum = hp_sum + t0 - t1;
+        highpass[y * high_stride + c] = CUDASaturate16S(sum);
+    } else {
+        // Right border filter: [1, 1, -4, -4, 11, -5] / 8 on prescaled taps
+        const int32_t t0  = CUDAPrescale2Round(static_cast<int32_t>(in_row[x]));
+        const int32_t t1  = CUDAPrescale2Round(static_cast<int32_t>(in_row[x + 1]));
+        const int32_t tm1 = CUDAPrescale2Round(static_cast<int32_t>(in_row[x - 1]));
+        const int32_t tm2 = CUDAPrescale2Round(static_cast<int32_t>(in_row[x - 2]));
+        const int32_t tm3 = CUDAPrescale2Round(static_cast<int32_t>(in_row[x - 3]));
+        const int32_t tm4 = CUDAPrescale2Round(static_cast<int32_t>(in_row[x - 4]));
+        int32_t sum = 11 * t0 - 5 * t1 - 4 * tm1 - 4 * tm2 + 1 * tm3 + 1 * tm4;
+        sum = CUDAFloorDivide8(sum + 4);
+        highpass[y * high_stride + c] = CUDASaturate16S(sum);
+    }
+}
+
+HyperCineStatus ForwardHorizontal26Prescale2_Reference(
+    const int16_t* d_src, int width, int height, int src_stride,
+    int16_t* d_low, int low_stride,
+    int16_t* d_high, int high_stride,
+    cudaStream_t stream
+) {
+    const int half_w = width / 2;
+    dim3 block(16, 16);
+    dim3 grid((half_w + block.x - 1) / block.x, (height + block.y - 1) / block.y);
+
+    ForwardHorizontal26Prescale2_RefKernel<<<grid, block, 0, stream>>>(
+        d_src, width, height, src_stride,
+        d_low, low_stride,
+        d_high, high_stride
+    );
+    CUDA_CHECK_KERNEL();
+    return HYPERCINE_STATUS_SUCCESS;
+}

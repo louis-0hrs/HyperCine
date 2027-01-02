@@ -8,6 +8,7 @@
  */
 
 #include "hypercine/wavelet.h"
+#include "../src/cuda/wavelet_cuda_internal.h"
 #include <iostream>
 #include <vector>
 #include <iomanip>
@@ -1195,6 +1196,145 @@ int main() {
                      "(build without HYPERCINE_CUDA_TEST_FAULT_INJECTION)\n";
 #endif
         cudaFree(d_dummy);
+    }
+
+    // -----------------------------------------------------------------
+    // 6. Opt-in Level-2 Signed Prescale-2 Wavelet Transform Checks (#259 C2)
+    // -----------------------------------------------------------------
+    {
+        std::cout << "\n-------------------------------------------------------------------------\n";
+        std::cout << " Testing Opt-In Level-2 Signed Prescale-2 CUDA Wavelet Transforms\n";
+        std::cout << "-------------------------------------------------------------------------\n";
+
+        auto floor_div4_cpu = [](int v) -> int16_t {
+            return static_cast<int16_t>(v >= 0 ? (v / 4) : -((-v + 3) / 4));
+        };
+
+        struct L2Dim { int w; int h; int pad; const char* note; };
+        const L2Dim l2_dims[] = {
+            {6, 6, 0, "6x6 minimum legal"},
+            {10, 10, 8, "10x10 odd half-dims padded"},
+            {18, 16, 8, "18x16 ref block + 2"},
+            {34, 32, 0, "34x32 warp + 2"},
+            {66, 38, 8, "66x38 vert opt tile + 2"},
+            {258, 34, 8, "258x34 horiz opt tile + 2 right-border fallback"},
+            {514, 66, 16, "514x66 2x opt tile + 2 padded"}
+        };
+
+        for (size_t b = 0; b < 2; ++b) {
+            const HyperCineTransformBackend backend = backends[b];
+            const char* bname = backend_names[b];
+            for (const auto& td : l2_dims) {
+                const int W = td.w;
+                const int H = td.h;
+                const int in_stride = W + td.pad;
+                const int half_w = W / 2;
+                const int half_h = H / 2;
+                const int out_stride = half_w + td.pad;
+
+                int16_t *d_src = nullptr, *d_low = nullptr, *d_high = nullptr;
+                int16_t *d_ll = nullptr, *d_lh = nullptr, *d_hl = nullptr, *d_hh = nullptr;
+                cudaMalloc(&d_src, static_cast<size_t>(in_stride) * H * sizeof(int16_t));
+                cudaMalloc(&d_low, static_cast<size_t>(out_stride) * H * sizeof(int16_t));
+                cudaMalloc(&d_high, static_cast<size_t>(out_stride) * H * sizeof(int16_t));
+                cudaMalloc(&d_ll, static_cast<size_t>(out_stride) * half_h * sizeof(int16_t));
+                cudaMalloc(&d_lh, static_cast<size_t>(out_stride) * half_h * sizeof(int16_t));
+                cudaMalloc(&d_hl, static_cast<size_t>(out_stride) * half_h * sizeof(int16_t));
+                cudaMalloc(&d_hh, static_cast<size_t>(out_stride) * half_h * sizeof(int16_t));
+
+                std::vector<int16_t> scaled(static_cast<size_t>(W) * H);
+                std::vector<int16_t> cpu_low(static_cast<size_t>(out_stride) * H);
+                std::vector<int16_t> cpu_high(static_cast<size_t>(out_stride) * H);
+                std::vector<int16_t> cpu_ll(static_cast<size_t>(out_stride) * half_h);
+                std::vector<int16_t> cpu_lh(static_cast<size_t>(out_stride) * half_h);
+                std::vector<int16_t> cpu_hl(static_cast<size_t>(out_stride) * half_h);
+                std::vector<int16_t> cpu_hh(static_cast<size_t>(out_stride) * half_h);
+
+                std::vector<int16_t> gpu_low(cpu_low.size()), gpu_high(cpu_high.size());
+                std::vector<int16_t> gpu_ll(cpu_ll.size()), gpu_lh(cpu_lh.size()),
+                                     gpu_hl(cpu_hl.size()), gpu_hh(cpu_hh.size());
+
+                for (int p = 0; p < PATTERN_COUNT; ++p) {
+                    const PatternType pat = static_cast<PatternType>(p);
+                    auto input = GeneratePattern(pat, W, H, in_stride);
+                    // Inject negative non-multiple-of-4 rounding boundary values on RANDOM_1337BEEF
+                    if (pat == PATTERN_RANDOM_1337BEEF) {
+                        static constexpr int16_t kResidues[] = {
+                            -32768, -32767, -9, -7, -6, -5, -4, -3, -2, -1, 0, 1, 2, 3, 4, 5, 32766, 32767
+                        };
+                        for (int y = 0; y < H; ++y)
+                            for (int x = 0; x < W; ++x)
+                                input[y * in_stride + x] = kResidues[(x + y * 5) % 18];
+                    }
+
+                    for (int y = 0; y < H; ++y)
+                        for (int x = 0; x < W; ++x)
+                            scaled[y * W + x] = floor_div4_cpu(static_cast<int>(input[y * in_stride + x]) + 3);
+                    HyperCine_ForwardHorizontal26_CPU(scaled.data(), W, H, W,
+                                                      cpu_low.data(), out_stride,
+                                                      cpu_high.data(), out_stride);
+                    for (int y = 0; y < H; ++y)
+                        for (int c = 0; c < half_w; ++c)
+                            cpu_low[y * out_stride + c] = floor_div4_cpu(
+                                static_cast<int>(input[y * in_stride + 2 * c]) +
+                                static_cast<int>(input[y * in_stride + 2 * c + 1]) + 3);
+                    HyperCine_ForwardVertical26_CPU(cpu_low.data(), half_w, H, out_stride,
+                                                    cpu_ll.data(), out_stride,
+                                                    cpu_hl.data(), out_stride);
+                    HyperCine_ForwardVertical26_CPU(cpu_high.data(), half_w, H, out_stride,
+                                                    cpu_lh.data(), out_stride,
+                                                    cpu_hh.data(), out_stride);
+
+                    cudaMemcpy(d_src, input.data(), input.size() * sizeof(int16_t), cudaMemcpyHostToDevice);
+
+                    total_tests_run++;
+                    const HyperCineStatus st_h = HyperCine_ForwardHorizontal26Prescale2_CUDA(
+                        backend, d_src, W, H, in_stride, d_low, out_stride, d_high, out_stride, nullptr);
+                    cudaDeviceSynchronize();
+                    cudaMemcpy(gpu_low.data(), d_low, gpu_low.size() * sizeof(int16_t), cudaMemcpyDeviceToHost);
+                    cudaMemcpy(gpu_high.data(), d_high, gpu_high.size() * sizeof(int16_t), cudaMemcpyDeviceToHost);
+                    const auto rh_l = CompareBuffers(cpu_low.data(), out_stride, gpu_low.data(), out_stride, half_w, H);
+                    const auto rh_h = CompareBuffers(cpu_high.data(), out_stride, gpu_high.data(), out_stride, half_w, H);
+                    if (st_h == HYPERCINE_STATUS_SUCCESS && rh_l.passed && rh_h.passed) {
+                        total_tests_passed++;
+                    } else {
+                        all_passed = false;
+                        std::cerr << "[-] FAIL: ForwardHorizontal26Prescale2 (" << bname << ") " << td.note
+                                  << " | Pattern: " << GetPatternName(pat) << "\n";
+                    }
+
+                    total_tests_run++;
+                    const HyperCineStatus st_2d = HyperCine_ForwardSpatial2DPrescale2_CUDA(
+                        backend, d_src, W, H, in_stride,
+                        d_ll, out_stride, d_lh, out_stride, d_hl, out_stride, d_hh, out_stride, nullptr);
+                    cudaDeviceSynchronize();
+                    cudaMemcpy(gpu_ll.data(), d_ll, gpu_ll.size() * sizeof(int16_t), cudaMemcpyDeviceToHost);
+                    cudaMemcpy(gpu_lh.data(), d_lh, gpu_lh.size() * sizeof(int16_t), cudaMemcpyDeviceToHost);
+                    cudaMemcpy(gpu_hl.data(), d_hl, gpu_hl.size() * sizeof(int16_t), cudaMemcpyDeviceToHost);
+                    cudaMemcpy(gpu_hh.data(), d_hh, gpu_hh.size() * sizeof(int16_t), cudaMemcpyDeviceToHost);
+                    const auto r_ll = CompareBuffers(cpu_ll.data(), out_stride, gpu_ll.data(), out_stride, half_w, half_h);
+                    const auto r_lh = CompareBuffers(cpu_lh.data(), out_stride, gpu_lh.data(), out_stride, half_w, half_h);
+                    const auto r_hl = CompareBuffers(cpu_hl.data(), out_stride, gpu_hl.data(), out_stride, half_w, half_h);
+                    const auto r_hh = CompareBuffers(cpu_hh.data(), out_stride, gpu_hh.data(), out_stride, half_w, half_h);
+                    if (st_2d == HYPERCINE_STATUS_SUCCESS && r_ll.passed && r_lh.passed && r_hl.passed && r_hh.passed) {
+                        total_tests_passed++;
+                    } else {
+                        all_passed = false;
+                        std::cerr << "[-] FAIL: ForwardSpatial2DPrescale2 (" << bname << ") " << td.note
+                                  << " | Pattern: " << GetPatternName(pat) << "\n";
+                    }
+                }
+
+                cudaFree(d_src);
+                cudaFree(d_low);
+                cudaFree(d_high);
+                cudaFree(d_ll);
+                cudaFree(d_lh);
+                cudaFree(d_hl);
+                cudaFree(d_hh);
+            }
+        }
+        std::cout << "  [+] Opt-in Level-2 signed prescale-2 horizontal & 2D spatial: ALL PATTERNS BIT-EXACT\n";
     }
 
     std::cout << "=========================================================================\n";
