@@ -19,6 +19,17 @@ if(TARGET CFHDCodecStatic AND UNIX AND NOT APPLE)
     target_link_libraries(rca159_synthetic_probe PRIVATE CFHDCodecStatic)
 endif()
 
+# CPU-only GPU diagnostic report schema (#115/#168). Standalone builds return
+# before this directory and register the same target in the root CMakeLists.
+add_executable(test_gpu_diagnostic_report
+    test_gpu_diagnostic_report.cpp
+    ${CMAKE_SOURCE_DIR}/benchmarks/gpu_diagnostic_report.cpp)
+target_include_directories(test_gpu_diagnostic_report PRIVATE
+    ${CMAKE_SOURCE_DIR}/benchmarks)
+add_test(NAME test_gpu_diagnostic_report COMMAND test_gpu_diagnostic_report)
+set_tests_properties(test_gpu_diagnostic_report PROPERTIES
+    LABELS "cpu;diagnostics" TIMEOUT 60)
+
 # 0. SDK-free fail-closed reference-oracle contract.
 # Runs on every platform and does not require the original GoPro SDK.
 add_executable(test_reference_oracle test_reference_oracle.cpp)

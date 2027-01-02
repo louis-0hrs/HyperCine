@@ -671,6 +671,9 @@ option(HYPERCINE_ENABLE_VULKAN_INVERSE "Enable internal Vulkan inverse 2-6 exper
 if(HYPERCINE_ENABLE_VULKAN_INVERSE AND (NOT HYPERCINE_ENABLE_VULKAN OR NOT HYPERCINE_BUILD_STANDALONE))
     message(FATAL_ERROR "Vulkan inverse requires HYPERCINE_ENABLE_VULKAN=ON and HYPERCINE_BUILD_STANDALONE=ON")
 endif()
+# HYPERCINE_BUILD_STANDALONE is declared once, at the top, because the policy
+# guards above run before CUDA compiler detection. A second declaration here
+# would silently shadow it (and could reset a cache value mid-configure).
 option(HYPERCINE_REQUIRE_EXTERNAL_DECODE "Require standalone FFmpeg decode tests" OFF)
 # This path intentionally returns before any SDK include directory or target.
 set(HYPERCINE_QUALITY_ORACLE_ROOT "" CACHE PATH "Optional verified Windows quality-profile corpus root")
@@ -986,6 +989,11 @@ if(HYPERCINE_BUILD_STANDALONE)
     endif()
     if(HYPERCINE_BUILD_TESTS)
         enable_testing()
+        # #115: the telemetry sampler/writer tests compile source slices of the
+        # actual standalone encoder and benchmark writers. Registered here, not
+        # before the quality-state-only branch: that mode must keep its own
+        # contract and must not gain telemetry targets (review 6048815961, item 3).
+        include(cmake/TelemetryTests.cmake)
         add_executable(test_wavelet_simd_packets tests/test_wavelet_simd_packets.cpp)
         find_package(Threads REQUIRED)
         target_link_libraries(test_wavelet_simd_packets PRIVATE
@@ -2081,6 +2089,17 @@ if(HYPERCINE_BUILD_STANDALONE)
         add_executable(test_entropy_bitexact tests/test_entropy_bitexact.cpp)
         target_link_libraries(test_entropy_bitexact PRIVATE hypercine_standalone)
         add_test(NAME entropy_bitexact COMMAND test_entropy_bitexact)
+        # CPU-only GPU diagnostic report schema (#115/#168). No hypercine_core,
+        # CFHDCodecStatic or CUDA; tests/CMakeLists.txt registers the same
+        # target for non-standalone builds, which never share this configure.
+        add_executable(test_gpu_diagnostic_report
+            tests/test_gpu_diagnostic_report.cpp
+            ${CMAKE_SOURCE_DIR}/benchmarks/gpu_diagnostic_report.cpp)
+        target_include_directories(test_gpu_diagnostic_report PRIVATE
+            ${CMAKE_SOURCE_DIR}/benchmarks)
+        add_test(NAME test_gpu_diagnostic_report COMMAND test_gpu_diagnostic_report)
+        set_tests_properties(test_gpu_diagnostic_report PROPERTIES
+            LABELS "cpu;diagnostics" TIMEOUT 60)
         add_executable(test_entropy_pack_oracle tests/test_entropy_pack_oracle.cpp)
         target_link_libraries(test_entropy_pack_oracle PRIVATE hypercine_standalone)
         add_test(NAME entropy_pack_oracle COMMAND test_entropy_pack_oracle)
