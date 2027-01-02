@@ -5,6 +5,7 @@ These tables preserve historical measurements. The Windows records can be checke
 | Study | Device and scope | Results |
 | --- | --- | --- |
 | Phase 3A.2c | Windows, Ryzen 9 7940HS and RTX 4090 Laptop GPU. Upstream CPU and three CUDA input paths, 1080p through 8K | [Encode](windows.md) · [CSV](windows.csv) |
+| 2 Jan 2027 | Windows 11 x64, Ryzen 9 5950X and RTX 4060 Ti. Paired ABBA research across CPU AVX2 (#917), CUDA (#920, scratch #919+#920), OpenCL (#923), CPU reduced decode (#921), and separate SDK-backed CUDA ref | [Research](windows-sessions.md) · [CSV](windows-sessions.csv) |
 | 29 Dec 2026 | Apple M2 Pro, 1080p and UHD BGRA8 encode. Six profiles, scalar and NEON frontends, full and disabled coefficient hashing | [CPU sessions](neon-sessions.md) · [CSV](neon-sessions.csv) |
 | 28 Dec 2026 | Apple M2 Pro, 4K FilmScan 3 BGRA8 to YUV 4:2:2. Repeated serial CPU/Metal encode, controls separate | [4K encode](metal-4k.md) · [CSV](metal-4k.csv) · [Controls](metal-4k-controls.md) · [CSV](metal-4k-controls.csv) |
 | 25 Dec 2026 | AMD EPYC 7601 host and NVIDIA Tesla M4, kernel-only 3-level 2-6 forward wavelet pyramid. Host vs device and pinned vs pageable are separate lanes | [Kernel](wavelet-kernel.md) · [CSV](wavelet-kernel.csv) |

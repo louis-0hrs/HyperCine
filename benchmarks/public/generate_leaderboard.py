@@ -10,6 +10,7 @@ import neon_sessions
 import research
 import studies
 import validate
+import windows_sessions
 from import_phase3a2c import HERE, SUBMISSIONS
 from phase3a2c import require
 
@@ -97,12 +98,39 @@ def sessions():
     return page, stream.getvalue()
 
 
+def win_sessions():
+    data = windows_sessions.table()
+    md_rows = [
+        (r[0], r[1], r[2], r[3], f"{r[6]}×{r[7]}", r[8], r[9],
+         float(r[11]), float(r[12]), float(r[13]), float(r[14]), f"{r[15]}/{r[10]}")
+        for r in data
+    ]
+    page, _ = render("Windows 11 x64 · Ryzen 9 5950X & RTX 4060 Ti research",
+        "2 January 2027 · Research extract from paired ABBA runs across Draft PRs "
+        "#917 (CPU AVX2 prescale-2), #920 (CUDA workspace reuse), #921 (CPU reduced decode), "
+        "#923 (OpenCL staging fix), scratch #919+#920 (C2+C3 combined vs origin/main hybrid), "
+        "and a separately scoped SDK-backed Phase 3A CUDA latency reference "
+        "(pipelined steady-state FPS: 330.14 @ 1080p, 66.43 @ 4K). "
+        "Comparison classes exclude hardware names, PR numbers, and measured values. "
+        "Reduced-resolution decode skips omitted detail entropy (unverified). "
+        "[All 30 rows and full class IDs](windows-sessions.csv)",
+        ("Class", "Study", "Scope", "PR", "Size", "Mode", "Hash",
+         "Base ms", "Opt ms", "Δ med ms", "% Δ", "Wins"),
+        md_rows, {7: 3, 8: 3, 9: 3, 10: 2}, short_first=True)
+    stream = io.StringIO(newline="")
+    writer = csv.writer(stream, lineterminator="\n")
+    writer.writerow(["Class", *windows_sessions.HEADER.split(",")])
+    writer.writerows(data)
+    return page, stream.getvalue()
+
+
 def outputs(directory=SUBMISSIONS):
     records = submissions(directory)
     speed, quality = research.tables()
     metal, metal_controls, kernel = studies.tables()
     tables = {
         "neon-sessions": sessions(),
+        "windows-sessions": win_sessions(),
         "windows": render("Windows · historical CFHD encode",
             "Ryzen 9 7940HS and RTX 4090 Laptop GPU. Phase 3A.2c, FilmScan 3, BGRA8 → YUV 4:2:2. Class prefixes abbreviate the full IDs in CSV. "
             "One row per timing contract. The CPU baseline uses the upstream encoder.",
