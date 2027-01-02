@@ -3,6 +3,7 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "hypercine/filmscan3.h"
 #include "filmscan3_backend.h"
+#include "../cpu/cg709.h"
 #include "scoped_launch.h"
 #include "filmscan3_writer.h"
 #include "quality_profile_bridge.h"
@@ -80,8 +81,26 @@ uint32_t MintHashSession() {
 }
 FilmScan3Encoder::FilmScan3Encoder(FilmScan3Backend backend) : frontend_(detail::BindFrontend(detail::SelectFrontend(backend))) {}
 FilmScan3Encoder::FilmScan3Encoder(FilmScan3Geometry geometry) : frontend_(detail::BindFrontend(detail::CpuFrontend(geometry))) {}
+namespace {
+std::shared_ptr<detail::Frontend> BindExplicitCpuSession(FilmScan3Geometry geometry, WaveletIsa isa) {
+    using hypercine::detail::CpuIsa;
+    if (isa != WaveletIsa::Avx2 && isa != WaveletIsa::Avx512)
+        return detail::BindFrontend(detail::CpuFrontend(geometry, isa));
+    const CpuIsa x86_isa = isa == WaveletIsa::Avx2 ? CpuIsa::Avx2 : CpuIsa::Avx512;
+    const auto caps = hypercine::detail::DetectCpuIsa();
+    const bool cg_built = detail::Cg709Built();
+    const bool q_built = detail::QuantizeSimdBuilt();
+    // Explicit AVX sessions opt into matching AVX color/quantization kernels
+    // whenever compiled and supported on this host; Auto/Scalar/Neon stay unchanged.
+    const CpuIsa color_isa = hypercine::detail::CpuIsaUsable(x86_isa, caps, {cg_built, cg_built, false})
+        ? x86_isa : CpuIsa::Scalar;
+    const CpuIsa quant_isa = hypercine::detail::CpuIsaUsable(x86_isa, caps, {q_built, q_built, false})
+        ? x86_isa : CpuIsa::Auto;
+    return detail::BindFrontend(detail::CpuFrontendWithCg709(geometry, isa, color_isa), quant_isa);
+}
+}
 FilmScan3Encoder::FilmScan3Encoder(FilmScan3Geometry geometry, WaveletIsa isa)
-    : frontend_(detail::BindFrontend(detail::CpuFrontend(geometry, isa))) {}
+    : frontend_(BindExplicitCpuSession(geometry, isa)) {}
 FilmScan3Encoder::FilmScan3Encoder(FilmScan3Backend backend, FilmScan3Geometry geometry)
     : frontend_(detail::BindFrontend(detail::SelectFrontend(backend, geometry))) {}
 FilmScan3Encoder::FilmScan3Encoder(FilmScan3Encoder&& other) noexcept {

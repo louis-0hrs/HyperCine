@@ -2,6 +2,7 @@
 // Dual-licensed under the MIT License or Apache License, Version 2.0.
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "wavelet_simd_frontend.h"
+#include "cpu/cg709.h"
 #include "reference_frame_generator.h"
 #include <fstream>
 #include <future>
@@ -64,15 +65,32 @@ void CheckLevels(WaveletIsa isa) {
     }
 }
 
+static CpuIsa X86IsaOf(WaveletIsa isa) {
+    return isa == WaveletIsa::Avx2 ? CpuIsa::Avx2 : CpuIsa::Avx512;
+}
+
+static unsigned ExpectedQuantizeCalls(const FilmScan3Tables& tables) {
+    unsigned calls = 0;
+    for (unsigned j = 0; j < 36; ++j) if (j % 4 && tables.quant[j] > 1) ++calls;
+    return calls;
+}
+
 void CheckProfiles(WaveletIsa isa) {
     CheckLevels(isa);
     using hypercine::EncodingQuality;
+    const CpuIsa x86 = X86IsaOf(isa);
+    const bool cg_built = detail::Cg709Built();
+    const bool q_built = detail::QuantizeSimdBuilt();
     constexpr int w = 256, h = 128;
     const FilmScan3Geometry geometry{w, h};
-    AlignedVector<uint8_t> pixels(w * h * 4);
+    const std::size_t stride = w * 4 + 64;
+    const std::size_t bytes = stride * (h - 1) + w * 4;
+    AlignedVector<uint8_t> padded(bytes + 16, 0x5a);
+    uint8_t* pixels = padded.data() + 16;
     reference_fixture::GeneratePhase3AFrame(w, h, 0,
-        reference_fixture::Phase3APattern::DeterministicNoise, pixels.data(), w * 4, 0x1337beef);
-    const auto planes = ConvertFilmScan3Bgra(pixels.data(), pixels.size(), w, h, w * 4);
+        reference_fixture::Phase3APattern::DeterministicNoise, pixels, stride, 0x1337beef);
+    const auto padded_saved = padded;
+    const auto planes = ConvertFilmScan3Bgra(pixels, bytes, w, h, stride);
     for (auto quality : {EncodingQuality::Low, EncodingQuality::Medium, EncodingQuality::High,
                          EncodingQuality::FilmScan1, EncodingQuality::FilmScan2, EncodingQuality::FilmScan3}) {
         FilmScan3Encoder scalar(geometry, WaveletIsa::Scalar), vector(geometry, isa);
@@ -90,18 +108,96 @@ void CheckProfiles(WaveletIsa isa) {
             if (i == 2) { scalar.Reset(); vector.Reset(); }
             vector.SetCoefficientHashing(i != 1);
             const auto prior = detail::WaveletAvxDispatchCount(isa);
+            const auto prior_cg = detail::Cg709Calls(x86);
+            const auto prior_q = detail::QuantizeCalls(x86);
             auto other = std::async(std::launch::async, [&] {
+                // Record deltas (not absolute totals) because std::async may reuse a pooled thread.
+                const auto w0 = detail::WaveletAvxDispatchCount(isa);
+                const auto cg0 = detail::Cg709Calls(x86);
+                const auto q0 = detail::QuantizeCalls(x86);
                 auto result = scalar.Encode(planes);
-                Require(detail::WaveletAvxDispatchCount(isa) == 0, "scalar thread used AVX");
+                Require(detail::WaveletAvxDispatchCount(isa) == w0 &&
+                        detail::Cg709Calls(x86) == cg0 &&
+                        detail::QuantizeCalls(x86) == q0, "scalar thread used AVX");
                 return result;
             });
+            const auto expected = other.get();
             const auto actual = vector.Encode(planes);
-            CheckFrame(other.get(), actual, i != 1);
+            CheckFrame(expected, actual, i != 1);
             Require(SameState(scalar.state(), vector.state()) && vector.wavelet_isa() == isa,
                     "session state or pinned ISA changed");
             Require(detail::WaveletAvxDispatchCount(isa) - prior == 27, "expected 3 channels x 3 levels x 3 filters");
+            Require(detail::Cg709Calls(x86) == prior_cg, "native planes entered CG709");
+            const unsigned q_calls = q_built ? ExpectedQuantizeCalls(expected.tables) : 0u;
+            Require(detail::QuantizeCalls(x86) - prior_q == q_calls, "native planes quantize dispatch mismatch");
+        }
+        // Padded-stride BGRA8 across all 6 profiles on explicit AVX sessions.
+        FilmScan3Encoder bgra_scalar(geometry, WaveletIsa::Scalar), bgra_vector(geometry, isa);
+        bgra_scalar.SetSessionQuality(quality);
+        bgra_vector.SetSessionQuality(quality);
+        for (int i = 0; i < 3; ++i) {
+            if (i == 1) {
+                const auto before = bgra_vector.state();
+                const auto prior_cg = detail::Cg709Calls(x86);
+                const auto prior_q = detail::QuantizeCalls(x86);
+                bool refused = false;
+                try { bgra_vector.Encode(pixels, bytes - 1, stride); }
+                catch (const std::invalid_argument&) { refused = true; }
+                Require(refused && SameState(before, bgra_vector.state()) &&
+                        detail::Cg709Calls(x86) == prior_cg &&
+                        detail::QuantizeCalls(x86) == prior_q, "malformed BGRA entered AVX or changed state");
+            }
+            if (i == 2) { bgra_scalar.Reset(); bgra_vector.Reset(); }
+            bgra_vector.SetCoefficientHashing(i != 1);
+            const auto prior = detail::WaveletAvxDispatchCount(isa);
+            const auto prior_cg = detail::Cg709Calls(x86);
+            const auto prior_q = detail::QuantizeCalls(x86);
+            const auto expected = bgra_scalar.Encode(pixels, bytes, stride);
+            Require(detail::Cg709Calls(x86) == prior_cg &&
+                    detail::QuantizeCalls(x86) == prior_q &&
+                    detail::WaveletAvxDispatchCount(isa) == prior, "scalar BGRA session used AVX");
+            const auto actual = bgra_vector.Encode(pixels, bytes, stride);
+            CheckFrame(expected, actual, i != 1);
+            Require(SameState(bgra_scalar.state(), bgra_vector.state()), "BGRA session state mismatch");
+            Require(detail::WaveletAvxDispatchCount(isa) - prior == 27, "BGRA wavelet dispatch mismatch");
+            Require(detail::Cg709Calls(x86) - prior_cg == (cg_built ? 1u : 0u), "BGRA CG709 dispatch mismatch");
+            const unsigned q_calls = q_built ? ExpectedQuantizeCalls(expected.tables) : 0u;
+            Require(detail::QuantizeCalls(x86) - prior_q == q_calls, "BGRA quantize dispatch mismatch");
+            Require(padded == padded_saved, "BGRA input or padding modified");
         }
     }
+}
+
+void CheckUhdPaddedBgra(WaveletIsa isa) {
+    const CpuIsa x86 = X86IsaOf(isa);
+    const bool cg_built = detail::Cg709Built();
+    const bool q_built = detail::QuantizeSimdBuilt();
+    constexpr int w = 3840, h = 2160;
+    const FilmScan3Geometry geometry{w, h};
+    const std::size_t stride = std::size_t(w) * 4 + 64;
+    const std::size_t bytes = stride * (h - 1) + std::size_t(w) * 4;
+    AlignedVector<uint8_t> padded(bytes + 16, 0x5a);
+    uint8_t* pixels = padded.data() + 16;
+    reference_fixture::GeneratePhase3AFrame(w, h, 7,
+        reference_fixture::Phase3APattern::DeterministicNoise, pixels, stride, 0x1337beef);
+    const auto padded_saved = padded;
+    FilmScan3Encoder scalar(geometry, WaveletIsa::Scalar), vector(geometry, isa);
+    const auto prior_w = detail::WaveletAvxDispatchCount(isa);
+    const auto prior_cg = detail::Cg709Calls(x86);
+    const auto prior_q = detail::QuantizeCalls(x86);
+    const auto expected = scalar.Encode(pixels, bytes, stride);
+    Require(detail::WaveletAvxDispatchCount(isa) == prior_w &&
+            detail::Cg709Calls(x86) == prior_cg &&
+            detail::QuantizeCalls(x86) == prior_q, "scalar UHD session used AVX");
+    const auto actual = vector.Encode(pixels, bytes, stride);
+    CheckFrame(expected, actual, true);
+    Require(SameState(scalar.state(), vector.state()), "UHD session state mismatch");
+    Require(detail::WaveletAvxDispatchCount(isa) - prior_w == 27, "UHD wavelet dispatch mismatch");
+    Require(detail::Cg709Calls(x86) - prior_cg == (cg_built ? 1u : 0u), "UHD CG709 dispatch mismatch");
+    // On 4K noise every band (even L3 chroma 240x270 = 64,800 >= 32,768) runs on
+    // DensePack worker threads; thread_local QuantizeCalls is verified on 256x128 and 1080p.
+    if (!q_built) Require(detail::QuantizeCalls(x86) == prior_q, "unbuilt quantize entered AVX");
+    Require(padded == padded_saved, "UHD BGRA input or padding modified");
 }
 }
 int main(int argc,char** argv) { try {
@@ -123,9 +219,17 @@ int main(int argc,char** argv) { try {
         GeneratePhase3AFrame(1920,1080,frame,patterns[frame%3],bgra.data(),1920*4,0x1337beef);
         const auto prior2 = detail::WaveletAvxDispatchCount(WaveletIsa::Avx2);
         const auto prior512 = detail::WaveletAvxDispatchCount(WaveletIsa::Avx512);
+        const auto prior_cg2 = detail::Cg709Calls(CpuIsa::Avx2);
+        const auto prior_cg512 = detail::Cg709Calls(CpuIsa::Avx512);
+        const auto prior_q2 = detail::QuantizeCalls(CpuIsa::Avx2);
+        const auto prior_q512 = detail::QuantizeCalls(CpuIsa::Avx512);
         const auto reference=scalar.Encode(bgra.data(),bgra.size(),1920*4);
         Require(prior2 == detail::WaveletAvxDispatchCount(WaveletIsa::Avx2) &&
-                prior512 == detail::WaveletAvxDispatchCount(WaveletIsa::Avx512), "Auto selected AVX");
+                prior512 == detail::WaveletAvxDispatchCount(WaveletIsa::Avx512) &&
+                prior_cg2 == detail::Cg709Calls(CpuIsa::Avx2) &&
+                prior_cg512 == detail::Cg709Calls(CpuIsa::Avx512) &&
+                prior_q2 == detail::QuantizeCalls(CpuIsa::Avx2) &&
+                prior_q512 == detail::QuantizeCalls(CpuIsa::Avx512), "Auto selected AVX");
         if(frame==0) {
             std::ifstream file(argv[1],std::ios::binary);
             if(!file) throw std::runtime_error("missing frozen FS3 packet");
@@ -138,13 +242,20 @@ int main(int argc,char** argv) { try {
             CheckFrame(reference, result, true);
             Require(SameState(encoder->state(), scalar.state()), "post-frame state mismatch");
         }
+        const bool cg_built = detail::Cg709Built();
+        const bool q_built = detail::QuantizeSimdBuilt();
         Require(detail::WaveletAvxDispatchCount(WaveletIsa::Avx2) - prior2 == (session2 ? 27u : 0u) &&
-                detail::WaveletAvxDispatchCount(WaveletIsa::Avx512) - prior512 == (session512 ? 27u : 0u),
+                detail::WaveletAvxDispatchCount(WaveletIsa::Avx512) - prior512 == (session512 ? 27u : 0u) &&
+                detail::Cg709Calls(CpuIsa::Avx2) - prior_cg2 == (session2 && cg_built ? 1u : 0u) &&
+                detail::Cg709Calls(CpuIsa::Avx512) - prior_cg512 == (session512 && cg_built ? 1u : 0u),
                 "BGRA session dispatch mismatch");
+        if (session2 && q_built) Require(detail::QuantizeCalls(CpuIsa::Avx2) > prior_q2, "1080p session missed AVX2 quantize");
+        if (session512 && q_built) Require(detail::QuantizeCalls(CpuIsa::Avx512) > prior_q512, "1080p session missed AVX-512 quantize");
     }
-    if (session2) CheckProfiles(WaveletIsa::Avx2);
-    if (session512) CheckProfiles(WaveletIsa::Avx512);
-    std::cout << "Explicit six-profile sessions executed: AVX2=" << session2 << " AVX512=" << session512 << '\n';
+    if (session2) { CheckProfiles(WaveletIsa::Avx2); CheckUhdPaddedBgra(WaveletIsa::Avx2); }
+    if (session512) { CheckProfiles(WaveletIsa::Avx512); CheckUhdPaddedBgra(WaveletIsa::Avx512); }
+    std::cout << "Explicit six-profile sessions executed: AVX2=" << session2 << " AVX512=" << session512
+              << " CG709_BUILT=" << detail::Cg709Built() << " QUANTIZE_BUILT=" << detail::QuantizeSimdBuilt() << '\n';
     std::cout<<"PASS: 16 ordered full FS3 frames; frozen first packet; AVX2="<<has2<<" AVX512="<<has512<<'\n';
     return 0;
 } catch(const std::exception& e) { std::cerr<<e.what()<<'\n';return 1; } }
