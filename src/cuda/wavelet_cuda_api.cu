@@ -179,6 +179,63 @@ HyperCineStatus HyperCine_ForwardVertical26_CUDA(
     }
 }
 
+extern "C" HyperCineStatus HyperCine_ForwardSpatial2DWithScratch_CUDA(
+    HyperCineTransformBackend backend,
+    const int16_t* d_src, int width, int height, int src_stride,
+    int16_t* d_horiz_low, int16_t* d_horiz_high,
+    int16_t* d_ll, int ll_stride,
+    int16_t* d_lh, int lh_stride,
+    int16_t* d_hl, int hl_stride,
+    int16_t* d_hh, int hh_stride,
+    void* cuda_stream
+) {
+    if (!d_src || !d_horiz_low || !d_horiz_high || !d_ll || !d_lh || !d_hl || !d_hh) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+    if (width < 6 || (width % 2) != 0 || height < 6 || (height % 2) != 0) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+
+    const int half_w = width / 2;
+    const int half_h = height / 2;
+    if (!CudaPlaneExtentFits(width, height, src_stride) ||
+        !CudaPlaneExtentFits(half_w, half_h, ll_stride) ||
+        !CudaPlaneExtentFits(half_w, half_h, lh_stride) ||
+        !CudaPlaneExtentFits(half_w, half_h, hl_stride) ||
+        !CudaPlaneExtentFits(half_w, half_h, hh_stride) ||
+        !CudaPlaneExtentFits(half_w, height, half_w)) {
+        return HYPERCINE_STATUS_INVALID_ARGUMENT;
+    }
+
+    cudaStream_t stream = static_cast<cudaStream_t>(cuda_stream);
+
+    // Horizontal Forward
+    HyperCineStatus status = HyperCine_ForwardHorizontal26_CUDA(
+        backend, d_src, width, height, src_stride,
+        d_horiz_low, half_w,
+        d_horiz_high, half_w,
+        stream
+    );
+    if (status != HYPERCINE_STATUS_SUCCESS) return status;
+
+    // Vertical Forward on horizontal lowpass: LL and HL
+    status = HyperCine_ForwardVertical26_CUDA(
+        backend, d_horiz_low, half_w, height, half_w,
+        d_ll, ll_stride,
+        d_hl, hl_stride,
+        stream
+    );
+    if (status != HYPERCINE_STATUS_SUCCESS) return status;
+
+    // Vertical Forward on horizontal highpass: LH and HH
+    return HyperCine_ForwardVertical26_CUDA(
+        backend, d_horiz_high, half_w, height, half_w,
+        d_lh, lh_stride,
+        d_hh, hh_stride,
+        stream
+    );
+}
+
 HyperCineStatus HyperCine_ForwardSpatial2D_CUDA(
     HyperCineTransformBackend backend,
     const int16_t* d_src, int width, int height, int src_stride,
@@ -213,28 +270,13 @@ HyperCineStatus HyperCine_ForwardSpatial2D_CUDA(
         return HYPERCINE_STATUS_OUT_OF_MEMORY;
     }
 
-    // Horizontal Forward
-    HyperCineStatus status = HyperCine_ForwardHorizontal26_CUDA(
-        backend, d_src, width, height, src_stride,
-        d_horiz_low.get(), half_w,
-        d_horiz_high.get(), half_w,
-        stream
-    );
-    if (status != HYPERCINE_STATUS_SUCCESS) return status;
-
-    // Vertical Forward on horizontal lowpass: LL and HL
-    status = HyperCine_ForwardVertical26_CUDA(
-        backend, d_horiz_low.get(), half_w, height, half_w,
+    return HyperCine_ForwardSpatial2DWithScratch_CUDA(
+        backend,
+        d_src, width, height, src_stride,
+        d_horiz_low.get(), d_horiz_high.get(),
         d_ll, ll_stride,
-        d_hl, hl_stride,
-        stream
-    );
-    if (status != HYPERCINE_STATUS_SUCCESS) return status;
-
-    // Vertical Forward on horizontal highpass: LH and HH
-    return HyperCine_ForwardVertical26_CUDA(
-        backend, d_horiz_high.get(), half_w, height, half_w,
         d_lh, lh_stride,
+        d_hl, hl_stride,
         d_hh, hh_stride,
         stream
     );

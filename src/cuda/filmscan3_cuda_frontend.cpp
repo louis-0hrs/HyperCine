@@ -3,10 +3,14 @@
 // See LICENSE-MIT and LICENSE-APACHE for details.
 #include "../core/encoder_backend_selection.h"
 #include "filmscan3_cuda_stats.h"
+#include "wavelet_cuda_internal.h"
 #include "hypercine/wavelet.h"
+#include <algorithm>
 #include <atomic>
 #include <cuda_runtime.h>
+#include <cstddef>
 #include <cstdint>
+#include <optional>
 #include <sstream>
 #include <stdexcept>
 #include <utility>
@@ -34,28 +38,130 @@ void CheckWavelet(HyperCineStatus status, const char* operation) {
     }
 }
 
-class DeviceBuffer {
+// Round element count up to 128 int16_t elements (256-byte device alignment).
+constexpr std::size_t Align128Elements(std::size_t elements) noexcept {
+    return (elements + 127u) & ~std::size_t{127u};
+}
+
+// Session-owned RAII CUDA stream and contiguous device workspace (#259 C3).
+//
+// Lazily initialized on the first valid spatial launch (after active-device
+// binding validation) so ProbeCudaEncoderDevice, SelectBackend, and session
+// construction perform zero device allocations. Once initialized on `device_`,
+// a single non-blocking stream and a single 256-byte-aligned device allocation
+// (sub-allocated into source, horiz_low, horiz_high, and 4 contiguous output
+// subbands) are reused across all 6 spatial dispatches per frame, across
+// frames, across Reset(), and across mid-frame error retries.
+class SessionWorkspace {
 public:
-    explicit DeviceBuffer(std::size_t elements) {
-        CheckCuda(cudaMalloc(reinterpret_cast<void**>(&pointer_), elements * sizeof(int16_t)), "cudaMalloc");
+    struct Views {
+        cudaStream_t stream = nullptr;
+        int16_t* d_source = nullptr;
+        int16_t* d_horiz_low = nullptr;
+        int16_t* d_horiz_high = nullptr;
+        int16_t* d_bands_base = nullptr;
+    };
+
+    explicit SessionWorkspace(int device) noexcept : device_(device) {}
+
+    ~SessionWorkspace() noexcept {
+        if (!stream_ && !buffer_) return;
+        int previous = -1;
+        const bool have_prev = (cudaGetDevice(&previous) == cudaSuccess);
+        if (!have_prev) (void)cudaGetLastError();
+        const bool switched = have_prev && previous != device_ &&
+                              (cudaSetDevice(device_) == cudaSuccess);
+        if (!switched && have_prev && previous != device_) (void)cudaGetLastError();
+        if (stream_) {
+            (void)cudaStreamSynchronize(stream_);
+            (void)cudaStreamDestroy(stream_);
+            stream_ = nullptr;
+        }
+        if (buffer_) {
+            (void)cudaFree(buffer_);
+            buffer_ = nullptr;
+        }
+        if (switched) {
+            (void)cudaSetDevice(previous);
+        }
     }
-    ~DeviceBuffer() { if (pointer_) cudaFree(pointer_); }
-    DeviceBuffer(const DeviceBuffer&) = delete;
-    DeviceBuffer& operator=(const DeviceBuffer&) = delete;
-    int16_t* get() const noexcept { return pointer_; }
+
+    SessionWorkspace(const SessionWorkspace&) = delete;
+    SessionWorkspace& operator=(const SessionWorkspace&) = delete;
+
+    Views Acquire(int min_width, int min_height, std::size_t band_elems) {
+        if (!stream_) {
+            CheckCuda(cudaStreamCreateWithFlags(&stream_, cudaStreamNonBlocking),
+                      "cudaStreamCreateWithFlags");
+            stream_creations_.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        const std::size_t req_source = Align128Elements(
+            static_cast<std::size_t>(min_width) * static_cast<std::size_t>(min_height));
+        const std::size_t req_horiz = Align128Elements(
+            static_cast<std::size_t>(min_width / 2) * static_cast<std::size_t>(min_height));
+        const std::size_t req_bands = Align128Elements(4u * band_elems);
+        const std::size_t req_total = req_source + 2u * req_horiz + req_bands;
+
+        if (!buffer_ || req_source > source_cap_ || req_horiz > horiz_cap_ || req_bands > bands_cap_) {
+            if (buffer_) {
+                CheckCuda(cudaStreamSynchronize(stream_), "cudaStreamSynchronize");
+            }
+            int16_t* replacement = nullptr;
+            const std::size_t alloc_bytes = req_total * sizeof(int16_t);
+            CheckCuda(cudaMalloc(reinterpret_cast<void**>(&replacement), alloc_bytes), "cudaMalloc");
+            if (buffer_) {
+                (void)cudaFree(buffer_);
+            }
+            buffer_ = replacement;
+            source_cap_ = req_source;
+            horiz_cap_ = req_horiz;
+            bands_cap_ = req_bands;
+            workspace_bytes_.store(alloc_bytes, std::memory_order_relaxed);
+            buffer_allocations_.fetch_add(1, std::memory_order_relaxed);
+        }
+
+        Views out;
+        out.stream = stream_;
+        out.d_source = buffer_;
+        out.d_horiz_low = out.d_source + source_cap_;
+        out.d_horiz_high = out.d_horiz_low + horiz_cap_;
+        out.d_bands_base = out.d_horiz_high + horiz_cap_;
+        return out;
+    }
+
+    CudaWorkspaceStats Stats() const noexcept {
+        CudaWorkspaceStats stats;
+        stats.stream_creations = stream_creations_.load(std::memory_order_relaxed);
+        stats.buffer_allocations = buffer_allocations_.load(std::memory_order_relaxed);
+        stats.workspace_bytes = workspace_bytes_.load(std::memory_order_relaxed);
+        return stats;
+    }
+
 private:
-    int16_t* pointer_ = nullptr;
+    int device_ = -1;
+    cudaStream_t stream_ = nullptr;
+    int16_t* buffer_ = nullptr;
+    std::size_t source_cap_ = 0;
+    std::size_t horiz_cap_ = 0;
+    std::size_t bands_cap_ = 0;
+    std::atomic<std::uint64_t> stream_creations_{0};
+    std::atomic<std::uint64_t> buffer_allocations_{0};
+    std::atomic<std::size_t> workspace_bytes_{0};
 };
 
-class Stream {
-public:
-    Stream() { CheckCuda(cudaStreamCreate(&stream_), "cudaStreamCreate"); }
-    ~Stream() { if (stream_) cudaStreamDestroy(stream_); }
-    Stream(const Stream&) = delete;
-    Stream& operator=(const Stream&) = delete;
-    operator cudaStream_t() const noexcept { return stream_; }
-private:
-    cudaStream_t stream_ = nullptr;
+// Drains any queued async stream operations if Forward() exits via exception,
+// ensuring caller-owned host buffers are never still referenced by in-flight
+// DMA while the stack unwinds.
+struct StreamDrainOnUnwind {
+    cudaStream_t stream = nullptr;
+    bool committed = false;
+    ~StreamDrainOnUnwind() noexcept {
+        if (!committed && stream) {
+            (void)cudaStreamSynchronize(stream);
+            (void)cudaGetLastError();
+        }
+    }
 };
 
 class Cuda final : public Frontend {
@@ -68,6 +174,7 @@ public:
         // current CUDA device. Record the same ordinal for this frontend.
         CheckCuda(cudaGetDevice(&device_), "cudaGetDevice");
         CheckCuda(cudaGetDeviceProperties(&properties_, device_), "cudaGetDeviceProperties");
+        workspace_.emplace(device_);
     }
     FilmScan3Geometry Geometry() const noexcept override { return geometry_; }
     bool Matches(const EncoderDevice& facts) const noexcept {
@@ -83,6 +190,9 @@ public:
     // internal implementation detail of the CUDA frontend, not a public API.
     std::uint64_t DispatchCount() const noexcept {
         return dispatches_.load(std::memory_order_relaxed);
+    }
+    CudaWorkspaceStats WorkspaceStats() const noexcept {
+        return workspace_ ? workspace_->Stats() : CudaWorkspaceStats{};
     }
     void ArmFailureAfter(std::uint64_t value) noexcept {
         fail_after_.store(value, std::memory_order_relaxed);
@@ -105,14 +215,33 @@ private:
     }
     FrontendFrame TransformPlanes(const Planes& planes, bool audit) override {
         ValidateFilmScan3Planes(planes, geometry_);
-        // The shared pyramid copies the source planes. Bound that copy by the
-        // validated stride and height, as the native session input does.
+        // Bound every plane by its validated stride and height, as the native
+        // session input does.
         for (const auto& plane : planes) {
             const auto extent = static_cast<std::size_t>(plane.stride) * plane.height;
             if (plane.pixels.size() != extent)
                 throw std::invalid_argument("CUDA FilmScan3 planes require exact storage extents");
         }
-        return WaveletPyramid(*this, planes, audit);
+        if (audit) {
+            return WaveletPyramid(*this, planes, true);
+        }
+        // Non-audit production path: read directly from `const Planes& planes`
+        // without deep-copying all 3 input planes into `WaveletPyramid` by value
+        // only to discard `out.color[c].pixels` immediately afterwards.
+        FrontendFrame out;
+        for (int c = 0; c < 3; ++c) {
+            out.color[c].width = planes[c].width;
+            out.color[c].height = planes[c].height;
+            out.color[c].stride = planes[c].stride;
+            out.color[c].pixels = AlignedVector<int16_t>{};
+            auto& levels = out.levels[c];
+            levels[0] = Forward(planes[c], 0);
+            levels[1] = Forward(levels[0].bands[0], 2);
+            levels[0].bands[0].pixels = AlignedVector<int16_t>{};
+            levels[2] = Forward(levels[1].bands[0], 0);
+            levels[1].bands[0].pixels = AlignedVector<int16_t>{};
+        }
+        return out;
     }
     WaveletLevel Forward(const Plane& input, int prescale) override {
         ValidateWaveletInput(input, prescale);
@@ -132,22 +261,44 @@ private:
                              Plane(input.width/2,input.height/2),
                              Plane(input.width/2,input.height/2),
                              Plane(input.width/2,input.height/2)}};
-        Stream stream;
-        DeviceBuffer source(static_cast<std::size_t>(input.stride) * input.height);
-        DeviceBuffer ll(static_cast<std::size_t>(output.bands[0].stride) * output.bands[0].height);
-        DeviceBuffer lh(static_cast<std::size_t>(output.bands[1].stride) * output.bands[1].height);
-        DeviceBuffer hl(static_cast<std::size_t>(output.bands[2].stride) * output.bands[2].height);
-        DeviceBuffer hh(static_cast<std::size_t>(output.bands[3].stride) * output.bands[3].height);
 
-        const auto input_width_bytes=static_cast<std::size_t>(input.width)*sizeof(int16_t);
-        CheckCuda(cudaMemcpy2DAsync(source.get(),static_cast<std::size_t>(input.stride)*sizeof(int16_t),
-                    input.pixels.data(),static_cast<std::size_t>(input.stride)*sizeof(int16_t),
-                    input_width_bytes,input.height,cudaMemcpyHostToDevice,stream),"CUDA FilmScan3 upload");
-        constexpr unsigned char poison=0x5a;
-        for (auto* pointer : {ll.get(),lh.get(),hl.get(),hh.get()})
-            CheckCuda(cudaMemsetAsync(pointer,poison,
-                      static_cast<std::size_t>(output.bands[0].stride)*output.bands[0].height*sizeof(int16_t),
-                      stream),"CUDA FilmScan3 poison");
+        const int cap_w = (std::max)(geometry_.width, input.width);
+        const int cap_h = (std::max)(geometry_.height, input.height);
+        const int cap_out_stride = ((cap_w / 2) + 7) & ~7;
+        const std::size_t cap_band_elems =
+            static_cast<std::size_t>(cap_out_stride) * static_cast<std::size_t>(cap_h / 2);
+
+        const int band_stride = output.bands[0].stride;
+        const std::size_t band_elems =
+            static_cast<std::size_t>(band_stride) * static_cast<std::size_t>(output.bands[0].height);
+
+        const auto ws = workspace_->Acquire(cap_w, cap_h, cap_band_elems);
+        StreamDrainOnUnwind drain{ws.stream, false};
+
+        int16_t* d_ll = ws.d_bands_base;
+        int16_t* d_lh = d_ll + band_elems;
+        int16_t* d_hl = d_lh + band_elems;
+        int16_t* d_hh = d_hl + band_elems;
+
+        const auto input_width_bytes = static_cast<std::size_t>(input.width) * sizeof(int16_t);
+        if (input.stride == input.width) {
+            CheckCuda(cudaMemcpyAsync(ws.d_source, input.pixels.data(),
+                                      input_width_bytes * static_cast<std::size_t>(input.height),
+                                      cudaMemcpyHostToDevice, ws.stream),
+                      "CUDA FilmScan3 upload");
+        } else {
+            CheckCuda(cudaMemcpy2DAsync(ws.d_source, input_width_bytes,
+                                        input.pixels.data(),
+                                        static_cast<std::size_t>(input.stride) * sizeof(int16_t),
+                                        input_width_bytes, static_cast<std::size_t>(input.height),
+                                        cudaMemcpyHostToDevice, ws.stream),
+                      "CUDA FilmScan3 upload");
+        }
+
+        constexpr unsigned char poison = 0x5a;
+        CheckCuda(cudaMemsetAsync(ws.d_bands_base, poison,
+                                  4u * band_elems * sizeof(int16_t), ws.stream),
+                  "CUDA FilmScan3 poison");
 
         if (mode_ != CudaTestMode::SkipKernel) {
             if (ShouldFailThisSession()) {
@@ -167,25 +318,38 @@ private:
                         << " code=" << static_cast<int>(err);
                 throw std::runtime_error(message.str());
             }
-            CheckWavelet(HyperCine_ForwardSpatial2D_CUDA(
+            CheckWavelet(HyperCine_ForwardSpatial2DWithScratch_CUDA(
                 HYPERCINE_BACKEND_CUDA_REFERENCE,
-                source.get(),input.width,input.height,input.stride,
-                ll.get(),output.bands[0].stride,
-                lh.get(),output.bands[1].stride,
-                hl.get(),output.bands[2].stride,
-                hh.get(),output.bands[3].stride,stream),"CUDA FilmScan3 spatial wavelet");
+                ws.d_source, input.width, input.height, input.width,
+                ws.d_horiz_low, ws.d_horiz_high,
+                d_ll, band_stride,
+                d_lh, band_stride,
+                d_hl, band_stride,
+                d_hh, band_stride, ws.stream), "CUDA FilmScan3 spatial wavelet");
             NoteDispatch();
         }
 
-        int16_t* device_bands[]={ll.get(),lh.get(),hl.get(),hh.get()};
-        for (int band=0;band<4;++band) {
-            auto& host=output.bands[band];
-            CheckCuda(cudaMemcpy2DAsync(host.pixels.data(),static_cast<std::size_t>(host.stride)*sizeof(int16_t),
-                        device_bands[band],static_cast<std::size_t>(host.stride)*sizeof(int16_t),
-                        static_cast<std::size_t>(host.width)*sizeof(int16_t),host.height,
-                        cudaMemcpyDeviceToHost,stream),"CUDA FilmScan3 readback");
+        int16_t* device_bands[] = {d_ll, d_lh, d_hl, d_hh};
+        for (int band = 0; band < 4; ++band) {
+            auto& host = output.bands[band];
+            const std::size_t row_bytes = static_cast<std::size_t>(host.width) * sizeof(int16_t);
+            if (host.stride == host.width) {
+                CheckCuda(cudaMemcpyAsync(host.pixels.data(), device_bands[band],
+                                          row_bytes * static_cast<std::size_t>(host.height),
+                                          cudaMemcpyDeviceToHost, ws.stream),
+                          "CUDA FilmScan3 readback");
+            } else {
+                CheckCuda(cudaMemcpy2DAsync(host.pixels.data(),
+                                            static_cast<std::size_t>(host.stride) * sizeof(int16_t),
+                                            device_bands[band],
+                                            static_cast<std::size_t>(band_stride) * sizeof(int16_t),
+                                            row_bytes, static_cast<std::size_t>(host.height),
+                                            cudaMemcpyDeviceToHost, ws.stream),
+                          "CUDA FilmScan3 readback");
+            }
         }
-        CheckCuda(cudaStreamSynchronize(stream),"CUDA FilmScan3 synchronize");
+        CheckCuda(cudaStreamSynchronize(ws.stream), "CUDA FilmScan3 synchronize");
+        drain.committed = true;
         if (mode_ == CudaTestMode::AlterOutput) output.bands[3].pixels[0] = static_cast<int16_t>(output.bands[3].pixels[0] ^ 0x4000);
         return output;
     }
@@ -196,6 +360,7 @@ private:
     CudaTestMode mode_;
     int device_ = -1;
     cudaDeviceProp properties_{};
+    std::optional<SessionWorkspace> workspace_;
     // Fault injection is per session, not per process. A test that arms one session
     // must not be able to trip a concurrent unrelated session's launch, which is
     // exactly what a shared counter did.
@@ -228,6 +393,10 @@ std::uint64_t CudaSpatialDispatchCount(const Frontend& frontend) noexcept {
 }
 std::uint64_t ProcessCudaSpatialDispatchTotal() noexcept {
     return g_cuda_spatial_dispatches_total.load(std::memory_order_relaxed);
+}
+CudaWorkspaceStats ReadCudaWorkspaceStats(const Frontend& frontend) noexcept {
+    const Cuda* cuda = AsCudaConst(frontend);
+    return cuda ? cuda->WorkspaceStats() : CudaWorkspaceStats{};
 }
 void ArmCudaMidframeFailureAfter(Frontend& frontend, std::uint64_t successful_dispatches) {
     Cuda* cuda = AsCuda(frontend);
