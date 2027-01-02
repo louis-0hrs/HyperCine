@@ -265,6 +265,19 @@ if(TARGET CFHDCodecStatic)
             "${CMAKE_SOURCE_DIR}")
         set_tests_properties(test_decode_phase3b0 PROPERTIES TIMEOUT 1800)
 
+        # Issue #16: original-encoder regeneration evidence is a separate CTest.
+        # The probe exits 77 when a regenerated fixture length shows the
+        # documented upstream width-below-18 prefix read (docs/UPSTREAM.md
+        # quirks 10 and 18), which is explicitly non-PASS, never pass. Any other
+        # divergence exits 1. Deterministic decoder coverage stays above.
+        add_test(NAME test_decode_phase3b0_generation COMMAND test_decode_phase3b0
+            --generation-evidence
+            "${CMAKE_CURRENT_BINARY_DIR}/phase3b0_generation_results"
+            "${CMAKE_SOURCE_DIR}/tests/fixtures/phase3b0"
+            "${CMAKE_SOURCE_DIR}")
+        set_tests_properties(test_decode_phase3b0_generation PROPERTIES
+            TIMEOUT 1800 SKIP_RETURN_CODE 77)
+
         # Issue #16 S4: Phase 3B-2R FIELDPLUS/GOP-2 reference model (research
         # harness). Runs the temporal arithmetic vectors and compares the frozen
         # upstream-CPU decoder frame hashes against pinned research fixtures.
