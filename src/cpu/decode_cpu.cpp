@@ -80,38 +80,57 @@ struct BitReader {
     }
 };
 
-bool StoreSigned(int value, int16_t& dst) {
-    if (value < -32768 || value > 32767) return false;
+inline bool StoreSigned(int value, int16_t& dst) {
+    if (static_cast<unsigned>(value + 32768) > 65535u) return false;
     dst = static_cast<int16_t>(value);
     return true;
 }
 
-// C++17 division truncates toward zero. The inverse needs arithmetic right
-// shifts (floor division) including for negative highpass predictor sums.
-int FloorDiv(int value, int divisor) {
-    return value / divisor - (value % divisor < 0 ? 1 : 0);
+// Exact arithmetic floor division by 2^shift using unsigned operations only
+// (zero UB in ISO C++17; compiles to a single arithmetic right shift on x64).
+// Equivalent to value / (1 << shift) - (value % (1 << shift) < 0 ? 1 : 0).
+template <unsigned Shift>
+inline int FloorShift(int value) {
+    static_assert(Shift >= 1u && Shift <= 31u, "invalid shift");
+    const uint32_t u = static_cast<uint32_t>(value);
+    const uint32_t sign_mask = 0u - (u >> 31);
+    return static_cast<int>((u >> Shift) | (sign_mask << (32u - Shift)));
 }
 
 struct Pair { int even, odd; };
-// One inverse 2-6 prediction in either direction. Low-pass predicts the two
-// samples, with a different three-tap stencil at each edge; high-pass is then
-// added/subtracted before the final scale. Intermediate arithmetic is 32-bit.
-Pair Predict(const int16_t* low, size_t step, int i, int length, int high) {
-    const auto at = [=](int j) { return int(low[size_t(j) * step]); };
-    const int center = at(i);
-    if (i == 0) {
-        const int a = at(1), b = at(2);
-        return {FloorDiv(11 * center - 4 * a + b + 4, 8) + high,
-                FloorDiv(5 * center + 4 * a - b + 4, 8) - high};
+// One inverse 2-6 prediction for boundary or interior samples. Intermediate
+// arithmetic is 32-bit; FloorShift<3> implements exact floor division by 8.
+inline Pair PredictEdgeStart(int center, int a, int b, int high) {
+    return {FloorShift<3>(11 * center - 4 * a + b + 4) + high,
+            FloorShift<3>(5 * center + 4 * a - b + 4) - high};
+}
+inline Pair PredictEdgeEnd(int center, int a, int b, int high) {
+    return {FloorShift<3>(5 * center + 4 * a - b + 4) + high,
+            FloorShift<3>(11 * center - 4 * a + b + 4) - high};
+}
+inline Pair PredictInterior(int prev, int center, int next, int high) {
+    const int slope = prev - next;
+    return {center + FloorShift<3>(slope + 4) + high,
+            center + FloorShift<3>(4 - slope) - high};
+}
+
+template <bool Descale>
+inline bool WriteHorizRow(const int16_t* low, const int16_t* high, int w, int16_t* dst) {
+    const Pair p0 = PredictEdgeStart(low[0], low[1], low[2], high[0]);
+    const int e0 = Descale ? p0.even * 2 : FloorShift<1>(p0.even);
+    const int o0 = Descale ? p0.odd * 2 : FloorShift<1>(p0.odd);
+    if (!StoreSigned(e0, dst[0]) || !StoreSigned(o0, dst[1])) return false;
+    for (int x = 1; x < w - 1; ++x) {
+        const Pair p = PredictInterior(low[x - 1], low[x], low[x + 1], high[x]);
+        const int ev = Descale ? p.even * 2 : FloorShift<1>(p.even);
+        const int od = Descale ? p.odd * 2 : FloorShift<1>(p.odd);
+        if (!StoreSigned(ev, dst[2 * x]) || !StoreSigned(od, dst[2 * x + 1])) return false;
     }
-    if (i == length - 1) {
-        const int a = at(i - 1), b = at(i - 2);
-        return {FloorDiv(5 * center + 4 * a - b + 4, 8) + high,
-                FloorDiv(11 * center - 4 * a + b + 4, 8) - high};
-    }
-    const int slope = at(i - 1) - at(i + 1);
-    return {center + FloorDiv(slope + 4, 8) + high,
-            center + FloorDiv(4 - slope, 8) - high};
+    const int last = w - 1;
+    const Pair pe = PredictEdgeEnd(low[last], low[last - 1], low[last - 2], high[last]);
+    const int ee = Descale ? pe.even * 2 : FloorShift<1>(pe.even);
+    const int oe = Descale ? pe.odd * 2 : FloorShift<1>(pe.odd);
+    return StoreSigned(ee, dst[2 * last]) && StoreSigned(oe, dst[2 * last + 1]);
 }
 } // namespace
 
@@ -176,27 +195,64 @@ bool InverseCpuHostStage(const CpuDecodePlane& ll, const CpuDecodePlane& lh,
     output.Allocate(2 * w, 2 * h);
     CpuDecodePlane rows;
     rows.Allocate(w, 4);
+    int16_t* const r0 = rows.samples.data();
+    int16_t* const r1 = r0 + rows.stride;
+    int16_t* const r2 = r1 + rows.stride;
+    int16_t* const r3 = r2 + rows.stride;
     for (int y = 0; y < h; ++y) {
-        for (int x = 0; x < w; ++x) {
-            const auto low = Predict(ll.samples.data() + x, ll.stride, y, h, hl.samples[size_t(y) * hl.stride + x]);
-            const auto high = Predict(lh.samples.data() + x, lh.stride, y, h, hh.samples[size_t(y) * hh.stride + x]);
-            if (!StoreSigned(FloorDiv(low.even, 2), rows.samples[x]) ||
-                !StoreSigned(FloorDiv(low.odd, 2), rows.samples[rows.stride + x]) ||
-                !StoreSigned(FloorDiv(high.even, 2), rows.samples[2 * rows.stride + x]) ||
-                !StoreSigned(FloorDiv(high.odd, 2), rows.samples[3 * rows.stride + x])) return false;
+        const int16_t* const ll_c = ll.samples.data() + size_t(y) * ll.stride;
+        const int16_t* const lh_c = lh.samples.data() + size_t(y) * lh.stride;
+        const int16_t* const hl_c = hl.samples.data() + size_t(y) * hl.stride;
+        const int16_t* const hh_c = hh.samples.data() + size_t(y) * hh.stride;
+        if (y == 0) {
+            const int16_t* const ll_1 = ll_c + ll.stride;
+            const int16_t* const ll_2 = ll_1 + ll.stride;
+            const int16_t* const lh_1 = lh_c + lh.stride;
+            const int16_t* const lh_2 = lh_1 + lh.stride;
+            for (int x = 0; x < w; ++x) {
+                const Pair low = PredictEdgeStart(ll_c[x], ll_1[x], ll_2[x], hl_c[x]);
+                const Pair high = PredictEdgeStart(lh_c[x], lh_1[x], lh_2[x], hh_c[x]);
+                if (!StoreSigned(FloorShift<1>(low.even), r0[x]) ||
+                    !StoreSigned(FloorShift<1>(low.odd), r1[x]) ||
+                    !StoreSigned(FloorShift<1>(high.even), r2[x]) ||
+                    !StoreSigned(FloorShift<1>(high.odd), r3[x])) return false;
+            }
+        } else if (y == h - 1) {
+            const int16_t* const ll_m1 = ll_c - ll.stride;
+            const int16_t* const ll_m2 = ll_m1 - ll.stride;
+            const int16_t* const lh_m1 = lh_c - lh.stride;
+            const int16_t* const lh_m2 = lh_m1 - lh.stride;
+            for (int x = 0; x < w; ++x) {
+                const Pair low = PredictEdgeEnd(ll_c[x], ll_m1[x], ll_m2[x], hl_c[x]);
+                const Pair high = PredictEdgeEnd(lh_c[x], lh_m1[x], lh_m2[x], hh_c[x]);
+                if (!StoreSigned(FloorShift<1>(low.even), r0[x]) ||
+                    !StoreSigned(FloorShift<1>(low.odd), r1[x]) ||
+                    !StoreSigned(FloorShift<1>(high.even), r2[x]) ||
+                    !StoreSigned(FloorShift<1>(high.odd), r3[x])) return false;
+            }
+        } else {
+            const int16_t* const ll_p = ll_c - ll.stride;
+            const int16_t* const ll_n = ll_c + ll.stride;
+            const int16_t* const lh_p = lh_c - lh.stride;
+            const int16_t* const lh_n = lh_c + lh.stride;
+            for (int x = 0; x < w; ++x) {
+                const Pair low = PredictInterior(ll_p[x], ll_c[x], ll_n[x], hl_c[x]);
+                const Pair high = PredictInterior(lh_p[x], lh_c[x], lh_n[x], hh_c[x]);
+                if (!StoreSigned(FloorShift<1>(low.even), r0[x]) ||
+                    !StoreSigned(FloorShift<1>(low.odd), r1[x]) ||
+                    !StoreSigned(FloorShift<1>(high.even), r2[x]) ||
+                    !StoreSigned(FloorShift<1>(high.odd), r3[x])) return false;
+            }
         }
         if (observe) observe(rows, context);
-        for (int parity = 0; parity < 2; ++parity) {
-            const auto* low = rows.samples.data() + size_t(parity) * rows.stride;
-            const auto* high = low + 2 * rows.stride;
-            auto* dst = output.samples.data() + size_t(2 * y + parity) * output.stride;
-            for (int x = 0; x < w; ++x) {
-                const auto p = Predict(low, 1, x, w, high[x]);
-                // The middle stage substitutes *2 for the horizontal /2.
-                // A post-transform *4 would discard one bit before scaling.
-                if (!StoreSigned(descale ? p.even * 2 : FloorDiv(p.even, 2), dst[2 * x]) ||
-                    !StoreSigned(descale ? p.odd * 2 : FloorDiv(p.odd, 2), dst[2 * x + 1])) return false;
-            }
+        int16_t* const dst0 = output.samples.data() + size_t(2 * y) * output.stride;
+        int16_t* const dst1 = dst0 + output.stride;
+        // The middle stage substitutes *2 for the horizontal /2.
+        // A post-transform *4 would discard one bit before scaling.
+        if (descale) {
+            if (!WriteHorizRow<true>(r0, r2, w, dst0) || !WriteHorizRow<true>(r1, r3, w, dst1)) return false;
+        } else {
+            if (!WriteHorizRow<false>(r0, r2, w, dst0) || !WriteHorizRow<false>(r1, r3, w, dst1)) return false;
         }
     }
     return true;
@@ -244,13 +300,27 @@ bool ReconstructCpuHostFrame(const uint8_t* packet, size_t size,
         dst.width = ll.width;
         dst.height = ll.height;
         dst.stride = ll.stride;
-        dst.samples.resize(ll.samples.size());
-        std::transform(ll.samples.begin(), ll.samples.end(), dst.samples.begin(),
-                       [shift](int16_t v) {
-                           // Negative values end up at zero regardless of scale.
-                           const auto positive = static_cast<unsigned>(std::max(0, int(v)));
-                           return static_cast<uint16_t>(std::min(1023u, positive >> shift));
-                       });
+        const size_t n = ll.samples.size();
+        dst.samples.resize(n);
+        const int16_t* src_p = ll.samples.data();
+        uint16_t* dst_p = dst.samples.data();
+        // Negative values end up at zero regardless of scale.
+        if (shift == 0u) {
+            for (size_t i = 0; i < n; ++i) {
+                const int v = src_p[i];
+                dst_p[i] = static_cast<uint16_t>(v <= 0 ? 0 : (v >= 1023 ? 1023 : v));
+            }
+        } else if (shift == 2u) {
+            for (size_t i = 0; i < n; ++i) {
+                const int v = src_p[i] <= 0 ? 0 : (int(src_p[i]) >> 2);
+                dst_p[i] = static_cast<uint16_t>(v >= 1023 ? 1023 : v);
+            }
+        } else {
+            for (size_t i = 0; i < n; ++i) {
+                const int v = src_p[i] <= 0 ? 0 : (int(src_p[i]) >> shift);
+                dst_p[i] = static_cast<uint16_t>(v >= 1023 ? 1023 : v);
+            }
+        }
     }
     out = std::move(frame);
     return true;
