@@ -36,6 +36,8 @@ void EncodeQuantizedGroup(ENCODER* encoder, TRANSFORM* transform[], int num_tran
 #undef protected
 
 #include "hypercine/wavelet.h"
+
+#include "hypercine/platform_compat.h"
 #include "hypercine/canonical.h"
 #include "hypercine/entropy_parallel.h"
 #include "hypercine/hybrid_encoder.h"

@@ -31,6 +31,8 @@ extern "C" {
 
 #include "hypercine/phase3a.h"
 
+#include "hypercine/platform_compat.h"
+
 #include <cuda_runtime.h>
 
 #include <algorithm>

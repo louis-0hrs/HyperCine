@@ -30,6 +30,8 @@ extern "C" {
 #undef protected
 
 #include "hypercine/canonical.h"
+
+#include "hypercine/platform_compat.h"
 #include "hypercine/entropy_gpu.h"
 #include "hypercine/entropy_parallel.h"
 #include "hypercine/entropy_stage.h"
