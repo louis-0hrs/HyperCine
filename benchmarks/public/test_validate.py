@@ -40,6 +40,7 @@ import neon_sessions
 import phase3a2c
 import research
 import studies
+import windows_sessions
 
 
 def load_base():
@@ -627,7 +628,7 @@ class Database(RecordTest):
     def test_deterministic_outputs_and_separate_classes(self):
         first = generate_tables.outputs()
         self.assertEqual(first, generate_tables.outputs())
-        self.assertEqual(14, len(first))
+        self.assertEqual(16, len(first))
         rows = list(csv.DictReader(io.StringIO(first["windows.csv"])))
         self.assertEqual(12, len(rows))
         self.assertEqual(12, len({r["Class"] for r in rows}))
@@ -897,6 +898,59 @@ class Studies(RecordTest):
         bad["selection"][0]["milliseconds"] = 9.0
         with self.assertRaisesRegex(ValueError, "selection value"):
             studies.kernel_rows(bad)
+
+
+class WindowsSessions(unittest.TestCase):
+    def setUp(self):
+        self.source = (REPO_ROOT / windows_sessions.PATH).read_bytes().replace(b"\r\n", b"\n")
+
+    def change(self, row_index, col_index, value):
+        lines = self.source.splitlines()
+        cols = lines[row_index].decode("ascii").split(",")
+        cols[col_index] = value
+        lines[row_index] = ",".join(cols).encode("ascii")
+        with self.subTest(row=row_index, col=col_index, value=value), self.assertRaises(ValueError):
+            windows_sessions.rows(b"\n".join(lines) + b"\n")
+
+    def test_pin_count_and_rendered_tables(self):
+        self.assertEqual(hashlib.sha256(self.source).hexdigest(), windows_sessions.DIGEST)
+        data = windows_sessions.table()
+        self.assertEqual(len(data), windows_sessions.ROW_COUNT)
+        self.assertEqual(len({r[0] for r in data}), windows_sessions.ROW_COUNT)
+        page, csv_text = generate_tables.win_sessions()
+        self.assertEqual((HERE / "windows-sessions.md").read_text(encoding="utf-8"), page)
+        self.assertEqual((HERE / "windows-sessions.csv").read_text(encoding="utf-8"), csv_text)
+        # Keep scratch and SDK-backed scopes distinct from SDK-free standalone.
+        scopes = {r[2] for r in data}
+        self.assertEqual(scopes, {"sdk_free_standalone", "scratch_experiment", "sdk_backed_separate"})
+
+    def test_class_excludes_pr_commit_and_measured_values(self):
+        lines = self.source.splitlines()
+        cols = lines[1].decode("ascii").split(",")
+        cols[2] = "999"
+        cols[3] = "a" * 40
+        cols[10] = "100.000000"
+        cols[15] = "10.0000"
+        lines[1] = ",".join(cols).encode("ascii")
+        self.assertEqual([r[0] for r in windows_sessions.rows(self.source)],
+                         [r[0] for r in windows_sessions.rows(b"\n".join(lines) + b"\n")])
+
+    def test_tamper_controls(self):
+        lines = self.source.splitlines(keepends=True)
+        for bad in (lines[1:], lines[:-1], lines + lines[-1:], lines[:2] + lines[1:2] + lines[3:],
+                    [lines[0].replace(b"study", b"lane")] + lines[1:]):
+            with self.assertRaises(ValueError):
+                windows_sessions.rows(b"".join(bad))
+        for col, bad in (
+            (0, "unknown_study"), (1, "production"), (2, "bad!"), (3, "A" * 40),
+            (5, "0"), (8, "partial"), (9, "0"), (10, "0.000000"),
+            (10, "NaN"), (11, "inf"), (12, "bad"), (13, "1.23"),
+            (14, "6"), (15, "999.0000"), (16, "1.0000"), (17, "bad path"),
+        ):
+            self.change(1, col, bad)
+        # Non-separate SDK-backed or scratch rows must be rejected.
+        self.change(29, 1, "sdk_free_standalone")
+        self.change(12, 1, "sdk_free_standalone")
 
 
 if __name__ == "__main__":
