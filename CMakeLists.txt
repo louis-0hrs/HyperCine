@@ -590,6 +590,17 @@ if(HYPERCINE_BUILD_TESTS)
     add_test(NAME inverse_spatial26_contract COMMAND test_inverse_spatial26_contract)
     set_tests_properties(inverse_spatial26_contract PROPERTIES LABELS "cpu;scalar-inverse;contract")
 
+    # Issue #542: the multilevel composition of the frozen one-level 2-6
+    # spatial inverse, pinned for the opt-in backend comparison. Same local
+    # translation unit, no SDK, GPU or driver in the test process.
+    add_executable(test_inverse_spatial_multilevel
+        tests/test_inverse_spatial_multilevel.cpp src/cpu/wavelet_cpu.cpp)
+    target_include_directories(test_inverse_spatial_multilevel PRIVATE
+        "${CMAKE_CURRENT_SOURCE_DIR}/include")
+    add_test(NAME inverse_spatial_multilevel COMMAND test_inverse_spatial_multilevel)
+    set_tests_properties(inverse_spatial_multilevel PROPERTIES
+        LABELS "cpu;wavelet;contract" TIMEOUT 60)
+
     # Issue #47: pin the scalar CPU arithmetic witness on a synthetic flat
     # 4:2:2 fixture. No wire-contract or Metal claim.
     add_executable(test_inverse_cpu_arithmetic tests/test_inverse_cpu_arithmetic.cpp src/cpu/wavelet_cpu.cpp)
