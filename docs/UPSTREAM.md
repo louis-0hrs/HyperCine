@@ -324,8 +324,21 @@ locates the first change in extent alone. Both indices start at zero.
 `chunk_bytes` excludes the size tag. For a highpass band, `payload_bytes`
 also excludes the inner header and trailer. A missing or changed retained
 sample, incomplete walk or incompatible band layout leaves the comparison
-unavailable. The size mismatch still fails. The [seven fixture pins and
-matrix checks](DECODE_PHASE3B0.md) remain in force.
+unavailable.
+
+Issue #16 separated this nondeterministic original-encoder length evidence from
+the deterministic decoder regression coverage on 2027-01-02. `test_decode_phase3b0`
+still fails on any unexpected generated-fixture divergence and additionally
+requires every regenerated fixture to keep the pinned band layout, encodings
+and trailer structure. The regenerated length comparison is registered as a
+second CTest, `test_decode_phase3b0_generation`: exact pinned lengths exit 0;
+only the documented shape (one resized highpass band of width below 18 whose
+chunk and payload shrink by one word, with the same walk signature, encodings
+and trailers) exits 77, which CTest reports as skipped and which is explicitly
+non-PASS, never pass; every other divergence exits 1. The probe emits a
+`NON_PASS:` line with the `fixture-delta` line for that class and a `FAIL:`
+line for anything else. The [seven fixture pins and matrix
+checks](DECODE_PHASE3B0.md) remain in force; no pin or tolerance changed.
 
 ### 19. Regular CPU builds without the SDK on Apple Silicon
 

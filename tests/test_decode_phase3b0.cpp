@@ -717,11 +717,27 @@ void DescribeChunkDelta(std::ostream& out, const std::vector<uint8_t>& generated
         << " payload_bytes=" << x.payload << "/" << y.payload;
 }
 
-bool CheckGeneratedSize(const Attempt& a, const PinnedFixture& pin,
-                        const std::vector<uint8_t>& pinned, std::ostream& err) {
-    if (size_t(a.sample_bytes) == pin.bytes) return true;
-    err << "FAIL: generated fixture " << pin.name << " bytes " << a.sample_bytes
-        << " (pinned " << pin.bytes << ")\n";
+// Issue #16: original-encoder regeneration evidence is classified separately
+// from the deterministic decoder regression checks. Only the exact pinned
+// length is PASS. The frozen upstream encoder reads four bytes before an
+// aligned band allocation for every row width below 18 (docs/UPSTREAM.md
+// quirks 10 and 18), so on Windows the declared extent of one such highpass
+// band can shrink by one word. That exact documented shape is recorded as a
+// non-PASS discrepancy without failing the deterministic gate. Every other
+// difference is FAIL and stays red.
+enum class GenerationEvidence { Pass, DocumentedUpstreamNondeterminism, Fail };
+
+const char* GenerationEvidenceName(GenerationEvidence value) {
+    switch (value) {
+    case GenerationEvidence::Pass: return "PASS";
+    case GenerationEvidence::DocumentedUpstreamNondeterminism: return "DOCUMENTED_UPSTREAM_NONDETERMINISM";
+    case GenerationEvidence::Fail: return "FAIL";
+    }
+    return "FAIL";
+}
+
+std::string FixtureDeltaLine(const Attempt& a, const PinnedFixture& pin,
+                             const std::vector<uint8_t>& pinned) {
     // A later row may stop the probe before the post-loop JSON is written.
     std::ostringstream line;
     line << "fixture-delta id=" << a.id << " source_hash=" << a.source_hash
@@ -731,59 +747,212 @@ bool CheckGeneratedSize(const Attempt& a, const PinnedFixture& pin,
         DescribeChunkDelta(line, a.sample, pinned);
     else
         line << " comparison=unavailable";
-    err << line.str() << "\n" << std::flush;
-    return false;
+    return line.str();
 }
 
-// Exercise the real size verdict and its failure record without decoding
-// synthetic samples or changing any on-disk fixture. These two layouts are
-// pinned by size and hash before the controls run.
+// Fail-closed signature: the generated sample must walk cleanly, keep the
+// pinned band layout and trailer structure, resize exactly one highpass band
+// whose width is below 18, and shrink only that chunk and its payload by one
+// word. Anything else is outside the documented upstream nondeterminism.
+GenerationEvidence ClassifyGeneratedFixture(const Attempt& a, const PinnedFixture& pin,
+                                            const std::vector<uint8_t>& pinned) {
+    if (size_t(a.sample_bytes) == pin.bytes) return GenerationEvidence::Pass;
+    if (a.sample.size() != size_t(a.sample_bytes) ||
+        HashBytes(a.sample.data(), a.sample.size()) != a.sample_hash)
+        return GenerationEvidence::Fail;
+    const Walk generated = WalkSample(a.sample.data(), a.sample.size());
+    const Walk reference = WalkSample(pinned.data(), pinned.size());
+    if (!generated.ok || !reference.ok || generated.trailer_mismatches != 0 ||
+        generated.bands.empty() || generated.bands.size() != reference.bands.size() ||
+        generated.signature != reference.signature)
+        return GenerationEvidence::Fail;
+    size_t resized = 0, index = 0;
+    for (size_t i = 0; i < generated.bands.size(); ++i) {
+        const auto& x = generated.bands[i];
+        const auto& y = reference.bands[i];
+        if (!x.kind || x.kind != y.kind) return GenerationEvidence::Fail;
+        if (x.kind == 2 && x.encoding != y.encoding) return GenerationEvidence::Fail;
+        if (x.chunk_bytes == y.chunk_bytes) continue;
+        ++resized;
+        index = i;
+    }
+    if (resized != 1) return GenerationEvidence::Fail;
+    const auto& x = generated.bands[index];
+    const auto& y = reference.bands[index];
+    if (x.kind != 2 || x.width <= 0 || x.width >= 18) return GenerationEvidence::Fail;
+    if (x.chunk_bytes + 4 != y.chunk_bytes || x.payload + 4 != y.payload) return GenerationEvidence::Fail;
+    return GenerationEvidence::DocumentedUpstreamNondeterminism;
+}
+
+struct GenerationDiagnostic {
+    GenerationEvidence evidence = GenerationEvidence::Fail;
+    std::string text;
+};
+
+GenerationDiagnostic DiagnoseGeneratedFixture(const Attempt& a, const PinnedFixture& pin,
+                                              const std::vector<uint8_t>& pinned) {
+    GenerationDiagnostic diagnostic;
+    diagnostic.evidence = ClassifyGeneratedFixture(a, pin, pinned);
+    if (diagnostic.evidence == GenerationEvidence::Pass) return diagnostic;
+    std::ostringstream out;
+    const bool documented = diagnostic.evidence == GenerationEvidence::DocumentedUpstreamNondeterminism;
+    out << (documented ? "NON_PASS: " : "FAIL: ") << "generated fixture " << pin.name << " bytes "
+        << a.sample_bytes << " (pinned " << pin.bytes << ")\n"
+        << FixtureDeltaLine(a, pin, pinned) << "\n";
+    if (documented)
+        out << "NON_PASS: generation-evidence fixture=" << pin.name
+            << " class=DOCUMENTED_UPSTREAM_NONDETERMINISM bytes=" << a.sample_bytes
+            << " pinned=" << pin.bytes << "\n";
+    diagnostic.text = out.str();
+    return diagnostic;
+}
+
+// Deterministic regeneration invariant: whatever the upstream heap prefix does
+// to one band's length, the regenerated fixture must still have the pinned
+// band layout, encodings and trailer structure. Genuine decoder or fixture
+// regressions keep this red.
+bool CheckGeneratedStructure(const Attempt& a, const PinnedFixture& pin,
+                             const std::vector<uint8_t>& pinned, std::ostream& err) {
+    if (a.sample.size() != size_t(a.sample_bytes) ||
+        HashBytes(a.sample.data(), a.sample.size()) != a.sample_hash) {
+        err << "FAIL: generated fixture " << pin.name << " structure sample unavailable\n";
+        return false;
+    }
+    const Walk generated = WalkSample(a.sample.data(), a.sample.size());
+    const Walk reference = WalkSample(pinned.data(), pinned.size());
+    bool ok = generated.ok && reference.ok && generated.trailer_mismatches == 0 &&
+              generated.bands.size() == reference.bands.size() &&
+              generated.signature == reference.signature;
+    for (size_t i = 0; ok && i < generated.bands.size(); ++i) {
+        const auto& x = generated.bands[i];
+        const auto& y = reference.bands[i];
+        if (!x.kind || x.kind != y.kind || (x.kind == 2 && x.encoding != y.encoding)) ok = false;
+    }
+    if (!ok) {
+        err << "FAIL: generated fixture " << pin.name << " structure differs from the pinned fixture"
+            << " walk_ok=" << generated.ok << " trailer_mismatches=" << generated.trailer_mismatches
+            << " bands=" << generated.bands.size() << "/" << reference.bands.size() << "\n";
+        return false;
+    }
+    return true;
+}
+
+// Shrink one synthetic highpass band by `words` words before its trailer while
+// updating the band's declared word count and the fixture's enclosing lengths.
+// The controls below only exercise the walk-based classifier and structure
+// checks; they never decode the mutated sample.
+bool ShrinkSyntheticBand(std::vector<uint8_t>& sample, const Walk& walk, size_t index, int words) {
+    if (index >= walk.bands.size() || words <= 0) return false;
+    const BandNote& band = walk.bands[index];
+    if (band.kind != 2 || band.payload < size_t(words) * 4) return false;
+    const size_t tag = band.tag_offset;
+    if (tag < 40 || tag + 8 + band.payload > sample.size()) return false;
+    const int value = (int(sample[tag + 2]) << 8) | int(sample[tag + 3]);
+    if (value <= words) return false;
+    sample[15] = uint8_t(sample[15] - 4 * words);
+    sample[99] = uint8_t(sample[99] - words);
+    sample[tag - 40 + 3] = uint8_t(sample[tag - 40 + 3] - words);
+    sample[tag + 3] = uint8_t(sample[tag + 3] - words);
+    const size_t payload_end = tag + 8 + band.payload;
+    sample.erase(sample.begin() + (payload_end - size_t(words) * 4), sample.begin() + payload_end);
+    return true;
+}
+
+// Exercise the real classification, its failure record and the deterministic
+// structure check without decoding synthetic samples or changing any on-disk
+// fixture. These two layouts are pinned by size and hash before the controls
+// run.
 bool CheckFixtureSizeControls(const FixtureSamples& samples) {
+    auto fail = [](const char* step) {
+        std::cerr << "control-fail: " << step << "\n";
+        return false;
+    };
     int checked = 0;
     for (const auto& pin : kPinnedFixtures) {
         if (std::string(pin.name).find("YUV422-p10-ch3-spatial-") != 0) continue;
         const auto& original = samples.at(pin.name);
         const Walk walk = WalkSample(original.data(), original.size());
         if (!walk.ok || walk.bands.size() != 30 || walk.bands[0].chunk_bytes < 8 ||
-            walk.bands[14].chunk_bytes != 52) return false;
+            walk.bands[14].chunk_bytes != 52) return fail("fixture layout");
         Attempt a;
         a.id = "size_control";
         a.sample = original;
-        auto check = [&](bool expected, const char* detail) {
+        auto check = [&](GenerationEvidence expected, const char* detail) {
+            a.sample_bytes = int(a.sample.size());
+            a.sample_hash = HashBytes(a.sample.data(), a.sample.size());
+            const GenerationDiagnostic diagnostic = DiagnoseGeneratedFixture(a, pin, original);
+            if (diagnostic.evidence != expected) return false;
+            const std::string& text = diagnostic.text;
+            if (expected == GenerationEvidence::Pass) return text.empty();
+            const bool documented = expected == GenerationEvidence::DocumentedUpstreamNondeterminism;
+            if (text.find(documented ? "NON_PASS: generated fixture " : "FAIL: generated fixture ") != 0)
+                return false;
+            if (text.find("id=size_control") == std::string::npos ||
+                text.find("sample_hash=" + a.sample_hash) == std::string::npos ||
+                text.find(detail) == std::string::npos) return false;
+            return documented ==
+                   (text.find("class=DOCUMENTED_UPSTREAM_NONDETERMINISM") != std::string::npos);
+        };
+        auto structure_ok = [&](bool expected) {
             a.sample_bytes = int(a.sample.size());
             a.sample_hash = HashBytes(a.sample.data(), a.sample.size());
             std::ostringstream log;
-            const bool result = CheckGeneratedSize(a, pin, original, log);
-            if (result != expected) return false;
-            const std::string text = log.str();
-            if (expected) return text.empty();
-            return text.find("FAIL: generated fixture ") == 0 &&
-                   text.find("id=size_control") != std::string::npos &&
-                   text.find("sample_hash=" + a.sample_hash) != std::string::npos &&
-                   text.find(detail) != std::string::npos;
+            const bool result = CheckGeneratedStructure(a, pin, original, log);
+            return result == expected &&
+                   (expected ? log.str().empty() : log.str().find("FAIL: generated fixture ") == 0);
         };
+        if (!structure_ok(true)) return fail("original structure");
         // A payload change can precede the first length change.
         a.sample[walk.bands[0].tag_offset + 8] ^= 1;
-        if (!check(true, "")) return false;
+        if (!check(GenerationEvidence::Pass, "")) return fail("payload flip");
         // Remove one word before the highpass trailer. Adjust INDEX[1]
         // (bytes), SAMPLE_SIZE, enclosing LEVEL_SIZE and SUBBAND_SIZE (words).
-        const size_t tag = walk.bands[14].tag_offset;
-        if (tag < 40 || BE16(original.data() + tag - 40) != 0xdf00) return false;
-        a.sample[15] -= 4;
-        --a.sample[99];
-        --a.sample[tag - 40 + 3];
-        --a.sample[tag + 3];
-        a.sample.erase(a.sample.begin() + tag + 48, a.sample.begin() + tag + 52);
-        if (!check(false, "first_changed=0 resized=1 first_resized=14 channel=1 subband=4 "
-                          "chunk_bytes=48/52 payload_bytes=40/44")) return false;
+        // This is the exact documented width-below-18 shape: non-PASS evidence,
+        // still structurally identical for the deterministic checks.
+        a.sample = original;
+        if (!ShrinkSyntheticBand(a.sample, walk, 14, 1)) return fail("one-word shrink");
+        if (!check(GenerationEvidence::DocumentedUpstreamNondeterminism,
+                   "first_changed=14 resized=1 first_resized=14 channel=1 subband=4 "
+                   "chunk_bytes=48/52 payload_bytes=40/44")) return fail("documented non-PASS");
+        if (!structure_ok(true)) return fail("documented structure");
+        // Two words is outside the documented one-word delta: red.
+        a.sample = original;
+        if (!ShrinkSyntheticBand(a.sample, walk, 14, 2)) return fail("two-word shrink");
+        if (!check(GenerationEvidence::Fail,
+                   "first_changed=14 resized=1 first_resized=14 channel=1 subband=4 "
+                   "chunk_bytes=44/52 payload_bytes=36/44")) return fail("two-word fail");
+        // Two resized bands are also outside the documented single-band shape.
+        a.sample = original;
+        if (!ShrinkSyntheticBand(a.sample, walk, 14, 1)) return fail("two-band first shrink");
+        const Walk once = WalkSample(a.sample.data(), a.sample.size());
+        if (!once.ok || !ShrinkSyntheticBand(a.sample, once, 15, 1)) return fail("two-band second shrink");
+        if (!check(GenerationEvidence::Fail, "resized=2")) return fail("two-band fail");
+        // No resized band and a truncated sample are failures as well.
         a.sample = original;
         a.sample.resize(original.size() + 4, 0);
-        if (!check(false, "first_changed=none resized=0")) return false;
+        if (!check(GenerationEvidence::Fail, "first_changed=none resized=0")) return fail("appended fail");
         a.sample.pop_back();
-        if (!check(false, "comparison=unavailable")) return false;
+        if (!check(GenerationEvidence::Fail, "comparison=unavailable")) return fail("truncated fail");
+        if (!structure_ok(false)) return fail("truncated structure");
+        // A band-metadata change with the pinned byte length must still fail
+        // the deterministic structure check, so genuine regressions stay red.
+        a.sample = original;
+        const size_t tag = walk.bands[14].tag_offset;
+        bool changed_quant = false;
+        for (size_t i = tag; i >= 4; --i) {
+            if (a.sample[i - 4] == 0x00 && a.sample[i - 3] == 0x35 && a.sample[i - 2] == 0x00 &&
+                a.sample[i - 1] == 0x06) {
+                a.sample[i - 1] = 0x07;
+                changed_quant = true;
+                break;
+            }
+        }
+        if (!changed_quant || !structure_ok(false)) return fail("metadata structure");
+        if (!check(GenerationEvidence::Pass, "")) return fail("metadata pass");
         ++checked;
     }
-    return checked == 2;
+    if (checked != 2) return fail("layout count");
+    return true;
 }
 
 int TagOr(const Walk& w, int tag) { return w.seen[tag] ? w.last[tag] : -1; }
@@ -1599,9 +1768,15 @@ int RunProbe(int argc, char** argv) {
     }
     if (argc > 1 && std::string(argv[1]) == "--probe-encode-row")
         return argc == 3 ? ProbeOne(planned, argv[2]) : 4;
-    const std::filesystem::path results = argc > 1 ? argv[1] : "benchmarks/results";
-    const std::filesystem::path fixtures = argc > 2 ? argv[2] : "tests/fixtures/phase3b0";
-    const std::filesystem::path root = argc > 3 ? argv[3] : ".";
+    bool generation_only = false;
+    int first = 1;
+    if (argc > 1 && std::string(argv[1]) == "--generation-evidence") {
+        generation_only = true;
+        first = 2;
+    }
+    const std::filesystem::path results = argc > first ? argv[first] : "benchmarks/results";
+    const std::filesystem::path fixtures = argc > first + 1 ? argv[first + 1] : "tests/fixtures/phase3b0";
+    const std::filesystem::path root = argc > first + 2 ? argv[first + 2] : ".";
     std::filesystem::create_directories(results);
     if (!CheckHandleLifecycle() || !CheckOutcomeControls(planned)) {
         std::cerr << "FAIL: lifecycle or outcome control\n";
@@ -1614,6 +1789,8 @@ int RunProbe(int argc, char** argv) {
         return 3;
     }
     bool pinned_ok = true;
+    int generation_pass = 0, generation_nonpass = 0, generation_fail = 0;
+    std::vector<std::string> generation_evidence;
     std::vector<Attempt> done;
     done.reserve(planned.size());
     std::set<std::string> written;
@@ -1650,8 +1827,21 @@ int RunProbe(int argc, char** argv) {
                 if (!pin) {
                     std::cerr << "FAIL: generated fixture " << filename << " is not in the pinned table\n";
                     pinned_ok = false;
-                } else if (!CheckGeneratedSize(result, *pin, pinned.at(filename), std::cerr)) {
-                    pinned_ok = false;
+                } else {
+                    const std::vector<uint8_t>& pinned_bytes = pinned.at(filename);
+                    if (!CheckGeneratedStructure(result, *pin, pinned_bytes, std::cerr)) pinned_ok = false;
+                    const GenerationDiagnostic diagnostic = DiagnoseGeneratedFixture(result, *pin, pinned_bytes);
+                    if (!diagnostic.text.empty()) std::cerr << diagnostic.text << std::flush;
+                    if (diagnostic.evidence == GenerationEvidence::Pass) ++generation_pass;
+                    else if (diagnostic.evidence == GenerationEvidence::DocumentedUpstreamNondeterminism) ++generation_nonpass;
+                    else ++generation_fail;
+                    std::ostringstream record;
+                    record << "{\"fixture\":" << Q(filename) << ",\"row\":" << Q(result.id)
+                           << ",\"bytes\":" << result.sample_bytes << ",\"pinned_bytes\":" << pin->bytes
+                           << ",\"evidence\":" << Q(GenerationEvidenceName(diagnostic.evidence))
+                           << ",\"verdict\":"
+                           << Q(diagnostic.evidence == GenerationEvidence::Pass ? "PASS" : "NON_PASS") << "}";
+                    generation_evidence.push_back(record.str());
                 }
                 result.fixture_name = filename;
             }
@@ -1744,6 +1934,7 @@ int RunProbe(int argc, char** argv) {
     WriteArray(results / "decode_phase3b0_profiles.json", profiles);
     WriteArray(results / "decode_phase3b0_fixture_inventory.json", fixtures_json);
     WriteArray(results / "decode_phase3b0_capability_matrix.json", matrix);
+    WriteArray(results / "decode_phase3b0_generation_evidence.json", generation_evidence);
     std::cout << "stage post-loop end\n" << std::flush;
 
     std::cout << "stage parser-matrix begin\n" << std::flush;
@@ -1924,6 +2115,11 @@ int RunProbe(int argc, char** argv) {
             pinned_ok = false;
         }
     }
+    if (generation_pass + generation_nonpass + generation_fail != int(std::size(kPinnedFixtures))) {
+        std::cerr << "FAIL: generation evidence rows " << generation_pass + generation_nonpass + generation_fail
+                  << " (pinned " << std::size(kPinnedFixtures) << ")\n";
+        pinned_ok = false;
+    }
     std::cout << "stage completion close\n" << std::flush;
     completion.close();
     if (!completion) {
@@ -1933,8 +2129,15 @@ int RunProbe(int argc, char** argv) {
     std::cout << "stage completion end\n" << std::flush;
     std::cout << "attempts " << done.size() << " encoded " << success << " profiles " << profiles.size()
               << " fixtures " << fixtures_json.size() << " yuv10 " << yuv10 << " interlaced " << yuv_i
-              << " pinned " << (pinned_ok ? "pass" : "FAIL") << "\n" << std::flush;
-    return yuv10 && yuv_i && pinned_ok && std::cout ? 0 : 1;
+              << " pinned " << (pinned_ok ? "pass" : "FAIL")
+              << " generation " << (generation_fail ? "FAIL" : (generation_nonpass ? "NON_PASS" : "pass"))
+              << "\n" << std::flush;
+    const bool deterministic_ok = yuv10 && yuv_i && pinned_ok && generation_fail == 0 && std::cout;
+    if (generation_only) {
+        if (!deterministic_ok) return 1;
+        return generation_nonpass > 0 ? 77 : 0;
+    }
+    return deterministic_ok ? 0 : 1;
 }
 
 }  // namespace
