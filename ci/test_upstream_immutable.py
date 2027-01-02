@@ -83,6 +83,7 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/validation/ISSUE383_PERSISTENT_REPEAT_20261214.md',
     'docs/validation/ISSUE383_QUALITY_MATRIX_20261211.md',
     'docs/validation/ISSUE383_WINDOWS_NATIVE_20261211.md',
+    'docs/validation/ISSUE429_LAUNCH_MARGIN_REVIEW_20261213.md',
     'docs/validation/ISSUE429_WINDOWS_LAUNCH_TIMING_20261212.md',
     'docs/validation/OUTPUT_OWNERSHIP_367_S5_20261216.md',
     'docs/validation/RGB444_SAMPLE_BOUNDS_364_20261211.md',
@@ -95,8 +96,10 @@ RECEIPT_DOCUMENTS = frozenset({
     'docs/validation/WINDOWS_FS3_STAGES_20261230.md',
     'docs/validation/WINDOWS_PROFILE_REFERENCE_PLAN_20261027.md',
     'docs/validation/WINDOWS_QUALIFICATION_20261027.md',
+    'docs/validation/WINDOWS_REFERENCE_BOUNDS_364_20261211.md',
     'docs/validation/early_immutable_preflight_363_20261214.md',
     'docs/validation/frozen_reference_gates_363_windows_20261209.md',
+    'docs/validation/reference_decode_bounded_read_364_20261210.md',
     'tests/reference_rgb444/README.md',
 })
 # C/C++ sources that state the reference commit as current identity. They
@@ -268,10 +271,10 @@ class FrozenUpstreamTests(unittest.TestCase):
         self.env = self.fixture_env.copy()
         self.source = self.repo / 'upstream' / 'reference.txt'
 
-    def git(self, *args, repo=None, input_data=None):
+    def git(self, *args, repo=None, input_data=None, env=None):
         result = subprocess.run(['git', '-C', str(repo or self.repo), *args],
                                 input=input_data, capture_output=True,
-                                env=self.env, timeout=30)
+                                env=self.env if env is None else env, timeout=30)
         self.assertEqual(result.returncode, 0, 'synthetic Git fixture command failed')
         return result.stdout
 
@@ -475,14 +478,36 @@ class FrozenUpstreamTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, 'executable mode'):
             self.verify()
 
+    def shallow_clone(self):
+        # Git 2.45's local-clone protection refuses a source repository with an
+        # active core.hooksPath (the fixture sets a deliberately unused one).
+        # The source is a test-owned temporary repository; use Git's documented
+        # opt-out for this clone only. Other Git versions ignore the variable.
+        clone = Path(self.temp.name) / 'shallow'
+        clone_env = dict(self.env, GIT_CLONE_PROTECTION_ACTIVE='false')
+        self.git('clone', '-q', '--depth=1', self.repo.as_uri(), str(clone), env=clone_env)
+        return clone
+
     def test_shallow_checkout_needs_no_original_commit(self):
         (self.repo / 'unrelated.txt').write_bytes(b'other commit\n')
         self.git('add', '--', 'unrelated.txt')
         self.git('commit', '-qm', 'test: unrelated descendant')
-        clone = Path(self.temp.name) / 'shallow'
-        self.git('clone', '-q', '--depth=1', self.repo.as_uri(), str(clone))
+        clone = self.shallow_clone()
         self.assertEqual(self.git('rev-parse', '--is-shallow-repository', repo=clone).strip(), b'true')
         self.assertEqual(self.verify(clone), self.tree)
+
+    def test_shallow_clone_fixture_passes_local_clone_protection_opt_out(self):
+        calls = []
+        def recording_run(command, *args, **kwargs):
+            calls.append((list(command), kwargs.get('env')))
+            return subprocess.CompletedProcess(command, 0, b'', b'')
+        with patch.object(subprocess, 'run', side_effect=recording_run):
+            self.shallow_clone()
+        self.assertEqual(len(calls), 1)
+        command, env = calls[0]
+        self.assertIn('clone', command)
+        self.assertEqual(env.get('GIT_CLONE_PROTECTION_ACTIVE'), 'false')
+        self.assertNotIn('GIT_CLONE_PROTECTION_ACTIVE', self.env)
 
     def test_unresolved_index_fails(self):
         blob = self.git('rev-parse', 'HEAD:upstream/reference.txt').strip()
