@@ -427,7 +427,7 @@ class RequiredCommandSourceGuardTests(unittest.TestCase):
     )
 
     def test_required_command_source_paths_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 211)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 212)
         paths = source_guard.required_command_source_paths(runner.REQUIRED_COMMAND_SPECS)
         self.assertEqual(len(paths), 84)
         self.assertEqual(len(set(paths)), 84)
@@ -955,7 +955,7 @@ class RequiredCommandBindingTests(unittest.TestCase):
         already = (set(runner.VC5_TEST_SPECS) | {'standalone_gate_guardrails'}
                    | set(runner.COMPAT_COMMAND_PROPERTIES))
         remaining = set(runner.REQUIRED) - already
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 211)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 212)
         self.assertEqual(set(runner.REQUIRED_COMMAND_SPECS), remaining)
         # The four Git-fixture contracts measured 103-295 s on Windows, so
         # their ceiling is 900 s rather than the 60 s static tier.
@@ -2143,7 +2143,7 @@ class RequiredCommandFixtureSourceTests(unittest.TestCase):
         return bindings
 
     def test_six_non_file_command_source_paths_are_present(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 211)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 212)
         bindings = self.command_source_bindings()
         paths = sorted(bindings)
         self.assertEqual(len(paths), 91)
@@ -2218,7 +2218,7 @@ class RequiredCommandFixtureSourceGuardTests(unittest.TestCase):
         return paths
 
     def test_six_fixture_source_paths_and_their_kinds_are_complete(self):
-        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 211)
+        self.assertEqual(len(runner.REQUIRED_COMMAND_SPECS), 212)
         with_path = root_tokens = 0
         for templates, _labels, _timeout in runner.REQUIRED_COMMAND_SPECS.values():
             for template in templates:
@@ -3351,7 +3351,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
     }
     root_flags = {('upstream_immutable', 4): '--repo'}
     source_token_pattern = re.compile(r'\{source\}(/[^{}\s]*)?')
-    specifications = 211
+    specifications = 212
     fixture_files = 5
     fixture_directories = 2
     fixture_paths = 7
@@ -3559,7 +3559,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
 
     def test_source_tokens_are_paths_and_two_root_tokens(self):
         specs = runner.REQUIRED_COMMAND_SPECS
-        self.assertEqual(len(specs), 211)
+        self.assertEqual(len(specs), 212)
         with_path, roots, other = self.source_token_bindings(specs)
         self.assertEqual((len(with_path), len(roots), other), (141, 2, 0))
         self.assertEqual(len(with_path) + len(roots) + other, 143)
@@ -3624,7 +3624,7 @@ class RequiredCommandFixtureDerivationSyncTests(unittest.TestCase):
              counts['literal_sets'], counts['path_literals'], counts['file_literals'],
              counts['directory_literals'], counts['pairwise_comparisons'],
              counts['fixture_commands'], counts['fixture_occurrences']),
-            (211, 143, 141, 2, 0, 91, 84, 78, 6, 7, 5, 2, 4, 28, 20, 8, 6, 20, 21))
+            (212, 143, 141, 2, 0, 91, 84, 78, 6, 7, 5, 2, 4, 28, 20, 8, 6, 20, 21))
         self.assertEqual(len(literals), 4)
         for paths, files, directories in literals:
             self.assertEqual((len(paths), len(files), len(directories)), (7, 5, 2))
